@@ -382,14 +382,16 @@ impl Lan {
 
     /// Registers a connection that passed `hello`. When the LAN switch was turned off (for a LAN
     /// connection), or its device revoked, in between, the caller closes it with the fault
-    /// returned.
+    /// returned. Otherwise returns the open connections it replaces: the older ones of a phone
+    /// that came through the relay, which delivers only to the newest socket of a key (core IPC
+    /// §4.8). A LAN device may have several.
     pub(crate) fn connected(
         &self,
         service: &Service,
         id: ConnectionId,
         via: Via,
         device: Option<&str>,
-    ) -> Result<(), Fault> {
+    ) -> Result<Vec<ConnectionId>, Fault> {
         let mut inner = self.lock();
         if via == Via::Lan && !inner.stored.enabled {
             return Err(Fault::ShuttingDown);
@@ -401,6 +403,17 @@ impl Lan {
             *seen = Some(now());
             self.save_seen(service, &inner, &via);
         }
+        let replaced: Vec<ConnectionId> = match (&via, device) {
+            (Via::Remote(_), Some(device)) => inner
+                .connections
+                .iter()
+                .filter(|(_, peer)| peer.via == via && peer.device.as_deref() == Some(device))
+                .map(|(id, _)| *id)
+                .collect(),
+            _ => Vec::new(),
+        };
+        // Under the lock: of two connections at once the later one replaces the other.
+        service.hub.replace(&replaced, id);
         inner.connections.insert(
             id,
             Peer {
@@ -408,7 +421,7 @@ impl Lan {
                 device: device.map(str::to_owned),
             },
         );
-        Ok(())
+        Ok(replaced)
     }
 
     pub(crate) fn disconnected(&self, service: &Service, id: ConnectionId) {

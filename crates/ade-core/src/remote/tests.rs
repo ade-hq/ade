@@ -30,6 +30,7 @@ use super::{
     offer::{LINK_LIFETIME_MS, Offers},
 };
 use crate::{
+    ipc::REPLACED_BOUND,
     lan::pairing::{CODE_ATTEMPTS, CODE_LIFETIME_MS},
     supervisor::{Options, Service, StartError, run_service},
     wire::remote::PairArgs,
@@ -834,6 +835,42 @@ fn revoking_a_remote_device_cuts_it_off() {
         again.refused(&bye, "unauthenticated", 1008).await;
         let listed = owner.call("device.list", json!({})).await;
         assert_eq!(listed["result"]["devices"], json!([]), "{listed}");
+    });
+}
+
+#[test]
+fn a_phones_new_connection_ends_its_older_one_after_a_while_or_with_itself() {
+    runtime().block_on(async {
+        let (_relay, url) = relay().await;
+        let core = Core::start(&url);
+        let mut owner = core.owner().await;
+        let offer = owner.call("remote.pairing_offer", json!({})).await;
+        let (endpoint, secret) = link_parts(offer["result"]["link"].as_str().unwrap());
+        let phone = Phone::new(&url, &endpoint).await;
+        let mut pairing = phone.dial().await;
+        pairing.hello("remote-pairing").await;
+        let paired = pairing
+            .call("remote.pair", json!({"secret": secret, "name": "Телефон"}))
+            .await;
+        assert_eq!(paired["ok"], true, "{paired}");
+
+        let mut first = phone.dial().await;
+        first.hello("remote-session").await;
+        let mut second = phone.dial().await;
+        let since = Instant::now();
+        assert_eq!(second.hello("remote-session").await["t"], "welcome");
+        let bye = first.read().await;
+        assert!(since.elapsed() >= REPLACED_BOUND, "{:?}", since.elapsed());
+        first.refused(&bye, "slow_consumer", 4004).await;
+        assert_eq!(second.call("project.list", json!({})).await["ok"], true);
+
+        let mut third = phone.dial().await;
+        let since = Instant::now();
+        assert_eq!(third.hello("remote-session").await["t"], "welcome");
+        third.connection.close(VarInt::from_u32(0), b"");
+        let bye = second.read().await;
+        assert!(since.elapsed() < REPLACED_BOUND, "{:?}", since.elapsed());
+        second.refused(&bye, "slow_consumer", 4004).await;
     });
 }
 

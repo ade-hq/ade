@@ -127,7 +127,7 @@ impl PhoneEndpoint {
     /// Drops a connection that another one has replaced after a return, without a farewell:
     /// its way is dead or its relay socket is gone. iroh's own close would wait for an answer,
     /// and meanwhile it may dial the relay again with the same key, which would silence the
-    /// connection that took over (ADE-676). The core ends the session at its idle limit.
+    /// connection that took over (ADE-747). The core ends the session a replaced one leaves.
     pub fn abandon(&self) {
         self.endpoint.take();
         self.stop.notify_one();

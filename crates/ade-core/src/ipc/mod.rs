@@ -43,6 +43,12 @@ pub(crate) use receipts::{
 
 pub(crate) const HELLO_BYTES: u64 = 65_536;
 const HANDSHAKE_WRITE_BOUND: Duration = Duration::from_secs(1);
+/// How long the connections that a phone's new one replaced stay open after its welcome. Until
+/// then its page attaches its terminals again and takes their size over (core IPC §4.5.6); a
+/// terminal it no longer shows gives the size back afterwards. The close itself waits up to
+/// `HANDSHAKE_WRITE_BOUND` for a phone that is not there, so another device has its size back
+/// within 5 s.
+pub(crate) const REPLACED_BOUND: Duration = Duration::from_secs(3);
 
 pub fn default_limits() -> Limits {
     Limits {
@@ -948,6 +954,7 @@ pub(crate) async fn connection(
         _ => None,
     };
     let lan = via.is_some();
+    let mut replaced = Vec::new();
     if let Some(via) = via {
         // A device revoked, or the listener turned off, since the token or endpoint id was
         // checked is refused here; from now on revocation reaches this connection through the
@@ -961,10 +968,13 @@ pub(crate) async fn connection(
         })
         .await
         .unwrap_or(Err(Fault::ShuttingDown));
-        if let Err(fault) = registered {
-            service.hub.detach(id);
-            let _ = timeout(HANDSHAKE_WRITE_BOUND, carrier.close(fault)).await;
-            return;
+        match registered {
+            Ok(older) => replaced = older,
+            Err(fault) => {
+                service.hub.detach(id);
+                let _ = timeout(HANDSHAKE_WRITE_BOUND, carrier.close(fault)).await;
+                return;
+            }
         }
     }
     let abort_write = service.hub.write_abort(id);
@@ -973,6 +983,7 @@ pub(crate) async fn connection(
         timeout(HANDSHAKE_WRITE_BOUND, carrier.send(&greeting)).await,
         Ok(Ok(()))
     ) {
+        close_replaced(&service, &mut replaced);
         service.control_roles.disconnect(&binding, id);
         service.hub.detach(id);
         if lan {
@@ -1009,6 +1020,7 @@ pub(crate) async fn connection(
         Duration::from_secs(1),
     );
     session_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let replaced_until = tokio::time::Instant::now() + REPLACED_BOUND;
     loop {
         if let Some(output) = service.hub.next(id) {
             match output {
@@ -1048,6 +1060,10 @@ pub(crate) async fn connection(
 
         let received = tokio::select! {
             _ = wake.notified() => continue,
+            () = tokio::time::sleep_until(replaced_until), if !replaced.is_empty() => {
+                close_replaced(&service, &mut replaced);
+                continue;
+            }
             _ = session_tick.tick(), if principal.session.is_some() => {
                 let service_for_check = service.clone();
                 let principal = principal.clone();
@@ -1141,6 +1157,8 @@ pub(crate) async fn connection(
             _ => service.hub.close(id, Fault::BadFrame("type")),
         }
     }
+    // Before this one's terminals pass their size on: a connection that is closing gets none.
+    close_replaced(&service, &mut replaced);
     service.control_roles.disconnect(&binding, id);
     service.hub.detach(id);
     dispatcher.abort();
@@ -1155,6 +1173,13 @@ pub(crate) async fn connection(
         }
     })
     .await;
+}
+
+/// Nobody reads them any more: the relay delivers to the phone's newest socket only.
+fn close_replaced(service: &Service, replaced: &mut Vec<crate::events::ConnectionId>) {
+    for older in replaced.drain(..) {
+        service.hub.close(older, Fault::SlowConsumer);
+    }
 }
 
 fn service_failure(service: &Service, id: crate::events::ConnectionId) {

@@ -292,6 +292,18 @@ impl Streams {
         self.take_ownership(hub, key)
     }
 
+    /// A phone that comes back keeps the size: its attachment takes it from the connection that
+    /// its own replaced. Called in the step that attaches it, so that no other view gets the
+    /// size in between (core-ipc 4.5.6).
+    pub fn succeed(&mut self, hub: &Hub, key: Key) {
+        if self
+            .owner
+            .is_some_and(|(owner, _)| hub.is_replaced_by(owner, key.0))
+        {
+            self.take_ownership(hub, key);
+        }
+    }
+
     fn take_ownership(&mut self, hub: &Hub, key: Key) -> bool {
         if self.owner == Some(key)
             || self

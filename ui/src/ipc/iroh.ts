@@ -11,7 +11,7 @@ type PhoneEndpoint = {
   connect(endpoint: string): Promise<PhoneStream>;
   /** Not in a wasm published before ADE-676. */
   relay_lost?(): Promise<void>;
-  /** Not in a wasm published before ADE-676 either. */
+  /** Not in a wasm published before ADE-747. */
   abandon?(): void;
   close(): void;
 };
