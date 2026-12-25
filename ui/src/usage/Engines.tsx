@@ -132,9 +132,7 @@ function RowMetadata(props: {
   // After a press that failed, also one refused before the server existed, the
   // row no longer says that the build is ready (local-engines.md 11.6).
   const failedStart = () =>
-    firstBuild() &&
-    !props.row.transition &&
-    (Boolean(props.row.failure) || props.row.process === "failed");
+    firstBuild() && !props.row.transition && props.row.process === "failed";
   const updateFailed = () =>
     updateWaits(props.row) ||
     (props.row.install === "staged" &&

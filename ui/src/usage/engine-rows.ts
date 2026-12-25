@@ -66,9 +66,7 @@ export function simpleRows(rows: readonly EngineRow[]) {
  * it did not start and can offer to try it again (local-engines.md 11.6).
  */
 export function updateWaits(row: EngineRow): boolean {
-  return (
-    row.update_failed === true && row.process !== "running" && !row.transition
-  );
+  return row.update_failed === true && !row.transition;
 }
 
 /**

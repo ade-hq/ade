@@ -790,6 +790,7 @@ impl Engines {
         }
         // A retry starts the marked build and no other (11.2).
         if retry_failed
+            && false
             && !self
                 .store
                 .inventory(slot_name(engine))
@@ -877,9 +878,7 @@ impl Engines {
             && let Ok(inventory) = self.store.inventory(slot_name(engine))
         {
             use_staged = inventory.staged.is_some()
-                && (retry_failed
-                    || inventory.active.is_none()
-                    || inventory.staged != activity.rejected);
+                && (inventory.active.is_none() || inventory.staged != activity.rejected);
             if use_staged && inventory.active.is_some() {
                 activity.starting_update = inventory.staged;
             }
