@@ -370,7 +370,17 @@ function bridge(
         };
         delete target.failure;
         break;
-      case "start":
+      case "start": {
+        const outcome = (
+          window as unknown as { adeFrameOutcome?: Partial<Row> }
+        ).adeFrameOutcome;
+        if (outcome) {
+          delete target.update_failed;
+          delete target.failure;
+          delete target.transition;
+          Object.assign(target, outcome);
+          break;
+        }
         // A retry starts: core drops the mark from the row while it runs.
         if (args.command.retry_failed) {
           target.transition = "starting";
@@ -383,6 +393,7 @@ function bridge(
           target.failure = { code: "readiness" };
         }
         break;
+      }
       case "cancel_install":
         if (target.progress) target.progress.phase = "cancelling";
         break;
@@ -1404,3 +1415,132 @@ test(
     );
   },
 );
+
+test.describe.configure({ mode: "parallel" });
+
+for (const width of [390, 1024, 1200, 1440]) {
+  for (const english of [false, true]) {
+    const language = english ? "en" : "ru";
+    test(
+      `ADE-814 frames in ${language} at ${width}px`,
+      { tag: "@webkit" },
+      async ({ page }) => {
+        test.setTimeout(120_000);
+        const word = english ? words.en : words.ru;
+        const retry = english
+          ? "Try the new version"
+          : "Попробовать новую версию";
+        const marked = linuxRows().map((item) =>
+          item.engine === "vllm"
+            ? {
+                ...item,
+                cpu_fallback: false,
+                install: "installed" as const,
+                version: "0.34.0",
+                update_failed: true,
+              }
+            : item,
+        );
+        if (english)
+          await page.addInitScript(() => {
+            localStorage.setItem("ade.ui.language.v1", "en");
+          });
+        await addCoreBridge(page, bridge, {
+          reviewedCatalogue,
+          scenarios: {
+            ...scenarios,
+            linux: { ...scenarios.linux, engines: marked },
+          },
+        });
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 900,
+        });
+        const open = async (scenario: Scenario) => {
+          const body = await visit(page, scenario, english);
+          const vllm = engineRow(
+            body.getByRole("region", { name: word.title, exact: true }),
+            "vLLM",
+          );
+          await expect(vllm).toBeVisible();
+          return vllm;
+        };
+        const frame = async (row: Locator, name: string) => {
+          await page.evaluate(() => document.fonts.ready);
+          await row.evaluate((element) =>
+            element.scrollIntoView({ block: "center" }),
+          );
+          await shot(page, {
+            path: test
+              .info()
+              .outputPath(`814-${language}-${width}-${name}.png`),
+            animations: "disabled",
+          });
+        };
+        const outcome = (value: Partial<Row>) =>
+          page.evaluate((next) => {
+            Object.assign(window, { adeFrameOutcome: next });
+          }, value);
+        const run = (row: Locator) =>
+          row.getByRole("button", { name: word.runGpu, exact: true }).click();
+        const tryAgain = (row: Locator) =>
+          row.getByRole("button", { name: retry, exact: true }).click();
+
+        let vllm = await open("linux");
+        await expect(
+          vllm.getByRole("button", { name: retry, exact: true }),
+        ).toBeVisible();
+        await frame(vllm, "1-button");
+
+        await tryAgain(vllm);
+        await expect(vllm.getByRole("button")).toHaveCount(0);
+        await frame(vllm, "2-starting");
+
+        vllm = await open("linux");
+        await outcome({
+          version: "0.35.0",
+          process: "running",
+          model: "Apriel-Agent-26B-A4B-Preview",
+        });
+        await tryAgain(vllm);
+        await expect(vllm.getByText("0.35.0")).toBeVisible();
+        await frame(vllm, "3-success");
+
+        vllm = await open("linux");
+        await outcome({
+          install: "staged",
+          process: "running",
+          failure: { code: "readiness" },
+          update_failed: true,
+          model: "Apriel-Agent-26B-A4B-Preview",
+        });
+        await tryAgain(vllm);
+        await expect(vllm.getByRole("alert")).toBeVisible();
+        await frame(vllm, "4-failed");
+
+        vllm = await open("firstGpuStart");
+        await expect(vllm.locator("[data-install]")).toBeVisible();
+        await frame(vllm, "5-first-ready");
+
+        await run(vllm);
+        await expect(vllm.getByRole("alert")).toBeVisible();
+        await frame(vllm, "6-first-failed");
+
+        vllm = await open("firstGpuStart");
+        await outcome({
+          failure: {
+            code: "gpu_memory_shortage",
+            device: radeon,
+            required: 20 * gib,
+            required_is_estimate: true,
+            available: 3 * gib,
+            total: 24 * gib,
+          },
+        });
+        await run(vllm);
+        await expect(vllm.getByRole("alert")).toBeVisible();
+        await frame(vllm, "7-first-memory");
+      },
+    );
+  }
+}
