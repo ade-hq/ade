@@ -41,5 +41,5 @@ jobs:
         if: always()
         with:
           name: frames
-          path: test-results
+          path: artifacts/browser
           retention-days: 5
