@@ -67,6 +67,7 @@ interface Bridge {
   finishSignIn(status: Common_ExitStatus): void;
   reportSignIn(signIn: Partial<Common_Account["sign_in"]>): void;
   refuseHome(): void;
+  reportVersion(version: string): void;
 }
 
 type Setup = FixtureBuild & { account: Common_Account; epoch: string };
@@ -166,6 +167,13 @@ function coreBridge(setup: Setup) {
     refuseHome() {
       account.home = { ...account.home, state: "missing" };
       emit("accounts", "account.updated", { account });
+    },
+    reportVersion(version) {
+      emit("accounts", "account.client_version.updated", {
+        client: account.client,
+        program: "/usr/local/bin/claude",
+        version,
+      });
     },
   };
   const check = () => {
@@ -741,9 +749,14 @@ for (const outcome of [
         state: outcome.state,
         identity: outcome.after,
       });
-      await expect(row.getByText(outcome.line, { exact: true })).toBeVisible();
+      const result =
+        outcome.line === signedInResult
+          ? row.getByRole("status").filter({ hasText: signedInResult })
+          : row.getByText(outcome.line, { exact: true });
+      await expect(result).toBeVisible();
       if (outcome.line === signedInResult) {
         await expect(tab).toHaveCount(0);
+        await expect(result).toContainText("Second User");
         await expect(row.locator(".account-chip")).toHaveAttribute(
           "title",
           /Second User/,
@@ -890,7 +903,46 @@ test(
 );
 
 test(
-  "an unanswered sign-in check updates the installation heading",
+  "a late sign-in result leaves focus and text in an open account form",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const { row, tab } = await openSignIn(page, "claude_code", {
+      state: "signed_out",
+    });
+    await endSignIn(page, { kind: "unix_code", code: 0 });
+    await expect(tab.getByText(checkingResult, { exact: true })).toBeVisible();
+    await row.getByRole("button", { name: "Действия: Рабочий" }).click();
+    await row.getByRole("button", { name: "Изменить: Рабочий" }).click();
+    const name = row.getByRole("textbox", { name: "Название", exact: true });
+    await name.fill("Рабочий аккаунт");
+    await expect(name).toBeFocused();
+    await reportSignIn(page, { state: "signed_in" });
+    await expect(tab).toHaveCount(0);
+    await expect(name).toBeFocused();
+    await expect(name).toHaveValue("Рабочий аккаунт");
+  },
+);
+
+test(
+  "a fresh sign-out clears the success line",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const { row, tab } = await openSignIn(page, "claude_code", {
+      state: "signed_out",
+    });
+    await endSignIn(page, { kind: "unix_code", code: 0 });
+    await reportSignIn(page, { state: "signed_in" });
+    await expect(tab).toHaveCount(0);
+    const result = row.getByText(signedInResult, { exact: true });
+    await expect(result).toBeVisible();
+    await reportSignIn(page, { state: "signed_out" });
+    await expect(row.locator(".account-chip")).toHaveText("Вход не выполнен");
+    await expect(result).toHaveCount(0);
+  },
+);
+
+test(
+  "an unanswered sign-in check updates the installation heading across version events",
   { tag: "@webkit" },
   async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
@@ -907,9 +959,13 @@ test(
       section.getByText("Установлен", { exact: true }),
     ).toBeVisible();
     await page.evaluate(() => {
-      (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE.installed =
-        false;
+      const bridge = (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE;
+      bridge.reportVersion("2.1.0");
+      bridge.installed = false;
     });
+    await expect(
+      section.getByText("Установлен, версия 2.1.0", { exact: true }),
+    ).toBeVisible();
     const row = section.locator("li.account");
     await row
       .getByRole("button", { name: labels.ru.more, exact: true })
@@ -925,9 +981,15 @@ test(
     await expect(
       section.getByText("Не установлен", { exact: true }),
     ).toBeVisible();
-    await expect(section.getByText("Установлен", { exact: true })).toHaveCount(
-      0,
-    );
+    await page.evaluate(() => {
+      (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE.reportVersion(
+        "2.1.1",
+      );
+    });
+    await expect(
+      section.getByText("Не установлен", { exact: true }),
+    ).toBeVisible();
+    await expect(section.getByText(/Установлен, версия/)).toHaveCount(0);
     expect(
       await page.evaluate(
         () =>
