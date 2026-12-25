@@ -300,7 +300,9 @@ export function createWaiting(source: ProjectsSource) {
         return (
           read && {
             ...read,
-            rows: unreadCases(read.rows).filter((row) => !saidByItsTab(row)),
+            rows: unreadCases(read.rows).filter(
+              (row) => !saidByItsTab(row) || row.count > 0,
+            ),
           }
         );
       }, waitsSince.unread),
