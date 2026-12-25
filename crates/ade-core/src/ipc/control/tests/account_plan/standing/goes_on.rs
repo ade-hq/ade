@@ -1,0 +1,605 @@
+//! Agents that go on under their own account after a restart of adehq: one answer of the client
+//! serves them all (docs/contracts/accounts.md 5.3), also when it does not say when its numbers
+//! were given (4.4).
+use super::*;
+use claude_answers::Limits;
+
+/// How old the numbers of an answer are.
+#[derive(Clone, Copy)]
+enum Told {
+    Ago(i64),
+    /// The client does not say it.
+    Undated,
+    /// Nobody is signed in with a plan.
+    Nobody,
+}
+
+/// A client that stays in its folder after the answer, as one that can be renewing the sign-in
+/// does, until its input is closed or it is let go.
+struct Stays {
+    five_hour: (u64, i64),
+    told: Told,
+    goes: AtomicBool,
+    /// It has taken a question and does not answer yet.
+    silent: AtomicBool,
+    asked: AtomicUsize,
+    /// How often it was asked for the status of its sign-in.
+    status: AtomicUsize,
+}
+
+impl Stays {
+    fn install(core: &mut Core, five_hour: (u64, i64), told: Told) -> Arc<Self> {
+        let client = Arc::new(Self {
+            five_hour,
+            told,
+            goes: AtomicBool::new(false),
+            silent: AtomicBool::new(false),
+            asked: AtomicUsize::new(0),
+            status: AtomicUsize::new(0),
+        });
+        let (send, launches) = mpsc::channel();
+        core.launches = launches;
+        let double = client.clone();
+        core.machine.register_program(
+            core.root.path().canonicalize().unwrap().join("bin/claude"),
+            Arc::new(move |ctx: ProcCtx, args| {
+                let words: Vec<_> = args.iter().map(String::as_str).collect();
+                match words.as_slice() {
+                    ["--version"] => ctx.write_out(b"2.1.358 (Claude Code)\n").unwrap(),
+                    ["auth", "status"] | ["--safe-mode", "auth", "status"] => {
+                        double.status.fetch_add(1, Ordering::SeqCst);
+                        let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+                        let status = json!({"authMethod": "claude.ai", "subscriptionType": "pro",
+                                            "configDirectory": home.map(PathBuf::from)});
+                        ctx.write_out(status.to_string().as_bytes()).unwrap();
+                    }
+                    ["--safe-mode", ..] => double.answers(&ctx),
+                    _ => {
+                        let session = args
+                            .windows(2)
+                            .find(|arg| matches!(arg[0].as_str(), "--session-id" | "--resume"))
+                            .unwrap()[1]
+                            .clone();
+                        let launch = Launch {
+                            pid: ctx.pid(),
+                            env: ctx.environment().clone(),
+                            session,
+                            args,
+                            input_bytes: Default::default(),
+                        };
+                        send.send(launch).unwrap();
+                        while let Ok(event @ (Event::Input(_) | Event::Tick | Event::Resize(_))) =
+                            ctx.next_event(true, BOUND)
+                        {
+                            if matches!(event, Event::Input(text) if text.trim_ascii() == b"exit") {
+                                ctx.exit(1);
+                                return;
+                            }
+                        }
+                    }
+                }
+            }),
+        );
+        client
+    }
+
+    fn answers(&self, ctx: &ProcCtx) {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        let ago = match self.told {
+            Told::Ago(ago) => ago,
+            Told::Undated => 0,
+            Told::Nobody => return claude_answers::nobody(ctx),
+        };
+        let Some(request) = claude_answers::request(ctx) else {
+            return;
+        };
+        while self.silent.load(Ordering::SeqCst) {
+            if ctx.sleep(Duration::from_millis(20)).is_err() {
+                return;
+            }
+        }
+        let limits = Limits {
+            given: now() - ago,
+            five_hour: self.five_hour,
+            seven_day: None,
+        };
+        let (good, mut kept) = limits.told();
+        if matches!(self.told, Told::Undated) {
+            kept.as_object_mut().unwrap().remove("fetchedAtMs");
+        }
+        claude_answers::keep(ctx, kept);
+        claude_answers::reply(ctx, &request, good);
+        while !self.goes.load(Ordering::SeqCst) {
+            let next = ctx.next_event(true, Duration::from_millis(20));
+            if matches!(next, Ok(Event::Eof | Event::Signal(_)) | Err(_)) {
+                return;
+            }
+        }
+    }
+
+    /// Its client leaves. An ordered stop of the core would wait for it.
+    fn leaves(&self, core: &Core) {
+        self.goes.store(true, Ordering::SeqCst);
+        assert!(core.service().accounts.folders.wait_idle(BOUND));
+        self.goes.store(false, Ordering::SeqCst);
+    }
+}
+
+/// An idle agent on this account that comes back by itself after these stops.
+async fn idle_role(
+    core: &Core,
+    owner: &mut Client,
+    (project, account): (&str, &Account),
+    key: &str,
+    after: &[&str],
+) -> Role {
+    let (started, launch) = core
+        .launch(owner, project, &account.id, key, "worker")
+        .await;
+    let terminal = started["terminal"].clone();
+    let mut peer = verified_claude(core, &terminal, &launch, false).await;
+    idle(core, &mut peer, &terminal, &launch).await;
+    let role = Role {
+        id: started["role"]["id"].clone(),
+        terminal,
+        launch,
+        peer,
+    };
+    allow(owner, &role, "ade", after, 0).await;
+    role
+}
+
+/// The next agent that the core brings back: which one of `roles`, and its new generation.
+async fn comes_back(core: &Core, roles: &[Role]) -> (usize, Role) {
+    let launch = last_launch(core);
+    let known = roles.iter().position(|role| {
+        let resumed = launch.args.iter().any(|arg| arg == "--resume");
+        resumed && role.launch.session == launch.session
+    });
+    let known = known.expect("a session that ran before");
+    let mut terminal = roles[known].terminal.clone();
+    terminal["generation"] = json!(terminal["generation"].as_u64().unwrap() + 1);
+    let peer = verified_claude(core, &terminal, &launch, true).await;
+    let role = Role {
+        id: roles[known].id.clone(),
+        terminal,
+        launch,
+        peer,
+    };
+    (known, role)
+}
+
+/// A field of the recovery of this role that is open.
+fn recovery<T: rusqlite::types::FromSql>(core: &Core, role: &Role, field: &str) -> Option<T> {
+    let open =
+        format!("SELECT {field} FROM recovery_episodes WHERE role_id = ?1 AND closed_at IS NULL");
+    let id = role.id.as_str();
+    core.db().query_row(&open, [id], |row| row.get(0)).ok()?
+}
+
+async fn waits_with(core: &Core, role: &Role, reason: &str) {
+    wait("the recovery to wait", || {
+        (recovery::<String>(core, role, "wait_reason")? == reason).then_some(())
+    })
+    .await;
+}
+
+/// Numbers of ten minutes ago, which show no room by themselves.
+fn old_figures(db: &Connection, account: &Account, reset: i64) {
+    figures(db, account, reset, 10 * MINUTE);
+}
+
+fn figures(db: &Connection, account: &Account, reset: i64, ago: i64) {
+    let read_at = now() - ago;
+    let reading = json!({
+        "source": "claude_usage_control", "read_at": timestamp(read_at), "verdict": "room",
+        "windows": [{"name": "five_hour", "used_percent": 20, "resets_at": timestamp(reset),
+                     "window_minutes": 300, "reached": false}],
+    });
+    let saved = db.execute(
+        "UPDATE account_readings SET reading = ?2, read_at = ?3 WHERE account_id = ?1",
+        params![account.id, reading.to_string(), read_at],
+    );
+    assert_eq!(saved.unwrap(), 1);
+}
+
+/// The core stops, `change` is saved, and the core starts again.
+async fn restarts_after(core: &mut Core, change: impl FnOnce(&Connection)) -> Client {
+    let saved = core.db().path().unwrap().to_owned();
+    stop_core(core);
+    change(&Connection::open(saved).unwrap());
+    let bin = core.root.path().canonicalize().unwrap().join("bin");
+    let settings = core.program_files.as_deref();
+    let next = core.machine.another_instance();
+    let (service, thread) = Core::serve(next, &bin, settings, false, None);
+    core.service = service;
+    core.thread = Some(thread);
+    core.owner().await
+}
+
+/// Event: an update of Claude Code has renamed the field with the time, and adehq is restarted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agents_go_on_after_a_restart_by_numbers_without_a_time() {
+    if !has_a_probe() {
+        return;
+    }
+    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    let reset = now() + 60 * MINUTE;
+    let client = Stays::install(&mut core, (30, reset), Told::Undated);
+    let on = (pair.project.as_str(), &pair.first);
+    let mut roles = Vec::new();
+    for key in ["one", "two"] {
+        roles.push(idle_role(&core, &mut owner, on, key, &["reboot"]).await);
+    }
+    let change = |db: &Connection| old_figures(db, &pair.first, reset);
+    let mut owner = restarts_after(&mut core, change).await;
+    let before = stored(&core, &pair.first)["read_at"].clone();
+
+    // The client is still in the folder when the second one starts.
+    let one = comes_back(&core, &roles).await;
+    let other = comes_back(&core, &roles).await;
+    assert_ne!(one.0, other.0);
+    assert_eq!(client.asked.load(Ordering::SeqCst), 1);
+
+    // Nothing of the answer is stored, and it lets nobody else start.
+    let after = stored(&core, &pair.first);
+    assert_eq!(after["read_at"], before);
+    assert_eq!(after["windows"][0]["used_percent"].as_f64(), Some(20.0));
+    let start = json!({
+        "project_id": pair.project, "role": {"key": "new", "title": "new"},
+        "client": "claude_code", "account_id": pair.first.id, "cwd": {"kind": "project"},
+        "control": {"set": "worker"},
+    });
+    let refused = owner.mutation("agent.start", start, Uuid::now_v7()).await;
+    let reason = &refused["error"]["details"]["reason"];
+    assert_eq!(reason, "vendor_limit_unknown", "{refused}");
+    assert_no_launch(&core);
+    client.leaves(&core);
+}
+
+/// Event: one agent came to its limit and another one was stopped at the ceiling of its account
+/// while the recovery of the last restart still watched them, and adehq is restarted again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_brings_back_no_agent_that_waited_at_a_bound() {
+    if !has_a_probe() {
+        return;
+    }
+    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    let reset = now() + 60 * MINUTE;
+    let client = Stays::install(&mut core, (30, reset), Told::Undated);
+    let (first, second) = (
+        (pair.project.as_str(), &pair.first),
+        (pair.project.as_str(), &pair.second),
+    );
+    let after = &["reboot", "reset"];
+    let roles = [
+        idle_role(&core, &mut owner, first, "limited", after).await,
+        idle_role(&core, &mut owner, first, "works", after).await,
+        idle_role(&core, &mut owner, second, "stopped", after).await,
+    ];
+    under_lock(&core, || {
+        pair.first.reading(&core, 20, reset);
+        pair.second.reading(&core, 20, reset);
+    });
+    core.restart();
+    let _owner = core.owner().await;
+    let mut up = Vec::new();
+    for _ in &roles {
+        up.push(comes_back(&core, &roles).await);
+    }
+    up.sort_by_key(|(known, _)| *known);
+    let mut up: Vec<Role> = up.into_iter().map(|(_, role)| role).collect();
+    for role in &up {
+        wait("the watch of the recovery", || {
+            (recovery::<String>(&core, role, "state")? == "watching").then_some(())
+        })
+        .await;
+    }
+
+    let [limited, works, stopped] = &mut up[..] else {
+        panic!("three agents");
+    };
+    let prompt = json!({"prompt": "Fix the build"});
+    limited.reports("UserPromptSubmit", prompt).await;
+    let cut = json!({"error": "rate_limit"});
+    limited.reports("StopFailure", cut).await;
+    wait("the limit", || {
+        (limited.state(&core) == "at_limit").then_some(())
+    })
+    .await;
+    for role in [works, stopped] {
+        idle(&core, &mut role.peer, &role.terminal, &role.launch).await;
+    }
+    under_lock(&core, || {
+        let bound = "UPDATE accounts SET limit_ceiling_percent = 50 WHERE id = ?1";
+        assert_eq!(core.db().execute(bound, [&pair.second.id]).unwrap(), 1);
+        pair.second.reading(&core, 60, reset);
+    });
+    check_gates(&core, &pair.project);
+    wait("the stop at the ceiling", || {
+        let runs = terminal_generation(&core, &up[2].terminal, 2).is_some();
+        (!runs).then_some(())
+    })
+    .await;
+
+    client.leaves(&core);
+    // The person has taken the ceiling away meanwhile, and every recovery looks at once.
+    let _owner = restarts_after(&mut core, |db| {
+        old_figures(db, &pair.first, reset);
+        old_figures(db, &pair.second, reset);
+        let none = "UPDATE accounts SET limit_ceiling_percent = NULL";
+        db.execute(none, []).unwrap();
+        let due = "UPDATE recovery_episodes SET due_at = 0 WHERE state = 'waiting'";
+        db.execute(due, []).unwrap();
+    })
+    .await;
+    let (known, _role) = comes_back(&core, &up).await;
+    assert_eq!(known, 1);
+    for role in [&up[0], &up[2]] {
+        waits_with(&core, role, "reading").await;
+        // The recovery is still the one of the first restart.
+        assert_eq!(
+            recovery::<String>(&core, role, "cause").as_deref(),
+            Some("reboot")
+        );
+    }
+    assert_no_launch(&core);
+    client.leaves(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_window_without_a_time_makes_an_agent_wait_for_its_reset() {
+    if !has_a_probe() {
+        return;
+    }
+    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    let reset = now() + 60 * MINUTE;
+    let client = Stays::install(&mut core, (100, reset), Told::Undated);
+    let on = (pair.project.as_str(), &pair.first);
+    let role = idle_role(&core, &mut owner, on, "worker", &["reboot"]).await;
+    let change = |db: &Connection| old_figures(db, &pair.first, reset);
+    let _owner = restarts_after(&mut core, change).await;
+    waits_with(&core, &role, "limit").await;
+    assert_eq!(recovery(&core, &role, "wait_due_at"), Some(reset));
+    assert_no_launch(&core);
+    client.leaves(&core);
+}
+
+/// An agent in adehq's dialogue gets the line only once its session is proved, and the account is
+/// looked at again for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_in_the_dialogue_that_goes_on_this_way_gets_its_line() {
+    if !has_a_probe() {
+        return;
+    }
+    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let reset = now() + 60 * MINUTE;
+    let client = Stays::install(&mut core, (30, reset), Told::Undated);
+    let args = json!({
+        "project_id": pair.project, "client": "claude_code", "managed": true,
+        "role": {"key": "dev", "title": "dev"}, "cwd": {"kind": "project"},
+        "control": {"set": "worker"},
+    });
+    let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    let started = ok(&response).clone();
+    let launch = dialogue.launch();
+    assert_home(&launch, &pair.first);
+    let terminal = started["terminal"].clone();
+    let peer = verified_claude(&core, &terminal, &launch, false).await;
+    let mut role = Role {
+        id: started["role"]["id"].clone(),
+        terminal,
+        launch,
+        peer,
+    };
+    allow(&mut owner, &role, "ade", &["reboot"], 0).await;
+    let prompt = json!({"prompt": "Fix the build"});
+    role.reports("UserPromptSubmit", prompt).await;
+    wait("the turn", || {
+        (role.state(&core) == "running").then_some(())
+    })
+    .await;
+
+    let change = |db: &Connection| old_figures(db, &pair.first, reset);
+    let _owner = restarts_after(&mut core, change).await;
+    let next = dialogue.launch();
+    assert_resume(&next, &pair.first, &role.launch);
+    role.terminal["generation"] = json!(2);
+    let _peer = verified_claude(&core, &role.terminal, &next, true).await;
+    decided(&core, &role, &["delivered"]).await;
+    assert_eq!(dialogue.told(), 1);
+    client.leaves(&core);
+}
+
+/// Events: the service gives new numbers, or it gives none and the client repeats its copy. After a
+/// copy of a minute ago the client is held in the folder, after one of four minutes ago it leaves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_answer_brings_every_agent_of_an_account_back() {
+    if !has_a_probe() {
+        return;
+    }
+    let events = [
+        (10 * MINUTE, 0),
+        (3 * MINUTE, MINUTE),
+        (3 * MINUTE, 4 * MINUTE),
+    ];
+    for (stored_ago, told_ago) in events {
+        let (mut core, _vendor, mut owner, pair) = fixture().await;
+        let reset = now() + 60 * MINUTE;
+        let client = Stays::install(&mut core, (30, reset), Told::Ago(told_ago));
+        let on = (pair.project.as_str(), &pair.first);
+        let mut roles = Vec::new();
+        for key in ["one", "two", "three"] {
+            roles.push(idle_role(&core, &mut owner, on, key, &["reboot"]).await);
+        }
+        let change = |db: &Connection| figures(db, &pair.first, reset, stored_ago);
+        let _owner = restarts_after(&mut core, change).await;
+        let mut back = Vec::new();
+        for _ in &roles {
+            back.push(comes_back(&core, &roles).await.0);
+        }
+        back.sort_unstable();
+        assert_eq!(back, [0, 1, 2], "numbers of {told_ago} ms ago");
+        let asked = [&client.asked, &client.status].map(|count| count.load(Ordering::SeqCst));
+        assert_eq!(asked, [1, 0], "numbers of {told_ago} ms ago");
+        client.leaves(&core);
+    }
+}
+
+/// Events: while adehq was down, the person has given the account a key of its own, another
+/// provider, or a sign-in without a plan. The numbers of the plan still show room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_whose_account_would_now_pay_does_not_come_back() {
+    if !has_a_probe() {
+        return;
+    }
+    let key = r#"{"apiKeyHelper": "fixture-helper"}"#;
+    let provider = r#"{"env": {"CLAUDE_CODE_USE_BEDROCK": "1"}}"#;
+    let events = [
+        (Some(key), Told::Ago(0), "billing_route"),
+        (Some(provider), Told::Ago(0), "billing_route"),
+        (None, Told::Nobody, "sign_in"),
+    ];
+    for (settings, told, reason) in events {
+        let (mut core, _vendor, mut owner, pair) = fixture().await;
+        let reset = now() + 60 * MINUTE;
+        let client = Stays::install(&mut core, (30, reset), told);
+        let on = (pair.project.as_str(), &pair.first);
+        let role = idle_role(&core, &mut owner, on, "worker", &["reboot"]).await;
+        let _owner = restarts_after(&mut core, |db| {
+            figures(db, &pair.first, reset, 3 * MINUTE);
+            if let Some(settings) = settings {
+                fs::write(pair.first.home.join("settings.json"), settings).unwrap();
+            }
+        })
+        .await;
+        let ended = wait("the end of the recovery", || {
+            let ended =
+                "SELECT reason FROM recovery_episodes WHERE role_id = ?1 AND state = 'failed'";
+            let id = role.id.as_str();
+            (core
+                .db()
+                .query_row(ended, [id], |row| row.get::<_, String>(0)))
+            .ok()
+        })
+        .await;
+        assert_eq!(ended, reason);
+        assert_no_launch(&core);
+        client.leaves(&core);
+    }
+}
+
+/// Event: the client is slow, and meanwhile the person starts an agent on another account and stops
+/// the one that adehq is bringing back. The question holds up neither.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_person_starts_and_stops_agents_while_the_client_is_asked() {
+    if !has_a_probe() {
+        return;
+    }
+    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    let reset = now() + 60 * MINUTE;
+    let client = Stays::install(&mut core, (30, reset), Told::Ago(0));
+    let on = (pair.project.as_str(), &pair.first);
+    let role = idle_role(&core, &mut owner, on, "worker", &["reboot"]).await;
+    client.silent.store(true, Ordering::SeqCst);
+    let change = |db: &Connection| old_figures(db, &pair.first, reset);
+    let mut owner = restarts_after(&mut core, change).await;
+    wait("the question", || {
+        (client.asked.load(Ordering::SeqCst) == 1).then_some(())
+    })
+    .await;
+    let attempt = core
+        .service()
+        .pty
+        .park_attempt_of(role.id.as_str().unwrap());
+
+    // The core waits for the client for fifteen seconds.
+    let person = tokio::time::timeout(BOUND, async {
+        let (project, account) = (&pair.project, &pair.second.id);
+        core.launch(&mut owner, project, account, "new", "worker")
+            .await;
+        let stop = json!({"role_id": role.id, "expect_generation": 1, "grace_ms": 0});
+        ok(&owner.mutation("agent.stop", stop, Uuid::now_v7()).await);
+    })
+    .await;
+    // Before anything can fail: the core cannot stop while its client is silent.
+    client.silent.store(false, Ordering::SeqCst);
+    let over = attempt.parks_within(BOUND);
+    attempt.open();
+    assert!(person.is_ok(), "the person waited for the client");
+    assert!(over, "waiting for the end of the attempt");
+    assert_no_launch(&core);
+    let state = "SELECT state FROM recovery_episodes WHERE role_id = ?1";
+    let state: String = core
+        .db()
+        .query_row(state, [role.id.as_str()], |row| row.get(0))
+        .unwrap();
+    assert_eq!(state, "cancelled");
+    client.leaves(&core);
+}
+
+/// Event: the person moves an agent to another account whose client is slow, and meanwhile starts
+/// one agent and stops the one that moves. The question holds up neither, and the stop wins.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_person_starts_and_stops_agents_while_a_relaunch_asks() {
+    if !has_a_probe() {
+        return;
+    }
+    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    let reset = now() + 60 * MINUTE;
+    let client = Stays::install(&mut core, (30, reset), Told::Ago(0));
+    let project = core.project("without-a-plan");
+    let on = (project.as_str(), &pair.first);
+    let role = idle_role(&core, &mut owner, on, "worker", &[]).await;
+    under_lock(&core, || old_figures(&core.db(), &pair.second, reset));
+    client.silent.store(true, Ordering::SeqCst);
+    let args = json!({"role_id": role.id, "expect_generation": 1, "grace_ms": 0,
+                      "session": "resume", "account_id": pair.second.id});
+    let mut other = core.owner().await;
+    let press =
+        tokio::spawn(async move { other.mutation("agent.relaunch", args, Uuid::now_v7()).await });
+    wait("the question", || {
+        (client.asked.load(Ordering::SeqCst) == 1).then_some(())
+    })
+    .await;
+
+    let person = tokio::time::timeout(BOUND, async {
+        core.launch(&mut owner, &project, &pair.first.id, "new", "worker")
+            .await;
+        let stop = json!({"role_id": role.id, "expect_generation": 1, "grace_ms": 0});
+        ok(&owner.mutation("agent.stop", stop, Uuid::now_v7()).await);
+    })
+    .await;
+    // Before anything can fail: the core cannot stop while its client is silent.
+    client.silent.store(false, Ordering::SeqCst);
+    let response = press.await.unwrap();
+    assert!(person.is_ok(), "the person waited for the client");
+    assert_eq!(response["error"]["code"], "interrupted", "{response}");
+    assert_no_launch(&core);
+    client.leaves(&core);
+}
+
+/// Event: the process of one agent crashes while another one stands idle at its prompt on the same
+/// account, and nobody has given new numbers for ten minutes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_crashed_beside_an_idle_one_goes_on_after_one_question() {
+    if !has_a_probe() {
+        return;
+    }
+    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    let reset = now() + 60 * MINUTE;
+    let client = Stays::install(&mut core, (30, reset), Told::Ago(0));
+    let on = (pair.project.as_str(), &pair.first);
+    let _idle = idle_role(&core, &mut owner, on, "idle", &[]).await;
+    let crashed = idle_role(&core, &mut owner, on, "crashed", &["crash"]).await;
+    under_lock(&core, || old_figures(&core.db(), &pair.first, reset));
+    let terminal = crashed.terminal["id"].as_str().unwrap();
+    core.service().pty.test_type(terminal, b"exit\r");
+
+    comes_back(&core, &[crashed]).await;
+    assert_eq!(client.asked.load(Ordering::SeqCst), 1);
+    client.leaves(&core);
+}

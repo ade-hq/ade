@@ -143,9 +143,13 @@ pub(crate) fn capture(
     Ok(list)
 }
 
+fn waits(adapter: &crate::agents::claude::Generation) -> bool {
+    adapter.binding.state == AdapterState::WaitingInput || adapter.carried().is_some()
+}
+
 /// The agent has waited for its person since the last write to its tab.
 fn waiting_since(adapter: &crate::agents::claude::Generation, last_write: Option<i64>) -> bool {
-    adapter.binding.state == AdapterState::WaitingInput
+    waits(adapter)
         && last_write.is_some_and(|write| {
             parse_limit_timestamp(&adapter.binding.state_since).is_some_and(|since| since >= write)
         })
@@ -160,7 +164,7 @@ impl crate::pty::Running {
         adapter.confirmed_idle(last_write)
             || self.turn_ended(last_write, &adapter.binding.session)
             || adapter.quiet_since_limit(last_write)
-            || adapter.binding.state == AdapterState::WaitingInput && last_write.is_none()
+            || waits(adapter) && last_write.is_none()
     }
 
     /// Whether a stop now cuts off no work.

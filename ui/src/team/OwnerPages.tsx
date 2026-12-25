@@ -18,6 +18,7 @@ import type {
   Owner_pages_proposal as Proposal,
 } from "../ipc/wire.generated";
 import { ownerSections, type AgentSection } from "../navigation";
+import { recoveryStatus } from "../core/RoleRecovery";
 import { roleStateLabel } from "../core/RoleTabHeader";
 import { headlineNotes, headlineRun } from "../overview/CiCard";
 import { strings } from "../strings";
@@ -615,7 +616,7 @@ function ProjectStatus(props: {
                     : (text.states[role.state] ?? role.state)
                 }
               >
-                {(tab) => roleStateLabel(tab())}
+                {(tab) => roleStateLabel(tab(), role.recovery)}
               </Show>
             </span>
           </p>
@@ -712,14 +713,8 @@ function ProjectStatus(props: {
                     <article class="owner-page-card">
                       <h3>{role.title}</h3>
                       <p class="owner-pages-meta">
-                        {role.recovery?.authority}{" "}
-                        <span>{role.recovery?.state}</span>
+                        {recoveryStatus(role.recovery)}
                       </p>
-                      <Show when={role.recovery?.next_check_at}>
-                        {(at) => (
-                          <time datetime={at()}>{ownerPageDate(at())}</time>
-                        )}
-                      </Show>
                     </article>
                   )}
                 </For>

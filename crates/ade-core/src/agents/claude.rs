@@ -1,5 +1,6 @@
 //! Claude Code launch and observations (adapters.md §§3–7).
 
+mod carried_limit;
 pub mod carry;
 mod launch;
 mod limit_stop;
@@ -14,6 +15,7 @@ pub use super::qwen::Effect as QwenEffect;
 
 pub use launch::{LaunchAccount, LaunchPlan, LaunchRequest, MIN_VERSION};
 pub mod compaction;
+pub(crate) use carried_limit::CarriedLimit;
 #[cfg(test)]
 pub(in crate::agents) use launch::layers_in;
 pub(crate) use launch::{
@@ -232,6 +234,9 @@ pub struct Generation {
     /// stops at the end of a turn have a gate, in `binding.gate_stop`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) removed_from_plan: bool,
+    /// A person stopped this generation while it ran or was on its way to another account.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) stopped_by_person: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) compaction_hooks: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -331,6 +336,9 @@ pub struct Generation {
     /// What the core cut when it ended this generation for another account.
     #[serde(default, skip_serializing_if = "Cut::nothing")]
     pub(crate) cut: Cut,
+    /// Claude Code: the limit that this launch still stands at, from the generation before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) carried_limit: Option<CarriedLimit>,
     /// The state the generation ended in; `None` when an older core ended it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) ended_in: Option<AdapterState>,
@@ -378,6 +386,7 @@ impl Generation {
             generation,
             failback_plan: None,
             removed_from_plan: false,
+            stopped_by_person: false,
             confirmation: None,
             compaction_hooks: false,
             compaction_observed_at: None,
@@ -416,6 +425,7 @@ impl Generation {
             quota_mark: None,
             limit_stop: None,
             cut: Cut::default(),
+            carried_limit: None,
             ended_in: None,
             continuation: None,
             session_model: None,
@@ -638,6 +648,7 @@ impl Generation {
                     },
                     at,
                 );
+                self.takes_up_limit(at);
                 return true;
             }
         } else {

@@ -132,6 +132,7 @@ describe("the keys under an agent's question (ADE-722)", () => {
       start_unconfirmed: false,
       resumed_idle: false,
       limit_reset: false,
+      unread: false,
     };
     for (const [reason, stand] of Object.entries(stands))
       expect(

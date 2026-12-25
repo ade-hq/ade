@@ -47,26 +47,27 @@ pub(crate) struct Notice {
     pub(crate) event_index: usize,
 }
 
-/// What the one who was asked hears when somebody else answered (tasks.md 3.6).
+/// A notice of something that has no journal row of its own: somebody else answered a question
+/// (tasks.md 3.6), or the person started a worker again (2.4).
 #[derive(Debug)]
-pub struct AnsweredNotice {
+pub struct PlainNotice {
     pub(crate) project_id: String,
     pub(crate) task_id: String,
     pub(crate) at: Millis,
     pub(crate) notice: Notice,
 }
 
-pub(in crate::store) fn put_answered(
+pub(in crate::store) fn put_plain_notice(
     connection: &Connection,
-    answered: &AnsweredNotice,
+    plain: &PlainNotice,
 ) -> Result<(), StoreError> {
     put_notice(
         connection,
-        &answered.project_id,
-        &answered.task_id,
-        answered.at,
+        &plain.project_id,
+        &plain.task_id,
+        plain.at,
         None,
-        &answered.notice,
+        &plain.notice,
     )
 }
 
@@ -157,9 +158,21 @@ pub(in crate::store) fn apply(
                         at
                     ],
                 )?;
+                // A session that is resumed at its limit has not begun anew: the same stop stands,
+                // with its time, and nobody hears of it again (tasks.md 2.4). A person's stop stands
+                // until the new process runs: a start that fails has not ended it.
                 connection.execute(
-                    "UPDATE task_assignments SET worker_ended = NULL WHERE id = ?1",
-                    [id],
+                    "UPDATE task_assignments SET worker_ended = NULL
+                     WHERE id = ?1
+                         AND ifnull(json_extract(worker_ended, '$.reason'), '') <> 'stopped_by_person'
+                         AND NOT (
+                         ifnull(json_extract(worker_ended, '$.reason'), '')
+                             IN ('at_limit', 'limit_reset')
+                         AND EXISTS (
+                             SELECT 1 FROM generations WHERE terminal_id = ?2 AND n = ?3
+                                 AND json_type(launch, '$.adapter.carried_limit') = 'object'
+                         ))",
+                    params![id, generation.terminal_id, integer(generation.generation)?],
                 )?;
             }
             TaskWrite::Reassign(id, to, at) => {
@@ -487,14 +500,16 @@ pub(in crate::store) fn remove_holders(
     project: Option<&str>,
     role: Option<&str>,
     by: Option<&TaskHolder>,
+    by_person: bool,
     at: Millis,
 ) -> Result<(), StoreError> {
     use crate::wire::tasks::TaskAssignmentEndReason;
     super::dispatch_queue::withdraw_removed(connection, project, role, at)?;
     let rows = read_many(
         connection,
-        "SELECT a.id, a.task_id, t.project_id, t.key FROM task_assignments a
-         JOIN tasks t ON t.id = a.task_id WHERE a.ended_at IS NULL
+        "SELECT a.id, a.task_id, t.project_id, t.key, a.purpose, r.key AS role
+         FROM task_assignments a JOIN tasks t ON t.id = a.task_id
+         LEFT JOIN roles r ON r.id = a.role_id WHERE a.ended_at IS NULL
            AND ((?1 IS NOT NULL AND t.project_id = ?1) OR a.role_id = ?2)
          ORDER BY a.started_at, a.id",
         params![project, role],
@@ -504,12 +519,14 @@ pub(in crate::store) fn remove_holders(
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
+                from_text::<TaskPurpose>(row, "purpose")?,
+                row.get::<_, Option<String>>("role")?,
             ))
         },
     )?;
     let mut holder_notices = Vec::new();
     let mut dispatcher_notices = Vec::new();
-    for (id, task, project, key) in rows {
+    for (id, task, project, key, purpose, removed) in rows {
         let chain = read_many(
             connection,
             "WITH RECURSIVE chain(id, depth) AS (
@@ -562,9 +579,9 @@ pub(in crate::store) fn remove_holders(
                 &assignment,
                 None,
             )?;
-            let notice = |recipient| Notice {
+            let notice = |recipient, text| Notice {
                 to: Some(recipient),
-                text: format!("{key}: {result}"),
+                text,
                 event_index: 0,
                 data: TaskNotice {
                     event: TaskNoticeEvent::Withdrawn,
@@ -579,9 +596,29 @@ pub(in crate::store) fn remove_holders(
                     run: None,
                 },
             };
-            holder_notices.push((project.clone(), task.clone(), n, notice(receiver)));
+            let plain = format!("{key}: {result}");
+            let told = match &removed {
+                Some(removed) if by_person && depth == 0 => {
+                    let work = if purpose == TaskPurpose::Review {
+                        "review"
+                    } else {
+                        "work"
+                    };
+                    format!(
+                        "{key}: the {work} by {removed} ended. The person removed it.\n\
+                         Look: ade task show {key}"
+                    )
+                }
+                _ => plain.clone(),
+            };
+            holder_notices.push((project.clone(), task.clone(), n, notice(receiver, plain)));
             if let Some(dispatcher) = dispatcher {
-                dispatcher_notices.push((project.clone(), task.clone(), n, notice(dispatcher)));
+                dispatcher_notices.push((
+                    project.clone(),
+                    task.clone(),
+                    n,
+                    notice(dispatcher, told),
+                ));
             }
         }
     }
@@ -798,6 +835,7 @@ fn exited(at: Millis, goes_on: bool) -> TaskWorkerEnded {
         gate: None,
         goes_on: goes_on.then_some(true),
         wait_over: None,
+        at_limit: None,
         error: None,
     }
 }

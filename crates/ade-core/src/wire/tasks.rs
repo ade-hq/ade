@@ -206,7 +206,8 @@ wire_enum!(TaskWorkerEndedReason {
     TurnFailed,
     Refused,
     GateStop,
-    AccountRemoved
+    AccountRemoved,
+    StoppedByPerson
 });
 
 wire_enum!(TaskWorkerEndedEvidence {
@@ -240,8 +241,12 @@ pub struct TaskWorkerEnded {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goes_on: Option<bool>,
     /// `no_account`: the hold or the overload that it waited for is over, and nobody goes on.
+    /// `at_limit`: the reset was due, nothing proves it, and the agent did not go on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_over: Option<bool>,
+    /// `stopped_by_person`: the agent stood at its usage limit then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_limit: Option<bool>,
     /// The client's own code of a failed turn, never its message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -782,6 +787,7 @@ wire_enum!(TaskNoticeEvent {
     Verdict,
     Withdrawn,
     WorkerStopped,
+    WorkerStarted,
     WorkerWarning,
     Unanswered,
     Unread,

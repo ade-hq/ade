@@ -2476,6 +2476,8 @@ export const en = {
     resumedIdle: (role: string) =>
       `${role}: session resumed, write to the agent`,
     limitReset: (role: string) => `${role}: limit reset, write to the agent`,
+    idleUnread: (role: string, count: number) =>
+      `${role}: unread messages: ${numbers.format(count)}. Write to the agent so that it goes on`,
     /** Why adehq did not restart the agent by itself (docs/contracts/recovery.md). */
     restartObstacle: {
       off: "restart after a limit reset is off in the role's settings",
@@ -2883,6 +2885,8 @@ export const en = {
       needsApproval: "waits for your permission",
       limit: "limit used up",
       limitUntil: (time: string) => `limit used up until ${time}`,
+      limitDue: (time: string) =>
+        `the limit was due to reset (${time}), the agent did not go on`,
       limitReset: "the limit has reset, but the agent did not go on",
       noAccount: "limit used up, no other account",
       noAccountUntil: (time: string) => `no free account until ${time}`,
@@ -2899,6 +2903,8 @@ export const en = {
       goesOnAfter: (bound: string, time: string | null) =>
         `${bound}, goes on by itself after ${time ?? "the reset"}`,
       accountRemoved: "its account was taken out of the project's plan",
+      byPerson: "stopped by you",
+      byPersonAtLimit: "stopped by you, the limit was used up",
       resumedIdle: "session resumed, but the agent did not go on",
       startUnconfirmed: "start not confirmed",
       signedOut: "the account needs a new sign-in",
@@ -4428,6 +4434,7 @@ export const en = {
         start_unconfirmed: "start not confirmed",
         resumed_idle: "session resumed, needs a message",
         limit_reset: "limit reset, needs a message",
+        unread: "has unread messages",
       },
     },
     badge: {
@@ -6730,6 +6737,9 @@ export const en = {
     /** ADE-664: under an account in the wizard. */
     signInLeft: "One step left: sign in.",
     checkSignIn: "Check sign-in",
+    /** ADE-749: the check came back with the time of the one before. */
+    noNewAnswer:
+      "Claude Code has not given a new answer yet. Check again in a minute.",
     openingSignIn: "Opening the sign-in terminal",
     checkingSignIn: "Checking sign-in",
     signInOnHost: "Sign-in runs on the computer where adehq is running.",
@@ -7566,6 +7576,27 @@ export const en = {
         session_open: "until the conversation ends in the project terminal",
       } as Record<string, string>,
       waitingFor: (reason: string) => `Waiting ${reason}`,
+      /** In place of a stopped agent's state (ADE-750). */
+      comesBack: {
+        starting: "adehq is starting the agent again",
+        next: (at: string) =>
+          `adehq will start the agent again, next try: ${moment(at)}`,
+        /** The time of the next try has come. */
+        later: "adehq will start the agent again",
+        /** The same beside the agent's mark in the list of projects. */
+        short: "adehq will start it again",
+        failed: "The agent could not be started again",
+        because: (reason: string) => `Reason: ${reason}.`,
+        /** What only the person can do, by the reason. */
+        act: {
+          project_paused: "Lift the project's pause.",
+          invalid_pick_policy: "Fix the model selection rules.",
+          session_open: "Close this conversation in the project terminal.",
+          sign_in: "Sign in to the account.",
+        } as Record<string, string>,
+        /** `button` is the name of the tab's own button. */
+        press: (button: string) => `Press ${button}.`,
+      },
       nextCheck: (at: string) => `next check ${moment(at)}`,
       causes: {
         reboot: "after a reboot",

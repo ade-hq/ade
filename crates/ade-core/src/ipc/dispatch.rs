@@ -866,6 +866,7 @@ impl Service {
         let create_project = call.create_project;
         let tasks = call.tasks;
         let window_close = call.features.window_close;
+        let unread_wait = call.features.unread_wait;
         let worktree_cleanup = call.features.worktree_cleanup;
         if crate::wire::project_run::OPS.contains(&op) && !call.features.project_run {
             return Err(unsupported(op));
@@ -1169,6 +1170,7 @@ impl Service {
                                 create_project,
                                 window_close,
                                 profile_recovery,
+                                unread_wait,
                             ),
                         )
                         .map_err(|_| internal())?,
@@ -1522,7 +1524,7 @@ impl Service {
                     )?);
                 }
                 for terminal in &mut list.terminals {
-                    terminal.filter_features(agents, accounts, window_close);
+                    terminal.filter_features((agents, accounts, window_close, unread_wait));
                 }
                 object(list)
             }
@@ -1565,9 +1567,7 @@ impl Service {
                 self,
                 self.store_handle().ok_or_else(internal)?.as_ref(),
                 &call.args,
-                agents,
-                accounts,
-                window_close,
+                (agents, accounts, window_close, unread_wait),
             )?),
             Request::TerminalWait(call) => {
                 return TerminalWait::prepare(self, &call.args, caller)

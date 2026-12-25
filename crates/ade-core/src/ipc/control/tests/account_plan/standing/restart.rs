@@ -204,7 +204,7 @@ async fn held_back(
     wait
 }
 
-fn ended(core: &Core, role: &Role, generation: i64) -> Option<String> {
+pub(super) fn ended(core: &Core, role: &Role, generation: i64) -> Option<String> {
     core.db()
         .query_row(
             "SELECT end_reason FROM generations WHERE terminal_id = ?1 AND n = ?2",

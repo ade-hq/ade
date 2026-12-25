@@ -394,7 +394,7 @@ async fn an_end_that_keeps_moving_brings_a_try_every_quarter_of_an_hour() {
 }
 
 /// What the live session on this account said before its window was over. It says nothing new until
-/// its next turn, and the core does not ask beside it.
+/// its next turn, and nobody answers here when the core asks beside it.
 fn unread(core: &Core, account: &Account) {
     account.reading_at(core, 94, now() - 1, now() - 10 * MINUTE);
 }

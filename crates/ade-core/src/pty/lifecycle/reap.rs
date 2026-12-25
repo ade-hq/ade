@@ -230,7 +230,14 @@ impl Manager {
             let _pass = policy.pass(service)?;
             let Some(id) = &role.terminal_id else {
                 if !dry_run {
-                    self.finish_role_removal(service, &mut store, role, None, policy.by, None)?;
+                    self.finish_role_removal(
+                        service,
+                        &mut store,
+                        role,
+                        None,
+                        (policy.by, false),
+                        None,
+                    )?;
                 }
                 return Ok(Reaped::Done(StopOutcome::AlreadyExited));
             };
@@ -301,7 +308,7 @@ impl Manager {
             &mut store,
             role,
             Some((&session, row)),
-            policy.by,
+            (policy.by, false),
             None,
         )?;
         Ok(Reaped::Done(outcome))

@@ -321,6 +321,10 @@ impl Manager {
             ..reset
         });
         asked.obstacle = self.obstacle(terminal, generation);
+        asked.limit_of = self.limit_of(terminal, generation);
+        let open_wait = process.open_wait.lock().expect("open wait poisoned");
+        asked.unwoken = open_wait.unwoken.idle();
+        drop(open_wait);
         asked
     }
 
@@ -419,7 +423,9 @@ pub(super) fn tick(
             .claude_generation(&session.id, process.generation)
             .ok()??;
         if adapter.binding.session.verification != AdapterVerification::Verified
-            || adapter.binding.state != AdapterState::WaitingInput
+            // A letter wakes a dialogue that was resumed at its limit, as any resumed one.
+            || (adapter.binding.state != AdapterState::WaitingInput
+                && adapter.carried().is_none())
             || adapter.continuation == Some(Choice::AfterProof)
                 && service
                     .recovery

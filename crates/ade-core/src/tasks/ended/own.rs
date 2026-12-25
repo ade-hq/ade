@@ -1,14 +1,17 @@
 //! The stops that the core makes itself (tasks.md 2.4): the plan's check held the agent, a move of
-//! the core's own lost it, or it ended with the core. Nobody looks at a stopped agent again, so each
-//! is told from here.
+//! the core's own lost it, it ended with the core, or a person stopped it. Nobody looks at a stopped
+//! agent again, so each is told from here.
 use super::*;
 use crate::{
     store::{EndReason, Episode, GenerationRecord},
     supervisor::{duty, now},
-    wire::{accounts::MoveState, agents::AdapterHandoverPhase},
+    wire::{
+        accounts::MoveState,
+        agents::{AdapterHandoverPhase, AdapterState as AgentState},
+    },
 };
 
-/// A stop of the core's own that nothing answers now.
+/// A stop of the core's own that nothing answers now, or a person's.
 struct OwnStop {
     role: String,
     terminal: String,
@@ -20,10 +23,14 @@ struct OwnStop {
     until: Option<Timestamp>,
     /// The agent ended with the core, whose orderly stop left its intent (recovery.md).
     with_core: bool,
+    /// It stood at its limit then.
+    at_limit: bool,
+    by_person: bool,
 }
 
 impl OwnStop {
-    /// `None` while the agent runs or a move answers the stop, and after somebody's order.
+    /// `None` while the agent runs or a move answers the stop, and after the order of anybody but a
+    /// person. Theirs also ends a move and a recovery.
     fn of(
         service: &Service,
         store: &Store,
@@ -47,22 +54,26 @@ impl OwnStop {
         else {
             return Ok(None);
         };
-        if store.running_move(&role)?.is_some()
-            || store.unfinished_handover(&role)?.is_some()
-            || store.return_stop(terminal, row.generation)?.is_some()
-            || store
-                .recovery_mark(terminal, row.generation)?
-                .stop
-                .is_some()
-            || service.pty.restarts(terminal)
-        {
-            return Ok(None);
-        }
         let Some(adapter) = store.claude_generation(terminal, row.generation)? else {
             return Ok(None);
         };
+        let by_person = adapter.stopped_by_person;
+        if !by_person
+            && (store.running_move(&role)?.is_some()
+                || store.unfinished_handover(&role)?.is_some()
+                || store.return_stop(terminal, row.generation)?.is_some()
+                || store
+                    .recovery_mark(terminal, row.generation)?
+                    .stop
+                    .is_some()
+                || service.pty.restarts(terminal))
+        {
+            return Ok(None);
+        }
         let mut with_core = false;
+        let at_limit = adapter.ended_in == Some(AgentState::AtLimit);
         let (reason, evidence, gate, until) = match adapter.binding.gate_stop {
+            _ if by_person => (Reason::StoppedByPerson, ProcessExit, None, None),
             Some(stop) if stop.gate == LimitGateKind::VendorLimit => {
                 (Reason::AtLimit, AdapterState, None, stop.resets_at)
             }
@@ -104,6 +115,8 @@ impl OwnStop {
             gate,
             until: until.filter(|until| millis(until).is_ok_and(|until| until > now())),
             with_core,
+            at_limit,
+            by_person,
         }))
     }
 
@@ -112,7 +125,7 @@ impl OwnStop {
         Ok(Stop {
             until: self.until.clone(),
             gate: self.gate,
-            goes_on: duty::brings_back(store, &self.role, &self.ended)?,
+            goes_on: !self.by_person && duty::brings_back(store, &self.role, &self.ended)?,
             ..Stop::new(self.reason, self.evidence, self.since, at)
         })
     }
@@ -131,20 +144,10 @@ impl OwnStop {
                 && policy.is_some_and(|policy| policy.revision == episode.revision)
         }))
     }
-
-    /// The open work that this very generation stopped with.
-    fn holds(&self, assignment: &TaskAssignment) -> bool {
-        assignment.state == TaskAssignmentState::Open
-            && matches!(assignment.purpose, TaskPurpose::Work | TaskPurpose::Review)
-            && matches!(&assignment.holder, TaskHolder::Role { role_id } if *role_id == self.role)
-            && assignment.generations.last().is_some_and(|last| {
-                last.terminal_id == self.terminal && last.generation == self.ended.n
-            })
-    }
 }
 
-/// Tells whoever gave out the work that the core has stopped this agent, once per stop. It may be
-/// asked at any time after one. `moved`: a move of the core's own may have ended it.
+/// Tells whoever gave out the work that the core or a person has stopped this agent, once per stop.
+/// It may be asked at any time after one. `moved`: a move of the core's own may have ended it.
 pub(crate) fn own_stop(
     service: &Service,
     store: &mut Store,
@@ -161,19 +164,28 @@ pub(crate) fn own_stop(
     {
         let task = chain::find(store, &Caller::Owner, "worker_ended", &id)?;
         let assignments = chain::assignments(store, &task)?;
-        let Some(assignment) = assignments.iter().find(|one| own.holds(one)) else {
+        let Some(assignment) = assignments
+            .iter()
+            .find(|one| held_by(one, &own.role, &own.terminal, own.ended.n))
+        else {
             continue;
         };
         let mut stop = own.stop(store).map_err(|_| internal())?;
-        // Its client, or the core while it ran, was to go on with it, and nobody does now.
+        // The core, while it ran, was to go on with it, and nobody does now. At a limit with a
+        // known reset nothing is told before that (`resets_due`); no time comes for one without.
         let left = own.with_core
             && !stop.goes_on
-            && assignment
-                .worker_ended
-                .as_ref()
-                .is_some_and(|previous| previous.goes_on == Some(true));
+            && assignment.worker_ended.as_ref().is_some_and(|previous| {
+                let undated = previous.until.is_none();
+                match previous.reason {
+                    Reason::AtLimit => undated && (previous.goes_on == Some(true) || own.at_limit),
+                    _ => previous.goes_on == Some(true),
+                }
+            });
         match &assignment.worker_ended {
             Some(previous) if previous.reason == Reason::Exited => {}
+            // It has not run since the person stopped it: a start again has failed.
+            Some(previous) if previous.reason == Reason::StoppedByPerson && !own.by_person => {}
             // Its turn had ended before the core did.
             Some(previous)
                 if own.with_core
@@ -184,7 +196,7 @@ pub(crate) fn own_stop(
                             | Reason::SignedOut
                             | Reason::Refused
                     ) => {}
-            Some(previous) if previous.reason == Reason::NoAccount && !left => {
+            Some(previous) if previous.reason == Reason::NoAccount && !left && !own.by_person => {
                 account_follows(service, store, terminal);
             }
             // The same stop, or a limit that it stood at already: only its client no longer goes on
@@ -194,9 +206,16 @@ pub(crate) fn own_stop(
                     || (previous.reason == Reason::AtLimit
                         && (stop.reason == Reason::GateStop || (own.with_core && !left))) =>
             {
+                stop.wait_over = previous.wait_over == Some(true);
                 follow(service, store, &task, assignment, previous, &stop)?;
             }
-            _ => {
+            previous => {
+                // After its reset the limit is not what it stood at any more.
+                stop.at_limit = own.by_person
+                    && own.at_limit
+                    && !previous.as_ref().is_some_and(|previous| {
+                        previous.reason == Reason::LimitReset || previous.wait_over == Some(true)
+                    });
                 // Like an exit, it has the time of the end; the journal never goes back.
                 let last = millis(&task.summary.updated_at).map_err(|_| internal())?;
                 let at = own.since.max(last);
@@ -211,6 +230,7 @@ pub(crate) fn own_stop(
             }
         }
     }
+    service.pty.look_for_ended_limits();
     Ok(())
 }
 

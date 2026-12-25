@@ -10,6 +10,7 @@ use crate::{
             AdapterBinding, AdapterNote, AdapterSessionMode, AdapterState, AdapterVerification,
             RecoveryCause,
         },
+        tasks::TaskMail,
         terminals::{RestartObstacle, State, WaitReason, Waits},
     },
 };
@@ -25,7 +26,7 @@ pub(crate) const OWN_MOVE_BOUND: i64 = 60_000;
 const RESUME_BOUND: i64 = 60_000;
 /// How long after a reset the core may take to prove it and to look whether the agent stands. No
 /// limit begins to wait meanwhile, so one reset gives one notice.
-const DECIDE_BOUND: i64 = 600_000;
+pub(crate) const DECIDE_BOUND: i64 = 600_000;
 /// The core reads the account as soon as the limit is reached, and then knows the reset.
 const FIRST_READING_BOUND: i64 = 60_000;
 
@@ -47,6 +48,10 @@ pub(crate) struct Asked {
     pub reset: Option<Reset>,
     /// Why the core did not restart it after that reset.
     pub obstacle: Option<RestartObstacle>,
+    /// The earlier generation that came to this limit, when the session was resumed at it.
+    pub limit_of: Option<u64>,
+    /// The start of the state in which it stands idle with mail and nothing wakes it.
+    pub unwoken: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,7 +117,48 @@ pub(crate) fn read(store: &Store, tab: &Tab, now: i64) -> Result<Option<Waits>, 
     {
         return Ok(wait);
     }
-    Ok(resumed_idle(store, tab)?.or(wait))
+    match resumed_idle(store, tab)?.or(wait) {
+        Some(wait) => Ok(Some(wait)),
+        None => unread(store, tab),
+    }
+}
+
+/// The oldest letter to the role that nobody has read.
+pub(crate) fn oldest_unread(store: &Store, role: &str) -> Result<Option<TaskMail>, StoreError> {
+    let queued = store.role_queued_mail(role)?;
+    Ok(queued.into_iter().min_by(|a, b| a.id.cmp(&b.id)))
+}
+
+/// An idle agent with a letter that nothing will wake it for. The letter and the state are read
+/// here, so the wait goes at once when the letter is read or a turn begins.
+fn unread(store: &Store, tab: &Tab) -> Result<Option<Waits>, StoreError> {
+    let Some(idle) = tab.asked.unwoken.filter(|idle| {
+        tab.state == State::Running
+            && parse_limit_timestamp(&tab.binding.state_since) == Some(*idle)
+    }) else {
+        return Ok(None);
+    };
+    let Some(letter) = oldest_unread(store, &tab.binding.role_id)? else {
+        return Ok(None);
+    };
+    // Told already, also before a restart: it is the same wait still.
+    let told = store
+        .claude_generation(tab.id, tab.generation)?
+        .and_then(|state| state.turn.told_unread)
+        .filter(|told| told.letter == letter.id);
+    let (generation, since) = told.map_or_else(
+        || {
+            let sent = parse_limit_timestamp(&letter.sent_at).unwrap_or(idle);
+            (tab.generation, idle.max(sent))
+        },
+        |told| (told.generation, told.since),
+    );
+    Ok(Some(Waits {
+        id: format!("unread:{generation}:{since}"),
+        reason: WaitReason::Unread,
+        since: timestamp(since),
+        obstacle: None,
+    }))
 }
 
 /// A role ADE brought back by itself that should have gone on and stands (recovery.md, going on
@@ -246,7 +292,7 @@ fn rule(tab: &Tab, moves: &Moves, now: i64) -> Option<Waits> {
     let reset = tab.asked.reset.filter(|_| limited);
     if reset.is_some_and(|reset| reset.stands && !reset.written) {
         return Some(Waits {
-            id: limit_reset_id(tab.generation, since),
+            id: limit_reset_id(tab.asked.limit_of.unwrap_or(tab.generation), since),
             reason: WaitReason::LimitReset,
             since: timestamp(since),
             obstacle: tab.asked.obstacle,

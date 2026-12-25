@@ -32,11 +32,11 @@ use crate::{
 
 pub(crate) mod dispatch_queue;
 mod journal;
-pub use journal::{AnsweredNotice, TaskMutation};
 pub(crate) use journal::{Notice, TaskWrite, millis};
+pub use journal::{PlainNotice, TaskMutation};
 pub(super) use journal::{
     apply as apply_mutation, end_generation, move_mail, observe_head, observe_vendor,
-    observe_worktree, put_answered, remove_holders, stays_stopped, waits_no_more,
+    observe_worktree, put_plain_notice, remove_holders, stays_stopped, waits_no_more,
 };
 pub(crate) use mail::Inbox;
 pub use mail::NewMail;
@@ -985,6 +985,23 @@ impl Store {
                AND g.ended_at IS NOT NULL",
             [],
             |row| Ok(row.get(0)?),
+        )
+    }
+
+    /// Those of them whose work waits for the reset of a limit, with that reset.
+    pub(crate) fn ended_at_limit(&self) -> Result<Vec<(String, String)>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT DISTINCT term.id, json_extract(a.worker_ended, '$.until') FROM terminals term
+             JOIN task_assignments a ON a.role_id = term.role_id
+             JOIN generations g ON g.terminal_id = term.id AND g.n = term.generation
+             WHERE term.closed_at IS NULL AND a.ended_at IS NULL AND a.purpose IN ('work','review')
+               AND g.ended_at IS NOT NULL
+               AND json_extract(a.worker_ended, '$.reason') = 'at_limit'
+               AND json_extract(a.worker_ended, '$.until') IS NOT NULL
+               AND json_extract(a.worker_ended, '$.wait_over') IS NULL",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
     }
 
