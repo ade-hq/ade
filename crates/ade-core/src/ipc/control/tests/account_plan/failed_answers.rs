@@ -186,9 +186,59 @@ async fn a_failed_agy_check_leaves_room_for_the_next_start() {
     let mut owner = core.owner().await;
     let (account, failed, launches) = agy(&core, &mut owner).await;
     let project = core.project("team");
+    let ceiling = owner
+        .req(
+            "account.update",
+            json!({
+                "account_id":account.id, "limit_ceiling_percent":80
+            }),
+        )
+        .await;
+    assert_eq!(ok(&ceiling)["account"]["limit_ceiling_percent"], 80);
     fail_agy_check(&mut owner, &account, &failed).await;
     let terminal = start_agy(&mut owner, &project, &account).await;
     let pid = launches.recv_timeout(BOUND).unwrap();
     assert!(terminal_generation(&core, &terminal, 1).is_some());
     assert!(core.machine.identity_of(pid).is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_agy_reads_for_start_wait_for_the_next_interval() {
+    let core = Core::start_with_config(FakeContainment::Cgroup, "reading_min_interval_ms = 2000\n");
+    let mut owner = core.owner().await;
+    let (account, failed, launches) = agy(&core, &mut owner).await;
+    let ceiling = owner
+        .req(
+            "account.update",
+            json!({
+                "account_id":account.id, "limit_ceiling_percent":80
+            }),
+        )
+        .await;
+    assert_eq!(ok(&ceiling)["account"]["limit_ceiling_percent"], 80);
+    // Without a reading the start gate must ask once before refusing the launch.
+    let removed = core.db().execute(
+        "DELETE FROM account_readings WHERE account_id=?1",
+        [&account.id],
+    );
+    assert_eq!(removed.unwrap(), 1);
+    failed.store(1, Ordering::Release);
+    let service = core.service();
+    let check_start = || {
+        let refusal = service.check_start_gates(&account.id, None).unwrap_err();
+        assert_eq!(refusal.details["reason"], "ceiling_unknown");
+    };
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    check_start();
+    assert_eq!(failed.load(Ordering::Acquire), 2);
+    check_start();
+    assert_eq!(
+        failed.load(Ordering::Acquire),
+        2,
+        "a second start ran agy inside the interval"
+    );
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    check_start();
+    assert_eq!(failed.load(Ordering::Acquire), 3);
+    assert!(launches.try_recv().is_err());
 }

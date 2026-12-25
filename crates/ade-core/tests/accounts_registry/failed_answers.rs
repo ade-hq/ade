@@ -369,3 +369,47 @@ fn agy_keeps_the_reading_when_old_cut_off_or_missing() {
     );
     unchanged(&mut fx, &before);
 }
+
+#[test]
+fn failed_agy_reads_wait_for_the_next_interval() {
+    let mut fx = Fixture::new();
+    fs::write(
+        fx.core.client.paths.dirs().config.join("config.toml"),
+        "reading_min_interval_ms = 2000\n",
+    )
+    .unwrap();
+    fx.restart();
+    let home = fx.dir(".gemini/antigravity-cli");
+    let answer = agy_answer(0, AGY_USAGE_RECORDED);
+    let runs = agy_answering(&fx, "agy 1.5.28", &answer);
+    let before = fx.register("antigravity", &home);
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    assert_eq!(before["limits"]["source"], "agy_usage");
+    *answer.lock().unwrap() = (1, AGY_USAGE_OTHER_ERROR.to_owned());
+    let mut read = || {
+        let result = ok(fx.read("account.read_limits", json!({"account_id":before["id"]})));
+        assert_eq!(result["reading"], before["limits"]);
+    };
+    let registered = Instant::now();
+    home_moves::wait_until(|| registered.elapsed() >= Duration::from_secs(2));
+    read();
+    assert_eq!(runs.load(Ordering::SeqCst), 2);
+    let failed = Instant::now();
+    read();
+    assert_eq!(
+        runs.load(Ordering::SeqCst),
+        2,
+        "a second read ran agy inside the interval"
+    );
+    home_moves::wait_until(|| failed.elapsed() >= Duration::from_secs(2));
+    read();
+    assert_eq!(runs.load(Ordering::SeqCst), 3);
+    unchanged(&mut fx, &before);
+    assert_eq!(runs.load(Ordering::SeqCst), 4);
+    let _ = ok(fx.read("account.read_limits", json!({"account_id":before["id"]})));
+    assert_eq!(
+        runs.load(Ordering::SeqCst),
+        4,
+        "the failed sign-in check also counts"
+    );
+}
