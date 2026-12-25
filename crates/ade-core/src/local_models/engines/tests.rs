@@ -985,6 +985,16 @@ fn a_build_that_is_there_is_not_judged_by_the_list() {
     );
     let row = vllm_row(fixture.slot(ServingEngine::Vllm));
     assert_eq!((row.refusal, row.download), (None, None));
+
+    // Nor is Install offered for it, so no size comes on a card that the list covers.
+    fixture
+        .engines
+        .test_vllm_cards(FileList::pinned().unwrap(), &["gfx1100"]);
+    let row = vllm_row(fixture.slot(ServingEngine::Vllm));
+    assert_eq!(
+        (row.install, row.download),
+        (EngineInstall::Installed, None)
+    );
 }
 
 #[test]
