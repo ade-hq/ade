@@ -26,7 +26,10 @@ import "./control.css";
 const text = strings.terminal.role.hookStatus;
 
 /** What the person misses, why, and what to do; none for the quiet kinds. */
-function problemText(kind: HookStatusKind, client: Common_AccountClient) {
+export function problemText(
+  kind: HookStatusKind,
+  client: Common_AccountClient,
+) {
   const name = clientNames[client];
   switch (kind) {
     case "off":

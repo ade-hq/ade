@@ -42,6 +42,8 @@ import { awaitsFirstMessage } from "../data/projects-source";
 import { Dropdown } from "../shell/Dropdown";
 import {
   ChatIcon,
+  InfoIcon,
+  TerminalIcon,
   GearIcon,
   MemoryIcon,
   MoreIcon,
@@ -52,7 +54,7 @@ import {
   StopIcon,
 } from "../shell/icons";
 import { aboveKeyboard } from "../shell/keyboard";
-import { growAbove, placeUnder } from "../shell/MoreMenu";
+import { growAbove, MoreMenu, placeUnder } from "../shell/MoreMenu";
 import { PHONE_QUERY } from "../shell/phone";
 import { createPress } from "../shell/press";
 import {
@@ -76,6 +78,7 @@ import {
   HookStatusLine,
   explainsLaunch,
   hookReportDue,
+  problemText,
 } from "./HookStatusLine";
 import { strings } from "../strings";
 import { restartObstacle } from "../waiting/agent-wait";
@@ -220,17 +223,32 @@ export function accountLimitLabel(
   return usage.length ? strings.percentOf(Math.max(...usage)) : undefined;
 }
 
-export function TerminalDialogueButton(props: { open: () => void }) {
+export function TerminalDialogueButton(props: {
+  open: () => void;
+  back?: boolean;
+}) {
+  const label = () =>
+    props.back ? strings.terminal.dialogue.terminalView : text.dialog;
+  const currentView = () =>
+    props.back === undefined
+      ? undefined
+      : props.back
+        ? strings.terminal.dialogue.dialogueView
+        : strings.terminal.dialogue.terminalView;
   return (
     <button
       type="button"
       class="role-tab-dialog"
-      title={text.dialog}
-      aria-label={text.dialog}
+      title={label()}
+      aria-label={label()}
+      aria-description={currentView()}
+      data-dialogue={props.back ? "" : undefined}
       onClick={() => props.open()}
     >
-      <ChatIcon />
-      <span class="role-tab-dialog-label">{text.dialog}</span>
+      <Show when={props.back} fallback={<ChatIcon />}>
+        <TerminalIcon />
+      </Show>
+      <span class="role-tab-dialog-label">{label()}</span>
     </button>
   );
 }
@@ -364,6 +382,8 @@ export function RoleTabHeader(props: {
    * state and facts; the rest of the facts are in «⋯».
    */
   folded?: boolean;
+  compact?: boolean;
+  backToTerminal?: boolean;
   launchers?: JSX.Element;
   /**
    * ADE-266 B2: the short state of the notice the role's Dialogue blocks
@@ -411,6 +431,10 @@ export function RoleTabHeader(props: {
     () => control()?.set,
   );
   const launch = () => unverifiedLaunch(control(), props.terminal);
+  const launchWarning = () =>
+    explainsLaunch(props.terminal) ? null : launch();
+  const summary = () =>
+    launchWarning() ? strings.control.role.unverified : badge();
   const [setForm, setSetForm] = createSignal(false);
   const replaceDraft = untrack(() => props.controls.replaceDraft);
   // «Обзор» and «Терминалы» have a header each for the same role. An agent that
@@ -1659,6 +1683,50 @@ export function RoleTabHeader(props: {
   /** Why the role left its task, or what looks wrong while it works. */
   const taskMark = () =>
     holderMark(ownTask()?.ended, ownTask()?.warning, stopClock());
+  const deafAdvice = () =>
+    deaf() && agent().state !== "at_limit" ? text.deafAdvice : undefined;
+  // Follow roleNotes order within a tone. The launch already has its own chip.
+  const warnings = createMemo(() => {
+    const lines: { words: string; tone: "danger" | "warn" | "notice" }[] = [];
+    if (!props.compact) return lines;
+    const mark = taskMark();
+    if (mark)
+      lines.push({ ...mark, words: `${props.task?.key} ${mark.words}` });
+    const recovery = backNote();
+    if (recovery)
+      lines.push({
+        words: recovery,
+        tone: back()?.kind === "failed" ? "danger" : "warn",
+      });
+    const advice = deafAdvice();
+    if (advice) lines.push({ words: advice, tone: "notice" });
+    const gate = gateReason();
+    if (gate) lines.push({ words: gate, tone: "warn" });
+    const kind = hookProblem();
+    const hooks = kind && problemText(kind, agent().client);
+    if (hooks) lines.push({ words: hooks, tone: "warn" });
+    const reread = rereadNote();
+    if (reread) lines.push({ words: reread, tone: "notice" });
+    const change = agent().model_change;
+    if (change) lines.push({ words: modelChangeText(change), tone: "notice" });
+    if (limitUnknown()) lines.push({ words: text.limitUnread, tone: "notice" });
+    return lines;
+  });
+  const firstWarning = () =>
+    warnings().find((line) => line.tone === "danger") ??
+    warnings().find((line) => line.tone === "warn") ??
+    warnings()[0];
+  let detailsToggle: HTMLButtonElement | undefined;
+  const openDetails = () => {
+    detailsToggle?.focus();
+    if (detailsToggle?.getAttribute("aria-expanded") === "false")
+      detailsToggle.click();
+  };
+  const openScreen = () => {
+    if (detailsToggle?.getAttribute("aria-expanded") === "true")
+      detailsToggle.click();
+    props.onScreen?.();
+  };
   /** Why the role waits, and a launch the client did not confirm. */
   const roleNotes = () => (
     <>
@@ -1682,8 +1750,8 @@ export function RoleTabHeader(props: {
         )}
       </Show>
       {/* At a limit a message only meets the limit again. */}
-      <Show when={deaf() && agent().state !== "at_limit"}>
-        <p class="role-tab-notice">{text.deafAdvice}</p>
+      <Show when={deafAdvice()}>
+        {(advice) => <p class="role-tab-notice">{advice()}</p>}
       </Show>
       {/* ADE-75: why a ceiling or a project share holds the role. */}
       <Show when={gateReason()}>
@@ -1693,12 +1761,12 @@ export function RoleTabHeader(props: {
           </p>
         )}
       </Show>
-      <Show when={explainsLaunch(props.terminal) ? null : launch()}>
+      <Show when={launchWarning()}>
         {(current) => (
           <LaunchNotice
             launch={current()}
             title={title()}
-            onOpen={props.onScreen}
+            onOpen={props.onScreen && openScreen}
           />
         )}
       </Show>
@@ -2022,6 +2090,124 @@ export function RoleTabHeader(props: {
     (roleId) => roleHosts.register(roleId, host),
   );
 
+  const account = () => (
+    <Show when={!props.sandbox && currentAccountLabel()}>
+      {(account) => (
+        <div class="role-tab-account">
+          <dt>{text.account}</dt>
+          <dd title={account()}>{account()}</dd>
+        </div>
+      )}
+    </Show>
+  );
+  const stateChip = (compact: boolean) => (
+    <span
+      class="role-tab-state"
+      data-state={agent().state}
+      data-comes-back={back()?.kind}
+      data-blocked={blocked() ? "" : undefined}
+      data-resumed={
+        props.terminal.waits?.reason === "resumed_idle" ? "" : undefined
+      }
+      data-launch={compact ? launchWarning()?.state : undefined}
+      title={
+        compact
+          ? summary()
+          : hooks().place === "tooltip"
+            ? text.hookStatus.reported(hooks().reportedAt ?? null)
+            : undefined
+      }
+    >
+      {compact ? summary() : badge()}
+    </span>
+  );
+  const details = () => (
+    <div class="role-tab-who">
+      <div class="role-tab-title">
+        {/* ADE-266: on the folded line the selected tab names the agent. */}
+        <h5
+          id={heading}
+          class={folded() ? "visually-hidden" : undefined}
+          title={title()}
+        >
+          {title()}
+        </h5>
+        {/* The agent's own region says it has mail, folded or not. */}
+        <UnreadMail
+          shown={props.terminal.unread_mail}
+          count={props.terminal.unread_mail_count}
+        />
+        <DeafMark shown={deaf()} />
+        {/* The sandbox's stand-in shows the mark of the client it plays. */}
+        <ClientName client={agent().client}>
+          {props.sandbox
+            ? strings.core.sandbox.client
+            : clientNames[agent().client]}
+        </ClientName>
+        <Show
+          when={
+            !props.sandbox &&
+            props.terminal.state === "running" &&
+            agent().sandbox === "worktree"
+          }
+        >
+          <span class="worktree-sandbox-mark">
+            {strings.worktreeSandbox.mark}
+          </span>
+        </Show>
+        <Show
+          when={
+            !props.sandbox &&
+            permissionMark(
+              props.terminal,
+              agent(),
+              saved().permission,
+              props.controls.newRolesPermission(),
+            )
+          }
+        >
+          {(mark) => <span class="worktree-sandbox-mark">{mark()}</span>}
+        </Show>
+        {stateChip(false)}
+      </div>
+      <dl class="role-tab-facts">
+        <Show when={!props.compact || !limitNote()}>{account()}</Show>
+        <div>
+          <dt>{text.model}</dt>
+          <dd {...modelIdAttributes(agent().model)}>
+            {modelName(agent().model ?? "") || text.default}
+          </dd>
+        </div>
+        {/* ADE-23b N8: the stand-in has no effort to show. */}
+        <Show when={!props.sandbox}>
+          <div>
+            <dt>{text.effort}</dt>
+            <dd>{effortLabel(agent().effort ?? "")}</dd>
+          </div>
+        </Show>
+        <Show when={limit()}>
+          {(value) => (
+            <div class={limitUnknown() ? "role-tab-limit-unknown" : undefined}>
+              <dt>{text.limit}</dt>
+              <dd>{value()}</dd>
+            </div>
+          )}
+        </Show>
+        <Show when={total()}>
+          {(value) => (
+            <div class="role-tab-usage">
+              <dt>{text.usage}</dt>
+              <dd>{value()}</dd>
+            </div>
+          )}
+        </Show>
+      </dl>
+      <Show when={control()}>
+        {(current) => <RoleControlLine control={current()} />}
+      </Show>
+      <Show when={!folded()}>{roleNotes()}</Show>
+    </div>
+  );
   return (
     <section
       class="role-tab-header"
@@ -2045,115 +2231,28 @@ export function RoleTabHeader(props: {
             <ClientMark client={agent().client} />
           </span>
         </Show>
-        <div class="role-tab-who">
-          <div class="role-tab-title">
-            {/* ADE-266: on the folded line the selected tab names the agent. */}
-            <h5
-              id={heading}
-              class={folded() ? "visually-hidden" : undefined}
-              title={title()}
+        <Show when={props.compact} fallback={details()}>
+          <div class="role-summary">
+            <MoreMenu
+              class="role-details"
+              label={text.details}
+              icon={<InfoIcon />}
+              toggleRef={(button) => (detailsToggle = button)}
             >
-              {title()}
-            </h5>
-            {/* The agent's own region says it has mail, folded or not. */}
+              {details()}
+              {roleNotes()}
+            </MoreMenu>
             <UnreadMail
               shown={props.terminal.unread_mail}
               count={props.terminal.unread_mail_count}
             />
             <DeafMark shown={deaf()} />
-            {/* The sandbox's stand-in shows the mark of the client it plays. */}
-            <ClientName client={agent().client}>
-              {props.sandbox
-                ? strings.core.sandbox.client
-                : clientNames[agent().client]}
-            </ClientName>
-            <Show
-              when={
-                !props.sandbox &&
-                props.terminal.state === "running" &&
-                agent().sandbox === "worktree"
-              }
-            >
-              <span class="worktree-sandbox-mark">
-                {strings.worktreeSandbox.mark}
-              </span>
+            {stateChip(true)}
+            <Show when={limitNote()}>
+              <dl class="role-tab-facts">{account()}</dl>
             </Show>
-            <Show
-              when={
-                !props.sandbox &&
-                permissionMark(
-                  props.terminal,
-                  agent(),
-                  saved().permission,
-                  props.controls.newRolesPermission(),
-                )
-              }
-            >
-              {(mark) => <span class="worktree-sandbox-mark">{mark()}</span>}
-            </Show>
-            <span
-              class="role-tab-state"
-              data-state={agent().state}
-              data-comes-back={back()?.kind}
-              data-blocked={blocked() ? "" : undefined}
-              data-resumed={
-                props.terminal.waits?.reason === "resumed_idle" ? "" : undefined
-              }
-              title={
-                hooks().place === "tooltip"
-                  ? text.hookStatus.reported(hooks().reportedAt ?? null)
-                  : undefined
-              }
-            >
-              {badge()}
-            </span>
           </div>
-          <dl class="role-tab-facts">
-            <Show when={!props.sandbox && currentAccountLabel()}>
-              {(account) => (
-                <div class="role-tab-account">
-                  <dt>{text.account}</dt>
-                  <dd title={account()}>{account()}</dd>
-                </div>
-              )}
-            </Show>
-            <div>
-              <dt>{text.model}</dt>
-              <dd {...modelIdAttributes(agent().model)}>
-                {modelName(agent().model ?? "") || text.default}
-              </dd>
-            </div>
-            {/* ADE-23b N8: the stand-in has no effort to show. */}
-            <Show when={!props.sandbox}>
-              <div>
-                <dt>{text.effort}</dt>
-                <dd>{effortLabel(agent().effort ?? "")}</dd>
-              </div>
-            </Show>
-            <Show when={limit()}>
-              {(value) => (
-                <div
-                  class={limitUnknown() ? "role-tab-limit-unknown" : undefined}
-                >
-                  <dt>{text.limit}</dt>
-                  <dd>{value()}</dd>
-                </div>
-              )}
-            </Show>
-            <Show when={total()}>
-              {(value) => (
-                <div class="role-tab-usage">
-                  <dt>{text.usage}</dt>
-                  <dd>{value()}</dd>
-                </div>
-              )}
-            </Show>
-          </dl>
-          <Show when={control()}>
-            {(current) => <RoleControlLine control={current()} />}
-          </Show>
-          <Show when={!folded()}>{roleNotes()}</Show>
-        </div>
+        </Show>
         <div
           class="role-tab-actions"
           ref={(element) => (actionsBox = element)}
@@ -2181,7 +2280,16 @@ export function RoleTabHeader(props: {
             {(mount) => <Portal mount={mount}>{startAction()}</Portal>}
           </Show>
           <Show when={props.onDialog}>
-            {(open) => <TerminalDialogueButton open={open()} />}
+            {(open) => (
+              <TerminalDialogueButton
+                back={props.backToTerminal}
+                open={
+                  props.backToTerminal && props.onScreen
+                    ? props.onScreen
+                    : open()
+                }
+              />
+            )}
           </Show>
           <button
             type="button"
@@ -2382,10 +2490,26 @@ export function RoleTabHeader(props: {
           </div>
         </div>
       </div>
+      <Show when={firstWarning()}>
+        {(line) => (
+          <button
+            type="button"
+            class="quiet role-warning"
+            data-tone={line().tone}
+            title={line().words}
+            onClick={openDetails}
+          >
+            <span>{line().words}</span>
+            <Show when={warnings().length > 1}>
+              <bdi>+{warnings().length - 1}</bdi>
+            </Show>
+          </button>
+        )}
+      </Show>
       <Show when={folded()}>
         {restoreNote()}
         <Show when={!managedInForm()}>{versionNote()}</Show>
-        {roleNotes()}
+        <Show when={!props.compact}>{roleNotes()}</Show>
       </Show>
       <Show when={startAccount()}>
         {(line) => (
