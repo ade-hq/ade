@@ -491,7 +491,7 @@ export function createCoreRoster(
       const tabs = terminals()
         .map((item) => item.id)
         .join(",");
-      return `${connected.welcome.core.instance_id}|${controls.projectId()}|${tabs}`;
+      return `${connected.welcome.core.instance_id}|${controls.projectId()}|${tabs}|${controls.rolesRetry()}`;
     },
     (source) => {
       const turn = ++asked;
@@ -704,7 +704,7 @@ export function CoreRoster(props: {
           onClose={close}
         />
       </Show>
-      <Show when={failed()}>
+      <Show when={failed() && !(props.adding && props.controls.roleControl())}>
         <p class="muted" role="status">
           {text.roster.live.failed}
         </p>

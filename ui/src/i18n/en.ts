@@ -3750,6 +3750,7 @@ export const en = {
         startShort: "Start",
         remove: (title: string) => `Remove the “${title}” role`,
         removeShort: "Remove",
+        loading: "Reading the project’s roles…",
         failed: "The roles did not load.",
       },
       noTask: "no task",

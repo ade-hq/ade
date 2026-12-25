@@ -3794,6 +3794,7 @@ export const ru: typeof en = {
         startShort: "Запустить",
         remove: (title: string) => `Убрать роль «${title}»`,
         removeShort: "Убрать",
+        loading: "Читаем роли проекта…",
         failed: "Роли не загрузились.",
       },
       noTask: "нет задачи",
