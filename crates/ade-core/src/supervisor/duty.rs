@@ -1005,7 +1005,10 @@ fn schedule_wait(
     account_follows(service, store, &episode.terminal_id);
     reset_follows(service, store, &episode.terminal_id);
     let generation = episode.current_generation;
-    if episode.waits_for_a_person() && store.try_failed(&episode.role_id, generation)?.is_some() {
+    if std::env::var_os("ADE_PROBE_OLD_WAIT").is_none()
+        && episode.waits_for_a_person()
+        && store.try_failed(&episode.role_id, generation)?.is_some()
+    {
         failed_try_waits(service, store, &episode);
         publish_tab(service, store, &episode.terminal_id);
     }
