@@ -10,6 +10,29 @@ pub(crate) const FILE_FEATURE: &str = "terminal_files";
 pub(crate) const FILE_OP: &str = "terminal.file";
 /// A tab can wait with the reason `unread` (docs/contracts/waiting.md 2).
 pub(crate) const UNREAD_WAIT_FEATURE: &str = "unread_wait";
+pub(crate) const TRY_FAILED_WAIT_FEATURE: &str = "try_failed_wait";
+
+/// The reasons of `Waits` that came after the first list, and which of them a connection knows. A
+/// reader of an older list can refuse the whole tab, or break on a reason it has no words for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct LateWaits {
+    pub unread: bool,
+    pub try_failed: bool,
+}
+
+impl LateWaits {
+    pub fn all(self) -> bool {
+        self.unread && self.try_failed
+    }
+
+    fn knows(self, reason: WaitReason) -> bool {
+        match reason {
+            WaitReason::Unread => self.unread,
+            WaitReason::TryFailed => self.try_failed,
+            _ => true,
+        }
+    }
+}
 
 wire_enum!(State {
     Starting,
@@ -39,7 +62,8 @@ wire_enum!(WaitReason {
     StartUnconfirmed,
     ResumedIdle,
     LimitReset,
-    Unread
+    Unread,
+    TryFailed
 });
 
 wire_enum!(RestartObstacle {
@@ -207,10 +231,10 @@ pub struct HandSession {
 
 impl Terminal {
     /// What the connection sees by its features `agents`, `accounts`, `window_close` and
-    /// `unread_wait`.
+    /// `unread_wait` and `try_failed_wait`.
     pub(crate) fn filter_features(
         &mut self,
-        (agents, accounts, window_close, unread_wait): (bool, bool, bool, bool),
+        (agents, accounts, window_close, late): (bool, bool, bool, LateWaits),
     ) {
         if !agents {
             self.agent = None;
@@ -226,10 +250,7 @@ impl Terminal {
         if !agents || !window_close {
             self.restore_limit = None;
         }
-        // A reader of the older list of reasons can refuse the whole tab.
-        if !unread_wait {
-            self.waits = (self.waits.take()).filter(|wait| wait.reason != WaitReason::Unread);
-        }
+        self.waits = (self.waits.take()).filter(|wait| late.knows(wait.reason));
         if !accounts {
             self.accounts = None;
             if let Some(facts) = &mut self.hand_session {

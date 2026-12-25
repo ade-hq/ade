@@ -382,11 +382,68 @@ fn stands_again(service: &Service, store: &mut Store, episode: &Episode) -> Resu
         let record = TaskWorkerEnded {
             until: until.filter(|_| !waits && !signed_out),
             goes_on: (goes_on && !waits).then_some(true),
+            // A new try was made: what was said of the one before it does not stand.
+            try_failed: None,
             ..before
         };
         write(service, store, &task, assignment, Some(record))?;
     }
     Ok(())
+}
+
+/// The one try that an announced reset allowed did not start, and nothing says when another can be
+/// made: the record of the stop says so and promises nothing (recovery.md, "Limits and resets").
+/// `None` where the agent has no record that could say it; else whether it says so only now.
+pub(crate) fn one_try_failed(
+    service: &Service,
+    store: &mut Store,
+    episode: &Episode,
+) -> Option<bool> {
+    marks_failed(service, store, episode).unwrap_or_else(|_| {
+        service.trace("tasks.failed_try_record_failed");
+        Some(false)
+    })
+}
+
+fn marks_failed(
+    service: &Service,
+    store: &mut Store,
+    episode: &Episode,
+) -> Result<Option<bool>, TaskFault> {
+    use TaskWorkerEndedReason as Reason;
+    let (terminal, n) = (&episode.terminal_id, episode.current_generation);
+    let mut only_now = None;
+    for id in store
+        .task_open_for_role(&episode.role_id)
+        .map_err(|_| internal())?
+    {
+        let task = chain::find(store, &Caller::Owner, "worker_ended", &id)?;
+        let assignments = chain::assignments(store, &task)?;
+        let told = assignments
+            .iter()
+            .filter(|one| held_by(one, &episode.role_id, terminal, n))
+            .find_map(|one| Some((one, one.worker_ended.as_ref()?)));
+        let Some((assignment, ended)) = told.filter(|(_, ended)| {
+            matches!(
+                ended.reason,
+                Reason::GateStop | Reason::AtLimit | Reason::NoAccount | Reason::LimitReset
+            )
+        }) else {
+            continue;
+        };
+        let first = ended.try_failed != Some(true);
+        if first {
+            let failed = TaskWorkerEnded {
+                try_failed: Some(true),
+                until: None,
+                goes_on: None,
+                ..ended.clone()
+            };
+            write(service, store, &task, assignment, Some(failed))?;
+        }
+        only_now = Some(only_now == Some(true) || first);
+    }
+    Ok(only_now)
 }
 
 /// What stood on the assignment when its newest session was written into it.
@@ -477,6 +534,7 @@ fn follow_reset(service: &Service, store: &mut Store, terminal: &str) -> Result<
                 // notice would never come.
                 None => {
                     ended.reason == TaskWorkerEndedReason::GateStop
+                        || ended.try_failed == Some(true)
                         || signed_in_again
                             && ended.wait_over != Some(true)
                             && ended.reason == TaskWorkerEndedReason::AtLimit
@@ -501,14 +559,19 @@ fn follow_reset(service: &Service, store: &mut Store, terminal: &str) -> Result<
                     None => previous.goes_on,
                 }
             }
+            _ if previous.try_failed == Some(true) => {
+                let ended = store
+                    .generation(terminal, row.generation)
+                    .map_err(|_| internal())?;
+                match ended {
+                    Some(ended) => duty::brings_back(store, &role, &ended)
+                        .map_err(|_| internal())?
+                        .then_some(true),
+                    None => previous.goes_on,
+                }
+            }
             _ => previous.goes_on,
         };
-        eprintln!(
-            "835X {} follow gen={} until={until:?} before={:?}",
-            now(),
-            row.generation,
-            previous.until
-        );
         let ended = TaskWorkerEnded {
             until: until.clone(),
             goes_on,
@@ -567,14 +630,6 @@ pub(crate) fn after_stop(
     };
     let own = OwnStop::of(service, store, terminal, true)?;
     let block = store.active_move_block(terminal)?;
-    eprintln!(
-        "835X {} after_stop gen={} own={:?} block={} episode={:?}",
-        now(),
-        row.generation,
-        own.as_ref().map(|own| (own.ended.n, own.until.clone())),
-        block.is_some(),
-        store.open_episode(&role)?
-    );
     let full = own
         .as_ref()
         .is_some_and(|own| own.reason == TaskWorkerEndedReason::AtLimit);
