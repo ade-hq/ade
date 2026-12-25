@@ -82,7 +82,7 @@ fn present_number(fx: &Fixture, account: &Value) -> String {
 }
 
 /// Another folder with other contents at the account's path, on a disk with another number.
-fn restore_elsewhere(fx: &Fixture, account: &Value) {
+pub(super) fn restore_elsewhere(fx: &Fixture, account: &Value) {
     let home = fx.canonical_home(account);
     fs::rename(&home, home.with_extension("former")).unwrap();
     fs::create_dir(&home).unwrap();
@@ -132,7 +132,7 @@ fn assert_kept(row: &Value, account: &Value) {
     assert!(row["home"].get("changed").is_none(), "{row}");
 }
 
-fn press(fx: &mut Fixture, account: &Value) -> Value {
+pub(super) fn press(fx: &mut Fixture, account: &Value) -> Value {
     ok(fx.read(
         "account.check_sign_in",
         json!({"account_id":account["id"],"same_account":true}),

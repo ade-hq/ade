@@ -470,7 +470,7 @@ impl Service {
 
     /// The sign-in for a check. `signed_in` is true right after a sign-in that the client itself
     /// called done, which leaves nothing to renew. `None`: no answer that a check may rest on, so
-    /// what is stored stays.
+    /// what is stored stays, with its time.
     pub(super) fn check_claude_sign_in(
         &self,
         row: &AccountRecord,
@@ -478,9 +478,11 @@ impl Service {
         signed_in: bool,
     ) -> Result<Option<AccountSignIn>> {
         let at = now();
+        // A client that is held can still lose the sign-in whose plan it has just named, so its word
+        // replaces nothing that is known.
+        let counts = signed_in || row.account.sign_in.state == SignInState::Unknown;
         let Some(turn) = self.claude_turn(row) else {
-            // A client that is held has just named its plan, which is enough for a check.
-            let named = self.holds_claude(row, Duration::ZERO);
+            let named = counts && self.holds_claude(row, Duration::ZERO);
             return Ok(named.then(|| by_answer(at)));
         };
         let turn = if signed_in {
@@ -493,8 +495,8 @@ impl Service {
                 Asked::Said(Some(Said::Refused), _) => {
                     return Ok(Some(ended(&row.account.sign_in, true, at)));
                 }
-                Asked::Said(Some(Said::Named | Said::Organisation), _) => {
-                    return Ok(Some(by_answer(at)));
+                Asked::Said(Some(Said::Named | Said::Organisation), turn) => {
+                    return Ok((counts || turn.is_some()).then(|| by_answer(at)));
                 }
                 Asked::Said(..) | Asked::NoAnswer => return Ok(None),
             }

@@ -558,9 +558,12 @@ fn account(core: &mut Core, word: &str) -> (Value, PathBuf) {
 }
 
 /// The state of the sign-in after a check by hand.
+fn checked(core: &mut Core, id: &Value) -> Value {
+    core.read("account.check_sign_in", json!({"account_id": id}))["account"]["sign_in"].clone()
+}
+
 fn check(core: &mut Core, id: &Value) -> Value {
-    let checked = core.read("account.check_sign_in", json!({"account_id": id}));
-    checked["account"]["sign_in"]["state"].clone()
+    checked(core, id)["state"].clone()
 }
 
 fn limits(core: &mut Core, id: &Value) -> Value {
@@ -799,10 +802,14 @@ fn a_lost_sign_in_is_not_signed_in() {
         if keeps {
             // The client gives its copy of the last minute without a word of the refusal.
             assert_eq!(millis(&reading["read_at"]), given(&home), "{reading}");
-            core.until("the client has left", |_| {
-                asked(&home).is_empty().then_some(())
+            // It is held now, so a check tells nothing new, neither a state nor a time.
+            let held = checked(&mut core, &id);
+            assert_eq!(held["state"], "signed_in");
+            assert_eq!(checked(&mut core, &id), held);
+            // The folder is free a moment after its client has left.
+            core.until("the client has left and the sign-in is lost", |core| {
+                (asked(&home).is_empty() && check(core, &id) == "signed_out").then_some(())
             });
-            assert_eq!(check(&mut core, &id), "signed_out");
         } else {
             assert!(reading.is_null(), "{word}: {reading}");
         }
