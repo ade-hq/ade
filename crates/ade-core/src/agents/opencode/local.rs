@@ -227,28 +227,11 @@ pub(crate) fn discover(
         }
         (None, id) => read_key(platform, &url, id.as_deref(), Interaction::Allowed)?,
     };
-    let deadline = Instant::now() + CHECK_TIME;
-    let mut models = fetch(&url, secret.as_ref(), CHECK_TIME)?;
-    let mut moved = false;
-    // A server with a catalogue at its root, even an empty one, already answered.
-    if models.is_none() && url.path() == "/" {
-        let mut versioned = url.clone();
-        versioned.set_path("/v1");
-        if base(&versioned).len() > 2048 {
-            return Err(selection());
-        }
-        let remaining = deadline
-            .checked_duration_since(Instant::now())
-            .ok_or_else(silent)?;
-        if let Some(list) = fetch(&versioned, secret.as_ref(), remaining)? {
-            url = versioned;
-            models = Some(list);
-            moved = true;
-        }
-    }
+    let original = url.clone();
+    let models = discover_models(&mut url, secret.as_ref())?;
     let mut key_id = args.key_id.clone();
     if let Some(secret) = &secret
-        && (key_id.is_none() || moved)
+        && (key_id.is_none() || original != url)
     {
         let id = uuid::Uuid::now_v7().to_string();
         platform
@@ -268,6 +251,31 @@ pub(crate) fn discover(
         key_id,
         minimum: MINIMUM,
     })
+}
+
+fn discover_models(
+    url: &mut Url,
+    secret: Option<&SecretValue>,
+) -> Result<Option<Vec<LocalModel>>, Failure> {
+    let deadline = Instant::now() + CHECK_TIME;
+    let models = fetch(url, secret, CHECK_TIME)?;
+    // A catalogue at the root, even an empty one, already answered.
+    if models.is_some() || url.path() != "/" {
+        return Ok(models);
+    }
+    let mut versioned = url.clone();
+    versioned.set_path("/v1");
+    if base(&versioned).len() > 2048 {
+        return Err(selection());
+    }
+    let remaining = deadline
+        .checked_duration_since(Instant::now())
+        .ok_or_else(silent)?;
+    let models = fetch(&versioned, secret, remaining)?;
+    if models.is_some() {
+        *url = versioned;
+    }
+    Ok(models)
 }
 
 fn fetch(
@@ -295,7 +303,14 @@ fn fetch(
                     let body = super::server::decode(reply, 2 * 1024 * 1024)
                         .await
                         .map_err(|_| silent())?;
-                    let list = body["data"].as_array().ok_or_else(silent)?;
+                    let Some(list) = body["data"].as_array() else {
+                        // LM Studio can return HTTP 200 with an error object at /models.
+                        return if url.path() == "/" {
+                            Ok(None)
+                        } else {
+                            Err(silent())
+                        };
+                    };
                     let mut models = Vec::new();
                     for item in list {
                         let id = item["id"]
@@ -612,26 +627,17 @@ mod tests {
         );
     }
 
-    #[test]
-    fn only_absence_of_a_list_allows_a_typed_name() {
+    fn scripted_server(
+        replies: &'static [(&'static str, &'static str, &'static str)],
+    ) -> (Url, std::thread::JoinHandle<()>) {
         use std::{
             io::{BufRead, BufReader, Write},
             net::TcpListener,
         };
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = address(&format!("http://{}/v1", listener.local_addr().unwrap())).unwrap();
+        let url = address(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
         let server = std::thread::spawn(move || {
-            for (status, body) in [
-                ("404 Not Found", "{}"),
-                ("200 OK", r#"{"data":[]}"#),
-                (
-                    "200 OK",
-                    r#"{"data":[{"id":"model/x","context_window":16384},{"id":"tiny","max_model_len":6043}]}"#,
-                ),
-                ("401 Unauthorized", "{}"),
-                ("302 Found", "{}"),
-                ("200 OK", "{}"),
-            ] {
+            for (path, status, body) in replies {
                 let (stream, _) = listener.accept().unwrap();
                 let mut stream = BufReader::new(stream);
                 let mut lines = String::new();
@@ -642,7 +648,7 @@ mod tests {
                         break;
                     }
                 }
-                assert!(lines.starts_with("GET /v1/models HTTP/1.1"));
+                assert!(lines.starts_with(&format!("GET {path} HTTP/1.1")));
                 assert!(
                     lines
                         .to_ascii_lowercase()
@@ -651,6 +657,46 @@ mod tests {
                 write!(stream.get_mut(), "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\nLocation: /other\r\n\r\n{body}",body.len()).unwrap();
             }
         });
+        (url, server)
+    }
+
+    #[test]
+    fn a_root_error_body_can_lead_to_a_versioned_catalogue() {
+        let (mut url, server) = scripted_server(&[
+            (
+                "/models",
+                "200 OK",
+                r#"{"error":"Unexpected endpoint or method. (GET /models)"}"#,
+            ),
+            ("/v1/models", "200 OK", r#"{"data":[{"id":"chosen"}]}"#),
+            ("/v1/models", "200 OK", r#"{"error":"Unexpected endpoint"}"#),
+        ]);
+        let key = SecretValue::new(b"fixture".to_vec()).unwrap();
+        let models = discover_models(&mut url, Some(&key)).unwrap().unwrap();
+        assert_eq!(url.path(), "/v1");
+        assert_eq!(models[0].id, "chosen");
+        assert_eq!(
+            discover_models(&mut url, Some(&key)).unwrap_err().details["reason"],
+            "local_server"
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn only_absence_of_a_list_allows_a_typed_name() {
+        let (mut url, server) = scripted_server(&[
+            ("/v1/models", "404 Not Found", "{}"),
+            ("/v1/models", "200 OK", r#"{"data":[]}"#),
+            (
+                "/v1/models",
+                "200 OK",
+                r#"{"data":[{"id":"model/x","context_window":16384},{"id":"tiny","max_model_len":6043}]}"#,
+            ),
+            ("/v1/models", "401 Unauthorized", "{}"),
+            ("/v1/models", "302 Found", "{}"),
+            ("/v1/models", "200 OK", "{}"),
+        ]);
+        url.set_path("/v1");
         let key = SecretValue::new(b"fixture".to_vec()).unwrap();
         let fetch = || fetch(&url, Some(&key), CHECK_TIME);
         assert_eq!(fetch().unwrap(), None);
