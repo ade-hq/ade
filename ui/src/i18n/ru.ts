@@ -152,6 +152,11 @@ const notInMain = (mergeRecorded: boolean): string =>
     : "Этих изменений ещё нет в основной ветке на этом компьютере. Если их уже влили, обновите её.";
 
 export const ru: typeof en = {
+  desktopPickers: {
+    chooseFolder: "Выбрать…",
+    projectsFolder: "Папка проектов",
+    projectFolder: "Папка проекта",
+  },
   locale,
   appName,
   documentTitle: (project: string | null) =>

@@ -1434,6 +1434,8 @@ Keep the controlling PTY in the wrapped launch. The role gets its own PTY, with 
 
 ## 8. WebView differences the UI must handle
 
+- **Folder fields (ADE-768).** The desktop window offers the system folder dialog beside the projects folder in Settings and in manual project registration. The dialog fills the editable path field. Closing it leaves that field as it was. The browser keeps the path field without the system dialog.
+
 The engine differences that touch this contract or every screen:
 
 - Three engines that update on their own schedules: WebKitGTK from the distribution, WebView2 Evergreen from Microsoft, WKWebView with macOS ([Tauri webview versions](https://v2.tauri.app/reference/webview-versions/)). Every smoke receipt records the engine and its version.

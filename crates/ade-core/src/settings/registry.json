@@ -504,8 +504,8 @@
       "ru": "Папка проектов"
     },
     "description": {
-      "en": "Choose an existing writable folder where adehq discovers projects and puts new projects and worktrees.",
-      "ru": "Выберите существующую папку с правом записи, где adehq ищет проекты и создаёт новые проекты и worktree."
+      "en": "Choose an existing writable folder where adehq discovers projects and puts new projects and worktrees. In the desktop app, you can use the folder picker or type the path.",
+      "ru": "Укажите существующую папку с правом записи, где adehq ищет проекты и создаёт новые проекты и worktree. В приложении можно выбрать папку или ввести путь вручную."
     },
     "effect": {
       "en": "Changes future discovery and creation. Existing projects stay in place.",
