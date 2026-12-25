@@ -401,10 +401,7 @@ impl Manager {
         }
         let (id, withdraw) = match args.action {
             DialogueTurnAction::Status { id } => (id, None),
-            DialogueTurnAction::Withdraw { id } => {
-                session.refuse_moving()?;
-                (None, Some(id))
-            }
+            DialogueTurnAction::Withdraw { id } if id.is_nil() => (None, Some(id)),
             _ => return Err(conflict("managed_dialogue_offline")),
         };
         let vendor = adapter

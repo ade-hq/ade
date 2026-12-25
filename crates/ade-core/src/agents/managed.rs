@@ -228,7 +228,7 @@ impl Queue {
             .0
             .iter()
             .enumerate()
-            .find(|(_, turn)| turn.view.id == id && (turn.waits() || turn.withdrawn))
+            .find(|(_, turn)| turn.view.id == id && turn.of_person())
             .and_then(|(at, turn)| Some((at, turn.text.clone()?)))
             .ok_or_else(|| conflict("turn_changed"))?;
         for turn in self.0.iter_mut().filter(|turn| turn.withdrawn) {
@@ -1158,7 +1158,7 @@ impl Runtime {
                     if passed {
                         self.transport.held_until = None;
                     } else if let Some(limit) = &self.transport.limit {
-                        self.transport.held_until = Some(limit.resets_at);
+                        let _ = limit;
                     }
                     turn.finish(if passed {
                         State::Complete
