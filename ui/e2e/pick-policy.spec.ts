@@ -1356,8 +1356,13 @@ interface Seen {
   target: string;
   trusted: boolean;
   point: string;
-  summary: string;
-  scroll: string;
+  /** The summary's top in the window. */
+  top: number;
+  /** Its place in the page of #main, whatever the scroll. */
+  own: number;
+  scrollTop: number;
+  scrollHeight: number;
+  clientHeight: number;
   open: boolean;
   tier: string;
   focus: string;
@@ -1391,17 +1396,20 @@ function watchSummary() {
         '[data-pick-kind="standing"] .pick-rule-tier-input',
       ),
     ].map((field) => round(field.getBoundingClientRect().height));
-    const scrolled = document.querySelector("main")?.parentElement;
+    const main = document.getElementById("main");
+    const mainTop = main?.getBoundingClientRect().y ?? 0;
+    const scrollTop = main?.scrollTop ?? -1;
     seen.push({
       at: round(performance.now()),
       type,
       target: name(target),
       trusted,
       point,
-      summary: box
-        ? `${round(box.x)},${round(box.y)} ${round(box.width)}x${round(box.height)}`
-        : "none",
-      scroll: `${round(window.scrollY)}/${round(scrolled?.scrollTop ?? 0)}`,
+      top: round(box?.y ?? -1),
+      own: round((box?.y ?? -1) - mainTop + scrollTop),
+      scrollTop: round(scrollTop),
+      scrollHeight: main?.scrollHeight ?? -1,
+      clientHeight: main?.clientHeight ?? -1,
       open: details?.open ?? false,
       tier: tier.length ? tier.join("+") : "none",
       focus: name(document.activeElement),
@@ -1418,8 +1426,9 @@ function watchSummary() {
     "focusin",
     "focusout",
     "toggle",
+    "scroll",
   ])
-    // Last in line, so `prevented` is what the browser will act on; toggle does not bubble.
+    // Last in line, so `prevented` is what the browser will act on; toggle and scroll do not bubble.
     window.addEventListener(
       type,
       (event) =>
@@ -1432,7 +1441,7 @@ function watchSummary() {
             : "",
           event.defaultPrevented,
         ),
-      type === "toggle",
+      type === "toggle" || type === "scroll",
     );
   new MutationObserver((changes) => {
     for (const { type, target, addedNodes, removedNodes } of changes) {
@@ -1444,17 +1453,23 @@ function watchSummary() {
           note("open changed", target, false, "", false);
         continue;
       }
-      const has = (nodes: NodeList) =>
-        [...nodes].some(
-          (node) =>
-            node instanceof Element &&
-            (node.matches(".pick-rule-tier-input") ||
-              node.querySelector(".pick-rule-tier-input")),
-        );
-      if (has(addedNodes))
-        note("strength field came", target, false, "", false);
-      if (has(removedNodes))
-        note("strength field went", target, false, "", false);
+      if (!(target instanceof Element) || !target.closest(".pick-form"))
+        continue;
+      for (const [verb, nodes] of [
+        ["came", addedNodes],
+        ["went", removedNodes],
+      ] as const)
+        for (const node of nodes)
+          if (node instanceof HTMLElement)
+            note(
+              node.matches(".pick-rule-tier-input")
+                ? `strength field ${verb}`
+                : verb,
+              node,
+              false,
+              "",
+              false,
+            );
     }
   }).observe(document, {
     subtree: true,
@@ -1465,7 +1480,12 @@ function watchSummary() {
 }
 
 /** Prints the last press on the summary, and everything since the save when it did not open. */
-async function report764(page: Page, run: number, opened: boolean) {
+async function report764(
+  page: Page,
+  variant: string,
+  run: number,
+  opened: boolean,
+) {
   const seen = await page.evaluate(() => (window as Watched).seen764 ?? []);
   // The last press on a button is the save; the summary is pressed after it.
   const back = [...seen].reverse();
@@ -1480,164 +1500,189 @@ async function report764(page: Page, run: number, opened: boolean) {
   const down = press("pointerdown");
   const up = press("pointerup");
   const gone = last.find(({ type }) => type === "strength field went");
+  const at = (item: Seen | undefined) =>
+    item && [
+      item.at,
+      item.top,
+      item.own,
+      item.scrollTop,
+      item.scrollHeight,
+      item.clientHeight,
+    ];
+  const moved = down?.top !== up?.top;
+  const supports = await page.evaluate(() =>
+    CSS.supports("overflow-anchor", "none"),
+  );
   console.log(
     `RUN764 ${JSON.stringify({
+      variant,
       run,
       opened,
-      downAt: down?.at,
-      upAt: up?.at,
-      place: [down?.summary, up?.summary],
-      point: [down?.point, up?.point],
-      strengthAtDown: down?.tier,
-      strengthWent: gone?.at,
-      saveDown: last[0]?.at,
-      focusAtDown: down?.focus,
+      moved,
+      supports,
+      columns: "at, top, own, scrollTop, scrollHeight, clientHeight",
+      save: at(last[0]),
+      gone: at(gone),
+      down: at(down),
+      up: at(up),
+      scrolls: last
+        .filter(
+          ({ type, target }) => type === "scroll" && target.includes("#main"),
+        )
+        .map(at),
     })}`,
   );
-  if (!opened)
+  if (!opened || moved)
     for (const item of seen.slice(-80))
-      console.log(`RED764 ${run} ${JSON.stringify(item)}`);
+      console.log(`RED764 ${variant} ${run} ${JSON.stringify(item)}`);
 }
 
-test("requires resolving manual model IDs before saving a dirty policy", async ({
-  page,
-}, info) => {
-  await page.addInitScript(watchSummary);
-  const text = labels.en;
-  const policy = shortPolicy();
-  const editor = await open(page, "en", "valid", {
-    policy,
-    collide: false,
-    trackPolicyRequests: true,
-  });
-  const html = page.locator("html");
-  const form = editor.locator("form.pick-form");
-  const standing = editor.locator('[data-pick-kind="standing"]');
-  const first = standing.getByRole("group", { name: "Rule 1" });
-  const second = standing.getByRole("group", { name: "Rule 2" });
-  const model = second.getByRole("combobox", { name: text.model });
-  const input = second.getByRole("textbox", { name: "Model ID" });
-  const save = editor.getByRole("button", { name: text.save });
-  const advanced = editor.locator(".pick-policy-advanced");
-  const literal = "fixture/provider@2[1m]";
-
-  await choose(
-    first.getByRole("combobox", { name: text.effort }),
-    "Medium",
+for (const variant of ["as it is", "without anchoring"] as const)
+  test(`requires resolving manual model IDs before saving a dirty policy, ${variant}`, async ({
     page,
-  );
-  await expect(save).toBeEnabled();
-  await choose(model, "Enter model ID…", page);
-  await input.fill(literal);
-  await expect(editor.getByRole("textbox", { name: "Model ID" })).toHaveCount(
-    1,
-  );
-  await expect(
-    second.getByText("Use the model ID or cancel to continue editing."),
-  ).toBeVisible();
-  await expect(save).toBeDisabled();
-  await expect(
-    editor.getByRole("button", { name: text.reload }),
-  ).toBeDisabled();
-  await expect(
-    first.getByRole("combobox", { name: text.model }),
-  ).toBeDisabled();
-  await expect(
-    second.getByRole("combobox", { name: text.client }),
-  ).toBeDisabled();
-  await expect(
-    first.getByRole("button", { name: text.moveDown }),
-  ).toBeDisabled();
-  await expect(
-    second.getByRole("button", { name: text.moveUp }),
-  ).toBeDisabled();
-  await expect(
-    second.getByRole("button", { name: text.removeRule }),
-  ).toBeDisabled();
-  await expect(
-    standing.getByRole("button", { name: text.addRule }),
-  ).toBeDisabled();
+  }, info) => {
+    await page.addInitScript(watchSummary);
+    const text = labels.en;
+    const policy = shortPolicy();
+    const editor = await open(page, "en", "valid", {
+      policy,
+      collide: false,
+      trackPolicyRequests: true,
+    });
+    if (variant === "without anchoring")
+      await page.addStyleTag({ content: "#main { overflow-anchor: none; }" });
+    const html = page.locator("html");
+    const form = editor.locator("form.pick-form");
+    const standing = editor.locator('[data-pick-kind="standing"]');
+    const first = standing.getByRole("group", { name: "Rule 1" });
+    const second = standing.getByRole("group", { name: "Rule 2" });
+    const model = second.getByRole("combobox", { name: text.model });
+    const input = second.getByRole("textbox", { name: "Model ID" });
+    const save = editor.getByRole("button", { name: text.save });
+    const advanced = editor.locator(".pick-policy-advanced");
+    const literal = "fixture/provider@2[1m]";
 
-  await input.press("Tab");
-  await expect(input).not.toBeFocused();
-  await expect(input).toHaveValue(literal);
-  await expect(model).not.toHaveText(literal);
-  await expect(advanced.locator("summary")).toHaveAttribute(
-    "aria-disabled",
-    "true",
-  );
-  await advanced.locator("summary").press("Enter");
-  await expect(advanced).toHaveJSProperty("open", false);
-  await standing.locator("summary").press("Enter");
-  await expect(standing).toHaveJSProperty("open", true);
-  await form.evaluate((element) =>
-    (element as HTMLFormElement).requestSubmit(),
-  );
-  await expect(input).toHaveValue(literal);
-  await expect(html).toHaveAttribute("data-pick-policy-writes", "0");
+    await choose(
+      first.getByRole("combobox", { name: text.effort }),
+      "Medium",
+      page,
+    );
+    await expect(save).toBeEnabled();
+    await choose(model, "Enter model ID…", page);
+    await input.fill(literal);
+    await expect(editor.getByRole("textbox", { name: "Model ID" })).toHaveCount(
+      1,
+    );
+    await expect(
+      second.getByText("Use the model ID or cancel to continue editing."),
+    ).toBeVisible();
+    await expect(save).toBeDisabled();
+    await expect(
+      editor.getByRole("button", { name: text.reload }),
+    ).toBeDisabled();
+    await expect(
+      first.getByRole("combobox", { name: text.model }),
+    ).toBeDisabled();
+    await expect(
+      second.getByRole("combobox", { name: text.client }),
+    ).toBeDisabled();
+    await expect(
+      first.getByRole("button", { name: text.moveDown }),
+    ).toBeDisabled();
+    await expect(
+      second.getByRole("button", { name: text.moveUp }),
+    ).toBeDisabled();
+    await expect(
+      second.getByRole("button", { name: text.removeRule }),
+    ).toBeDisabled();
+    await expect(
+      standing.getByRole("button", { name: text.addRule }),
+    ).toBeDisabled();
 
-  await input.fill("invalid id");
-  await input.press("Enter");
-  await expect(input).toHaveAttribute("aria-invalid", "true");
-  await expect(second.getByRole("alert")).toHaveText(
-    "Enter a valid model ID without spaces.",
-  );
-  await form.evaluate((element) =>
-    (element as HTMLFormElement).requestSubmit(),
-  );
-  await expect(input).toHaveValue("invalid id");
-  await expect(input).toHaveAttribute("aria-invalid", "true");
-  await expect(html).toHaveAttribute("data-pick-policy-writes", "0");
-  await expect(html).toHaveAttribute("data-pick-policy-reads", "1");
-  await expect(editor.getByText(text.repaired, { exact: true })).toHaveCount(0);
+    await input.press("Tab");
+    await expect(input).not.toBeFocused();
+    await expect(input).toHaveValue(literal);
+    await expect(model).not.toHaveText(literal);
+    await expect(advanced.locator("summary")).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+    await advanced.locator("summary").press("Enter");
+    await expect(advanced).toHaveJSProperty("open", false);
+    await standing.locator("summary").press("Enter");
+    await expect(standing).toHaveJSProperty("open", true);
+    await form.evaluate((element) =>
+      (element as HTMLFormElement).requestSubmit(),
+    );
+    await expect(input).toHaveValue(literal);
+    await expect(html).toHaveAttribute("data-pick-policy-writes", "0");
 
-  await second.getByRole("button", { name: "Cancel", exact: true }).click();
-  await expect(input).toHaveCount(0);
-  await expect(save).toBeEnabled();
-  const priorDraft = {
-    ...policy,
-    kinds: {
-      ...policy.kinds,
-      standing: [
-        { ...policy.kinds.standing[0]!, effort: "medium" },
-        policy.kinds.standing[1],
-      ],
-    },
-  };
-  await openAdvanced(editor, text);
-  const json = advanced.getByRole("textbox", { name: text.document });
-  expect(JSON.parse(await json.inputValue())).toEqual(priorDraft);
-  await advanced.locator("summary").click();
+    await input.fill("invalid id");
+    await input.press("Enter");
+    await expect(input).toHaveAttribute("aria-invalid", "true");
+    await expect(second.getByRole("alert")).toHaveText(
+      "Enter a valid model ID without spaces.",
+    );
+    await form.evaluate((element) =>
+      (element as HTMLFormElement).requestSubmit(),
+    );
+    await expect(input).toHaveValue("invalid id");
+    await expect(input).toHaveAttribute("aria-invalid", "true");
+    await expect(html).toHaveAttribute("data-pick-policy-writes", "0");
+    await expect(html).toHaveAttribute("data-pick-policy-reads", "1");
+    await expect(editor.getByText(text.repaired, { exact: true })).toHaveCount(
+      0,
+    );
 
-  await choose(model, "Enter model ID…", page);
-  await input.fill(literal);
-  await second.getByRole("button", { name: "Use model ID" }).click();
-  await expect(input).toHaveCount(0);
-  await expect(model).toHaveText(literal);
-  await second.getByRole("spinbutton").fill("2");
-  await expect(html).toHaveAttribute("data-pick-policy-writes", "0");
-  await save.click();
-  await expect(editor.getByText(text.repaired, { exact: true })).toBeVisible();
-  await expect(html).toHaveAttribute("data-pick-policy-writes", "1");
-  await expect(html).toHaveAttribute("data-pick-policy-reads", "2");
-  try {
+    await second.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(input).toHaveCount(0);
+    await expect(save).toBeEnabled();
+    const priorDraft = {
+      ...policy,
+      kinds: {
+        ...policy.kinds,
+        standing: [
+          { ...policy.kinds.standing[0]!, effort: "medium" },
+          policy.kinds.standing[1],
+        ],
+      },
+    };
     await openAdvanced(editor, text);
-  } catch (error) {
-    await report764(page, info.repeatEachIndex, false);
-    throw error;
-  }
-  await report764(page, info.repeatEachIndex, true);
-  expect(JSON.parse(await json.inputValue())).toEqual({
-    ...priorDraft,
-    kinds: {
-      ...priorDraft.kinds,
-      standing: [
-        priorDraft.kinds.standing[0],
-        { client: "claude_code", model: literal, tier: 2, effort: null },
-      ],
-    },
+    const json = advanced.getByRole("textbox", { name: text.document });
+    expect(JSON.parse(await json.inputValue())).toEqual(priorDraft);
+    await advanced.locator("summary").click();
+
+    await choose(model, "Enter model ID…", page);
+    await input.fill(literal);
+    await second.getByRole("button", { name: "Use model ID" }).click();
+    await expect(input).toHaveCount(0);
+    await expect(model).toHaveText(literal);
+    await second.getByRole("spinbutton").fill("2");
+    await expect(html).toHaveAttribute("data-pick-policy-writes", "0");
+    await save.click();
+    await expect(
+      editor.getByText(text.repaired, { exact: true }),
+    ).toBeVisible();
+    await expect(html).toHaveAttribute("data-pick-policy-writes", "1");
+    await expect(html).toHaveAttribute("data-pick-policy-reads", "2");
+    try {
+      await openAdvanced(editor, text);
+    } catch (error) {
+      await report764(page, variant, info.repeatEachIndex, false);
+      throw error;
+    }
+    await report764(page, variant, info.repeatEachIndex, true);
+    expect(JSON.parse(await json.inputValue())).toEqual({
+      ...priorDraft,
+      kinds: {
+        ...priorDraft.kinds,
+        standing: [
+          priorDraft.kinds.standing[0],
+          { client: "claude_code", model: literal, tier: 2, effort: null },
+        ],
+      },
+    });
   });
-});
 
 test(
   "keeps a conflicted draft and its pending manual model ID until Cancel",

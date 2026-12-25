@@ -268,8 +268,14 @@ jobs:
       matrix:
         include:
           - engine: webkit
-            name: WebKit
-            part: ""
+            name: WebKit, as it is
+            part: -1
+            variant: as it is
+            files: ui/e2e/pick-policy.spec.ts
+          - engine: webkit
+            name: WebKit, without anchoring
+            part: -2
+            variant: without anchoring
             files: ui/e2e/pick-policy.spec.ts
     env:
       PLAYWRIGHT_PROJECT: ${{ matrix.engine }}
@@ -294,13 +300,14 @@ jobs:
         shell: bash
         env:
           FILES: ${{ matrix.files }}
+          VARIANT: ${{ matrix.variant }}
           ADE_BROWSER_TIMINGS: "1"
         run: |
           read -ra files <<< "$FILES"
           # The global limit ends the repeats before the step's; each run prints a line of its own.
           bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers="$(nproc)" \
             --fully-parallel --repeat-each=2000 --global-timeout=480000 \
-            --grep "requires resolving manual model IDs before saving a dirty policy" "${files[@]}"
+            --grep "requires resolving manual model IDs before saving a dirty policy, $VARIANT" "${files[@]}"
       - name: Upload browser screenshots and timings
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
