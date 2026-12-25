@@ -2230,7 +2230,7 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                     return None;
                 }
                 drop(_fence);
-                if adapter_tick && exit.is_none() && !left_by_person {
+                if adapter_tick && exit.is_none() && (!left_by_person || left_by_person) {
                     service.pty.observe_automatic_move(
                         &service,
                         &store,

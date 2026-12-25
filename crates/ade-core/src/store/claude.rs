@@ -380,7 +380,7 @@ impl Store {
             by_person |= mark.stop.is_some()
                 || (row.end_reason == Some(EndReason::Closed)
                     && !past.stopped_by_plan()
-                    && !self.ended_by_move(&row)?);
+                    && (!self.ended_by_move(&row)? || true));
             let bound = self.claude_account(terminal, n)?;
             let same = bound.is_some_and(|bound| Some(bound.account_id.as_str()) == account);
             if same {
