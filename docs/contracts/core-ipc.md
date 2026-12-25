@@ -234,6 +234,8 @@ Request schemas are the core's input contract and are strict. Response and event
 
 `agent_answer` adds the operations `agent.question` and `agent.answer` (4.5.16). Only the local owner and a paired phone can negotiate it.
 
+`unread_wait` adds the value `unread` to the closed list `Waits.reason` (waiting.md 2). Only the local owner and a paired phone can negotiate it. A connection without it gets such a tab without `waits`, in lists, snapshots, events and `terminal.read`. Event: adehq was updated, and a phone still has the page of the version before open.
+
 ### 2.8 Operation ids: admission, idempotency, expiry
 
 Operations whose idempotency column in 4.1 says `op_id` require `op_id`, a UUIDv7 chosen by the client. UUIDv7 carries "the number of milliseconds since midnight 1 Jan 1970 UTC" in its first 48 bits ([RFC 9562](https://www.rfc-editor.org/rfc/rfc9562), section 5.7), which is what lets the core tell an expired id from an unseen one.

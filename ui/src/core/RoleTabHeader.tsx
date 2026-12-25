@@ -1613,12 +1613,15 @@ export function RoleTabHeader(props: {
       {(entry) => <RestoreTabNote entry={entry()} />}
     </Show>
   );
+  /** A letter that lies unread is no state that the header names. */
+  const ownWait = () =>
+    props.terminal.waits && props.terminal.waits.reason !== "unread";
   /** A wait of the tab itself comes first (docs/contracts/tasks.md 9.2). */
-  const deaf = () => props.terminal.deaf && !props.terminal.waits;
+  const deaf = () => props.terminal.deaf && !ownWait();
   const accountLabel = (id: string) =>
     accounts().find((account) => account.id === id)?.label ?? id;
   /** The role's task, unless the tab shows its own wait. */
-  const ownTask = () => (props.terminal.waits ? null : props.task);
+  const ownTask = () => (ownWait() ? null : props.task);
   const stopClock = createStopClock(
     () => ownTask()?.ended?.why,
     () => ownTask()?.warning,

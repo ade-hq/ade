@@ -14,7 +14,7 @@ use super::{
     entities::{from_json, from_text, read_many, sqlite_integer, unsigned},
 };
 use crate::{
-    agents::{opencode::choice::Model, overload::Overload},
+    agents::{opencode::choice::Model, overload::Overload, turn_end::ToldUnread},
     claude::{
         CarriedLimit, Confirmation, Generation, LaunchPlan, ProfileDirectory, ProfileScope,
         Transcript, UsageRecord, compaction,
@@ -333,6 +333,7 @@ impl Store {
         state.profile.require_current()?;
         let account = plan.recorded["account_id"].as_str();
         state.carried_limit = self.limit_still_stood_at(terminal, &state, account)?;
+        state.turn.told_unread = self.unread_told_before(terminal, &state)?;
         let mut recorded = plan.recorded.clone();
         recorded["adapter"] = serde_json::to_value(&state)?;
         Ok(PreparedLaunch {
@@ -341,6 +342,25 @@ impl Store {
             recorded,
             boundaries,
         })
+    }
+
+    /// What the person was told of an unread letter while this session stood in its last generation.
+    fn unread_told_before(
+        &self,
+        terminal: &str,
+        launch: &Generation,
+    ) -> Result<Option<ToldUnread>, StoreError> {
+        let binding = &launch.binding;
+        if binding.session_mode != AdapterSessionMode::Resume || launch.generation < 2 {
+            return Ok(None);
+        }
+        let past = self.claude_generation(terminal, launch.generation - 1)?;
+        Ok(past
+            .filter(|past| {
+                past.binding.client == binding.client
+                    && past.binding.session.id == binding.session.id
+            })
+            .and_then(|past| past.turn.told_unread))
     }
 
     /// The limit that the session of this launch stood at when it last worked, if nothing tells the

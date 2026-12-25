@@ -1,0 +1,164 @@
+//! A letter that lies unread beside an idle agent which nothing wakes for it: the wait `unread`
+//! (docs/contracts/waiting.md 2). The rule itself is in `agents/waits.rs`; here is what only the
+//! running process knows of it, and when its notice is due.
+
+use super::{Manager, Running, Session, mail_wake, open_wait::managed};
+use crate::{
+    agents::{open_wait, turn_end::ToldUnread, waits::oldest_unread},
+    claude::Generation,
+    store::Store,
+    supervisor::Service,
+    wire::{
+        accounts::parse_limit_timestamp,
+        agents::{AccountClient, AdapterSessionMode, AdapterState, AdapterVerification},
+        terminals::Waits,
+    },
+};
+
+/// How long the turn is over, and how long a wake of the core has to begin the next one.
+const BOUND_MS: i64 = 60_000;
+/// How long the row stands before its notice.
+const NOTICE_MS: i64 = 5 * 60_000;
+
+#[derive(Clone, Copy)]
+struct Standing {
+    /// The start of the state in which the agent stands.
+    idle: i64,
+    /// When the person's row appeared.
+    row: i64,
+}
+
+/// Found by the look at the tab once a second. Once found, it lasts as long as the agent stands
+/// there with a letter that nothing is about to bring.
+#[derive(Default)]
+pub(super) struct Unwoken(Option<Standing>);
+
+/// Since when the agent stands in no turn.
+fn idle_since(process: &Running, adapter: &Generation) -> Option<i64> {
+    let binding = &adapter.binding;
+    let stands = match binding.session.verification {
+        AdapterVerification::Verified => binding.state == AdapterState::WaitingInput,
+        // These say nothing before their first turn, so a session that was taken up again without
+        // a message stands until somebody writes to it.
+        AdapterVerification::Pending => {
+            binding.session_mode == AdapterSessionMode::Resume
+                && matches!(
+                    binding.client,
+                    AccountClient::Codex | AccountClient::Antigravity
+                )
+                && matches!(
+                    binding.state,
+                    AdapterState::Starting | AdapterState::Unknown
+                )
+                && !adapter.prompt_passed()
+                && process.writer.owner_input().submissions == 0
+        }
+        _ => false,
+    };
+    stands
+        .then(|| parse_limit_timestamp(&binding.state_since))
+        .flatten()
+}
+
+impl Unwoken {
+    /// The start of the state in which nothing wakes the agent.
+    pub(super) fn idle(&self) -> Option<i64> {
+        self.0.map(|standing| standing.idle)
+    }
+
+    /// One look, and whether it found something new. `deaf`: the role stands without the wait that
+    /// it should keep open.
+    pub(super) fn look(
+        &mut self,
+        service: &Service,
+        store: &Store,
+        (session, process, adapter): (&Session, &Running, &Generation),
+        deaf: bool,
+        at: i64,
+    ) -> bool {
+        let before = self.idle();
+        self.0 = idle_since(process, adapter).and_then(|idle| {
+            let known = self.0.filter(|standing| standing.idle == idle);
+            let Ok(letters) = mail_wake::letters(service, store, session, process, adapter, &[])
+            else {
+                return known;
+            };
+            let sent = letters
+                .iter()
+                .filter_map(|letter| parse_limit_timestamp(&letter.sent_at))
+                .min()?;
+            let due = || {
+                let binding = &adapter.binding;
+                let managed = managed(adapter);
+                if !managed
+                    && open_wait::wakes(binding.client).is_some()
+                    && binding.session.verification == AdapterVerification::Verified
+                {
+                    return deaf;
+                }
+                // Where the core itself wakes the agent, it has had the time to.
+                let from = if binding.client == AccountClient::OpenCode2 {
+                    idle.max(sent).max(mail_wake::person_acted(process))
+                } else if managed {
+                    idle.max(sent)
+                } else {
+                    idle
+                };
+                at.saturating_sub(from) >= BOUND_MS
+            };
+            known.or_else(|| due().then_some(Standing { idle, row: at }))
+        });
+        self.idle() != before
+    }
+}
+
+impl Manager {
+    /// Whether the person is to be told of this wait now: five minutes after its row, and once. It
+    /// is noted with the stored turn first, so nobody is told again after a restart.
+    pub(crate) fn tells_unread(
+        &self,
+        store: &mut Store,
+        terminal: &str,
+        generation: u64,
+        wait: &Waits,
+        at: i64,
+    ) -> bool {
+        let row = self
+            .get(terminal)
+            .and_then(|session| session.running())
+            .filter(|process| process.generation == generation)
+            .and_then(|process| {
+                let open_wait = process.open_wait.lock().expect("open wait poisoned");
+                open_wait.unwoken.0.map(|standing| standing.row)
+            });
+        if row.is_none_or(|row| at.saturating_sub(row) < NOTICE_MS) {
+            return false;
+        }
+        let Ok(Some(mut adapter)) = store.claude_generation(terminal, generation) else {
+            return false;
+        };
+        let Ok(Some(letter)) = oldest_unread(store, &adapter.binding.role_id) else {
+            return false;
+        };
+        let told = &mut adapter.turn.told_unread;
+        if told.as_ref().is_some_and(|told| told.letter == letter.id) {
+            return false;
+        }
+        *told = Some(ToldUnread {
+            letter: letter.id,
+            generation,
+            since: parse_limit_timestamp(&wait.since).unwrap_or(at),
+        });
+        store.save_claude(terminal, &adapter).is_ok()
+    }
+}
+
+#[cfg(test)]
+impl Manager {
+    /// As if the row had stood for this much longer.
+    pub(crate) fn test_unread_later(&self, terminal: &str, by: i64) {
+        let process = self.get(terminal).unwrap().running().unwrap();
+        let mut open_wait = process.open_wait.lock().unwrap();
+        open_wait.unwoken.0.as_mut().unwrap().row -= by;
+    }
+}

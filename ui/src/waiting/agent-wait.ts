@@ -12,7 +12,7 @@ export function agentWait(terminal: Common_Terminal): Common_Waits | undefined {
 
 const titles: Record<
   Exclude<Common_Waits["reason"], "move_blocked">,
-  (role: string) => string
+  (role: string, letters: number) => string
 > = {
   permission: strings.waiting.asksPermission,
   question: strings.waiting.asksAnswer,
@@ -21,6 +21,7 @@ const titles: Record<
   start_unconfirmed: strings.waiting.startUnconfirmed,
   resumed_idle: strings.waiting.resumedIdle,
   limit_reset: strings.waiting.limitReset,
+  unread: strings.waiting.idleUnread,
 };
 
 /** Why adehq did not restart the agent by itself after its limit had reset. */
@@ -30,4 +31,4 @@ export const restartObstacle = (wait: Common_Waits) =>
 export const waitTitle = (terminal: Common_Terminal, wait: Common_Waits) =>
   wait.reason === "move_blocked"
     ? moveBlockedText(terminal)
-    : titles[wait.reason](terminal.title);
+    : titles[wait.reason](terminal.title, terminal.unread_mail_count ?? 1);

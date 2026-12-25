@@ -16,6 +16,8 @@ use crate::{
     },
 };
 
+mod unread;
+
 const SESSION: &str = "ses_fixture";
 const LETTER: &str = "ALPHA-1 is ready";
 const ONE: &str =
