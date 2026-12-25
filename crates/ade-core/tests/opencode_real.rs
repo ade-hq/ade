@@ -2871,7 +2871,7 @@ fn on_own_server(project: &Project, url: &str, model: &str) -> Value {
 fn a_dead_move_target_leaves_the_source_and_resume_keeps_its_server_session() {
     let mut bench = Bench::start(vec![says("BLUE", "BLUE", FEW), says("GREEN", "GREEN", FEW)]);
     let project = bench.project("local-resume");
-    let features = [&FEATURES[..], &["account_plan", "pick", "window_close"]].concat();
+    let features = [&FEATURES[..], &["account_plan", "window_close"]].concat();
     let mut owner = Link::open_with(&bench.core.platform, &features).unwrap();
     let saved = owner.read("account.plan.get", json!({"project_id": project.id}));
     owner.write(
