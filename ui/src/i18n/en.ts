@@ -2898,6 +2898,8 @@ export const en = {
       goesOnAfter: (bound: string, time: string | null) =>
         `${bound}, goes on by itself after ${time ?? "the reset"}`,
       accountRemoved: "its account was taken out of the project's plan",
+      byPerson: "stopped by you",
+      byPersonAtLimit: "stopped by you, the limit was used up",
       resumedIdle: "session resumed, but the agent did not go on",
       startUnconfirmed: "start not confirmed",
       signedOut: "the account needs a new sign-in",

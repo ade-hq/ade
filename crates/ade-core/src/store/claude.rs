@@ -598,6 +598,22 @@ impl Store {
         Ok(())
     }
 
+    /// The person's stop of an agent that ran, from before it ends: whoever gave out its work hears
+    /// who did it, also when the core ends in between.
+    pub(crate) fn mark_stopped_by_person(
+        &self,
+        terminal: &str,
+        generation: u64,
+    ) -> Result<(), StoreError> {
+        self.connection.execute(
+            "UPDATE generations
+             SET launch = json_set(launch, '$.adapter.stopped_by_person', json('true'))
+             WHERE terminal_id = ?1 AND n = ?2 AND json_type(launch, '$.adapter') = 'object'",
+            params![terminal, sqlite_integer(generation)?],
+        )?;
+        Ok(())
+    }
+
     /// `save_claude`, and when `with_cursors` is set, in the same transaction
     /// the cursors of this generation that moved without a counted record.
     /// The observed length and the cursor that read up to it then become
