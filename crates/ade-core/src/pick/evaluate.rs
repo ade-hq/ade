@@ -757,7 +757,8 @@ fn unavailable(row: &AccountRecord, verified: bool) -> Option<&'static str> {
     }
     let billed = verified
         && (method.is_none()
-            || sign_in.state == SignInState::SignedIn && sign_in.method.as_deref() == method);
+            || matches!(sign_in.state, SignInState::SignedIn | SignInState::Expired)
+                && sign_in.method.as_deref() == method);
     (!billed).then_some("billing_unverified")
 }
 

@@ -32,7 +32,7 @@ pub(super) const HELD: Duration = Duration::from_secs(35);
 /// How soon an answer is seen while the input is open.
 const LOOK: Duration = Duration::from_millis(20);
 /// How long after its answer the client may save the time of the numbers. It took up to 66 ms.
-const SAVES: Duration = Duration::from_secs(1);
+const SAVES: Duration = Duration::ZERO;
 /// How long the rest of the output may take after the client's end.
 const OUTPUT_END: Duration = Duration::from_secs(2);
 
