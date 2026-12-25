@@ -85,11 +85,11 @@ struct Worker {
     id: Value,
     terminal: Value,
     launch: Launch,
-    _peer: Client,
+    peer: Client,
 }
 
-/// An agent whose turn is over, on this account.
-async fn rests(
+/// An agent with a verified session, on this account.
+async fn works(
     core: &Core,
     owner: &mut Client,
     project: &str,
@@ -100,14 +100,53 @@ async fn rests(
         .launch(owner, project, &account.id, key, "worker")
         .await;
     let terminal = started["terminal"].clone();
-    let mut peer = verified_claude(core, &terminal, &launch, false).await;
-    idle(core, &mut peer, &terminal, &launch).await;
+    let peer = verified_claude(core, &terminal, &launch, false).await;
     Worker {
         id: started["role"]["id"].clone(),
         terminal,
         launch,
-        _peer: peer,
+        peer,
     }
+}
+
+/// The same with its turn over.
+async fn rests(
+    core: &Core,
+    owner: &mut Client,
+    project: &str,
+    account: &Account,
+    key: &str,
+) -> Worker {
+    let mut worker = works(core, owner, project, account, key).await;
+    idle(core, &mut worker.peer, &worker.terminal, &worker.launch).await;
+    worker
+}
+
+/// The agent stops at the full window of its account, where a person can move it.
+async fn reaches_its_limit(core: &Core, worker: &mut Worker, account: &Account) {
+    let (terminal, session) = (&worker.terminal, &worker.launch.session);
+    let reset = now() + 3_600_000;
+    let failure = json!({"hook_event_name": "StopFailure", "error": "rate_limit",
+        "session_id": session});
+    hook(&mut worker.peer, terminal, "StopFailure", failure).await;
+    wait("the rate-limit failure", || {
+        (adapter(core, terminal)?["binding"]["state"] == "at_limit").then_some(())
+    })
+    .await;
+    let window = json!({"used_percentage": 100, "resets_at": reset / 1000});
+    let payload = json!({"session_id": session, "rate_limits": {"five_hour": window}});
+    let line = json!({"t": "ntf", "op": "adapter.report", "args": {
+        "terminal_id": terminal["id"], "generation": terminal["generation"],
+        "source": "claude_statusline", "event": null, "payload": payload,
+        "truncated": false, "payload_bytes": payload.to_string().len(),
+    }});
+    worker.peer.send(&line).await;
+    wait("the full window", || {
+        (adapter(core, terminal)?["binding"]["limit"]["kind"] == "usage_limit").then_some(())
+    })
+    .await;
+    idle(core, &mut worker.peer, terminal, &worker.launch).await;
+    account.reading(core, 100, reset);
 }
 
 async fn close(window: &mut Client) -> Value {
@@ -236,7 +275,12 @@ async fn a_start_and_a_move_that_come_after_the_stop_start_nothing() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
-    let worker = rests(&core, &mut owner, &pair.project, &pair.first, "worker").await;
+    // Nothing moves the agent at its limit but the person.
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    plan(&core, &pair.project, &accounts, &[], false);
+    let mut limited = works(&core, &mut owner, &pair.project, &pair.first, "limited").await;
+    reaches_its_limit(&core, &mut limited, &pair.first).await;
+    let worker = rests(&core, &mut owner, &pair.project, &pair.second, "worker").await;
     let operations = core.service().pty.project_role_operations(&pair.project);
     let (free, freed) = mpsc::channel::<()>();
     let (keep, kept) = mpsc::channel();
@@ -249,13 +293,13 @@ async fn a_start_and_a_move_that_come_after_the_stop_start_nothing() {
     kept.recv_timeout(BOUND).unwrap();
 
     let start = json!({"project_id": pair.project, "role": {"key": "late", "title": "late"},
-        "client": "claude_code", "account_id": pair.first.id, "cwd": {"kind": "project"},
+        "client": "claude_code", "account_id": pair.second.id, "cwd": {"kind": "project"},
         "control": {"set": "worker"}});
     let starts = sends(&core, "agent.start", start).await;
-    let to = json!({"terminal_id": worker.terminal["id"], "expect_generation": 1,
+    let to = json!({"terminal_id": limited.terminal["id"], "expect_generation": 1,
         "to_account_id": pair.second.id});
     let moves = sends(&core, "account.move", to).await;
-    assert_stopped(&close(&mut owner).await, &[&worker]);
+    assert_stopped(&close(&mut owner).await, &[&limited, &worker]);
     let early = (starts.is_finished(), moves.is_finished());
     drop(free);
     keeper.join().unwrap();
@@ -266,9 +310,10 @@ async fn a_start_and_a_move_that_come_after_the_stop_start_nothing() {
         assert_eq!(late["error"]["code"], "shutting_down", "{late}");
     }
     assert_no_launch(&core);
-    assert!(move_states(&core, &worker.terminal).is_empty());
+    assert!(move_states(&core, &limited.terminal).is_empty());
+    // The other agent waits for the reset of its account.
     ok(&owner.req("core.cancel_window_close", json!({})).await);
-    assert_back_once(&core, &worker, &pair.first);
+    assert_back_once(&core, &worker, &pair.second);
 }
 
 fn relaunch(worker: &Worker, account: &Account) -> Value {
