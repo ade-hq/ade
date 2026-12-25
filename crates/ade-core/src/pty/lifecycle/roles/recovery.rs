@@ -663,20 +663,39 @@ impl Manager {
         heard: &mut Heard,
     ) -> Result<Attempt> {
         let operations = self.project_role_operations(&episode.project_id);
-        let _order = operations.lock().expect("role operations poisoned");
+        let mut order = Some(operations.lock().expect("role operations poisoned"));
         let writer = if duty.is_some() {
             RecoverySource::Duty
         } else {
             RecoverySource::Core
         };
-        let checked = {
+        let checks = || {
             let mut guard = store.lock().expect("store poisoned");
-            self.recovery_checks(service, &mut guard, episode, writer)?
+            self.recovery_checks(service, &mut guard, episode, writer)
         };
-        let exact = match checked {
+        let mut exact = match checks()? {
             Ok(checked) => checked,
             Err(attempt) => return Ok(attempt),
         };
+        // The bound that a move left has reset: an account with room comes before another try
+        // where the move put the agent. With none, that one is checked as ever.
+        if exact.plan.as_ref().is_some_and(|plan| plan.plan.auto_move)
+            && duty::left_bound_reset(&store.lock().expect("store poisoned"), episode)
+                .map_err(store_failure)?
+                .is_some_and(|reset| reset <= now())
+        {
+            drop(order.take());
+            let other = self.recover_on_successor(service, store, &exact, episode, op_id, duty)?;
+            if let Some(other) = other {
+                return Ok(other);
+            }
+            // The lock was let go, so the checks are made again.
+            order = Some(operations.lock().expect("role operations poisoned"));
+            exact = match checks()? {
+                Ok(checked) => checked,
+                Err(attempt) => return Ok(attempt),
+            };
+        }
         *seen = exact.seen;
         let ExactResume {
             role,
@@ -687,7 +706,6 @@ impl Manager {
             plan,
             ..
         } = &exact;
-        let mut order = Some(_order);
         let mut replace = |otherwise: Attempt| {
             if !plan.as_ref().is_some_and(|plan| plan.plan.auto_move) {
                 return Ok(otherwise);
@@ -1002,12 +1020,28 @@ impl Manager {
         let Some(plan) = &exact.plan else {
             return Ok(None);
         };
-        let adapter = store
-            .lock()
-            .expect("store poisoned")
-            .claude_generation(&exact.row.id, exact.row.generation)
-            .map_err(store_failure)?
-            .ok_or_else(|| refused("unverified"))?;
+        // A start that was refused has no record of its own: the session is the one of the
+        // generation that a move left.
+        let adapter = {
+            let store = store.lock().expect("store poisoned");
+            let terminal = &exact.row.id;
+            match store
+                .claude_generation(terminal, exact.row.generation)
+                .map_err(store_failure)?
+            {
+                Some(held) => Some(held),
+                None => match store
+                    .left_by_a_move(&exact.role.id, terminal, exact.row.generation, false)
+                    .map_err(store_failure)?
+                {
+                    Some(left) => store
+                        .claude_generation(terminal, left)
+                        .map_err(store_failure)?,
+                    None => None,
+                },
+            }
+        }
+        .ok_or_else(|| refused("unverified"))?;
         let id = exact
             .binding
             .id

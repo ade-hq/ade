@@ -7,7 +7,7 @@ use crate::{
     supervisor::{duty, now},
     wire::{
         accounts::MoveState,
-        agents::{AdapterHandoverPhase, AdapterState as AgentState},
+        agents::{AccountClient, AdapterHandoverPhase, AdapterNote, AdapterState as AgentState},
     },
 };
 
@@ -26,6 +26,7 @@ struct OwnStop {
     /// It stood at its limit then.
     at_limit: bool,
     by_person: bool,
+    no_client: bool,
 }
 
 impl OwnStop {
@@ -134,6 +135,8 @@ impl OwnStop {
             with_core,
             at_limit,
             by_person,
+            no_client: !why.binding.notes.contains(&AdapterNote::ManagedDialogue)
+                && client_gone(service, why.binding.client),
         }))
     }
 
@@ -142,7 +145,9 @@ impl OwnStop {
         Ok(Stop {
             until: self.until.clone(),
             gate: self.gate,
-            goes_on: !self.by_person && duty::brings_back(store, &self.role, &self.ended)?,
+            goes_on: !self.by_person
+                && !self.no_client
+                && duty::brings_back(store, &self.role, &self.ended)?,
             ..Stop::new(self.reason, self.evidence, self.since, at)
         })
     }
@@ -301,6 +306,22 @@ pub(crate) struct AfterStop {
     pub(crate) until: Option<Timestamp>,
 }
 
+/// Whether no start of this client can be made now: its program is not found. There is nothing to
+/// bring its agent back with, so nothing says that it comes back.
+fn client_gone(service: &Service, client: AccountClient) -> bool {
+    let preferred = (client == AccountClient::Codex)
+        .then(|| service.preferred_codex_launcher())
+        .flatten();
+    preferred.is_none()
+        && service
+            .platform
+            .shells
+            .base_environment(false)
+            .is_ok_and(|env| {
+                crate::clients::start::find(&service.platform, client, &env.env).is_err()
+            })
+}
+
 /// `none_free`: the core has looked for another account and found none.
 pub(crate) fn after_stop(
     service: &Service,
@@ -325,8 +346,10 @@ pub(crate) fn after_stop(
         });
     }
     let goes_on = match store.generation(terminal, row.generation)? {
-        Some(ended) => duty::brings_back(store, &role, &ended)?,
-        None => false,
+        Some(ended) if !own.as_ref().is_some_and(|own| own.no_client) => {
+            duty::brings_back(store, &role, &ended)?
+        }
+        _ => false,
     };
     Ok(AfterStop {
         no_account: false,
