@@ -27,7 +27,7 @@ pub(crate) fn used_up_until(info: &Value) -> Option<i64> {
     const WINDOWS: [&str; 2] = ["five_hour", "seven_day"];
     let reset = |name: &str| {
         let window = &info["unifiedWindows"][name];
-        (window["status"] == "rejected")
+        (window["status"] == "rejected" || info["rateLimitType"] == name)
             .then(|| window["resetsAt"].as_i64()?.checked_mul(1000))
             .flatten()
     };
