@@ -120,7 +120,6 @@ fn run(
         )?;
         publish(slot, &packages, &unpacked, package, inventory, job)
     });
-    let _ = remove_dir(&stage);
     result?;
     // The build is published; the downloads are only disk now.
     let _ = remove_dir(&downloads);
