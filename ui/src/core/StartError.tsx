@@ -47,6 +47,8 @@ function LaunchRefusal(props: {
   place?: AnswerView["place"];
   onPlanOffered?: (offered: boolean) => void;
   children?: JSX.Element;
+  /** The line's cause is gone: it takes the text's own colour. */
+  settled?: boolean;
 }) {
   const name = (id: string) => accountName(props.controls.accounts(), id);
   /** The person had gone back to the plan, and it gives another account by now. */
@@ -114,7 +116,9 @@ function LaunchRefusal(props: {
       role="alert"
       ref={(element) => props.place?.(element)}
     >
-      <p>{props.line}</p>
+      <p class={props.settled ? "core-error-settled" : undefined}>
+        {props.line}
+      </p>
       {props.children}
       <Show
         when={next()}
@@ -284,6 +288,7 @@ export function StartError(props: {
         planRefusalText(code, details, true, replacing()))
       : undefined) ??
     props.texts?.(code, details);
+  const settled = () => Boolean(lifted(details(props.error)));
   const again = (plan: ByPlan) => {
     if (props.byPlan) {
       props.byPlan(plan);
@@ -314,6 +319,7 @@ export function StartError(props: {
           texts={texts}
           note={props.note}
           place={props.place}
+          settled={settled()}
         >
           {remedy()}
         </ErrorMessage>
@@ -328,6 +334,7 @@ export function StartError(props: {
           byPlan={again}
           place={props.place}
           onPlanOffered={props.onPlanOffered}
+          settled={settled()}
         >
           {remedy()}
         </LaunchRefusal>

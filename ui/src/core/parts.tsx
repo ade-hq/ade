@@ -96,6 +96,8 @@ export function ErrorMessage(props: {
   place?: AnswerView["place"];
   /** What the refusal offers to do, under its line. */
   children?: JSX.Element;
+  /** The line's cause is gone: it takes the text's own colour. */
+  settled?: boolean;
 }) {
   const described = () => describeError(props.error, props.plain, props.texts);
   return (
@@ -104,7 +106,9 @@ export function ErrorMessage(props: {
       role="alert"
       ref={(element) => props.place?.(element)}
     >
-      <p>{described().text}</p>
+      <p class={props.settled ? "core-error-settled" : undefined}>
+        {described().text}
+      </p>
       <Show when={refusedByHold(props.error)}>
         <p>
           <LiftHoldLink />
