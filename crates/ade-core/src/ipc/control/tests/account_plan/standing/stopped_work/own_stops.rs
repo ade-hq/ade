@@ -492,10 +492,70 @@ async fn recovers_after_a_reset(owner: &mut Client, role: &Value) {
     ok(&owner.req("role.recovery.set", recovery).await);
 }
 
+/// A reset that no case reaches by itself: it comes when the case says so.
+fn far_reset() -> i64 {
+    now() + 60 * MINUTE
+}
+
+/// The announced reset comes now. Every place where the product reads that time says so, and the
+/// wait for it is due.
+fn reset_comes(core: &Core, reset: i64) {
+    under_lock(core, || {
+        let db = core.db();
+        let at = now();
+        let due = "UPDATE recovery_episodes SET due_at = ?2
+                   WHERE state = 'waiting' AND wait_due_at = ?1";
+        db.execute(due, [reset, at]).unwrap();
+        for (table, column) in [
+            ("recovery_episodes", "wait_due_at"),
+            ("recovery_marks", "resets_at"),
+            ("account_departures", "until"),
+        ] {
+            let moved = format!("UPDATE {table} SET {column} = ?2 WHERE {column} = ?1");
+            db.execute(&moved, [reset, at]).unwrap();
+        }
+        let (was, is) = (timestamp(reset), timestamp(at));
+        let mut named = 0;
+        for (table, column) in [
+            ("account_readings", "reading"),
+            ("generations", "launch"),
+            ("task_assignments", "worker_ended"),
+        ] {
+            let moved = format!(
+                "UPDATE {table} SET {column} = replace({column}, ?1, ?2)
+                 WHERE instr({column}, ?1) > 0"
+            );
+            named += db.execute(&moved, [&was, &is]).unwrap();
+        }
+        assert!(named > 0, "no stored place names that reset");
+        let columns = "SELECT m.name, c.name FROM sqlite_master m, pragma_table_info(m.name) c
+                       WHERE m.type = 'table'";
+        let mut listed = db.prepare(columns).unwrap();
+        let listed: Vec<(String, String)> = listed
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        for (table, column) in listed {
+            let holds = format!(
+                "SELECT count(*) FROM \"{table}\" WHERE \"{column}\" = ?1
+                 OR (typeof(\"{column}\") = 'text' AND instr(\"{column}\", ?2) > 0)"
+            );
+            let count: i64 = db
+                .query_row(&holds, rusqlite::params![reset, was], |row| row.get(0))
+                .unwrap();
+            if count > 0 {
+                eprintln!("PROBE row left {table}.{column} {count}");
+            }
+        }
+    });
+}
+
 /// The reset has passed, both accounts have room, and the recovery looks again.
 async fn reset_passes(core: &Core, pair: &Pair, reset: i64, first: u8) {
-    let left = u64::try_from(reset + 500 - now()).unwrap_or(0);
-    tokio::time::sleep(Duration::from_millis(left)).await;
+    reset_comes(core, reset);
+    // A reading counts for the reset when it is taken after it.
+    tokio::time::sleep(Duration::from_millis(500)).await;
     let later = now() + 300 * MINUTE;
     under_lock(core, || {
         pair.first.reading(core, first, later);
@@ -516,7 +576,7 @@ async fn comes_back_after_the_reset(no_start: Option<NoStart>, new_session: bool
         takes_the_session(&core, &pair, &worker);
     }
     recovers_after_a_reset(&mut owner, &worker.started["role"]["id"]).await;
-    let reset = now() + 10_000;
+    let reset = far_reset();
     under_lock(&core, || pair.first.reading(&core, 60, reset));
     let share = [(&pair.first, Some(50)), (&pair.second, None)];
     match no_start {
@@ -621,8 +681,8 @@ async fn an_agent_whose_new_session_finds_no_account_comes_back_after_the_reset(
 type Starts = Arc<Mutex<Vec<Option<PathBuf>>>>;
 
 /// The recovery after a reset is on, and the plan's move finds that the client ends at every start
-/// but the start `silent`: counted from one, the move's own among them. The first account resets in
-/// ten seconds. Returns that reset.
+/// but the start `silent`: counted from one, the move's own among them. The first account's reset
+/// comes when the case says so. Returns that reset.
 async fn moved_to_a_failing_client(
     confirm_ms: u32,
     silent: Option<usize>,
@@ -632,7 +692,7 @@ async fn moved_to_a_failing_client(
     let pair = Pair::claude(&core, &mut owner, false).await;
     let worker = Worker::idle(&core, &mut owner, &pair).await;
     recovers_after_a_reset(&mut owner, &worker.started["role"]["id"]).await;
-    let reset = now() + 10_000;
+    let reset = far_reset();
     under_lock(&core, || pair.first.reading(&core, 60, reset));
     let share = [(&pair.first, Some(50)), (&pair.second, None)];
     let ends = (NoStart::ClientEnds, reset);
@@ -650,14 +710,21 @@ fn works_again(core: &Core) {
     core.machine.move_program(&aside, &program);
 }
 
+/// Waits for each of the three tries to fail, one after the other.
+async fn three_tries_fail(core: &Core) {
+    for tried in 1..=3 {
+        wait("the next try that failed", || {
+            (written_off(core) >= tried).then_some(())
+        })
+        .await;
+    }
+    two_looks(core).await;
+}
+
 /// The same, with the three tries spent on the second account before the first one resets.
 async fn tries_spent_on_the_second_account() -> (Core, Pair, Worker, i64, Starts) {
     let (core, pair, worker, reset, starts) = moved_to_a_failing_client(5000, None).await;
-    wait("three tries that failed", || {
-        (counted_rows(&core, "recovery_history WHERE kind = 'proof'") >= 3).then_some(())
-    })
-    .await;
-    two_looks(&core).await;
+    three_tries_fail(&core).await;
     assert!(now() < reset, "the tries were spent before the reset");
     // Only the second account was tried, by the move and three times after it.
     let tried = starts.lock().unwrap().clone();
@@ -686,16 +753,51 @@ async fn an_agent_whose_left_account_stays_full_is_tried_again_where_the_move_pu
     assert_resume(&last_launch(&core), &pair.second, &worker.launch);
 }
 
+/// Event: the reset passes and nothing has been read of the account that was left. The recovery
+/// waits for that reading: it does not look again at every tick, and the reading brings it back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_waits_for_a_reading_of_the_left_account_is_looked_at_when_one_comes() {
+    let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
+    reset_comes(&core, reset);
+    wait("the wait for that reading", || {
+        (waiting(&core).1.as_deref() == Some("reading")).then_some(())
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // A look writes the time of the next one.
+    let due = || -> i64 {
+        let open = "SELECT due_at FROM recovery_episodes WHERE closed_at IS NULL";
+        core.db().query_row(open, [], |row| row.get(0)).unwrap()
+    };
+    let (mut last, mut looks) = (due(), 0);
+    // Twenty ticks of the recovery.
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        let next = due();
+        if next != last {
+            (last, looks) = (next, looks + 1);
+        }
+    }
+    assert_eq!(looks, 0, "looked again before a reading came");
+    works_again(&core);
+    let later = now() + 300 * MINUTE;
+    under_lock(&core, || pair.first.reading(&core, 100, later));
+    assert_resume(&last_launch(&core), &pair.second, &worker.launch);
+}
+
 /// Event: the third try begins before the reset and is written off after it, its client having shown
 /// no session. It was a try from before the reset: the one after it is kept.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_whose_third_try_is_written_off_after_the_reset_still_comes_back() {
     // The move's start and two tries end at once; the third try stays and says nothing.
     let (core, pair, worker, reset, starts) = moved_to_a_failing_client(15_000, Some(4)).await;
-    wait("the third try", || {
-        (starts.lock().unwrap().len() == 4).then_some(())
-    })
-    .await;
+    // The move's start, then one try after the other.
+    for started in 2..=4 {
+        wait("the next try", || {
+            (starts.lock().unwrap().len() >= started).then_some(())
+        })
+        .await;
+    }
     let written_off = "recovery_history WHERE kind = 'proof'";
     assert!(now() < reset, "the third try began before the reset");
     works_again(&core);
@@ -711,8 +813,8 @@ async fn an_agent_whose_third_try_is_written_off_after_the_reset_still_comes_bac
 /// The first account's reset has passed: `readings` says what has been read since, and the recovery
 /// looks again.
 async fn past_reset(core: &Core, reset: i64, readings: impl FnOnce()) {
-    let left = u64::try_from(reset + 500 - now()).unwrap_or(0);
-    tokio::time::sleep(Duration::from_millis(left)).await;
+    reset_comes(core, reset);
+    tokio::time::sleep(Duration::from_millis(500)).await;
     under_lock(core, || {
         readings();
         looks_again(core);
@@ -918,11 +1020,7 @@ async fn an_agent_whose_reset_is_proven_while_that_account_is_held_goes_on_on_th
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_whose_proven_try_is_read_over_again_is_tried_no_more() {
     let (core, pair, _worker, reset, starts) = moved_to_a_failing_client(5000, Some(5)).await;
-    wait("three tries that failed", || {
-        (written_off(&core) >= 3).then_some(())
-    })
-    .await;
-    two_looks(&core).await;
+    three_tries_fail(&core).await;
     assert!(now() < reset, "the tries were spent before the reset");
     hold(&core, &pair.project, &pair.first).await;
     let later = now() + 300 * MINUTE;
@@ -975,11 +1073,7 @@ async fn an_agent_whose_accounts_are_both_full_comes_back_where_room_is_first() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_whose_try_began_before_the_room_was_read_still_comes_back() {
     let (core, pair, worker, reset, starts) = moved_to_a_failing_client(5000, Some(5)).await;
-    wait("three tries that failed", || {
-        (written_off(&core) >= 3).then_some(())
-    })
-    .await;
-    two_looks(&core).await;
+    three_tries_fail(&core).await;
     assert!(now() < reset, "the tries were spent before the reset");
     let later = now() + 300 * MINUTE;
     past_reset(&core, reset, || {
@@ -1011,7 +1105,7 @@ async fn an_agent_that_waits_past_its_reset_has_the_new_time_in_its_record() {
     let pair = Pair::claude(&core, &mut owner, false).await;
     let worker = Worker::idle(&core, &mut owner, &pair).await;
     recovers_after_a_reset(&mut owner, &worker.started["role"]["id"]).await;
-    let reset = now() + 10_000;
+    let reset = far_reset();
     under_lock(&core, || pair.first.reading(&core, 60, reset));
     let share = [(&pair.first, Some(50)), (&pair.second, None)];
     let full = NoStart::AccountFull;
@@ -1056,7 +1150,7 @@ async fn an_agent_whose_move_to_another_client_ran_nobody_comes_back_after_the_r
     codex.reading(&core, 20, later);
     let worker = Worker::idle(&core, &mut owner, &pair).await;
     recovers_after_a_reset(&mut owner, &worker.started["role"]["id"]).await;
-    let reset = now() + 10_000;
+    let reset = far_reset();
     under_lock(&core, || pair.first.reading(&core, 60, reset));
     let other = Pair {
         project: pair.project.clone(),
@@ -1268,7 +1362,7 @@ async fn an_agent_stopped_by_order_during_a_move_stays_down_after_the_reset() {
         let mut peer = verified_claude(&core, &started["terminal"], &launch, false).await;
         idle(&core, &mut peer, &started["terminal"], &launch).await;
         recovers_after_a_reset(&mut owner, &started["role"]["id"]).await;
-        let reset = now() + 10_000;
+        let reset = far_reset();
         under_lock(&core, || pair.first.reading(&core, 60, reset));
         let share = [(&pair.first, Some(50)), (&pair.second, None)];
         plan(&core, &pair.project, &share, &[], true);

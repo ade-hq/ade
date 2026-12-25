@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Probe for ADE-829, on its own branch only: the cases of the card in the build of the job
 # "core library tasks, loopback".
-export ONLY=own_stops::signed_out:: RUNS=2
+export ONLY=own_stops:: RUNS=2
 set -uo pipefail
 
 module=standing::stopped_work::own_stops::
