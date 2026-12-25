@@ -26,6 +26,8 @@ function connection(tells: boolean) {
   const one = {
     up,
     closed: false,
+    /** Ended without a farewell to the core. */
+    abandoned: false,
     /** Set while the core's answers do not come. */
     held: undefined as (() => void)[] | undefined,
     state: "ready" as "ready" | "stopping",
@@ -87,6 +89,10 @@ function connection(tells: boolean) {
           };
         }
       : () => undefined,
+    abandon() {
+      one.abandoned = true;
+      close();
+    },
     close,
   };
   return { one, link };
@@ -245,6 +251,20 @@ describe("a page that comes back", () => {
     await pass();
     expect(links, "no third connection").toHaveLength(2);
     expect(state()).toBe("live");
+  });
+
+  it("drops a replaced connection without a farewell, and only that one", async () => {
+    const { links, first, page } = await phone();
+    first.held = [];
+    page.resume();
+    await pass();
+    links[1]?.up.resolve();
+    await pass();
+    expect(first.abandoned, "another one took over").toBe(true);
+    page.suspend();
+    await pass();
+    expect(links[1]?.closed).toBe(true);
+    expect(links[1]?.abandoned, "the page went away").toBe(false);
   });
 
   it("leaves one connection after a quick double return", async () => {

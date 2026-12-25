@@ -23,6 +23,7 @@ export const { mountPhoneApp, openPhoneApp } = createPhoneApp({
       dial: carrier.dial,
       connect: (early) => remoteSession(carrier, early),
       onLost: carrier.onLost,
+      abandon: carrier.abandon,
       close: carrier.close,
     };
   },

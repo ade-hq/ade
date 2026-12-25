@@ -69,6 +69,8 @@ export interface PhoneLink {
   connect(early?: EarlyReads): Promise<CoreClient>;
   /** As in `PhoneCarrier`; undefined where the loss cannot be told. */
   onLost(listener: () => void): (() => void) | undefined;
+  /** As in `PhoneCarrier`: ends it without a farewell to the core. */
+  abandon(): void;
   close(): void;
 }
 
@@ -167,8 +169,10 @@ export function createPhoneApp({
       source.stop();
     }
 
-    /** Closes the connection there was; the source goes on with `next`, or dials. */
-    function replace(old: CoreClient) {
+    /** Drops the connection there was; the source goes on with `next`, or dials. */
+    function replace(old: CoreClient, before: PhoneLink) {
+      before.abandon();
+      // What was under way on it ends as not known.
       old.close();
       source.core.retry();
     }
@@ -193,14 +197,14 @@ export function createPhoneApp({
       const take = (dialled: PhoneLink) => {
         if (!end()) return;
         next = dialled;
-        replace(old);
+        replace(old, before);
       };
       let failed = false;
       /** The old one is gone or silent. A dial that has failed is spent. */
       const goOn = () => take(failed ? link(core, key) : dial);
       const stopWatching = before.onLost(goOn);
       if (!stopWatching) {
-        replace(old);
+        replace(old, before);
         return;
       }
       const dial = link(core, key);
