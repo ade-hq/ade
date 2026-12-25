@@ -1608,7 +1608,8 @@ fn relaunch_sandbox(
 
 /// Whether a recovery goes on by the announced reset of its account (`LaunchOptions::gates_judged`).
 fn by_time(recovery: Option<&roles::recovery::Admission>) -> bool {
-    recovery.is_some_and(roles::recovery::Admission::by_time)
+    std::env::var_os("ADE_PROBE_NO_JUDGED").is_none()
+        && recovery.is_some_and(roles::recovery::Admission::by_time)
 }
 
 /// The launch of the agent that takes the role over. It is planned before the agent stops, so that

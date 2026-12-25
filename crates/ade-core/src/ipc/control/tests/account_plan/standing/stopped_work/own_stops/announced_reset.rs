@@ -103,6 +103,7 @@ async fn the_try_after_the_announced_reset_can_go_on_in_a_new_session() {
         plan(&core, &pair.project, &share, &[], true);
         check_gates(&core, &pair.project);
         // Each read takes one launch off the list, so the move's is read once.
+        eprintln!("835N waiting for the move");
         let moved = last_launch(&core);
         assert_resume(&moved, &pair.second, &worker.launch);
         let current = json!({"id": worker.terminal["id"], "generation": 2});
@@ -125,8 +126,17 @@ async fn the_try_after_the_announced_reset_can_go_on_in_a_new_session() {
         })
         .await;
         two_looks(&core).await;
+        dump(&core, "stopped");
         past_reset(&core, reset, || {}).await;
-        let next = last_launch(&core);
+        let Ok(next) = core.launches.recv_timeout(BOUND) else {
+            dump(&core, "no-launch");
+            eprintln!("835N ended {}", worker.work.ended(&core));
+            let listed = owner
+                .req("role.list", json!({"project_id": pair.project}))
+                .await;
+            eprintln!("835N roles {}", listed["result"]["roles"]);
+            panic!("835N no launch after the announced reset");
+        };
         assert_home(&next, &pair.first);
         assert_ne!(next.session, worker.launch.session);
         assert!(!next.args.iter().any(|arg| arg == "--resume"));
@@ -602,5 +612,33 @@ async fn a_try_that_runs_into_its_limit_gets_no_other_try_by_the_old_time() {
             adapter(&core, &terminal).unwrap()["binding"]["state"],
             "at_limit"
         );
+    }
+}
+
+fn dump(core: &Core, at: &str) {
+    let store = store(core);
+    let _held = store.lock().unwrap();
+    let db = core.db();
+    let sql = "SELECT name FROM sqlite_master WHERE type = 'table' AND (name LIKE 'recovery%'
+               OR name LIKE '%move%' OR name LIKE '%handover%')";
+    let mut read = db.prepare(sql).unwrap();
+    let tables: Vec<String> = read
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    for table in tables {
+        let mut read = db.prepare(&format!("SELECT * FROM {table}")).unwrap();
+        let names: Vec<String> = read.column_names().iter().map(|n| n.to_string()).collect();
+        let mut rows = read.query([]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            let cells: Vec<_> = (names.iter().enumerate())
+                .filter_map(|(n, name)| {
+                    let value: rusqlite::types::Value = row.get(n).unwrap();
+                    (value != rusqlite::types::Value::Null).then(|| format!("{name}={value:?}"))
+                })
+                .collect();
+            eprintln!("835N {at} {table} {}", cells.join(" "));
+        }
     }
 }
