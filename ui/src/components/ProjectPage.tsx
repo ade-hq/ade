@@ -612,7 +612,15 @@ export function ProjectPage(props: {
             }
             agentLimits={
               terminals && single() ? (
-                <Show when={!waitingSingle() || singleTerminal()}>
+                <Show
+                  when={
+                    (!waitingSingle() || singleTerminal()) &&
+                    !startDrafts.overview.local[0]() &&
+                    !terminals.savedModel(
+                      singleTerminal()?.agent?.role_id ?? "",
+                    ).local
+                  }
+                >
                   <AgentLimits
                     controls={terminals}
                     terminal={singleTerminal()}

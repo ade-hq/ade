@@ -10,6 +10,7 @@ import type { RoleLaunchDefaults } from "./CoreRoleForm";
 import type {
   Common_Account,
   Common_AccountClient,
+  Common_LocalDestination,
   Common_RolePermission,
   Terminals_PastSession,
 } from "../ipc/wire.generated";
@@ -60,6 +61,8 @@ const valuesOf = <Values extends object>(draft: Draft<Values>) =>
   ) as Values;
 
 type StartValues = {
+  local: boolean;
+  destination: Common_LocalDestination | undefined;
   opened: boolean;
   client: ClientPick | undefined;
   planAsked: boolean;
@@ -76,6 +79,8 @@ type StartValues = {
 export const createStartDraft = (saved?: Partial<StartValues>) =>
   createDraft<StartValues>(
     {
+      local: false,
+      destination: undefined,
       opened: false,
       client: undefined,
       planAsked: false,

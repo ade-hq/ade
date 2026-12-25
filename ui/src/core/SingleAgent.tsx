@@ -76,7 +76,6 @@ import { SavedRoleStart } from "./SavedRoleStart";
 import { createWaitingLaunch } from "./waiting-launch";
 import { usePlanRead } from "../accounts/AccountPlanStatus";
 import type { CoreClient } from "../ipc/client";
-import type { Args } from "../ipc/wire";
 import { Dropdown } from "../shell/Dropdown";
 import { ArrowRight, ChevronRight, PlayIcon, UsersIcon } from "../shell/icons";
 import { createPress } from "../shell/press";
@@ -529,6 +528,7 @@ export function AgentIdle(props: {
   const formId = createUniqueId();
   /** What a press would start: a plan gives the client that nobody picked, and the model. */
   const pair = (): LaunchPair | undefined => {
+    if (props.draft.local[0]()) return { client: "open_code2", model: null };
     if (!props.selection?.managed) return { client: props.client, model: null };
     const next = props.selection.preview?.next;
     if (next) return { client: next.client, model: next.model };
@@ -557,7 +557,11 @@ export function AgentIdle(props: {
                     </ClientName>
                     <span class="muted">
                       {" "}
-                      · {modelName(start().model ?? "") || text.modelDefault}
+                      ·{" "}
+                      {props.draft.local[0]()
+                        ? (props.draft.destination[0]()?.model ??
+                          text.local.source)
+                        : modelName(start().model ?? "") || text.modelDefault}
                     </span>
                   </>
                 )}
@@ -1101,9 +1105,8 @@ export function StartForm(props: {
     pickedClient() ?? props.defaultClient ?? "claude_code";
   /** The person went back to the plan, which picks for a new session only. */
   const [planAsked, setPlanAsked] = draft.planAsked;
-  const [local, setLocal] = createSignal(false);
-  const [destination, setDestination] =
-    createSignal<Args<"agent.start">["local"]>();
+  const [local, setLocal] = draft.local;
+  const [destination, setDestination] = draft.destination;
   const press = createPress();
   const past = createPastSessions(
     props.controls,
@@ -1697,7 +1700,9 @@ export function StartForm(props: {
               ? strings.terminal.past.submit
               : startClient() === "codex"
                 ? strings.shell.palette.actions.launchCodex
-                : text.start}
+                : startClient() === "claude_code"
+                  ? text.start
+                  : text.startClient(strings.accounts.clients[startClient()])}
           </button>
         </div>
       </form>

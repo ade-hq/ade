@@ -881,7 +881,11 @@ export function createProjectTerminals(
       const role = (liveRoles() ?? listedRoles()).find(
         (each) => each.key === key || each.id === key,
       );
-      return { model: role?.model ?? null, effort: role?.effort ?? null };
+      return {
+        model: role?.model ?? null,
+        effort: role?.effort ?? null,
+        local: role?.local,
+      };
     },
     setSandbox(roleId: string, sandbox: Args<"role.set_sandbox">["sandbox"]) {
       const connected = client();

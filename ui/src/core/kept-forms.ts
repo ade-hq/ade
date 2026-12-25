@@ -19,7 +19,13 @@ const keyOf = (projectId: string) => `ade.startForms.v1.${projectId}`;
 /** The values that are set; nothing for a form in which none is. */
 function setIn(draft: StartDraft | RoleDraft) {
   const values = Object.entries(draft).flatMap(([name, field]) => {
-    if (typeof field === "function") return [];
+    // A server choice needs its live catalogue. Keep it only in the open page.
+    if (
+      typeof field === "function" ||
+      name === "local" ||
+      name === "destination"
+    )
+      return [];
     const value: unknown = field[0]();
     return value === undefined || value === false ? [] : [[name, value]];
   });

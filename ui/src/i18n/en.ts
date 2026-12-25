@@ -1934,6 +1934,8 @@ export const en = {
           "This server does not provide a model list. Enter the model name.",
         empty: "Start a model with tool support, then connect its server.",
         server:
+          "The model server did not answer. Check that it is running and the address is right.",
+        stopped:
           "The model server did not answer. Check it, then resume the agent.",
         keyError: "Check the server key or unlock the key store.",
         missing: (model: string) =>
@@ -1977,6 +1979,7 @@ export const en = {
       noAccount:
         "No Claude Code account. Add one in Settings, under “Agent accounts”.",
       start: "Start Claude Code",
+      startClient: (client: string) => `Start ${client}`,
       /** ADE-73: the agent before its start, one row; Start opens the form. */
       open: "Start the agent",
       idle: "Not started",
