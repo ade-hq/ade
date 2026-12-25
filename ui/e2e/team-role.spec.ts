@@ -4,6 +4,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { introductions } from "../src/i18n/introductions/ru";
 import {
   addControlCore,
+  ahead,
   controlRequests,
   leadRole,
   roles,
@@ -463,5 +464,57 @@ test(
       role: { key: "pm", title: "Другой ПМ" },
       prompt: introductions.pm,
     });
+  },
+);
+
+async function refusedStart(page: Page, development: boolean) {
+  await open(page, {
+    roles: development ? noLead : roles,
+    launches: [{ held: ahead(20), account: mainAccount }, "started"],
+  });
+  const role = await add(page);
+  if (development) await role.area("Разработка").check();
+  else await role.name.fill("Команда");
+  await role.start.click();
+  await expect(
+    role.form.locator("..").locator(".core-role-refusal"),
+  ).toBeVisible();
+  await role.choose(development ? "Исполнитель" : "ПМ");
+  await role.start.click();
+  await expect(role.form).toBeHidden();
+  const sent = (await controlRequests(page)).filter(
+    ({ op }) => op === "agent.start" || op === "role.remove",
+  );
+  expect(sent.map(({ op }) => op)).toEqual(["agent.start", "agent.start"]);
+  return sent.map(({ args }) => args);
+}
+
+test(
+  "a refused lead gives up its key when the person starts a worker",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const [first, second] = await refusedStart(page, true);
+    expect(first).toMatchObject({ role: { key: "lead" } });
+    expect(second).toMatchObject({
+      role: { key: expect.stringMatching(/^role-development-/) },
+      prompt: introductions.worker,
+    });
+    expect(second).not.toHaveProperty("control");
+  },
+);
+
+test(
+  "a refused worker gives up its key when the person starts a PM",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const [first, second] = await refusedStart(page, false);
+    expect(first).toMatchObject({
+      role: { key: expect.stringMatching(/^role-other-/) },
+    });
+    expect(second).toMatchObject({
+      role: { key: "pm" },
+      prompt: introductions.pm,
+    });
+    expect(second).not.toHaveProperty("control");
   },
 );
