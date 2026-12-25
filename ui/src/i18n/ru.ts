@@ -6865,8 +6865,10 @@ export const ru: typeof en = {
     signInLeft: "Остался вход в аккаунт.",
     checkSignIn: "Проверить вход",
     /** ADE-749: the check came back with the time of the one before. */
-    noNewAnswer:
-      "Claude Code пока не дал нового ответа. Проверьте ещё раз через минуту.",
+    noNewAnswer: (client: string) =>
+      `${client} пока не дал нового ответа. Проверьте ещё раз через минуту.`,
+    checkClientMissing: (client: string) =>
+      `${client} не найден на этом компьютере.`,
     openingSignIn: "Открываем терминал для входа",
     checkingSignIn: "Проверяем вход",
     signInOnHost: "Вход выполняется на компьютере, где работает adehq.",

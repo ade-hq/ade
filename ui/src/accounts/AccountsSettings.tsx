@@ -450,9 +450,11 @@ function AccountItem(props: {
 }) {
   const account = props.account;
   const action = createAction(props.core);
-  // ADE-749: without a new answer from Claude Code the core keeps the stored
-  // sign-in with its time, and only that time tells the person so.
-  const [unanswered, setUnanswered] = createSignal<{ at: string | null }>();
+  // When the client gives no answer, the core keeps the stored sign-in time.
+  const [unanswered, setUnanswered] = createSignal<{
+    at: string | null;
+    missing: boolean;
+  }>();
   const noNewAnswer = () => {
     const check = unanswered();
     return check?.at === account().sign_in.checked_at ? check : undefined;
@@ -633,12 +635,18 @@ function AccountItem(props: {
 
   function checkSignIn() {
     setActivity("checkingSignIn");
-    const { client, sign_in } = account();
+    setUnanswered(undefined);
+    const { id, client, sign_in } = account();
     const at = sign_in.checked_at;
     void action.run(async () => {
-      const checked = await props.actions.checkSignIn(account().id);
-      if (client === "claude_code" && checked.sign_in.checked_at === at)
-        setUnanswered({ at });
+      const checked = await props.actions.checkSignIn(id);
+      if (checked.sign_in.checked_at !== at) return;
+      const detected = await props.actions.detect().catch(() => undefined);
+      const info = detected?.clients.find((entry) => entry.client === client);
+      setUnanswered({
+        at,
+        missing: info?.installed === false && info.program === null,
+      });
     }, "shown");
   }
 
@@ -834,9 +842,17 @@ function AccountItem(props: {
       </div>
       {refusal("menu")}
       <Show when={answer.at("menu") && noNewAnswer()}>
-        <p class="accounts-note press-answer" role="status" ref={answer.place}>
-          {text.noNewAnswer}
-        </p>
+        {(check) => (
+          <p
+            class="accounts-note press-answer"
+            role="status"
+            ref={answer.place}
+          >
+            {check().missing
+              ? text.checkClientMissing(text.clients[account().client])
+              : text.noNewAnswer(text.clients[account().client])}
+          </p>
+        )}
       </Show>
       <Show when={replaced() ? null : refused()}>
         {(state) => <p class="accounts-warning">{text.homeState[state()]}</p>}

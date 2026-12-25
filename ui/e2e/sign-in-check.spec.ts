@@ -350,22 +350,33 @@ const clientChecks = [
 for (const { client, name, installed, language, line } of clientChecks) {
   test(
     `checking sign-in reports ${installed ? "no answer from" : "a missing"} ${name}`,
-    { tag: "@nightly-webkit" },
+    {
+      tag: "@nightly-webkit",
+      annotation: {
+        type: "why-engines",
+        description:
+          "Chromium checks the press in branch CI and WebKit checks it in the nightly window and phone engine.",
+      },
+    },
     async ({ page }, info) => {
       const text = labels[language];
+      const label = language === "ru" ? "Рабочий" : "Work";
       await page.setViewportSize({ width: 390, height: 844 });
       await page.addInitScript(
         (value) => localStorage.setItem("ade.ui.language.v1", value),
         language,
       );
       await addCoreBridge(page, coreBridge, {
-        account: { ...account, client },
+        account: { ...account, client, label },
         epoch,
       });
       await page.goto("/?section=settings&settings=accounts");
       const section = page.getByRole("region", { name, exact: true });
       const row = section.locator(`li.account#account-${account.id}`);
-      const more = row.getByRole("button", { name: text.more, exact: true });
+      const more = row.getByRole("button", {
+        name: language === "ru" ? `Действия: ${label}` : `Actions: ${label}`,
+        exact: true,
+      });
       const check = row.getByRole("button", { name: text.check, exact: true });
       const notice = row.getByText(line, { exact: true });
 

@@ -6820,8 +6820,10 @@ export const en = {
     signInLeft: "One step left: sign in.",
     checkSignIn: "Check sign-in",
     /** ADE-749: the check came back with the time of the one before. */
-    noNewAnswer:
-      "Claude Code has not given a new answer yet. Check again in a minute.",
+    noNewAnswer: (client: string) =>
+      `${client} has not given a new answer yet. Check again in a minute.`,
+    checkClientMissing: (client: string) =>
+      `${client} was not found on this computer.`,
     openingSignIn: "Opening the sign-in terminal",
     checkingSignIn: "Checking sign-in",
     signInOnHost: "Sign-in runs on the computer where adehq is running.",
