@@ -421,7 +421,7 @@ function EngineItem(props: {
                 >
                   {path() === "cpu"
                     ? text.install_cpu
-                    : download()
+                    : download() && !download()
                       ? text.installSized(
                           props.size(download()?.download_bytes ?? 0),
                         )
