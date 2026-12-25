@@ -633,8 +633,8 @@ pub(super) fn move_skips(
             });
             continue;
         }
-        // An account with a live session has the reading of that session, which can be older than
-        // the reset. Nobody knows yet that the account is still closed to the agent.
+        // An account that gave no new numbers has its last reading, which can be older than the
+        // reset. Nobody knows yet that the account is still closed to the agent.
         if waited.contains(id) && free_at(items, id, passes_or_unread).is_some() {
             skipped.push(AccountMoveSkip {
                 account_id: id.into(),
@@ -1297,7 +1297,7 @@ fn prepare(
                     } == LimitVerdict::Unknown
                     && std::time::Instant::now() < refresh_until
                 {
-                    let _ = service.read_account_limits(&row.account.id);
+                    let _ = service.read_limits_for_start(&row.account.id);
                 }
             }
         }

@@ -5,6 +5,7 @@ use super::{
     *,
 };
 
+mod beside;
 mod limit_move;
 mod missing_package;
 mod restart;
@@ -20,6 +21,10 @@ struct Vendor {
     five_hour: Mutex<Option<(u8, i64)>>,
     /// The folder of each question.
     asked: Mutex<Vec<PathBuf>>,
+    /// It is asked and says nothing until this ends.
+    silent: AtomicBool,
+    /// The client keeps no time of its numbers.
+    undated: AtomicBool,
 }
 
 impl Vendor {
@@ -67,6 +72,11 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                     let folder = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
                     let folder = folder.map(PathBuf::from).unwrap_or_default();
                     double.asked.lock().unwrap().push(folder);
+                    while double.silent.load(Ordering::SeqCst) {
+                        if !matches!(ctx.sleep(Duration::from_millis(20)), Ok(None)) {
+                            return;
+                        }
+                    }
                     let Some((used, reset)) = *double.five_hour.lock().unwrap() else {
                         ctx.write_out(b"unreadable\n").unwrap();
                         return;
@@ -76,6 +86,10 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                         five_hour: (used.into(), reset),
                         seven_day: None,
                     };
+                    if double.undated.load(Ordering::SeqCst) {
+                        claude_answers::reply(&ctx, &request, limits.told().0);
+                        return;
+                    }
                     claude_answers::answer_to(&ctx, &request, limits);
                 }
                 _ => {

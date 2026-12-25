@@ -36,6 +36,9 @@ pub(crate) struct Policy {
     pub(crate) fresh_ms: i64,
     pub(crate) min_interval_ms: i64,
     probes: Mutex<HashMap<String, Weak<Mutex<()>>>>,
+    /// When each account was last asked beside its live session, as it counts for a start. The
+    /// store keeps no time of a question that failed there.
+    beside: Mutex<HashMap<String, i64>>,
     pub(crate) qwen_console: super::qwen_console::Readings,
 }
 
@@ -46,6 +49,7 @@ impl Default for Policy {
             fresh_ms: 300_000,
             min_interval_ms: 60_000,
             probes: Mutex::default(),
+            beside: Mutex::default(),
             qwen_console: super::qwen_console::Readings::default(),
         }
     }
@@ -61,6 +65,23 @@ impl Policy {
         let lock = Arc::new(Mutex::new(()));
         probes.insert(id.into(), Arc::downgrade(&lock));
         lock
+    }
+
+    fn note_beside(&self, id: &str, at: i64) {
+        let mut beside = self.beside.lock().expect("account probes poisoned");
+        beside.insert(id.into(), at);
+    }
+
+    fn asked_beside(&self, id: &str, at: i64, within: i64) -> bool {
+        let beside = self.beside.lock().expect("account probes poisoned");
+        let age = beside.get(id).map(|asked| at.saturating_sub(*asked));
+        age.is_some_and(|age| (0..within).contains(&age))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn age_beside(&self, by: i64) {
+        let mut beside = self.beside.lock().expect("account probes poisoned");
+        beside.values_mut().for_each(|asked| *asked -= by);
     }
 
     pub(crate) fn reading(
@@ -156,6 +177,16 @@ impl Policy {
     }
 }
 
+/// Whether Claude Code is asked for the limits of an account on which a session runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Beside {
+    Never,
+    /// For a role that stands at its limit.
+    Standing,
+    /// For a start, or the choice of an account.
+    Start,
+}
+
 impl Service {
     fn read_opencode_limits(&self, initial: &AccountRecord) -> Result<ReadLimitsResult> {
         let id = &initial.account.id;
@@ -191,32 +222,40 @@ impl Service {
     }
 
     pub(crate) fn read_account_limits(&self, id: &str) -> Result<ReadLimitsResult> {
-        self.read_limits(id, false)
+        self.read_limits(id, Beside::Never)
     }
 
     /// For a role that stands at its limit (4.3): the idle probe also beside a live session, whose
     /// status line reports nothing while it stands. The session's last reading stays when the
     /// probe cannot run or fails, as without a network.
     pub(crate) fn read_limits_beside_session(&self, id: &str) -> Result<ReadLimitsResult> {
-        self.read_limits(id, true)
+        self.read_limits(id, Beside::Standing)
     }
 
-    fn read_limits(&self, id: &str, beside: bool) -> Result<ReadLimitsResult> {
+    /// For a start, or the choice of an account, that has no fresh reading to go by (4.3): the same
+    /// probe beside a session that stands idle and reports nothing new.
+    pub(crate) fn read_limits_for_start(&self, id: &str) -> Result<ReadLimitsResult> {
+        self.read_limits(id, Beside::Start)
+    }
+
+    fn read_limits(&self, id: &str, beside: Beside) -> Result<ReadLimitsResult> {
         let handle = self.store_handle().ok_or_else(internal)?;
         {
             let store = handle.lock().expect("store poisoned");
             let row = get(&store, id)?;
             if row.account.client == AccountClient::ClaudeCode {
+                let live = store.has_live_claude_account(id).map_err(store_error)?;
                 // A move reads its source at the limit. It gets the session's own reading, and
                 // does not wait behind a slow probe of a role that stands there.
-                if !beside
-                    && self.check_account_home(&row).is_ok()
-                    && store.has_live_claude_account(id).map_err(store_error)?
-                {
+                if beside == Beside::Never && live && self.check_account_home(&row).is_ok() {
                     return Ok(self.limit_result(id, row.account.limits, now()));
                 }
                 drop(store);
-                return self.read_claude_limits(id, beside);
+                return match beside {
+                    Beside::Standing => self.ask_beside_session(id, beside),
+                    Beside::Start if live => self.ask_beside_session(id, beside),
+                    Beside::Start | Beside::Never => self.read_claude_limits(id, false),
+                };
             }
         }
         let lock = self.accounts.limits.probe_lock(id);
@@ -299,6 +338,37 @@ impl Service {
             }
         }
         Ok(self.limit_result(id, current.account.limits, at))
+    }
+
+    /// Starts that come together wait here for one question, and one that failed is not repeated
+    /// within the interval. A role that stands at its limit has its own times
+    /// (`agents/standing.rs`) and is never held back.
+    fn ask_beside_session(&self, id: &str, beside: Beside) -> Result<ReadLimitsResult> {
+        let limits = &self.accounts.limits;
+        let interval = limits.min_interval_ms;
+        let lock = limits.probe_lock(id);
+        let _probe = lock.lock().expect("account probe poisoned");
+        let at = now();
+        let counts = if beside == Beside::Start {
+            let handle = self.store_handle().ok_or_else(internal)?;
+            let row = get(&handle.lock().expect("store poisoned"), id)?;
+            let reading = row.account.limits;
+            // What came in while another question was under way counts.
+            if limits.start_verdict(reading.as_ref(), at) != LimitVerdict::Unknown
+                || limits.asked_beside(id, at, interval)
+            {
+                return Ok(self.limit_result(id, reading, at));
+            }
+            true
+        } else {
+            // Such roles can ask one after another. That must not hold a start back for longer
+            // than one interval.
+            !limits.asked_beside(id, at, interval.saturating_mul(2))
+        };
+        if counts {
+            limits.note_beside(id, at);
+        }
+        self.read_claude_limits(id, true)
     }
 
     pub(super) fn limit_result(

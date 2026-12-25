@@ -1,0 +1,246 @@
+//! A person starts an agent on the account of another one that stands idle at its prompt. Its
+//! session reports nothing new, so the core asks the vendor beside it, once (accounts.md 4.3, 4.4).
+use super::*;
+
+/// One agent on this account. It ran a turn, its status line gave the figures of that turn, and it
+/// stands at its prompt. It is at no limit.
+async fn idle_one(core: &Core, owner: &mut Client, project: &str, account: &Account) -> Role {
+    let (started, launch) = core
+        .launch(owner, project, &account.id, "one", "worker")
+        .await;
+    let terminal = started["terminal"].clone();
+    let peer = verified_claude(core, &terminal, &launch, false).await;
+    let mut role = Role {
+        id: started["role"]["id"].clone(),
+        terminal,
+        launch,
+        peer,
+    };
+    role.reports("UserPromptSubmit", json!({"prompt": "Fix the build"}))
+        .await;
+    role.reports("Stop", json!({"background_tasks": []})).await;
+    let shown = json!({"session_id": role.launch.session, "prompt_id": "turn-1",
+        "rate_limits": {"five_hour": {"used_percentage": 20,
+                                      "resets_at": now() / 1000 + 4 * 3600}}});
+    let line = json!({"t": "ntf", "op": "adapter.report", "args": {
+        "terminal_id": role.terminal["id"], "generation": role.terminal["generation"],
+        "source": "claude_statusline", "event": null, "payload": shown, "truncated": false,
+        "payload_bytes": shown.to_string().len()}});
+    role.peer.send(&line).await;
+    wait("the figures of the turn", || {
+        (stored(core, account)["source"] == "claude_statusline").then_some(())
+    })
+    .await;
+    idle(core, &mut role.peer, &role.terminal, &role.launch).await;
+    assert_eq!(role.state(core), "waiting_input");
+    role
+}
+
+/// An idle agent on the plan's only account.
+async fn alone(core: Core) -> (Core, Arc<Vendor>, Client, Pair, Role) {
+    let (core, vendor, mut owner, pair) = with_pair(core).await;
+    plan(&core, &pair.project, &[(&pair.first, None)], &[], false);
+    let one = idle_one(&core, &mut owner, &pair.project, &pair.first).await;
+    (core, vendor, owner, pair, one)
+}
+
+/// The last reading shows room and is six minutes old. The vendor says the same now.
+fn six_minutes_ago(core: &Core, vendor: &Vendor, account: &Account) -> Value {
+    let reset = now() + 240 * MINUTE;
+    vendor.says(20, reset);
+    five_hour(core, account, (20, reset), now() - 6 * MINUTE);
+    stored(core, account)
+}
+
+/// The person names the account, or leaves it to the plan.
+async fn starts(owner: &mut Client, pair: &Pair, key: &str, named: bool) -> Value {
+    let mut args = json!({"project_id": pair.project, "role": {"key": key, "title": key},
+        "client": "claude_code", "cwd": {"kind": "project"}, "control": {"set": "worker"}});
+    if named {
+        args["account_id"] = json!(pair.first.id);
+    }
+    owner.mutation("agent.start", args, Uuid::now_v7()).await
+}
+
+fn assert_unknown(core: &Core, answer: &Value) {
+    assert_eq!(answer["error"]["code"], "account_unusable", "{answer}");
+    let details = &answer["error"]["details"];
+    assert_eq!(details["reason"], "vendor_limit_unknown", "{answer}");
+    assert_no_launch(core);
+}
+
+async fn four_go(named: bool) {
+    let (core, vendor, mut owner, pair, _one) = alone(looks_often("")).await;
+    six_minutes_ago(&core, &vendor, &pair.first);
+    for key in ["two", "three", "four", "five"] {
+        let answer = starts(&mut owner, &pair, key, named).await;
+        assert_account(ok(&answer), &pair.first);
+        assert_home(&last_launch(&core), &pair.first);
+        assert_eq!(vendor.asked(), 1, "{key}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn four_starts_on_the_account_of_an_idle_agent_all_go_after_one_question() {
+    if has_a_probe() {
+        four_go(true).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn four_starts_by_the_plan_beside_an_idle_agent_all_go_after_one_question() {
+    if has_a_probe() {
+        four_go(false).await;
+    }
+}
+
+/// The second press comes while the vendor still thinks about the first one's question.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn starts_pressed_together_wait_for_the_same_answer() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, vendor, mut owner, pair, _one) = alone(looks_often("")).await;
+    let mut phone = core.owner().await;
+    six_minutes_ago(&core, &vendor, &pair.first);
+    vendor.silent.store(true, Ordering::SeqCst);
+    let answers = async {
+        wait("the question", || (vendor.asked() > 0).then_some(())).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        vendor.silent.store(false, Ordering::SeqCst);
+    };
+    let (two, three, ()) = tokio::join!(
+        starts(&mut owner, &pair, "two", true),
+        starts(&mut phone, &pair, "three", true),
+        answers
+    );
+    for answer in [two, three] {
+        assert_account(ok(&answer), &pair.first);
+        assert_home(&last_launch(&core), &pair.first);
+    }
+    assert_eq!(vendor.asked(), 1);
+}
+
+/// Unknown is not free: the start is refused, the reading of the session stays, and the next press
+/// does not ask again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_beside_an_idle_agent_is_refused_without_an_answer_that_counts() {
+    if !has_a_probe() {
+        return;
+    }
+    for fault in ["silent", "unreadable", "undated"] {
+        let core = looks_often("vendor_command_timeout_ms = 3000\n");
+        let (core, vendor, mut owner, pair, _one) = alone(core).await;
+        let before = six_minutes_ago(&core, &vendor, &pair.first);
+        match fault {
+            "silent" => vendor.silent.store(true, Ordering::SeqCst),
+            "undated" => {
+                // Not the numbers that the client has kept.
+                vendor.says(21, now() + 240 * MINUTE);
+                vendor.undated.store(true, Ordering::SeqCst);
+            }
+            _ => *vendor.five_hour.lock().unwrap() = None,
+        }
+        for key in ["two", "three"] {
+            assert_unknown(&core, &starts(&mut owner, &pair, key, true).await);
+            assert_eq!(vendor.asked(), 1, "{fault}, {key}");
+            assert_eq!(stored(&core, &pair.first), before, "{fault}, {key}");
+        }
+        if fault == "silent" {
+            // The core did not stop the client, and its late answer counts.
+            vendor.silent.store(false, Ordering::SeqCst);
+            wait("the late answer", || {
+                (stored(&core, &pair.first) != before).then_some(())
+            })
+            .await;
+            ok(&starts(&mut owner, &pair, "four", true).await);
+            assert_home(&last_launch(&core), &pair.first);
+            assert_eq!(vendor.asked(), 1);
+        }
+    }
+}
+
+/// The idle agent itself is started again: its session goes on where it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_idle_agent_is_restarted_on_its_own_account_after_one_question() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, vendor, mut owner, pair, one) = alone(looks_often("")).await;
+    six_minutes_ago(&core, &vendor, &pair.first);
+    let args = json!({"role_id": one.id, "expect_generation": 1, "session": "resume",
+                      "grace_ms": 0});
+    let answer = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    assert_eq!(ok(&answer)["terminal"]["generation"], 2);
+    assert_resume(&last_launch(&core), &pair.first, &one.launch);
+    assert_eq!(vendor.asked(), 1);
+}
+
+/// The plan moves an agent from its full account to the one on which another agent stands idle.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_moves_to_the_account_of_an_idle_one_after_one_question() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    plan(&core, &pair.project, &accounts, &[], true);
+    let _one = idle_one(&core, &mut owner, &pair.project, &pair.second).await;
+    six_minutes_ago(&core, &vendor, &pair.second);
+    let _moved = move_at_gate(&core, &mut owner, &pair, now() + 60 * MINUTE).await;
+    assert_eq!(vendor.asked_of(&pair.second), 1);
+}
+
+/// Two agents stand at their limit and ask in turn, without an answer. The first question counts
+/// for a start as well. The second one comes 40 seconds later and does not begin the minute anew.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn questions_of_standing_agents_hold_a_start_back_for_one_interval() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let first = Role::limited(&core, &mut owner, &pair, "first").await;
+    let second = Role::limited(&core, &mut owner, &pair, "second").await;
+    two_looks(&core).await;
+    let reset = now() - 30 * MINUTE;
+    two_hours_ago(&core, &pair, &[&first], reset);
+    two_looks(&core).await;
+    assert_eq!(vendor.asked(), 1);
+    assert_unknown(&core, &starts(&mut owner, &pair, "early", true).await);
+    assert_eq!(
+        vendor.asked(),
+        1,
+        "the question of the standing agent counts"
+    );
+
+    let passes = |by: i64| core.service().accounts.limits.age_beside(by);
+    passes(40_000);
+    two_hours_ago(&core, &pair, &[&second], reset);
+    two_looks(&core).await;
+    assert_eq!(vendor.asked(), 2);
+    passes(25_000);
+    vendor.says(2, now() + 300 * MINUTE);
+    ok(&starts(&mut owner, &pair, "later", true).await);
+    assert_home(&last_launch(&core), &pair.first);
+    assert_eq!(vendor.asked(), 3);
+}
+
+/// The failed question of a start does not put off the one of an agent at its limit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_standing_agent_asks_at_its_own_time_after_a_start_that_got_no_answer() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    two_looks(&core).await;
+    let reset = now() - 30 * MINUTE;
+    five_hour(&core, &pair.first, (100, reset), now() - 110 * MINUTE);
+    // The core looked at the account as the agent reached its limit.
+    core.service().accounts.limits.age_beside(MINUTE);
+    assert_unknown(&core, &starts(&mut owner, &pair, "early", true).await);
+    assert_eq!(vendor.asked(), 1);
+    two_hours_ago(&core, &pair, &[&role], reset);
+    two_looks(&core).await;
+    assert_eq!(vendor.asked(), 2);
+}
