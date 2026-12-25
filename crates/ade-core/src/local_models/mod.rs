@@ -276,6 +276,7 @@ impl Registry {
                     .managed
                     .as_ref()
                     .is_some_and(Managed::running_operation) => {}
+            Action::StopManaged if self.managed.as_ref().is_some_and(Managed::stop_start) => {}
             _ if self
                 .managed
                 .as_ref()

@@ -30,9 +30,33 @@ export type AmountReading =
   /** Nothing is typed yet, or the currency that decides is not. */
   | { problem: null };
 
+/** Between thousands: a plain space, a no-break one or a narrow no-break one. */
+const thousandsSpace = /[ \u00a0\u202f]/g;
+/** At least three digits after each space: «12 50» may be meant as «12,50». */
+const spacedAmount = /^\d+(?:[ \u00a0\u202f]\d{3,})+(?:[.,]\d*)?$/;
+
+/** The typed amount without the spaces around it and between its thousands. */
+export function plainAmount(typed: string): string {
+  const value = typed.trim();
+  return spacedAmount.test(value) ? value.replace(thousandsSpace, "") : value;
+}
+
+/**
+ * A typed amount as the field shows it once the person has left it: «1 250,50».
+ * English keeps «1250.50», since a comma there is read as the decimal point.
+ */
+export function groupedAmount(typed: string, language: Language): string {
+  const plain = plainAmount(typed);
+  if (language !== "ru") return plain;
+  const [, whole, rest = ""] = /^(\d+)([.,]\d*)?$/.exec(plain) ?? [];
+  return whole === undefined
+    ? plain
+    : `${whole.replace(/\B(?=(?:\d{3})+$)/g, "\u00a0")}${rest}`;
+}
+
 /** The typed amount in smallest units, or why it cannot be stored exactly. */
 export function readAmount(typed: string, currency: string): AmountReading {
-  const value = typed.trim();
+  const value = plainAmount(typed);
   if (value === "") return { problem: null };
   const [, whole, fraction = ""] = /^(\d+)(?:[.,](\d*))?$/.exec(value) ?? [];
   if (whole === undefined) return { problem: "format" };
@@ -47,7 +71,7 @@ export function readAmount(typed: string, currency: string): AmountReading {
     : { minor: Number(minor) };
 }
 
-/** Stored units as the amount a person types: «12,50», "12.50". */
+/** Stored units as the amount a person reads: «1 250,50», "1250.50". */
 export function amountText(
   minor: number,
   currency: string,
@@ -55,7 +79,10 @@ export function amountText(
 ): string {
   const digits = currencyDigits(currency);
   const units = String(minor).padStart(digits + 1, "0");
-  if (digits === 0) return units;
+  if (digits === 0) return groupedAmount(units, language);
   const separator = language === "ru" ? "," : ".";
-  return `${units.slice(0, -digits)}${separator}${units.slice(-digits)}`;
+  return groupedAmount(
+    `${units.slice(0, -digits)}${separator}${units.slice(-digits)}`,
+    language,
+  );
 }

@@ -69,7 +69,6 @@ const localHour = new Intl.DateTimeFormat(locale, {
   minute: "2-digit",
   hourCycle: "h23",
 });
-const burnRate = new Intl.NumberFormat(locale, { maximumSignificantDigits: 3 });
 const averageLoad = new Intl.NumberFormat(locale, {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
@@ -82,7 +81,6 @@ const longDay = new Intl.DateTimeFormat(locale, {
 const {
   numbers,
   compact,
-  percent,
   gigabytes,
   gibibytes,
   dollars,
@@ -2211,11 +2209,33 @@ export const en = {
     inputError: "The terminal rejected input or a resize.",
     /** ADE-722: a phone's keys under a question; all three for screen readers. */
     keys: { title: "Keys", up: "Up arrow", down: "Down arrow" },
+    /** ADE-723: the strip that answers an agent's question on a phone. */
+    answer: {
+      /** By what the client calls the action. */
+      asks: {
+        shell: "Run this command?",
+        read: "Read this file?",
+        edit: "Change this file?",
+        external_directory: "Let the agent use a folder outside the project?",
+        webfetch: "Let the agent fetch this page?",
+      },
+      others: (count: number) => `Deny also refuses other requests: ${count}`,
+      inTerminal: "Answer this question in the terminal.",
+      silent: "OpenCode did not answer. Try again.",
+      sent: "Answer sent",
+      late: "This question is already answered",
+      /** The client can go on showing one of several closed requests. */
+      refused: {
+        one: "Denied. The agent has stopped, tell it what to do next.",
+        several:
+          "Denied, the agent has stopped. The terminal may still show a closed question: press Enter below, then type.",
+      },
+    },
     /** ADE-463: the size and the font of terminals, chosen on each device. */
     look: {
-      size: (percent: number) => `Text ${percent}%`,
+      size: (percent: number) => `Text ${percentOf(percent)}`,
       percent: (percent: number, usual: boolean) =>
-        `${percent}%${usual ? " (normal)" : ""}`,
+        `${percentOf(percent)}${usual ? " (normal)" : ""}`,
       keys: (command: string, zero: string) =>
         `In a terminal: ${command} and plus, ${command} and minus; ${zero} goes back to normal.`,
       usual: (font: string) => `${font} (normal)`,
@@ -3774,7 +3794,7 @@ export const en = {
         text: "The agent will restart with this account in the same tab.",
         choice: "Account",
         usage: (fiveHour: number, week: number) =>
-          `5h: ${numbers.format(fiveHour)}% · week: ${numbers.format(week)}%`,
+          `5h: ${percentOf(fiveHour)} · week: ${percentOf(week)}`,
         none: "This agent's client has no accounts.",
         exhausted: (reset: string | null) =>
           reset ? `limit reached, resets ${atReady(reset)}` : "limit reached",
@@ -4435,7 +4455,6 @@ export const en = {
     more: (count: number) => `${numbers.format(count)} more`,
     ago,
     when,
-    percent: (value: number) => percent.format(value / 100),
     pm: {
       title: "PM",
       qualifier: "(agent)",
@@ -4600,7 +4619,10 @@ export const en = {
       other: "Other processes",
       close: "Close",
       processCpu: (hundredths: number) =>
-        `${averageLoad.format(hundredths / 100)}%`,
+        percentOf(hundredths / 100, {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        }),
       processRam: (bytes: number) =>
         `${numbers.format(Math.round(bytes / 1024 ** 2))} MiB`,
       averageValue: (value: number) => averageLoad.format(value),
@@ -4998,7 +5020,8 @@ export const en = {
     needsRam: (memory: string) => `Needs ${memory} RAM`,
     needsUnified: (memory: string) => `Needs ${memory} unified memory`,
     serverRam: (memory: string) => `Server class · ${memory} RAM`,
-    gpuSplit: (card: number, percent: number) => `GPU ${card} ${percent}%`,
+    gpuSplit: (card: number, percent: number) =>
+      `GPU ${card} ${percentOf(percent)}`,
     modelCard: "Publisher model card",
     pinnedFiles: "Pinned weight files",
     optionalFiles: (size: string) => `Optional weights · ${size}`,
@@ -5180,7 +5203,7 @@ export const en = {
         riskShort: (time: string | null) =>
           time ? `runs out ${at(time)}` : "runs out before reset",
         pace: (rate: number, minutes: number) =>
-          `${rate === 0 ? "usage barely rises" : `pace ${burnRate.format(rate)}% per hour`}, based on ${numbers.format(minutes)} min of readings`,
+          `${rate === 0 ? "usage barely rises" : `pace ${percentOf(rate, { maximumSignificantDigits: 3 })} per hour`}, based on ${numbers.format(minutes)} min of readings`,
         runsOutAt: (time: string, reset?: string | null) =>
           `Runs out ${at(time)}, before reset${reset ? ` (${moment(reset)})` : ""}`,
         approximate: "Estimate based on recent usage",
@@ -5265,6 +5288,7 @@ export const en = {
         open_code2_console: "OpenCode Console",
       } satisfies Record<Common_AccountLimitSource, string>,
       readAt: (time: string) => `Read ${at(time)}`,
+      noNewData: (time: string) => `Read ${moment(time)}, no new data`,
       empty: (time: string, source: string) =>
         `Checked ${at(time)} through ${source}: no limits received`,
       emptyDetail:
@@ -5288,6 +5312,7 @@ export const en = {
           "Claude Code returned limits in an unrecognized format. Update adehq or Claude Code, then select Refresh.",
         claude_probe_failed:
           "Could not read Claude Code limits. Wait a moment, then select Refresh.",
+        claude_no_answer: "No new data: Claude Code has not answered yet",
         claude_model_call:
           "The check stopped after a model call was attempted. Start a session on this account or update Claude Code.",
         claude_capture_incomplete:
@@ -5706,8 +5731,8 @@ export const en = {
         `The agent runs on “${to}”: account “${from}” is slowed down until ${until ? moment(until) : "the limit resets"}.`,
       claudeReserve:
         "Little of the limit is left on the Claude accounts, and it is kept for other tasks. The agent runs on another model.",
-      switchedShare: (to: string, from: string, share: string) =>
-        `Switched to ${to}: ${from} used ${share}% on this project`,
+      switchedShare: (to: string, from: string, share: number) =>
+        `Switched to ${to}: ${from} used ${percentOf(share)} on this project`,
       /** ADE-683: a new session that ADE opened by itself on another model. */
       modelChanged: (from: string, to: string, reason?: string) =>
         `Changed the model from ${from} to ${to}${reason ? `: ${reason}` : ""}.`,
@@ -5740,7 +5765,7 @@ export const en = {
       window: "Limit period",
       weekWindow: "Week",
       shortWindow: "5 hours",
-      unlimited: "Unlimited",
+      unlimited: "No limit",
       advanced: "Advanced",
       preview: "Preview by role",
       ranking:
@@ -5786,9 +5811,9 @@ export const en = {
       resume: "Can continue the session if the client verifies the move",
       fresh: "Starts a new session with handover",
       start: "Starts a new session",
-      total: (value: string) => `Account total ${value}%`,
-      use: (name: string, value: string, cap: string | null) =>
-        `This project (${name.toLowerCase()}): ${value}%${cap === null ? "" : ` of ${cap}%`}`,
+      total: (value: number) => `Account total ${percentOf(value)}`,
+      use: (name: string, value: number, cap: number | null) =>
+        `This project (${name.toLowerCase()}): ${percentOf(value)}${cap === null ? "" : ` of ${percentOf(cap)}`}`,
       reset: (when: string) => `Reset: ${when}`,
       skipped: (model: string) => `Skipped: this role uses a ${model} model`,
       blocked: (role: string, why: string) => `${role}: ${why}`,
@@ -5843,7 +5868,7 @@ export const en = {
       default: "Client default",
       ceiling: "Subscription ceiling (%)",
       ceilingHint: (cap: number) =>
-        `Suggested ${cap}%: at this usage the router switches Claude accounts.`,
+        `Suggested ${percentOf(cap)}: at this usage the router switches Claude accounts.`,
       paused:
         "A zero ceiling is a persistent hold. Change it in Accounts to resume use.",
       change: (before: string, after: string) => `Preview ${before} → ${after}`,
@@ -5890,7 +5915,7 @@ export const en = {
       missingAccount: "Missing from the file's account list.",
       deferredAccount: "This import skips API accounts.",
       skippedAccount: "You skipped this account.",
-      zeroCeiling: "A 0% ceiling pauses this account.",
+      zeroCeiling: `A ${percentOf(0)} ceiling pauses this account.`,
       keptInOverflow: "This account stays in the project’s overflow list.",
       duplicateAccount: "This account is already in the list.",
       applyWithout: (names: string) => `Save without ${names}`,
@@ -5924,7 +5949,7 @@ export const en = {
         burstNone: `The router has 0, no new sessions. The lowest value in ${appName} is 1, so the rule is not imported.`,
         accountReserve: (account: string) => `Reserve of “${account}”`,
         accountReserveHelp: (percent: number) =>
-          `With ${percent}% or less left, no new work starts and started work goes on.`,
+          `With ${percentOf(percent)} or less left, no new work starts and started work goes on.`,
         project: (project: string) => `Project “${project}”`,
         paused: "paused",
         active: "active",
@@ -6261,6 +6286,17 @@ export const en = {
     },
     generator: {
       title: "Who updates this folder?",
+      signs: {
+        source: (folder: string) =>
+          `Rulesync is set up to update this client's files. Its settings: ${folder}`,
+        fence: (file: string) =>
+          `${file} has a line that Rulesync leaves in its files`,
+        hooksLock: (file: string) =>
+          `Rulesync keeps a file of its own next to ${file}`,
+        homeLink: (folder: string) =>
+          `Some files here are links into another account's folder: ${folder}`,
+        outsideLink: "Some files here are links to files outside this folder",
+      },
       question: "Choose who updates the rules and skills",
       keep: "Keep my setup",
       layer: `Add the ${appName} layer`,
@@ -6349,6 +6385,35 @@ export const en = {
       changed: "The setup changed. Review the files again before confirming.",
       failed: `${appName} could not prepare this change.`,
     },
+    /** ADE-730: Qwen Code and OpenCode subscriptions, whose use is never measured. */
+    unmeasured: {
+      note: (client: string) =>
+        `${appName} cannot measure how much of a ${client} subscription is used, so there is no ceiling here.`,
+      pause: "Pause: start no new sessions.",
+      pauseNote: `${appName} will not stop a running agent.`,
+      standing: (percent: number) =>
+        `A ${percentOf(percent)} ceiling is set. It cannot be checked, so no new sessions start.`,
+      remove: "Remove ceiling",
+      lifted: "Ceiling removed. Start again.",
+      refused: (percent: number, client: string) =>
+        `This account has a ${percentOf(percent)} ceiling and ${appName} cannot measure ${client} use, so no new sessions start on it.`,
+      reason: (client: string) =>
+        `it has a ceiling, and ${appName} cannot measure ${client} use`,
+      ceiling: (percent: number) =>
+        `Ceiling ${percentOf(percent)}: use cannot be measured, no new sessions start`,
+      startReason: "it has a ceiling that cannot be checked",
+      notSet: "No ceiling can be set here, only a pause.",
+      leftOut: (names: string) =>
+        `The limit leaves out ${names}. ${appName} cannot measure Qwen Code or OpenCode use, and never picks these accounts by itself.`,
+      row: `The project limit does not count this account. ${appName} never picks it by itself.`,
+      notCounted: "not counted",
+      maximum: (client: string) =>
+        `The maximum is not checked on this account: ${client} use cannot be measured.`,
+      zero: (clients: readonly string[]) =>
+        `A ${percentOf(0)} limit does not stop a running ${[clients.slice(0, -1).join(", "), ...clients.slice(-1)].filter(Boolean).join(" or ")} agent. Stop it yourself.`,
+      removed: (client: string) =>
+        `Removing the account from the plan does not stop a running ${client} agent. Stop it yourself.`,
+    },
     ceiling: {
       title: "Subscription ceiling",
       percent: "Subscription ceiling (%)",
@@ -6360,22 +6425,22 @@ export const en = {
     gate: {
       ceilingReached: (limit: number, reset: string | null) =>
         reset
-          ? `${limit}% ceiling reached, resets ${at(reset)}`
-          : `${limit}% ceiling reached`,
+          ? `${percentOf(limit)} ceiling reached, resets ${at(reset)}`
+          : `${percentOf(limit)} ceiling reached`,
       ceilingUnknown: (limit: number) =>
-        `${limit}% ceiling: use unknown, no new sessions start`,
+        `${percentOf(limit)} ceiling: use unknown, no new sessions start`,
       ceilingUsed: (limit: number, used: number) =>
-        `${limit}% ceiling, ${used}% used`,
+        `${percentOf(limit)} ceiling, ${percentOf(used)} used`,
       shareReached: (limit: number, reset: string | null) =>
         reset
-          ? `Project limit ${limit}% used up, resets ${at(reset)}`
-          : `Project limit ${limit}% used up`,
+          ? `Project limit ${percentOf(limit)} used up, resets ${at(reset)}`
+          : `Project limit ${percentOf(limit)} used up`,
       shareUnknown: (limit: number) =>
-        `Project limit ${limit}%: use unknown, no new sessions start`,
+        `Project limit ${percentOf(limit)}: use unknown, no new sessions start`,
       overflowExceeded: (limit: number, reset: string | null) =>
         reset
-          ? `${limit}% overflow maximum exceeded, resets ${at(reset)}`
-          : `${limit}% overflow maximum exceeded`,
+          ? `${percentOf(limit)} overflow maximum exceeded, resets ${at(reset)}`
+          : `${percentOf(limit)} overflow maximum exceeded`,
       vendorLimitReached: (reset: string | null) =>
         reset
           ? `Subscription limit reached, resets ${at(reset)}`
@@ -6385,8 +6450,8 @@ export const en = {
         `The agent is waiting for its background command; ${appName} will stop it by ${moment(until)}.`,
       used: (percent: number, limit: number | null) =>
         limit == null
-          ? `${percent}% of the account's limits`
-          : `${percent}% of ${limit}%`,
+          ? `${percentOf(percent)} of the account's limits`
+          : `${percentOf(percent)} of ${percentOf(limit)}`,
       unknown: "use unknown",
     },
     project: {
@@ -6420,7 +6485,7 @@ export const en = {
       amount: "Amount",
       amountProblem: {
         format: (example: string) =>
-          `Type the amount in digits without spaces, for example ${example}.`,
+          `Type the amount in digits, for example ${example}.`,
         zero: "The amount must be more than zero.",
         digits: (currency: string, digits: number) =>
           digits === 0
@@ -6433,7 +6498,7 @@ export const en = {
       period: "Period",
       periods: { day: "per day", week: "per week", month: "per month" },
       capSummary: (amount: string, currency: string, period: string) =>
-        `Budget · ${amount}\u00a0${currency} ${period}`,
+        `budget\u00a0${amount}\u00a0${currency} ${period}`,
       capNote: `${appName} only saves budgets for now. Spend control comes later.`,
       changed:
         "Project accounts changed elsewhere. Cancel and reopen editing to load the latest settings.",
@@ -7172,6 +7237,8 @@ export const en = {
       reasons: {
         api_account: "account paid per use",
         overage_account: "subscription can spend past its plan",
+        unmeasured_limit:
+          "subscription use cannot be measured, and the project has a limit",
         standing_role: "new standing role",
         external_worktree: "folder outside the adehq layout",
         ignored_files: "the folder holds ignored files",
@@ -7183,6 +7250,7 @@ export const en = {
       tags: {
         api_account: "paid per use",
         overage_account: "past the plan",
+        unmeasured_limit: "use not measured",
         standing_role: "standing role",
         external_worktree: "folder outside adehq",
         ignored_files: "ignored files",
@@ -7316,7 +7384,7 @@ export const en = {
         `“${title}” now has “${set}” permissions.`,
       compactionSettings: "Compaction reread settings",
       rereadAfterCompaction: "Reread after compaction",
-      contextUsed: (percent: number) => `Context ${percent}%`,
+      contextUsed: (percent: number) => `Context ${percentOf(percent)}`,
       restartPath: "Restart instructions file",
       correctionsPath: "Corrections file",
       rereadHint: "Takes effect after the role is restarted.",

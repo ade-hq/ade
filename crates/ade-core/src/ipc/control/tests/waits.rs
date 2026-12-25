@@ -651,6 +651,10 @@ async fn asking_agent(
                 ctx.write_out(status.to_string().as_bytes()).unwrap();
                 return;
             }
+            if claude_answers::asked(&args) {
+                claude_answers::answer(&ctx);
+                return;
+            }
             loop {
                 if asked.swap(false, Ordering::AcqRel) && ctx.write_out(b"\x1b[6n").is_err() {
                     break;

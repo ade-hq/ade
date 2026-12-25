@@ -8,7 +8,7 @@ use crate::{
     git::{RepositoryIdentity, verify_identity},
     hosts::{Operation, Registry},
     ipc::{Caller, error, internal},
-    store::{ProjectRecord, Store},
+    store::{Change, ProjectRecord, Store},
     strictness,
     supervisor::Service,
     wire::{
@@ -69,6 +69,26 @@ pub(crate) fn source(
         project: registered,
         origin,
     }))
+}
+
+/// The same for the text of a launch, which holds the repository's turn already. None: Git does not
+/// answer.
+pub(crate) fn source_of(service: &Service, registered: &ProjectRecord) -> Option<PolicySource> {
+    Some(PolicySource {
+        project: registered.clone(),
+        origin: origin(service, registered)?,
+    })
+}
+
+/// Whether the checks of the origin can be read, for a text that speaks of them. While Git does not
+/// answer they count as readable, and the merge says what it waits for.
+pub(crate) fn checks_readable(service: &Service, registered: &ProjectRecord) -> bool {
+    origin(service, registered).is_none_or(|origin| origin.commit_checks)
+}
+
+fn origin(service: &Service, registered: &ProjectRecord) -> Option<Origin> {
+    let url = origin_url(&service.git, registered.canonical_path.as_path()).ok()?;
+    Some(Origin::resolve(&service.hosts, url.as_deref()))
 }
 
 fn read_origin(
@@ -185,6 +205,27 @@ pub(crate) fn load(
     ))
 }
 
+/// Stores the defaults of a project whose policy nobody has read, as the first `task.policy.get`
+/// does. Without an answer from Git it stays as it is.
+pub(crate) fn keep(
+    service: &Service,
+    store: &Mutex<Store>,
+    caller: &Caller,
+    op: &str,
+    id: &str,
+) -> Result<(), TaskFault> {
+    let Some(source) = source(service, store, caller, op, id)? else {
+        return Ok(());
+    };
+    let mut store = store.lock().expect("store poisoned");
+    let registered = project(&store, caller, op, id)?;
+    let (policy, initialize) = load(&store, &registered, Some(&source))?;
+    if initialize {
+        store.put_task_policy(id, &policy).map_err(|_| internal())?;
+    }
+    Ok(())
+}
+
 pub(crate) fn set(
     store: &mut Store,
     caller: &Caller,
@@ -196,7 +237,7 @@ pub(crate) fn set(
     }
     project(store, caller, OP, &args.project_id)?;
     store
-        .put_task_policy(&args.project_id, &args.policy)
+        .apply(&[Change::PutTaskPolicy(&args.project_id, &args.policy)])
         .map_err(|_| internal())?;
     Ok(TaskPolicyResult {
         policy: args.policy.clone(),

@@ -86,6 +86,7 @@ const ACTS: ReadonlySet<Operation> = new Set<RequestOperation>([
   "account.projection.resolve",
   "account.set_default",
   "account.update",
+  "agent.answer",
   "control.approval.decide",
   "control.overage.set",
   "control.session.end",
@@ -287,6 +288,8 @@ export class CoreClient {
         "owner_pages",
         "worktree_cleanup",
         "not_done",
+        // waiting.md 6: a phone answers an agent's question by its id.
+        "agent_answer",
       ],
       ...(auth ? { auth } : {}),
     };

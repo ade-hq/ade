@@ -67,7 +67,6 @@ const localHour = new Intl.DateTimeFormat(locale, {
   minute: "2-digit",
   hourCycle: "h23",
 });
-const burnRate = new Intl.NumberFormat(locale, { maximumSignificantDigits: 3 });
 const plural = new Intl.PluralRules(locale);
 const averageLoad = new Intl.NumberFormat(locale, {
   minimumFractionDigits: 2,
@@ -81,7 +80,6 @@ const longDay = new Intl.DateTimeFormat(locale, {
 const {
   numbers,
   compact,
-  percent,
   gigabytes,
   gibibytes,
   dollars,
@@ -2207,11 +2205,33 @@ export const ru: typeof en = {
     inputError: "Терминал не принял ввод или изменение размера.",
     /** ADE-722: a phone's keys under a question; all three for screen readers. */
     keys: { title: "Клавиши", up: "Стрелка вверх", down: "Стрелка вниз" },
+    /** ADE-723: the strip that answers an agent's question on a phone. */
+    answer: {
+      /** By what the client calls the action. */
+      asks: {
+        shell: "Выполнить команду?",
+        read: "Прочитать файл?",
+        edit: "Изменить файл?",
+        external_directory: "Дать агенту доступ к папке вне проекта?",
+        webfetch: "Дать агенту загрузить страницу?",
+      },
+      others: (count: number) => `Отказ закроет и другие запросы: ${count}`,
+      inTerminal: "Ответьте на этот вопрос в терминале.",
+      silent: "OpenCode не ответил. Попробуйте ещё раз.",
+      sent: "Ответ отправлен",
+      late: "На этот вопрос уже ответили",
+      /** The client can go on showing one of several closed requests. */
+      refused: {
+        one: "Отказ отправлен. Агент остановился, напишите ему, что делать дальше.",
+        several:
+          "Отказ отправлен, агент остановился. В терминале мог остаться закрытый вопрос: нажмите Enter ниже, потом пишите.",
+      },
+    },
     /** ADE-463: the size and the font of terminals, chosen on each device. */
     look: {
-      size: (percent: number) => `Текст ${percent}\u00a0%`,
+      size: (percent: number) => `Текст ${percentOf(percent)}`,
       percent: (percent: number, usual: boolean) =>
-        `${percent}\u00a0%${usual ? " (обычный)" : ""}`,
+        `${percentOf(percent)}${usual ? " (обычный)" : ""}`,
       keys: (command: string, zero: string) =>
         `В терминале: ${command} и плюс, ${command} и минус, ${zero} возвращает обычный.`,
       usual: (font: string) => `${font} (обычный)`,
@@ -3811,7 +3831,7 @@ export const ru: typeof en = {
         text: "Агент перезапустится с этим аккаунтом в той же вкладке.",
         choice: "Аккаунт",
         usage: (fiveHour: number, week: number) =>
-          `5 ч: ${numbers.format(fiveHour)}% · неделя: ${numbers.format(week)}%`,
+          `5 ч: ${percentOf(fiveHour)} · неделя: ${percentOf(week)}`,
         none: "У клиента этого агента нет аккаунтов.",
         exhausted: (reset: string | null) =>
           reset ? `лимит исчерпан, сброс ${atReady(reset)}` : "лимит исчерпан",
@@ -4480,7 +4500,6 @@ export const ru: typeof en = {
     more: (count: number) => `ещё ${numbers.format(count)}`,
     ago,
     when,
-    percent: (value: number) => percent.format(value / 100),
     pm: {
       title: "ПМ",
       qualifier: "(агент)",
@@ -4645,7 +4664,10 @@ export const ru: typeof en = {
       other: "Остальные процессы",
       close: "Закрыть",
       processCpu: (hundredths: number) =>
-        `${averageLoad.format(hundredths / 100)}%`,
+        percentOf(hundredths / 100, {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        }),
       processRam: (bytes: number) =>
         `${numbers.format(Math.round(bytes / 1024 ** 2))} МиБ`,
       averageValue: (value: number) => averageLoad.format(value),
@@ -5051,7 +5073,8 @@ export const ru: typeof en = {
     needsRam: (memory: string) => `Нужно ${memory} ОЗУ`,
     needsUnified: (memory: string) => `Нужно ${memory} объединённой памяти`,
     serverRam: (memory: string) => `Серверный класс · ${memory} ОЗУ`,
-    gpuSplit: (card: number, percent: number) => `GPU ${card} ${percent}%`,
+    gpuSplit: (card: number, percent: number) =>
+      `GPU ${card} ${percentOf(percent)}`,
     modelCard: "Карточка издателя",
     pinnedFiles: "Закреплённые файлы весов",
     optionalFiles: (size: string) => `Дополнительные веса · ${size}`,
@@ -5234,7 +5257,7 @@ export const ru: typeof en = {
         riskShort: (time: string | null) =>
           time ? `кончится ${at(time)}` : "кончится до сброса",
         pace: (rate: number, minutes: number) =>
-          `${rate === 0 ? "расход почти не растёт" : `темп ${burnRate.format(rate)} % в час`}, по замерам за ${numbers.format(minutes)} мин`,
+          `${rate === 0 ? "расход почти не растёт" : `темп ${percentOf(rate, { maximumSignificantDigits: 3 })} в час`}, по замерам за ${numbers.format(minutes)} мин`,
         runsOutAt: (time: string, reset?: string | null) =>
           `Кончится ${at(time)}, раньше сброса${reset ? ` (${moment(reset)})` : ""}`,
         approximate: "Оценка по текущему темпу",
@@ -5318,6 +5341,8 @@ export const ru: typeof en = {
         open_code2_console: "OpenCode Console",
       } satisfies Record<Common_AccountLimitSource, string>,
       readAt: (time: string) => `Прочитано ${moment(time)}`,
+      noNewData: (time: string) =>
+        `Прочитано ${moment(time)}, новых данных нет`,
       empty: (time: string, source: string) =>
         `Проверка ${moment(time)} через ${source}: лимиты не получены`,
       emptyDetail:
@@ -5342,6 +5367,7 @@ export const ru: typeof en = {
           "Claude Code вернул лимиты в неизвестном формате. Обновите adehq или Claude Code и нажмите «Обновить».",
         claude_probe_failed:
           "Не удалось прочитать лимиты Claude Code. Подождите и нажмите «Обновить».",
+        claude_no_answer: "Новых данных нет: Claude Code ещё не ответил",
         claude_model_call:
           "Проверка остановлена после попытки вызова модели. Запустите сессию на этом аккаунте или обновите Claude Code.",
         claude_capture_incomplete:
@@ -5760,8 +5786,8 @@ export const ru: typeof en = {
         `Агент работает на «${to}»: аккаунт «${from}» замедлен до ${until ? moment(until) : "сброса лимита"}.`,
       claudeReserve:
         "На аккаунтах Claude осталось мало лимита, он оставлен для других задач. Агент работает на другой модели.",
-      switchedShare: (to: string, from: string, share: string) =>
-        `Переключил на ${to}: ${from} потратил ${share}\u00a0% на этом проекте`,
+      switchedShare: (to: string, from: string, share: number) =>
+        `Переключил на ${to}: ${from} потратил ${percentOf(share)} на этом проекте`,
       /** ADE-683: a new session that ADE opened by itself on another model. */
       modelChanged: (from: string, to: string, reason?: string) =>
         `Сменил модель с ${from} на ${to}${reason ? `: ${reason}` : ""}.`,
@@ -5794,7 +5820,7 @@ export const ru: typeof en = {
       window: "Период лимита",
       weekWindow: "Неделя",
       shortWindow: "5 часов",
-      unlimited: "Без ограничения",
+      unlimited: "Без предела",
       advanced: "Дополнительно",
       preview: "Предпросмотр для роли",
       ranking:
@@ -5840,9 +5866,9 @@ export const ru: typeof en = {
       resume: "Продолжит сессию, если клиент подтвердит перенос",
       fresh: "Начнёт новую сессию с передачей контекста",
       start: "Начнёт новую сессию",
-      total: (value: string) => `Всего у аккаунта ${value}\u00a0%`,
-      use: (name: string, value: string, cap: string | null) =>
-        `На этом проекте (${name.toLowerCase()}): ${value}\u00a0%${cap === null ? "" : ` из ${cap}\u00a0%`}`,
+      total: (value: number) => `Всего у аккаунта ${percentOf(value)}`,
+      use: (name: string, value: number, cap: number | null) =>
+        `На этом проекте (${name.toLowerCase()}): ${percentOf(value)}${cap === null ? "" : ` из ${percentOf(cap)}`}`,
       reset: (when: string) => `Сброс: ${when}`,
       skipped: (model: string) =>
         `Пропущен: для этой роли выбрана модель ${model}`,
@@ -5899,7 +5925,7 @@ export const ru: typeof en = {
       default: "Аккаунт клиента по умолчанию",
       ceiling: "Потолок подписки (%)",
       ceilingHint: (cap: number) =>
-        `Предложено ${cap}%: при таком расходе роутер переключает аккаунт Claude.`,
+        `Предложено ${percentOf(cap)}: при таком расходе роутер переключает аккаунт Claude.`,
       paused:
         "Нулевой потолок приостанавливает аккаунт до изменения в настройках.",
       change: (before: string, after: string) =>
@@ -5947,7 +5973,7 @@ export const ru: typeof en = {
       missingAccount: "В файле нет данных об этом аккаунте.",
       deferredAccount: "Этот импорт пропускает аккаунты API.",
       skippedAccount: "Вы пропустили этот аккаунт.",
-      zeroCeiling: "Потолок 0% ставит аккаунт на паузу.",
+      zeroCeiling: `Потолок ${percentOf(0)} ставит аккаунт на паузу.`,
       keptInOverflow: "Аккаунт остаётся в резерве проекта.",
       duplicateAccount: "Этот аккаунт уже есть в списке.",
       applyWithout: (names: string) => `Сохранить без ${names}`,
@@ -5981,7 +6007,7 @@ export const ru: typeof en = {
         burstNone: `В роутере 0, новые сессии запрещены. В ${appName} наименьшее значение 1, правило не переносится.`,
         accountReserve: (account: string) => `Запас аккаунта «${account}»`,
         accountReserveHelp: (percent: number) =>
-          `Когда свободно ${percent}% или меньше, новая работа не начинается, начатая продолжается.`,
+          `Когда свободно ${percentOf(percent)} или меньше, новая работа не начинается, начатая продолжается.`,
         project: (project: string) => `Проект «${project}»`,
         paused: "на паузе",
         active: "работает",
@@ -6306,6 +6332,17 @@ export const ru: typeof en = {
     },
     generator: {
       title: "Кто обновляет эту папку?",
+      signs: {
+        source: (folder: string) =>
+          `Rulesync настроен обновлять файлы этого клиента. Его настройки: ${folder}`,
+        fence: (file: string) =>
+          `В ${file} есть строка, которую Rulesync оставляет в своих файлах`,
+        hooksLock: (file: string) =>
+          `Рядом с ${file} лежит служебный файл Rulesync`,
+        homeLink: (folder: string) =>
+          `Некоторые файлы здесь ведут в папку другого аккаунта: ${folder}`,
+        outsideLink: "Некоторые файлы здесь ведут за пределы этой папки",
+      },
       question: "Кто будет обновлять правила и навыки",
       keep: "Оставить как есть",
       layer: `Добавить слой ${appName}`,
@@ -6395,6 +6432,35 @@ export const ru: typeof en = {
         "Настройки изменились. Просмотрите файлы ещё раз перед подтверждением.",
       failed: "Не удалось подготовить изменение.",
     },
+    /** ADE-730: Qwen Code and OpenCode subscriptions, whose use is never measured. */
+    unmeasured: {
+      note: (client: string) =>
+        `${appName} не может измерить расход подписки ${client}, поэтому потолка здесь нет.`,
+      pause: "Пауза: не запускать новые сессии.",
+      pauseNote: `Работающего агента ${appName} не остановит.`,
+      standing: (percent: number) =>
+        `Стоит потолок ${percentOf(percent)}. Проверить его нельзя, поэтому новые сессии не запускаются.`,
+      remove: "Убрать потолок",
+      lifted: "Потолок убран. Запустите ещё раз.",
+      refused: (percent: number, client: string) =>
+        `На аккаунте стоит потолок ${percentOf(percent)}, а расход ${client} ${appName} измерить не может: новые сессии не запускаются.`,
+      reason: (client: string) =>
+        `на нём стоит потолок, а расход ${client} ${appName} измерить не может`,
+      ceiling: (percent: number) =>
+        `Потолок ${percentOf(percent)}: расход не измерить, новые сессии не запускаются`,
+      startReason: "на нём стоит потолок, который нечем проверить",
+      notSet: "Потолок здесь задать нельзя, только паузу.",
+      leftOut: (names: string) =>
+        `Предел не учитывает: ${names}. Расход Qwen Code и OpenCode ${appName} измерить не может и сам эти аккаунты не выбирает.`,
+      row: `Предел проекта этот аккаунт не учитывает. Сам ${appName} его не выбирает.`,
+      notCounted: "не учитывается",
+      maximum: (client: string) =>
+        `Максимум на этом аккаунте не проверяется: расход ${client} не измерить.`,
+      zero: (clients: readonly string[]) =>
+        `Предел ${percentOf(0)} не остановит работающего агента ${[clients.slice(0, -1).join(", "), ...clients.slice(-1)].filter(Boolean).join(" или ")}. Остановите его сами.`,
+      removed: (client: string) =>
+        `Работающего агента ${client} ${appName} не остановит, когда вы уберёте его аккаунт из плана. Остановите его сами.`,
+    },
     ceiling: {
       title: "Потолок подписки",
       percent: "Потолок подписки (%)",
@@ -6406,22 +6472,22 @@ export const ru: typeof en = {
     gate: {
       ceilingReached: (limit: number, reset: string | null) =>
         reset
-          ? `Потолок ${limit}% достигнут, сброс ${at(reset)}`
-          : `Потолок ${limit}% достигнут`,
+          ? `Потолок ${percentOf(limit)} достигнут, сброс ${at(reset)}`
+          : `Потолок ${percentOf(limit)} достигнут`,
       ceilingUnknown: (limit: number) =>
-        `Потолок ${limit}%: расход неизвестен, новые сессии не запускаются`,
+        `Потолок ${percentOf(limit)}: расход неизвестен, новые сессии не запускаются`,
       ceilingUsed: (limit: number, used: number) =>
-        `Потолок ${limit}%, израсходовано ${used}%`,
+        `Потолок ${percentOf(limit)}, израсходовано ${percentOf(used)}`,
       shareReached: (limit: number, reset: string | null) =>
         reset
-          ? `Предел проекта ${limit}% исчерпан, сброс ${at(reset)}`
-          : `Предел проекта ${limit}% исчерпан`,
+          ? `Предел проекта ${percentOf(limit)} исчерпан, сброс ${at(reset)}`
+          : `Предел проекта ${percentOf(limit)} исчерпан`,
       shareUnknown: (limit: number) =>
-        `Предел проекта ${limit}%: расход неизвестен, новые сессии не запускаются`,
+        `Предел проекта ${percentOf(limit)}: расход неизвестен, новые сессии не запускаются`,
       overflowExceeded: (limit: number, reset: string | null) =>
         reset
-          ? `Порог ${limit}% для резервного списка превышен, сброс ${at(reset)}`
-          : `Порог ${limit}% для резервного списка превышен`,
+          ? `Порог ${percentOf(limit)} для резервного списка превышен, сброс ${at(reset)}`
+          : `Порог ${percentOf(limit)} для резервного списка превышен`,
       vendorLimitReached: (reset: string | null) =>
         reset
           ? `Лимит подписки исчерпан, сброс ${at(reset)}`
@@ -6431,8 +6497,8 @@ export const ru: typeof en = {
         `Агент ждёт свою фоновую команду, ${appName} остановит его не позже ${moment(until)}.`,
       used: (percent: number, limit: number | null) =>
         limit == null
-          ? `${percent}% лимитов аккаунта`
-          : `${percent}% из ${limit}%`,
+          ? `${percentOf(percent)} лимитов аккаунта`
+          : `${percentOf(percent)} из ${percentOf(limit)}`,
       unknown: "расход неизвестен",
     },
     project: {
@@ -6467,7 +6533,7 @@ export const ru: typeof en = {
       amount: "Сумма",
       amountProblem: {
         format: (example: string) =>
-          `Введите сумму цифрами без пробелов, например ${example}.`,
+          `Введите сумму цифрами, например ${example}.`,
         zero: "Сумма должна быть больше нуля.",
         digits: (currency: string, digits: number) =>
           digits === 0
@@ -6480,7 +6546,7 @@ export const ru: typeof en = {
       period: "Период",
       periods: { day: "в день", week: "в неделю", month: "в месяц" },
       capSummary: (amount: string, currency: string, period: string) =>
-        `Бюджет · ${amount}\u00a0${currency} ${period}`,
+        `бюджет\u00a0${amount}\u00a0${currency} ${period}`,
       capNote: `${appName} пока только сохраняет бюджеты. Контроль расходов появится позже.`,
       changed:
         "Настройки аккаунтов изменились. Отмените правку и откройте её снова, чтобы загрузить новые настройки.",
@@ -7214,6 +7280,8 @@ export const ru: typeof en = {
       reasons: {
         api_account: "аккаунт с оплатой за использование",
         overage_account: "подписка может тратить сверх плана",
+        unmeasured_limit:
+          "расход подписки не измерить, а у проекта стоит предел",
         standing_role: "новая постоянная роль",
         external_worktree: "папка вне раскладки adehq",
         ignored_files: "в папке есть игнорируемые файлы",
@@ -7225,6 +7293,7 @@ export const ru: typeof en = {
       tags: {
         api_account: "оплата за использование",
         overage_account: "сверх плана",
+        unmeasured_limit: "расход не измерить",
         standing_role: "постоянная роль",
         external_worktree: "папка вне adehq",
         ignored_files: "игнорируемые файлы",
@@ -7358,7 +7427,7 @@ export const ru: typeof en = {
         `У «${title}» теперь права роли «${set}».`,
       compactionSettings: "Перечитывание после сжатия",
       rereadAfterCompaction: "Перечитывать после сжатия",
-      contextUsed: (percent: number) => `Контекст ${percent}%`,
+      contextUsed: (percent: number) => `Контекст ${percentOf(percent)}`,
       restartPath: "Файл инструкций для продолжения",
       correctionsPath: "Файл поправок",
       rereadHint: "Подействует после перезапуска роли.",

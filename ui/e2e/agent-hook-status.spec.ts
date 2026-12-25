@@ -365,7 +365,9 @@ for (const language of languages) {
           : "The limit is unknown: adehq could not connect its status line to Claude Code, and limit readings come through it.",
       );
       await expect(header.locator(".role-tab-facts")).not.toContainText("62");
-      await expect(header.locator(".role-tab-facts")).not.toContainText("0%");
+      await expect(header.locator(".role-tab-facts")).not.toContainText(
+        /0\s?%/,
+      );
       await frame(page, info, `header-limit-${language}-${width}`);
     });
   }

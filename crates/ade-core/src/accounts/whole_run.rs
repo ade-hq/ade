@@ -1,0 +1,414 @@
+//! One client at a time in an account's folder, and each to its own end (accounts.md 1.5).
+//!
+//! Claude Code renews a saved sign-in that has run out at whatever it is asked, and the old one is
+//! used up as soon as the service has the request. A client that is cut off before the answer
+//! leaves the account signed out. So the core may stop waiting for a client, but it never stops
+//! the client.
+
+use std::{
+    collections::{HashMap, HashSet},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    sync::{Arc, Condvar, Mutex, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+
+use ade_platform::{
+    ExitStatus, LaunchSpec, PipedStdio, Platform, ProcessSupervisor, Signal, Stage, Trace,
+};
+
+use super::probe::STOP_GRACE;
+
+/// Claude Code gives a renewal up after 30 s and may try once more. A client that runs longer than
+/// both is told in the trace, and goes on.
+const ENDLESS: Duration = Duration::from_secs(90);
+/// How long the input stays open after an answer that leaves a renewal possible. With a closed one
+/// the client leaves 2 s after its answer. The renewal began before the answer, and the client gives
+/// it up after 30 s.
+const HOLD: Duration = Duration::from_secs(31);
+/// A client that is held has left by then.
+pub(super) const HELD: Duration = Duration::from_secs(35);
+/// How soon an answer is seen while the input is open.
+const LOOK: Duration = Duration::from_millis(20);
+/// How long after its answer the client may save the time of the numbers. It took up to 66 ms.
+const SAVES: Duration = Duration::from_secs(1);
+/// How long the rest of the output may take after the client's end.
+const OUTPUT_END: Duration = Duration::from_secs(2);
+
+#[derive(Default)]
+struct State {
+    /// The folders with a client, and whether nobody waits for it any more.
+    taken: HashMap<PathBuf, bool>,
+    /// Those of them whose client has answered and ends after `HOLD`.
+    held: HashSet<PathBuf>,
+    stopping: bool,
+}
+
+/// The folders in which a client of the core runs now.
+#[derive(Default)]
+pub(crate) struct Folders {
+    state: Mutex<State>,
+    freed: Condvar,
+}
+
+/// The right to run a client in one folder. It ends with this value.
+pub(super) struct Turn {
+    folders: Arc<Folders>,
+    folder: PathBuf,
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let mut state = self.folders.state.lock().expect("folders poisoned");
+        state.taken.remove(&self.folder);
+        state.held.remove(&self.folder);
+        self.folders.freed.notify_all();
+    }
+}
+
+impl Folders {
+    /// The turn in `folder`, once no other client of the core runs there. `None` when one still
+    /// does at `until`, when one was left alone there, or when the core is stopping.
+    pub(super) fn enter(self: &Arc<Self>, folder: &Path, until: Instant) -> Option<Turn> {
+        let state = self.state.lock().expect("folders poisoned");
+        let left = until.saturating_duration_since(Instant::now());
+        let (mut state, _) = self
+            .freed
+            .wait_timeout_while(state, left, |state| {
+                !state.stopping && state.taken.get(folder) == Some(&false)
+            })
+            .expect("folders poisoned");
+        if state.stopping || state.taken.contains_key(folder) {
+            return None;
+        }
+        state.taken.insert(folder.to_owned(), false);
+        Some(Turn {
+            folders: self.clone(),
+            folder: folder.to_owned(),
+        })
+    }
+
+    /// The client in `folder` was given up. Who waits for its end hears so at once.
+    fn leave_alone(&self, folder: &Path) {
+        let mut state = self.state.lock().expect("folders poisoned");
+        if let Some(alone) = state.taken.get_mut(folder) {
+            *alone = true;
+        }
+        self.freed.notify_all();
+    }
+
+    fn hold(&self, folder: &Path) {
+        let mut state = self.state.lock().expect("folders poisoned");
+        state.held.insert(folder.to_owned());
+        drop(state);
+        self.leave_alone(folder);
+    }
+
+    /// Waits until no client is held in `folder`, or until `bound`. Whether one still is.
+    pub(super) fn holds(&self, folder: &Path, bound: Duration) -> bool {
+        let state = self.state.lock().expect("folders poisoned");
+        let held = |state: &mut State| !state.stopping && state.held.contains(folder);
+        let waited = self.freed.wait_timeout_while(state, bound, held);
+        waited.expect("folders poisoned").0.held.contains(folder)
+    }
+
+    fn stops(&self) -> bool {
+        self.state.lock().expect("folders poisoned").stopping
+    }
+
+    /// The core is stopping: no client starts any more.
+    pub(crate) fn begin_stop(&self) {
+        self.state.lock().expect("folders poisoned").stopping = true;
+        self.freed.notify_all();
+    }
+
+    /// Waits until every client has ended, up to `bound`.
+    pub(crate) fn wait_idle(&self, bound: Duration) -> bool {
+        let state = self.state.lock().expect("folders poisoned");
+        let (state, _) = self
+            .freed
+            .wait_timeout_while(state, bound, |state| !state.taken.is_empty())
+            .expect("folders poisoned");
+        state.taken.is_empty()
+    }
+}
+
+/// What a client left when it ended. No code: it was not told, or the output is not whole.
+pub(super) struct Output {
+    pub(super) code: Option<u32>,
+    pub(super) bytes: Vec<u8>,
+}
+
+pub(super) enum Run {
+    /// The client has ended, or could not start. The turn goes on.
+    Ended(Option<Output>, Turn),
+    /// The client has answered, with numbers of that time if it is known. It runs on with its input
+    /// open and keeps the folder until it ends.
+    Held(Output, Option<i64>),
+    /// Nobody waits any more. The client runs on and keeps the folder until it ends.
+    GoesOn,
+}
+
+/// What the answer in the output leaves to do.
+pub(super) enum After {
+    /// No renewal can be under way any more, so the client may leave.
+    Leaves,
+    /// One can be. The time is that of the numbers, if it is known.
+    CanRenew(Option<i64>),
+}
+
+/// Reads the output so far. `None`: another look can tell more, unless it is told that this is the
+/// last one, or there is no answer yet.
+pub(super) type Look = Box<dyn Fn(&[u8], bool) -> Option<After> + Send>;
+
+/// Runs a client in the folder of `turn` and waits for it until `until`. What it says later goes
+/// to `late`, while the folder is still taken.
+pub(super) fn run(
+    platform: &Platform,
+    spec: &LaunchSpec,
+    input: Option<(&'static [u8], Look)>,
+    max_bytes: usize,
+    turn: Turn,
+    until: Instant,
+    late: impl FnOnce(Output) + Send + 'static,
+) -> Run {
+    let Ok(spec) = crate::clients::start::expand(platform, spec) else {
+        return Run::Ended(None, turn);
+    };
+    // The turn can be older than a stop, which starts no client.
+    if turn.folders.stops() {
+        return Run::GoesOn;
+    }
+    let spec = spec.into_owned();
+    let processes = platform.processes.clone();
+    let trace = platform.trace.clone();
+    let (folders, folder) = (turn.folders.clone(), turn.folder.clone());
+    // Without a buffer: what nobody takes comes back to the thread.
+    let (tx, rx) = mpsc::sync_channel(0);
+    let started = thread::Builder::new()
+        .name("ade-account-client".into())
+        .spawn(move || {
+            let held = |bytes, given| {
+                turn.folders.hold(&turn.folder);
+                let code = Some(0);
+                let _ = tx.send(Run::Held(Output { code, bytes }, given));
+            };
+            let stops = || turn.folders.stops();
+            let output = to_its_end(&*processes, &trace, &spec, input, max_bytes, held, stops);
+            let ended = tx.send(Run::Ended(output, turn));
+            if let Err(mpsc::SendError(Run::Ended(output, turn))) = ended {
+                if let Some(output) = output {
+                    late(output);
+                }
+                drop(turn);
+            }
+        });
+    if started.is_err() {
+        return Run::GoesOn;
+    }
+    match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+        Ok(run) => run,
+        Err(cause) => {
+            // Before the receiver goes: until then the thread cannot give the turn back.
+            if cause == mpsc::RecvTimeoutError::Timeout {
+                folders.leave_alone(&folder);
+            }
+            Run::GoesOn
+        }
+    }
+}
+
+fn to_its_end(
+    processes: &dyn ProcessSupervisor,
+    trace: &Trace,
+    spec: &LaunchSpec,
+    input: Option<(&[u8], Look)>,
+    max_bytes: usize,
+    held: impl Fn(Vec<u8>, Option<i64>),
+    stops: impl Fn() -> bool,
+) -> Option<Output> {
+    let mut child = processes
+        .spawn_piped(
+            spec,
+            PipedStdio {
+                stdin: input.is_some(),
+                stdout: true,
+                stderr: false,
+            },
+        )
+        .ok()?;
+    // One small frame.
+    let mut open = input.and_then(|input| Some((child.stdin.take()?, input)));
+    let sent = open.as_mut().is_none_or(|(pipe, (frame, _))| {
+        Write::write_all(pipe, frame)
+            .and_then(|()| Write::flush(pipe))
+            .is_ok()
+    });
+    let (heard, hears) = mpsc::channel();
+    let (tx, rx) = mpsc::sync_channel(1);
+    if let Some(output) = child.stdout.take() {
+        let output = Heard(output, heard);
+        thread::spawn(move || {
+            let _ = tx.send(read_whole(output, max_bytes));
+        });
+    }
+    let mut told = false;
+    let (mut said, mut answered, mut spoke) = (Vec::<u8>::new(), false, Instant::now());
+    let mut closes = spoke + ENDLESS;
+    let status = loop {
+        // The closed input lets the client end by itself, also in the middle of a renewal. One that
+        // has ended by itself a look after its answer is not held.
+        if let Some((_, (_, look))) = &open {
+            let last = spoke.elapsed() >= SAVES || stops();
+            match (!answered).then(|| look(&said, last)).flatten() {
+                Some(After::CanRenew(given)) => {
+                    (answered, closes) = (true, spoke + HOLD);
+                    held(said.clone(), given);
+                }
+                None if said.len() <= max_bytes && Instant::now() < closes => {}
+                _ => open = None,
+            }
+            for more in hears.try_iter() {
+                said.extend(more);
+                spoke = Instant::now();
+            }
+        }
+        match child.tree.wait(if open.is_some() { LOOK } else { ENDLESS }) {
+            Ok(Some(status)) => break status,
+            Ok(None) if !told && open.is_none() => {
+                told = true;
+                let marker = "account.client_does_not_end";
+                trace.emit("ade-core", None, Stage::Core(marker));
+            }
+            Ok(None) => {}
+            // Only its end frees the folder, so the question is asked again.
+            Err(_) => thread::sleep(Duration::from_secs(1)),
+        }
+    };
+    let whole = rx.recv_timeout(OUTPUT_END).ok();
+    // The client itself has ended. This is for what it left behind, which can hold the output.
+    let _ = child.tree.stop(Signal::Terminate, STOP_GRACE);
+    let (bytes, complete) = whole
+        .or_else(|| {
+            let (bytes, _) = rx.recv_timeout(OUTPUT_END).ok()?;
+            Some((bytes, false))
+        })
+        .unwrap_or_default();
+    let code = match status {
+        ExitStatus::UnixCode { code } => Some(u32::from(code)),
+        ExitStatus::WindowsCode { code } => Some(code),
+        _ => None,
+    };
+    Some(Output {
+        code: code.filter(|_| sent && complete),
+        bytes,
+    })
+}
+
+/// An output whose bytes are also passed on while it is read.
+struct Heard<R>(R, mpsc::Sender<Vec<u8>>);
+
+impl<R: Read> Read for Heard<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let count = self.0.read(buffer)?;
+        let _ = self.1.send(buffer[..count].to_vec());
+        Ok(count)
+    }
+}
+
+/// The output up to `max_bytes`, and whether that is all of it. The rest is read as well: a client
+/// must not stand before a full pipe.
+fn read_whole(mut output: impl Read, max_bytes: usize) -> (Vec<u8>, bool) {
+    let mut kept = Vec::new();
+    let mut complete = true;
+    let mut buffer = [0; 8192];
+    loop {
+        match output.read(&mut buffer) {
+            Ok(0) => return (kept, complete),
+            Ok(count) => {
+                let room = max_bytes - kept.len();
+                complete &= count <= room;
+                kept.extend_from_slice(&buffer[..count.min(room)]);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return (kept, false),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ade_platform::{Environment, PlatformConfig};
+
+    use super::*;
+
+    fn soon() -> Instant {
+        Instant::now() + Duration::from_millis(50)
+    }
+
+    #[test]
+    fn a_folder_has_one_client_at_a_time_and_a_stop_waits_for_it() {
+        let folders = Arc::new(Folders::default());
+        let (one, other) = (Path::new("/one"), Path::new("/other"));
+        let turn = folders.enter(one, soon()).unwrap();
+        assert!(folders.enter(one, soon()).is_none(), "two in one folder");
+        assert!(folders.enter(other, soon()).is_some());
+
+        // The next one starts as soon as the first has ended.
+        let next = {
+            let folders = folders.clone();
+            thread::spawn(move || {
+                let until = Instant::now() + Duration::from_secs(20);
+                folders.enter(Path::new("/one"), until)
+            })
+        };
+        drop(turn);
+        let turn = next.join().unwrap().expect("the folder is free");
+
+        // Nobody waits for this one any more, so nobody waits for its end either.
+        folders.leave_alone(one);
+        let asked = Instant::now();
+        let long = asked + Duration::from_secs(20);
+        assert!(folders.enter(one, long).is_none(), "two in one folder");
+        assert!(asked.elapsed() < Duration::from_secs(10));
+
+        folders.begin_stop();
+        assert!(
+            folders.enter(other, soon()).is_none(),
+            "a start after the stop"
+        );
+        assert!(!folders.wait_idle(Duration::from_millis(50)));
+
+        // A turn from before the stop starts nothing either. A start of this program would fail,
+        // which is an end and not a client that goes on.
+        let root = tempfile::tempdir().unwrap();
+        let platform = ade_platform::native(PlatformConfig {
+            root_override: Some(root.path().to_owned()),
+            instance_suffix: Some("stopped".into()),
+            ..PlatformConfig::default()
+        })
+        .unwrap();
+        let spec = LaunchSpec {
+            program: root.path().join("claude"),
+            args: Vec::new(),
+            cwd: root.path().to_owned(),
+            env: Environment::new(),
+            tag: "account.test".into(),
+            sandbox: None,
+        };
+        let until = Instant::now() + Duration::from_secs(20);
+        let after = run(&platform, &spec, None, 0, turn, until, |_| {});
+        assert!(matches!(after, Run::GoesOn), "a client after the stop");
+        assert!(folders.wait_idle(Duration::from_secs(20)));
+    }
+
+    #[test]
+    fn a_long_output_is_read_to_its_end_and_kept_in_part() {
+        let long = vec![b'a'; 20_000];
+        let (kept, complete) = read_whole(&long[..], 10_000);
+        assert_eq!((kept.len(), complete), (10_000, false));
+        let (kept, complete) = read_whole(&long[..], 20_000);
+        assert_eq!((kept.len(), complete), (20_000, true));
+    }
+}

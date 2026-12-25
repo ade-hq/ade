@@ -368,6 +368,10 @@ fn claude_transcript_settles_escape_and_cancel_reports_a_still_running_turn() {
                 process.write_out(status.to_string().as_bytes()).unwrap();
                 return;
             }
+            if crate::claude_answers::asked(&args) {
+                crate::claude_answers::answer(&process);
+                return;
+            }
             while process.write_out(b"Working\n").is_ok() {
                 match process.next_event(true, Duration::from_millis(100)) {
                     Ok(Event::Input(bytes)) if bytes == [0x1b] => {

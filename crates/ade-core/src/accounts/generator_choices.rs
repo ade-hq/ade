@@ -135,7 +135,7 @@ impl Service {
             &homes,
             &[],
         );
-        generator::hint(&detection, &spec)
+        generator::hint(&detection, &spec).map(AccountGenerator::from)
     }
 
     fn generator_context(
@@ -297,9 +297,12 @@ impl Service {
             })
             .transpose()
             .map_err(projection_error)?;
+        let (evidence, signs) = generator::hint(&context.detection, &context.spec)
+            .map(generator::Hint::into_lists)
+            .unwrap_or_default();
         Ok(GeneratorOptions {
-            evidence: generator::hint(&context.detection, &context.spec)
-                .map_or_else(Vec::new, |hint| hint.evidence),
+            evidence,
+            signs: Some(signs),
             sources: sources
                 .iter()
                 .map(|source| path_text(&source.dir))

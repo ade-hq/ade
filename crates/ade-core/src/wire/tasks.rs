@@ -792,7 +792,8 @@ wire_enum!(TaskNoticeEvent {
     Closed,
     MailFailed,
     Recovered,
-    RecoveryFailed
+    RecoveryFailed,
+    StrictnessChanged
 });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1909,6 +1910,8 @@ pub struct EventWaitResult {
     pub state: EventWaitResultState,
     pub met: Vec<EventWaitResultMetItem>,
     pub messages: Vec<TaskMail>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     pub now: Timestamp,
 }
 

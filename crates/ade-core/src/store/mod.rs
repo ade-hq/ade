@@ -518,6 +518,11 @@ pub enum Change<'a> {
         branch: Option<&'a str>,
         strictness: Option<&'a crate::wire::strictness::Strictness>,
     },
+    /// The branch is not there any more, and its step goes with it.
+    BranchGone {
+        project: &'a str,
+        branch: &'a str,
+    },
     InsertTask(&'a tasks::TaskRecord, u64, &'a tasks::TaskJournalEntry),
     UpdateTask(&'a tasks::TaskRecord, &'a tasks::TaskJournalEntry),
     PutSprint(

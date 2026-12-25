@@ -14,8 +14,8 @@ use std::{
 use ade_core::{
     git::{GitRunner, refresh_git},
     homes::{
-        Client, Feature, RecordingFs, StdFs,
-        detect::{self, DetectInput, Detection},
+        Client, Feature, Owner, RecordingFs, Scope, StdFs, TargetId, TargetKind,
+        detect::{self, Attribution, DetectInput, Detection, HomeReport, Sign},
         import::{
             Approval, Catalogue, Code, Home, ImportError, Selection, SkipWhy, Transport,
             has_rulesync_hint, inventory, prepare,
@@ -840,6 +840,77 @@ fn a_home_with_a_rulesync_hint_is_not_offered_and_one_without_is() {
         } else {
             assert!(found.is_ok() && prepared.is_ok());
         }
+    }
+}
+
+/// The hint goes by the kind of a sign: the words are left out here.
+#[test]
+fn a_sign_of_rulesync_is_a_hint_and_a_link_alone_is_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = test_paths(&dir.path().canonicalize().unwrap(), "signs").unwrap();
+    let user = paths.home().to_owned();
+    let fs = StdFs::new(paths);
+    let home = user.join("claude-work");
+    let source = user.join("orchard");
+    let (client, feature) = (Client::ClaudeCode, Feature::Rules);
+    for (sign, hinted) in [
+        (
+            Sign::SourceNames {
+                dir: source.clone(),
+                client,
+                feature,
+            },
+            true,
+        ),
+        (
+            Sign::SourceWrites {
+                dir: source.clone(),
+                client,
+                feature,
+                root: user.clone(),
+            },
+            true,
+        ),
+        (
+            Sign::Fence {
+                file: "CLAUDE.md".into(),
+            },
+            true,
+        ),
+        (
+            Sign::HooksLock {
+                file: "settings.json".into(),
+            },
+            true,
+        ),
+        (
+            Sign::HomeLink {
+                home: user.join(".claude"),
+            },
+            false,
+        ),
+        (Sign::OutsideLink, false),
+    ] {
+        let detection = Detection {
+            sources: Vec::new(),
+            homes: vec![HomeReport {
+                client,
+                home: home.clone(),
+                targets: vec![Attribution {
+                    id: TargetId::file(home.join("CLAUDE.md").to_string_lossy()),
+                    kind: TargetKind::File,
+                    owner: Owner::External,
+                    scope: Scope::AdoptedHome,
+                    evidence: Vec::new(),
+                    signs: vec![sign.clone()],
+                }],
+            }],
+        };
+        assert_eq!(
+            has_rulesync_hint(&fs, &detection, &home, client, &user),
+            hinted,
+            "{sign:?}"
+        );
     }
 }
 

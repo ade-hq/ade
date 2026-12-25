@@ -951,7 +951,7 @@ test(
       "en",
       `/?project=${teamProject.id}&tab=terminals&terminal=${workerTerminal}`,
     );
-    const line = en.accounts.plan.switchedShare("Codex 1", "Codex 2", "30");
+    const line = en.accounts.plan.switchedShare("Codex 1", "Codex 2", 30);
     const inHeader = page
       .locator(".role-tab-header")
       .getByText(line, { exact: true });

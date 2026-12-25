@@ -53,16 +53,29 @@ impl AccountRecord {
 const ACCOUNTS: &str = "SELECT a.*, json_remove(r.reading, '$.history') AS reading, r.read_at
                         FROM accounts a LEFT JOIN account_readings r ON a.id = r.account_id";
 
-// A failure is stored in the existing reading slot as an empty, unknown read,
-// with a reason understood by newer cores. Keep it out of Account.limits.
+// A failure is stored in the existing reading slot, beside the last good reading. Without one it
+// is an empty, unknown read, which is kept out of Account.limits.
 #[derive(Serialize, Deserialize)]
 struct StoredLimits {
     #[serde(flatten)]
     reading: AccountLimitReading,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     failure: Option<UsageNoneWhy>,
+    /// The build of adehq that stored the failure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    build: Option<String>,
     #[serde(default, skip_deserializing, skip_serializing_if = "Vec::is_empty")]
     history: Vec<AccountLimitReading>,
+}
+
+impl StoredLimits {
+    /// A plan that one build does not know can be known to the next, which asks again.
+    fn reason(&self) -> Option<UsageNoneWhy> {
+        self.failure.filter(|why| {
+            *why != UsageNoneWhy::ClaudePlanUnsupported
+                || self.build.as_deref() == Some(ade_platform::build_id())
+        })
+    }
 }
 
 fn limit_history(
@@ -160,13 +173,43 @@ impl Store {
         self.save_limit_state(row, reading, None, at)
     }
 
+    /// The client gave no numbers. The last ones stay with their own time, unless the reason is
+    /// one that the page has to say instead of them.
     pub(crate) fn save_claude_limit_failure(
         &mut self,
         row: &mut AccountRecord,
         failure: UsageNoneWhy,
         at: Millis,
     ) -> Result<bool, StoreError> {
-        self.save_limit_state(row, None, Some(failure), at)
+        let passes = matches!(
+            failure,
+            UsageNoneWhy::ClaudeNoAnswer
+                | UsageNoneWhy::ClaudeProbeFailed
+                | UsageNoneWhy::ClaudeOutputUnrecognised
+        );
+        let reading = row.account.limits.clone().filter(|_| passes);
+        self.save_limit_state(row, reading, Some(failure), at)
+    }
+
+    /// `failure` beside a reading: the client gave these numbers, but nothing newer.
+    pub(crate) fn save_claude_limits(
+        &mut self,
+        row: &mut AccountRecord,
+        reading: Option<AccountLimitReading>,
+        failure: Option<UsageNoneWhy>,
+        at: Millis,
+    ) -> Result<bool, StoreError> {
+        self.save_limit_state(row, reading, failure, at)
+    }
+
+    /// When the core last stored what a reading gave, which is later than the reading's own time.
+    pub(crate) fn limits_stored_at(&self, id: &str) -> Result<Option<Millis>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT read_at FROM account_readings WHERE account_id = ?1",
+            [id],
+            |row| Ok(row.get("read_at")?),
+        )
     }
 
     fn save_limit_state(
@@ -200,10 +243,17 @@ impl Store {
         if let Some(reading) = stored {
             let mut history = limit_history(&tx, id)?;
             forecast::sample(&mut history, row.account.limits.as_ref(), &reading);
+            let build = failure.map(|_| ade_platform::build_id().to_owned());
+            let stored = StoredLimits {
+                reading,
+                failure,
+                build,
+                history,
+            };
             tx.execute(
                 "INSERT INTO account_readings (account_id, reading, read_at) VALUES (?1, ?2, ?3)
                  ON CONFLICT (account_id) DO UPDATE SET reading = excluded.reading, read_at = excluded.read_at",
-                params![id, to_json(&StoredLimits { reading, failure, history })?, at],
+                params![id, to_json(&stored)?, at],
             )?;
         } else {
             tx.execute("DELETE FROM account_readings WHERE account_id = ?1", [id])?;
@@ -675,7 +725,7 @@ fn account(row: &Row<'_>) -> Result<AccountRecord, StoreError> {
     let created_at = row.get("created_at")?;
     let updated_at = row.get("updated_at")?;
     let stored: Option<StoredLimits> = optional_json(row, "reading")?;
-    let limit_failure = match stored.as_ref().and_then(|stored| stored.failure) {
+    let limit_failure = match stored.as_ref().and_then(StoredLimits::reason) {
         Some(why) => Some((why, row.get("read_at")?)),
         None => None,
     };
@@ -699,7 +749,7 @@ fn account(row: &Row<'_>) -> Result<AccountRecord, StoreError> {
             is_default: row.get("is_default")?,
             sign_in: from_json(row, "sign_in")?,
             limits: stored
-                .filter(|stored| stored.failure.is_none())
+                .filter(|stored| stored.failure.is_none() || !stored.reading.windows.is_empty())
                 .map(|stored| stored.reading),
             ceiling: None,
             projection: from_text(row, "projection")?,

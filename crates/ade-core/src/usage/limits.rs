@@ -75,6 +75,9 @@ impl ShareWeights {
         limit: Option<u8>,
         at: i64,
     ) -> Result<AccountLimitGate, StoreError> {
+        if let Some(uncounted) = gate::uncounted_share(&row.account, limit) {
+            return Ok(uncounted);
+        }
         let weight = gate::output_weight(row.account.client);
         gate::share(
             limit,
@@ -270,6 +273,9 @@ pub(super) fn reading_view(
         return Ok((UsageLimitsReading::None { why, checked_at }, Vec::new()));
     };
     let (mut view, changes) = render_reading(reading, as_of, fresh_ms);
+    if let UsageLimitsReading::Fresh(body) | UsageLimitsReading::Stale(body) = &mut view {
+        body.no_new_data = row.limit_failure.is_some();
+    }
     if let UsageLimitsReading::Fresh(body) = &mut view
         && body
             .windows
@@ -338,6 +344,7 @@ fn render_reading(
     let body = UsageReadingWindows {
         source: reading.source,
         read_at: reading.read_at.clone(),
+        no_new_data: false,
         completeness: completeness(reading, read_at),
         headline: headline(&windows),
         windows,

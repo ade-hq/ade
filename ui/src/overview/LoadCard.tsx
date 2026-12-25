@@ -66,7 +66,7 @@ export function MachineMeters(props: { machine?: Events_machine_load }) {
             value={
               load().cpu_percent === null
                 ? text.pendingCpu
-                : strings.overview.percent(load().cpu_percent ?? 0)
+                : strings.percentOf(load().cpu_percent ?? 0)
             }
             share={load().cpu_percent}
           />
@@ -113,9 +113,9 @@ export function MachineMeters(props: { machine?: Events_machine_load }) {
 function sampleSummary(load: LoadSample | null): string {
   if (!load) return noValue;
   return [
-    `${text.cpu} ${strings.overview.percent(load.cpu)}`,
+    `${text.cpu} ${strings.percentOf(load.cpu)}`,
     `${text.ram} ${text.ramValue(load.ramUsedGb, load.ramTotalGb)}`,
-    `${text.gpu} ${load.gpu === null ? text.noGpu : strings.overview.percent(load.gpu)}`,
+    `${text.gpu} ${load.gpu === null ? text.noGpu : strings.percentOf(load.gpu)}`,
   ].join(" · ");
 }
 
@@ -242,7 +242,7 @@ export function LoadCard(props: {
               <Meter
                 icon={<ChipIcon />}
                 label={text.cpu}
-                value={strings.overview.percent(load.cpu)}
+                value={strings.percentOf(load.cpu)}
                 share={load.cpu}
               />
               <Meter
@@ -255,9 +255,7 @@ export function LoadCard(props: {
                 icon={<GpuIcon />}
                 label={text.gpu}
                 value={
-                  load.gpu === null
-                    ? text.noGpu
-                    : strings.overview.percent(load.gpu)
+                  load.gpu === null ? text.noGpu : strings.percentOf(load.gpu)
                 }
                 share={load.gpu}
               />

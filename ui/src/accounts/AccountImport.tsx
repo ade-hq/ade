@@ -15,6 +15,7 @@ import { permissionName } from "../core/role-permission";
 import { CoreError } from "../ipc/client";
 import type { Result } from "../ipc/wire";
 import type {
+  Common_Account,
   Accounts_import_account_choice as AccountChoice,
   Accounts_import_choices as Choices,
   Accounts_import_pin_choice as PinChoice,
@@ -26,6 +27,8 @@ import type {
 import { Dropdown, type DropdownOption } from "../shell/Dropdown";
 import { language, strings } from "../strings";
 import { PercentField } from "./AccountPlanEditor";
+import { UnmeasuredCeiling } from "./UnmeasuredCeiling";
+import { leftOutNote, rowNote, unmeasured } from "./unmeasured";
 import { pickJsonFile } from "./folderPicker";
 
 const text = strings.accounts.importRouter;
@@ -304,7 +307,7 @@ function disposition(key: string): string {
 }
 
 function percentage(value: number | null | undefined): string {
-  return value == null ? text.keep : `${value}%`;
+  return value == null ? text.keep : strings.percentOf(value);
 }
 
 /** A field of the source files, as its file and place. */
@@ -499,8 +502,8 @@ function ruleWords(row: Rule): {
     case "account_reserve":
       return {
         title: words.accountReserve(row.label),
-        now: `${row.current}%`,
-        router: `${row.router}%`,
+        now: strings.percentOf(row.current),
+        router: strings.percentOf(row.router),
         help: row.router > 0 ? [words.accountReserveHelp(row.router)] : [],
       };
     case "project_pause": {
@@ -902,8 +905,12 @@ function pinStatus(
   return pendingReview ? "pinPendingReview" : "pinUnchanged";
 }
 
+type Held = Pick<Common_Account, "client" | "kind" | "label">;
+
 function ImportPlan(props: {
   accountLabel: (source: string) => string;
+  /** The source account's client and kind, where the import knows them. */
+  held: (source: string) => Held | undefined;
   plan: NonNullable<Pin["plan"]>;
   currentShare: number | null;
   willSave: boolean;
@@ -1046,6 +1053,14 @@ function ImportPlan(props: {
                   })
                 }
               />
+              <Show
+                when={rowNote(props.held(quota.source_id), [
+                  current().limit_share_percent,
+                  current().five_hour_share_percent,
+                ])}
+              >
+                {(note) => <p class="muted">{note()}</p>}
+              </Show>
             </div>
           );
         }}
@@ -1113,6 +1128,16 @@ export function AccountImport(props: { actions: AccountActions }) {
     preview()?.not_imported.filter((field) => !inert().includes(field)) ?? [];
   const accountLabel = (source: string) =>
     accountsBySource().get(source)?.label || source;
+  const held = (source: string) => {
+    const row = accountsBySource().get(source);
+    return row?.client
+      ? {
+          client: row.client,
+          kind: row.kind ?? ("subscription" as const),
+          label: row.label || source,
+        }
+      : undefined;
+  };
   /** The differences that still wait for an answer; the import cannot be confirmed before. */
   const unanswered = createMemo(() => {
     const roles = preview()?.roles.filter((row, index) => {
@@ -1498,6 +1523,15 @@ export function AccountImport(props: { actions: AccountActions }) {
                       <For each={result().accounts}>
                         {(row, index) => {
                           const picked = () => choices().accounts?.[index()];
+                          /** The client, where the use of its subscriptions is never measured. */
+                          const neverMeasured = () =>
+                            row.client &&
+                            unmeasured({
+                              client: row.client,
+                              kind: "subscription",
+                            })
+                              ? row.client
+                              : undefined;
                           return (
                             <article class="import-row">
                               <h4>
@@ -1662,32 +1696,60 @@ export function AccountImport(props: { actions: AccountActions }) {
                                       "subscription"
                                     }
                                   >
-                                    <label>
-                                      {text.ceiling}
-                                      <input
-                                        type="number"
-                                        min="0"
-                                        max="100"
-                                        step="1"
-                                        value={picked()?.ceiling ?? ""}
-                                        onInput={(event) =>
-                                          account(index(), {
-                                            ceiling:
-                                              event.currentTarget.value === ""
-                                                ? null
-                                                : event.currentTarget
-                                                    .valueAsNumber,
-                                          })
-                                        }
-                                      />
-                                    </label>
+                                    <Show
+                                      when={neverMeasured()}
+                                      fallback={
+                                        <label>
+                                          {text.ceiling}
+                                          <input
+                                            type="number"
+                                            min="0"
+                                            max="100"
+                                            step="1"
+                                            value={picked()?.ceiling ?? ""}
+                                            onInput={(event) =>
+                                              account(index(), {
+                                                ceiling:
+                                                  event.currentTarget.value ===
+                                                  ""
+                                                    ? null
+                                                    : event.currentTarget
+                                                        .valueAsNumber,
+                                              })
+                                            }
+                                          />
+                                        </label>
+                                      }
+                                    >
+                                      {(client) => (
+                                        <UnmeasuredCeiling
+                                          client={client()}
+                                          standing={
+                                            picked()?.ceiling == null
+                                              ? row.current_ceiling || null
+                                              : null
+                                          }
+                                          paused={picked()?.ceiling === 0}
+                                          pause={(on) =>
+                                            account(index(), {
+                                              ceiling: on ? 0 : null,
+                                            })
+                                          }
+                                        />
+                                      )}
+                                    </Show>
                                     <p>
                                       {text.change(
                                         percentage(row.current_ceiling),
                                         percentage(row.ceiling),
                                       )}
                                     </p>
-                                    <Show when={row.switch_ceiling != null}>
+                                    <Show
+                                      when={
+                                        row.switch_ceiling != null &&
+                                        !neverMeasured()
+                                      }
+                                    >
                                       <p>
                                         {text.ceilingHint(
                                           row.switch_ceiling ?? 0,
@@ -1864,12 +1926,25 @@ export function AccountImport(props: { actions: AccountActions }) {
                                           percentage(row.share),
                                         )}
                                       </p>
+                                      <Show
+                                        when={leftOutNote(
+                                          row.reduced.flatMap(
+                                            (source) => held(source) ?? [],
+                                          ),
+                                          picked()?.share ?? row.share,
+                                        )}
+                                      >
+                                        {(note) => (
+                                          <p class="muted">{note()}</p>
+                                        )}
+                                      </Show>
                                     </Show>
                                   }
                                 >
                                   {(plan) => (
                                     <ImportPlan
                                       accountLabel={accountLabel}
+                                      held={held}
                                       plan={plan()}
                                       currentShare={row.current_share}
                                       willSave={status() === "pinUpdate"}

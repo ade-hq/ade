@@ -21,6 +21,7 @@ import type {
 import { followInApp, settingsHref } from "../shell/section-list";
 import { strings } from "../strings";
 import { modelLine, switchLine } from "./switch-line";
+import { notCounted } from "./unmeasured";
 import "./account-plan.css";
 
 const text = strings.accounts.plan;
@@ -317,14 +318,8 @@ export function PlanGate(props: { value: Gate }) {
       <Show when={amount() !== null}>
         <span>
           {props.value.kind === "overflow_maximum"
-            ? text.total(strings.number(amount() ?? 0))
-            : text.use(
-                windowName(),
-                strings.number(amount() ?? 0),
-                props.value.limit_percent === null
-                  ? null
-                  : strings.number(props.value.limit_percent),
-              )}
+            ? text.total(amount() ?? 0)
+            : text.use(windowName(), amount() ?? 0, props.value.limit_percent)}
         </span>
       </Show>
       <Show
@@ -333,9 +328,7 @@ export function PlanGate(props: { value: Gate }) {
           props.value.vendor_percent !== null
         }
       >
-        <span>
-          {text.total(strings.number(props.value.vendor_percent ?? 0))}
-        </span>
+        <span>{text.total(props.value.vendor_percent ?? 0)}</span>
       </Show>
       <Show
         when={
@@ -349,7 +342,9 @@ export function PlanGate(props: { value: Gate }) {
             ? text.spent
             : gate().state === "unknown"
               ? text.noWindow
-              : text.unknown}
+              : notCounted(props.value)
+                ? strings.accounts.unmeasured.notCounted
+                : text.unknown}
         </span>
       </Show>
       <Show when={gate().resets_at}>

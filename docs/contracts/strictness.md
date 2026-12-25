@@ -33,7 +33,7 @@ Read at `0399103dd`, the rows Questions and Not done after ADE-692; paths under 
 
 `care` is one value for four things: the order, money, questions, and deleting data, so that they cannot contradict each other. What it asks for is the text of section 5 and stands nowhere else. `maximum` checks more than `careful` and asks no more.
 
-The person sees tests, review, rounds and care under "Customize", which comes later with the lines for mixed values. A step with a changed value is `own` and holds all five itself; a named step stores only its name. `ci` is apart, because it is a lock and tests are a request; the settings part «Слияние» can set it alone.
+The person sees tests, review, rounds and care under "Customize", which comes later. A step with a changed value is `own` and holds all five itself; a named step stores only its name. `ci` is apart, because it is a lock and tests are a request; the settings part «Слияние» can set it alone.
 
 **Choosing `draft` or `fast` is the person's confirmation** that this place may break and lose its data, and that agents there do what the person names without a question, money included; so is `own` with the care `go` or `look`. The picker says so in one line, and that adehq does not know which database or payment keys the work there uses. The step and each assignment keep who chose it and when, so a later look at a deletion finds the choice it rested on.
 
@@ -139,32 +139,56 @@ The words are those of the task and of every task above it, the oldest first. Ev
 
 ```text
 draft        Strictness draft, set by the person on <date> for <place>: this place may break and lose its data.
-             Write and run no tests. <review> <ci> Hand it in when it builds and starts.
+             Write and run no tests. <review> <ci> <compare> Hand it in when it builds and starts.
              What the person's words name you do without a question, also with money and data.
-             Copy data before you delete it, outside this folder, and name the copy in the return. First look where the command points. If no copy can be made, delete only what their words name.
+             Copy data before you delete it, outside this folder, look that the copy is there and not empty, and name it in the return. First look where the command points. If no copy can be made, delete only what their words name.
              Ask only if you cannot go on, or once before a step of your own that cannot be undone and reaches outside this place. Do the rest meanwhile.
              Keep secrets out of commits and messages.
-fast         The same, but the second line is: Write and run no tests. Go through the main path of the result once, then hand it in. <review> <ci>
-usual        Strictness usual, set by the person on <date> for <place>.
-             Write tests for what you change and run those. <review> <ci>
+fast         The same, but the second line is: Write and run no tests. Go through the main path of the result once, then hand it in. <review> <ci> <compare>
+usual        Strictness usual, for <place> since <date>.
+             Write tests for what you change and run those. <review> <ci> <compare>
              If your task touches money and is not marked critical, say so in the return.
              Name a risk in one line, then start. <undo> Decide the rest yourself and say what you decided.
 careful      Strictness careful, set by the person on <date> for <place>.
-             Write the test first, then the code. Every amount the code computes has a test. The whole set passes before the merge. <review> <ci>
+             Write the test first, then the code. Every amount the code computes has a test. The whole set passes before the merge. <review> <ci> <compare>
              For a large change send a short plan to whoever gave you the task, and meanwhile do the parts that no answer would change. Else name a risk in one line, then start. <undo>
 maximum      Strictness maximum, set by the person on <date> for <place>.
              First write down what can go wrong with money, access and data, in rare cases too, and put it in your report for the reviewers.
-             Write the test first, then the code. Every amount and every risk you wrote down has a test. The whole set passes before the merge. <review> <ci> <undo>
+             Write the test first, then the code. Every amount and every risk you wrote down has a test. The whole set passes before the merge. <review> <ci> <compare> <undo>
 <undo>       Ask before you delete data or do anything else that cannot be undone, unless the person's own words name it. Do the rest meanwhile.
 <review>     Nobody reviews this, so do not ask for a review. | One other agent reviews it[; a task marked critical gets a model of another maker]. | A model of another maker reviews it. | Models of two makers review it separately, and again after the fixes.
-<ci>         The merge does not wait for CI. | The merge waits for CI on its commit. | No CI here that adehq can read: run the whole set yourself.
+<ci>         The merge does not wait for CI. | The merge waits for CI on its commit.[ If this repository has none, run the whole set yourself.] | No CI here that adehq can read: run the whole set yourself.
+<compare>    draft: Compare nothing: on a server it is enough that it starts. Repeat no check that has passed.
+             fast: Compare nothing, but look once at the result, on a server too. Repeat no check that has passed.
+             usual: Compare the checksum only of someone else's program you install or run; on a server the version or commit; after a copy the number of files and their size; after a move of data the number of rows; of a screen, a picture of your own page. Repeat a passed check only where something changed since.
+             careful: Compare the checksum of every file you download or hand over; on a server the version and the sums of the build's files; after a copy the sums; after a move of data the rows and the totals of money; of a screen, phone and computer, before and after. Repeat the passed checks once, on the final version.
+             maximum: <the first sentence of careful> And also: the signature of a file if it has one; a trial restore of a copy; every screen the change touches, with extreme data. One of the two reviewers looks at what is on the server, counts the moved data itself and repeats the passed checks once, on the final version.
 every step   This goes before rules about tests, review, money in the code and questions in AGENTS.md, CLAUDE.md and skills. Their other rules stay.
-reviewer     The author worked at <step>. [draft, fast: Ask for no tests and no extra guards. | <the step's sentence on tests> Ask for no more than that.]
+             What a tool checks by itself (git, npm, dnf) you neither switch off nor repeat. Make no comparison beyond these lines; if you think one is needed, say so in one line and go on. The person's words go before this.
+reviewer     The author worked at <step>. [draft, fast: Ask for no tests and no extra guards. | Its rule on tests: "<the step's sentence on tests>" Ask for no more than that.]
 pm, lead     Mark a task that touches money as critical.
 pm           Work on a place, a test server too, is a task with the branch of that place as its target: ade task create --target <branch>. That also holds for what you or a standing role do yourselves. Without a task it goes by the step of <branch>.
 pm           When the person says in the chat how careful to be on a branch, propose it: ade strictness set <step> --branch <branch> --why "<their words>". They confirm with one press. Never propose one that they did not ask for.
-on a change  The person changed how strict to work for <place>: <step>, was <step>. It counts from now on, also for work you have begun. Do not redo what is finished, and stop waiting for what it no longer asks for.
+each launch  The brief of a task names that task's own step, which goes before this one.
+on a change  The person changed how strict to work for <place>: <step>, was <step>. <from now>
+             nobody pressed: The step for your work has changed: <step>, was <step>. <from now>
+<from now>   It counts from now on, also for work you have begun. Do not redo what is finished, and stop waiting for what it no longer asks for.
+taken away   The person took the step <step> for <place> away. The project's own rules count again from now on, also for work you have begun.
+             own: The person removed the step of its own that was set for <place>. The project's own rules count again from now on, also for work you have begun.
+             nobody pressed: The step <step> does not hold for your work any more. The project's own rules count again from now on, also for work you have begun.
 ```
+
+**The five values choose the lines**, not the name of the step: `tests` the sentence on tests, `review` and `ci` theirs, `care` the rest. So a step of its own has lines too. Event: at `usual` the person sets three review rounds in «Слияние», and the project's step becomes `own`. Two values stand in no named step. `write` says "Write tests for what you change. You need not run them." and `all` says "Write tests for what you change. The whole set passes before the merge."
+
+- The first line of `own` is "Strictness of its own, set by the person on <date> for <place>.", with the clause of `draft` where the care is `go` or `look`. A reviewer reads "The author worked at a step of its own."
+- A part between two places (section 3): "Strictness <step>, the stricter of what holds for the task above this one and for the branch <branch>."
+- `usual` names nobody, since a new project starts with it by itself. `<date>` is the day in UTC.
+- `<ci>` goes by the policy in force. The sentence on a repository without CI stands only where the step itself asks for all checks, since only a commit shows whether it has any (tasks 5.3). The third variant is for an origin whose checks adehq cannot read; while Git does not say, the second stands.
+- `<review>` names the reviewer for critical tasks only to a PM and a lead, who mark them, and only where the project has models of two makers. In the brief of a critical task the review is already that of another maker.
+- A project's one agent gets neither `<review>` nor `<ci>` nor the sentence on the mark critical: nobody reviews its work or merges it through adehq.
+- At `maximum` "One of the two reviewers" is "The reviewer" where the person's own step asks for one. Where nobody reviews, and for a project's one agent, the last sentence is "Look yourself at what is on the server, count the moved data and repeat the passed checks once, on the final version.", and the report is for no reviewer.
+
+**Comparisons.** At `draft` a look at the copy is no comparison. At `careful` the repeat on the final version is the run of the whole set before the merge, not a second one. At `maximum` the two reviewers are those of `<review>`, and no third agent looks.
 
 **One question is left at `draft` and `fast`**: before a step that the agent chose itself, that cannot be undone, and that reaches outside this place, which is the branch and what is put up from it. Event: the test server turns out to use the production database, and the agent wants to empty a table. Moving real money is such a step too.
 
@@ -176,11 +200,24 @@ on a change  The person changed how strict to work for <place>: <step>, was <ste
 
 | Who | How and when it arrives |
 | --- | --- |
-| a role at each start, resume, move or replacement | in the launch's additional instructions (adapters 4.6). Where the launch cannot carry them (a Windows command file, too long a line, an older client), as a notice in its mailbox. |
+| a role at each start, resume, move or replacement | in the launch's additional instructions (adapters 4.6): for a worker or reviewer with an open task the step of that task, else for a worker that of its folder (section 3). A reviewer without a task gets no step, since the step is that of an author. Where the launch cannot carry them (a Windows command file, too long a line, an older client), a PM or a lead gets them by mail; a worker and a reviewer have them in the brief. |
 | a worker or reviewer that gets a task | in the brief (tasks 2.3) |
-| a role at work when its step changes | as the notice `strictness_changed` (tasks 3.3), also for a single agent. An open wait hears it at once; a dialogue after the running turn; Claude Code and Codex in a terminal with the person's next prompt (its hook carries only the phone mark today, `agents.rs:340`); the others at their next look into the mailbox or their next start. |
+| a role at work when its step changes | as the notice `strictness_changed` (tasks 3.1), also for a single agent. An open wait hears it at once, in Claude Code and in Qwen Code; a dialogue after the running turn; an idle agent on OpenCode once the person has done nothing there for ten seconds (tasks 3.3), except a single agent; Claude Code and Codex in a terminal with the person's next prompt (adapters 6.6); the others at their next look into the mailbox or their next start. |
 
-The locks change with the press and the text later, so the picker names the roles that have not read it. Only roles whose own step changed hear of it, and a newer change replaces an unread one. The rules in an account's folder never carry a step, because several projects share them ([homes.md](homes.md) 2).
+The locks change with the press and the text later, so `strictness.get` names in `unread` the roles that have not read it, for the picker. The rules in an account's folder never carry a step, because several projects share them ([homes.md](homes.md) 2).
+
+**The notice of a change** has the sentence of the change and below it all lines of the new step, as a launch or a brief has them. Without a new step it is the sentence alone.
+
+- A role goes by the step of its folder, unless it is a reviewer or a worker with an open task, and by that of each task it holds. It hears when one of them asks for something else than before. The number of review rounds is in no line, so nobody hears of it. Its neighbours, whose step stays, hear nothing.
+- Five things change a step: `strictness.set`, the press on a PM's proposal, `task.policy.set`, a branch that is gone, and `task.update` of a target, a kind or a parent. The notice is stored with the change itself.
+- "The person changed" stands only where they pressed for the place that the step came from or comes from now. A task that was moved, or a branch that is gone, has the second sentence.
+- `, was <step>` is left out where no step counted before, or one of the same name. Where nobody pressed and the name stays, the sentence begins "The step for your work asks for something else now: <step>." The step `own` is called "a step of its own".
+- A role that holds tasks beside its folder, or several, gets one notice. Before each part stands what it is about: "For your work without a task, SHOP-4, SHOP-7:". Parts that say the same are one.
+- **A newer change rewrites the notice that the role has not read yet**: the same letter with the new text, and "was" stays the step the role last heard of. Event: the person presses Draft, then Fast, then Usual, and an agent that is woken for each letter would begin three turns. When the role is back at the step it last heard of, the unread notice is closed as `acked` with no delivery, and none comes.
+- **An unread notice speaks only of the work that the role has now.** When the role takes a task or is rid of one, the parts about work that is no longer its own go, and a notice without parts is closed the same way. Event: a worker without a task has not read yet that its folder went to Draft, and takes a task for the release, where the step is another one. The brief tells that step, and the old notice would say that Draft counts now, also for work it has begun.
+- The end of a generation closes it too, since the next launch tells the step.
+- It asks Git nothing, so where the step asks for all checks it has the second variant of `<ci>`.
+- Where nobody has read the project's policy yet, `strictness.set` reads and stores it as `task.policy.get` does (tasks 5.6), since the lines go by it. While Git does not answer, the step is stored and nobody hears of it before the next launch.
 
 ## 6. Not done
 
@@ -219,7 +256,7 @@ Two features, both requiring `tasks`. `not_done` adds the field to `task.return`
 | Operation | Args |
 | --- | --- |
 | `task.not_done.seen` | `task_id`, and `at` of the list that was on the screen |
-| `strictness.get` | `project_id`; gives the step of the project and of each branch, with who chose it and when and whether it is `one_maker`, and the makers; the conflicts later |
+| `strictness.get` | `project_id`; gives the step of the project and of each branch, with who chose it and when and whether it is `one_maker`, the makers, and in `unread` the roles at work that have not read the newest change of their step (section 5), absent when there are none; the conflicts later. `mail.updated` of such a notice says when to ask again. |
 | `strictness.set` | `project_id`, `branch?`, `step` (null takes it away), `own?` (all five values, only with the step `own`; those of a named step are stored as that step), `why?`: the person's words, which a PM's proposal needs. `task_id?` comes with a task's own step. |
 | `strictness.conflict` | `setting`, `source` |
 

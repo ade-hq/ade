@@ -408,7 +408,11 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
             </Show>
             <p class="usage-facts">
               <span>{text.source(text.sources[current().source])}</span>{" "}
-              <span>{text.readAt(current().read_at)}</span>{" "}
+              <span>
+                {current().no_new_data
+                  ? text.noNewData(current().read_at)
+                  : text.readAt(current().read_at)}
+              </span>{" "}
               <StaleChip account={props.account} />
             </p>
             <Show when={current().completeness === "incomplete"}>

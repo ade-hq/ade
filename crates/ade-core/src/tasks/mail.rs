@@ -20,7 +20,7 @@ use crate::{
     },
     supervisor::{Service, now, timestamp},
     wire::{
-        agents::AdapterHandoverUnavailable as Unavailable,
+        agents::{AdapterHandoverUnavailable as Unavailable, AdapterRole},
         common::{AuthScheme, Principal, PrincipalKind},
         control::ControlSet,
         events::SubscriptionData,
@@ -311,6 +311,34 @@ impl Delivery {
         drop(self.claim);
         flush(service, &store);
     }
+}
+
+/// The unread notice of a changed step, for a prompt that the person has just sent in the terminal
+/// of this generation, and what to record once the hook has it (adapters.md 6.6).
+pub(crate) fn step_for_prompt(
+    service: &Service,
+    store: &Store,
+    role: &AdapterRole,
+    generation: (String, u64),
+) -> Option<(String, Delivery)> {
+    let reader = Reader {
+        project_id: role.project_id.clone(),
+        holder: TaskHolder::Role {
+            role_id: role.id.clone(),
+        },
+        generation: Some(generation),
+        waits: false,
+    };
+    let held = service.mail.claims.held(store, reader.inbox(None)).ok()?;
+    let queued = store.role_queued_mail(&role.id).ok()?;
+    let notice = queued.into_iter().find(|mail| {
+        let event = mail.notice.as_ref().map(|notice| notice.event);
+        event == Some(TaskNoticeEvent::StrictnessChanged) && !held.contains(&mail.id)
+    })?;
+    let answer = reader.answer(service, store, vec![notice], Vec::new());
+    let (messages, delivery) = answer.ok()?;
+    let text = messages.into_iter().next()?.text;
+    Some((text, delivery))
 }
 
 fn read(service: &Service, store: &Store, ids: &[String]) -> Result<Vec<TaskMail>, TaskFault> {

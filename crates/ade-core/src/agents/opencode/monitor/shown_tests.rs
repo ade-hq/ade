@@ -194,6 +194,7 @@ impl Tab {
             stop: None,
             drain,
             first,
+            answers: tokio::sync::mpsc::unbounded_channel().0,
             endpoint: endpoint.clone(),
         };
         let mut tab = Self {

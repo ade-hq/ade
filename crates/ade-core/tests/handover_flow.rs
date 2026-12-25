@@ -25,6 +25,8 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use uuid::Uuid;
 
+#[path = "fixtures/claude/question.rs"]
+mod claude_answers;
 mod service_helpers;
 use service_helpers::{Core, hello};
 
@@ -222,6 +224,8 @@ impl Fixture {
                             .map(Path::new);
                         let status = json!({"authMethod": "claude.ai", "configDirectory": home});
                         ctx.write_out(status.to_string().as_bytes()).unwrap();
+                    } else if claude_answers::asked(&args) {
+                        claude_answers::answer(&ctx);
                     } else if args == ["app-server"] {
                         codex_account(&ctx);
                     } else {
