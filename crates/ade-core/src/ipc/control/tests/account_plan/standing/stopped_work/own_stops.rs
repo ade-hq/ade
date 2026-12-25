@@ -926,8 +926,12 @@ async fn an_agent_whose_first_account_stays_full_is_tried_once_for_each_reset() 
         "PROBE row reset {reset} next {next} later {later} now {}",
         now()
     );
+    let until = Instant::now() + BOUND;
     let mut last = String::new();
-    for _ in 0..45 {
+    let launch = loop {
+        if let Ok(launch) = core.launches.try_recv() {
+            break Some(launch);
+        }
         let row: String = core
             .db()
             .query_row(
@@ -944,24 +948,32 @@ async fn an_agent_whose_first_account_stays_full_is_tried_once_for_each_reset() 
             eprintln!("PROBE row ep now={} {row}", now());
             last = row;
         }
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
-    let readings: Vec<String> = {
+        if Instant::now() >= until {
+            break None;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    if launch.is_none() {
         let db = core.db();
         let mut found = db
             .prepare("SELECT substr(account_id,-4) || ' ' || read_at || ' ' || reading FROM account_readings")
             .unwrap();
-        found
+        let readings: Vec<String> = found
             .query_map([], |row| row.get(0))
             .unwrap()
             .map(Result::unwrap)
-            .collect()
-    };
-    eprintln!(
-        "PROBE row readings first={} {readings:?}",
-        &pair.first.id[pair.first.id.len() - 4..]
+            .collect();
+        eprintln!(
+            "PROBE row late, first={} now={} {readings:?}",
+            &pair.first.id[pair.first.id.len() - 4..],
+            now()
+        );
+    }
+    assert_resume(
+        &launch.expect("the selected Claude generation started"),
+        &pair.second,
+        &worker.launch,
     );
-    assert_resume(&last_launch(&core), &pair.second, &worker.launch);
 }
 
 /// Event: the same, and the reading names no next reset. The second is tried once, and then nothing
