@@ -289,7 +289,9 @@ async fn the_next_agent_moves_by_the_proof_that_the_first_one_got() {
     first.terminal = json!({"id": first.terminal["id"], "generation": 2});
     first.launch = next;
     let window = json!({"used_percentage": 30, "resets_at": reset / 1_000});
-    let line = json!({"rate_limits": {"five_hour": window, "seven_day": window}});
+    // Only a new answer of the service brings new numbers.
+    let line = json!({"cost": {"total_api_duration_ms": 1_000},
+        "rate_limits": {"five_hour": window, "seven_day": window}});
     status_line(&mut first, line).await;
     wait("the numbers of the session", || {
         let service = core.service();

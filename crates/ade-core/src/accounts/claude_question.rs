@@ -122,11 +122,12 @@ impl Proofs {
         proofs.insert(row.account.id.clone(), proof);
     }
 
-    fn stands(&self, row: &AccountRecord) -> bool {
+    /// When the numbers were given that still prove the sign-in.
+    fn given(&self, row: &AccountRecord) -> Option<i64> {
         let proofs = self.0.lock().expect("proofs poisoned");
-        proofs.get(&row.account.id).is_some_and(|(folder, given)| {
-            *folder == row.file_id && (0..=PROOF_MS).contains(&(now() - given))
-        })
+        let (folder, given) = proofs.get(&row.account.id)?;
+        let stands = *folder == row.file_id && (0..=PROOF_MS).contains(&(now() - given));
+        stands.then_some(*given)
     }
 
     #[cfg(test)]
@@ -145,7 +146,7 @@ impl Service {
         });
         row.limit_failure.is_none()
             && row.account.sign_in.state == SignInState::SignedIn
-            && (stored || self.accounts.proofs.stands(row))
+            && (stored || self.accounts.proofs.given(row).is_some())
     }
 
     /// The right to run Claude Code in the folder of `row`. `None` when a client of the core is
@@ -189,13 +190,14 @@ impl Service {
                 }
                 _ => None,
             };
-            // A session has brought newer numbers since the question. The client would only repeat
-            // its answer, and the core would have to hold it.
+            // A session has brought newer numbers since the last answer. The client would only
+            // repeat that answer, and the core would have to hold it.
+            let read = (row.account.limits.as_ref())
+                .and_then(|reading| parse_limit_timestamp(&reading.read_at));
             let repeats = unavailable.is_none()
-                && row.account.limits.as_ref().is_some_and(|reading| {
-                    reading.source != LimitSource::ClaudeUsageControl
-                        && self.accounts.proofs.stands(&row)
-                });
+                && read
+                    .zip(self.accounts.proofs.given(&row))
+                    .is_some_and(|(read, given)| read > given);
             if repeats
                 || asked.is_some_and(|asked| {
                     at.saturating_sub(asked) < self.accounts.limits.min_interval_ms
