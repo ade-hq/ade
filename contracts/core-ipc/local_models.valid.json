@@ -706,6 +706,28 @@
           }
         }
       }
+    },
+    {
+      "name": "Engine rollback refused for the model of the previous profile",
+      "ref": "envelope.schema.json#/$defs/error_response_v1",
+      "message": {
+        "t": "res",
+        "id": 814,
+        "ev": 0,
+        "ok": false,
+        "error": {
+          "code": "invalid_argument",
+          "message": "The model cannot be used by this engine",
+          "retryable": false,
+          "admitted": false,
+          "details": {
+            "pointer": "/command",
+            "what": "model",
+            "engine": "vllm",
+            "backend": "rocm"
+          }
+        }
+      }
     }
   ]
 }

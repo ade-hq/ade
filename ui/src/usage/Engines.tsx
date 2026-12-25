@@ -13,7 +13,7 @@ import type {
   Local_models_engine_command as EngineCommand,
   Local_models_engine_id as EngineId,
   Local_models_engine_placement as EnginePlacement,
-  Local_models_managed_failure as Failure,
+  Local_models_engine_failure as Failure,
   Local_models_placement as Placement,
   Local_models_reviewed_model as ReviewedModel,
 } from "../ipc/wire.generated";
@@ -34,10 +34,35 @@ type Action = Args<"local_models.action">;
 /** The engine name the reviewed catalogue uses for each serving engine. */
 const catalogueEngine = { strata: "Strata", vllm: "vLLM" } as const;
 
-function failureText(failure: Failure, size: (bytes: number) => string) {
-  return failure.code === "disk_shortage"
-    ? text.diskShortage(size(failure.required), size(failure.available))
-    : text.failures[failure.code];
+/** The device's name when `devices` lists its id, else the id (local-engines.md 11.6). */
+function cardName(id: string, devices: readonly Device[]) {
+  return devices.find((device) => device.id === id)?.name ?? text.card(id);
+}
+
+function failureText(
+  failure: Failure,
+  size: (bytes: number) => string,
+  devices: readonly Device[],
+) {
+  const vram = (bytes: number) => formatVramSize(bytes, language());
+  switch (failure.code) {
+    case "disk_shortage":
+      return text.diskShortage(size(failure.required), size(failure.available));
+    // The two memory refusals of a card launch (local-engines.md 11.3, 11.6).
+    case "gpu_memory_shortage":
+      return text.gpuMemoryShortage({
+        card: cardName(failure.device, devices),
+        required: vram(failure.required),
+        available: vram(failure.available),
+        total: vram(failure.total),
+        estimate: failure.required_is_estimate,
+        aboveTotal: failure.required > failure.total,
+      });
+    case "gpu_memory_unknown":
+      return text.gpuMemoryUnknown(cardName(failure.device, devices));
+    default:
+      return text.failures[failure.code];
+  }
 }
 
 /** Equal items once each, in their first order, with every item of the group (ADE-24). */
@@ -407,7 +432,9 @@ function EngineItem(props: {
         )}
       </Show>
       <Show when={failure()}>
-        {(shown) => <p role="alert">{failureText(shown(), props.size)}</p>}
+        {(shown) => (
+          <p role="alert">{failureText(shown(), props.size, props.devices)}</p>
+        )}
       </Show>
     </li>
   );

@@ -2198,7 +2198,11 @@
       "type": "object",
       "properties": {
         "pointer": {
-          "const": "/command/model"
+          "description": "`/command` for a `rollback`, which names no model.",
+          "enum": [
+            "/command/model",
+            "/command"
+          ]
         },
         "what": {
           "const": "model"

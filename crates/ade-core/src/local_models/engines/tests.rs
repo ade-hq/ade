@@ -342,7 +342,7 @@ fn an_unreadable_inventory_shows_nothing_installed_and_its_failure() {
     let vllm = find(&rows, EngineId::Vllm, Some(EngineBackend::Rocm));
     assert_eq!(vllm.install, EngineInstall::NotInstalled);
     assert_eq!(vllm.version, None);
-    assert_eq!(vllm.failure, Some(Failure::Storage));
+    assert_eq!(vllm.failure, Some(Failure::Storage.into()));
 }
 
 #[test]
@@ -468,7 +468,7 @@ fn ollama_and_llama_server_rows_mirror_the_managed_runtime() {
     assert_eq!(ollama.install, EngineInstall::Installing);
     assert_eq!(ollama.version.as_deref(), Some("0.12.0"));
     assert_eq!(ollama.progress, Some(downloading));
-    assert_eq!(ollama.failure, Some(Failure::Download));
+    assert_eq!(ollama.failure, Some(Failure::Download.into()));
     assert_eq!(ollama.transition, None);
     assert_eq!(ollama.model, None);
     let llama = find(&rows, EngineId::LlamaServer, Some(EngineBackend::Vulkan));
@@ -490,6 +490,6 @@ fn ollama_and_llama_server_rows_mirror_the_managed_runtime() {
     assert_eq!(ollama.install, EngineInstall::Staged);
     assert_eq!(ollama.version, None);
     assert_eq!(ollama.progress, Some(failed));
-    assert_eq!(ollama.failure, Some(Failure::DigestMismatch));
+    assert_eq!(ollama.failure, Some(Failure::DigestMismatch.into()));
     assert_eq!(ollama.process, EngineProcess::Stopped);
 }

@@ -17,8 +17,8 @@ use crate::{
         },
     },
     wire::local_models::{
-        Engine, EngineBackend, EngineGpu, EngineId, EngineInstall, EnginePlacement, EnginePlatform,
-        EngineProcess, EngineRefusal, EngineTransition,
+        Engine, EngineBackend, EngineFailure, EngineGpu, EngineId, EngineInstall, EnginePlacement,
+        EnginePlatform, EngineProcess, EngineRefusal, EngineTransition,
     },
 };
 
@@ -355,9 +355,11 @@ pub(super) fn rows(platform: EnginePlatform, readings: &Readings) -> Vec<Engine>
                 refusal: refusal(platform, *route, readings.pins, readings.host),
                 placement: slot.placement,
                 progress: slot.progress,
-                failure: slot.failure,
+                failure: slot.failure.map(EngineFailure::from),
                 transition: slot.transition,
                 model: slot.model,
+                // The `engine` action reports it once a launch runs (local-engines.md 11.5).
+                served_context: None,
             }
         })
         .collect()

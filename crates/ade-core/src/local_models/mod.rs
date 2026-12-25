@@ -243,6 +243,8 @@ impl Registry {
             engines,
             // Devices come with the device inventory (local-engines.md 11.1).
             devices: Vec::new(),
+            // The two settings come with the settings registry (local-engines.md 11.4).
+            gpu_kept_free: None,
             using_managed: state.managed_api.is_some() && !lost,
             managed,
             llama: Some(llama),
