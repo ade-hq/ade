@@ -124,6 +124,11 @@ export interface Project {
    * live terminals instead (`leadingAgent`).
    */
   agent?: ProjectAgent;
+  /**
+   * The demo's main folder. A core project's folder is the main row of its
+   * worktrees (`folderHead`).
+   */
+  folder?: Pick<Worktree, "branch" | "head" | "state">;
 }
 
 /**
@@ -219,6 +224,8 @@ export interface Worktree {
   task: string | null;
   /** Short branch name; null when detached. */
   branch: string | null;
+  /** The commit checked out, where Git names one. */
+  head?: string;
   state: WorktreeState;
   /** The person asked to keep it (core-ipc 4.4.9). */
   pinned?: boolean;

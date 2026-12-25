@@ -14,6 +14,7 @@ import {
   type Project,
 } from "../data/projects-source";
 import { ClientMark } from "../clients/ClientMark";
+import { folderHead, type FolderHead } from "../data/folder-head";
 import { initial } from "../format";
 import { BranchIcon, PlusIcon, TerminalIcon } from "../shell/icons";
 import { opensInPlace } from "../shell/Sections";
@@ -42,6 +43,28 @@ export function useRunning(
       .terminals(project.id)
       .filter((terminal) => terminal.state === "running").length;
   };
+}
+
+/** The words for a folder that is on no branch (ADE-851). */
+export function noBranchWords(
+  head: Exclude<FolderHead, { kind: "branch" }>,
+): string {
+  const words = strings.shell.folder;
+  return head.kind === "detached"
+    ? words.detached(head.commit)
+    : words[head.kind];
+}
+
+/** What a project's main folder is on (ADE-851). */
+export function useFolderHead(): (project: Project) => FolderHead {
+  const core = useCore();
+  return (project) =>
+    folderHead(
+      project.state,
+      core
+        ? core.worktrees(project.id)?.find((tree) => tree.location === "main")
+        : project.folder,
+    );
 }
 
 /**
@@ -114,7 +137,7 @@ export function ProjectStateLine(props: { project: Project }) {
 }
 
 /**
- * The card's second line (ADE-73): the default branch and what the project's
+ * The card's second line (ADE-73): the folder's branch and what the project's
  * agent is doing, «main · Claude Code работает». The path is in the tooltip.
  * A core project reads its live terminals; the demo carries its agent. Without
  * a connection the line says so in the agent's place.
@@ -127,6 +150,24 @@ function ProjectLine(props: { project: Project }) {
     return away() ? null : leadingAgent(core.terminals(props.project.id));
   };
   const actions = useControlActions();
+  const folderOf = useFolderHead();
+  /** The words of the card, and in full for its tooltip. */
+  const folder = () => {
+    // «Папка не найдена» in the card's foot says it already.
+    if (props.project.state === "missing") return { words: "", full: "" };
+    const head = folderOf(props.project);
+    const full = head.kind === "branch" ? head.name : noBranchWords(head);
+    // Shorter on the card than in the header: it has one line for them.
+    const words =
+      head.kind === "detached" && head.commit
+        ? strings.shell.folder.commit(head.commit)
+        : full;
+    return { words, full };
+  };
+  // A problem of the folder is said in the card's foot, so its words may give
+  // way as a branch does. Without one, nothing else on the card says them.
+  const noBranch = () =>
+    props.project.state === "ok" && folderOf(props.project).kind !== "branch";
   /** ADE-763: an agent that adehq starts again is not just stopped. */
   const again = () => {
     const named = core && namedTerminal(core.terminals(props.project.id));
@@ -137,16 +178,24 @@ function ProjectLine(props: { project: Project }) {
   };
   // The client shows as its mark, its name is read; the state is the words.
   return (
-    <span class="project-item-line">
+    <span
+      class="project-item-line"
+      data-no-branch={noBranch() ? "" : undefined}
+    >
       <span
         class="project-item-branch"
         translate="no"
-        title={props.project.default_branch ?? undefined}
+        title={folder().full}
+        hidden={!folder().words}
       >
-        {props.project.default_branch ?? cardText.noBranch}
+        {folder().words}
       </span>
       <span class="project-item-agent">
-        <span class="project-item-joint">{" · "}</span>
+        {/* Clipped from view where the state starts a line, but read:
+              with no branch to join, it is not there. */}
+        <Show when={folder().words}>
+          <span class="project-item-joint">{" · "}</span>
+        </Show>
         <Show
           when={agent()}
           fallback={

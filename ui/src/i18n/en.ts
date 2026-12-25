@@ -2438,7 +2438,7 @@ export const en = {
   page: {
     back: "All projects",
     defaultBranch: (branch: string | null) =>
-      branch ? `default branch ${branch}` : "no default branch",
+      branch ? `main branch ${branch}` : "no main branch",
     pm: {
       title: "PM",
       qualifier: "(agent)",
@@ -4543,7 +4543,6 @@ export const en = {
         `${worktrees} · ${terminals}`,
       noTerminals: "no running terminals",
       tooltip: (name: string, path: string) => `${name}\n${path}`,
-      noBranch: "no branch",
       noAgent: "no agent running",
       firstMessage: "waiting for the first message",
       /** The turn is over, and work of the agent's own goes on (tasks.md 9.2). */
@@ -4583,13 +4582,20 @@ export const en = {
       paused: "Paused",
       away: "No connection",
     },
+    /** What a project's main folder is on (ADE-851). */
+    folder: {
+      branch: (name: string) => `branch ${name}`,
+      detached: (commit: string | null) =>
+        commit ? `detached commit ${commit}` : "detached commit",
+      commit: (commit: string) => `commit ${commit}`,
+      unread: "branch not read",
+      gone: "folder gone",
+    },
     header: {
       openIde: "Open in IDE",
       details: "About the project",
       run: "Start",
       more: "More actions",
-      defaultBranch: (branch: string | null) =>
-        branch ? `branch ${branch}` : "no branch set",
     },
     tabs: {
       label: "Project tabs",
@@ -4903,7 +4909,7 @@ export const en = {
     code: {
       title: "Project code",
       path: "Folder",
-      branch: "Default branch",
+      branch: "Main branch",
       worktrees: "Worktrees beside the project",
       later: "File browsing and changes are coming later.",
     },
@@ -4925,7 +4931,7 @@ export const en = {
       name: "Project name",
       key: "Folder key",
       path: "Folder",
-      branch: "Default branch",
+      branch: "Main branch",
       overview: "Overview",
       showDeploy: "Show Deploy on the overview",
       showDeployHint:

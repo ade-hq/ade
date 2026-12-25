@@ -512,7 +512,10 @@ select {
    (ADE-622): one that does not fit beside the branch takes a line of its own,
    as the owner's 1200px window has it (ADE-206), and one longer than a line
    breaks between its words. The « · » sits in the gap before the state, so
-   where the state starts a line it falls outside the line and is clipped. */
+   where the state starts a line it falls outside the line and is clipped.
+   The branch never leaves the card (ADE-851): the two share a line only where
+   its whole name fits beside the state, and dots cut only a name longer than
+   the card's line. */
 .project-item-line {
   display: flex;
   flex-wrap: wrap;
@@ -528,6 +531,12 @@ select {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: pre;
+}
+
+/* A folder on no branch is said in words: they wrap, so that neither they nor
+   the commit are cut (ADE-851). */
+.project-item-line[data-no-branch] .project-item-branch {
+  white-space: normal;
 }
 
 .project-item-agent {
@@ -571,25 +580,6 @@ select {
   .project-item-joint {
     inset-inline-end: calc(100% + 0.25rem);
     inline-size: 0.85em;
-  }
-}
-
-/* On a phone and above 1360px a card keeps to the state's own lines, and the
-   branch gives way: it shortens to 4rem, then leaves. The line fills from its
-   end, so it is the branch that wraps when both do not fit; its margin leaves
-   that second line without height, and the card clips it there. */
-@media (width < 44rem), (width > 85rem) {
-  .project-item-line {
-    flex-direction: row-reverse;
-    justify-content: flex-end;
-  }
-
-  .project-item-branch {
-    flex: 1 1 4rem;
-    order: 1;
-    align-self: flex-start;
-    max-inline-size: max-content;
-    margin-block-end: -1.25rem;
   }
 }
 
