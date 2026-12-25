@@ -44,6 +44,16 @@ impl Generation {
         })
     }
 
+    /// The resumed client has said nothing yet of a session that stood at its limit.
+    pub(crate) fn takes_up_limit_soon(&self) -> bool {
+        self.carried_limit.is_some()
+            && !self.began_turn()
+            && matches!(
+                self.binding.state,
+                AdapterState::Starting | AdapterState::Unknown
+            )
+    }
+
     /// Whether this ended generation only stood at a limit where a person had stopped the agent.
     pub(crate) fn stood_where_a_person_stopped(&self) -> bool {
         self.ended_in == Some(AdapterState::AtLimit)

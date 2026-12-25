@@ -988,6 +988,23 @@ impl Store {
         )
     }
 
+    /// Those of them whose work waits for the reset of a limit that nobody has found passed yet.
+    pub(crate) fn ended_at_limit(&self) -> Result<Vec<String>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT DISTINCT term.id FROM terminals term
+             JOIN task_assignments a ON a.role_id = term.role_id
+             JOIN generations g ON g.terminal_id = term.id AND g.n = term.generation
+             WHERE term.closed_at IS NULL AND a.ended_at IS NULL AND a.purpose IN ('work','review')
+               AND g.ended_at IS NOT NULL
+               AND json_extract(a.worker_ended, '$.reason') = 'at_limit'
+               AND json_extract(a.worker_ended, '$.until') IS NOT NULL
+               AND json_extract(a.worker_ended, '$.wait_over') IS NULL",
+            [],
+            |row| Ok(row.get(0)?),
+        )
+    }
+
     pub(crate) fn task_open_for_generation(
         &self,
         terminal: &str,

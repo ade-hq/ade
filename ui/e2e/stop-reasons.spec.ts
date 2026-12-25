@@ -110,8 +110,8 @@ const stops: Stop[] = [
     record: { evidence: "adapter_state", until: ahead(150), goes_on: true },
     state: "at_limit",
     words: {
-      ru: "лимит исчерпан, продолжит сам после {time}",
-      en: "limit used up, goes on by itself after {time}",
+      ru: "лимит исчерпан до {time}",
+      en: "limit used up until {time}",
     },
   },
   {
@@ -656,7 +656,9 @@ type Tone = "warn" | "danger";
 const nobodyActs = [
   "не подаёт признаков работы уже {n} мин",
   "агент завершился, adehq запустит его снова",
-  "лимит исчерпан, продолжит сам после {time}",
+  // Twice: with goes_on and without it.
+  "лимит исчерпан до {time}",
+  "лимит исчерпан до {time}",
 ];
 const toneOf = (n: number): Tone =>
   nobodyActs.includes(stops[n]!.words.ru) ? "warn" : "danger";

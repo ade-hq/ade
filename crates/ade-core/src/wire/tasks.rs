@@ -240,6 +240,7 @@ pub struct TaskWorkerEnded {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goes_on: Option<bool>,
     /// `no_account`: the hold or the overload that it waited for is over, and nobody goes on.
+    /// `at_limit`: the reset was due, nothing proves it, and the agent did not go on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_over: Option<bool>,
     /// The client's own code of a failed turn, never its message.

@@ -195,6 +195,16 @@ impl Awaited {
     }
 }
 
+/// Whether the reading proves that the reset at `resets_at` has come, where nobody knows any more
+/// which windows were used up.
+pub(crate) fn proves_reset(reading: &AccountLimitReading, resets_at: i64) -> bool {
+    let awaited = Awaited {
+        windows: Vec::new(),
+        resets_at,
+    };
+    awaited.over(reading)
+}
+
 /// One role at one limit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Standing {

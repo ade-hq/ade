@@ -5,7 +5,10 @@ use super::*;
 use crate::{
     store::{EndReason, Episode, GenerationRecord},
     supervisor::{duty, now},
-    wire::{accounts::MoveState, agents::AdapterHandoverPhase},
+    wire::{
+        accounts::MoveState,
+        agents::{AdapterHandoverPhase, AdapterState as AgentState},
+    },
 };
 
 /// A stop of the core's own that nothing answers now.
@@ -20,6 +23,8 @@ struct OwnStop {
     until: Option<Timestamp>,
     /// The agent ended with the core, whose orderly stop left its intent (recovery.md).
     with_core: bool,
+    /// It stood at its limit then.
+    at_limit: bool,
 }
 
 impl OwnStop {
@@ -62,6 +67,7 @@ impl OwnStop {
             return Ok(None);
         };
         let mut with_core = false;
+        let at_limit = adapter.ended_in == Some(AgentState::AtLimit);
         let (reason, evidence, gate, until) = match adapter.binding.gate_stop {
             Some(stop) if stop.gate == LimitGateKind::VendorLimit => {
                 (Reason::AtLimit, AdapterState, None, stop.resets_at)
@@ -104,6 +110,7 @@ impl OwnStop {
             gate,
             until: until.filter(|until| millis(until).is_ok_and(|until| until > now())),
             with_core,
+            at_limit,
         }))
     }
 
@@ -165,13 +172,17 @@ pub(crate) fn own_stop(
             continue;
         };
         let mut stop = own.stop(store).map_err(|_| internal())?;
-        // Its client, or the core while it ran, was to go on with it, and nobody does now.
+        // The core, while it ran, was to go on with it, and nobody does now. At a limit with a
+        // known reset nothing is told before that (`resets_due`); no time comes for one without.
         let left = own.with_core
             && !stop.goes_on
-            && assignment
-                .worker_ended
-                .as_ref()
-                .is_some_and(|previous| previous.goes_on == Some(true));
+            && assignment.worker_ended.as_ref().is_some_and(|previous| {
+                let undated = previous.until.is_none();
+                match previous.reason {
+                    Reason::AtLimit => undated && (previous.goes_on == Some(true) || own.at_limit),
+                    _ => previous.goes_on == Some(true),
+                }
+            });
         match &assignment.worker_ended {
             Some(previous) if previous.reason == Reason::Exited => {}
             // Its turn had ended before the core did.
@@ -194,6 +205,7 @@ pub(crate) fn own_stop(
                     || (previous.reason == Reason::AtLimit
                         && (stop.reason == Reason::GateStop || (own.with_core && !left))) =>
             {
+                stop.wait_over = previous.wait_over == Some(true);
                 follow(service, store, &task, assignment, previous, &stop)?;
             }
             _ => {

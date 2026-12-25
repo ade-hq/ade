@@ -2895,6 +2895,9 @@ export const ru: typeof en = {
       needsApproval: "ждёт вашего разрешения",
       limit: "лимит исчерпан",
       limitUntil: (time: string) => `лимит исчерпан до ${time}`,
+      /** Nothing proves the reset. The time can be a date with a comma. */
+      limitDue: (time: string) =>
+        `ожидался сброс лимита (${time}), агент не продолжил`,
       limitReset: "лимит сброшен, но агент не продолжил",
       noAccount: "лимит исчерпан, другого аккаунта нет",
       noAccountUntil: (time: string) => `нет свободного аккаунта до ${time}`,
@@ -2910,7 +2913,7 @@ export const ru: typeof en = {
       /** Behind words that name another time, as of a reset. */
       stoppedSince: (words: string, time: string) =>
         `${words}, стоит с ${time}`,
-      /** Behind a bound or behind the limit itself. */
+      /** Behind a bound. */
       goesOnAfter: (bound: string, time: string | null) =>
         `${bound}, продолжит сам после ${time ?? "сброса"}`,
       accountRemoved: "аккаунт убран из плана проекта",

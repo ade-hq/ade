@@ -160,14 +160,17 @@ type RoleTarget = { role_id: string; expect_generation: number };
 
 /**
  * What every place that names a role's state shows (adapters.md 6.1): a lost
- * tab, a limit that has reset while the agent stands (waiting.md), a confirmed
- * idle session as «Свободен», otherwise the agent's display state.
+ * tab, a limit that has reset while the agent stands and a resumed session that
+ * did not go on (waiting.md), a confirmed idle session as «Свободен», otherwise the agent's display state.
  */
 export function roleStateLabel(terminal: Common_Terminal): string {
   const agent = terminal.agent;
   if (terminal.state === "lost") return text.lost;
   if (!agent) return text.state.unknown;
   if (terminal.waits?.reason === "limit_reset") return text.limitWasReset;
+  // It stands with its work open, so it is not free.
+  if (terminal.waits?.reason === "resumed_idle")
+    return strings.terminal.single.waiting.resumed_idle;
   if (awaitsFirstMessage(terminal)) return text.firstMessage;
   if (agent.state === "waiting_input" && agent.idle_confirmed_at)
     return text.idle;

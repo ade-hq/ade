@@ -157,6 +157,7 @@ impl Manager {
             return;
         };
         self.follow_lines(service, &store);
+        crate::tasks::ended::resets_due(service, &mut store.lock().expect("store poisoned"));
         let found = self.at_limit(&store.lock().expect("store poisoned"));
         let Ok(found) = found else {
             service.trace("recovery.limit_look_failed");
