@@ -2,7 +2,7 @@ name: ADE probe 835 check
 
 on:
   push:
-    branches: ["DXVSI/probe-ade-835-check"]
+    branches: ["DXVSI/probe-ade-835-check**"]
 
 permissions:
   contents: read
