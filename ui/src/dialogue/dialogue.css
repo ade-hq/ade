@@ -556,6 +556,14 @@
   font-size: var(--text-sm);
 }
 
+.managed-previous {
+  grid-column: 1 / -1;
+}
+
+.managed-composer .managed-waiting li:not([data-previous]) + li[data-previous] {
+  margin-block-start: var(--space-2);
+}
+
 .previous-messages summary {
   cursor: pointer;
   padding-block: var(--space-2);

@@ -33,6 +33,9 @@ type WaitingMessage = {
   previous?: boolean;
 };
 
+const longPreviousMessage =
+  "Сравни вывод последнего запуска с отчётом за вчера. Если в журнале есть новые ошибки, выпиши их вместе с номерами строк и укажи, на каком шаге они появились.";
+
 function bridge({
   build,
   desktop,
@@ -629,6 +632,23 @@ for (const locale of ["ru", "en"] as const) {
         await expect(dialogue.locator(".managed-status")).toContainText(
           "18:40",
         );
+        const queue = dialogue.locator(".managed-waiting");
+        await expect(queue.locator("li > span")).toHaveText([
+          "Запиши итог в отчёт.",
+          previous.text,
+        ]);
+        await expect(
+          queue.locator("li[data-previous] .managed-previous"),
+        ).toHaveCount(1);
+        await dialogue.evaluate(() => document.fonts.ready);
+        if (width === 390) {
+          await dialogue
+            .locator(".managed-composer")
+            .evaluate((composer) =>
+              composer.scrollIntoView({ block: "center" }),
+            );
+        }
+        await expect(queue).toBeInViewport({ ratio: 1 });
         await shot(dialogue, {
           path: info.outputPath(`ade-796-previous-ru-${width}.png`),
           animations: "disabled",
@@ -645,7 +665,7 @@ for (const locale of ["ru", "en"] as const) {
           [
             {
               ...previous,
-              text: "Сравни вывод последнего запуска с отчётом за вчера. Если в журнале есть новые ошибки, выпиши их вместе с номерами строк и укажи, на каком шаге они появились.",
+              text: longPreviousMessage,
             },
           ],
           true,
@@ -995,6 +1015,43 @@ test(
     await list.getByRole("button", { name: "Убрать", exact: true }).click();
     await list.getByRole("button", { name: "Убрать сообщение" }).click();
     await expect(list).toHaveCount(0);
+  },
+);
+
+test(
+  "the terminal shows both removal choices after a long message",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    await open(
+      page,
+      390,
+      "ru",
+      false,
+      false,
+      [
+        {
+          id: "1f799c76-62a4-4bdf-8005-2d18e62a4b01",
+          text: longPreviousMessage,
+          previous: true,
+        },
+      ],
+      true,
+    );
+    const list = page.locator(".previous-messages");
+    await list.locator("summary").click();
+    const remove = list.getByRole("button", { name: "Убрать", exact: true });
+    await remove.click();
+    const cancel = list.getByRole("button", { name: "Отмена" });
+    const confirm = list.getByRole("button", { name: "Убрать сообщение" });
+    await expect(cancel).toBeInViewport({ ratio: 1 });
+    await expect(confirm).toBeInViewport({ ratio: 1 });
+    await expect(cancel).toBeFocused();
+    await expect(remove).toHaveCount(0);
+    await expect(list.getByRole("button", { name: "Скопировать" })).toHaveCount(
+      0,
+    );
+    await cancel.click();
+    await expect(remove).toBeFocused();
   },
 );
 
