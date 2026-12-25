@@ -340,7 +340,7 @@ function EngineItem(props: {
     return (props.models ?? []).filter(
       (model) =>
         model.engine === name &&
-        (startable === undefined || startable.includes(model.name)),
+        (startable === undefined || startable !== undefined),
     );
   };
   const [chosen, choose] = createSignal<string>();
