@@ -33,19 +33,21 @@ run() {
 }
 
 wakes=account_plan::room_wakes::
+terminal=a_wait_for_an_open_conversation_goes_on_when_its_terminal_ends
+duty="$src/supervisor/duty.rs"
 build
-for round in 1 2 3 4 5; do
+for round in 1 2 3; do
   run "head-$round" "$wakes"
 done
 
-perl -pi -e 's/if duty\.is_some\(\) \|\| current\.due_at == episode\.due_at \{/if true {/' \
-  "$src/supervisor/duty.rs"
-grep -q "if true {" "$src/supervisor/duty.rs" || exit 1
-build
-run no-give-up-guard a_plan_saved_while_the_recovery_gives_up_is_heard
+without() {
+  git checkout -q -- "$duty"
+  perl -pi -e "s/\Q$1\E/$2/" "$duty"
+  grep -qF "$2" "$duty" || exit 1
+  build
+  run "$3" "$wakes$terminal"
+}
 
-for file in "${product[@]}"; do
-  git show "$base:$src/$file" > "$src/$file" || exit 1
-done
-build
-run base-product "$wakes"
+without 'let own = closed.contains(&Some(episode.project_id.clone()));' 'let own = true;' \
+  no-project-scope
+without 'let anywhere = closed.contains(&None);' 'let anywhere = false;' no-unowned-terminal
