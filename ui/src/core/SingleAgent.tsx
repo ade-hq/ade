@@ -73,7 +73,7 @@ import { goesOnLine } from "../overview/limit-move";
 import type { Ring } from "../overview/limit-rings";
 import { Card, NoData } from "../overview/parts";
 import { SavedRoleStart } from "./SavedRoleStart";
-import { createWaitingLaunch } from "./waiting-launch";
+import { createWaitingLaunch, lacksModel } from "./waiting-launch";
 import { usePlanRead } from "../accounts/AccountPlanStatus";
 import type { CoreClient } from "../ipc/client";
 import { Dropdown } from "../shell/Dropdown";
@@ -492,11 +492,13 @@ export function SavedSingleAgent(props: {
           <span class="single-agent-row-client">
             <ClientName client={props.role.client}>
               {strings.accounts.clients[props.role.client]}
-              <span class="muted">
-                {" · "}
-                {props.role.local?.model ??
-                  (modelName(props.role.model ?? "") || text.modelDefault)}
-              </span>
+              <Show when={!lacksModel(props.role)}>
+                <span class="muted">
+                  {" · "}
+                  {props.role.local?.model ??
+                    (modelName(props.role.model ?? "") || text.modelDefault)}
+                </span>
+              </Show>
             </ClientName>
           </span>
           <span class="single-agent-idle-state">
@@ -556,14 +558,16 @@ export function AgentIdle(props: {
                     <ClientName client={start().client}>
                       {strings.accounts.clients[start().client]}
                     </ClientName>
-                    <span class="muted">
-                      {" "}
-                      ·{" "}
-                      {props.draft.local[0]()
-                        ? (props.draft.destination[0]()?.model ??
-                          text.local.source)
-                        : modelName(start().model ?? "") || text.modelDefault}
-                    </span>
+                    <Show when={props.draft.local[0]() || !lacksModel(start())}>
+                      <span class="muted">
+                        {" "}
+                        ·{" "}
+                        {props.draft.local[0]()
+                          ? (props.draft.destination[0]()?.model ??
+                            text.local.source)
+                          : modelName(start().model ?? "") || text.modelDefault}
+                      </span>
+                    </Show>
                   </>
                 )}
               </Show>
@@ -1167,7 +1171,27 @@ export function StartForm(props: {
     true,
   );
   /** Only what the server field on the screen has checked can start. */
-  const unchecked = () => !destination() || checked() !== choice.local();
+  const unchecked = () =>
+    !destination() || !choice.local() || checked() !== choice.local();
+  /** The form came back with a destination, which is checked anew. */
+  const [cameBack, setCameBack] = createSignal(
+    untrack(() => Boolean(destination())),
+  );
+  // One that stays mounted while its tab is away comes back as one mounted anew does.
+  createEffect(
+    () => !(props.open && !props.collapsed) && Boolean(destination()),
+    (left) => {
+      if (left) setCameBack(true);
+    },
+  );
+  /** Why the start of such a form is greyed; nothing before the system has answered. */
+  const serverWhy = () => {
+    if (!local() || !cameBack() || !unchecked() || choice.localPending())
+      return undefined;
+    return destination() && choice.local()
+      ? text.local.recheck(text.local.check)
+      : text.local.selection;
+  };
   const starts = createStarts(
     props.controls.accounts,
     props.controls.projectId,
@@ -1444,13 +1468,15 @@ export function StartForm(props: {
         </p>
         <div class="single-agent-fields">
           {/* The way out stands there before the system answers, too. */}
-          <Show when={local() || choice.local()}>
+          <Show when={local() || choice.local() || choice.localPending()}>
             <SettingsSwitch
+              class={local() || choice.local() ? undefined : "local-pending"}
               label={text.local.source}
               checked={local()}
               disabled={busy()}
               onChange={(enabled) => {
                 setDestination(undefined);
+                setCameBack(false);
                 setLocal(enabled);
                 if (enabled) past.setFresh(true);
               }}
@@ -1702,7 +1728,7 @@ export function StartForm(props: {
               (!local() && past.loading()) || naming() ? "true" : undefined
             }
             aria-describedby={
-              blocked() || unnamedWhy() ? ids.reason : undefined
+              blocked() || unnamedWhy() || serverWhy() ? ids.reason : undefined
             }
           >
             <ClientMark client={startClient()} />
@@ -1746,6 +1772,13 @@ export function StartForm(props: {
           >
             <NoAccount client={client()} id={ids.reason} />
           </Show>
+        )}
+      </Show>
+      <Show when={!props.collapsed && serverWhy()}>
+        {(why) => (
+          <p id={ids.reason} class="muted">
+            {why()}
+          </p>
         )}
       </Show>
       <Show when={!local() && !props.collapsed && !blocked() && unnamedWhy()}>

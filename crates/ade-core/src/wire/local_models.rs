@@ -376,6 +376,9 @@ pub struct Engine {
     /// The context in tokens that the running launch serves (local-engines.md 11.5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub served_context: Option<u32>,
+    /// The staged build failed to start in this core and Run skips it (local-engines.md 11.1).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub update_failed: bool,
 }
 
 /// A failure of the package store or the supervisor, or a memory refusal (local-engines.md 11.3).
@@ -478,6 +481,9 @@ pub enum EngineCommand {
         model: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         placement: Option<Placement>,
+        /// Try the staged build that failed to start in this core again (local-engines.md 4).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        retry_failed: bool,
     },
     Stop,
     Rollback,

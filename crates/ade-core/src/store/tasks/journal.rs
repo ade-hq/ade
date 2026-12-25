@@ -759,6 +759,7 @@ pub(in crate::store) fn end_generation(
             )?;
             ("withdrawn", format!("{}: start_failed", work.key), None)
         } else if matches!(work.purpose, TaskPurpose::Work | TaskPurpose::Review)
+            && after != AfterExit::MoveTells
             && matches!(
                 generation.end_reason,
                 Some(EndReason::Exited | EndReason::CoreCrash | EndReason::Reboot)

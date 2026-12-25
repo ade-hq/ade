@@ -3106,7 +3106,8 @@ fn a_dead_move_target_leaves_the_source_and_resume_keeps_its_server_session() {
     server.0.kill().unwrap();
     server.0.wait().unwrap();
     let waits = |bench: &mut Bench, project: &Project, message: &str| {
-        bench.types(project, message);
+        // A resumed client that is still drawing drops keys: Enter goes once it shows the text.
+        bench.presses(project, message, message);
         bench.types(project, "\r");
         bench.until_within(
             SILENT_SERVER_SAID,

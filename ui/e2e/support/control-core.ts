@@ -619,6 +619,7 @@ type WaitingProbe = (action: WaitingAction, id?: string) => void;
 type TerminalProbe = (terminal: Common_Terminal) => void;
 type ProjectProbe = (project: Common_Project) => void;
 type ClientsProbe = (clients: Common_AccountClientInfo[]) => void;
+type AccountProbe = (account: Common_Account) => void;
 
 export type ControlSetup = {
   waiting?: WaitingFixture;
@@ -671,6 +672,7 @@ export type ControlSetup = {
     | "package_unavailable"
     | "wait_over"
     | "local_server"
+    | "no_account"
     | { held: string; account: string }
   )[];
   /** The files of the role's pack: the core answers `agent.handover_pack`. */
@@ -1365,6 +1367,11 @@ function controlBridge(setup: BridgeSetup) {
     setup.clients = clients;
   };
   Object.assign(window, { ADE_CONTROL_CLIENTS: setClients });
+  const publishAccount: AccountProbe = (account) => {
+    setup.accounts = [...(setup.accounts ?? []), account];
+    publish("account.added", { account });
+  };
+  Object.assign(window, { ADE_CONTROL_ACCOUNT: publishAccount });
 
   function answer(id: number, op: string, args: Record<string, unknown>) {
     if (
@@ -1422,9 +1429,21 @@ function controlBridge(setup: BridgeSetup) {
             what: "local_role",
             reason: setup.localModels === "key" ? "local_key" : "local_server",
           });
+        // A case can have the server list other models from here on.
+        if ("ADE_CONTROL_MODELS_GONE" in window)
+          return reply(id, {
+            ...setup.localModels,
+            models: ["other", "another"].map((model) => ({
+              id: model,
+              context: 24000,
+              tools: true,
+            })),
+          });
         return reply(id, setup.localModels);
       case "account.detect":
         if (!setup.clients) break;
+        // A case can leave what the system has outstanding from here on.
+        if ("ADE_CONTROL_HOLD_DETECT" in window) return;
         Object.assign(window, { ADE_CONTROL_DETECTIONS: ++detections });
         return reply(id, {
           clients: setup.clients,
@@ -1546,6 +1565,9 @@ function controlBridge(setup: BridgeSetup) {
         if (!setup.launches) break;
         requests.push({ op, args });
         const launch = setup.launches.shift();
+        // accounts.md 3.1: no account of the client, refused before anything starts.
+        if (launch === "no_account")
+          return refuse(id, "no_account", { client: args.client });
         if (typeof launch === "object")
           return refuse(id, "account_unusable", {
             account_id: launch.account,
@@ -2054,6 +2076,17 @@ export function detectClients(page: Page, clients: Common_AccountClientInfo[]) {
         window as unknown as { ADE_CONTROL_CLIENTS: ClientsProbe }
       ).ADE_CONTROL_CLIENTS(clients),
     clients,
+  );
+}
+
+/** The core publishes an account that was added, as after the accounts panel. */
+export function addAccount(page: Page, account: Common_Account) {
+  return page.evaluate(
+    (account) =>
+      (
+        window as unknown as { ADE_CONTROL_ACCOUNT: AccountProbe }
+      ).ADE_CONTROL_ACCOUNT(account),
+    account,
   );
 }
 

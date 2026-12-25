@@ -8,6 +8,7 @@ import type {
   Common_DialogueUnavailable,
   Common_dialogue_configure_codex_args,
 } from "../ipc/wire.generated";
+import { createChangeEffect } from "../on-change";
 import { createFeed } from "./feed";
 
 /** Items the newest page and each older page ask for at least. */
@@ -297,8 +298,8 @@ export function createDialogue(input: {
   }
 
   // A new client or tab starts over.
-  createEffect(
-    () => ({ client: input.client(), id: input.terminalId() }),
+  createChangeEffect(
+    () => [input.client(), input.terminalId()],
     () => {
       started = true;
       reload();
@@ -306,7 +307,7 @@ export function createDialogue(input: {
   );
   // What grew reads what came after, while the newest blocks are held, and a file
   // that was not yet bound, present or readable is tried again.
-  createEffect(
+  createChangeEffect(
     () => input.grown(),
     () => {
       if (!started) return;
@@ -338,7 +339,7 @@ export function createDialogue(input: {
   // A change of the agent, or events that may have been lost, reads what came
   // after too, and while the owner is on older pages it only looks for a changed
   // session.
-  createEffect(
+  createChangeEffect(
     () => input.nudge(),
     () => {
       if (!started) return;

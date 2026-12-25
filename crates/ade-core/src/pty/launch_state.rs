@@ -72,11 +72,7 @@ impl Launch {
 
     // The caller has admitted the report for the active generation and adapter session.
     pub(super) fn observe(&mut self, report: &ReportArgs, at: i64) -> bool {
-        if report.generation != self.view.generation
-            || report.truncated
-            || self.view.state == ControlLaunchState::BriefRunning
-            || (self.deadline.is_none() && self.view.state == ControlLaunchState::Spawned)
-        {
+        if report.truncated || !self.awaits(report.generation) {
             return false;
         }
         let evidence = match (report.source, report.event.as_deref()) {
@@ -115,12 +111,33 @@ impl Launch {
             }
             _ => return false,
         };
+        self.confirm(evidence, at);
+        true
+    }
+
+    /// OpenCode sends no report: its server's answer that it took the first message of this
+    /// launch is the evidence.
+    pub(super) fn message_taken(&mut self, generation: u64, at: i64) -> bool {
+        if !self.awaits(generation) {
+            return false;
+        }
+        self.confirm("accepted", at);
+        true
+    }
+
+    /// Whether evidence for `generation` still counts: nothing without a prompt.
+    fn awaits(&self, generation: u64) -> bool {
+        generation == self.view.generation
+            && self.view.state != ControlLaunchState::BriefRunning
+            && (self.deadline.is_some() || self.view.state != ControlLaunchState::Spawned)
+    }
+
+    fn confirm(&mut self, evidence: &str, at: i64) {
         self.view.state = ControlLaunchState::BriefRunning;
         self.view.reason = None;
         self.view.evidence = Some(evidence.into());
         self.view.at = timestamp(at);
         self.deadline = None;
-        true
     }
 }
 
@@ -181,6 +198,27 @@ mod tests {
         let view = launch.view(start + Duration::from_secs(31));
         assert_eq!(view.state, ControlLaunchState::BriefRunning);
         assert_eq!(view.evidence.as_deref(), Some("UserPromptSubmit"));
+    }
+
+    #[test]
+    fn an_answer_counts_after_the_bound_and_only_for_the_prompt_of_its_generation() {
+        let clock = Instant::now();
+        let mut launch = Launch::new(2, AccountClient::OpenCode2, true, AT, clock);
+        assert!(!launch.message_taken(1, AT + 1));
+        assert!(launch.expire(clock + REPORT_BOUND));
+        assert!(launch.message_taken(2, AT + 31_000));
+        let view = launch.view(clock + REPORT_BOUND * 2);
+        assert_eq!(view.state, ControlLaunchState::BriefRunning);
+        assert_eq!(view.reason, None);
+        assert_eq!(view.evidence.as_deref(), Some("accepted"));
+        assert_eq!(view.at, timestamp(AT + 31_000));
+        assert!(!launch.message_taken(2, AT + 32_000));
+        let mut no_prompt = Launch::new(2, AccountClient::OpenCode2, false, AT, clock);
+        assert!(!no_prompt.message_taken(2, AT + 1));
+        assert_eq!(
+            no_prompt.view(clock + REPORT_BOUND).state,
+            ControlLaunchState::Spawned
+        );
     }
 
     #[test]

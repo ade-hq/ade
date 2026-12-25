@@ -409,7 +409,8 @@ test("@chromium both rosters name a local role's server and its plain model", as
     accounts: [],
     roles: [
       { ...worker, ...own, session, terminal_id: tab.id, state: "running" },
-      { ...lead, ...own },
+      // The core keeps a waiting role's model with its server alone.
+      { ...lead, ...own, model: null },
     ],
     terminals: [
       {
@@ -434,4 +435,148 @@ test("@chromium both rosters name a local role's server and its plain model", as
       rows.locator(".agent-row-model").filter({ hasText: "ade-local" }),
     ).toHaveCount(0);
   }
+});
+
+test("@chromium the overview names a local PM's server and plain model", async ({
+  page,
+}) => {
+  const tab = terminals.find((item) => item.project_id === teamId)!;
+  const worker = roles.find((item) => item.id === tab.agent!.role_id)!;
+  const own = {
+    client: "open_code2" as const,
+    model: "ade-local/work",
+    effort: null,
+  };
+  const session = { ...tab.agent!.session, client: own.client };
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    accounts: [],
+    roles: [
+      {
+        ...worker,
+        ...own,
+        key: "pm",
+        control: undefined,
+        session,
+        terminal_id: tab.id,
+        state: "running",
+        local: { address: "http://nas:11434/v1", model: "work" },
+      },
+    ],
+    terminals: [
+      {
+        ...tab,
+        agent: { ...tab.agent!, ...own, session },
+        accounts: [],
+      },
+    ],
+  });
+  await page.goto(`/?project=${teamId}`);
+  const card = page.locator(".ov-pm-body");
+  await expect(card.locator(".ov-pm-account")).toHaveText("Ваш сервер моделей");
+  const model = card.locator(".ov-picker-value");
+  await expect(model).toHaveText("OpenCode 2 · work");
+  await expect(model).toHaveAttribute("aria-description", "work");
+});
+
+test("@chromium a local role's replacement is offered again once the server is switched off before a new check", async ({
+  page,
+}) => {
+  const { tab, role } = onOwnServer();
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    accounts: [{ ...accounts[0]!, client: "open_code2", label: "OpenCode 2" }],
+    roles: [role],
+    terminals: [tab],
+    handoverFiles: [],
+    localModels: {
+      minimum: 6044,
+      models: [{ id: "work", context: 24000, tools: true }],
+    },
+    clients: detected,
+  });
+  const form = await replacing(page);
+  const submit = form.locator('button[type="submit"]');
+  await expect(submit).toBeEnabled();
+  const toggle = form.getByRole("switch", { name: "Ваш сервер моделей" });
+  await toggle.click();
+  await form.getByLabel("Адрес сервера").fill("http://nas:11434/v1");
+  await form.getByRole("button", { name: "Проверить сервер" }).click();
+  await expect(
+    form.getByRole("combobox", { name: "Модель", exact: true }),
+  ).toHaveText("work");
+  await expect(submit).toBeEnabled();
+  await form.getByLabel("Адрес сервера").fill("http://nas:11434/v2");
+  await expect(submit).toBeDisabled();
+  await toggle.click();
+  await expect(submit).toBeEnabled();
+});
+
+/** A role on a person's own server that waits for its first start, as the core keeps it. */
+function waitingOnOwnServer() {
+  const lead = roles.find(
+    (item) => item.project_id === teamId && item.key === "lead",
+  )!;
+  return {
+    ...lead,
+    client: "open_code2" as const,
+    model: null,
+    effort: null,
+    local: { address: "http://nas:11434/v1", model: "work" },
+  };
+}
+
+test("@chromium a waiting role on a person's own server starts with no account at all", async ({
+  page,
+}) => {
+  const waiting = waitingOnOwnServer();
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    accounts: [],
+    terminals: [],
+    roles: [waiting],
+    launches: ["started"],
+  });
+  await page.goto(`/?project=${teamId}&tab=agents`);
+  const row = page.locator(".project-body .roster-item");
+  await expect(row.locator(".agent-row-model")).toContainText("work");
+  await expect(row.locator(".saved-role-start")).toHaveCount(0);
+  await row.getByRole("button", { name: /^Запустить/ }).click();
+  const starts = async () =>
+    (await controlRequests(page)).filter((item) => item.op === "agent.start");
+  await expect.poll(async () => (await starts()).length).toBe(1);
+  const [start] = await starts();
+  expect(start!.args).toMatchObject({
+    client: "open_code2",
+    local: waiting.local,
+  });
+  expect(start!.args).not.toHaveProperty("account_id");
+  expect(start!.args).not.toHaveProperty("model");
+});
+
+test("@chromium the one agent waiting on a person's own server names its model", async ({
+  page,
+}) => {
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    accounts: [],
+    terminals: [],
+    roles: [{ ...waitingOnOwnServer(), project_id: singleId, key: "agent" }],
+  });
+  await page.goto(`/?project=${singleId}`);
+  await expect(page.locator(".single-agent-row-client:visible")).toContainText(
+    "work",
+  );
 });

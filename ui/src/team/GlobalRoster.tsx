@@ -46,7 +46,7 @@ import {
   DeafMark,
   UnreadMail,
 } from "../core/RoleTabHeader";
-import { plainModel, rosterModel } from "../core/roster-model";
+import { plainModel, roleModel, rosterModel } from "../core/roster-model";
 import { createWaitingLaunch } from "../core/waiting-launch";
 import {
   ProjectsSourceContext,
@@ -424,7 +424,7 @@ function CoreWaitingRow(props: {
       tone="muted"
       client={launch.pair()?.client}
       model={launch.model()}
-      modelId={plainModel(launch.pair()?.model) ?? null}
+      modelId={roleModel(launch.pair()) ?? null}
       account={account()}
       onCard={onCard()}
       accountMissing={false}

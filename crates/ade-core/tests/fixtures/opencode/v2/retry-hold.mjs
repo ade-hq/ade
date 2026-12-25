@@ -65,7 +65,9 @@ const event = (sessionID, attempt, patch = {}) => ({
   decision: { retry: true, delay: 2000 },
   ...patch,
 });
-const later = (ms) => new Promise((done) => setTimeout(done, ms, "waiting"));
+// Unreferenced, so a wait that lost its race does not keep the script running.
+const later = (ms) =>
+  new Promise((done) => setTimeout(done, ms, "waiting").unref());
 const atOnce = async (asked) => {
   const before = structuredClone(asked);
   assert.equal(
