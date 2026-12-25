@@ -197,7 +197,10 @@ async fn refused(refusal: Refusal, reason: &str) {
                 let settings = json!({"apiKeyHelper": "print-a-key"}).to_string();
                 fs::write(other.home.join("settings.json"), settings).unwrap();
             }
-            Refusal::Start => fs::remove_file(core.root.path().join("bin/codex")).unwrap(),
+            Refusal::Start => {
+                let root = core.root.path();
+                (core.machine).move_program(root.join("bin/codex"), root.join("elsewhere/codex"));
+            }
         }
         gate.open();
         was_beside(seen);
