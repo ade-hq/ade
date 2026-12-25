@@ -2022,6 +2022,8 @@ mod tests {
 
     #[test]
     fn a_v37_role_keeps_its_account_and_has_no_local_destination() {
+        use rusqlite::types::Value;
+
         let root = tempfile::tempdir().unwrap();
         let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
         let paths = platform.paths.as_ref();
@@ -2029,8 +2031,10 @@ mod tests {
         let guard = platform.lifetime.acquire_instance().unwrap();
         let store = Store::open(paths, &guard).unwrap();
         assert_table_rows(&store.connection, 38, &old);
-        let role = store.roles(Some("p"), false).unwrap().remove(0);
-        assert!(role.local.is_none());
+        assert_eq!(
+            profile_rows(&store.connection, "SELECT local FROM roles"),
+            vec![vec![Value::Null]]
+        );
         let backups = assert_migration_backups(&store, &[(37, 38)]);
         assert_stored_rows(&backups[0], 37, &old);
     }
@@ -2410,6 +2414,7 @@ mod tests {
                         Value::Null,
                         Value::Null,
                         Value::Text("off".into()),
+                        Value::Null,
                         Value::Null,
                         Value::Null,
                     ]);
