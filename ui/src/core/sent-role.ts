@@ -73,6 +73,8 @@ export function roleKey(
 
 export function roleRights(key: string, set: Introduced) {
   const implied = key === "pm" || key === "lead" ? key : "worker";
+  if (set === "worker") return { control: { set } };
+  if (set === "lead") return {};
   return set === implied ? {} : { control: { set } };
 }
 

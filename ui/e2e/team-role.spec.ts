@@ -561,7 +561,24 @@ for (const width of [390, 800, 1024, 1200, 1440]) {
       };
       await open(
         page,
-        { roles: pm },
+        {
+          roles: pm,
+          terminals: terminals.map((terminal) =>
+            terminal.id === workerTerminal
+              ? {
+                  ...terminal,
+                  state: "exited",
+                  exit: {
+                    status: { kind: "unknown" },
+                    reason: "spawn_failed",
+                    forced: false,
+                    at: terminal.created_at,
+                  },
+                  agent: { ...terminal.agent!, state: "ended" },
+                }
+              : terminal,
+          ),
+        },
         `&tab=terminals&terminal=${workerTerminal}`,
       );
       const header = page.locator(".project-terminals .role-tab-header");
@@ -580,6 +597,13 @@ for (const width of [390, 800, 1024, 1200, 1440]) {
       await question.getByRole("button", { name: "Отмена" }).click();
       await expect(question).toHaveCount(0);
       await capture("tab-cancelled");
+      await header.getByRole("button", { name: "Ещё действия" }).click();
+      await remove.click();
+      await question.getByRole("button", { name: "Удалить роль" }).click();
+      await expect(header.locator(".role-tab-remove")).toHaveCount(0);
+      await page.getByRole("tab", { name: "Агенты", exact: true }).click();
+      await expect(addPm(page)).toBeVisible();
+      await capture("tab-removed");
     },
   );
 
