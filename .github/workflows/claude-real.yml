@@ -25,6 +25,7 @@ on:
       - crates/ade-core/src/agents/claude/limit_stop.rs
       - crates/ade-core/src/pty/lifecycle/moves.rs
       - crates/ade-core/tests/claude_real.rs
+      - crates/ade-core/tests/fixtures/claude_print_probe.rs
       - crates/ade-core/tests/fixtures/real_client.rs
       - .github/workflows/claude-real.yml
 
