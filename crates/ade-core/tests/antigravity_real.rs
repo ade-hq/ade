@@ -708,7 +708,7 @@ mod turns {
                 "timeout 180 bash -c 'while [ ! -f \"$1\" ]; do sleep 0.05; done' probe {}",
                 path("command")
             )),
-            ("digits", 0 | 1) | ("skip", 0) => {
+            ("digits", 0 | 1) | ("skip" | "back", 0) => {
                 json!({"functionCall": {"name": "ask_question", "args": {
                 "questions": [{"question": QUESTION, "options": ["Left", "Right"],
                     "is_multi_select": false}]}}})
@@ -1249,6 +1249,19 @@ mod turns {
         scene.types("Escape at the question", "\x1b");
         scene.watch("after Escape at the question", 6);
         scene.show("after Escape at the question");
+
+        scene.stopped(3);
+        scene.sends("back");
+        scene.asked("back", 1);
+        scene.watch("a question to go back in", 2);
+        scene.types("the digit 3", "3");
+        scene.watch("the field for own words", 1);
+        scene.types("Escape in the field", "\x1b");
+        scene.watch("after Escape in the field", 2);
+        scene.show("after Escape in the field");
+        scene.types("the digit 1 after it", "1");
+        scene.watch("after the choice", 6);
+        scene.show("after the choice");
     }
 
     pub(super) fn input() {
