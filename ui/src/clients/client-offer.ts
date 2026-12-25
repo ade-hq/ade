@@ -11,7 +11,8 @@ type Found = Pick<
 >;
 
 /**
- * `needsAccount`: in the list and not selectable, so nobody thinks that adehq lacks the client.
+ * `needsAccount`: in the list, so nobody thinks that adehq lacks the client; only a form whose
+ * answer can wait for an account lets it be chosen.
  * `none`: this computer cannot start it.
  */
 export type ClientOffer = "open" | "needsAccount" | "none";

@@ -233,9 +233,15 @@ function AgentRow(props: {
       >
         <ClientName client={props.pick.client}>
           <span>
-            {`${strings.accounts.clients[props.pick.client]}, ${
-              modelName(props.pick.model.trim()) || text.modelDefault
-            }, ${accountLabel()}`}
+            {[
+              strings.accounts.clients[props.pick.client],
+              modelName(props.pick.model.trim()) ||
+                // ADE-817: OpenCode has no default to speak of.
+                (props.pick.client === "open_code2" ? "" : text.modelDefault),
+              accountLabel(),
+            ]
+              .filter(Boolean)
+              .join(", ")}
           </span>
         </ClientName>
       </span>
@@ -274,7 +280,7 @@ function AgentRow(props: {
             id={ids.client}
             label={text.client}
             value={props.pick.client}
-            options={props.choice.options(props.pick.client)}
+            options={props.choice.options(props.pick.client, true)}
             onChange={(client) =>
               props.onPick({ client, account: "", model: "", effort: "" })
             }

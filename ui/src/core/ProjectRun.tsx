@@ -19,6 +19,7 @@ import type {
   Projects_run_binding as Binding,
   Projects_run_result as Run,
 } from "../ipc/wire.generated";
+import { createChangeEffect } from "../on-change";
 import { PlayIcon, TerminalIcon } from "../shell/icons";
 import { language, strings } from "../strings";
 import { ErrorMessage, createAction, createAnswerView } from "./parts";
@@ -46,7 +47,7 @@ export function createProjectRun(
   const bindAction = createAction(core);
   const [bindFeedback, setBindFeedback] = createSignal<"sent" | "no_agent">();
   let bindRequest: ReturnType<typeof prepareOperation<"mail.send">> | undefined;
-  createEffect(
+  createChangeEffect(
     () => state()?.binding?.revision,
     () => {
       bindAction.abandon();
@@ -344,7 +345,7 @@ export function ProjectRunButton(props: {
   let control: HTMLDivElement | undefined;
   let runButton: HTMLButtonElement | undefined;
   let hintPanel: HTMLDivElement | undefined;
-  createEffect(unbound, () => {
+  createChangeEffect(unbound, () => {
     setHint(false);
   });
   createEffect(
@@ -725,7 +726,7 @@ export function ProjectRunSettings(props: { run: Controller }) {
   const [command, setCommand] = createSignal("");
   const [checkout, setCheckout] = createSignal("");
   const titleId = createUniqueId();
-  createEffect(
+  createChangeEffect(
     () => binding()?.revision,
     () => {
       setLabel(binding()?.label ?? "");

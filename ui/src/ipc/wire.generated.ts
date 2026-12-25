@@ -5718,6 +5718,7 @@ export type Local_models_engine = {
   transition?: "starting" | "stopping" | "rolling_back";
   model?: string;
   served_context?: number;
+  update_failed?: boolean;
 };
 
 export type Local_models_device = {
@@ -5780,6 +5781,7 @@ export type Local_models_engine_command =
       kind: "start";
       model: string;
       placement?: Local_models_placement;
+      retry_failed?: boolean;
     }
   | {
       kind: "stop";

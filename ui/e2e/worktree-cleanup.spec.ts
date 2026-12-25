@@ -1057,6 +1057,44 @@ test.describe("The cleanup of task folders", () => {
     ]);
   });
 
+  // ADE-823. An update of a folder is not a new removal.
+  test(
+    "keeps the older removals through an update of a folder (ADE-823)",
+    { tag: "@chromium" },
+    async ({ page }) => {
+      await open(page, "en", (setup) => {
+        setup.log.push(
+          past(5, "old-search", { kind: "owner" }, {}),
+          past(6, "old-theme", { kind: "owner" }, {}),
+        );
+      });
+      const history = block(page).locator(".wt-cleanup-history");
+      const rows = history.getByRole("listitem");
+      await history.getByText(say.history).click();
+      await expect(rows).toHaveCount(5);
+      await button(history, say.more).click();
+      await expect(rows).toHaveCount(6);
+
+      // A pin updates the folder; the list of folders stays the same.
+      await ownRow(page, "card-form")
+        .getByRole("checkbox", { name: say.pin })
+        .click();
+      await expect(ownRow(page, "card-form")).toContainText(say.pinned);
+      // The answer to a new read of the history would be drawn by now.
+      await page.waitForTimeout(300);
+      await expect(rows).toHaveCount(6);
+
+      // A new removal reads the first page again.
+      await page.evaluate(
+        (entry) => (window as unknown as Bridge).ADE_REMOVAL(entry),
+        past(0, "mail-receipts", { kind: "automatic" }, {}),
+      );
+      await expect(rows).toHaveCount(5);
+      await expect(rows.first()).toContainText("mail-receipts");
+      await expect(button(history, say.more)).toBeVisible();
+    },
+  );
+
   test("is not there where the core has no cleanup", async ({ page }) => {
     await open(page, "en", (setup) => {
       setup.offered = false;

@@ -66,6 +66,49 @@ export function takeRosterTarget(projectId: string): string | null {
     : null;
 }
 
+/** What makes the page the person's own. A scroll is not one: the page scrolls too. */
+const acts = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+/** The rows are settled: none awaits an answer, and the list kept its size this long. */
+const settledMs = 1000;
+
+/**
+ * ADE-809: the rows grow as their answers come, and one above pushes the shown
+ * role off the screen. It is brought back until the rows have settled or the page
+ * goes, and no longer once the person scrolls, presses a key or clicks. Only the
+ * page moves, never the focus. Not left to scroll anchoring, which not every
+ * WebKit has.
+ */
+export function keepShown(row: HTMLElement, selector: string): () => void {
+  const list = row.closest<HTMLElement>(".roster");
+  if (!list) return () => {};
+  let wait = 0;
+  const stop = () => {
+    clearTimeout(wait);
+    sizes.disconnect();
+    delete list.dataset.keeping;
+    for (const act of acts) removeEventListener(act, stop, true);
+  };
+  const settle = () => {
+    clearTimeout(wait);
+    wait = window.setTimeout(() => {
+      if (list.querySelector("[data-settling]")) settle();
+      else stop();
+    }, settledMs);
+  };
+  const sizes = new ResizeObserver(() => {
+    // Looked for again: as a row becomes a card, the card takes its place.
+    const shown = list.querySelector<HTMLElement>(selector);
+    if (!shown || !isRendered(shown)) return stop();
+    shown.scrollIntoView({ block: "nearest" });
+    settle();
+  });
+  list.dataset.keeping = "";
+  for (const act of acts)
+    addEventListener(act, stop, { capture: true, passive: true });
+  sizes.observe(list);
+  return stop;
+}
+
 /**
  * Shows the role the address named on the project's «Агенты». With a core
  * the tab is the core's roster: focus goes to the role's row once it is on
@@ -99,6 +142,7 @@ export function showRosterTarget(
     },
     (found) => {
       if (!found || shown) return;
+      let release: (() => void) | undefined;
       // After the frame's other effects, the page's title focus among them.
       const frame = requestAnimationFrame(() => {
         const row = document.querySelector<HTMLElement>(found);
@@ -106,6 +150,7 @@ export function showRosterTarget(
         shown = true;
         row.scrollIntoView({ block: "center" });
         row.focus({ preventScroll: true });
+        release = keepShown(row, found);
         // The app puts an opened project's scroll back in a frame of its own
         // (App.tsx), which can come after this one: on a phone that took the
         // role off the screen again. The frame after it brings it back.
@@ -114,7 +159,10 @@ export function showRosterTarget(
             row.scrollIntoView({ block: "center" });
         });
       });
-      return () => cancelAnimationFrame(frame);
+      return () => {
+        cancelAnimationFrame(frame);
+        release?.();
+      };
     },
   );
 }

@@ -13,6 +13,7 @@ import type { CoreActions, Worktree } from "../data/projects-source";
 import { folderName, lastSegment } from "../format";
 import { CoreError, type CoreClient } from "../ipc/client";
 import type { Worktrees_CleanupLogEntry } from "../ipc/wire.generated";
+import { createChangeEffect } from "../on-change";
 import { ChevronDown } from "../shell/icons";
 import { language, strings } from "../strings";
 import { terminalName } from "../terminal/agents";
@@ -580,13 +581,13 @@ function History(props: {
       ]);
       setNext(page.next);
     }, "shown");
-  createEffect(
+  createChangeEffect(
     () => {
       const client = open() ? props.core.terminalClient() : undefined;
-      return client ? { client, version: props.version } : null;
+      return client ? ([client, props.version] as const) : null;
     },
     (source) => {
-      if (source) void read(source.client, null);
+      if (source) void read(source[0], null);
     },
   );
   const facts = (entry: Worktrees_CleanupLogEntry) =>

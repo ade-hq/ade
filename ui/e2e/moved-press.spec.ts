@@ -282,3 +282,375 @@ test("a moved press may still copy", both, async ({ page }) => {
     true,
   ]);
 });
+
+// ADE-770: the same for a finger, whose click the browser gives to whatever stands under it by
+// then. Chromium alone: Playwright's WebKit can hold a finger down but gives it no click, not even
+// on a page that stands still, so no case there could be red without the mend.
+test.describe("a finger", { tag: "@chromium" }, () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  type Spot = { x: number; y: number; id: number };
+  type Touch = (
+    type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel",
+    ...touchPoints: (Spot & { radiusX?: number; radiusY?: number })[]
+  ) => Promise<void>;
+
+  /** One below the other, 80 px apart: what `room` adds brings the upper one to the lower one. */
+  const rows =
+    "<style>#stand :is(button, label, p, textarea) { display: block; inline-size: 240px; block-size: 48px; margin: 0 0 32px } #box { overflow: auto; block-size: 300px }</style>";
+  const stop = '<button id="other" type="button" accesskey="g">Stop</button>';
+  const remove = '<button id="other" type="button">Remove</button>';
+  const box = (inside: string) =>
+    `${rows}<div id="box">${inside}<div style="block-size: 900px"></div></div>`;
+  /** Room above, so that a control is still in sight after the box scrolls 80 px. */
+  const above = '<div style="block-size: 100px"></div>';
+
+  async function fingers(page: Page): Promise<Touch> {
+    const session = await page.context().newCDPSession(page);
+    return async (type, ...touchPoints) => {
+      await session.send("Input.dispatchTouchEvent", { type, touchPoints });
+    };
+  }
+
+  async function middle(page: Page, selector: string): Promise<Spot> {
+    const found = await page.locator(selector).boundingBox();
+    if (!found) throw new Error("Nothing to press");
+    return {
+      x: Math.round(found.x + found.width / 2),
+      y: Math.round(found.y + found.height / 2),
+      id: 1,
+    };
+  }
+
+  /** A tap's click comes after the lift, and nothing says when none is coming. */
+  const settle = (page: Page) => page.waitForTimeout(300);
+
+  /** Puts a finger on `selector`, lets the page move 80 px or does `meanwhile`, and lifts it. */
+  async function tap(
+    page: Page,
+    selector: string,
+    meanwhile: (touch: Touch, spot: Spot) => Promise<unknown> = () =>
+      room(page, 80),
+  ) {
+    await room(page, 0);
+    const spot = await middle(page, selector);
+    const touch = await fingers(page);
+    await touch("touchStart", spot);
+    await meanwhile(touch, spot);
+    await touch("touchEnd");
+    await settle(page);
+  }
+
+  const still = () => Promise.resolve();
+
+  const scrolled = (page: Page) =>
+    page.evaluate(async () => {
+      document.getElementById("box")!.scrollTop += 80;
+      for (let frame = 0; frame < 2; frame++)
+        await new Promise((done) => requestAnimationFrame(done));
+    });
+
+  const redraw = (page: Page, id: string, html: string) =>
+    page.evaluate(
+      ({ id, html }) => {
+        document.getElementById(id)!.outerHTML = html;
+      },
+      { id, html },
+    );
+
+  test("Stop that slides under it is not pressed", async ({ page }) => {
+    await stand(page, `${rows}${stop}${button}`);
+    await tap(page, "#go");
+    expect(await clicks(page)).toEqual(["go"]);
+  });
+
+  test("Remove that a scroll of the page brings under it is not pressed", async ({
+    page,
+  }) => {
+    await stand(page, box(`${above}${button}${remove}`));
+    await tap(page, "#go", () => scrolled(page));
+    expect(await clicks(page)).toEqual(["go"]);
+  });
+
+  test("a finger that drifted a little still presses what it came down on", async ({
+    page,
+  }) => {
+    await stand(page, `${rows}${stop}${button}`);
+    await tap(page, "#go", async (touch, spot) => {
+      await touch("touchMove", { ...spot, x: spot.x + 10 });
+      await room(page, 80);
+    });
+    expect(await clicks(page)).toEqual(["go"]);
+  });
+
+  const gone: {
+    name: string;
+    html: string;
+    meanwhile: (page: Page) => Promise<unknown>;
+  }[] = [
+    {
+      name: "was drawn anew, the same",
+      html: button,
+      meanwhile: (page) =>
+        redraw(page, "go", '<button id="new" type="button">Start</button>'),
+    },
+    {
+      name: "gave its place to Stop",
+      html: button,
+      meanwhile: (page) => redraw(page, "go", stop),
+    },
+    {
+      name: "is locked, with Stop under the finger",
+      html: `${rows}${stop}${button}`,
+      meanwhile: async (page) => {
+        await page
+          .locator("#go")
+          .evaluate((go) => go.setAttribute("disabled", ""));
+        await room(page, 80);
+      },
+    },
+    {
+      name: "was scrolled out of sight, with Remove under the finger",
+      html: box(`${button}${remove}`),
+      meanwhile: scrolled,
+    },
+    {
+      name: "is under a dialog with a button",
+      html: button,
+      meanwhile: (page) =>
+        page.evaluate(() => {
+          const dialog = document.createElement("dialog");
+          dialog.style.cssText =
+            "margin: 0; padding: 0; max-inline-size: none; max-block-size: none";
+          dialog.innerHTML =
+            '<button id="other" type="button" style="inline-size: 100vw; block-size: 100vh">Stop</button>';
+          document.getElementById("stand")!.append(dialog);
+          dialog.showModal();
+        }),
+    },
+  ];
+
+  for (const { name, html, meanwhile } of gone)
+    test(`no press at all when the control ${name}`, async ({ page }) => {
+      await stand(page, html);
+      // The measure: this finger does press.
+      await tap(page, "#go", still);
+      expect(await clicks(page)).toEqual(["go"]);
+      await tap(page, "#go", () => meanwhile(page));
+      expect(await clicks(page)).toEqual([]);
+    });
+
+  test("no press for a control that came under a finger on nothing", async ({
+    page,
+  }) => {
+    await stand(page, `${rows}${stop}<p id="text">Nothing to press</p>`);
+    await tap(page, "#text", still);
+    expect(await clicks(page)).toEqual(["text"]);
+    await tap(page, "#text");
+    expect(await clicks(page)).toEqual([]);
+  });
+
+  test("a label presses its box once", async ({ page }) => {
+    await stand(
+      page,
+      `${rows}${stop}<label id="go"><input type="checkbox" /> Keep</label>`,
+    );
+    const kept = page.locator("#stand input");
+    // The label's click, and the one it gives its box.
+    await tap(page, "#go");
+    expect(await clicks(page)).toEqual(["go", "go"]);
+    await expect(kept).toBeChecked();
+    await tap(page, "#go", still);
+    expect(await clicks(page)).toEqual(["go", "go"]);
+    await expect(kept).not.toBeChecked();
+  });
+
+  test("the keyboard, a screen reader and the page's code press what they name", async ({
+    page,
+  }) => {
+    await stand(page, `${rows}${stop}${button}`);
+    // Playwright empties a key's letter while a modifier is held, and Chromium looks an access
+    // key up by it: the protocol is asked directly.
+    const session = await page.context().newCDPSession(page);
+    const accessKey = async () => {
+      const key = { modifiers: 1, key: "g", code: "KeyG" };
+      await session.send("Input.dispatchKeyEvent", {
+        ...key,
+        type: "keyDown",
+        unmodifiedText: "g",
+      });
+      await session.send("Input.dispatchKeyEvent", { ...key, type: "keyUp" });
+    };
+    // The measure, before any finger: the key does press.
+    await accessKey();
+    expect(await clicks(page)).toEqual(["other"]);
+    await tap(page, "#go");
+    expect(await clicks(page)).toEqual(["go"]);
+    // A finger whose tap gives no click leaves its record behind.
+    await page
+      .locator("#go")
+      .evaluate((go: HTMLElement) =>
+        go.addEventListener("touchend", (event) => event.preventDefault()),
+      );
+    await tap(page, "#go");
+    expect(await clicks(page)).toEqual([]);
+    await page.locator("#other").press("Enter");
+    expect(await clicks(page)).toEqual(["other"]);
+    await accessKey();
+    expect(await clicks(page)).toEqual(["other"]);
+    await page
+      .locator("#other")
+      .evaluate((other: HTMLElement) => other.click());
+    expect(await clicks(page)).toEqual(["other"]);
+  });
+
+  // A screen reader's activation reaches the page as a mouse's press and click too.
+  test("after a tap without a click, a pen and a mouse at the same place press", async ({
+    page,
+  }) => {
+    await stand(page, `${rows}${stop}${button}`);
+    await tap(page, "#go");
+    expect(await clicks(page)).toEqual(["go"]);
+    await page
+      .locator("#go")
+      .evaluate((go: HTMLElement) =>
+        go.addEventListener("touchend", (event) => event.preventDefault()),
+      );
+    await tap(page, "#go");
+    expect(await clicks(page)).toEqual([]);
+    // Stop now stands where the finger was lifted.
+    const at = await middle(page, "#other");
+    const session = await page.context().newCDPSession(page);
+    for (const type of ["mousePressed", "mouseReleased"] as const)
+      await session.send("Input.dispatchMouseEvent", {
+        type,
+        x: at.x,
+        y: at.y,
+        button: "left",
+        clickCount: 1,
+        pointerType: "pen",
+      });
+    expect(await clicks(page)).toEqual(["other"]);
+    // The finger's record has ended.
+    await page.waitForTimeout(1000);
+    await page.mouse.click(at.x, at.y);
+    expect(await clicks(page)).toEqual(["other"]);
+  });
+
+  // Chromium clicks where a finger came down. WebKitGTK clicks where it was lifted, as a mouse
+  // does (by its source): here `touchend` takes Chromium's click away and the mouse makes that one.
+  test("a finger that drifted onto the button beside does not press it", async ({
+    page,
+  }) => {
+    await stand(
+      page,
+      `<style>#stand button { display: block; inline-size: 240px; block-size: 48px; margin: 0 }</style>${stop}${button}`,
+    );
+    const drift = async () => {
+      await room(page, 0);
+      const top = (await page.locator("#go").boundingBox())!.y;
+      const spot = {
+        ...(await middle(page, "#go")),
+        y: Math.round(top) + 14,
+      };
+      const touch = await fingers(page);
+      await touch("touchStart", spot);
+      // Where it came down is still on Start, and where it is lifted is on Stop.
+      await room(page, 10);
+      await touch("touchMove", { ...spot, y: spot.y - 10 });
+      await touch("touchEnd");
+      await settle(page);
+      return { x: spot.x, y: spot.y - 10 };
+    };
+    await drift();
+    expect(await clicks(page)).toEqual(["go"]);
+    await page
+      .locator("#go")
+      .evaluate((go: HTMLElement) =>
+        go.addEventListener("touchend", (event) => event.preventDefault()),
+      );
+    const lifted = await drift();
+    await page.mouse.click(lifted.x, lifted.y);
+    expect(await clicks(page)).toEqual(["go"]);
+  });
+
+  test("a tap on a redrawn row, or beside every control, stays the browser's", async ({
+    page,
+  }) => {
+    const row = (id: string) => `<textarea id="${id}">adehq</textarea>`;
+    await stand(page, `${rows}${button}${row("row")}`);
+    await tap(page, "#go");
+    expect(await clicks(page)).toEqual(["go"]);
+    await tap(page, "#row", () => redraw(page, "row", row("new")));
+    expect(await clicks(page)).toEqual(["new"]);
+    await expect(page.locator("#new")).toBeFocused();
+    await tap(page, "#go", () =>
+      page.locator("#go").evaluate((go) => go.remove()),
+    );
+    // The text field has moved up into its place.
+    expect(await clicks(page)).toEqual(["new"]);
+  });
+
+  test("the browser's help for a near miss stays on a still page", async ({
+    page,
+  }) => {
+    await stand(page, `${rows}${stop}${button}`);
+    await tap(page, "#go");
+    expect(await clicks(page)).toEqual(["go"]);
+    await room(page, 0);
+    const spot = await middle(page, "#go");
+    const left = (await page.locator("#go").boundingBox())!.x;
+    const touch = await fingers(page);
+    // Just beside the button, with the width of a finger's end.
+    await touch("touchStart", {
+      ...spot,
+      x: Math.round(left) - 4,
+      radiusX: 20,
+      radiusY: 20,
+    });
+    await touch("touchEnd");
+    await settle(page);
+    expect(await clicks(page)).toEqual(["go"]);
+  });
+
+  test("a finger that scrolls presses nothing", async ({ page }) => {
+    await stand(page, box(`${above}${button}${remove}`));
+    await tap(page, "#go", () => scrolled(page));
+    expect(await clicks(page)).toEqual(["go"]);
+    await page.locator("#box").evaluate((list) => (list.scrollTop = 0));
+    await tap(page, "#go", async (touch, spot) => {
+      for (let step = 1; step <= 6; step++)
+        await touch("touchMove", { ...spot, y: spot.y - step * 15 });
+    });
+    expect(await clicks(page)).toEqual([]);
+  });
+
+  // Headless Linux Chromium clicks after a long press and Android does not; there a browser takes
+  // the finger for itself, which `touchCancel` does here.
+  test("a finger that the browser takes for itself presses nothing", async ({
+    page,
+  }) => {
+    await stand(page, `${rows}${stop}${button}`);
+    await tap(page, "#go");
+    expect(await clicks(page)).toEqual(["go"]);
+    await room(page, 0);
+    const touch = await fingers(page);
+    await touch("touchStart", await middle(page, "#go"));
+    await room(page, 80);
+    await touch("touchCancel");
+    await settle(page);
+    expect(await clicks(page)).toEqual([]);
+  });
+
+  test("two fingers press nothing", async ({ page }) => {
+    await stand(page, `${rows}${stop}${button}`);
+    await tap(page, "#go");
+    expect(await clicks(page)).toEqual(["go"]);
+    await tap(page, "#go", async (touch, spot) => {
+      const second = { ...(await middle(page, "#other")), id: 2 };
+      await touch("touchMove", spot, second);
+      await room(page, 80);
+    });
+    expect(await clicks(page)).toEqual([]);
+  });
+});

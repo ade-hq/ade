@@ -518,7 +518,10 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
     "the dialogue panel or its toggle",
     () =>
       visible(".role-view-dialogue:not([hidden])") ??
-      visible(".role-views button:nth-of-type(2)"),
+      visible(".role-views button:nth-of-type(2)") ??
+      (!document.querySelector(".role-views")
+        ? visible(".terminal-head[data-compact] .role-tab-dialog")
+        : null),
   );
   if (dialogue instanceof HTMLButtonElement) dialogue.click();
   const dialogueMessage =

@@ -241,6 +241,8 @@ type LiveRoleFormProps = {
   fixedName?: string;
   submitLabel?: string;
   submitDisabled?: boolean;
+  /** The line that says why the button is off. */
+  submitDescribedBy?: string;
   /** Kept by the caller around the form; without it they go with the form. */
   identity?: { area: Signal<RoleArea>; name: Signal<string> };
   children: JSX.Element;
@@ -326,6 +328,7 @@ function LiveRoleForm(props: LiveRoleFormProps) {
           type="submit"
           class="team-confirm"
           disabled={props.busy || props.submitDisabled}
+          aria-describedby={props.submitDescribedBy}
         >
           {props.submitLabel ?? strings.team.roster.live.startShort}
         </button>

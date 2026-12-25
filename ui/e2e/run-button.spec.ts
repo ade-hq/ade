@@ -59,6 +59,10 @@ declare global {
   interface Window {
     adeRunFixture: {
       display: (delivery?: Delivery | "success", active?: boolean) => void;
+      /** Another writer saves the run's settings. */
+      save: (changed: Partial<Projects_run_binding>) => void;
+      /** A finished run of a project that still has no command. */
+      runWithoutBinding: () => void;
       starts: unknown[];
       stops: unknown[];
       mail: Args<"mail.send">[];
@@ -192,6 +196,25 @@ function bridge(setup: Setup) {
               recipient: setup.binding.bound_by,
             }
           : null;
+      update();
+    },
+    save(changed) {
+      snapshot.binding = { ...setup.binding, ...changed };
+      update();
+    },
+    runWithoutBinding() {
+      snapshot.binding = null;
+      snapshot.run = {
+        id: "01a254bc-f780-7002-8001-000000000901",
+        terminal_id: setup.terminalIds[1],
+        state: "succeeded",
+        exit_code: 0,
+        signal: null,
+        start_error: null,
+        finished_at: setup.binding.bound_at + 12000,
+        delivery: "none",
+        recipient: setup.binding.bound_by,
+      };
       update();
     },
     starts: [],
@@ -930,6 +953,122 @@ for (const locale of ["ru", "en"] as const) {
         ).toBe(true);
       },
     );
+
+  // ADE-823. Every event of the project reads the run again, and the answer is
+  // a new object each time: what did not change in it must not act.
+  if (ru)
+    test(
+      "typed run settings stay through an event of the project (ADE-823)",
+      { tag: "@chromium" },
+      async ({ page }) => {
+        await addCoreBridge(page, bridge, {
+          project,
+          binding,
+          locale,
+          roles,
+          terminalIds,
+        });
+        await page.goto(`/?project=${projectId}&tab=settings`);
+        await page.evaluate(() => window.adeRunFixture.display());
+        const settings = page.locator(".project-run-settings");
+        const name = settings.locator("input");
+        const command = settings.locator("textarea");
+        await expect(name).toHaveValue(label);
+        await expect(command).toHaveValue(binding.command);
+        await name.fill("Мой набор");
+        await command.fill("bun run half");
+
+        // The same saved revision, with a finished run beside it: its output
+        // link shows that the page has drawn the new read.
+        await page.evaluate(() => window.adeRunFixture.display("success"));
+        await expect(
+          page.locator(".run-control").getByRole("link", { name: outputName }),
+        ).toBeVisible();
+        await expect(name).toHaveValue("Мой набор");
+        await expect(command).toHaveValue("bun run half");
+
+        await page.evaluate(() =>
+          window.adeRunFixture.save({
+            revision: "01a254bc-f780-7009-8001-82000000001a",
+            label: "Тесты",
+            command: "bun test",
+          }),
+        );
+        await expect(name).toHaveValue("Тесты");
+        await expect(command).toHaveValue("bun test");
+      },
+    );
+
+  if (ru)
+    test(
+      "a sent request stays sent through an event of the project (ADE-823)",
+      { tag: "@chromium" },
+      async ({ page }) => {
+        await addCoreBridge(page, bridge, {
+          project,
+          binding,
+          locale,
+          roles,
+          terminalIds,
+        });
+        await page.goto(`/?project=${projectId}`);
+        const control = page.locator(".run-control");
+        const unbound = control.getByRole("button", { name: run });
+        const tooltip = page.locator(".project-head-main .run-tooltip");
+        const askAgent = tooltip.getByRole("button", { name: ask });
+        const answer = tooltip.locator('[role="status"]');
+        const sent = () =>
+          page.evaluate(() => window.adeRunFixture.mail.length);
+        await unbound.hover();
+        await askAgent.click();
+        await expect(answer).toHaveText("Запрос отправлен.");
+        await expect.poll(sent).toBe(1);
+
+        await page.evaluate(() => window.adeRunFixture.runWithoutBinding());
+        await expect(
+          control.getByRole("link", { name: outputName }),
+        ).toBeVisible();
+        await expect(answer).toHaveText("Запрос отправлен.");
+        await unbound.hover();
+        await expect(askAgent).toBeDisabled();
+        await askAgent.click({ force: true });
+        expect(await sent()).toBe(1);
+      },
+    );
+
+  if (ru)
+    test.describe("a phone's run hint", () => {
+      test.use({
+        viewport: { width: 390, height: 844 },
+        isMobile: true,
+        hasTouch: true,
+      });
+
+      test(
+        "a tapped hint stays open through an event of the project (ADE-823)",
+        { tag: "@webkit" },
+        async ({ page }) => {
+          await addCoreBridge(page, bridge, {
+            project,
+            binding,
+            locale,
+            roles,
+            terminalIds,
+          });
+          await page.goto(`/?project=${projectId}`);
+          const control = page.locator(".run-control");
+          const tooltip = page.locator(".project-head-main .run-tooltip");
+          await control.getByRole("button", { name: run }).tap({ force: true });
+          await expect(tooltip).toHaveAttribute("data-open", "true");
+
+          await page.evaluate(() => window.adeRunFixture.runWithoutBinding());
+          await expect(
+            control.getByRole("link", { name: outputName }),
+          ).toBeVisible();
+          await expect(tooltip).toHaveAttribute("data-open", "true");
+        },
+      );
+    });
 
   test.describe(`project Run touch in ${locale}`, () => {
     test.use({
