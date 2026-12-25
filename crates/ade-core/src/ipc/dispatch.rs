@@ -543,7 +543,7 @@ impl Service {
             && principal.kind == PrincipalKind::Owner
             && principal.via == crate::wire::common::AuthScheme::Peer
             && call.features.window_close;
-        let (_exclusive, active) = if window_turn {
+        let (turn, active) = if window_turn {
             let turn = tokio::runtime::Handle::current().block_on(self.window_close_turn());
             (Some(turn), None)
         } else {
@@ -567,6 +567,9 @@ impl Service {
             request,
             &mut effects,
         );
+        // A close's turn ends here, before its answer goes out: the owner's next request runs
+        // beside this one and has to find the turn over.
+        let active = active.or_else(|| turn.and_then(|turn| turn.done()));
         if let Caller::Role {
             terminal_id,
             generation,
