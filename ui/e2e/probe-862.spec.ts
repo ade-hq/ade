@@ -68,3 +68,32 @@ for (const language of ["ru", "en"] as const) {
     }
   }
 }
+
+// A press that both consents and approves: the toast and the note together.
+for (const [width, height] of [
+  [390, 844],
+  [1440, 900],
+] as const) {
+  test(`probe-862 consent ru ${width}`, async ({ page }) => {
+    const approval = eachReason().overage_account;
+    await page.setViewportSize({ width, height });
+    await addControlCore(page, {
+      available: true,
+      approvals: [approval],
+      sessions: [],
+      consents: [],
+      letters: { [approval.id]: "woken" },
+    });
+    await page.goto(`/?project=${teamId}`);
+    const item = page.locator(`[data-approval="${approval.id}"]`);
+    await item.locator(".approval-row").click();
+    await item
+      .getByRole("button", { name: "Разрешать в этом проекте" })
+      .click();
+    await expect(page.locator(".approval-kept")).toHaveCount(1);
+    await page.locator(".approval-kept").scrollIntoViewIfNeeded();
+    await page.screenshot({
+      path: `artifacts/probe-862/consent-ru-${width}.png`,
+    });
+  });
+}
