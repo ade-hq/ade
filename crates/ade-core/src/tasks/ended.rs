@@ -304,7 +304,7 @@ impl Look<'_> {
         Ok(Stop {
             until: until.map(timestamp),
             goes_on: by_core,
-            wait_over: decides.is_some_and(|bound| bound <= self.at),
+            wait_over: decides.is_some_and(|bound| bound <= self.at) && self.at < 0,
             ..Stop::new(
                 TaskWorkerEndedReason::AtLimit,
                 TaskWorkerEndedEvidence::AdapterState,
