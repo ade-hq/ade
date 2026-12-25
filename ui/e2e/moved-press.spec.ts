@@ -302,6 +302,8 @@ test.describe("a finger", { tag: "@chromium" }, () => {
   const remove = '<button id="other" type="button">Remove</button>';
   const box = (inside: string) =>
     `${rows}<div id="box">${inside}<div style="block-size: 900px"></div></div>`;
+  /** Room above, so that a control is still in sight after the box scrolls 80 px. */
+  const above = '<div style="block-size: 100px"></div>';
 
   async function fingers(page: Page): Promise<Touch> {
     const session = await page.context().newCDPSession(page);
@@ -365,7 +367,7 @@ test.describe("a finger", { tag: "@chromium" }, () => {
   test("Remove that a scroll of the page brings under it is not pressed", async ({
     page,
   }) => {
-    await stand(page, box(`${button}${remove}`));
+    await stand(page, box(`${above}${button}${remove}`));
     await tap(page, "#go", () => scrolled(page));
     expect(await clicks(page)).toEqual(["go"]);
   });
@@ -406,6 +408,11 @@ test.describe("a finger", { tag: "@chromium" }, () => {
           .evaluate((go) => go.setAttribute("disabled", ""));
         await room(page, 80);
       },
+    },
+    {
+      name: "was scrolled out of sight, with Remove under the finger",
+      html: box(`${button}${remove}`),
+      meanwhile: scrolled,
     },
     {
       name: "is under a dialog with a button",
@@ -462,6 +469,21 @@ test.describe("a finger", { tag: "@chromium" }, () => {
     page,
   }) => {
     await stand(page, `${rows}${stop}${button}`);
+    // Playwright empties a key's letter while a modifier is held, and Chromium looks an access
+    // key up by it: the protocol is asked directly.
+    const session = await page.context().newCDPSession(page);
+    const accessKey = async () => {
+      const key = { modifiers: 1, key: "g", code: "KeyG" };
+      await session.send("Input.dispatchKeyEvent", {
+        ...key,
+        type: "keyDown",
+        unmodifiedText: "g",
+      });
+      await session.send("Input.dispatchKeyEvent", { ...key, type: "keyUp" });
+    };
+    // The measure, before any finger: the key does press.
+    await accessKey();
+    expect(await clicks(page)).toEqual(["other"]);
     await tap(page, "#go");
     expect(await clicks(page)).toEqual(["go"]);
     // A finger whose tap gives no click leaves its record behind.
@@ -474,8 +496,12 @@ test.describe("a finger", { tag: "@chromium" }, () => {
     expect(await clicks(page)).toEqual([]);
     await page.locator("#other").press("Enter");
     expect(await clicks(page)).toEqual(["other"]);
-    // Chromium's simulated click: an access key and a screen reader's activation both send it.
-    await page.keyboard.press("Alt+g");
+    await accessKey();
+    expect(await clicks(page)).toEqual(["other"]);
+    // A screen reader's activation reaches the page as a mouse's press and click. Stop now stands
+    // where the finger was lifted, so this one lands there.
+    await page.waitForTimeout(500);
+    await page.locator("#other").click();
     expect(await clicks(page)).toEqual(["other"]);
     await page
       .locator("#other")
@@ -523,7 +549,7 @@ test.describe("a finger", { tag: "@chromium" }, () => {
   });
 
   test("a finger that scrolls presses nothing", async ({ page }) => {
-    await stand(page, box(`${button}${remove}`));
+    await stand(page, box(`${above}${button}${remove}`));
     await tap(page, "#go", () => scrolled(page));
     expect(await clicks(page)).toEqual(["go"]);
     await page.locator("#box").evaluate((list) => (list.scrollTop = 0));

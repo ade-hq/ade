@@ -9,6 +9,8 @@ const LEFT_PX = 4;
  * (`max_touch_move_in_pixels_for_click_` in its gesture_configuration.h).
  */
 const TRAVEL_PX = 15;
+/** A finger's click can come this long after the finger is lifted, as in press.ts. */
+const CLICK_WAIT_MS = 400;
 
 const controls =
   'button, a[href], summary, label, input[type="checkbox"], input[type="radio"], [role="option"], [role="tab"], [role="switch"]';
@@ -40,8 +42,8 @@ interface Finger extends Point {
   /** What it came down on, and the press of its control, if it came down on one. */
   on: Element;
   press: Press | undefined;
-  /** Where it was lifted. A click before that is not its own. */
-  lifted?: Point;
+  /** Where and when it was lifted. A click before that is not its own. */
+  lifted?: MouseEvent;
 }
 
 interface Press {
@@ -90,12 +92,14 @@ function fingerOf(event: PointerEvent): Finger | undefined {
 }
 
 /** Whether the click is the lifted finger's: not the keyboard's, a screen reader's or the page's. */
-function isFingers(event: MouseEvent, lifted: Point): boolean {
+function isFingers(event: MouseEvent, lifted: MouseEvent): boolean {
   if (!event.isTrusted) return false;
-  // An engine that sends a mouse's click after a tap puts it where the finger was lifted.
+  if ((event as Partial<PointerEvent>).pointerType === "touch") return true;
+  // An engine that sends a mouse's click after a tap does so at once, where the finger was lifted.
+  // A later one there is a mouse's or a screen reader's, after a tap that gave no click.
   return (
-    (event as Partial<PointerEvent>).pointerType === "touch" ||
-    apart(event, lifted) <= LEFT_PX
+    apart(event, lifted) <= LEFT_PX &&
+    event.timeStamp - lifted.timeStamp <= CLICK_WAIT_MS
   );
 }
 
