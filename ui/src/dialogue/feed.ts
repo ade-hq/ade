@@ -51,8 +51,49 @@ export type CompactionBlock = Base & {
   text: string;
   truncated: boolean;
 };
+/** A text of the client's own stood here; only which one it was is known. */
+export type NoticeBlock = Base & {
+  kind: "notice";
+  notice: Extract<Item, { kind: "notice" }>["notice"];
+};
 export type Block =
-  MessageBlock | ToolBlock | ResultBlock | ErrorBlock | CompactionBlock;
+  | MessageBlock
+  | ToolBlock
+  | ResultBlock
+  | ErrorBlock
+  | CompactionBlock
+  | NoticeBlock;
+
+/** What the line of a notice says: how many it stands for, and the last one's time. */
+export interface NoticeRow {
+  count: number;
+  at: string | undefined;
+}
+
+/**
+ * Several of the same notice in a row are one line with their number (adapters.md
+ * 13.5). The first of the row stands for it, so the line stays in its place while
+ * the number grows; those after it count 0.
+ */
+export function noticeRows(
+  blocks: readonly Block[],
+): ReadonlyMap<Block, NoticeRow> {
+  const rows = new Map<Block, NoticeRow>();
+  let open: { notice: NoticeBlock["notice"]; row: NoticeRow } | undefined;
+  for (const block of blocks) {
+    if (block.kind !== "notice") {
+      open = undefined;
+    } else if (open?.notice === block.notice) {
+      open.row.count += 1;
+      open.row.at = block.at;
+      rows.set(block, { count: 0, at: block.at });
+    } else {
+      open = { notice: block.notice, row: { count: 1, at: block.at } };
+      rows.set(block, open.row);
+    }
+  }
+  return rows;
+}
 
 /** How a change happened, for the view's scroll. */
 export type Change = { kind: "reset" | "append" | "prepend"; count: number };
@@ -116,6 +157,9 @@ export function createFeed() {
         }
         case "error":
           folded.push({ ...base, kind: "error", text: item.text });
+          break;
+        case "notice":
+          folded.push({ ...base, kind: "notice", notice: item.notice });
           break;
         case "compaction":
           folded.push({

@@ -398,6 +398,18 @@
   overflow-wrap: anywhere;
 }
 
+/* A text of the client's own: one quiet line, no bubble and no name. */
+.dialogue-event {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-2);
+  margin: 0;
+  padding-inline: var(--space-3);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
 .dialogue-tool {
   margin-inline-start: var(--space-4);
   border-inline-start: 2px solid var(--glass-edge);
