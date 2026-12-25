@@ -1161,7 +1161,6 @@ pub(crate) async fn connection(
         }
     }
     // Before this one's terminals pass their size on: a connection that is closing gets none.
-    service.hub.close_replaced_by(id);
     service.control_roles.disconnect(&binding, id);
     service.hub.detach(id);
     dispatcher.abort();
