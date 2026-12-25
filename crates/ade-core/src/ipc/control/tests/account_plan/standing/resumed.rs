@@ -373,6 +373,12 @@ async fn the_plan_moves_an_agent_that_a_person_stopped_only_after_their_next_mes
 /// brings it back.
 async fn moved_and_back(core: &Core, owner: &mut Client, pair: &Pair, mut role: Role) -> Role {
     pair.second.reading(core, 10, now() + 60 * MINUTE);
+    // The status line filled the only running role's account. Let its check defer the stop
+    // before the idle mark can make the role eligible for it.
+    wait("the full account's gate check", || {
+        (traced(core, "account.gate_pending") > 0).then_some(())
+    })
+    .await;
     idle(core, &mut role.peer, &role.terminal, &role.launch).await;
     let args = json!({"terminal_id": role.terminal["id"], "expect_generation": 1,
         "to_account_id": pair.second.id});
@@ -413,7 +419,10 @@ async fn a_move_that_went_back_is_no_stop_of_a_person_and_their_relaunch_is_one(
         role = if moved {
             assert!(check.parks_within(BOUND), "waiting for the account check");
             LATE_ACCOUNT_CHECK
-                .scope(check, moved_and_back(&core, &mut owner, &pair, role))
+                .scope(
+                    std::cell::Cell::new(Some(check)),
+                    moved_and_back(&core, &mut owner, &pair, role),
+                )
                 .await
         } else {
             check.open();

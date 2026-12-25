@@ -392,6 +392,11 @@ fn adapter(core: &Core, terminal: &Value) -> Option<Value> {
 }
 
 async fn wait<T>(message: &str, mut state: impl FnMut() -> Option<T>) -> T {
+    if message == "the full account's gate check"
+        && let Ok(Some(check)) = LATE_ACCOUNT_CHECK.try_with(std::cell::Cell::take)
+    {
+        check.open();
+    }
     let until = Instant::now() + BOUND;
     loop {
         if let Some(value) = state() {
@@ -426,12 +431,12 @@ async fn report_idle(peer: &mut Client, terminal: &Value, launch: &Launch) {
 }
 
 tokio::task_local! {
-    static LATE_ACCOUNT_CHECK: Arc<crate::pty::tests_hook::Gate>;
+    static LATE_ACCOUNT_CHECK: std::cell::Cell<Option<Arc<crate::pty::tests_hook::Gate>>>;
 }
 
 async fn idle(core: &Core, peer: &mut Client, terminal: &Value, launch: &Launch) {
     report_idle(peer, terminal, launch).await;
-    if let Ok(check) = LATE_ACCOUNT_CHECK.try_with(Arc::clone) {
+    if let Ok(Some(check)) = LATE_ACCOUNT_CHECK.try_with(std::cell::Cell::take) {
         wait("the mark before the account check", || {
             let binding = &adapter(core, terminal)?["binding"];
             (!binding["idle_confirmed_at"].is_null()).then_some(())
