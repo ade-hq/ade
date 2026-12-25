@@ -1637,7 +1637,7 @@ try {
     // On the runner the window fills the screen. This one has room to move and
     // to zoom, and every part of the bar. Asked for less, it stops at the app's
     // own minimum height.
-    const smallest = { x: 20, y: 60, width: 800, height: 600 };
+    const smallest = { x: 20, y: 40, width: 800, height: 600 };
     let window = await placeWindow(pid, smallest, 0, 480);
     const bar = await wholeBar(pid, "header-before.png");
     say(
