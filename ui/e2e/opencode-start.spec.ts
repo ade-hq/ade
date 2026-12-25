@@ -575,10 +575,16 @@ for (const language of ["ru", "en"] as const) {
           await expect(identifier).toHaveValue("");
           await expect(start).toBeDisabled();
           await expect(why).toBeVisible();
+          await identifier.scrollIntoViewIfNeeded();
+          await shot(page, {
+            path: info.outputPath("role-model-field-390.png"),
+          });
+          await page.setViewportSize({ width: 390, height: 1900 });
           await start.scrollIntoViewIfNeeded();
           await shot(page, {
-            path: info.outputPath("role-model-empty-390.png"),
+            path: info.outputPath("role-model-whole-390.png"),
           });
+          await page.setViewportSize({ width: 390, height: 844 });
           await identifier.fill("claude-sonnet-5-6");
           await expect(start).toBeDisabled();
           await identifier.fill("anthropic/claude-sonnet-5-6");
