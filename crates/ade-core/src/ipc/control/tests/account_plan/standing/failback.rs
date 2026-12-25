@@ -50,10 +50,14 @@ async fn a_return_waits_for_a_silent_client_and_keeps_the_conversation() {
         (vendor.asked_of(&pair.first) > asked).then_some(())
     })
     .await;
-    tokio::time::sleep(LONG_ENOUGH).await;
+    for _ in 0..5 {
+        check_gates(&core, &pair.project);
+        tokio::time::sleep(LONG_ENOUGH / 5).await;
+    }
     assert_eq!(packs.load(Ordering::Acquire), 0, "no handover was begun");
     assert_no_launch(&core);
     assert!(terminal_generation(&core, &terminal, 2).is_some());
+    assert_eq!(vendor.asked_of(&pair.first), asked + 1, "it is asked later");
     assert!(pending_failback(&core, &first), "the return is still due");
 
     vendor.says(20, reset + FIVE_HOURS);

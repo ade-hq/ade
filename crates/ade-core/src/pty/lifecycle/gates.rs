@@ -719,7 +719,8 @@ impl Manager {
         }) else {
             return Ok(());
         };
-        if now() < process.returns.lock().expect("returns poisoned").next {
+        let waits = || now() < process.returns.lock().expect("returns poisoned").next;
+        if waits() {
             return Ok(());
         }
         let input = process.writer.last_write();
@@ -898,8 +899,10 @@ impl Manager {
                 return Ok(());
             }
             // Consume before ranking or launching. The original reset and
-            // stop evidence remain available in the ended generation.
-            if !reset_proved(&db, &source, reset, &window)?
+            // stop evidence remain available in the ended generation. Another
+            // check can have been refused since this one began.
+            if waits()
+                || !reset_proved(&db, &source, reset, &window)?
                 || !db
                     .consume_failback(&session.id, generation)
                     .map_err(store_failure)?
