@@ -5,6 +5,7 @@
 import {
   For,
   Show,
+  createEffect,
   createMemo,
   createSignal,
   createUniqueId,
@@ -17,6 +18,7 @@ import { followInApp } from "../shell/section-list";
 import { strings } from "../strings";
 import { usageHref } from "../usage/address";
 import { StaleChip } from "../usage/parts";
+import { readsOnOpen } from "../usage/refresh";
 import { readingText, type LimitWindow } from "../usage/texts";
 import {
   UsageSourceContext,
@@ -24,7 +26,12 @@ import {
   type LimitsWatch,
 } from "../usage/usage-source";
 import { goesOnLine } from "./limit-move";
-import { accountWindows, windowRing, worstFirst } from "./limit-rings";
+import {
+  accountWindows,
+  shownAccounts,
+  windowRing,
+  worstFirst,
+} from "./limit-rings";
 import { LimitRing } from "./LimitRing";
 import { Card, ListPreview, NoData, ShowAll } from "./parts";
 
@@ -109,12 +116,35 @@ export function LimitsCard(props: {
   );
   const [all, setAll] = createSignal(false);
   const listId = createUniqueId();
-  const accounts = createMemo(() =>
-    worstFirst(
-      watch.result()?.accounts.filter((account) => account.place !== "other") ??
-        [],
-      { projectId: props.projectId, terminals: props.terminals },
-    ),
+  const accounts = createMemo(() => {
+    const all = watch.result()?.accounts ?? [];
+    const linked = all.filter((account) => account.place !== "other");
+    return worstFirst(shownAccounts(all, linked, props.terminals), {
+      projectId: props.projectId,
+      terminals: props.terminals,
+    });
+  });
+  // The watch reads the project's own accounts on open (usage.md 2.6). One that
+  // only a session started by hand brings here is read by the card, once.
+  const asked = new Set<string>();
+  createEffect(
+    () =>
+      props.open
+        ? accounts().filter(
+            (account) => account.place === "other" && readsOnOpen(account),
+          )
+        : null,
+    (unread) => {
+      if (!unread) {
+        asked.clear();
+        return;
+      }
+      for (const { account_id } of unread) {
+        if (asked.has(account_id)) continue;
+        asked.add(account_id);
+        watch.read(account_id);
+      }
+    },
   );
   const previewSize = () =>
     accounts().length > accountsShown ? accountsShown - 1 : accountsShown;

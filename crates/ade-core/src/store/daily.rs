@@ -34,6 +34,11 @@ const NAME_ATTEMPTS: u8 = 8;
 const MAX_ENTRIES: usize = 256;
 const RETRY_DELAY: Duration = Duration::from_secs(300);
 const MAX_RUNS: u8 = 3;
+/// How long a held directory lock is asked for again before the operation is refused, and never
+/// past that operation's budget. A program that is just being started holds a copy of every open
+/// file until it runs, so a lock that was let go can stay held for some milliseconds.
+const LOCK_WAIT: Duration = Duration::from_millis(250);
+const LOCK_LOOK: Duration = Duration::from_millis(5);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {
@@ -68,8 +73,9 @@ impl Store {
 
 impl DailyBackup {
     /// Makes one attempt for the UTC date of `now`. Contention returns an error
-    /// immediately. The budget bounds SQLite snapshot work and admission of
-    /// further steps. An in-flight integrity check or filesystem call can overrun it.
+    /// after a short wait for the lock. The budget bounds that wait, SQLite
+    /// snapshot work and admission of further steps. An in-flight integrity check
+    /// or filesystem call can overrun it.
     pub fn run(
         &self,
         paths: &dyn Paths,
@@ -99,7 +105,7 @@ impl DailyBackup {
         let date = now.date_naive();
         let directory = state.join(DIRECTORY);
         paths.ensure_private_dir(&directory)?;
-        let _lock = lock(paths, &directory)?;
+        let _lock = lock(paths, &directory, &work)?;
         let before = scan(&directory, &work)?;
         if before
             .iter()
@@ -246,7 +252,7 @@ pub fn candidates(
     let Some(directory) = existing_directory(paths)? else {
         return Ok(Vec::new());
     };
-    let _lock = lock(paths, &directory)?;
+    let _lock = lock(paths, &directory, &work)?;
     let candidates = scan(&directory, &work)?;
     confirm(paths, &directory, &candidates, &work)?;
     Ok(candidates)
@@ -267,7 +273,7 @@ pub fn resolve(
     let Some(directory) = existing_directory(paths)? else {
         return Ok(None);
     };
-    let _lock = lock(paths, &directory)?;
+    let _lock = lock(paths, &directory, &work)?;
     let path = directory.join(id);
     if !file_exists(&path)? || verify(&path, &candidate, &work)? != Verdict::Valid {
         return Ok(None);
@@ -292,7 +298,7 @@ pub fn restore_id(
     let Some(directory) = existing_directory(paths)? else {
         return Ok(None);
     };
-    let _lock = lock(paths, &directory)?;
+    let _lock = lock(paths, &directory, &work)?;
     let path = directory.join(basename);
     if !file_exists(&path)? {
         return Ok(None);
@@ -328,7 +334,7 @@ pub(crate) fn desktop_inventory(
     let lock_path = directory.join(".lock");
     let directory_id = paths.file_id(&directory)?;
     let lock_id = paths.file_id(&lock_path)?;
-    let _lock = try_lock(open_regular_nofollow(&lock_path)?)?;
+    let _lock = try_lock(open_regular_nofollow(&lock_path)?, &work)?;
     let entries = inventory_entries(&directory, &work)?;
     let mut candidates: Vec<_> = entries
         .iter()
@@ -448,11 +454,12 @@ pub(super) fn require_directory(path: &Path) -> Result<(), StoreError> {
 pub(super) fn with_restore_source<T>(
     paths: &dyn Paths,
     candidate: &Candidate,
+    work: &Work<'_>,
     stage: impl FnOnce(File) -> Result<T, StoreError>,
 ) -> Result<T, StoreError> {
     let missing = || StoreError::InvalidData("selected daily backup is no longer available");
     let directory = existing_directory(paths)?.ok_or_else(missing)?;
-    let _lock = lock(paths, &directory)?;
+    let _lock = lock(paths, &directory, work)?;
     let path = directory.join(&candidate.id);
     if !file_exists(&path)? {
         return Err(missing());
@@ -496,7 +503,7 @@ fn existing_directory(paths: &dyn Paths) -> Result<Option<PathBuf>, StoreError> 
     }
 }
 
-fn lock(paths: &dyn Paths, directory: &Path) -> Result<File, StoreError> {
+fn lock(paths: &dyn Paths, directory: &Path, work: &Work<'_>) -> Result<File, StoreError> {
     let path = directory.join(".lock");
     let file = match open_regular_nofollow(&path) {
         Ok(file) => file,
@@ -512,18 +519,26 @@ fn lock(paths: &dyn Paths, directory: &Path) -> Result<File, StoreError> {
         }
         Err(error) => return Err(error.into()),
     };
-    try_lock(file)
+    try_lock(file, work)
 }
 
-fn try_lock(file: File) -> Result<File, StoreError> {
-    file.try_lock().map_err(|error| match error {
-        TryLockError::WouldBlock => StoreError::Platform(PlatformError::Conflict {
-            what: "daily backup",
-            reason: "another daily backup operation is in progress".into(),
-        }),
-        TryLockError::Error(error) => error.into(),
-    })?;
-    Ok(file)
+fn try_lock(file: File, work: &Work<'_>) -> Result<File, StoreError> {
+    let until = (Instant::now() + LOCK_WAIT).min(work.deadline);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) if !work.stopped() && Instant::now() < until => {
+                std::thread::sleep(LOCK_LOOK);
+            }
+            Err(TryLockError::WouldBlock) => {
+                return Err(StoreError::Platform(PlatformError::Conflict {
+                    what: "daily backup",
+                    reason: "another daily backup operation is in progress".into(),
+                }));
+            }
+            Err(TryLockError::Error(error)) => return Err(error.into()),
+        }
+    }
 }
 
 fn name(version: u64, date: NaiveDate, attempt: u8) -> String {
@@ -858,5 +873,24 @@ mod tests {
             unsafe { snapshot_progress(std::ptr::from_ref(&work).cast_mut().cast()) },
             1
         );
+    }
+
+    #[test]
+    fn the_wait_for_a_held_lock_stays_inside_the_budget() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let holder = file.reopen().unwrap();
+        holder.try_lock().unwrap();
+        let stopping = AtomicBool::new(false);
+        let work = Work::new(Duration::from_millis(20), &stopping).unwrap();
+        let asked = Instant::now();
+        let refused = try_lock(file.reopen().unwrap(), &work);
+        assert!(
+            matches!(
+                refused,
+                Err(StoreError::Platform(PlatformError::Conflict { .. }))
+            ),
+            "{refused:?}"
+        );
+        assert!(asked.elapsed() < LOCK_WAIT, "{:?}", asked.elapsed());
     }
 }

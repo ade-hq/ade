@@ -346,6 +346,11 @@ export const ru: typeof en = {
   },
   core: {
     connecting: "Подключаемся к ядру adehq…",
+    /** One browser holds one connection: another window has it (ADE-748). */
+    elsewhere: {
+      line: "adehq открыт в другом окне. Здесь данные не обновляются.",
+      take: "Продолжить здесь",
+    },
     nextTry: (seconds: number) =>
       `Следующая попытка через ${numbers.format(seconds)} с.`,
     trying: "Пробуем ещё раз…",
@@ -888,6 +893,7 @@ export const ru: typeof en = {
     },
     system: {
       connecting: "Ядро: подключаемся",
+      elsewhere: "Ядро: подключено в другом окне",
       failed: "Ядро: недоступно",
       starting: "Ядро: запускается",
       ready: "Ядро: работает",
@@ -2166,6 +2172,18 @@ export const ru: typeof en = {
         held: (until: string, mayMove: boolean) =>
           `Лимит исчерпан. Сообщения уйдут после сброса ${at(until)}${mayMove ? " или раньше, если агент перейдёт на другой аккаунт" : ""}.`,
         withdraw: "Убрать из очереди",
+        previous: "Из прошлых сессий",
+        previousHint:
+          "В новой сессии агент не видит прошлый разговор. Выберите, что ему отправить.",
+        previousCount: (count: number) =>
+          `Неотправленные сообщения из прошлых сессий: ${count}`,
+        copyWaiting: "Скопировать",
+        removeWaiting: "Убрать",
+        confirmRemove: "Убрать сообщение из очереди? Вернуть его будет нельзя.",
+        confirm: "Убрать сообщение",
+        cancel: "Отмена",
+        copyFailed: "Не удалось скопировать. Выделите текст вручную.",
+        changed: "Сообщения уже нет в очереди: его убрали или отправили.",
         alreadySent: "Сообщение уже ушло агенту, вернуть его нельзя.",
         tooLong:
           "Текст длиннее 16 384 символов. Сократите его, чтобы отправить.",
@@ -5036,11 +5054,11 @@ export const ru: typeof en = {
       version: (version: string) => `Версия ${version}`,
       model: (model: string) => `Модель ${model}`,
       cpuFallback: "Можно запустить на процессоре",
-      noCpuFallback: "Нужна видеокарта",
+      noCpuFallback: "Только на видеокарте",
       cpuOnly: "Только на процессоре",
       gpu: {
         none: "Без видеокарты",
-        verification_pending: "На видеокарте пока не проверен",
+        verification_pending: "На этой карте ещё не проверяли",
         verified: "Проверен на видеокарте",
       },
       refusals: {
@@ -5067,9 +5085,10 @@ export const ru: typeof en = {
       requested: (placement: string) => `Выбрано: ${placement}`,
       effective: (placement: string) => `Сейчас: ${placement}`,
       placement: (placement: string) => `Устройство: ${placement}`,
-      gpuWait:
-        "Установить и запустить пока нельзя: разработчики adehq ещё не проверили этот движок на видеокарте.",
       modelLabel: "Модель",
+      updateFailed: "Новая версия не запустилась",
+      pendingReadinessFailed:
+        "Движок не запустился на этой карте. Освободите её память и повторите или попробуйте другой движок.",
       install_accelerated: "Установить",
       install_cpu: "Установить для процессора",
       cancel: "Отменить установку",

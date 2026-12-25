@@ -110,6 +110,9 @@ export function ManagedLlama(
             {(model) => <p class="muted">{model()}</p>}
           </Show>
           <Show when={props.row}>{(row) => <EngineFacts row={row()} />}</Show>
+          <Show when={runtime().staged_failed}>
+            <p>{text.engines.updateFailed}</p>
+          </Show>
           <Show when={failure()}>
             {(problem) => (
               <p role="alert">{failureText(problem(), props.size)}</p>

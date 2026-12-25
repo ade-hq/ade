@@ -338,6 +338,11 @@ export const en = {
   },
   core: {
     connecting: "Connecting to the adehq core…",
+    /** One browser holds one connection: another window has it (ADE-748). */
+    elsewhere: {
+      line: "adehq is open in another window. This one is not being updated.",
+      take: "Continue here",
+    },
     nextTry: (seconds: number) => `Next try in ${numbers.format(seconds)} sec.`,
     trying: "Trying again…",
     retry: "Retry now",
@@ -884,6 +889,7 @@ export const en = {
     },
     system: {
       connecting: "Core connecting",
+      elsewhere: "Core: connected in another window",
       failed: "Core unavailable",
       starting: "Core starting",
       ready: "Core online",
@@ -2160,6 +2166,20 @@ export const en = {
         /** The list of the messages a person can still take back. */
         waiting: "Waiting to be sent",
         withdraw: "Remove from the queue",
+        previous: "From earlier sessions",
+        previousHint:
+          "In a new session the agent can’t see the previous conversation. Choose what to send.",
+        previousCount: (count: number) =>
+          `Unsent messages from past sessions: ${count}`,
+        copyWaiting: "Copy",
+        removeWaiting: "Remove",
+        confirmRemove:
+          "Remove this message from the queue? You can’t get it back.",
+        confirm: "Remove message",
+        cancel: "Cancel",
+        copyFailed: "Couldn’t copy. Select the text manually.",
+        changed:
+          "The message is no longer in the queue: it was removed or sent.",
         alreadySent:
           "The message has already gone to the agent and cannot be taken back.",
         tooLong:
@@ -4987,11 +5007,11 @@ export const en = {
       version: (version: string) => `Version ${version}`,
       model: (model: string) => `Model ${model}`,
       cpuFallback: "Can run on the CPU",
-      noCpuFallback: "Needs a GPU",
+      noCpuFallback: "GPU only",
       cpuOnly: "CPU only",
       gpu: {
         none: "No GPU",
-        verification_pending: "Not verified on a GPU yet",
+        verification_pending: "Not yet tested on this card",
         verified: "Verified on the GPU",
       },
       refusals: {
@@ -5017,9 +5037,10 @@ export const en = {
       requested: (placement: string) => `Chosen: ${placement}`,
       effective: (placement: string) => `Now: ${placement}`,
       placement: (placement: string) => `Device: ${placement}`,
-      gpuWait:
-        "You cannot install or run it yet: the adehq developers have not checked this engine on a GPU.",
       modelLabel: "Model",
+      updateFailed: "The new version did not start",
+      pendingReadinessFailed:
+        "The engine did not start on this card. Free its memory and try again, or try another engine.",
       install_accelerated: "Install",
       install_cpu: "Install for the CPU",
       cancel: "Cancel install",

@@ -19,7 +19,7 @@ export type ServingRow = EngineRow & {
 /** The serving engines in the order the block lists them: Strata first, then vLLM (ADE-24). */
 const servingOrder: readonly ServingEngine[] = ["strata", "vllm"];
 
-/** The path a command uses: the card with live evidence, or the CPU. */
+/** The path a command uses: the card, or the CPU. */
 export type EnginePath = "accelerated" | "cpu";
 
 /** The commands a row offers; null and false mean the row offers none. */
@@ -62,10 +62,8 @@ export function simpleRows(rows: readonly EngineRow[]) {
 }
 
 /**
- * The commands a row offers on this machine. A refused row and a row without
- * a build offer none. A command on the card needs `gpu: "verified"` and no
- * placement refusal; otherwise the row offers the CPU path when it has one,
- * and nothing when it has none (local-engines.md 1.2, 1.3 and 7).
+ * A compatible GPU build can run before it has live evidence. A row with
+ * a CPU path keeps that path until the card is verified (local-engines.md 1.2).
  */
 export function engineOffer(row: EngineRow): EngineOffer {
   if (!serving(row) || row.refusal !== null || row.backend === null)
@@ -73,7 +71,9 @@ export function engineOffer(row: EngineRow): EngineOffer {
   const installs = row.install === "installing" || installRunning(row.progress);
   const busy = installs || row.transition !== undefined;
   const path = (accelerated: boolean): EnginePath | null =>
-    accelerated && row.gpu === "verified"
+    accelerated &&
+    row.gpu !== "none" &&
+    (row.gpu === "verified" || !row.cpu_fallback)
       ? "accelerated"
       : row.cpu_fallback
         ? "cpu"

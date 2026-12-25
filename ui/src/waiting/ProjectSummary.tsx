@@ -21,6 +21,7 @@ import {
 } from "../data/projects-source";
 import type { CoreClient } from "../ipc/client";
 import type { Common_Terminal } from "../ipc/wire.generated";
+import { shownAccounts } from "../overview/limit-rings";
 import { ChevronDown } from "../shell/icons";
 import { keepRow } from "../shell/list-place";
 import { followInApp, sectionUrl } from "../shell/section-list";
@@ -461,14 +462,23 @@ function WithoutAgents(props: {
   );
 }
 
+/** A project's accounts in an answer about all of them. */
+const accountsOf = (
+  all: readonly LimitsAccount[],
+  projectId: string,
+  terminals: readonly Common_Terminal[],
+) => shownAccounts(all, projectAccounts(all, projectId), terminals);
+
 /**
  * The limits of every project from one watch. An answer for one project names
  * all accounts with all their projects, and opening it reads that project's
  * accounts (usage.md 2.4, 2.6); the accounts of the other projects with a row
- * are read here, each once. Accounts no row speaks of are left alone.
+ * are read here, each once, as is one that only a session started by hand
+ * brings to a row. Accounts no row speaks of are left alone.
  */
 function createLimits(
   shown: () => readonly string[],
+  terminals: (projectId: string) => readonly Common_Terminal[],
   client: () => CoreClient | undefined,
 ): LimitsWatch {
   const source = useContext(UsageSourceContext);
@@ -484,12 +494,16 @@ function createLimits(
   let reader: CoreClient | undefined;
   const seen = new Set<string>();
   createEffect(
-    () => ({
-      client: client(),
-      accounts: (watch.result()?.accounts ?? []).filter(({ projects }) =>
-        projects.some(({ project_id }) => shown().includes(project_id)),
-      ),
-    }),
+    () => {
+      const all = watch.result()?.accounts ?? [];
+      const spoken = new Set(
+        shown().flatMap((id) => accountsOf(all, id, terminals(id))),
+      );
+      return {
+        client: client(),
+        accounts: all.filter((account) => spoken.has(account)),
+      };
+    },
     ({ client, accounts }) => {
       if (client !== reader) seen.clear();
       reader = client;
@@ -527,6 +541,7 @@ function Projects(props: {
     known().flatMap(({ project, now }) => (now ? [] : project));
   const watch = createLimits(
     () => rows().map(({ project }) => project.id),
+    (id) => props.core.terminals(id),
     () => props.core.terminalClient(),
   );
   return (
@@ -546,9 +561,10 @@ function Projects(props: {
             {(now) => (
               <ProjectRow
                 now={now()}
-                accounts={projectAccounts(
+                accounts={accountsOf(
                   watch.result()?.accounts ?? [],
                   now().project.id,
+                  props.core.terminals(now().project.id),
                 )}
                 terminals={props.core.terminals(now().project.id)}
                 watch={watch}

@@ -122,7 +122,7 @@ pub fn restore_daily(
         verify_archive(&archive, prior, &work)?;
         archive
     } else {
-        let archive = daily::with_restore_source(paths, &candidate, |file| {
+        let archive = daily::with_restore_source(paths, &candidate, &work, |file| {
             let archive = create_archive(paths, state)?;
             let mut destination = paths.create_private_file(&archive.join(REPLACEMENT))?;
             if daily::hash_copy(file, &mut destination, &work)? != digest {

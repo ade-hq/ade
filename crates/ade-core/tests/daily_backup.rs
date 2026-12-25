@@ -399,6 +399,32 @@ fn competing_attempt_fails_fast_and_the_lock_is_reusable() {
     published(fixture.run(&backup, &guard, 2).unwrap());
 }
 
+/// Event: a program that is just being started holds a copy of the open lock file until it runs, so
+/// the lock stays held for a moment after its holder has let go.
+#[test]
+fn a_lock_that_is_let_go_a_moment_later_is_waited_for() {
+    let fixture = Fixture::new();
+    let (guard, store) = fixture.open();
+    let backup = store.daily_backup();
+    published(fixture.run(&backup, &guard, 1).unwrap());
+
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(fixture.directory().join(".lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    let copy = lock.try_clone().unwrap();
+    drop(lock);
+    let held = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(40));
+        drop(copy);
+    });
+    let outcome = fixture.run(&backup, &guard, 2);
+    held.join().unwrap();
+    published(outcome.unwrap());
+}
+
 #[test]
 fn native_platform_publishes_a_private_standalone_snapshot() {
     let root = tempfile::tempdir().unwrap();

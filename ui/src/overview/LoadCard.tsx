@@ -1,7 +1,10 @@
 import { Show, createSignal, createUniqueId, useContext } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { useAway } from "../core/parts";
-import type { Events_machine_load } from "../ipc/wire.generated";
+import type {
+  Events_machine_load,
+  Events_process_load,
+} from "../ipc/wire.generated";
 import {
   ChartIcon,
   ChipIcon,
@@ -10,7 +13,7 @@ import {
   MemoryIcon,
 } from "../shell/icons";
 import { strings } from "../strings";
-import { MachineBreakdown, ProjectBreakdown } from "./LoadBreakdown";
+import { MachineBreakdown, noCpu, ProjectBreakdown } from "./LoadBreakdown";
 import { OverviewSourceContext, type LoadSample } from "./overview-source";
 import { Bar, NoData, RowBlock, noValue, usageTone } from "./parts";
 
@@ -65,7 +68,7 @@ export function MachineMeters(props: { machine?: Events_machine_load }) {
             label={text.cpu}
             value={
               load().cpu_percent === null
-                ? text.pendingCpu
+                ? noCpu(away())
                 : strings.percentOf(load().cpu_percent ?? 0)
             }
             share={load().cpu_percent}
@@ -119,6 +122,17 @@ function sampleSummary(load: LoadSample | null): string {
   ].join(" · ");
 }
 
+/** The row's line with a core: the project's own processes, «CPU 3 % · RAM 412 МиБ». */
+export function processSummary(
+  { cpu_hundredths: cpu, rss_bytes }: Events_process_load,
+  away: boolean,
+): string {
+  return [
+    `${text.cpu} ${cpu === null ? noCpu(away) : text.processCpu(cpu)}`,
+    `${text.ram} ${text.processRam(rss_bytes)}`,
+  ].join(" · ");
+}
+
 export function LoadCard(props: {
   projectId: string;
   load: LoadSample | null;
@@ -140,16 +154,11 @@ export function LoadCard(props: {
     ready()?.attribution?.projects.find(
       (row) => row.project_id === props.projectId,
     );
-  /** With a core: the project's own processes, «CPU 3 % · RAM 412 МиБ». */
   const summary = () => {
     if (!machine) return sampleSummary(props.load);
     const row = project();
     if (!row) return noValue;
-    const cpu = row.load.cpu_hundredths;
-    return [
-      `${text.cpu} ${cpu === null ? text.pendingCpu : text.processCpu(cpu)}`,
-      `${text.ram} ${text.processRam(row.load.rss_bytes)}`,
-    ].join(" · ");
+    return processSummary(row.load, away());
   };
   return (
     <RowBlock

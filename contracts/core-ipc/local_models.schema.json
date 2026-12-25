@@ -2124,10 +2124,7 @@
       "type": "object",
       "properties": {
         "what": {
-          "enum": [
-            "local_engine",
-            "gpu_verification"
-          ]
+          "const": "local_engine"
         },
         "engine": {
           "$ref": "#/$defs/serving_engine"
@@ -2145,21 +2142,7 @@
         "engine",
         "backend"
       ],
-      "additionalProperties": false,
-      "if": {
-        "properties": {
-          "what": {
-            "const": "gpu_verification"
-          }
-        }
-      },
-      "then": {
-        "not": {
-          "required": [
-            "refusal"
-          ]
-        }
-      }
+      "additionalProperties": false
     },
     "engine_placement_details": {
       "description": "The `details` of an `invalid_argument` answer to the `engine` action for a placement that core refuses (local-engines.md 11.2, step 4).",

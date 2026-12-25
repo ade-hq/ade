@@ -27,7 +27,7 @@ use crate::{
     claude::{LaunchAccount, LaunchRequest, Transcript, managed_package},
     notifications::client_name,
     projects::sandbox,
-    store::{HistoryRow, ProjectRecord, tasks::NewMail},
+    store::{EpisodeState, HistoryRow, ProjectRecord, tasks::NewMail},
     strictness,
     supervisor::timestamp,
     wire::{
@@ -2360,7 +2360,8 @@ impl Manager {
             if let Some(checked) = &checked {
                 service.approvals.consume(service, checked);
             }
-            // An agent that is down already has nothing new to tell.
+            // An agent that is down already has nothing new to tell, unless somebody was still going
+            // to go on with it: this stop ends that wait.
             stopped_by_person = stop.is_some()
                 && is_person(&receipt.request.principal)
                 && (session.running().is_some()
@@ -2368,7 +2369,8 @@ impl Manager {
                     || store
                         .unfinished_handover(&role.id)
                         .map_err(store_failure)?
-                        .is_some());
+                        .is_some()
+                    || waits_to_go_on(service, &store, &row.id, &role.id)?);
             if stopped_by_person {
                 store
                     .mark_stopped_by_person(&row.id, row.generation)
@@ -3268,6 +3270,20 @@ pub(super) fn role_project_record(store: &Store, id: &str) -> Result<ProjectReco
 
 pub(super) fn role_project(store: &SharedStore, id: &str) -> Result<String> {
     live_role(&store.lock().expect("store poisoned"), id).map(|role| role.project_id)
+}
+
+/// Whether the core or a duty was still going to go on with this agent, whose process has ended: by
+/// an open recovery, or by the core's own next try.
+fn waits_to_go_on(service: &Service, store: &Store, terminal: &str, role: &str) -> Result<bool> {
+    let open = store.open_episode(role).map_err(store_failure)?;
+    let waiting = open.is_some_and(|episode| {
+        matches!(
+            episode.state,
+            EpisodeState::Waiting | EpisodeState::Starting
+        )
+    });
+    let after = crate::tasks::ended::after_stop(service, store, terminal, false);
+    Ok(waiting || after.map_err(store_failure)?.goes_on)
 }
 
 pub(super) fn role_terminal(store: &Store, role: &AdapterRole) -> Result<TerminalRecord> {

@@ -15,7 +15,13 @@ type View = Result<"local_models.get">;
 type Row = NonNullable<View["engines"]>[number];
 type Device = NonNullable<View["devices"]>[number];
 type Scenario =
-  "linux" | "windows" | "verified" | "staged" | "choice" | "older";
+  | "linux"
+  | "windows"
+  | "verified"
+  | "staged"
+  | "choice"
+  | "firstGpuStart"
+  | "older";
 
 const reviewedCatalogue = JSON.parse(
   readFileSync(
@@ -111,6 +117,17 @@ const scenarios: Record<
   Exclude<Scenario, "older">,
   Pick<View, "engines" | "devices" | "managed" | "using_managed">
 > = {
+  firstGpuStart: {
+    engines: [
+      row({
+        engine: "vllm",
+        backend: "rocm",
+        gpu: "verification_pending",
+        install: "staged",
+      }),
+    ],
+    devices: [radeonCard(radeon)],
+  },
   // Ollama under adehq is installed and stopped, as its row says, so the page
   // shows it once, in its own block (ADE-24).
   linux: {
@@ -308,6 +325,7 @@ function bridge(
     scenario === "windows" ||
     scenario === "verified" ||
     scenario === "staged" ||
+    scenario === "firstGpuStart" ||
     scenario === "choice"
       ? setup.scenarios[scenario]
       : {};
@@ -351,6 +369,13 @@ function bridge(
           failure: null,
         };
         delete target.failure;
+        break;
+      case "start":
+        if (target.gpu === "verification_pending") {
+          if (target.version) target.install = "staged";
+          else target.process = "failed";
+          target.failure = { code: "readiness" };
+        }
         break;
       case "cancel_install":
         if (target.progress) target.progress.phase = "cancelling";
@@ -504,13 +529,11 @@ const words = {
     title: "Движки",
     intro: "Программы, которые запускают модели на этом компьютере.",
     simple: "Простые движки",
-    pending: "На видеокарте пока не проверен",
+    pending: "На этой карте ещё не проверяли",
     verified: "Проверен на видеокарте",
     cpu: "Можно запустить на процессоре",
-    noCpu: "Нужна видеокарта",
+    noCpu: "Только на видеокарте",
     cpuOnly: "Только на процессоре",
-    gpuWait:
-      "Установить и запустить пока нельзя: разработчики adehq ещё не проверили этот движок на видеокарте.",
     ollama: "Ollama под управлением adehq",
     startOllama: "Запустить Ollama",
     installCpu: "Установить для процессора",
@@ -539,13 +562,11 @@ const words = {
     title: "Engines",
     intro: "Programs that run models on this computer.",
     simple: "Simple engines",
-    pending: "Not verified on a GPU yet",
+    pending: "Not yet tested on this card",
     verified: "Verified on the GPU",
     cpu: "Can run on the CPU",
-    noCpu: "Needs a GPU",
+    noCpu: "GPU only",
     cpuOnly: "CPU only",
-    gpuWait:
-      "You cannot install or run it yet: the adehq developers have not checked this engine on a GPU.",
     ollama: "Ollama managed by adehq",
     startOllama: "Start Ollama",
     installCpu: "Install for the CPU",
@@ -651,6 +672,36 @@ async function captureBlock(target: Locator, name: string) {
   });
 }
 
+/** The two pending rows for the PM, at the widths of the existing screen cases. */
+async function capturePendingRow(target: Locator, action: "install" | "run") {
+  const width = target.page().viewportSize()?.width;
+  if (
+    test.info().project.name !== "webkit" ||
+    (width !== 390 && width !== 1440)
+  )
+    return;
+  await shot(target, {
+    path: test.info().outputPath(`${width}-pending-${action}.png`),
+    animations: "disabled",
+  });
+  if (action !== "run" || width !== 390 || !test.info().title.includes("in ru"))
+    return;
+  const page = target.page();
+  const body = await visit(page, "firstGpuStart");
+  const block = body.getByRole("region", { name: words.ru.title, exact: true });
+  const vllm = engineRow(block, "vLLM");
+  await vllm.getByRole("button", { name: words.ru.runGpu }).click();
+  await expect(vllm.getByRole("alert")).toBeVisible();
+  await expect(vllm.locator("[data-version]")).toHaveCount(0);
+  await shot(vllm, {
+    path: test.info().outputPath("390-pending-failed.png"),
+    animations: "disabled",
+  });
+  // Restore the fixture for the layout case's following download failure.
+  await visit(page, "windows");
+  await expect(target.getByRole("button")).toHaveText([words.ru.runGpu]);
+}
+
 /** Opens «Простые движки» and returns it. */
 async function openSimple(body: Locator) {
   const simple = body.locator(".local-models-engines");
@@ -667,7 +718,7 @@ async function checkLinux(page: Page, body: Locator, word: Words) {
   await expect(strata.getByText("Linux x86-64")).toBeVisible();
   await expect(strata.getByText(word.pending, { exact: true })).toBeVisible();
   await expect(strata.getByText(word.noCpu, { exact: true })).toBeVisible();
-  await expect(strata.getByRole("button")).toHaveCount(0);
+  await expect(strata.getByRole("button")).toHaveText([word.install]);
   const vllm = engineRow(block, "vLLM");
   await expect(vllm.getByText(word.pending, { exact: true })).toBeVisible();
   await expect(vllm.getByText(word.cpu, { exact: true })).toBeVisible();
@@ -687,6 +738,7 @@ async function checkLinux(page: Page, body: Locator, word: Words) {
   );
   await capture(page, "linux");
   await captureBlock(block, "linux");
+  await capturePendingRow(strata, "install");
   await captureBlock(simple, "linux-simple");
   return block;
 }
@@ -713,7 +765,7 @@ for (const viewport of sizes) {
       ).toHaveText(["Strata HIP", "Strata CUDA 13", "vLLM"]);
       const hip = engineRow(block, "Strata HIP");
       await expect(hip.getByText("0.3.1")).toBeVisible();
-      await expect(hip.getByRole("button")).toHaveCount(0);
+      await expect(hip.getByRole("button")).toHaveText([word.runGpu]);
       const cuda = engineRow(block, "Strata CUDA 13");
       await expect(cuda.getByRole("progressbar")).toHaveAttribute(
         "value",
@@ -732,6 +784,7 @@ for (const viewport of sizes) {
       await expect(vllm.getByRole("button")).toHaveCount(0);
       await wordsIntact(block);
       await capture(page, "windows");
+      await capturePendingRow(hip, "run");
       await page.evaluate(() =>
         dispatchEvent(new Event("ade-fixture-engine-failure")),
       );
@@ -842,7 +895,9 @@ test(
     await expect(cuda.locator("[data-install]")).toHaveText(words.ru.staged);
     await expect(cuda.locator("[data-version]")).toHaveCount(0);
     await expect(cuda.locator("[data-process]")).toHaveCount(0);
-    await expect(cuda.getByRole("alert")).toHaveText(words.ru.readinessFailed);
+    await expect(cuda.getByRole("alert")).toHaveText(
+      "Движок не запустился на этой карте. Освободите её память и повторите или попробуйте другой движок.",
+    );
   },
 );
 
@@ -858,6 +913,23 @@ async function block390(page: Page, scenario: Scenario) {
 }
 
 test(
+  "a failed first GPU start still offers Run on the GPU (ADE-797)",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const { block } = await block390(page, "firstGpuStart");
+    const vllm = engineRow(block, "vLLM");
+    const run = vllm.getByRole("button", {
+      name: words.ru.runGpu,
+      exact: true,
+    });
+    await run.click();
+    await expect(vllm.getByRole("alert")).toBeVisible();
+    await expect(vllm.locator("[data-version]")).toHaveCount(0);
+    await expect(run).toBeEnabled();
+  },
+);
+
+test(
   "the block says what its engines are",
   { tag: "@nightly-webkit" },
   async ({ page }) => {
@@ -869,52 +941,89 @@ test(
 );
 
 test(
-  "a row not verified on a GPU and without a CPU path says when it can be installed and run",
+  "a pending GPU row shows its status beside Install",
   { tag: "@nightly-webkit" },
   async ({ page }) => {
     const { block } = await block390(page, "linux");
     const strata = engineRow(block, "Strata");
-    await expect(strata.getByRole("button")).toHaveCount(0);
-    await expect(strata.locator("[data-gpu-wait]")).toHaveText(
-      words.ru.gpuWait,
-    );
-    await expect(strata.locator("[data-gpu-wait]")).toBeVisible();
+    await expect(strata.getByRole("button")).toHaveText([words.ru.install]);
     await expect(
-      engineRow(block, "vLLM").locator("[data-gpu-wait]"),
+      strata.locator('[data-gpu="verification_pending"]'),
+    ).toHaveText(words.ru.pending);
+    await expect(
+      strata.locator('[data-gpu="verification_pending"]'),
+    ).toBeVisible();
+
+    await expect(
+      engineRow(block, "vLLM").getByText("Установить и запустить пока нельзя"),
     ).toHaveCount(0);
   },
 );
 
-test("vLLM without a CPU path waits for a check on a GPU, as Strata does (ADE-652)", async ({
-  page,
-}) => {
-  const engines = linuxRows().map((item) =>
-    item.engine === "vllm" ? { ...item, cpu_fallback: false } : item,
-  );
-  await addCoreBridge(page, bridge, {
-    reviewedCatalogue,
-    scenarios: { ...scenarios, linux: { ...scenarios.linux, engines } },
-  });
-  for (const viewport of [sizes[0], sizes[3]]) {
-    await page.setViewportSize(viewport);
+test(
+  "pending Strata and vLLM offer Install and Run without a CPU path (ADE-797)",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const engines = linuxRows().map((item) =>
+      item.engine === "vllm"
+        ? {
+            ...item,
+            cpu_fallback: false,
+            install: "installed" as const,
+            version: "0.34.0",
+          }
+        : item,
+    );
+    await addCoreBridge(page, bridge, {
+      reviewedCatalogue,
+      scenarios: { ...scenarios, linux: { ...scenarios.linux, engines } },
+    });
+    await page.setViewportSize(sizes[0]);
     const body = await visit(page, "linux");
     const block = body.getByRole("region", {
       name: words.ru.title,
       exact: true,
     });
-    for (const name of ["Strata", "vLLM"]) {
-      const waiting = engineRow(block, name);
-      await expect(waiting.locator("[data-gpu-wait]")).toHaveText(
-        words.ru.gpuWait,
-      );
-      await expect(waiting.locator("[data-gpu-wait]")).toBeVisible();
-      await expect(waiting.getByRole("button")).toHaveCount(0);
+    const strata = engineRow(block, "Strata");
+    const vllm = engineRow(block, "vLLM");
+    for (const target of [strata, vllm]) {
+      await expect(
+        target.locator('[data-gpu="verification_pending"]'),
+      ).toHaveText(words.ru.pending);
+      await expect(
+        target.getByText("Установить и запустить пока нельзя"),
+      ).toHaveCount(0);
     }
-    await wordsIntact(block);
-    await capture(page, "gpu-wait");
-    await captureBlock(block, "gpu-wait");
-  }
-});
+    await strata
+      .getByRole("button", { name: words.ru.install, exact: true })
+      .click();
+    await vllm
+      .getByRole("button", { name: words.ru.runGpu, exact: true })
+      .click();
+    await expect(vllm.getByRole("alert")).toHaveText(words.ru.readinessFailed);
+    await expect(vllm.locator("[data-install]")).toHaveText(
+      "Новая версия не запустилась",
+    );
+    await expect(vllm.locator("[data-version]")).toHaveText("Версия 0.34.0");
+    await expect(vllm.getByRole("button")).toHaveText([words.ru.runGpu]);
+    const sent = await page.evaluate(
+      () =>
+        (window as unknown as { adeEngineActions: unknown[] }).adeEngineActions,
+    );
+    expect(sent).toContainEqual({
+      action: "engine",
+      engine: "strata",
+      backend: "hip",
+      command: { kind: "install" },
+    });
+    expect(sent).toContainEqual({
+      action: "engine",
+      engine: "vllm",
+      backend: "rocm",
+      command: { kind: "start", model: "Apriel-Agent-26B-A4B-Preview" },
+    });
+  },
+);
 
 test(
   "Ollama shows once: its row is inside its own block",
@@ -988,6 +1097,47 @@ test("the chosen model stays across a poll, and the run sends it", async ({
     command: { kind: "start", model: second },
   });
 });
+
+test(
+  "the replacement model is starting while the prior process still reports running",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const engines = linuxRows().map((item) =>
+      item.engine === "vllm" || item.engine === "strata"
+        ? {
+            ...item,
+            cpu_fallback: false,
+            install: "installed" as const,
+            version: "1.0.0",
+            process: "running" as const,
+            transition: "starting" as const,
+            model: "model-b",
+          }
+        : item,
+    );
+    await addCoreBridge(page, bridge, {
+      reviewedCatalogue,
+      scenarios: { ...scenarios, linux: { ...scenarios.linux, engines } },
+    });
+    await page.setViewportSize(sizes[0]);
+    const body = await visit(page, "linux");
+    const block = body.getByRole("region", {
+      name: words.ru.title,
+      exact: true,
+    });
+    for (const name of ["Strata", "vLLM"]) {
+      const target = engineRow(block, name);
+      await expect(
+        target.getByText("Модель model-b", { exact: true }),
+      ).toBeVisible();
+      await expect(target.getByText("Запуск…", { exact: true })).toBeVisible();
+      await expect(
+        target.getByText(words.ru.running, { exact: true }),
+      ).toHaveCount(0);
+      await expect(target.getByRole("button")).toHaveCount(0);
+    }
+  },
+);
 
 test(
   "a running Strata or vLLM row keeps the page polling, so its exit shows",
