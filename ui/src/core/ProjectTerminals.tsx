@@ -496,6 +496,33 @@ export function createProjectTerminals(
     },
   );
 
+  const runs = (tab: Common_Terminal) =>
+    tab.state === "running" || tab.state === "starting";
+
+  /**
+   * ADE-835: a person's start of a stopped agent can come just after adehq's own. Its refusal then
+   * says only that the agent runs already, and the running agent is the answer.
+   */
+  async function ranAlready(
+    connected: NonNullable<ReturnType<typeof client>>,
+    roleId: string,
+    error: unknown,
+  ) {
+    if (
+      !(error instanceof CoreError) ||
+      (error.code !== "generation_mismatch" && error.code !== "role_running")
+    )
+      return false;
+    const listed = await connected
+      .request("terminal.list", { project_id: projectId() })
+      .catch(() => undefined);
+    return Boolean(
+      listed?.terminals.some(
+        (tab) => tab.agent?.role_id === roleId && runs(tab),
+      ),
+    );
+  }
+
   function mutateRole<
     K extends "agent.start" | "agent.relaunch" | "agent.stop" | "role.remove",
   >(
@@ -533,6 +560,17 @@ export function createProjectTerminals(
     }
     setActivity("changingRole");
     const from = startPlace();
+    // The role whose agent stood at the press. A replacement asks for another agent than the one
+    // that runs, so its refusal is always said.
+    const stood =
+      op === "agent.relaunch" &&
+      "session" in args &&
+      !replaces &&
+      terminals().some(
+        (tab) => tab.agent?.role_id === args.role_id && !runs(tab),
+      )
+        ? args.role_id
+        : undefined;
     // A form that waits for the answer stays open, and so does its line.
     void action
       .run(
@@ -541,7 +579,8 @@ export function createProjectTerminals(
           const result = await startInPlace(connected, track, instead, () => {
             track(operation.opId);
             return operation.attempt(connected);
-          }).catch((error: unknown) => {
+          }).catch(async (error: unknown) => {
+            if (stood && (await ranAlready(connected, stood, error))) return;
             if ("go_on" in args && args.go_on && "role_id" in args)
               setGoOnRefused({ roleId: args.role_id, error });
             if (op === "agent.start" && "role" in args)
@@ -553,6 +592,7 @@ export function createProjectTerminals(
               setRoleRefused({ op, roleId: args.role_id, error });
             throw error;
           });
+          if (!result) return;
           if ("terminal" in result) {
             const { id, generation } = result.terminal;
             if (op === "agent.start" || op === "agent.relaunch")
