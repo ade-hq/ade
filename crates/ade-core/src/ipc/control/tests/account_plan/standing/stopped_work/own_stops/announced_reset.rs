@@ -392,6 +392,45 @@ async fn a_sign_in_that_comes_first_is_asked_before_the_start() {
     }
 }
 
+/// Event: the person pauses the project after the failed try, and after a day on pause the recovery
+/// gives up. The pause is lifted before any start, so the tab asks for none, also then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_given_up_on_pause_still_asks_for_no_start() {
+    for &settings in ways() {
+        let mut lone = Lone::new("worker", settings).await;
+        let role = lone.started["role"]["id"].clone();
+        let project = lone.pair.project.clone();
+        lone.core.pause_project(&project);
+        under_lock(&lone.core, || looks_again(&lone.core));
+        wait("the wait on pause", || {
+            (waiting(&lone.core).1.as_deref() == Some("project_paused")).then_some(())
+        })
+        .await;
+        two_looks(&lone.core).await;
+        let said = said_wait(&mut lone.window, &project, &role).await;
+        assert_eq!(said, "project_paused");
+        assert_eq!(lone.row().await, Value::Null);
+        under_lock(&lone.core, || {
+            let sql = "UPDATE recovery_episodes SET wait_started_at = wait_started_at - 86400000
+                       WHERE closed_at IS NULL";
+            assert_eq!(lone.core.db().execute(sql, []).unwrap(), 1);
+            looks_again(&lone.core);
+        });
+        wait("the recovery giving up", || {
+            let sql = "SELECT reason FROM recovery_episodes WHERE closed_at IS NOT NULL
+                       ORDER BY closed_at DESC LIMIT 1";
+            let reason = lone
+                .core
+                .db()
+                .query_row(sql, [], |row| row.get::<_, String>(0));
+            (reason.ok().as_deref() == Some("project_paused")).then_some(())
+        })
+        .await;
+        two_looks(&lone.core).await;
+        assert_eq!(lone.row().await, Value::Null);
+    }
+}
+
 /// Event: a single agent, or a lead with nobody above it, whose one try did not start. Nobody gets
 /// a letter, so its tab waits for the person, once, also after the core has started again. A window
 /// of the version before is told of no wait.

@@ -85,15 +85,24 @@ struct Moves {
     automatic: bool,
 }
 
+/// Whether the role's recovery waits for a person, or gave up on that at this generation.
+fn left_to_a_person(store: &Store, role: &str, generation: u64) -> Result<bool, StoreError> {
+    let episode = match store.open_episode(role)? {
+        Some(open) => Some(open),
+        None => store
+            .last_episode(role)?
+            .filter(|last| last.current_generation == generation),
+    };
+    Ok(episode.is_some_and(|episode| episode.waits_for_a_person()))
+}
+
 pub(crate) fn read(store: &Store, tab: &Tab, now: i64) -> Result<Option<Waits>, StoreError> {
     // The one wait of a tab that does not run: the person has to start it, and nobody else heard.
     if matches!(tab.state, State::Exited | State::Lost)
         && let Some(said) = store.try_failed(&tab.binding.role_id, tab.generation)?
         && said.unheard
         && store.recovery_mark(tab.id, tab.generation)?.stop.is_none()
-        && !store
-            .open_episode(&tab.binding.role_id)?
-            .is_some_and(|episode| episode.waits_for_a_person())
+        && !left_to_a_person(store, &tab.binding.role_id, tab.generation)?
     {
         return Ok(Some(Waits {
             id: format!("try_failed:{}", tab.generation),

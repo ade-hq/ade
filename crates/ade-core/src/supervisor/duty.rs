@@ -1004,11 +1004,7 @@ fn schedule_wait(
     write(store, &episode, history)?;
     account_follows(service, store, &episode.terminal_id);
     reset_follows(service, store, &episode.terminal_id);
-    let generation = episode.current_generation;
-    if episode.waits_for_a_person() && store.try_failed(&episode.role_id, generation)?.is_some() {
-        failed_try_waits(service, store, &episode);
-        publish_tab(service, store, &episode.terminal_id);
-    }
+    leave_the_start_for_later(service, store, &episode)?;
     if timed {
         publish_tab(service, store, &episode.terminal_id);
     }
@@ -1096,6 +1092,20 @@ fn tell_try_failed(
     }
     store.apply(&changes)?;
     publish_tab(service, store, &episode.terminal_id);
+    Ok(())
+}
+
+/// A person has to act before any start: after a failed try nothing asks for the start meanwhile.
+fn leave_the_start_for_later(
+    service: &Service,
+    store: &mut Store,
+    episode: &Episode,
+) -> Result<()> {
+    let (role, generation) = (&episode.role_id, episode.current_generation);
+    if episode.waits_for_a_person() && store.try_failed(role, generation)?.is_some() {
+        failed_try_waits(service, store, episode);
+        publish_tab(service, store, &episode.terminal_id);
+    }
     Ok(())
 }
 
@@ -1884,6 +1894,7 @@ fn finish_failed(
         at,
     });
     store.apply(&changes)?;
+    leave_the_start_for_later(service, store, episode)?;
     // A hold that stands without the recovery still has its end.
     account_follows(service, store, &episode.terminal_id);
     if let Some((task, _)) = work {

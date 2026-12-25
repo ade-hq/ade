@@ -200,13 +200,17 @@ impl HistoryRow {
 }
 
 impl Episode {
-    /// Its wait ends only when a person has acted, and that comes before any start.
+    /// A person has to act before any start: its wait ends only then, or it gave up on that.
     pub(crate) fn waits_for_a_person(&self) -> bool {
-        self.state == EpisodeState::Waiting
-            && matches!(
-                self.wait_reason.as_deref(),
-                Some("project_paused" | "invalid_pick_policy" | "session_open" | "sign_in")
-            )
+        let reason = match self.state {
+            EpisodeState::Waiting => &self.wait_reason,
+            EpisodeState::Failed => &self.reason,
+            _ => return false,
+        };
+        matches!(
+            reason.as_deref(),
+            Some("project_paused" | "invalid_pick_policy" | "session_open" | "sign_in")
+        )
     }
 }
 
