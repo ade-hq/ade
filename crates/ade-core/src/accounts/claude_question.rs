@@ -573,6 +573,7 @@ impl Service {
         };
         Ok(self
             .claude_status(row, false, Some(cwd), turn)
+            .filter(|answer| answer.state != SignInState::Unknown)
             .map_or(Live::NoAnswer, Live::SignIn))
     }
 
