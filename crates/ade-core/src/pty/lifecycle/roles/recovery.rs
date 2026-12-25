@@ -711,6 +711,14 @@ impl Manager {
         let Some(account) = exact.account.clone() else {
             return replace(Attempt::GiveUp("account_policy".into()));
         };
+        // The bound that a move left has reset: the agent goes to an account with room before it
+        // is tried again where the move put it.
+        if duty::left_bound_reset(&store.lock().expect("store poisoned"), episode)
+            .map_err(store_failure)?
+            .is_some_and(|reset| reset <= now())
+        {
+            return replace(wait("limit", None, false));
+        }
         // A hold needs no reading, and its end is known. Its lift wakes the wait.
         let hold = Hold::on(
             &store.lock().expect("store poisoned"),
@@ -1002,12 +1010,34 @@ impl Manager {
         let Some(plan) = &exact.plan else {
             return Ok(None);
         };
-        let adapter = store
-            .lock()
-            .expect("store poisoned")
-            .claude_generation(&exact.row.id, exact.row.generation)
-            .map_err(store_failure)?
-            .ok_or_else(|| refused("unverified"))?;
+        // A start that was refused has no record of its own: the session is the one of the
+        // generation that a move left.
+        let adapter = {
+            let store = store.lock().expect("store poisoned");
+            let terminal = &exact.row.id;
+            let held = store
+                .claude_generation(terminal, exact.row.generation)
+                .map_err(store_failure)?;
+            match held {
+                Some(held) => Some(held),
+                None => {
+                    eprintln!(
+                        "PROBE successor: no adapter record for generation {}",
+                        exact.row.generation
+                    );
+                    let left = store
+                        .left_by_a_move(&exact.role.id, terminal, exact.row.generation, false)
+                        .map_err(store_failure)?;
+                    match left {
+                        Some(left) => store
+                            .claude_generation(terminal, left)
+                            .map_err(store_failure)?,
+                        None => None,
+                    }
+                }
+            }
+        }
+        .ok_or_else(|| refused("unverified"))?;
         let id = exact
             .binding
             .id

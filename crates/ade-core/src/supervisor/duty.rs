@@ -551,6 +551,10 @@ fn open(
     cause: RecoveryCause,
 ) -> Result<()> {
     let at = now();
+    eprintln!(
+        "PROBE {at} recovery opens for generation {} cause {cause:?}",
+        generation.n
+    );
     let stopped = generation.ended_at.unwrap_or(at);
     let deadline = stopped.saturating_add(DEADLINE_MS);
     // An integrated duty's episode waits for the duty's request, which may
@@ -741,6 +745,17 @@ fn advance(
         return Ok(result);
     };
     let at = now();
+    eprintln!(
+        "PROBE {at} recovery attempt on generation {}: {}",
+        current.current_generation,
+        match &result {
+            Attempt::Started { target, .. } => format!("started {target}"),
+            Attempt::Wait { reason, until, .. } => format!("wait {reason:?} until {until:?}"),
+            Attempt::GiveUp(why) => format!("give up {why}"),
+            Attempt::Cancel(why) => format!("cancel {why}"),
+            Attempt::Failed(why) => format!("failed {why}"),
+        }
+    );
     match &result {
         Attempt::Started { target, .. } => {
             current.state = EpisodeState::Verifying;
@@ -1005,7 +1020,24 @@ fn attempt_failed(
     row.reason = Some(reason.into());
     row.op_id = episode.op_id.clone();
     if episode.attempts >= MAX_ATTEMPTS {
-        return finish_failed(service, store, &mut episode, "attempts", vec![row], at);
+        let reset = left_bound_reset(store, &episode)?.filter(|reset| *reset > at);
+        let Some(reset) = reset else {
+            return finish_failed(service, store, &mut episode, "attempts", vec![row], at);
+        };
+        // The tries are spent on the account that a move chose. One stays for the reset of the
+        // account that it left.
+        episode.attempts = MAX_ATTEMPTS - 1;
+        episode.state = EpisodeState::Waiting;
+        episode.op_id = None;
+        episode.target_generation = None;
+        episode.confirmed_at = None;
+        episode.due_at = Some(reset);
+        episode.wait_reason = Some("limit".into());
+        episode.wait_due_at = Some(reset);
+        episode.checked_at = None;
+        write(store, &episode, vec![row])?;
+        account_follows(service, store, &episode.terminal_id);
+        return Ok(());
     }
     episode.state = EpisodeState::Waiting;
     episode.op_id = None;
@@ -1015,6 +1047,36 @@ fn attempt_failed(
     write(store, &episode, vec![row])?;
     account_follows(service, store, &episode.terminal_id);
     Ok(())
+}
+
+/// The reset of the bound that the core moved the agent off, where the episode goes on from an
+/// account that the move or a later try chose.
+pub(crate) fn left_bound_reset(store: &Store, episode: &Episode) -> Result<Option<i64>> {
+    let terminal = &episode.terminal_id;
+    if episode.cause != RecoveryCause::Reset {
+        return Ok(None);
+    }
+    let Some(left) = store.left_by_a_move(&episode.role_id, terminal, episode.generation, false)?
+    else {
+        return Ok(None);
+    };
+    let Some(stop) = store
+        .claude_generation(terminal, left)?
+        .and_then(|adapter| adapter.binding.gate_stop)
+    else {
+        return Ok(None);
+    };
+    let account = |generation| {
+        store
+            .claude_account(terminal, generation)
+            .map(|held| held.map(|held| held.account_id))
+    };
+    if account(left)? == account(episode.current_generation)? {
+        return Ok(None);
+    }
+    Ok(stop
+        .resets_at
+        .and_then(|at| crate::wire::accounts::parse_limit_timestamp(&at)))
 }
 
 /// What the attempted generation proved about its session.
@@ -1400,6 +1462,10 @@ pub(crate) fn finish_cancelled(
     reason: &str,
     at: i64,
 ) -> Result<()> {
+    eprintln!(
+        "PROBE {at} recovery of generation {} cancelled: {reason}",
+        episode.current_generation
+    );
     episode.state = EpisodeState::Cancelled;
     episode.reason = Some(reason.into());
     episode.closed_at = Some(at);

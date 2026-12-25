@@ -444,6 +444,16 @@ async fn a_refused_new_session_of_a_persons_own_gives_no_account_to_resume_on() 
         assert_eq!(changed.unwrap(), 1);
     });
     assert_eq!(resume_account(&core, &worker), None);
+    let answer = resumed_by_the_person(&core, &pair, &worker).await;
+    eprintln!("PROBE PERSON answer ok={} {}", answer["ok"], answer);
+    eprintln!("PROBE PERSON first home {}", pair.first.home.display());
+    eprintln!("PROBE PERSON second home {}", pair.second.home.display());
+    two_looks(&core).await;
+    let launch = last_launch(&core);
+    let home = launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR"));
+    eprintln!("PROBE PERSON launch home {home:?}");
+    eprintln!("PROBE PERSON launch args {:?}", launch.args);
+    dump(&core, "after the resume", &Value::Null);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -630,6 +640,9 @@ async fn an_agent_whose_client_keeps_failing_on_the_second_account_comes_back_af
     })
     .await;
     two_looks(&core).await;
+    eprintln!("PROBE {} TRIES record {}", now(), worker.work.ended(&core));
+    eprintln!("PROBE {} TRIES told {:?}", now(), worker.work.told(&core));
+    dump(&core, "after three tries", &Value::Null);
     assert!(now() < reset, "the tries were spent before the reset");
     // Only the second account was tried: the start that works again is on the first one.
     let starts = starts.unwrap().lock().unwrap().clone();
@@ -988,4 +1001,44 @@ async fn a_codex_agent_stopped_right_after_its_turn_is_told_once_and_not_lost() 
     let record = json!({"reason": "gate_stop", "evidence": "adapter_state", "gate": "ceiling"});
     let told = (CEILING, Some(reset));
     told_once_for_good(&mut core, terminal, &work, record, told).await;
+}
+
+/// Probe for ADE-816: every generation, move and journal line, and the core's trace.
+fn dump(core: &Core, label: &str, ended: &Value) {
+    eprintln!("PROBE {} DUMP {label}: worker_ended {ended}", now());
+    let db = core.db();
+    for sql in [
+        "SELECT id, state, generation FROM terminals",
+        "SELECT terminal_id, n, state, started_at, ended_at, end_reason, exit_status, forced,
+             json_extract(launch, '$.adapter.binding.gate_stop') AS gate_stop,
+             json_extract(launch, '$.adapter.removed_from_plan') AS removed,
+             json_extract(launch, '$.adapter.stopped_by_person') AS by_person,
+             json_extract(launch, '$.adapter.binding.state') AS adapter_state,
+             json_extract(launch, '$.adapter.ended_in') AS ended_in
+         FROM generations ORDER BY terminal_id, n",
+        "SELECT * FROM account_moves",
+        "SELECT n, kind, at, data FROM task_events ORDER BY n",
+        "SELECT * FROM recovery_episodes",
+        "SELECT * FROM recovery_history ORDER BY seq",
+    ] {
+        let mut statement = db.prepare(sql).unwrap();
+        let names: Vec<String> = statement.column_names().map(String::from).collect();
+        let mut rows = statement.query([]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            let line: Vec<String> = names
+                .iter()
+                .enumerate()
+                .map(|(i, name)| {
+                    let value: rusqlite::types::Value = row.get(i).unwrap();
+                    format!("{name}={value:?}")
+                })
+                .collect();
+            eprintln!("PROBE   {}", line.join(" "));
+        }
+    }
+    for event in core.trace.0.lock().unwrap().iter() {
+        if let Stage::Core(stage) = event.stage {
+            eprintln!("PROBE   trace {stage} at {} ms", event.at.as_millis());
+        }
+    }
 }

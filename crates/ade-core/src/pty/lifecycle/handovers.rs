@@ -74,6 +74,11 @@ pub(super) fn end(row: &mut HandoverRecord, state: Phase) {
 }
 
 pub(super) fn fail(row: &mut HandoverRecord, cause: &Failure) {
+    eprintln!(
+        "PROBE {} handover {} fails: {cause:?}",
+        crate::supervisor::now(),
+        row.id
+    );
     row.failure = Some(stored_failure(row.phase, cause));
     end(row, Phase::Failed);
 }
