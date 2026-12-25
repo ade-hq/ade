@@ -132,7 +132,7 @@ fn fit_to_work_area(
     let width = (f64::from(width) / scale).floor().max(1.0);
     let height = (f64::from(height) / scale).floor().max(1.0);
     config.min_width = config.min_width.map(|limit| limit.min(width));
-    config.min_height = config.min_height.map(|limit| limit.min(height));
+    config.min_height = config.min_height.map(|_| height);
     config.width = config.width.min(width);
     config.height = config.height.min(height);
 }
