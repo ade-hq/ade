@@ -69,6 +69,23 @@ What Claude Code 2.1.358 reports when a subscription's window is used up, record
 
 No scene has an `idle_prompt`; the client was watched for 150 s after the last step.
 
+## `recorded-dialogue-limit.jsonl` (ADE-741)
+
+What Claude Code 2.1.345 reports in the managed dialogue when the service refuses a turn, recorded on 2026-12-25 on a hosted runner against a stand-in for the service on loopback; 2.1.357 and 2.1.358 report the same. In each scene but `before` the first turn was answered and the next one was refused. Each row has the scene, the milliseconds since the start of the session, the `kind` and the fields that ADE reads: `sent` is a message written to the client, `stream` a frame of its stream and `hook` the input of a hook. Session ids, paths and texts are left out, and message ids are replaced.
+
+| Scene | What the service answered |
+| --- | --- |
+| `mid` | a used-up five-hour window, in the middle of a turn, and again to three more messages. The client was asked for its numbers before the first of those, and it repeats the frame only there |
+| `before` | the same, to the first message of the session |
+| `resets` | the same, with a reset 40 s ahead, and an answer after it |
+| `allowed-429` | a 429 whose headers call both windows allowed |
+| `plain-429` | a 429 without headers of the limits |
+| `model` | the limit of one model |
+| `overage` | a used-up window with extra usage: the turn is answered |
+| `overloaded`, `refused`, `network` | a 529, a 401 and a closed port |
+
+The numbers in the headers are the stand-in's. That the service itself names each window at such a refusal was not recorded.
+
 ## The question about the limits (ADE-721)
 
 `question.json` is what Claude Code 2.1.358 answered on Linux to `get_usage` in `--safe-mode`, recorded on 2026-12-24 against a stand-in for the service on loopback. The account, its ids and its numbers belong to the stand-in.

@@ -500,9 +500,10 @@ impl Pending<'_> {
             last_write,
             at,
         );
-        if matches!(evidence, Err("continuation_pending" | "limit_just_reached"))
-            || evidence.is_ok() && may_wait(adapter, last_write)
-        {
+        // With `--print` the client has no wait of its own.
+        let waits = matches!(evidence, Err("continuation_pending" | "limit_just_reached"))
+            || evidence.is_ok() && may_wait(adapter, last_write);
+        if waits && !crate::pty::managed::writes_in_dialogue(adapter) {
             launch.lost.push(MoveLoss::PendingContinuation);
         }
         if hold

@@ -2164,7 +2164,9 @@ impl Run {
                 if idle_at_limit(&adapter, true, last_write, now()).is_ok()
                     && process.writer.check_handover_idle(last_write, true)
                 {
-                    if may_wait(&adapter, last_write) {
+                    if may_wait(&adapter, last_write)
+                        && !crate::pty::managed::writes_in_dialogue(&adapter)
+                    {
                         self.record.lost.push(MoveLoss::PendingContinuation);
                     }
                     // The person asked for this move, so it names the line that goes with it.

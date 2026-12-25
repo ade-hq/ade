@@ -1201,6 +1201,113 @@ fn a_recorded_result_with_a_529_is_an_overload_of_its_turns_model() {
     }
 }
 
+/// The stream tells of the window and a hook of the stop. Either can reach the core first.
+#[test]
+fn a_recorded_refusal_proves_the_limit_in_a_dialogue_only_when_its_window_is_used_up() {
+    use crate::agents::claude::{Generation, LaunchedGeneration};
+    use crate::supervisor::timestamp;
+    use crate::wire::agents::{AdapterLimitKind, AdapterState, ReportArgs};
+
+    // All scenes began within five seconds of this.
+    const START: i64 = 1_798_184_835_340;
+    const END: i64 = i64::MAX;
+    let recorded = include_str!("../../tests/fixtures/claude/recorded-dialogue-limit.jsonl");
+    let rows: Vec<Value> = (recorded.lines())
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let reset = Some(1_798_195_590_000);
+    let cases = [
+        ("mid", 10_000, reset),
+        // The client does not repeat its word on the limits at the last two refusals.
+        ("mid", END, reset),
+        ("before", END, reset),
+        ("resets", 10_000, Some(1_798_184_881_000)),
+        ("resets", END, None),
+        ("allowed-429", END, None),
+        ("plain-429", END, None),
+        ("model", END, None),
+        ("overage", END, None),
+        ("overloaded", END, None),
+        ("refused", END, None),
+        ("network", END, None),
+    ];
+    for ((scene, until, resets_at), hook_first) in
+        (cases.into_iter()).flat_map(|case| [(case, false), (case, true)])
+    {
+        let name = format!("{scene} until {until}, hook first: {hook_first}");
+        let root = tempfile::tempdir().unwrap();
+        let (mut runtime, _output, _frames) = fixture(root.path());
+        let mut role = Generation::launched(LaunchedGeneration {
+            binding: serde_json::from_value(json!({
+                "role_id": "01a254bc-f780-7009-8009-5eed00000009",
+                "client": "claude_code", "session_mode": "new",
+                "session": {"client": "claude_code", "id": id(9),
+                            "verification": "pending", "resumable": false},
+                "state": "starting", "state_since": "2026-12-16T00:00:00Z",
+                "notes": ["managed_dialogue"],
+            }))
+            .unwrap(),
+            generation: 1,
+            home: root.path().to_owned(),
+            previous: None,
+            prompt_passed: false,
+            reports_enabled: true,
+        });
+        let mut refusal = None;
+        let mut last = 0;
+        for row in rows.iter().filter(|row| row["scene"] == scene) {
+            let at = row["at_ms"].as_i64().unwrap();
+            if at > until {
+                break;
+            }
+            last = START + at;
+            let mut value = row["value"].clone();
+            value["session_id"] = json!(id(9));
+            match row["kind"].as_str().unwrap() {
+                "sent" => {
+                    let message = serde_json::from_value(value["uuid"].clone()).unwrap();
+                    runtime.action(&submit(message, "Go on")).unwrap();
+                    runtime.tick(None, false).unwrap();
+                }
+                "stream" => {
+                    runtime.frame(&value).unwrap();
+                    if let Some(mut told) = runtime.take_limit() {
+                        told.at = last;
+                        refusal = Some(told);
+                    }
+                }
+                _ => {
+                    let report: ReportArgs = serde_json::from_value(json!({
+                        "terminal_id": "01a254bc-f780-7006-8006-5eed00000006", "generation": 1,
+                        "source": "claude_hook", "event": value["hook_event_name"],
+                        "truncated": false, "payload_bytes": 2, "payload": value,
+                    }))
+                    .unwrap();
+                    assert!(role.report(&report, last), "{name}");
+                }
+            }
+            if (!hook_first || row["kind"] == "hook")
+                && let Some(told) = refusal.take()
+            {
+                role.refused_at_limit(told, last);
+            }
+        }
+        let proof = [0, 60_000].map(|later| role.stood_at_limit(None, last + later));
+        let limit = (role.binding.limit.as_ref())
+            .filter(|_| role.binding.state == AdapterState::AtLimit)
+            .map(|limit| (limit.kind, limit.resets_at.clone()));
+        if let Some(resets_at) = resets_at {
+            assert_eq!(proof, [Some(false), Some(true)], "{name}");
+            let used_up = (AdapterLimitKind::UsageLimit, Some(timestamp(resets_at)));
+            assert_eq!(limit, Some(used_up), "{name}");
+        } else {
+            assert_eq!(proof, [None, None], "{name}");
+            let short = (AdapterLimitKind::RateLimit, None);
+            assert!(limit.is_none_or(|limit| limit == short), "{name}");
+        }
+    }
+}
+
 /// The client's own state can come again and again while a tool hangs.
 #[test]
 fn a_part_of_an_answer_is_a_sign_of_life_and_the_clients_state_is_not() {

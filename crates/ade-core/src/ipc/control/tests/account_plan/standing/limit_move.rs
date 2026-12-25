@@ -86,6 +86,26 @@ async fn stops(core: &Core, role: &mut Role, turn: &str, during: impl FnOnce(&Ro
     .await;
 }
 
+/// The service refuses the message that the client in the dialogue has just got, and the client
+/// says this of the five-hour window.
+async fn stops_in_dialogue(
+    core: &Core,
+    role: &mut Role,
+    refuse: &mpsc::Sender<Value>,
+    (window, reset): (&str, i64),
+) {
+    let resets_at = reset / 1_000;
+    let begun = |_: &Role| {
+        let info = json!({
+            "status": "rejected", "rateLimitType": "five_hour", "resetsAt": resets_at,
+            "isUsingOverage": false,
+            "unifiedWindows": {"five_hour": {"status": window, "resetsAt": resets_at}},
+        });
+        refuse.send(info).unwrap();
+    };
+    stops(core, role, "turn", begun).await;
+}
+
 /// The status line of this turn shows the window used up.
 async fn shows_full(role: &mut Role, turn: &str, reset: i64) {
     let window = json!({"used_percentage": 100, "resets_at": reset / 1_000});
@@ -212,6 +232,82 @@ async fn an_agent_at_its_limit_goes_on_with_the_other_account_and_is_told_to() {
             assert_eq!(core.db().execute(passed, [now() - 1]).unwrap(), 1);
         });
         assert!(shown_move(&mut owner, &pair, &role).await.is_null());
+    }
+}
+
+/// In adehq's dialogue Claude Code draws no status line and has no wait of its own: its stream says
+/// which window is used up. A 429 can come while the windows are open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dialogue_at_its_limit_goes_on_with_the_other_account_when_its_own_window_is_used_up() {
+    for (window, room) in [("rejected", true), ("rejected", false), ("allowed", true)] {
+        let core = looks_often("");
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let Some(dialogue) = Dialogue::install(&core).await else {
+            return;
+        };
+        let (refuse, refusals) = mpsc::channel();
+        *dialogue.refusals.lock().unwrap() = Some(refusals);
+        let args = json!({
+            "project_id": pair.project, "client": "claude_code", "managed": true,
+            "role": {"key": "dev", "title": "dev"}, "cwd": {"kind": "project"},
+            "control": {"set": "worker"},
+        });
+        let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+        let started = ok(&response).clone();
+        let launch = dialogue.launch();
+        assert_home(&launch, &pair.first);
+        let terminal = started["terminal"].clone();
+        let peer = verified_claude(&core, &terminal, &launch, false).await;
+        let mut role = Role {
+            id: started["role"]["id"].clone(),
+            terminal,
+            launch,
+            peer,
+        };
+        if !room {
+            pair.second.reading(&core, 100, in_an_hour());
+        }
+
+        let turn = json!({"kind": "submit", "id": "8d3f2f1e-4c5b-4a6d-9e7f-0a1b2c3d4e5f",
+                          "text": "Fix the build"});
+        let args = json!({"terminal_id": role.terminal["id"], "expect_generation": 1,
+                          "action": turn});
+        ok(&owner.req("dialogue.turn", args).await);
+        wait("the message", || (dialogue.told() == 1).then_some(())).await;
+        let reset = in_an_hour();
+        stops_in_dialogue(&core, &mut role, &refuse, (window, reset)).await;
+        *dialogue.refusals.lock().unwrap() = None;
+
+        if window == "allowed" || !room {
+            if room {
+                tokio::time::sleep(LONG_ENOUGH).await;
+                assert!(blocks(&core, &role).is_empty());
+            } else {
+                let full = (json!(pair.second.id), json!("reading_full"));
+                assert_eq!(left_out(&core, &role).await, full);
+            }
+            stays_where_it_is(&core, &role);
+            assert!(dialogue.launches.lock().unwrap().try_recv().is_err());
+            assert_eq!(dialogue.told(), 1);
+            continue;
+        }
+        let next = dialogue.launch();
+        assert_resume(&next, &pair.second, &role.launch);
+        let _peer = arrives(&core, &role, &next).await;
+        wait("the line", || (dialogue.told() == 2).then_some(())).await;
+        let line = continuation::line(RecoveryCause::Reset, Language::chosen(&core.service()));
+        assert_eq!(
+            dialogue.told.lock().unwrap()[1]["message"]["content"],
+            line.as_str()
+        );
+        let lost: String = core
+            .db()
+            .query_row("SELECT lost FROM account_moves", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(lost, "[]");
+        let shown = json!({"from_account_id": pair.first.id, "resets_at": timestamp(reset)});
+        assert_eq!(shown_move(&mut owner, &pair, &role).await, shown);
     }
 }
 

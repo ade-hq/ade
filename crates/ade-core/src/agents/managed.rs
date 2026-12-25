@@ -22,7 +22,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::overload::{OVERLOADED, Overload};
+use super::{
+    claude::{LimitRefusal, used_up_until},
+    overload::{OVERLOADED, Overload},
+};
 use crate::{
     ipc::{error, internal},
     supervisor::now,
@@ -51,6 +54,8 @@ const FIELD_BYTES: usize = 1024;
 const FIELD_LIMIT: usize = 32;
 const OWN_ANSWER_CHARS: usize = 4096;
 pub(crate) const QUESTION_TOOL: &str = "AskUserQuestion";
+/// What the client calls the failure of a turn at a limit of the plan.
+const LIMIT_REACHED: &str = "usage_limit_reached";
 const MAIL_PROMPT: &str =
     "ADE inbox notice: You have unread role mail. Read it with `ade mail inbox`.";
 
@@ -260,6 +265,11 @@ struct TransportState {
     model: Option<String>,
     /// The turns that an overloaded model refused since the last look.
     overloads: Vec<Overload>,
+    /// The reset of the window that the client's last word on the limits calls used up. It does
+    /// not repeat that word at the next refusal.
+    used_up: Option<i64>,
+    /// The refusal of the last turn at that window, until the next look.
+    limit: Option<LimitRefusal>,
 }
 
 /// Where the line that tells a recovered role to go on stands (recovery.md).
@@ -586,6 +596,7 @@ impl Runtime {
                             | "control_request"
                             | "control_response"
                             | "control_cancel_request"
+                            | "rate_limit_event"
                     )
                 ) && frames.send(frame).is_err()
                 {
@@ -870,6 +881,10 @@ impl Runtime {
         std::mem::take(&mut self.transport.overloads)
     }
 
+    pub(crate) fn take_limit(&mut self) -> Option<LimitRefusal> {
+        self.transport.limit.take()
+    }
+
     pub(crate) fn tick(&mut self, mail: Option<Uuid>, held: bool) -> Result<(), Failure> {
         for _ in 0..64 {
             match self.receive.try_recv() {
@@ -1011,6 +1026,9 @@ impl Runtime {
                     self.transport.fault = true;
                 }
             }
+            Some("rate_limit_event") => {
+                self.transport.used_up = used_up_until(&frame["rate_limit_info"]);
+            }
             Some("control_cancel_request") => {
                 self.transport
                     .approvals
@@ -1038,6 +1056,14 @@ impl Runtime {
                             .is_some_and(|ids| ids.iter().any(|value| value == &id)))
                 {
                     self.transport.approvals.clear();
+                    self.transport.limit = (self.transport.used_up)
+                        .filter(|_| {
+                            frame["is_error"] == true && frame["api_error"] == LIMIT_REACHED
+                        })
+                        .map(|resets_at| LimitRefusal {
+                            resets_at,
+                            at: now(),
+                        });
                     turn.finish(
                         if frame["subtype"] == "success" && frame["is_error"] != true {
                             State::Complete
