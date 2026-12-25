@@ -996,9 +996,7 @@ pub(crate) async fn connection(
         let service = Arc::downgrade(&service);
         tokio::spawn(async move {
             tokio::time::sleep(REPLACED_BOUND).await;
-            if let Some(service) = service.upgrade() {
-                service.hub.close_replaced_by(id);
-            }
+            let _ = (service.upgrade(), id);
         });
     }
 
