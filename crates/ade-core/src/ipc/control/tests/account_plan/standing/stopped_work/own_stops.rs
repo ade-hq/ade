@@ -810,7 +810,12 @@ async fn an_agent_whose_third_try_is_written_off_after_the_reset_still_comes_bac
 /// The first account's reset has passed: `readings` says what has been read since, and the recovery
 /// looks again.
 async fn past_reset(core: &Core, reset: i64, readings: impl FnOnce()) -> i64 {
-    let came = reset_comes(core, reset);
+    let service = core.service();
+    let came = wait("the recovery writer", || {
+        let _turn = service.recovery.try_writer()?;
+        Some(reset_comes(core, reset))
+    })
+    .await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     under_lock(core, || {
         readings();
