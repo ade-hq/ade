@@ -547,7 +547,6 @@
               "refusal": null
             }
           ],
-          "devices": [],
           "gpu_kept_free": {
             "with_screen_bytes": 4294967296,
             "without_screen_bytes": 1073741824
