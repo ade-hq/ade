@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import {
   accounts,
   addControlCore,
@@ -215,4 +215,223 @@ test("@chromium the replacement preview asks for the chosen server without an ac
       target: { client: "open_code2", session: "new", local: choice },
     });
   await expect(form.locator('button[type="submit"]')).toBeEnabled();
+});
+
+/** A project with an account plan, which gives accounts to its roles. */
+const planned = {
+  outcome: null,
+  active: null,
+  limits: [],
+  skipped: [],
+  next: null,
+  reason: "vendor_limit_reached" as const,
+  retry_at: null,
+  auto_move: true,
+  choice: null,
+};
+
+const detected = [
+  {
+    client: "open_code2" as const,
+    installed: true,
+    program: null,
+    version: null,
+    home_variable: null,
+    default_home: "/home/user/.config/opencode",
+    multi_account: true,
+    checked_at: ago(1),
+    local_server: {
+      platform: "linux" as const,
+      qualified: true,
+      versions: "2.4.1 / 2.5.1",
+    },
+  },
+];
+
+/** The single agent's tab and role, on a person's own server. */
+function onOwnServer() {
+  const tab = terminals.find((item) => item.project_id === singleId)!;
+  const role = roles.find((item) => item.project_id === singleId)!;
+  const session = {
+    ...tab.agent!.session,
+    client: "open_code2" as const,
+    id: "ses_fixture",
+    verification: "verified" as const,
+    resumable: true,
+  };
+  const agent = {
+    ...tab.agent!,
+    client: session.client,
+    model: "ade-local/work",
+    effort: null,
+    session,
+  };
+  return {
+    tab: { ...tab, agent, accounts: [] },
+    role: {
+      ...role,
+      client: agent.client,
+      session,
+      model: agent.model,
+      effort: null,
+      local: { address: "http://nas:11434/v1", model: "work" },
+    },
+  };
+}
+
+async function replacing(page: Page) {
+  await page.goto(`/?project=${singleId}`);
+  const header = page
+    .getByRole("region", { name: "Агент проекта" })
+    .getByRole("region", { name: "Агент", exact: true });
+  await header.getByRole("button", { name: "Ещё действия" }).click();
+  await header.getByRole("button", { name: "Заменить агента…" }).click();
+  return header.getByRole("form", { name: "Заменить агента" });
+}
+
+test("@chromium a project with an account plan replaces an agent onto the person's own server", async ({
+  page,
+}) => {
+  const tab = terminals.find((item) => item.project_id === singleId)!;
+  const role = roles.find((item) => item.project_id === singleId)!;
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    roles: [role],
+    terminals: [tab],
+    handoverFiles: [],
+    launches: ["started"],
+    planPreviews: { [role.id]: planned },
+    localModels: {
+      minimum: 6044,
+      models: [{ id: "work", context: 24000, tools: true }],
+    },
+    clients: detected,
+  });
+  const form = await replacing(page);
+  await form.getByRole("switch", { name: "Ваш сервер моделей" }).click();
+  await form.getByLabel("Адрес сервера").fill("http://nas:11434/v1");
+  await form.getByRole("button", { name: "Проверить сервер" }).click();
+  await form.locator('button[type="submit"]').click();
+  await expect
+    .poll(
+      async () =>
+        (await controlRequests(page)).find(
+          (item) => item.op === "agent.relaunch",
+        )?.args,
+    )
+    .toMatchObject({
+      role_id: role.id,
+      session: "new",
+      local: { address: "http://nas:11434/v1", model: "work" },
+    });
+});
+
+test("@chromium a local role's session is not offered to an account before the core answers", async ({
+  page,
+}) => {
+  const { tab, role } = onOwnServer();
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    accounts: [{ ...accounts[0]!, client: "open_code2", label: "OpenCode 2" }],
+    roles: [role],
+    terminals: [tab],
+  });
+  const form = await replacing(page);
+  await expect(
+    form.getByRole("radio", { name: "Продолжить эту сессию" }),
+  ).toBeDisabled();
+});
+
+test("@chromium a local role's tab in Terminals says nothing of the project's account plan", async ({
+  page,
+}) => {
+  const account = {
+    tab: terminals.find((item) => item.project_id === singleId)!,
+    role: roles.find((item) => item.project_id === singleId)!,
+  };
+  const own = onOwnServer();
+  const ownId = "01a254bc-f780-7003-8003-5eed00000079";
+  const ownTab = {
+    ...own.tab,
+    id: "01a254bc-f780-7002-8002-5eed00000079",
+    title: "Свой сервер",
+    agent: { ...own.tab.agent, role_id: ownId },
+  };
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    roles: [
+      account.role,
+      { ...own.role, id: ownId, key: "own", terminal_id: ownTab.id },
+    ],
+    terminals: [account.tab, ownTab],
+    planPreviews: { [account.role.id]: planned },
+  });
+  await page.goto(
+    `/?project=${singleId}&tab=terminals&terminal=${account.tab.id}`,
+  );
+  const plan = page.locator(".account-plan-status:visible");
+  // The plan is read by now: the account's tab shows it.
+  await expect(plan).toHaveCount(1);
+  await page.getByRole("tab", { name: /Свой сервер/ }).click();
+  await expect(page.locator(".role-tab-local:visible")).toBeVisible();
+  await expect(plan).toHaveCount(0);
+});
+
+test("@chromium both rosters name a local role's server and its plain model", async ({
+  page,
+}) => {
+  const tab = terminals.find((item) => item.project_id === teamId)!;
+  const worker = roles.find((item) => item.id === tab.agent!.role_id)!;
+  const lead = roles.find(
+    (item) => item.project_id === teamId && item.key === "lead",
+  )!;
+  const own = {
+    client: "open_code2" as const,
+    model: "ade-local/work",
+    effort: null,
+    local: { address: "http://nas:11434/v1", model: "work" },
+  };
+  const session = { ...tab.agent!.session, client: own.client };
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    accounts: [],
+    roles: [
+      { ...worker, ...own, session, terminal_id: tab.id, state: "running" },
+      { ...lead, ...own },
+    ],
+    terminals: [
+      {
+        ...tab,
+        agent: { ...tab.agent!, client: own.client, model: own.model, session },
+        accounts: [],
+      },
+    ],
+  });
+  for (const [url, list] of [
+    [`/?project=${teamId}&tab=agents`, ".project-body"],
+    ["/?section=agents", ".global-roster"],
+  ] as const) {
+    await page.goto(url);
+    const rows = page.locator(`${list} .agent-row`).filter({ visible: true });
+    await expect(rows.locator(".agent-row-account")).toHaveText([
+      "Ваш сервер моделей",
+      "Ваш сервер моделей",
+    ]);
+    await expect(rows.locator(".agent-row-model")).toHaveText([/work/, /work/]);
+    await expect(
+      rows.locator(".agent-row-model").filter({ hasText: "ade-local" }),
+    ).toHaveCount(0);
+  }
 });
