@@ -418,7 +418,18 @@ impl Service {
         let after_tab = after != After::Request;
         let sign_in = match row.account.client {
             AccountClient::ClaudeCode => {
-                return self.check_claude_sign_in(row, show_who, after == After::SignIn);
+                let told = self.check_claude_sign_in(row, show_who, after == After::SignIn)?;
+                let stored = &row.account.sign_in;
+                // An unreadable status tells us nothing about the saved sign-in. Record unknown
+                // on the first check, or when a successful login supersedes a sign-out or expiry.
+                let first = after == After::Tab
+                    && stored.state == SignInState::Unknown
+                    && stored.checked_at.is_none();
+                let renewed = after == After::SignIn
+                    && matches!(stored.state, SignInState::SignedOut | SignInState::Expired);
+                return Ok(
+                    told.filter(|answer| answer.state != SignInState::Unknown || first || renewed)
+                );
             }
             AccountClient::Codex => {
                 codex::sign_in(&self.platform, row, self.accounts.vendor_timeout, at)
