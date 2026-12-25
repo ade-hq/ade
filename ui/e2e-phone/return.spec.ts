@@ -268,6 +268,14 @@ for (const name of ["Terminals", "Settings"])
     // It makes a terminal, so that the tab has one to attach.
     const notice = await request.post("/_phone-e2e/notification");
     expect(notice.ok()).toBe(true);
+    // A page that fell comes back by itself after 4 s: any moment of it counts.
+    await page.evaluate(() => {
+      Reflect.set(globalThis, "phoneFell", false);
+      new MutationObserver(() => {
+        if (document.querySelector(".load-error"))
+          Reflect.set(globalThis, "phoneFell", true);
+      }).observe(document.body, { childList: true, subtree: true });
+    });
     // The page closes its connection and dials no other.
     await page.evaluate(() =>
       window.dispatchEvent(new PageTransitionEvent("pagehide")),
@@ -282,5 +290,9 @@ for (const name of ["Terminals", "Settings"])
     // The values read last are let go after 4 s, and the place still says it.
     await page.waitForTimeout(5_000);
     await expect(said).toBeVisible();
-    await expect(page.locator(".load-error")).toHaveCount(0);
+    expect(
+      await page.evaluate(
+        () => Reflect.get(globalThis, "phoneFell") as boolean,
+      ),
+    ).toBe(false);
   });
