@@ -501,6 +501,13 @@ pub(super) fn far_reset() -> i64 {
 /// The announced reset comes now. Every place where the product reads that time says so, and the
 /// wait for it is due. Returns the time.
 pub(super) fn reset_comes(core: &Core, reset: i64) -> i64 {
+    // A look can still be writing the old time after it lets the store go.
+    let service = core.service();
+    let mut turn = None;
+    wait_blocking("the recovery writer", || {
+        turn = service.recovery.try_writer();
+        turn.is_some()
+    });
     under_lock(core, || {
         let db = core.db();
         let at = now();
