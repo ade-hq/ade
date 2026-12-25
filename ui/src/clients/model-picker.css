@@ -91,6 +91,24 @@
   overflow-wrap: normal;
 }
 
+.model-catalog-status > .model-catalog-unrefreshed {
+  flex: 1 1 8em;
+  align-self: center;
+}
+
+.model-catalog-status > .model-catalog-unrefreshed:not([data-said]) {
+  position: absolute;
+}
+
+/* The time keeps a line of its own above the button and the sentence. */
+.model-catalog-status:has(> [data-said]) > :first-child {
+  flex-basis: 100%;
+}
+
+.dropdown[data-open] .model-catalog-footer:has([data-said]) {
+  padding-block: var(--space-1);
+}
+
 .model-catalog-refresh {
   position: relative;
   border: none;
