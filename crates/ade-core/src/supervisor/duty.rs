@@ -98,6 +98,11 @@ impl Duty {
         self.scan.store(true, Ordering::Release);
     }
 
+    #[cfg(test)]
+    pub(crate) fn try_writer(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
+        self.running.try_lock().ok()
+    }
+
     fn retry_delay(&self, attempts: u32) -> i64 {
         if attempts <= 1 {
             self.retry_ms
