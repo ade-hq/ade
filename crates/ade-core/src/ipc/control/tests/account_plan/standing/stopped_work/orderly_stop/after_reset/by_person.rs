@@ -396,3 +396,46 @@ async fn the_removal_of_a_project_tells_nobody_who_removed_the_agents() {
     assert_eq!(texts, [format!("{}: role_removed", work.key)]);
     assert_eq!(work.told(&team.core), stops);
 }
+
+/// Event: adehq restarts while the worker stands at its limit, and the person presses Stop before the
+/// reset. Where the core would have gone on with it, the lead would wait for that. Where nothing
+/// would have, the stop is no news.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persons_stop_of_a_worker_that_waits_for_its_reset_is_told_once() {
+    for waits in [true, false] {
+        let mut team = team().await;
+        let (role, work, limit) = at_its_limit(&mut team, "worker").await;
+        if waits {
+            let recovery = json!({"role_id": role.id, "on_reboot": false, "on_reset": true,
+                "on_crash": false, "authority": "ade", "expect_revision": 0});
+            ok(&team.owner.req("role.recovery.set", recovery).await);
+        }
+        team.restarts().await;
+        two_looks(&team.core).await;
+        assert_eq!(work.told(&team.core).len(), 1, "{waits}");
+        let args = json!({"role_id": role.id, "expect_generation": 1, "grace_ms": 0});
+        let answer = team
+            .owner
+            .mutation("agent.stop", args, Uuid::now_v7())
+            .await;
+        assert_eq!(ok(&answer)["outcome"], "already_exited", "{answer}");
+        for _ in 0..2 {
+            two_looks(&team.core).await;
+            let told = work.told(&team.core);
+            if waits {
+                assert_eq!(told.len(), 2, "{told:?}");
+                let at = millis(&work.ended(&team.core)["at"]);
+                let record = json!({"reason": "stopped_by_person", "evidence": "process_exit",
+                    "at": timestamp(at), "at_limit": true});
+                assert_eq!(work.ended(&team.core), record);
+                let line = work.notice("worker", STOPPED_AT_LIMIT, at, None, at);
+                assert_eq!(told[1].1, line);
+            } else {
+                assert_eq!(told.len(), 1, "{told:?}");
+                assert_eq!(work.ended(&team.core)["reason"], limit["reason"]);
+            }
+            team.restarts().await;
+        }
+        assert_no_launch(&team.core);
+    }
+}
