@@ -10,7 +10,7 @@ import type {
 } from "../ipc/wire.generated";
 
 /** The overall estimates that promise a start on this computer. */
-const fitting: ReadonlySet<MemoryFit> = new Set<MemoryFit>(["fits", "tight"]);
+const fitting: ReadonlySet<MemoryFit> = new Set<MemoryFit>(["fits"]);
 
 export type ModelOrder<Model> = {
   /** Every model once: those that fit first, each group in catalogue order. */
