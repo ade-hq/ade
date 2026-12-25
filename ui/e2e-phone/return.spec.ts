@@ -296,3 +296,49 @@ for (const name of ["Terminals", "Settings"])
       ),
     ).toBe(false);
   });
+
+test.describe("frames", () => {
+  test.use({ locale: "ru-RU" });
+  for (const [width, height] of [
+    [390, 844],
+    [1440, 900],
+  ] as const)
+    for (const [name, file] of [
+      ["Терминалы", "terminals"],
+      ["Настройки", "settings"],
+    ] as const)
+      test(`frame ${file} ${String(width)}`, async ({
+        page,
+        request,
+      }, info) => {
+        await page.setViewportSize({ width, height });
+        await phone(page, request, 0);
+        const notice = await request.post("/_phone-e2e/notification");
+        expect(notice.ok()).toBe(true);
+        await page.evaluate(() =>
+          window.dispatchEvent(new PageTransitionEvent("pagehide")),
+        );
+        await page.getByRole("tab", { name, exact: true }).click();
+        const said = page
+          .getByRole("tabpanel", { name, exact: true })
+          .getByText("Нет связи с adehq: дождитесь, пока она вернётся.", {
+            exact: true,
+          });
+        for (const [when, wait] of [
+          ["at-once", 0],
+          ["after-4s", 5_000],
+        ] as const) {
+          await page.waitForTimeout(wait);
+          await expect(said).toBeVisible();
+          await page.screenshot({
+            path: info.outputPath(
+              `${file}-ru-${String(width)}-${when}-top.png`,
+            ),
+          });
+          await said.scrollIntoViewIfNeeded();
+          await page.screenshot({
+            path: info.outputPath(`${file}-ru-${String(width)}-${when}.png`),
+          });
+        }
+      });
+});
