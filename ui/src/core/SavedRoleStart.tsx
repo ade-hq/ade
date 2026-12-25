@@ -38,6 +38,8 @@ export function SavedRoleStart(props: {
   role: Common_AdapterRole;
   open: boolean;
   launch: WaitingLaunch;
+  /** A person is at work here: the panel is open or an account is picked. */
+  onInUse?: (inUse: boolean) => void;
 }) {
   const { controls, launch } = props;
   const core = useCore();
@@ -49,6 +51,11 @@ export function SavedRoleStart(props: {
   const [setup, setSetup] = createSignal(false);
   const [accountChoice, chooseAccount] = createSignal("");
   let button: HTMLButtonElement | undefined;
+  let card: HTMLDivElement | undefined;
+  createEffect(
+    () => setup() || !!accountChoice(),
+    (inUse) => props.onInUse?.(inUse),
+  );
   const review = () => recheck((count) => count + 1);
   onReturn(review);
 
@@ -214,11 +221,18 @@ export function SavedRoleStart(props: {
     onSettled(() => document.getElementById(id)?.focus());
   }
   function close() {
+    // The focus stays in the card as the panel goes, for a row that goes back to take on.
+    card?.focus({ preventScroll: true });
     setSetup(false);
     onSettled(() => button?.focus());
   }
   return (
-    <div class="saved-role-start" data-waiting-start="" tabindex="-1">
+    <div
+      ref={(element) => (card = element)}
+      class="saved-role-start"
+      data-waiting-start=""
+      tabindex="-1"
+    >
       <Show when={offerChoice()}>
         <Dropdown
           label={strings.wizard.core.pickAccount}

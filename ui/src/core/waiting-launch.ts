@@ -175,6 +175,8 @@ export function createWaitingLaunch(
   role: () => Common_AdapterRole,
   hold: Hold,
   keepClient: boolean | (() => boolean) = false,
+  /** The row asks for an account by itself: the client is chosen only with a picked account. */
+  asksAlone?: () => boolean,
 ) {
   const keeps = () =>
     typeof keepClient === "function" ? keepClient() : keepClient;
@@ -223,6 +225,7 @@ export function createWaitingLaunch(
   };
   return {
     naming,
+    preview,
     account,
     accountRefusal: () => refusedBeforePress(preview(), role().id),
     pair,
@@ -287,19 +290,33 @@ export function createWaitingLaunch(
       }
       startWaitingRole(controls, role(), undefined, {
         ...(picked ? { account_id: picked } : shownArgs(preview())),
-        ...(keeps() ? { client_chosen: true } : {}),
+        ...(keeps() || (asksAlone?.() && (picked || mode() === "none"))
+          ? { client_chosen: true }
+          : {}),
         ...(model ? { model } : {}),
       });
     },
   };
 }
 
+/** A plan that answers so has nobody for the role at all. Any other reason passes. */
+const NOBODY = new Set(["no_eligible_option", "no_account_in_plan"]);
+/** What the plan says of an account of its own that still has its sign-in to do. */
+const NOT_SIGNED_IN = new Set([
+  "signed_out",
+  "expired",
+  "vendor_limit_unknown",
+  "billing_unverified",
+]);
+
 /**
  * The launch of a row in the project's list. `asks`: the row asks for an account before the first
  * start, as the PM's always does, and so does one that lacks a model, which is chosen there.
- * Another's does once no account can start it: the plan names none, of any client, and the registry
- * has none for its client, or what there is still awaits the sign-in. It then stays so, and the
- * account panel outlives the account it adds. `place`: the row on the screen.
+ * Another's does once no account can start it. Without a plan: the registry has none for its
+ * client, or what there is still awaits the sign-in, and the row then stays so. Under a plan the
+ * plan's answer decides, and no room now or a failed answer is not «no account»: the row goes back
+ * once the plan can start it, but not while `setInUse` says a person is at work in its card.
+ * `place`: the row on the screen.
  */
 export function createListLaunch(
   controls: ProjectTerminalActions,
@@ -308,32 +325,45 @@ export function createListLaunch(
   place: () => HTMLElement | undefined,
 ) {
   const core = useCore();
-  const [asks, setAsks] = createSignal(
-    role().key === "pm" || lacksModel(role()),
-  );
-  const launch = createWaitingLaunch(controls, role, hold, asks);
+  const always = role().key === "pm" || lacksModel(role());
+  const [alone, setAlone] = createSignal(false);
+  const [inUse, setInUse] = createSignal(false);
+  const launch = createWaitingLaunch(controls, role, hold, always, alone);
+  /** Whether the row is to ask by itself; `undefined` leaves it as it is. */
+  const wanted = () => {
+    const accounts = controls.accounts();
+    if (always || !accounts || launch.naming()) return undefined;
+    const list = accounts.list();
+    const waits = (account: Common_Account) => awaitsSignIn(core, account);
+    const own = list.filter((account) => account.client === role().client);
+    const none = own.every(waits);
+    // Without a plan it asks for good: the account panel outlives the account it adds.
+    if (!launch.planned()) return alone() || none;
+    const preview = launch.preview();
+    if (!preview) return undefined;
+    const named = shownAccount(preview);
+    if (named) {
+      const account = list.find((account) => account.id === named);
+      return account && waits(account);
+    }
+    const reason = preview.reason ?? "";
+    if (NOBODY.has(reason)) return alone() || none;
+    return own.length > 0 && none && NOT_SIGNED_IN.has(reason);
+  };
   createEffect(
     () => {
-      const accounts = controls.accounts();
-      if (!accounts || asks() || launch.naming()) return false;
-      const named = launch.account();
-      return !accounts
-        .list()
-        .some(
-          (account) =>
-            (named ? account.id === named : account.client === role().client) &&
-            !awaitsSignIn(core, account),
-        );
+      const next = wanted();
+      return next === false && inUse() ? undefined : next;
     },
-    (lacks) => {
-      if (!lacks) return;
+    (next) => {
+      if (next === undefined || next === alone()) return;
+      // The row's start button, or the whole card that stands for it.
       const start = () =>
         place()?.querySelector<HTMLElement>("[data-waiting-start]");
-      // The way to the role may have put the focus on the button that goes now.
-      const focused = !!start() && start() === document.activeElement;
-      setAsks(true);
+      const focused = !!start()?.contains(document.activeElement);
+      setAlone(next);
       if (focused) onSettled(() => start()?.focus());
     },
   );
-  return { launch, asks };
+  return { launch, asks: () => always || alone(), setInUse };
 }
