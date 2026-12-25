@@ -1020,12 +1020,15 @@ export function ProjectTerminals(props: {
   // The project keeps the user's choices while the terminal stream is closed.
   const detachedTerminals = new Map<string, number>();
   const [choosing, setChoosing] = createSignal<AgentProgram>();
-  const [shellToFocus, setShellToFocus] = createSignal<string>();
+  const [terminalToFocus, setTerminalToFocus] = createSignal<{
+    id: string;
+    from?: StartPlace;
+  }>();
   createEffect(
     () => props.open,
     (open) => {
       if (!open) {
-        setShellToFocus(undefined);
+        setTerminalToFocus(undefined);
         setChoosing(undefined);
       }
     },
@@ -1301,14 +1304,21 @@ export function ProjectTerminals(props: {
    * palette's other tab, without a scroll (arrival.ts).
    */
   const showScreen = () => {
+    const current = terminal();
+    // Switching from Dialogue mounts a fresh terminal after its fonts load.
+    // Let the emulator take the request when its input is ready.
+    const returning = !terminalShown() && current && !stoppedRole() && client();
+    if (returning) setTerminalToFocus({ id: current.id, from: startPlace() });
     setView("terminal");
     onSettled(() => {
       revealQuietly(screenRegion, { block: "nearest" });
-      focusQuietly(screenRegion?.querySelector<HTMLElement>("textarea"));
+      if (!returning)
+        focusQuietly(screenRegion?.querySelector<HTMLElement>("textarea"));
     });
   };
   /** «Диалог» in the role tab's header: the dialogue in view, and the keyboard in it. */
   const showDialogue = () => {
+    if (terminalToFocus()?.from) setTerminalToFocus(undefined);
     setView("dialogue");
     onSettled(() =>
       focusQuietly(dialogueRegion?.querySelector<HTMLElement>('[role="log"]')),
@@ -1323,7 +1333,10 @@ export function ProjectTerminals(props: {
   createEffect(
     () => (props.open ? terminal()?.id : undefined),
     (current) => {
-      if (current !== visited) setTranscriptFor(undefined);
+      if (current !== visited) {
+        if (terminalToFocus()?.from) setTerminalToFocus(undefined);
+        setTranscriptFor(undefined);
+      }
       visited = current;
     },
   );
@@ -1407,7 +1420,7 @@ export function ProjectTerminals(props: {
         disabled={busy()}
         onClick={() =>
           props.controls.createShell((id) => {
-            if (props.open) setShellToFocus(id);
+            if (props.open) setTerminalToFocus({ id });
           })
         }
       >
@@ -1724,7 +1737,7 @@ export function ProjectTerminals(props: {
     visible: () => Boolean(section && isRendered(section)),
     newTerminal: () =>
       props.controls.createShell((id) => {
-        if (props.open) setShellToFocus(id);
+        if (props.open) setTerminalToFocus({ id });
       }),
     // Review B2: the start list's answer decides, as it does for the button,
     // so a client that is not installed is not started from the palette. A
@@ -2001,15 +2014,19 @@ export function ProjectTerminals(props: {
                       agentState={terminal()?.agent?.state}
                       label={text.screen}
                       focusRequested={
-                        shellToFocus() === current().id ||
+                        terminalToFocus()?.id === current().id ||
                         agentToFocus() !== undefined
                       }
                       mayFocus={() => {
                         const started = agentToFocus();
-                        return !started || startMayFocus(started);
+                        const from = terminalToFocus()?.from;
+                        return (
+                          (!from || !movedOn(from)) &&
+                          (!started || startMayFocus(started))
+                        );
                       }}
                       onFocusHandled={() => {
-                        setShellToFocus(undefined);
+                        setTerminalToFocus(undefined);
                         props.controls.clearStartedAgent();
                       }}
                       ended={sessionEnded()}
