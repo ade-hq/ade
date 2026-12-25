@@ -97,7 +97,7 @@ pub(crate) fn before<'a>(
     // Only an unread notice can still speak of work that is gone.
     if project.is_none()
         && let Some(of_work) = changes.iter().find_map(moves_work_of)
-        && !store.unread_step_changes(of_work)?.is_empty()
+        && store.unread_step_changes(of_work)?.is_empty()
     {
         project = Some(of_work);
     }
