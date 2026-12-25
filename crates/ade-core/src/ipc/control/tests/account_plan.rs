@@ -714,6 +714,53 @@ async fn invalid_managed_worktree_loses_its_hint_and_preview_but_keeps_history()
     assert_no_launch(&core);
 }
 
+/// ADE-809: the row of a waiting role asks for an account by these reasons
+/// (`ui/src/core/waiting-launch.ts`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_preview_tells_a_plan_with_nobody_from_an_account_without_a_sign_in() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let project = &pair.project;
+    let role = Uuid::now_v7().to_string();
+    core.db()
+        .execute(
+            "INSERT INTO roles (id, project_id, key, title, client, state, created_at, updated_at)
+         VALUES (?1, ?2, 'worker', 'Worker', 'claude_code', 'never_started', ?3, ?3)",
+            params![role, project, now()],
+        )
+        .unwrap();
+    let mut picker = directory_test_picker(&core).await;
+    let asked = json!({"project_id":project, "role_id":role, "session":"new"});
+
+    plan(&core, project, &[], &[], true);
+    let shown = picker.req("account.plan.preview", asked.clone()).await;
+    assert!(ok(&shown)["next"].is_null(), "{shown}");
+    assert!(ok(&shown)["choice"].is_null(), "{shown}");
+    assert_eq!(ok(&shown)["reason"], "no_eligible_option", "{shown}");
+    let mut chosen = asked.clone();
+    chosen["client"] = json!("claude_code");
+    let shown = picker.req("account.plan.preview", chosen).await;
+    assert_eq!(ok(&shown)["reason"], "no_account_in_plan", "{shown}");
+
+    plan(&core, project, &[(&pair.first, None)], &[], true);
+    let stored = "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', ?1) WHERE id = ?2";
+    for state in ["signed_out", "expired", "unknown"] {
+        let changed = core.db().execute(stored, params![state, pair.first.id]);
+        assert_eq!(changed.unwrap(), 1);
+        let shown = picker.req("account.plan.preview", asked.clone()).await;
+        assert!(ok(&shown)["next"].is_null(), "{shown}");
+        let reason = ok(&shown)["reason"].as_str().unwrap();
+        if state == "unknown" {
+            let unchecked = ["vendor_limit_unknown", "billing_unverified"];
+            assert!(unchecked.contains(&reason), "{shown}");
+        } else {
+            assert_eq!(reason, state, "{shown}");
+        }
+    }
+    assert_no_launch(&core);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn managed_codex_recovery_resumes_on_a_successor_in_the_linked_checkout() {
     let mut core = Core::start_with_config(

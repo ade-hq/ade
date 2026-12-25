@@ -2786,6 +2786,85 @@ for (const unseen of ["no room", "a failed answer"] as const)
     },
   );
 
+// ADE-809: under a plan a row asks for an account only while the plan has nobody for it.
+for (const panel of ["closed", "open"] as const)
+  test(
+    `A waiting role that asked for an account goes back once the plan has one, its panel ${panel}`,
+    { tag: "@nightly-webkit" },
+    async ({ page }) => {
+      await addLateAnswers(page);
+      const view = await open(
+        page,
+        "ru",
+        390,
+        {
+          previews: {
+            new: { ...preview(null, "start"), reason: "no_eligible_option" },
+            resume: preview(own, "resume"),
+          },
+          accounts: [],
+          roles: [upperRole],
+          unusable: { claude_code: { code: "no_account", details: {} } },
+        },
+        "agents",
+      );
+      const { row, model, start } = waitingRow(page, "ru", upperRole);
+      const card = row.locator(".saved-role-start");
+      const add = card.getByRole("button", {
+        name: catalogs.ru.wizard.core.setup.add,
+        exact: true,
+      });
+      await expect(add).toBeVisible();
+      await expect(start).toHaveCount(0);
+
+      // The plan gets a Codex account. In the open panel nobody is signed in to it yet.
+      const added: Common_Account =
+        panel === "closed"
+          ? planned
+          : {
+              ...planned,
+              sign_in: { ...planned.sign_in, state: "unknown" },
+            };
+      const setup = card.locator(".wizard-setup");
+      if (panel === "open") {
+        await add.click();
+        await expect(setup).toBeVisible();
+      } else await card.focus();
+      await answerWith(page, planOp, preview(added, "start"));
+      await publishEvent(page, "account.added", 2, { account: added });
+      if (panel === "open") {
+        // The new answer is in, and what the person is doing in the card stays.
+        await expect(card).toContainText(added.label);
+        await expect(setup).toBeVisible();
+        await setup
+          .getByRole("button", {
+            name: catalogs.ru.accounts.installClient.close,
+            exact: true,
+          })
+          .click();
+      }
+      await expect(card).toHaveCount(0);
+      await expect(start).toBeFocused();
+      await expect(model).toHaveText("Codex · GPT-5.6");
+      // A row that asked by itself is asked about without a client, or it sees no other one.
+      const previewed = await page.evaluate(() =>
+        (
+          window as unknown as { ADE_PREVIEWED: () => object[] }
+        ).ADE_PREVIEWED(),
+      );
+      expect(previewed.filter((args) => "client" in args)).toEqual([]);
+
+      await start.click();
+      await expect.poll(view.changed).toEqual(["agent.start"]);
+      const [started] = await view.changes();
+      expect(started!.args).toMatchObject({
+        role: { key: upperRole.key },
+        expect_account_id: added.id,
+      });
+      expect(started!.args).not.toHaveProperty("client_chosen");
+    },
+  );
+
 for (const width of [390, 1440]) {
   test(`A waiting role pressed as the question of the row above comes starts alone, ${width}`, async ({
     page,
