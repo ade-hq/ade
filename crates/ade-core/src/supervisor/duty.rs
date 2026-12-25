@@ -32,7 +32,7 @@ use crate::{
     tasks::ended::{account_follows, reset_follows},
     wire::{
         JsonObject,
-        accounts::{LimitVerdict, parse_limit_timestamp},
+        accounts::{LimitVerdict, SignInState, parse_limit_timestamp},
         agents::{
             AccountClient, AdapterVerification, RecoveryAuthority, RecoveryCause,
             RecoveryHistoryArgs, RecoveryHistoryKind, RecoveryHistoryResult, RelaunchArgs,
@@ -223,7 +223,7 @@ fn newer_evidence(store: &Store, episode: &Episode) -> bool {
     }
     if !matches!(
         episode.wait_reason.as_deref(),
-        Some("limit" | "reading" | "gate" | "sign_in_check" | "model_overloaded")
+        Some("limit" | "reading" | "gate" | "sign_in" | "sign_in_check" | "model_overloaded")
     ) {
         return false;
     }
@@ -908,7 +908,10 @@ pub(crate) fn duty_relaunch(
         Attempt::Wait { reason, until, .. } => Err(conflict(
             "recovery_waiting",
             true,
-            serde_json::json!({"wait": reason, "until": until.map(super::timestamp)}),
+            serde_json::json!({
+                "wait": reason,
+                "until": until.filter(|_| reason != "sign_in").map(super::timestamp),
+            }),
         )),
         Attempt::GiveUp(why) => Err(conflict(
             "recovery_failed",
@@ -946,7 +949,11 @@ fn schedule_wait(
     (began, seen): (i64, Option<i64>),
     at: i64,
 ) -> Result<()> {
-    let changed = episode.wait_reason.as_deref() != Some(reason) || episode.wait_due_at != until;
+    // A wait for a sign-in shows no time. It keeps the known end of another account all the same:
+    // until then the day is not counted, and the next look comes by it.
+    let shown = |until: Option<i64>| until.filter(|_| reason != "sign_in");
+    let changed =
+        episode.wait_reason.as_deref() != Some(reason) || episode.wait_due_at != shown(until);
     // The reset that a kept try waits behind stays while the reading after it is still to come.
     let behind = until.filter(|until| reason == "reading" && *until <= began);
     // One that has come since the attempt began is due now.
@@ -963,7 +970,9 @@ fn schedule_wait(
             // A day on pause, with an invalid policy or beside an open terminal says nothing about
             // a reading.
             let why = match reason {
-                "project_paused" | crate::pick::PolicyError::CODE | SESSION_OPEN => reason,
+                "project_paused" | "sign_in" | crate::pick::PolicyError::CODE | SESSION_OPEN => {
+                    reason
+                }
                 _ => "no_evidence",
             };
             return finish_failed(service, store, &mut episode, why, Vec::new(), at);
@@ -976,7 +985,7 @@ fn schedule_wait(
         at.saturating_add(PROBE_DELAYS_MS[step].max(service.accounts.limits.min_interval_ms))
     };
     episode.wait_reason = Some(reason.into());
-    episode.wait_due_at = until.or(behind);
+    episode.wait_due_at = shown(until).or(behind);
     // What the attempt saw, not when it ended: a reading can come in between.
     episode.checked_at = Some(seen.unwrap_or(began));
     if account.is_some() {
@@ -986,7 +995,7 @@ fn schedule_wait(
     let history = if changed {
         let mut row = HistoryRow::of(&episode, RecoveryHistoryKind::Waiting, at);
         row.reason = Some(reason.into());
-        row.due_at = until;
+        row.due_at = shown(until);
         vec![row]
     } else {
         Vec::new()
@@ -1020,8 +1029,9 @@ fn attempt_failed(
         let (Some(bound), Some(began)) = (left_bound(store, &episode)?, began) else {
             return finish_failed(service, store, &mut episode, "attempts", vec![row], at);
         };
-        // The last try is used up only by one that began after that proof.
-        if proven {
+        // The last try is used up only by one that began after that proof, or by one made while
+        // the left account is signed out: no reset of it is waited for then.
+        if proven || signed_out(store, &bound.account)? {
             return finish_failed(service, store, &mut episode, "attempts", vec![row], at);
         }
         // A try from before the reset waits for that one, due at once if it is over. A later one
@@ -1175,6 +1185,17 @@ fn read_since(
     Ok(Some(Since { full, next }))
 }
 
+/// Its client says that nobody is signed in: it gives no number until a person signs in. A state
+/// that is only unknown is not that.
+pub(crate) fn signed_out(store: &Store, account: &str) -> Result<bool> {
+    Ok(store.account(account)?.is_some_and(|row| {
+        matches!(
+            row.account.sign_in.state,
+            SignInState::SignedOut | SignInState::Expired
+        )
+    }))
+}
+
 /// The try that is left goes to another account than the one that a move left only behind a reset
 /// of that one. A reading with room proves it. Else one try is made for each reset that was
 /// announced, and only on a reading of the account taken since.
@@ -1185,7 +1206,8 @@ pub(crate) fn kept_try_waits(
     episode: &Episode,
     bound: &LeftBound,
 ) -> Result<Option<(&'static str, Option<i64>)>> {
-    if room_since(service, store, episode, bound)? {
+    // A signed-out account gives no number, so nobody waits for one.
+    if signed_out(store, &bound.account)? || room_since(service, store, episode, bound)? {
         return Ok(None);
     }
     // The time of a wait for that account, not of one for the account where the agent is.

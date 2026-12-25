@@ -13,6 +13,7 @@ import { useNotice } from "../shell/notice";
 import { SettingsSwitch } from "../components/SettingsSwitch";
 import { strings } from "../strings";
 import { useControlActions } from "./ApprovalRows";
+import { recoveryWaitsFor } from "./comes-back";
 import { ErrorMessage, createAnswerView } from "./parts";
 import "./control.css";
 
@@ -34,10 +35,10 @@ export function recoveryStatus(
   if (recovery.state !== "idle") {
     const waiting =
       recovery.state === "waiting" && recovery.waiting
-        ? (t.waiting[recovery.waiting] ?? recovery.waiting)
+        ? (recoveryWaitsFor(recovery) ?? t.waitingFor(recovery.waiting))
         : null;
     const parts = [
-      waiting ? t.waitingFor(waiting) : t.states[recovery.state],
+      waiting ?? t.states[recovery.state],
       recovery.next_check_at ? t.nextCheck(recovery.next_check_at) : null,
     ].filter((part): part is string => part !== null);
     return parts.join(", ");
