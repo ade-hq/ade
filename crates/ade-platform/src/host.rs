@@ -123,6 +123,19 @@ pub fn rocm_host() -> RocmHost {
     }
 }
 
+/// The LLVM names of the AMD GPUs that compute can use, such as `gfx1100`; empty when none could
+/// be read, and outside Linux. Blocking: a few small files.
+pub fn gfx_targets() -> Vec<String> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux::gfx_targets(Path::new("/sys/class/kfd/kfd/topology/nodes"))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Vec::new()
+    }
+}
+
 /// A regular file (a link is followed) the user can run: on Linux and macOS one with an execute
 /// bit, on Windows any regular file, since the extension decides there.
 pub fn is_runnable_file(path: &Path) -> bool {

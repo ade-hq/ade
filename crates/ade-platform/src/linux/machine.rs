@@ -480,6 +480,35 @@ pub(crate) fn rocm_host() -> RocmHost {
     }
 }
 
+/// The LLVM name of a `gfx_target_version`, such as `gfx90a` for 90010; the CPU nodes have 0.
+fn gfx_target(version: u32) -> Option<String> {
+    (version > 0).then(|| {
+        let (major, minor, stepping) = (version / 10000, version / 100 % 100, version % 100);
+        format!("gfx{major}{minor:x}{stepping:x}")
+    })
+}
+
+/// The GPUs that the amdgpu compute driver lists below `nodes`, which is
+/// `/sys/class/kfd/kfd/topology/nodes`, each name once. A node that cannot be read is left out, so
+/// the list is empty when nothing could be read.
+pub(crate) fn gfx_targets(nodes: &Path) -> Vec<String> {
+    let mut targets: Vec<String> = fs::read_dir(nodes)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|node| fs::read_to_string(node.path().join("properties")).ok())
+        .filter_map(|properties| {
+            let version = properties
+                .lines()
+                .find_map(|line| line.strip_prefix("gfx_target_version "))?;
+            gfx_target(version.trim().parse().ok()?)
+        })
+        .collect();
+    targets.sort_unstable();
+    targets.dedup();
+    targets
+}
+
 /// A render node on another GPU cannot supply ROCm's access to the AMD device.
 fn amd_render_access(dri: &Path, drm: &Path, accessible: impl Fn(&Path) -> bool) -> bool {
     fs::read_dir(dri)
@@ -785,6 +814,30 @@ mod tests {
         assert_eq!(load(&next.other), (4, 10, 116 * 4096));
         assert_eq!(next.ticks.get(&(400, 40)), Some(&70));
         assert!(!next.ticks.contains_key(&(401, 41)));
+    }
+
+    #[test]
+    fn gfx_targets_names_each_gpu_of_the_compute_topology_once() {
+        let root = ProcFixture::named("kfd-topology");
+        let nodes = root.0.join("nodes");
+        for (node, properties) in [
+            // The CPU node, two cards of one chip, an integrated GPU and a node without the line.
+            ("0", "cpu_cores_count 32\ngfx_target_version 0\n"),
+            (
+                "1",
+                "simd_count 192\ngfx_target_version 110000\nvendor_id 4098\n",
+            ),
+            ("2", "gfx_target_version 110000\n"),
+            ("3", "gfx_target_version 90010\n"),
+            ("4", "simd_count 0\n"),
+        ] {
+            fs::create_dir_all(nodes.join(node)).unwrap();
+            fs::write(nodes.join(node).join("properties"), properties).unwrap();
+        }
+        // A node that cannot be read, here one without the file, is left out.
+        fs::create_dir_all(nodes.join("5")).unwrap();
+        assert_eq!(gfx_targets(&nodes), ["gfx1100", "gfx90a"]);
+        assert_eq!(gfx_targets(&root.0.join("absent")), Vec::<String>::new());
     }
 
     #[test]
