@@ -987,6 +987,7 @@ test(
       "vLLM не поддерживает эту видеокарту. Попробуйте Strata или llama-server.",
     );
     await expect(other.getByRole("button")).toHaveCount(0);
+    await expect(other.locator("[data-gpu]")).toHaveCount(0);
   },
 );
 

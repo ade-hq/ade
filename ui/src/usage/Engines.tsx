@@ -217,9 +217,12 @@ function RowLabels(props: { row: EngineRow }) {
           {props.row.cpu_fallback ? text.cpuFallback : text.noCpuFallback}
         </li>
       </Show>
-      <li data-gpu={props.row.gpu}>
-        {cpuOnly() ? text.cpuOnly : text.gpu[props.row.gpu]}
-      </li>
+      {/* A card that the engine refuses is not one still to be tested. */}
+      <Show when={props.row.refusal?.code !== "unsupported_card"}>
+        <li data-gpu={props.row.gpu}>
+          {cpuOnly() ? text.cpuOnly : text.gpu[props.row.gpu]}
+        </li>
+      </Show>
     </ul>
   );
 }
