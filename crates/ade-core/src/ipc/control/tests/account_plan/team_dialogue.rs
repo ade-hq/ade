@@ -301,6 +301,59 @@ async fn an_agents_server_request_needs_approval_before_discovery() {
     );
 }
 
+/// Event: a PM asks to restart a worker that runs on the person's server. Nothing reads the key or
+/// asks the server before the person answers, and a server that is down does not take the question
+/// away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agents_relaunch_on_a_server_needs_approval_before_the_key_and_the_server() {
+    if crate::agents::opencode::local::available().is_err() {
+        return;
+    }
+    let Some(core) = dialogue_core().await else {
+        return;
+    };
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (_, process) = core
+        .launch(&mut owner, &pair.project, &pair.first.id, "pm", "pm")
+        .await;
+    let (mut pm, _) = core.capability(&process).await;
+    let (worker, _) = core
+        .launch(
+            &mut owner,
+            &pair.project,
+            &pair.second.id,
+            "worker",
+            "worker",
+        )
+        .await;
+    ok(&owner
+        .mutation("agent.stop", stop(&worker), Uuid::now_v7())
+        .await);
+    let server = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    server.set_nonblocking(true).unwrap();
+    let address = format!("http://{}/v1", server.local_addr().unwrap());
+    // No store holds this key, so reading it would refuse the request.
+    let local = json!({"address":address, "model":"work", "key_id":Uuid::now_v7()});
+    kept_on_server(&core, &worker, &local);
+    let args = json!({"role_id":worker["role"]["id"],
+        "expect_generation":worker["terminal"]["generation"], "session":"new"});
+
+    let pending = pm
+        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(pending["error"]["code"], "approval_required", "{pending}");
+    let asked = server.accept().map(|_| ());
+    assert_eq!(
+        asked.unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "the server was asked"
+    );
+    drop(server);
+    let pending = pm.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    assert_eq!(pending["error"]["code"], "approval_required", "{pending}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_approval_names_dialogue_and_the_approved_role_opens_in_it() {
     let Some(core) = dialogue_core().await else {

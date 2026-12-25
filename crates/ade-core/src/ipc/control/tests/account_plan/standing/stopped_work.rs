@@ -352,6 +352,56 @@ async fn a_worker_that_recovery_brings_back_is_told_once_as_one_that_goes_on() {
     assert!(failures(&core, "worker").is_empty());
 }
 
+/// Event: a worker on a server of the person's own ends. Recovery never brings such a role back,
+/// so the notice of its end promises nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_on_a_persons_server_is_told_as_one_that_stays() {
+    let (core, _mortal, mut owner, pair) = mortal_team().await;
+    let mut lead = lead(&core, &mut owner, &pair, "lead").await;
+    let (started, launch) = core
+        .launch(
+            &mut owner,
+            &pair.project,
+            &pair.first.id,
+            "worker",
+            "worker",
+        )
+        .await;
+    let work = lead.gives(&started).await;
+    let terminal = started["terminal"].clone();
+    let peer = verified_claude(&core, &terminal, &launch, false).await;
+    let role = Role {
+        id: started["role"]["id"].clone(),
+        terminal,
+        launch,
+        peer,
+    };
+    allow(&mut owner, &role, "ade", &["crash"], 0).await;
+    let local = json!({"address":"http://127.0.0.1:1/v1", "model":"work"});
+    let kept = "UPDATE roles SET local = ?1 WHERE id = ?2";
+    core.db()
+        .execute(kept, params![local.to_string(), role.id.as_str()])
+        .unwrap();
+    let service = core.service();
+    service
+        .pty
+        .test_type(role.terminal["id"].as_str().unwrap(), b"exit\r");
+    wait("the notice", || {
+        (!work.told(&core).is_empty()).then_some(())
+    })
+    .await;
+
+    let rows = work.rows(&core);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let at = millis(&rows[0]["at"]);
+    let what = "Its process ended and the task is not handed in.";
+    let told = work.told(&core);
+    assert_eq!(told[0].1, work.notice("worker", what, at, None, at));
+    let episodes = "SELECT count(*) FROM recovery_episodes";
+    let episodes: i64 = core.db().query_row(episodes, [], |row| row.get(0)).unwrap();
+    assert_eq!(episodes, 0);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_recovery_is_told_once_to_whoever_gave_out_the_work_and_once_to_the_pm() {
     let (core, mortal, mut owner, pair) = mortal_team().await;

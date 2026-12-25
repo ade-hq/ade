@@ -906,9 +906,19 @@ impl Manager {
         approval_id: Option<&str>,
         choice: Choice,
     ) -> Result<JsonObject> {
-        // A saved wizard role can be started by key, including on a project with a plan.
+        // A saved wizard role can be started by key, including on a project with a plan. A role that
+        // has run already, or a start that names a client, a model or an account, is taken as asked.
         let saved;
-        let args = if args.local.is_none() && args.account_id.is_none() && !args.by_plan {
+        let plain = args.local.is_none()
+            && args.account_id.is_none()
+            && args.expect_account_id.is_none()
+            && !args.by_plan
+            && args.model.is_none()
+            && args.effort.is_none()
+            && args
+                .client
+                .is_none_or(|client| client == AccountClient::OpenCode2);
+        let args = if plain {
             let db = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*db)? {
                 return Ok(result);
@@ -918,14 +928,9 @@ impl Manager {
                 .map_err(store_failure)?
                 .into_iter()
                 .find(|role| role.key == args.role.key)
+                .filter(|role| role.state == AdapterRoleState::NeverStarted)
                 .and_then(|role| role.local);
             if let Some(mut local) = choice {
-                if args
-                    .client
-                    .is_some_and(|client| client != AccountClient::OpenCode2)
-                {
-                    return Err(local::selection());
-                }
                 local.id = None;
                 local.context = None;
                 saved = StartArgs {
@@ -1349,11 +1354,17 @@ impl Manager {
                 adoption,
             )
         };
+        let was_local = role.local.is_some();
         role.local = args
             .local
             .as_ref()
             .map(|input| local::destination(input, role.local.as_ref()))
             .transpose()?;
+        // A role that leaves its server takes nothing of it to an account.
+        if was_local && role.local.is_none() {
+            role.model = None;
+            role.effort = None;
+        }
         if let Some(local) = &role.local {
             role.client = client;
             role.model = Some(local::model(local)?);
@@ -1959,6 +1970,29 @@ impl Manager {
             )
         });
         let prompt = args.prompt.clone().or(line);
+        // As on a first start: an agent's authority is checked before the chosen server is asked or
+        // its key read.
+        if role.local.is_some() && !is_person(&receipt.request.principal) {
+            let approval = LaunchApproval {
+                request: ApprovalRequest::for_receipt(&receipt.request, approval_id),
+                principal: receipt.request.principal.clone(),
+                op: receipt.request.op.clone(),
+                sandbox_override: args.sandbox,
+                selection: None,
+                new_role: false,
+                managed: false,
+                prompt: prompt.clone(),
+                same_maker: None,
+                checked: None,
+            };
+            let db = store.lock().expect("store poisoned");
+            let mut proposed = row.clone();
+            proposed.worktree_id.clone_from(&location.worktree);
+            let terms = approval.terms(&db, &role, &proposed)?;
+            service
+                .approvals
+                .check(service, &db, &approval.request, terms)?;
+        }
         let mut launch = plan_role(
             service,
             role,
@@ -2623,8 +2657,10 @@ impl Manager {
                 session_mode,
             )?;
             // The picker asks the owner's rules about models by itself.
+            // They name accounts' models, so a role on a person's own server is past them.
             unless_banned =
-                (unless_paused.is_some() && account_pick.is_none()).then(|| launching.clone());
+                (unless_paused.is_some() && account_pick.is_none() && role.local.is_none())
+                    .then(|| launching.clone());
             if let Some(launching) = &unless_banned {
                 launching.check(service, &store)?;
             }

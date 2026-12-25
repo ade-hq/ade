@@ -255,6 +255,10 @@ fn scan(
         let Some(role) = store.role(&policy.role_id)? else {
             continue;
         };
+        // A role on a person's own server is never brought back by itself: nothing is opened for it.
+        if role.local.is_some() {
+            continue;
+        }
         let Some(terminal) = role.terminal_id.as_deref() else {
             continue;
         };
@@ -337,6 +341,9 @@ pub(crate) fn after_exit(
     let Some(role) = store.role_id(&generation.terminal_id)? else {
         return Ok(AfterExit::Stays);
     };
+    if on_own_server(store, &role)? {
+        return Ok(AfterExit::Stays);
+    }
     // Start-up settles the generation before it reads what the adapter held.
     let at_limit = at_limit
         || store
@@ -395,6 +402,9 @@ pub(crate) fn brings_back(
     else {
         return Ok(false);
     };
+    if on_own_server(store, role)? {
+        return Ok(false);
+    }
     let drains = HashMap::new();
     if let Some(episode) = store.open_episode(role)? {
         let begins = episode.current_generation == generation.n
@@ -409,6 +419,11 @@ pub(crate) fn brings_back(
         Some(cause) => !given_up(store, role, cause, now())?,
         None => false,
     })
+}
+
+/// A role on a person's own server stands where it ended until somebody starts it.
+fn on_own_server(store: &Store, role: &str) -> Result<bool> {
+    Ok(store.role(role)?.is_some_and(|role| role.local.is_some()))
 }
 
 /// At the cap a new crash is given up at once and the role stays down.

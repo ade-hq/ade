@@ -3395,7 +3395,9 @@ const toOwnServer = (
     ...patch,
   });
 
-test("@chromium a failed move to the person's own server says why", async ({ page }) => {
+test("@chromium a failed move to the person's own server says why", async ({
+  page,
+}) => {
   await start(page, 1440, {
     terminals: [exited, sandboxTerminal],
     handovers: {

@@ -143,7 +143,12 @@ pub(in crate::pty::lifecycle) fn concerns(store: &Store, args: &RelaunchArgs) ->
         return Ok(true);
     }
     match store.role(&args.role_id).map_err(store_failure)? {
-        Some(role) if role.local.is_some() && args.account_id.is_none() => Ok(false),
+        // A role that stays on its server has no account to route; one that leaves it has.
+        Some(role)
+            if role.local.is_some() && args.handover.is_none() && args.account_id.is_none() =>
+        {
+            Ok(false)
+        }
         Some(role) => Ok(read(store, &role.project_id)?.is_some()),
         None => Ok(false),
     }

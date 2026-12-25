@@ -196,3 +196,106 @@ async fn a_key_typed_in_the_tab_counts_and_the_account_stays_metered() {
         assert_eq!(row(&limits, "account_id")["metered"], true, "{kind}");
     }
 }
+
+/// Event: the person stops an agent that ran on their own model server and starts its role by key
+/// on Claude Code.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_role_of_a_persons_server_starts_by_key_on_claude_code() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let started = ok(&start(&mut owner, &pair.project, "worker").await).clone();
+    last_launch(&core);
+    ok(&owner
+        .mutation("agent.stop", stop(&started), Uuid::now_v7())
+        .await);
+    let local = json!({"address":"http://127.0.0.1:1/v1", "model":"work"});
+    kept_on_server(&core, &started, &local);
+
+    let response = start(&mut owner, &pair.project, "worker").await;
+    let role = &ok(&response)["role"];
+    assert_eq!(role["client"], "claude_code", "{response}");
+    assert_eq!(role["local"], Value::Null, "{response}");
+    let launch = last_launch(&core);
+    assert!(
+        !launch.args.iter().any(|arg| arg.contains("ade-local")),
+        "{:?}",
+        launch.args
+    );
+}
+
+/// Event: the same on an OpenCode account, with no model named.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_role_of_a_persons_server_takes_no_local_model_to_an_account() {
+    let client = AccountClient::OpenCode2;
+    if !client.definition().launch_available {
+        return;
+    }
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let named = json!({"model":MODEL});
+    let (_, launches) = fake_opencode_with(&core, vec![json!({"type":"document", "info":named})]);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let account = Account::register(&core, &mut owner, "opencode", client, true).await;
+    let settings = account.home.join("config/opencode/opencode.json");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    fs::write(&settings, named.to_string()).unwrap();
+    let started = ok(&start(&mut owner, &pair.project, "worker").await).clone();
+    last_launch(&core);
+    ok(&owner
+        .mutation("agent.stop", stop(&started), Uuid::now_v7())
+        .await);
+    let local = json!({"address":"http://127.0.0.1:1/v1", "model":"work"});
+    kept_on_server(&core, &started, &local);
+
+    let mut args = start_args(&pair, "worker");
+    args["client"] = json!(client);
+    args["account_id"] = json!(account.id);
+    let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    let role = &ok(&response)["role"];
+    launches.recv_timeout(BOUND).unwrap();
+    assert_eq!(role["local"], Value::Null, "{response}");
+    let model = role["model"].as_str().unwrap_or_default();
+    assert!(!model.starts_with("ade-local/"), "{response}");
+}
+
+/// Event: an agent starts by key a role that the wizard saved on the person's server and that has
+/// not started yet. It is asked for on that server.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_role_of_a_persons_server_is_started_on_it() {
+    if crate::agents::opencode::local::available().is_err() {
+        return;
+    }
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (_, process) = core
+        .launch(&mut owner, &pair.project, &pair.first.id, "pm", "pm")
+        .await;
+    let (mut pm, _) = core.capability(&process).await;
+    let (worker, _) = core
+        .launch(
+            &mut owner,
+            &pair.project,
+            &pair.second.id,
+            "worker",
+            "worker",
+        )
+        .await;
+    ok(&owner
+        .mutation("agent.stop", stop(&worker), Uuid::now_v7())
+        .await);
+    let local = json!({"address":"http://127.0.0.1:1/v1", "model":"work"});
+    kept_on_server(&core, &worker, &local);
+    let waiting = "UPDATE roles SET state = 'never_started' WHERE id = ?1";
+    let role = worker["role"]["id"].as_str();
+    core.db().execute(waiting, [role]).unwrap();
+
+    let args = json!({"project_id":pair.project, "role":{"key":"worker","title":"worker"},
+        "cwd":{"kind":"project"}, "control":{"set":"worker"}});
+    let pending = pm.mutation("agent.start", args, Uuid::now_v7()).await;
+    assert_eq!(pending["error"]["code"], "approval_required", "{pending}");
+    let listed = owner.req("control.approval.list", json!({})).await;
+    let card = &ok(&listed)["approvals"][0];
+    assert_eq!(card["subject"]["terms"]["local"], local, "{listed}");
+}
