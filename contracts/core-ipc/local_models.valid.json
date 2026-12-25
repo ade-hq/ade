@@ -404,6 +404,8 @@
         "ram_available_bytes": null,
         "vram_available_bytes": null,
         "catalogue": [],
+        "job": null,
+        "problem": null,
         "engines": [
           {
             "engine": "vllm",
