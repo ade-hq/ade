@@ -5712,6 +5712,7 @@ export type Local_models_engine = {
   cpu_fallback: boolean;
   gpu: "none" | "verification_pending" | "verified";
   refusal: Local_models_engine_refusal | null;
+  download?: Local_models_engine_download;
   placement?: Local_models_engine_placement;
   progress?: Local_models_managed_install;
   failure?: Local_models_engine_failure;
@@ -7936,7 +7937,13 @@ export type Local_models_engine_refusal = {
     | "incompatible_glibc"
     | "amdgpu_unavailable"
     | "kfd_access"
-    | "render_node_access";
+    | "render_node_access"
+    | "unsupported_card";
+};
+
+export type Local_models_engine_download = {
+  download_bytes: number;
+  installed_bytes: number;
 };
 
 export type Local_models_engine_placement = {

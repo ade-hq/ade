@@ -40,8 +40,8 @@ use crate::{
     wire::{
         common::{Error, ErrorCode},
         local_models::{
-            Device, Engine, EngineBackend, EngineCommand, EngineFailure, EngineGpu, EngineId,
-            EngineInstall, EnginePlacement, EnginePlatform, EngineProcess, EngineRefusal,
+            Device, Engine, EngineBackend, EngineCommand, EngineDownload, EngineFailure, EngineGpu,
+            EngineId, EngineInstall, EnginePlacement, EnginePlatform, EngineProcess, EngineRefusal,
             EngineTransition, GpuMemoryRefusal, Placement, PlacementRefusal, ServingEngine,
         },
     },
@@ -185,13 +185,13 @@ pub(super) fn host_prerequisites(host: RocmHost) -> HostPrerequisites {
     }
 }
 
-/// The row's refusal (local-engines.md 2.4). A ROCm profile alone does not supply a download.
+/// The row's refusal for the host (local-engines.md 2.4). The chips of the cards are checked
+/// beside it, for a row without a build.
 fn refusal(
     platform: EnginePlatform,
     route: Route,
     pins: Pins,
     host: HostPrerequisites,
-    vllm_installed: bool,
 ) -> Option<EngineRefusal> {
     let Some(backend) = route.backend else {
         return Some(EngineRefusal::UnsupportedSystem);
@@ -217,8 +217,6 @@ fn refusal(
         Err(PrerequisiteFailure::AmdgpuUnavailable) => Some(EngineRefusal::AmdgpuUnavailable),
         Err(PrerequisiteFailure::KfdAccess) => Some(EngineRefusal::KfdAccess),
         Err(PrerequisiteFailure::RenderNodeAccess) => Some(EngineRefusal::RenderNodeAccess),
-        // The ROCm qualification profile describes a build, but pins no download.
-        Ok(()) if !vllm_installed => Some(EngineRefusal::NoPackage),
         Ok(()) => None,
     }
 }
@@ -239,12 +237,17 @@ pub(super) struct Slot {
     served_context: Option<u32>,
     /// The staged build is marked and can be tried again (11.1).
     update_failed: bool,
+    /// What Install would take, and whether the pinned list covers no card of this computer.
+    download: Option<EngineDownload>,
+    unsupported_card: bool,
 }
 
 impl Slot {
     /// Nothing installed and nothing running: every row that does not own its engine's slot.
     pub(super) fn empty() -> Self {
         Self {
+            download: None,
+            unsupported_card: false,
             install: EngineInstall::NotInstalled,
             version: None,
             process: EngineProcess::Stopped,
@@ -381,6 +384,10 @@ pub(super) fn rows(platform: EnginePlatform, readings: &Readings) -> Vec<Engine>
             } else {
                 Slot::empty()
             };
+            let empty = slot.install == EngineInstall::NotInstalled;
+            let refusal = refusal(platform, *route, readings.pins, readings.host).or_else(|| {
+                (empty && slot.unsupported_card).then_some(EngineRefusal::UnsupportedCard)
+            });
             Engine {
                 engine: route.engine,
                 platform,
@@ -393,13 +400,8 @@ pub(super) fn rows(platform: EnginePlatform, readings: &Readings) -> Vec<Engine>
                     None | Some(EngineBackend::Cpu) => EngineGpu::NoGpu,
                     Some(_) => EngineGpu::VerificationPending,
                 },
-                refusal: refusal(
-                    platform,
-                    *route,
-                    readings.pins,
-                    readings.host,
-                    slot.install != EngineInstall::NotInstalled,
-                ),
+                refusal,
+                download: slot.download.filter(|_| empty && refusal.is_none()),
                 placement: slot.placement,
                 progress: slot.progress,
                 failure: slot.failure,
@@ -582,8 +584,46 @@ pub(super) struct Engines {
     test_rows: Mutex<Vec<TestRow>>,
     #[cfg(test)]
     test_cards: Mutex<Option<Vec<CardMemory>>>,
+    vllm_cards: Mutex<VllmCards>,
+}
+
+/// The pinned vLLM files and the chips of this computer's cards (local-engines.md 11.1).
+#[derive(Default)]
+struct VllmCards {
+    /// None in a unit test that gives no list, so that none downloads the real files.
+    files: Option<FileList>,
+    /// Empty when no chip could be read.
+    chips: Vec<String>,
+}
+
+impl VllmCards {
+    #[cfg(not(test))]
+    fn read() -> Self {
+        Self {
+            files: FileList::pinned().ok(),
+            chips: ade_platform::gfx_targets(),
+        }
+    }
+
     #[cfg(test)]
-    test_files: Mutex<Option<FileList>>,
+    fn read() -> Self {
+        Self::default()
+    }
+
+    /// What Install takes for these cards, and whether the list covers none of them.
+    fn offer(&self) -> (Option<EngineDownload>, bool) {
+        let Some(files) = &self.files else {
+            return (None, false);
+        };
+        let Some(selection) = files.for_chips(&self.chips) else {
+            return (None, true);
+        };
+        let download = EngineDownload {
+            download_bytes: selection.download_bytes(),
+            installed_bytes: selection.installed_bytes(),
+        };
+        (Some(download), false)
+    }
 }
 
 impl Engines {
@@ -598,8 +638,7 @@ impl Engines {
             test_rows: Mutex::default(),
             #[cfg(test)]
             test_cards: Mutex::default(),
-            #[cfg(test)]
-            test_files: Mutex::default(),
+            vllm_cards: Mutex::new(VllmCards::read()),
         }
     }
 
@@ -624,16 +663,22 @@ impl Engines {
         runtime.block_on(card_memory())
     }
 
-    /// The pinned files of the vLLM install.
-    #[cfg(not(test))]
-    fn vllm_files(&self) -> Option<FileList> {
-        FileList::pinned().ok()
+    /// Reads the chips of the cards again, as `refresh` reads the rest of the host.
+    pub(super) fn read_cards(&self) {
+        *self.vllm_cards() = VllmCards::read();
     }
 
-    /// A unit test has no files unless it gives its own, so that none downloads the real ones.
+    fn vllm_cards(&self) -> MutexGuard<'_, VllmCards> {
+        self.vllm_cards.lock().expect("vLLM cards poisoned")
+    }
+
+    /// The list and the chips of a test.
     #[cfg(test)]
-    fn vllm_files(&self) -> Option<FileList> {
-        self.test_files.lock().expect("test files poisoned").clone()
+    pub(super) fn test_vllm_cards(&self, files: FileList, chips: &[&str]) {
+        *self.vllm_cards() = VllmCards {
+            files: Some(files),
+            chips: chips.iter().map(|&chip| chip.to_owned()).collect(),
+        };
     }
 
     /// Adds a synthetic route for testing the adapters (11.2).
@@ -662,8 +707,11 @@ impl Engines {
             effective: None,
             refusal: None,
         });
+        let (download, unsupported_card) = self.vllm_cards().offer();
         Slot {
             placement,
+            download,
+            unsupported_card,
             ..self
                 .vllm
                 .snapshot()
@@ -937,20 +985,19 @@ impl Engines {
             .find(|route| route.engine == id && route.backend == Some(backend))?;
         Some(Row {
             cpu_fallback: route.cpu_fallback,
-            refusal: refusal(
-                platform,
-                *route,
-                host.pins,
-                host.prerequisites,
-                engine == ServingEngine::Vllm
-                    && self
-                        .store
-                        .inventory(vllm_serving::RUNTIME)
-                        .is_ok_and(|inventory| {
-                            inventory.active.is_some() || inventory.staged.is_some()
-                        }),
-            ),
+            refusal: refusal(platform, *route, host.pins, host.prerequisites).or_else(|| {
+                (engine == ServingEngine::Vllm && self.vllm_cards().offer().1 && !self.vllm_built())
+                    .then_some(EngineRefusal::UnsupportedCard)
+            }),
         })
+    }
+
+    /// The vLLM slot holds a build, which runs or does not on its own: the list of an install
+    /// does not judge it.
+    fn vllm_built(&self) -> bool {
+        self.store
+            .inventory(vllm_serving::RUNTIME)
+            .is_ok_and(|inventory| inventory.active.is_some() || inventory.staged.is_some())
     }
 
     fn served_activity(&self, engine: ServingEngine) -> MutexGuard<'_, Activity> {
@@ -1024,16 +1071,19 @@ impl Engines {
                 Ok(install) => activity.install = Some(install),
                 Err(failure) => activity.failure = Some(failure.into()),
             },
-            // The chips of this computer come with the row's refusal; until then every card's
-            // files are taken.
-            ServingEngine::Vllm => match self
-                .vllm_files()
-                .ok_or(Failure::Unqualified)
-                .and_then(|files| vllm_install::install(&self.store, runtime, &files, &[]))
-            {
-                Ok(install) => activity.install = Some(install),
-                Err(failure) => activity.failure = Some(failure.into()),
-            },
+            ServingEngine::Vllm => {
+                let cards = self.vllm_cards();
+                match cards
+                    .files
+                    .as_ref()
+                    .ok_or(Failure::Unqualified)
+                    .and_then(|files| {
+                        vllm_install::install(&self.store, runtime, files, &cards.chips)
+                    }) {
+                    Ok(install) => activity.install = Some(install),
+                    Err(failure) => activity.failure = Some(failure.into()),
+                }
+            }
         }
         Ok(())
     }

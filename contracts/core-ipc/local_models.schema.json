@@ -1745,6 +1745,10 @@
             }
           ]
         },
+        "download": {
+          "description": "What Install takes on this computer, from the pinned list of the build; present while a row without a build offers Install and core knows its files (local-engines.md 2.4).",
+          "$ref": "#/$defs/engine_download"
+        },
         "placement": {
           "$ref": "#/$defs/engine_placement"
         },
@@ -1793,6 +1797,25 @@
       ],
       "additionalProperties": false
     },
+    "engine_download": {
+      "type": "object",
+      "properties": {
+        "download_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "installed_bytes": {
+          "description": "The disk that the unpacked build takes; during the install the downloads are there too.",
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "download_bytes",
+        "installed_bytes"
+      ],
+      "additionalProperties": false
+    },
     "engine_refusal": {
       "type": "object",
       "properties": {
@@ -1804,7 +1827,8 @@
             "incompatible_glibc",
             "amdgpu_unavailable",
             "kfd_access",
-            "render_node_access"
+            "render_node_access",
+            "unsupported_card"
           ]
         }
       },

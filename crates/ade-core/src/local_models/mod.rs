@@ -352,6 +352,9 @@ impl Registry {
                     tokio::join!(ollama.probe(), inference_memory(), card_memory())
                 });
                 let rocm = engines::host_prerequisites(rocm_host());
+                if let Some(engines) = &self.engines {
+                    engines.read_cards();
+                }
                 let mut state = self.lock();
                 state.memory = memory;
                 state.cards = cards;

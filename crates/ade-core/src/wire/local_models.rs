@@ -346,6 +346,16 @@ pub enum EngineRefusal {
     AmdgpuUnavailable,
     KfdAccess,
     RenderNodeAccess,
+    UnsupportedCard,
+}
+
+/// What Install takes on this computer, from the pinned list of the build (local-engines.md 2.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EngineDownload {
+    pub download_bytes: u64,
+    /// The disk that the unpacked build takes; during the install the downloads are there too.
+    pub installed_bytes: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -360,6 +370,9 @@ pub struct Engine {
     pub cpu_fallback: bool,
     pub gpu: EngineGpu,
     pub refusal: Option<EngineRefusal>,
+    /// Present while the row offers Install and core knows the files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download: Option<EngineDownload>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<EnginePlacement>,
     /// The running or last install of this row's build.
