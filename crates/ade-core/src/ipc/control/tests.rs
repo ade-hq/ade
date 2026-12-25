@@ -55,6 +55,17 @@ mod worktree_cleanup;
 mod worktree_commits;
 
 const BOUND: Duration = Duration::from_secs(10);
+
+fn timed_stop(stop: impl FnOnce() -> Stopped) -> Stopped {
+    let began = std::time::Instant::now();
+    let stopped = stop();
+    eprintln!(
+        "W859 STOP {} {stopped:?} {}",
+        began.elapsed().as_millis(),
+        thread::current().name().unwrap_or("-")
+    );
+    stopped
+}
 /// More than a start has; a core that repeats a step must not fill the log.
 const START_STEPS: usize = 30;
 const FEATURES: &[&str] = &[
@@ -314,7 +325,7 @@ impl Core {
         &mut self,
         codex_processes: Option<Arc<dyn Procs + Send + Sync>>,
     ) {
-        assert_eq!(self.lifetime.stop(BOUND).unwrap(), Stopped::Graceful);
+        assert_eq!(timed_stop(|| self.lifetime.stop(BOUND).unwrap()), Stopped::Graceful);
         self.thread.take().unwrap().join().unwrap().unwrap();
         let bin = self.root.path().canonicalize().unwrap().join("bin");
         let mut platform = self.machine.another_instance();
@@ -533,7 +544,7 @@ impl Core {
 impl Drop for Core {
     fn drop(&mut self) {
         if let Some(thread) = self.thread.take() {
-            if self.lifetime.stop(BOUND).unwrap() == Stopped::Forced {
+            if timed_stop(|| self.lifetime.stop(BOUND).unwrap()) == Stopped::Forced {
                 // The stop waited out its whole bound: something still holds the service.
                 assert!(thread::panicking(), "the core did not stop by itself");
                 return;
@@ -680,7 +691,7 @@ async fn stopped_core() -> (Core, PathBuf) {
 }
 
 fn stop_core(core: &mut Core) {
-    assert_eq!(core.lifetime.stop(BOUND).unwrap(), Stopped::Graceful);
+    assert_eq!(timed_stop(|| core.lifetime.stop(BOUND).unwrap()), Stopped::Graceful);
     core.thread.take().unwrap().join().unwrap().unwrap();
 }
 
