@@ -35,6 +35,8 @@ struct Vendor {
     stays: AtomicBool,
     /// How often a client that stayed was given a second line.
     listed: AtomicUsize,
+    /// The client has been updated since the accounts were added.
+    updated: AtomicBool,
 }
 
 impl Vendor {
@@ -67,6 +69,9 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
         Arc::new(move |ctx: ProcCtx, args| {
             let words: Vec<_> = args.iter().map(String::as_str).collect();
             match words.as_slice() {
+                ["--version"] if double.updated.load(Ordering::SeqCst) => {
+                    ctx.write_out(b"2.1.358 (Claude Code)\n").unwrap();
+                }
                 ["--version"] => ctx.write_out(b"2.1.318 (Claude Code)\n").unwrap(),
                 ["auth", "status"] | ["--safe-mode", "auth", "status"] => {
                     registrations.status(&ctx);

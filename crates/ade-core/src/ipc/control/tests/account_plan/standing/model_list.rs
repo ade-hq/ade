@@ -12,7 +12,9 @@ async fn an_agent_starts_while_the_list_of_models_is_awaited() {
         with_pair(looks_often("reading_min_interval_ms = 1\n")).await;
     vendor.says(10, now() + 3_600_000);
     vendor.stays.store(true, Ordering::SeqCst);
-    // The account has no list yet, so this reading leaves its client to be asked for one.
+    // Adding the account brought no list, and another version of the client is asked anew: this
+    // reading leaves it to be asked.
+    vendor.updated.store(true, Ordering::SeqCst);
     ok(&owner
         .req("account.read_limits", json!({"account_id": pair.first.id}))
         .await);
