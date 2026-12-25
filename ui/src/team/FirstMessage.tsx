@@ -73,7 +73,7 @@ export function TeamRoleField(props: {
   const id = createUniqueId();
   const hint = createUniqueId();
   return (
-    <div class="single-agent-field">
+    <div class="single-agent-field team-role-field">
       <label for={id}>{label}</label>
       <Dropdown
         id={id}

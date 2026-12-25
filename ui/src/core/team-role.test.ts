@@ -1,7 +1,9 @@
 import { flush } from "solid-js";
 import { expect, test } from "vitest";
+import { CoreError, RequestLost } from "../ipc/client";
 import {
   availableTeam,
+  keyAfterRefusal,
   nextPress,
   onlyPm,
   roleChoice,
@@ -59,11 +61,31 @@ test("an unanswered press keeps its key even if the choice changes", () => {
   draft.kind[1]("reviewer");
   flush();
   expect(draft.kind[0]()).toBe("reviewer");
-  const next = nextPress(draft.key[0](), [], [], generated);
+  const lost = new RequestLost("No reply", true);
+  const next = nextPress(
+    keyAfterRefusal(draft.key[0]()!, [], lost),
+    [],
+    [],
+    generated,
+  );
   expect(next).toEqual({ key: "pm" });
   expect(roleRights(next.key, draft.kind[0]()!)).toEqual({
     control: { set: "reviewer" },
   });
+});
+
+test("a refusal frees only a key without a live role before admission", () => {
+  const refusal = new CoreError({
+    code: "account_unusable",
+    message: "Account on hold",
+    details: {},
+    retryable: false,
+    admitted: false,
+  });
+  expect(keyAfterRefusal("pm", [], refusal)).toBeUndefined();
+  expect(keyAfterRefusal("pm", [pm], refusal)).toBe("pm");
+  const admitted = new CoreError({ ...refusal.payload, admitted: true });
+  expect(keyAfterRefusal("pm", [], admitted)).toBe("pm");
 });
 
 test("a failed lead can be replaced by a worker, then the lead key is free", () => {
