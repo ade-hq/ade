@@ -10,5 +10,5 @@ for round in 1 2 3; do
   cargo test --locked -q -p ade-core --features sandbox --lib -- \
     --exact --nocapture "$name" > run.log 2>&1
   echo "=== round $round, exit $?"
-  grep -a "835X\|^test result\|panicked at\|^  left\|^ right" run.log | cut -c1-600
+  grep -a "835P\|^test result\|panicked at\|^  left\|^ right" run.log | cut -c1-1100
 done
