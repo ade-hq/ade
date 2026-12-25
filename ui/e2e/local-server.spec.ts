@@ -305,11 +305,12 @@ test("@chromium a checked server stands in the form again on the way back and is
   await expect(model).toHaveText("work");
   await expect(start).toBeDisabled();
   await expect(start).toHaveAccessibleDescription(
-    "Проверьте адрес сервера и выберите модель.",
+    "Сервер нужно проверить снова: нажмите «Проверить сервер» у его адреса.",
   );
   await check.click();
   await expect(model).toBeEnabled();
   await expect(start).toHaveAccessibleDescription("");
+  await expect(start).toBeEnabled();
   await expect(model).toHaveText("work");
   await start.click();
   await expect
@@ -318,6 +319,29 @@ test("@chromium a checked server stands in the form again on the way back and is
         (await controlRequests(page)).find((r) => r.op === "agent.start")?.args,
     )
     .toMatchObject({ local: { address, model: "work", key_id: keyId } });
+});
+
+test("@chromium a server that no longer lists the model leaves it to be chosen", async ({
+  page,
+}) => {
+  const { fields, start, check } = await form(page, listed);
+  await fields.getByLabel("Адрес сервера").fill(address);
+  await check.click();
+  await choose(page, "work");
+  await expect(start).toBeEnabled();
+  await page.getByRole("tab", { name: "Терминалы", exact: true }).click();
+  await page.getByRole("tab", { name: "Обзор", exact: true }).click();
+  await page.evaluate(() =>
+    Object.assign(window, { ADE_CONTROL_MODELS_GONE: true }),
+  );
+  await check.click();
+  const model = fields.getByRole("combobox", { name: "Модель", exact: true });
+  await expect(model).toBeEnabled();
+  await expect(model).not.toHaveText("work");
+  await expect(start).toBeDisabled();
+  await expect(start).toHaveAccessibleDescription(
+    "Проверьте адрес сервера и выберите модель.",
+  );
 });
 
 test("@chromium a server that came back with the form does not start before the system answers", async ({
@@ -337,6 +361,9 @@ test("@chromium a server that came back with the form does not start before the 
     page.getByRole("switch", { name: "Ваш сервер моделей" }),
   ).toBeChecked();
   await expect(start).toBeDisabled();
+  await expect(start).toHaveAccessibleDescription(
+    "Проверьте адрес сервера и выберите модель.",
+  );
 });
 
 test("@chromium the keyboard keeps its place while the server is asked", async ({

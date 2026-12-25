@@ -1422,6 +1422,16 @@ function controlBridge(setup: BridgeSetup) {
             what: "local_role",
             reason: setup.localModels === "key" ? "local_key" : "local_server",
           });
+        // A case can have the server list other models from here on.
+        if ("ADE_CONTROL_MODELS_GONE" in window)
+          return reply(id, {
+            ...setup.localModels,
+            models: ["other", "another"].map((model) => ({
+              id: model,
+              context: 24000,
+              tools: true,
+            })),
+          });
         return reply(id, setup.localModels);
       case "account.detect":
         if (!setup.clients) break;
