@@ -29,7 +29,7 @@ use crate::{
         AfterExit, Change, EndReason, Episode, EpisodeState, GenerationRecord, HistoryRow,
         RecoveryMail, RecoveryPolicy, RecoveryWrite, Store, StoreError,
     },
-    tasks::ended::{account_follows, reset_follows},
+    tasks::ended::{account_follows, failed_try, reset_follows},
     wire::{
         JsonObject,
         accounts::{LimitVerdict, SignInState, parse_limit_timestamp},
@@ -1021,19 +1021,28 @@ fn attempt_failed(
     // Admission notes here whether the reset of an account that a move left was proven as the try
     // began. The field says nothing else while a try runs.
     let proven = episode.wait_due_at.take().is_some();
+    // A try that had shown its session and ends within its watch has an end of its own. Any other
+    // gives the task the stop back that it was made for.
+    let never_shown = episode.confirmed_at.is_none();
     if episode.attempts >= MAX_ATTEMPTS {
         // By when the launch that failed began: it can be written off long after that.
         let began = store
             .generation(&episode.terminal_id, episode.current_generation)?
             .map(|launched| launched.started_at);
-        let (Some(bound), Some(began)) = (left_bound(store, &episode)?, began) else {
-            return finish_failed(service, store, &mut episode, "attempts", vec![row], at);
-        };
         // The last try is used up only by one that began after that proof, or by one made while
         // the left account is signed out: no reset of it is waited for then.
-        if proven || signed_out(store, &bound.account)? {
-            return finish_failed(service, store, &mut episode, "attempts", vec![row], at);
+        let mut kept = left_bound(store, &episode)?.filter(|_| !proven).zip(began);
+        if let Some((bound, _)) = &kept
+            && signed_out(store, &bound.account)?
+        {
+            kept = None;
         }
+        let Some((bound, began)) = kept else {
+            if never_shown {
+                failed_try(service, store, &episode);
+            }
+            return finish_failed(service, store, &mut episode, "attempts", vec![row], at);
+        };
         // A try from before the reset waits for that one, due at once if it is over. A later one
         // waits for the next that the left account names.
         let next = if began < bound.reset {
@@ -1055,6 +1064,9 @@ fn attempt_failed(
         episode.account_id = Some(bound.account);
         episode.checked_at = Some(at);
         write(store, &episode, vec![row])?;
+        if never_shown {
+            failed_try(service, store, &episode);
+        }
         account_follows(service, store, &episode.terminal_id);
         return Ok(());
     }
@@ -1064,6 +1076,9 @@ fn attempt_failed(
     episode.confirmed_at = None;
     episode.due_at = Some(at.saturating_add(service.recovery.retry_delay(episode.attempts)));
     write(store, &episode, vec![row])?;
+    if never_shown {
+        failed_try(service, store, &episode);
+    }
     account_follows(service, store, &episode.terminal_id);
     Ok(())
 }

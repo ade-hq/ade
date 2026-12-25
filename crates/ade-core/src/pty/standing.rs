@@ -981,6 +981,11 @@ impl Manager {
         self.park(role)
     }
 
+    /// Holds a move between its start of the next generation and its first look at it.
+    pub(crate) fn park_check_of(&self, terminal: &str) -> Arc<Gate> {
+        self.park(&format!("{terminal}/check"))
+    }
+
     fn park(&self, id: &str) -> Arc<Gate> {
         let gate = Arc::new(Gate::default());
         let mut parked = self.standing.parked.lock().expect("gates poisoned");
