@@ -120,6 +120,7 @@ struct Launch {
 
 struct Core {
     service: Weak<Service>,
+    _clock: Option<crate::probe_859::Clock>,
     probe: Option<Arc<crate::probe_859::Probe>>,
     lifetime: Arc<dyn CoreLifetime>,
     thread: Option<thread::JoinHandle<Result<(), StartError>>>,
@@ -163,6 +164,7 @@ impl Core {
         contents: &str,
         claude_managed_settings: Option<&str>,
     ) -> Self {
+        let clock = crate::probe_859::Clock::start();
         let root = tempfile::tempdir().unwrap();
         let path = root.path().canonicalize().unwrap();
         let program_files = claude_managed_settings.map(|settings| {
@@ -258,8 +260,9 @@ impl Core {
         let owner_pid = client.processes.current().unwrap().pid;
         let lifetime = client.lifetime;
         let (service, thread) = Self::serve(platform, &bin, program_files.as_deref(), false, None);
-        Self {
+        let mut core = Self {
             service,
+            _clock: clock,
             probe: None,
             lifetime,
             thread: Some(thread),
@@ -271,7 +274,9 @@ impl Core {
             roomy_disk: false,
             machine: Arc::new(machine),
             owner_pid,
-        }
+        };
+        core.arm_probe();
+        core
     }
 
     fn serve(
@@ -326,13 +331,32 @@ impl Core {
     fn dump_stop(&self, phase: &str) {
         if let Some(probe) = &self.probe {
             eprintln!(
-                "ADE859 STOP {phase} service_strong={} thread_finished={:?}",
+                "ADE859 STOP {phase} wall={} service_strong={} thread_finished={:?}",
+                now(),
                 self.service.strong_count(),
                 self.thread.as_ref().map(thread::JoinHandle::is_finished)
             );
             probe.dump();
             self.trace.dump_probe();
         }
+    }
+
+    fn timed_stop(&self, phase: &str) -> Stopped {
+        let began = std::time::Instant::now();
+        let start = now();
+        let stopped = self.lifetime.stop(BOUND).unwrap();
+        let end = now();
+        let elapsed = began.elapsed();
+        let current = thread::current();
+        let case = current.name().unwrap_or("-");
+        eprintln!(
+            "W859 STOP {} {stopped:?} {case} phase={phase} start={start} end={end}",
+            elapsed.as_millis()
+        );
+        if elapsed > Duration::from_secs(2) || stopped == Stopped::Forced {
+            self.dump_stop(phase);
+        }
+        stopped
     }
 
     fn restart(&mut self) {
@@ -343,10 +367,7 @@ impl Core {
         &mut self,
         codex_processes: Option<Arc<dyn Procs + Send + Sync>>,
     ) {
-        let stopped = self.lifetime.stop(BOUND).unwrap();
-        if stopped != Stopped::Graceful {
-            self.dump_stop("restart");
-        }
+        let stopped = self.timed_stop("restart");
         assert_eq!(stopped, Stopped::Graceful);
         self.thread.take().unwrap().join().unwrap().unwrap();
         let bin = self.root.path().canonicalize().unwrap().join("bin");
@@ -369,6 +390,7 @@ impl Core {
     }
 
     async fn owner(&self) -> Client {
+        let begin = now();
         let (mut owner, welcome) = self.hello(self.owner_pid, None, FEATURES).await;
         assert_eq!(welcome["principal"]["kind"], "owner");
         assert!(
@@ -388,6 +410,8 @@ impl Core {
         })
         .await;
         if ready.is_err() {
+            eprintln!("ADE859 START timeout start={begin} end={}", now());
+            self.dump_stop("start");
             panic!(
                 "the core was not ready in {BOUND:?}: {}",
                 self.start_steps()
@@ -569,9 +593,8 @@ impl Core {
 impl Drop for Core {
     fn drop(&mut self) {
         if self.thread.is_some() {
-            if self.lifetime.stop(BOUND).unwrap() == Stopped::Forced {
+            if self.timed_stop("drop") == Stopped::Forced {
                 // The stop waited out its whole bound: something still holds the service.
-                self.dump_stop("drop");
                 assert!(thread::panicking(), "the core did not stop by itself");
                 return;
             }
@@ -717,7 +740,7 @@ async fn stopped_core() -> (Core, PathBuf) {
 }
 
 fn stop_core(core: &mut Core) {
-    assert_eq!(core.lifetime.stop(BOUND).unwrap(), Stopped::Graceful);
+    assert_eq!(core.timed_stop("explicit"), Stopped::Graceful);
     core.thread.take().unwrap().join().unwrap().unwrap();
 }
 
@@ -726,6 +749,7 @@ fn start_again(core: &mut Core) {
     let (service, thread) = Core::serve(core.machine.another_instance(), &bin, None, false, None);
     core.service = service;
     core.thread = Some(thread);
+    core.arm_probe();
 }
 
 async fn start_reaches(core: &Core, step: &str, within: Duration) {

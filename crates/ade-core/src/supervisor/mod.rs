@@ -1182,7 +1182,7 @@ pub(crate) fn run_service(
     // Dropping a Tokio runtime waits without a deadline for blocking tasks.
     runtime.shutdown_background();
     #[cfg(test)]
-    probe.step("run_service_return");
+    probe.finish();
     result
 }
 
@@ -1422,7 +1422,11 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     ));
     let asked_to_stop = Instant::now();
     // No client starts in an account's folder any more. One that runs there ends by itself.
+    #[cfg(test)]
+    service.probe.step("accounts.begin_stop");
     service.accounts.folders.begin_stop();
+    #[cfg(test)]
+    service.probe.step("abort_background");
     stop_daily.store(true, Ordering::Relaxed);
     daily_backup.abort_all();
     machine.abort();
@@ -1432,7 +1436,11 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     if let Some(cleanup) = cleanup {
         cleanup.abort();
     }
+    #[cfg(test)]
+    service.probe.step("ci_receipts.stop");
     service.ci_receipts.stop();
+    #[cfg(test)]
+    service.probe.step("mail.waits.stop");
     service.mail.waits.stop();
     drop(stop);
     #[cfg(test)]
@@ -1510,6 +1518,8 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
         #[cfg(test)]
         service.probe.step("hub_shutdown");
         service.hub.shutdown();
+        #[cfg(test)]
+        service.probe.step("clients.join");
         let _ = tokio::time::timeout(Duration::from_secs(1), async {
             while clients.join_next().await.is_some() {}
         })
@@ -1530,6 +1540,8 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
         #[cfg(test)]
         service.probe.step("daily_backup");
         while daily_backup.join_next().await.is_some() {}
+        #[cfg(test)]
+        service.probe.step("schedule_store_close");
         let closing = service.clone();
         tokio::task::spawn_blocking(move || {
             #[cfg(test)]

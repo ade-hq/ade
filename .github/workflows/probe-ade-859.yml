@@ -24,7 +24,6 @@ jobs:
         include:
           - {part: windows-1, runner: windows-2025}
           - {part: windows-2, runner: windows-2025}
-          - {part: linux, runner: ubuntu-24.04}
     defaults:
       run:
         shell: bash
