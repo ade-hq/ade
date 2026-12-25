@@ -2302,7 +2302,7 @@ impl Run {
                 .map_err(store_failure)
                 .map_err(Exit::Failed)?;
         }
-        self._replacing = self.session.replace_running();
+        self._replacing = self.session.replace_running(&self.store);
         self.manager()
             .stop_role_generation(
                 &self.service,

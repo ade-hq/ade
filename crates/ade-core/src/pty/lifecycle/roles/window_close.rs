@@ -99,10 +99,17 @@ pub(crate) fn capture(
         let Some(role) = roles.get(&row.id) else {
             continue;
         };
-        let replaced = !matches!(row.state, State::Running | State::Starting);
-        if replaced && !manager.replaces(&row.id, row.generation) {
+        let stopped = if matches!(row.state, State::Running | State::Starting) {
+            None
+        } else if let Some(rested) = manager.replaced(&row.id, row.generation) {
+            Some(if rested {
+                StopState::AtRest
+            } else {
+                StopState::Interrupted
+            })
+        } else {
             continue;
-        }
+        };
         let adapter =
             store
                 .claude_generation(&row.id, row.generation)?
@@ -113,10 +120,6 @@ pub(crate) fn capture(
             .claude_account(&row.id, row.generation)?
             .map(|binding| binding.account_id);
         let binding = adapter.binding;
-        let stopped = replaced.then_some(match binding.state {
-            AdapterState::WaitingInput | AdapterState::AtLimit => StopState::AtRest,
-            _ => StopState::Interrupted,
-        });
         list.roles.push(RestoreRole {
             role_id: role.id.clone(),
             project_id: role.project_id.clone(),
@@ -140,12 +143,47 @@ pub(crate) fn capture(
     Ok(list)
 }
 
-impl Manager {
-    /// Whether `generation` was stopped for a successor that is not stored yet.
-    fn replaces(&self, terminal: &str, generation: u64) -> bool {
-        self.get(terminal).is_some_and(|session| {
-            *session.replaced.lock().expect("PTY successor poisoned") == Some(generation)
+/// The agent has waited for its person since the last write to its tab.
+fn waiting_since(adapter: &crate::agents::claude::Generation, last_write: Option<i64>) -> bool {
+    adapter.binding.state == AdapterState::WaitingInput
+        && last_write.is_some_and(|write| {
+            parse_limit_timestamp(&adapter.binding.state_since).is_some_and(|since| since >= write)
         })
+}
+
+impl crate::pty::Running {
+    fn ordinary_idle(
+        &self,
+        adapter: &crate::agents::claude::Generation,
+        last_write: Option<i64>,
+    ) -> bool {
+        adapter.confirmed_idle(last_write)
+            || self.turn_ended(last_write, &adapter.binding.session)
+            || adapter.quiet_since_limit(last_write)
+            || adapter.binding.state == AdapterState::WaitingInput && last_write.is_none()
+    }
+
+    /// Whether a stop now cuts off no work.
+    pub(in crate::pty) fn at_rest(
+        &self,
+        adapter: &crate::agents::claude::Generation,
+        last_write: Option<i64>,
+    ) -> bool {
+        self.ordinary_idle(adapter, last_write)
+            || adapter.binding.client == AccountClient::ClaudeCode
+                && waiting_since(adapter, last_write)
+    }
+}
+
+impl Manager {
+    /// Whether the agent of `generation` was at rest when it was stopped for a successor that is
+    /// not stored yet. `None` when it was not stopped for one.
+    fn replaced(&self, terminal: &str, generation: u64) -> Option<bool> {
+        let session = self.get(terminal)?;
+        let replaced = *session.replaced.lock().expect("PTY successor poisoned");
+        replaced
+            .filter(|(stopped, _)| *stopped == generation)
+            .map(|(_, rested)| rested)
     }
 
     /// Whether an agent runs now.
@@ -304,16 +342,8 @@ impl Manager {
                         return Err(crate::pty::rest::refused(true));
                     }
                     let last_write = process.writer.last_write();
-                    let waiting = adapter.binding.state == AdapterState::WaitingInput;
-                    let waiting_since_write = waiting
-                        && last_write.is_some_and(|write| {
-                            parse_limit_timestamp(&adapter.binding.state_since)
-                                .is_some_and(|since| since >= write)
-                        });
-                    let ordinary_idle = adapter.confirmed_idle(last_write)
-                        || process.turn_ended(last_write, &adapter.binding.session)
-                        || adapter.quiet_since_limit(last_write)
-                        || waiting && last_write.is_none();
+                    let waiting_since_write = waiting_since(&adapter, last_write);
+                    let ordinary_idle = process.ordinary_idle(&adapter, last_write);
                     let idle = match interrupt {
                         Some(interrupt) if adapter.binding.client == AccountClient::ClaudeCode => {
                             last_write.is_some_and(|write| {
@@ -329,11 +359,7 @@ impl Manager {
                                 || waiting_since_write
                                     && last_write.is_some_and(|write| write >= interrupt.sent_at)
                         }
-                        None => {
-                            ordinary_idle
-                                || adapter.binding.client == AccountClient::ClaudeCode
-                                    && waiting_since_write
-                        }
+                        None => process.at_rest(&adapter, last_write),
                     };
                     if idle && process.writer.stop_if_unchanged(last_write) {
                         return Ok(Some(fence));

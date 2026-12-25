@@ -2004,7 +2004,7 @@ impl Manager {
                     Ok(())
                 },
             )?;
-            let replacing = session.replace_running();
+            let replacing = session.replace_running(store);
             launch.replaces_running = replacing.is_some();
             if let Some(position) = position.get() {
                 self.stop_to_restart(service, store, &session, position)?;

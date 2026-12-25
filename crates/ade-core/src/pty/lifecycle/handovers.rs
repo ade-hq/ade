@@ -1144,7 +1144,7 @@ impl Flow<'_> {
                 }
             }
         }
-        self._replacing = self.session.replace_running();
+        self._replacing = self.session.replace_running(self.store);
         self.service.pty.stop_role_process(
             self.service,
             self.store,

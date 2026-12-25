@@ -256,12 +256,13 @@ async fn a_start_and_a_move_that_come_after_the_stop_start_nothing() {
         "to_account_id": pair.second.id});
     let moves = sends(&core, "account.move", to).await;
     assert_stopped(&close(&mut owner).await, &[&worker]);
-    assert!(!starts.is_finished() && !moves.is_finished());
-
+    let early = (starts.is_finished(), moves.is_finished());
     drop(free);
     keeper.join().unwrap();
-    for late in [starts, moves] {
-        let (_, late) = late.await.unwrap();
+    let (_, start) = starts.await.unwrap();
+    let (_, moved) = moves.await.unwrap();
+    assert_eq!(early, (false, false), "start: {start}\nmove: {moved}");
+    for late in [start, moved] {
         assert_eq!(late["error"]["code"], "shutting_down", "{late}");
     }
     assert_no_launch(&core);
