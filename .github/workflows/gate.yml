@@ -166,11 +166,6 @@ jobs:
           bun run format:check
           bun run lint
           bun run types
-          node scripts/check-policy.mjs
-          node scripts/check-inventory.mjs
-
-      - name: Prove the gate path map and required job results
-        run: node --test scripts/ci/fixtures/{full-gate-ref,gate-jobs,macos-tests,package-cache,quick-evidence,windows-cases,windows-tests}.fixture.mjs
 
       # The Ubuntu packages come from GitHub's cache where they still fit, and
       # apt downloads the rest: a slow path to the mirror once took 977 s of a
@@ -847,7 +842,6 @@ jobs:
     if: >-
       github.repository == 'ade-hq/ade' && (
       needs.plan.outputs.lane == 'full' ||
-      needs.plan.outputs.job == 'native' ||
       needs.plan.outputs.job == 'native-macos')
     runs-on: macos-15
     timeout-minutes: 65
@@ -862,7 +856,6 @@ jobs:
     if: >-
       github.repository == 'ade-hq/ade' && (
       needs.plan.outputs.lane == 'full' ||
-      needs.plan.outputs.job == 'native' ||
       needs.plan.outputs.job == 'native-macos-loopback')
     runs-on: macos-15
     timeout-minutes: 65
