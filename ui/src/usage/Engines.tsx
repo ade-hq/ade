@@ -515,7 +515,7 @@ function EngineItem(props: {
           </div>
         </Show>
       </div>
-      <Show when={props.act && offer().run && noModel()}>
+      <Show when={props.act && offer().run && noModel() && !noModel()}>
         <p class="muted engines-no-model">{text.noModelOnDisk}</p>
       </Show>
       <Show when={props.act ? download() : undefined}>
