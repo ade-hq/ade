@@ -184,8 +184,10 @@ export function SavedRoleStart(props: {
     if (!checked) return last;
     return "id" in checked ? checked.id : undefined;
   });
+  /** What a person has typed stays and is sent, also when a later plan answer names a model. */
   const needsModel = () =>
-    lacksModel(props.role) && (!!accountChoice() || !launch.pair()?.model);
+    lacksModel(props.role) &&
+    (!!model().trim() || !!accountChoice() || !launch.pair()?.model);
   const modelAccount = () =>
     props.open && needsModel() ? foundAccount() : undefined;
   const catalogue = createModelOptions(controls.accounts, () => {
@@ -199,7 +201,7 @@ export function SavedRoleStart(props: {
       : undefined;
   });
   /** OpenCode's identifier is a provider and a model; the line under the field says so. */
-  const unchosen = () => needsModel() && !/^[^/]+\/./.test(model().trim());
+  const unchosen = () => needsModel() && !/^[^/]+\/[^/]/.test(model().trim());
   const empty = () => needsModel() && !model().trim();
   function openSetup() {
     setSetup(true);
