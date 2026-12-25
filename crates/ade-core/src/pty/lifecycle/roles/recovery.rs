@@ -638,6 +638,15 @@ impl Manager {
         let attempt = or_sign_in(store, episode, attempt, &mut seen);
         #[cfg(test)]
         self.pass_gate(&episode.role_id);
+        // Probe: the pass is slow between its judgement and the write of its wait.
+        #[cfg(test)]
+        if matches!(attempt, Attempt::Wait { .. })
+            && let Some(ms) = std::env::var("W859_SLOW_MS")
+                .ok()
+                .and_then(|ms| ms.parse().ok())
+        {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
         (attempt, seen)
     }
 

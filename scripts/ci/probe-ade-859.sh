@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Probe for ADE-859, on its own branch only.
+# Probe for ADE-859, on its own branch only. One binary, the module own_stops three ways: as it is,
+# with every pass slow before it writes a wait, and slow with the second mend's turn taken.
 set -uo pipefail
 
 cargo test --locked -p ade-core --features sandbox --lib --no-run \
@@ -12,25 +13,24 @@ bin=$(node -e 'const fs = require("fs");
 [[ -f $bin ]] || { echo "no test binary: $bin"; exit 1; }
 cd crates/ade-core
 
-rounds=5
-filters=(standing::stopped_work::own_stops:: standing::stopped_work::orderly_stop::)
-expected=$("$bin" "${filters[@]}" --list | grep -ac ": test$")
+filter=standing::stopped_work::own_stops::
+expected=$("$bin" "$filter" --list | grep -ac ": test")
 ((expected > 1)) || exit 1
 
-echo "=== $PART expecting $expected cases per round"
-red=0
-for run in $(seq "$rounds"); do
-  "$bin" "${filters[@]}" --nocapture > run.log 2>&1
-  status=$?
-  echo "=== $PART round $run: exit $status"
-  grep -a "^test result" run.log
-  grep -a "^test ipc.*\.\.\. " run.log | sed 's/^test .*::stopped_work::/  /'
-  if ! grep -aEq "^test result: ok. $expected passed; 0 failed; 0 ignored;" run.log; then
-    red=1
-  fi
-  if ((status)); then
-    grep -aE "ADE859 |panicked at|assertion |left:|right:|waiting for |the core did not stop by itself" run.log
-    red=1
-  fi
+run_variant() { # name, then the environment of the variant
+  local name=$1
+  shift
+  env "$@" "$bin" "$filter" > "$name.log" 2>&1
+  echo "=== $PART $name: exit $?, $expected cases"
+  grep -a "^test result" "$name.log"
+  grep -a "^test ipc.*FAILED" "$name.log" | sed "s/^test .*::stopped_work::/RED $PART $name /"
+  grep -a -A3 "panicked at" "$name.log" | sed "s/^/  $name: /" | cut -c1-600
+}
+
+run_variant plain W859_NONE=1
+run_variant slow W859_SLOW_MS=800
+run_variant slow-turn W859_SLOW_MS=800 W859_TURN=1
+# The list is the result. The run is green only when nothing is red as it is or with the turn.
+for name in plain slow-turn; do
+  grep -aq "^test result: ok. $expected passed; 0 failed; 0 ignored;" "$name.log" || exit 1
 done
-exit "$red"

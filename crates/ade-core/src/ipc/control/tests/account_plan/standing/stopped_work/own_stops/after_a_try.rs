@@ -155,7 +155,7 @@ async fn a_try_that_does_not_start_says_that_stop_again() {
     let launch_lock = at.core.service().before_launch(&at.pair.first.id);
     {
         let held = launch_lock.lock().unwrap();
-        under_lock(&at.core, || {
+        under_writer(&at.core, || {
             let later = now() + 300 * MINUTE;
             at.pair.first.reading(&at.core, 20, later);
             looks_again(&at.core);
@@ -376,7 +376,7 @@ async fn a_recovery_that_gives_up_says_the_stop_and_promises_nothing() {
             (written_off(&at.core) == tries).then_some(())
         })
         .await;
-        under_lock(&at.core, || looks_again(&at.core));
+        under_writer(&at.core, || looks_again(&at.core));
     }
     ends_for_its_tries(&at.core).await;
     at.says(&at.without(&["until", "goes_on"]));
@@ -391,7 +391,7 @@ async fn a_recovery_that_gives_up_without_a_client_says_the_stop() {
     written_off_once(&at.core).await;
     let (program, aside) = client(&at.core);
     at.core.machine.move_program(&program, &aside);
-    under_lock(&at.core, || looks_again(&at.core));
+    under_writer(&at.core, || looks_again(&at.core));
     let over = "recovery_episodes WHERE closed_at IS NOT NULL";
     wait("the end of the recovery", || {
         (counted_rows(&at.core, over) == 1).then_some(())
@@ -409,7 +409,7 @@ async fn a_time_learnt_after_a_failed_try_follows_into_the_record() {
     at.reset_passes().await;
     written_off_once(&at.core).await;
     let next = now() + 30 * MINUTE;
-    under_lock(&at.core, || {
+    under_writer(&at.core, || {
         at.pair.first.reading(&at.core, 100, next);
         looks_again(&at.core);
     });
@@ -476,7 +476,7 @@ async fn a_try_after_the_account_left_the_plan_names_no_time_of_it() {
         &[],
         true,
     );
-    under_lock(&at.core, || {
+    under_writer(&at.core, || {
         let later = now() + 300 * MINUTE;
         at.pair.second.reading(&at.core, 20, later);
         looks_again(&at.core);

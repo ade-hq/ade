@@ -156,7 +156,7 @@ fn full_for_hours(core: &Core, account: &Account) {
 
 /// A day of the wait has passed, and the recovery looks again.
 fn a_day_passes(core: &Core) {
-    under_lock(core, || {
+    under_writer(core, || {
         let aged = "UPDATE recovery_episodes SET wait_started_at = wait_started_at - 86400000
                     WHERE state = 'waiting'";
         assert_eq!(core.db().execute(aged, []).unwrap(), 1);
@@ -185,7 +185,7 @@ async fn an_agent_whose_other_account_resets_by_itself_is_not_given_up_for_the_s
     assert_no_launch(&core);
 
     works_again(&core);
-    under_lock(&core, || {
+    under_writer(&core, || {
         pair.second.reading(&core, 20, days);
         looks_again(&core);
     });

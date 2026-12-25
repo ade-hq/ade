@@ -549,7 +549,7 @@ async fn reset_passes(core: &Core, pair: &Pair, reset: i64, first: u8) {
     // A reading counts for the reset when it is taken after it.
     tokio::time::sleep(Duration::from_millis(500)).await;
     let later = now() + 300 * MINUTE;
-    under_lock(core, || {
+    under_writer(core, || {
         pair.first.reading(core, first, later);
         pair.second.reading(core, 20, later);
         let due = "UPDATE recovery_episodes SET due_at = 0 WHERE state = 'waiting'";
@@ -819,11 +819,26 @@ async fn an_agent_whose_third_try_is_written_off_after_the_reset_still_comes_bac
 async fn past_reset(core: &Core, reset: i64, readings: impl FnOnce()) -> i64 {
     let came = reset_comes(core, reset);
     tokio::time::sleep(Duration::from_millis(500)).await;
-    under_lock(core, || {
+    under_writer(core, || {
         readings();
         looks_again(core);
     });
     came
+}
+
+/// Writes what the recovery is to look at next, after a pass at work has written its own picture.
+/// Not for a case that holds a pass of the recovery.
+fn under_writer<T>(core: &Core, write: impl FnOnce() -> T) -> T {
+    let service = core.service();
+    let mut turn = None;
+    // Probe: the turn only where the variant asks for it.
+    if std::env::var_os("W859_TURN").is_some() {
+        wait_blocking("the recovery writer", || {
+            turn = service.recovery.try_writer();
+            turn.is_some()
+        });
+    }
+    under_lock(core, write)
 }
 
 /// The recovery looks now. Call it under the store's lock.
@@ -917,7 +932,7 @@ async fn an_agent_whose_first_account_stays_full_is_tried_once_for_each_reset() 
     }
     assert_eq!(record["goes_on"], true, "{record}");
 
-    under_lock(&core, || {
+    under_writer(&core, || {
         pair.first.reading(&core, 100, next);
         looks_again(&core);
     });
@@ -946,14 +961,14 @@ async fn an_agent_whose_full_account_names_no_reset_is_tried_once_on_the_other()
     })
     .await;
     two_looks(&core).await;
-    under_lock(&core, || looks_again(&core));
+    under_writer(&core, || looks_again(&core));
     two_looks(&core).await;
     let (attempts, _, until) = waiting(&core);
     assert_eq!((attempts, until), (2, None));
     assert_eq!(starts.lock().unwrap().len(), 5);
 
     works_again(&core);
-    under_lock(&core, || {
+    under_writer(&core, || {
         pair.first.reading(&core, 20, later);
         looks_again(&core);
     });
@@ -974,7 +989,7 @@ async fn an_agent_whose_left_account_is_not_read_yet_waits_for_that_reading() {
     two_looks(&core).await;
     assert_no_launch(&core);
     assert_eq!(waiting(&core).0, 2);
-    under_lock(&core, || {
+    under_writer(&core, || {
         pair.first.reading(&core, 20, now() + 300 * MINUTE);
         looks_again(&core);
     });
@@ -1012,7 +1027,7 @@ async fn an_agent_whose_reset_is_proven_while_that_account_is_held_goes_on_on_th
     two_looks(&core).await;
     works_again(&core);
     hold(&core, &pair.project, &pair.first).await;
-    under_lock(&core, || {
+    under_writer(&core, || {
         pair.first.reading(&core, 20, later);
         looks_again(&core);
     });
@@ -1040,7 +1055,7 @@ async fn an_agent_whose_proven_try_is_read_over_again_is_tried_no_more() {
     .await;
     under_lock(&core, || pair.first.reading(&core, 20, later));
     ends_for_its_tries(&core).await;
-    under_lock(&core, || {
+    under_writer(&core, || {
         pair.first.reading(&core, 20, later);
         looks_again(&core);
     });
@@ -1065,7 +1080,7 @@ async fn an_agent_whose_accounts_are_both_full_comes_back_where_room_is_first() 
     two_looks(&core).await;
     assert_no_launch(&core);
     assert_eq!(waiting(&core).0, 2);
-    under_lock(&core, || {
+    under_writer(&core, || {
         pair.second.reading(&core, 20, later);
         looks_again(&core);
     });
