@@ -67,10 +67,7 @@ export function simpleRows(rows: readonly EngineRow[]) {
  */
 export function otherEngines(rows: readonly EngineRow[]) {
   return (["strata", "llama_server"] as const).filter((engine) =>
-    rows.some(
-      (row) =>
-        row.engine === engine && row.backend !== null && row.refusal === null,
-    ),
+    rows.some((row) => row.engine === engine && row.backend !== null),
   );
 }
 
