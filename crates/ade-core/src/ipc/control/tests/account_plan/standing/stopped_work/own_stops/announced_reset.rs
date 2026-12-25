@@ -393,12 +393,7 @@ fn dump(core: &Core, at: &str) {
     let store = store(core);
     let _held = store.lock().unwrap();
     let db = core.db();
-    for table in [
-        "recovery_episodes",
-        "recovery_marks",
-        "recovery_history",
-        "role_moves",
-    ] {
+    for table in ["recovery_episodes", "recovery_marks", "recovery_history"] {
         let mut read = db.prepare(&format!("SELECT * FROM {table}")).unwrap();
         let names: Vec<String> = read.column_names().map(String::from).collect();
         let mut rows = read.query([]).unwrap();
