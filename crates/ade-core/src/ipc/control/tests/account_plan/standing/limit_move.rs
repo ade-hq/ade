@@ -529,6 +529,8 @@ async fn an_agent_at_its_limit_is_not_stopped_for_an_account_of_another_client()
     for room in [false, true] {
         let core = looks_often("");
         let codex = fake_codex(&core);
+        // Codex could take the work: its pack has a place, as in a real project.
+        let packs = pack_git(&core, true);
         let mut owner = core.owner().await;
         let pair = Pair::claude(&core, &mut owner, false).await;
         let other =
@@ -562,6 +564,7 @@ async fn an_agent_at_its_limit_is_not_stopped_for_an_account_of_another_client()
             stays_where_it_is(&core, &role);
             assert_no_launch(&core);
         }
+        assert_eq!(packs.load(Ordering::Acquire), 0, "no handover was begun");
         assert!(codex.try_recv().is_err());
     }
 }
