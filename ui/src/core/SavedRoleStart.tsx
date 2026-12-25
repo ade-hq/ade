@@ -231,6 +231,7 @@ export function SavedRoleStart(props: {
       ref={(element) => (card = element)}
       class="saved-role-start"
       data-waiting-start=""
+      data-settling={result() ? undefined : ""}
       tabindex="-1"
     >
       <Show when={offerChoice()}>

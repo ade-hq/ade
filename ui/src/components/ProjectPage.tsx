@@ -73,7 +73,7 @@ import type { TaskPlaces } from "../team/PartyLink";
 import { createProjectTeam, roleTask } from "../team/project-team";
 import { OwnerPages } from "../team/OwnerPages";
 import { ProjectTabBar, createProjectTabs } from "../team/ProjectTabs";
-import { showRosterTarget } from "../team/roster-target";
+import { keepShown, showRosterTarget } from "../team/roster-target";
 import { TeamPanels, type TeamTarget } from "../team/TeamWork";
 import { ChevronLeft } from "./icons";
 
@@ -509,7 +509,12 @@ export function ProjectPage(props: {
             ? `[data-role-key="${CSS.escape(waiting.key)}"] [data-waiting-start]`
             : null;
         if (selector)
-          focusWhen(() => article?.querySelector<HTMLElement>(selector));
+          focusWhen(() => {
+            const row = article?.querySelector<HTMLElement>(selector);
+            // ADE-809: the rows may still grow. An arrival never scrolls.
+            if (row && isRendered(row) && !arriving()) keepShown(row, selector);
+            return row;
+          });
       });
     },
   };

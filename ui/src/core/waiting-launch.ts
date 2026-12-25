@@ -363,7 +363,8 @@ export function createListLaunch(
         place()?.querySelector<HTMLElement>("[data-waiting-start]");
       const focused = !!start()?.contains(document.activeElement);
       setAlone(next);
-      if (focused) onSettled(() => start()?.focus());
+      // The focus moves to the new control; the page stays where the person has it.
+      if (focused) onSettled(() => start()?.focus({ preventScroll: true }));
     },
   );
   return { launch, asks: () => always || alone(), setInUse };

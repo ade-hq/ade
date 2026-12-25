@@ -268,6 +268,8 @@ function WaitingRow(props: {
       class="agent-row agent-row-waiting"
       data-state="never_started"
       data-role-key={props.role.key}
+      // The way to the role keeps it on the screen until no row awaits an answer.
+      data-settling={naming() ? "" : undefined}
       role="group"
       aria-labelledby={nameId}
       aria-describedby={launch.pair()?.model ? modelId : undefined}
