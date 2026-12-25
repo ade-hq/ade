@@ -1194,7 +1194,7 @@ for (const language of ["ru", "en"] as const)
     test(
       `a limit is amber until its reset and red after it, ${at}`,
       {
-        tag: "@chromium",
+        tag: "@webkit",
         annotation: [
           {
             type: "why-widths",
