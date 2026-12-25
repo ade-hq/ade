@@ -2004,12 +2004,15 @@ impl Manager {
                     Ok(())
                 },
             )?;
-            launch.replaces_running = session.running().is_some();
+            let replacing = session.replace_running();
+            launch.replaces_running = replacing.is_some();
             if let Some(position) = position.get() {
                 self.stop_to_restart(service, store, &session, position)?;
             } else {
                 self.stop_role_process(service, store, &session, args.grace_ms, None)?;
             }
+            #[cfg(test)]
+            self.pass_gate(&session.id);
             let turn = repository_turn(service, store, &project)?;
             {
                 let store = store.lock().expect("store poisoned");

@@ -127,7 +127,22 @@ struct Session {
     move_cancelled: AtomicBool,
     /// Stops of the role that wait until its turn ends.
     pending_stops: std::sync::atomic::AtomicUsize,
+    /// The generation that ends to make room for the next one, while that one is not stored yet.
+    replaced: Mutex<Option<u64>>,
     wait_changed: Arc<tokio::sync::Notify>,
+}
+
+/// The tab's agent has been, or is being, stopped for its successor. It ends with this value, when
+/// the successor is stored or will not come.
+struct Replacing(Arc<Session>, u64);
+
+impl Drop for Replacing {
+    fn drop(&mut self) {
+        let mut replaced = self.0.replaced.lock().expect("PTY successor poisoned");
+        if *replaced == Some(self.1) {
+            *replaced = None;
+        }
+    }
 }
 
 struct Running {
@@ -285,6 +300,14 @@ impl Session {
             ));
         }
         Ok(())
+    }
+
+    /// Called under the lifecycle lock right before the stop. `None` when no agent runs, so that
+    /// a window close does not bring back one that had been stopped before.
+    fn replace_running(self: &Arc<Self>) -> Option<Replacing> {
+        let generation = self.running()?.generation;
+        *self.replaced.lock().expect("PTY successor poisoned") = Some(generation);
+        Some(Replacing(self.clone(), generation))
     }
 
     /// A close wins over a move: it ends at its next step (accounts.md 5.4).
@@ -932,6 +955,7 @@ impl Manager {
             moving: Mutex::new(None),
             move_cancelled: AtomicBool::new(false),
             pending_stops: Default::default(),
+            replaced: Mutex::default(),
             wait_changed: self.wait_changed.clone(),
         })
     }

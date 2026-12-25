@@ -78,7 +78,12 @@ impl CloseInterrupt {
     }
 }
 
-pub(crate) fn capture(store: &Store) -> std::result::Result<RestoreList, StoreError> {
+/// The agents that run now. One that was stopped for its successor counts as well: its successor
+/// gets no start any more, so only this list brings the agent back.
+pub(crate) fn capture(
+    manager: &Manager,
+    store: &Store,
+) -> std::result::Result<RestoreList, StoreError> {
     let roles = store
         .roles(None, false)?
         .into_iter()
@@ -94,7 +99,8 @@ pub(crate) fn capture(store: &Store) -> std::result::Result<RestoreList, StoreEr
         let Some(role) = roles.get(&row.id) else {
             continue;
         };
-        if !matches!(row.state, State::Running | State::Starting) {
+        let replaced = !matches!(row.state, State::Running | State::Starting);
+        if replaced && !manager.replaces(&row.id, row.generation) {
             continue;
         }
         let adapter =
@@ -107,6 +113,10 @@ pub(crate) fn capture(store: &Store) -> std::result::Result<RestoreList, StoreEr
             .claude_account(&row.id, row.generation)?
             .map(|binding| binding.account_id);
         let binding = adapter.binding;
+        let stopped = replaced.then_some(match binding.state {
+            AdapterState::WaitingInput | AdapterState::AtLimit => StopState::AtRest,
+            _ => StopState::Interrupted,
+        });
         list.roles.push(RestoreRole {
             role_id: role.id.clone(),
             project_id: role.project_id.clone(),
@@ -122,7 +132,7 @@ pub(crate) fn capture(store: &Store) -> std::result::Result<RestoreList, StoreEr
             account_id,
             worktree_id: row.worktree_id,
             cwd: row.cwd,
-            stopped: None,
+            stopped,
             escape_sent: false,
             problem: None,
         });
@@ -131,6 +141,20 @@ pub(crate) fn capture(store: &Store) -> std::result::Result<RestoreList, StoreEr
 }
 
 impl Manager {
+    /// Whether `generation` was stopped for a successor that is not stored yet.
+    fn replaces(&self, terminal: &str, generation: u64) -> bool {
+        self.get(terminal).is_some_and(|session| {
+            *session.replaced.lock().expect("PTY successor poisoned") == Some(generation)
+        })
+    }
+
+    /// Whether an agent runs now.
+    pub(crate) fn agents_run(&self, store: &Store) -> bool {
+        self.all().iter().any(|session| {
+            session.running().is_some() && matches!(store.role_id(&session.id), Ok(Some(_)))
+        })
+    }
+
     pub(crate) fn stop_for_window_close(
         &self,
         service: &Service,
@@ -324,12 +348,13 @@ impl Manager {
         }
     }
 
+    /// `None` when the successor for which the agent was stopped has come after all.
     pub(crate) fn restore_role_from_close(
         &self,
         service: &Arc<Service>,
         store: &SharedStore,
         entry: &RestoreRole,
-    ) -> Result<RestoreOutcome> {
+    ) -> Result<Option<RestoreOutcome>> {
         if entry.client == AccountClient::ClaudeCode {
             crate::pty::managed::prepare_inherited(
                 service,
@@ -347,34 +372,40 @@ impl Manager {
                 .map_err(store_failure)?
                 .filter(|role| role.removed_at.is_none())
             else {
-                return Ok(RestoreOutcome::Removed);
+                return Ok(Some(RestoreOutcome::Removed));
             };
             let Some(project) = store
                 .project(&entry.project_id)
                 .map_err(store_failure)?
                 .filter(|project| project.removed_at.is_none())
             else {
-                return Ok(RestoreOutcome::Removed);
+                return Ok(Some(RestoreOutcome::Removed));
             };
             let row = role_terminal(&store, &role)?;
+            if row.id == entry.terminal_id
+                && row.generation > entry.generation
+                && matches!(row.state, State::Running | State::Starting)
+            {
+                return Ok(None);
+            }
             if row.id != entry.terminal_id
                 || row.generation != entry.generation
                 || row.cwd != entry.cwd
                 || row.worktree_id != entry.worktree_id
             {
-                return Ok(RestoreOutcome::Unavailable);
+                return Ok(Some(RestoreOutcome::Unavailable));
             }
             let location = role_location(service, &store, &project.id, &role_cwd(&row))?;
             if location.cwd != row.cwd_canonical {
-                return Ok(RestoreOutcome::Unavailable);
+                return Ok(Some(RestoreOutcome::Unavailable));
             }
             if let Some(reset) = waiting_limit(service, &store, entry)? {
-                return Ok(RestoreOutcome::WaitingLimit { resets_at: reset });
+                return Ok(Some(RestoreOutcome::WaitingLimit { resets_at: reset }));
             }
             let resume = if entry.can_resume {
                 let binding = verified_binding(&role)?;
                 if binding.client != entry.session.client || binding.id != entry.session.id {
-                    return Ok(RestoreOutcome::Unavailable);
+                    return Ok(Some(RestoreOutcome::Unavailable));
                 }
                 check_lease(&store, &role, &row, binding, false)?;
                 Some(binding.clone())
@@ -416,13 +447,13 @@ impl Manager {
         // The person closed the window with this agent in it and has opened it again.
         launch.by_person = true;
         self.launch_role(service, store, None, &session, (launch, turn), false)?;
-        Ok(if resume.is_none() {
+        Ok(Some(if resume.is_none() {
             RestoreOutcome::StartedNew
         } else if entry.stopped == Some(StopState::AtRest) {
             RestoreOutcome::Continued
         } else {
             RestoreOutcome::Interrupted
-        })
+        }))
     }
 }
 

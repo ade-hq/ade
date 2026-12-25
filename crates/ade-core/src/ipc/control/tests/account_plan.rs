@@ -28,6 +28,7 @@ mod standing;
 mod team_dialogue;
 mod unknown_cost;
 mod who_chose;
+mod window_close;
 
 use std::{
     collections::HashMap,
