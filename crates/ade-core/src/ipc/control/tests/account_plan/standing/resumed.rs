@@ -85,7 +85,9 @@ async fn resumed_on_the_other_account(core: &Core, pair: &Pair, role: Role) -> R
             .mutation("agent.relaunch", args, Uuid::now_v7())
             .await
     });
-    let launch = last_launch(core);
+    let Ok(launch) = core.launches.recv_timeout(BOUND) else {
+        panic!("nothing was started: {:?}", pressed.await);
+    };
     assert_resume(&launch, &pair.second, &role.launch);
     let terminal = json!({"id": role.terminal["id"], "generation": generation + 1});
     let peer = verified_claude(core, &terminal, &launch, true).await;
