@@ -10,22 +10,21 @@ use std::{
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
-    EndReason, Millis, Store, StoreError, TerminalRecord,
+    Millis, Store, StoreError, TerminalRecord,
     entities::{from_json, from_text, read_many, sqlite_integer, unsigned},
 };
 use crate::{
     agents::{opencode::choice::Model, overload::Overload},
     claude::{
-        CarriedLimit, Confirmation, Generation, LaunchPlan, ProfileDirectory, ProfileScope,
-        Transcript, UsageRecord, compaction,
+        Confirmation, Generation, LaunchPlan, ProfileDirectory, ProfileScope, Transcript,
+        UsageRecord, compaction,
     },
     pick::{Allowed, CAPACITY_BLOCK_MS, CapacityBlock},
     supervisor::now,
     wire::{
         accounts::AccountBinding,
         agents::{
-            AccountClient, AdapterNote, AdapterSession, AdapterSessionMode, AdapterState,
-            AdapterVerification,
+            AccountClient, AdapterNote, AdapterSession, AdapterSessionMode, AdapterVerification,
         },
         control::CompactionReread,
         terminals::{Shell, State, Survivors},
@@ -331,8 +330,6 @@ impl Store {
             Vec::new()
         };
         state.profile.require_current()?;
-        let account = plan.recorded["account_id"].as_str();
-        state.carried_limit = self.limit_still_stood_at(terminal, &state, account)?;
         let mut recorded = plan.recorded.clone();
         recorded["adapter"] = serde_json::to_value(&state)?;
         Ok(PreparedLaunch {
@@ -341,65 +338,6 @@ impl Store {
             recorded,
             boundaries,
         })
-    }
-
-    /// The limit that the session of this launch stood at when it last worked, if nothing tells the
-    /// agent to go on now. The resumed client says nothing of it (recovery.md, a role that stands at
-    /// its limit).
-    fn limit_still_stood_at(
-        &self,
-        terminal: &str,
-        launch: &Generation,
-        account: Option<&str>,
-    ) -> Result<Option<CarriedLimit>, StoreError> {
-        let binding = &launch.binding;
-        if binding.client != AccountClient::ClaudeCode
-            || binding.session_mode != AdapterSessionMode::Resume
-            || launch.prompt_passed()
-            // A recovery has decided about its line, and the wait `resumed_idle` follows that.
-            || launch.continuation.is_some()
-        {
-            return Ok(None);
-        }
-        let mut by_person = false;
-        let mut resets_at = None;
-        for n in (1..launch.generation).rev() {
-            let (Some(row), Some(past)) = (
-                self.generation(terminal, n)?,
-                self.claude_generation(terminal, n)?,
-            ) else {
-                return Ok(None);
-            };
-            if past.binding.client != binding.client
-                || past.binding.session.id != binding.session.id
-            {
-                return Ok(None);
-            }
-            // The same that keeps the recovery away (duty.rs, `classify`).
-            let mark = self.recovery_mark(terminal, n)?;
-            by_person |= mark.stop.is_some()
-                || (row.end_reason == Some(EndReason::Closed) && !past.stopped_by_plan());
-            let bound = self.claude_account(terminal, n)?;
-            let same = bound.is_some_and(|bound| Some(bound.account_id.as_str()) == account);
-            if same {
-                resets_at = resets_at.or(mark.resets_at);
-            }
-            // One that saw no turn leaves the session where it stood.
-            if !past.began_turn() {
-                continue;
-            }
-            if !same || past.ended_in != Some(AdapterState::AtLimit) {
-                return Ok(None);
-            }
-            let since = past.turn.end.as_ref().map(|end| end.at).or(row.ended_at);
-            return Ok(resets_at.zip(since).map(|(resets_at, since)| CarriedLimit {
-                generation: n,
-                since,
-                resets_at,
-                by_person,
-            }));
-        }
-        Ok(None)
     }
 
     pub(crate) fn claude_account(

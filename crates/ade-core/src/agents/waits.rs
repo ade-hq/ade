@@ -25,7 +25,7 @@ pub(crate) const OWN_MOVE_BOUND: i64 = 60_000;
 const RESUME_BOUND: i64 = 60_000;
 /// How long after a reset the core may take to prove it and to look whether the agent stands. No
 /// limit begins to wait meanwhile, so one reset gives one notice.
-pub(crate) const DECIDE_BOUND: i64 = 600_000;
+const DECIDE_BOUND: i64 = 600_000;
 /// The core reads the account as soon as the limit is reached, and then knows the reset.
 const FIRST_READING_BOUND: i64 = 60_000;
 
@@ -47,8 +47,6 @@ pub(crate) struct Asked {
     pub reset: Option<Reset>,
     /// Why the core did not restart it after that reset.
     pub obstacle: Option<RestartObstacle>,
-    /// The earlier generation that came to this limit, when the session was resumed at it.
-    pub limit_of: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -248,7 +246,7 @@ fn rule(tab: &Tab, moves: &Moves, now: i64) -> Option<Waits> {
     let reset = tab.asked.reset.filter(|_| limited);
     if reset.is_some_and(|reset| reset.stands && !reset.written) {
         return Some(Waits {
-            id: limit_reset_id(tab.asked.limit_of.unwrap_or(tab.generation), since),
+            id: limit_reset_id(tab.generation, since),
             reason: WaitReason::LimitReset,
             since: timestamp(since),
             obstacle: tab.asked.obstacle,
