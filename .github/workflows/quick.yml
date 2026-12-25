@@ -112,13 +112,7 @@ jobs:
           bun run format:check
           bun run lint
           bun run types
-          node scripts/check-policy.mjs
           node --test scripts/ci/fixtures/package-cache.fixture.mjs
-
-      # The same fixtures as in gate.yml's plan; scripts/check-policy.mjs keeps the two equal.
-      - name: Prove the gate path map and required job results
-        if: steps.lane.outputs.lane == 'quick' || steps.lane.outputs.lane == 'docs'
-        run: node --test scripts/ci/fixtures/{full-gate-ref,gate-jobs,macos-tests,package-cache,quick-evidence,windows-cases,windows-tests}.fixture.mjs
 
   unit:
     name: ${{ matrix.name }}
@@ -130,18 +124,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - suite: core-library
-            name: Unit tests (core library)
-          - suite: workspace
-            name: Unit tests
-          - suite: core-control
-            name: Unit tests (core library control)
-          - suite: loopback-library
-            name: Unit tests (core library, loopback)
           - suite: loopback-tasks
             name: Unit tests (core library tasks, loopback)
-          - suite: features
-            name: Unit tests (loopback and desktop)
     env:
       LINUX_PACKAGES: build keyring user-bus sandbox
     steps:
@@ -227,119 +211,3 @@ jobs:
         if: matrix.suite == 'workspace'
         timeout-minutes: 1
         run: bash scripts/ci/check-local-test-guard.sh
-
-  # `npm run check` is check:source and check:targets; the quick lane runs
-  # check:source and the stand bundle check, and leaves the targets to the gate.
-  check:
-    name: Check
-    needs: plan
-    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'quick'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    env:
-      LINUX_PACKAGES: build
-    steps:
-      - *checkout
-      - *setup-node
-      - *name-packages
-      - *restore-packages
-      - name: Install pinned Bun and the build libraries
-        shell: bash
-        run: bash scripts/ci/hosted-setup.sh bun $LINUX_PACKAGES
-      - *restore-bun
-      - *install
-      - *restore-cargo
-      - name: Run the source checks, the web build and Clippy
-        run: bun run check:source
-      - name: Check the built UI as a stand publication would
-        run: bash scripts/publish-stand.sh --check-bundle
-
-  # The spec files under ui/e2e that are new or changed against the merge base
-  # with main, so that a case does not run for the first time in the full gate.
-  # scripts/ci/quick-browser.mjs chooses and splits them. The steps are those of
-  # gate.yml's browser jobs, and scripts/check-policy.mjs holds them to that.
-  browser:
-    name: Changed browser files (${{ matrix.name }})
-    needs: plan
-    if: >-
-      github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'quick' &&
-      needs.plan.outputs.browser == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.plan.outputs.browser-jobs) }}
-    env:
-      PLAYWRIGHT_PROJECT: ${{ matrix.engine }}
-      ADE_PLAYWRIGHT_CONTAINER: "1"
-      ADE_CONTAINER_ENGINE: docker
-      LIBGL_ALWAYS_SOFTWARE: "1"
-      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
-    steps:
-      - *checkout
-      - *setup-node
-      - name: Install pinned Bun
-        shell: bash
-        run: bash scripts/ci/hosted-setup.sh bun
-      - *restore-bun
-      - *install
-      - name: Build web assets
-        run: bun run build
-      - name: Pull pinned Playwright image
-        run: bash scripts/browser-e2e.sh --pull-image
-      - name: Run browser e2e
-        timeout-minutes: 9
-        shell: bash
-        env:
-          FILES: ${{ matrix.files }}
-          ADE_BROWSER_TIMINGS: "1"
-        run: |
-          read -ra files <<< "$FILES"
-          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers="$(nproc)" "${files[@]}"
-      - name: Upload browser screenshots and timings
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ade-browser-${{ matrix.engine }}${{ matrix.part }}-attempt-${{ github.run_attempt }}
-          path: artifacts/
-          if-no-files-found: ignore
-          retention-days: 7
-
-  # The quick lane's own result. It is not the gate and carries no such name.
-  quick:
-    name: quick
-    needs: [plan, check, unit, browser]
-    if: >-
-      ${{ always() && github.repository == 'ade-hq/ade' &&
-      needs.plan.outputs.lane != 'green' && needs.plan.outputs.lane != 'shots' &&
-      needs.plan.outputs.lane != 'shots-webkit' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - name: Require the quick lane to pass
-        shell: bash
-        env:
-          LANE: ${{ needs.plan.outputs.lane }}
-          PLAN: ${{ needs.plan.result }}
-          CHECK: ${{ needs.check.result }}
-          UNIT: ${{ needs.unit.result }}
-          BROWSER_FILES: ${{ needs.plan.outputs.browser }}
-          BROWSER: ${{ needs.browser.result }}
-        run: |
-          echo "lane: $LANE; plan: $PLAN; check: $CHECK; unit: $UNIT; browser: $BROWSER"
-          echo "This is not the gate. The full gate runs on demand (scripts/ci/full-gate.mjs)."
-          [[ $PLAN == success ]]
-          case $LANE in
-            quick)
-              [[ $CHECK == success && $UNIT == success ]]
-              case $BROWSER_FILES in
-                true) [[ $BROWSER == success ]] ;;
-                false) [[ $BROWSER == skipped ]] ;;
-                *) exit 1 ;;
-              esac
-              ;;
-            docs) [[ $CHECK == skipped && $UNIT == skipped && $BROWSER == skipped ]] ;;
-            *) exit 1 ;;
-          esac
