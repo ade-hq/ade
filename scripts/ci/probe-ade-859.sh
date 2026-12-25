@@ -15,11 +15,16 @@ cd crates/ade-core
 
 mapfile -t cases < <("$bin" standing::restart::ade859_ --list | tr -d '\r' | sed -n 's/: test$//p')
 ((${#cases[@]} == 3)) || { echo "expected 3 cases, found ${#cases[@]}"; exit 1; }
+# The case on main's line of work that sends a reading into a held attempt.
+old=a_reading_that_comes_during_an_attempt_wakes_its_wait
+mapfile -t more < <("$bin" "standing::restart::$old" --list | tr -d '\r' | sed -n 's/: test$//p')
+((${#more[@]} == 1)) || { echo "expected 1 old case, found ${#more[@]}"; exit 1; }
+cases+=("${more[@]}")
 
 # What each variant has to give: the cases that have to be red. All others have to be green.
 declare -A red=(
   [none]=""
-  [newer]="ade859_a_later_reset_comes_during_the_look ade859_an_earlier_reset_comes_during_the_look"
+  [newer]="ade859_a_later_reset_comes_during_the_look ade859_an_earlier_reset_comes_during_the_look a_reading_that_comes_during_an_attempt_wakes_its_wait"
   [retain]=""
   [renew]=""
   [retain,renew]="ade859_the_live_worker_reports_a_new_limit_during_the_look"

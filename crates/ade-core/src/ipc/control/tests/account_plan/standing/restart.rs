@@ -964,6 +964,7 @@ async fn a_reading_that_comes_during_an_attempt_wakes_its_wait() {
     }
     let (core, _vendor, mut owner, pair) = with_pair(quick_recovery()).await;
     let (role, attempt) = judged(&core, &mut owner, &pair).await;
+    crate::w859::arm(true);
     account(&core, &pair.first, "limit_ceiling_percent", None);
     room(&core, &pair, 0);
     drop(attempt);
