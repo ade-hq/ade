@@ -13,19 +13,22 @@ bin=$(node -e 'const fs = require("fs");
 cd crates/ade-core
 
 red=0
-for run in $(seq 8); do
-  "$bin" standing::stopped_work::own_stops:: standing::stopped_work::orderly_stop:: --nocapture > run.log 2>&1
+case=the_return_to_the_first_account_waits_for_a_command_that_costs_nothing
+if [[ $PART == beside-1 ]]; then
+  runs=40 filter=("own_stops::command::$case")
+else
+  runs=10 filter=(standing::stopped_work::own_stops:: standing::stopped_work::orderly_stop::)
+fi
+for run in $(seq "$runs"); do
+  "$bin" "${filter[@]}" --nocapture > run.log 2>&1
   status=$?
-  echo "=== beside run $run: exit $status"
+  echo "=== $PART run $run: exit $status"
   grep -a "^test result" run.log
-  # Every case by name.
-  grep -a "^test ipc.*\.\.\. " run.log | sed 's/^test .*::stopped_work::/  /'
   if ((status)); then
-    grep -a "W816 LATE\|W816 NEVER\|panicked at" run.log | head -30
+    # Every case by name.
+    grep -a "^test ipc.*\.\.\. " run.log | sed 's/^test .*::stopped_work::/  /' | grep -a FAILED
     grep -a -A3 "panicked at" run.log | head -60
-    grep -a "W816 [TR] " run.log | tail -200
-    grep -a "W816 reading deleted\|W816 sign_in" run.log | head -300
-    grep -a "W816 question\|W816 ask .*exit 1" run.log | head -100
+    grep -a "W816 [TR] " run.log | tail -250
     red=1
   fi
 done
