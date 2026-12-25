@@ -1325,6 +1325,92 @@ async function openCore(
   await open(page, query);
 }
 
+const paidTotals: Common_usage_spend_result["total"] = {
+  ...measures,
+  equivalent: {
+    ...measures.equivalent,
+    state: "priced",
+    amount_micros: 1_250_000,
+    unpriced_tokens: 0,
+  },
+};
+const paidUsage: typeof spend = {
+  ...spend,
+  total: paidTotals,
+  rows: [
+    {
+      ...paidTotals,
+      key: { kind: "model", client: "claude_code", model: "claude-fake" },
+      rate_ids: [],
+    },
+  ],
+};
+
+const localAndPaidUsage: typeof spend = {
+  ...paidUsage,
+  local: [
+    {
+      client: "open_code2",
+      engine: "Ollama Fork",
+      model: "ollama/qwen3-coder",
+      tokens: {
+        input_tokens: 10_000,
+        output_tokens: 2_000,
+        cache_read_tokens: 4_000,
+        cache_write_tokens: 0,
+        reasoning_tokens: null,
+      },
+      counted_tokens: 12_000,
+      sessions: 1,
+    },
+  ],
+};
+
+test.describe("local model usage in Spending", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test(
+    "puts local usage beside the priced rows",
+    { tag: "@chromium" },
+    async ({ page }) => {
+      await openCore(page, "section=resources&by=model", {
+        spend: localAndPaidUsage,
+      });
+      const local = page.getByRole("region", { name: "На этом компьютере" });
+      await expect(local).toContainText("Ollama Fork");
+      await expect(local).toContainText("ollama/qwen3-coder");
+      await expect(local).toContainText("Без платы за токены");
+      await expect(local.locator("[data-price]")).toHaveCount(0);
+      await expect(page.locator(".usage-spend-table tbody")).toContainText(
+        "claude-fake",
+      );
+      await expect(page.locator(".usage-spend-table tbody")).not.toContainText(
+        "ollama/qwen3-coder",
+      );
+      await expect(page.locator(".usage-total [data-price]")).toContainText(
+        "$",
+      );
+    },
+  );
+
+  test(
+    "keeps the existing priced view when there is no local usage",
+    {
+      tag: "@chromium",
+    },
+    async ({ page }) => {
+      await openCore(page, "section=resources&by=model", { spend: paidUsage });
+      await expect(page.locator(".usage-spend-table tbody")).toContainText(
+        "claude-fake",
+      );
+      await expect(page.locator(".usage-total [data-price]")).toContainText(
+        "$",
+      );
+      await expect(page.locator("[data-local-usage]")).toHaveCount(0);
+    },
+  );
+});
+
 test.describe("calendar month choices from the core", () => {
   test.use({ timezoneId: "Asia/Tokyo" });
 

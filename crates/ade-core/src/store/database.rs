@@ -17,7 +17,7 @@ use crate::wire::common::{StoreInfo, StoreState};
 use super::{Store, StoreError, restoration};
 
 pub(super) const APPLICATION_ID: i64 = 1_094_993_201;
-pub(super) const SCHEMA_VERSION: u64 = 36;
+pub(super) const SCHEMA_VERSION: u64 = 37;
 const SCHEMA_V1: &str = include_str!("schema.sql");
 pub(super) const DATABASE: &str = "ade.sqlite3";
 pub(super) const DATABASE_FILES: [&str; 3] = [DATABASE, "ade.sqlite3-wal", "ade.sqlite3-shm"];
@@ -372,6 +372,7 @@ fn initialize(paths: &dyn Paths, path: &Path) -> Result<Connection, StoreError> 
     install_v34(&transaction)?;
     install_v35(&transaction)?;
     install_v36(&transaction)?;
+    install_v37(&transaction)?;
     check_foreign_keys(&transaction)?;
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION as i64)?;
     transaction.commit()?;
@@ -484,6 +485,7 @@ fn migrate_transaction(
         33 => install_v34(&transaction)?,
         34 => install_v35(&transaction)?,
         35 => install_v36(&transaction)?,
+        36 => install_v37(&transaction)?,
         _ => {
             return Err(StoreError::InvalidData(
                 "no migration for the stored version",
@@ -731,6 +733,11 @@ fn install_v35(connection: &Connection) -> Result<(), StoreError> {
 
 fn install_v36(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(include_str!("schema-v36.sql"))?;
+    Ok(())
+}
+
+fn install_v37(connection: &Connection) -> Result<(), StoreError> {
+    connection.execute_batch(include_str!("schema-v37.sql"))?;
     Ok(())
 }
 
@@ -2005,10 +2012,24 @@ mod tests {
     fn a_populated_v36_store_keeps_usage_with_unknown_execution_location() {
         use rusqlite::types::Value;
 
+        use crate::{
+            ipc,
+            pty::Manager,
+            supervisor::{Service, now},
+            wire::usage::{UsageDimension, UsageModelsArgs, UsagePeriod, UsageSpendArgs},
+        };
+
         let root = tempfile::tempdir().unwrap();
         let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
         let paths = platform.paths.as_ref();
-        let old = table_rows(&populated_profile_store(paths, 36));
+        let old = {
+            let connection = populated_profile_store(paths, 36);
+            let hour = now().div_euclid(3_600_000) * 3_600_000 - 3_600_000;
+            connection
+                .execute("UPDATE usage_buckets SET hour = ?1", [hour])
+                .unwrap();
+            table_rows(&connection)
+        };
         let guard = platform.lifetime.acquire_instance().unwrap();
         let store = Store::open(paths, &guard).unwrap();
         assert_table_rows(&store.connection, 37, &old);
@@ -2018,6 +2039,42 @@ mod tests {
         );
         let backups = assert_migration_backups(&store, &[(36, 37)]);
         assert_stored_rows(&backups[0], 36, &old);
+
+        let projects = paths.canonicalize(root.path()).unwrap();
+        let service = Service::new(
+            platform,
+            guard,
+            projects,
+            ipc::default_limits(),
+            Manager::new(2_097_152, 1000, Duration::from_secs(3)),
+        )
+        .unwrap();
+        *service.store.write().unwrap() = Some(std::sync::Arc::new(std::sync::Mutex::new(store)));
+        let spend = service
+            .usage_spend(&UsageSpendArgs {
+                period: UsagePeriod::Day,
+                by: UsageDimension::Model,
+                filter: None,
+                limit: None,
+                matrix: None,
+                task_kinds: None,
+            })
+            .unwrap();
+        assert!(spend.local.is_empty());
+        assert_eq!(spend.total.counted_tokens, 15);
+        assert_eq!(spend.total.equivalent.unpriced_tokens, 17);
+        let models = service
+            .usage_models(
+                &UsageModelsArgs {
+                    period: UsagePeriod::Day,
+                    filter: None,
+                },
+                false,
+            )
+            .unwrap();
+        assert!(!models.contains_key("local"));
+        assert_eq!(models["models"][0]["model"], "fixture-model");
+        assert_eq!(models["models"][0]["counted_tokens"], 15);
     }
 
     #[test]

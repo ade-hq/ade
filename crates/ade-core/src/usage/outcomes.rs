@@ -231,6 +231,7 @@ pub(super) fn add_outcomes(
         from: result.from,
         to: result.to,
         models: result.models,
+        local: result.local,
         coverage: result.coverage,
         outcomes: UsageModelOutcomes::Available(outcomes),
         rates: result.rates,

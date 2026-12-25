@@ -420,6 +420,16 @@ pub struct UsageSpendRow {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageLocalRow {
+    pub client: AccountClient,
+    pub engine: String,
+    pub model: String,
+    pub tokens: AdapterTokens,
+    pub counted_tokens: u64,
+    pub sessions: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UsageMicros {
     pub input: u64,
@@ -511,6 +521,8 @@ pub struct UsageSpendResult {
     pub total: UsageSpendTotals,
     pub rows: Vec<UsageSpendRow>,
     pub unallocated: Vec<UsageSpendRow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub local: Vec<UsageLocalRow>,
     pub coverage: UsageCoverage,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calendar: Option<UsageCalendar>,
@@ -680,6 +692,8 @@ pub struct UsageModelsResult<O = UsageOutcomes> {
     pub from: Timestamp,
     pub to: Timestamp,
     pub models: Vec<UsageModelRow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub local: Vec<UsageLocalRow>,
     pub coverage: UsageCoverage,
     pub outcomes: O,
     pub rates: Vec<UsageRate>,

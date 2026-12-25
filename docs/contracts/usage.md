@@ -241,7 +241,7 @@ Each row carries:
 - `sessions`: sessions with recorded usage, the number of distinct `(client, session_id)` among the row's buckets with a non-empty session id. A bucket with an empty session id adds tokens and no session.
 - `equivalent` and `rate_ids` (3.4), and on account rows `charges` (3.5).
 
-`total` sums every bucket of the period under the filter, rows, the `rest` row and unallocated rows alike.
+`total` sums the buckets in rows, the `rest` row and unallocated rows. Confirmed local buckets have a separate group (5.4).
 
 ### 3.2 Dimensions, filters, rows and order
 
@@ -428,9 +428,11 @@ Args: `period`, `by`, `filter` (optional), `limit` (optional, 1 to 1,000, defaul
 
 Reads: `usage_buckets`, `projects`, `accounts` (removed included, for labels), `roles` (removed included), `generations` and `terminals` (coverage), and the rate table of 5.11.
 
+ADE-783 adds optional `local` rows with `client`, `engine`, `model`, `tokens`, `counted_tokens` and `sessions`. These are confirmed runs on this computer, grouped by client, engine and model after applying the request filter. They have no price fields. The existing totals, rows, unallocated rows and project-by-account matrix cover the other buckets. Coverage and observed hours describe recorded usage across both groups. The result omits `local` when empty. An older window reads the original fields and intentionally shows the totals without local usage.
+
 ### 5.5 `usage.models`
 
-ADE-783 adds optional `local` rows to both `usage.spend` and `usage.models`. Each carries `client`, `engine`, `model`, `tokens`, `counted_tokens` and `sessions`. These are confirmed runs on this computer, grouped by client, engine and model after applying the request filter. They have no price fields. The existing spend totals, rows, unallocated rows and project-by-account matrix cover the other buckets, as do the existing model breakdown and its outcome attribution. Coverage and observed hours describe recorded usage across both groups. Both results omit `local` when empty. Older windows can still read the original fields and their existing row shapes.
+The result can include the same `local` rows as `usage.spend`. Those tokens stay out of the existing model breakdown. Task outcomes still describe the task journal.
 
 Args: `period`, `filter` (optional, `project_id` only). Result: `as_of`, `period`, `from`, `to`, `models`, `coverage`, `outcomes` and `rates` (section 4).
 
@@ -1061,11 +1063,11 @@ The kinds add up: sessions 10 + 4 = 14, tokens and counted tokens to the model's
 
 ### 5.9 Store, configuration and sizes
 
-ADE-783 adds schema 37. An OpenCode generation's saved launch can include `local_model: { engine, model }`. Set it when constructing the launch, before persisting the generation, only when the core knows that the model runs on this computer. Both names are non-empty strings. The engine is an open name and the model is the exact selected model id. Missing `local_model` means execution location is unknown. Client, model name and endpoint provide no inference. ADE-784 supplies the field for actual local starts.
+ADE-783 adds schema 37. An OpenCode generation's saved launch can include `local_model: { engine, model }`. Set it with `LaunchPlan::record_local_model`, before persisting the generation, only when the core knows that the model runs on this computer. Both names are non-empty strings. The engine is an open name and the model is the exact OpenCode `providerID/modelID`. Missing `local_model` means execution location is unknown. Client, model name and endpoint provide no inference. ADE-784 supplies the field for actual local starts.
 
-Schema 37 adds nullable `usage_buckets.local_engine` and rewrites no rows. New local OpenCode usage copies the launch engine to this column and uses the launch model in the existing `model` column. It has no account binding or cost estimate. The generation stays part of the bucket key. A null engine means unknown location, including all pre-37 rows. It retains the previous attribution, pricing and grouping.
+Schema 37 adds nullable `usage_buckets.local_engine` and rewrites no rows. OpenCode keeps the model on each response as before. Only a response whose own full model id matches the launch's local model gets the launch engine. It has no account attribution or cost estimate. Responses for other models in that generation follow the previous pricing and grouping. The generation stays part of the bucket key. A null engine means unknown location, including all pre-37 rows. The raw usage ledger exposes the engine as optional `local_engine` beside the existing `model`.
 
-No new table and no migration. The reads use the existing `usage_buckets_project_hour` index for a project and scan `usage_buckets` by `hour` for the global view. That scan is bounded by the retention of core-ipc 13.4: a team of ten roles busy twelve hours a day with two models each writes about 240 rows a day, under 100,000 rows in 400 days. A migration adding an index on `hour` would pay off only well above that; it is not part of these cards. These row counts are my estimate, not a measurement.
+The reads use the existing `usage_buckets_project_hour` index for a project and scan `usage_buckets` by `hour` for the global view. That scan is bounded by the retention of core-ipc 13.4: a team of ten roles busy twelve hours a day with two models each writes about 240 rows a day, under 100,000 rows in 400 days. A migration adding an index on `hour` would pay off only well above that; it is not part of these cards. These row counts are my estimate, not a measurement.
 
 New `config.toml` key: `usage_event_ms` (10,000), 5.6. `limit_fresh_ms` (accounts 7) also decides `stale` (2.2).
 

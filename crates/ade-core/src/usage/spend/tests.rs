@@ -137,6 +137,101 @@ fn counts(row: &UsageSpendRow) -> (AdapterTokens, u64, u64) {
 }
 
 #[test]
+fn confirmed_local_usage_stays_out_of_price_totals_and_the_account_matrix() {
+    let fixture = Fixture::new();
+    let client = AccountClient::OpenCode2;
+    fixture.project("p1", 10, false);
+    fixture.role("r1", "p1", "dev", "Dev", false);
+    fixture.account(crate::usage::fixture::AccountSpec::new("a1", client, 1));
+    // The same exact model appears with a known local engine and with unknown location.
+    // Its test rate must apply only to the latter. An unlisted model is also deliberately local.
+    for (session, model, engine, account, tokens) in [
+        ("s1", "fixture/shared", None, Some("a1"), [11, 1, 0, 5]),
+        ("s2", "fixture/shared", Some("Ollama"), None, [62, 10, 4, 8]),
+        (
+            "s3",
+            "fixture/mini",
+            Some("Ollama Fork"),
+            None,
+            [21, 2, 0, 9],
+        ),
+    ] {
+        fixture.bucket(BucketSpec {
+            client,
+            session,
+            ..BucketSpec::new("p1", "r1", account, model, BASE, tokens)
+        });
+        fixture.with(|store| {
+            store
+                .connection()
+                .execute(
+                    "UPDATE usage_buckets SET local_engine = ?1 WHERE session_id = ?2",
+                    rusqlite::params![engine, session],
+                )
+                .unwrap();
+        });
+    }
+    let rates = table(vec![rate(
+        "shared-list-price",
+        client,
+        "fixture/shared",
+        "2026-01-01",
+        [1_000_000; 4],
+        false,
+    )]);
+    let request = UsageSpendArgs {
+        matrix: Some(true),
+        ..args(UsageDimension::Project, UsagePeriod::Day)
+    };
+    let spend = run(&fixture, &rates, &request);
+    assert_eq!(spend.total.counted_tokens, 16);
+    assert_eq!(spend.total.equivalent.state, Priced::Priced);
+    assert_eq!(spend.total.equivalent.amount_micros, 17);
+    assert_eq!(spend.total.equivalent.unpriced_tokens, 0);
+    assert_eq!(spend.rows[0].totals, spend.total);
+    assert!(spend.unallocated.is_empty());
+    let matrix = spend.matrix.unwrap();
+    assert_eq!(matrix.columns.len(), 1);
+    assert_eq!(matrix.columns[0].amount.counted_tokens, 16);
+
+    let [local, fork] = spend.local.as_slice() else {
+        panic!("expected two local engine/model pairs");
+    };
+    assert_eq!(
+        (local.engine.as_str(), local.model.as_str()),
+        ("Ollama", "fixture/shared")
+    );
+    assert_eq!(local.tokens, tokens(62, 10, 4, 8));
+    assert_eq!(local.counted_tokens, 74);
+    assert_eq!(local.sessions, 1);
+    assert_eq!(
+        (fork.engine.as_str(), fork.model.as_str()),
+        ("Ollama Fork", "fixture/mini")
+    );
+    assert_eq!(fork.counted_tokens, 30);
+    let local_wire = serde_json::to_value(local).unwrap();
+    assert!(local_wire.get("equivalent").is_none());
+    assert!(local_wire.get("charges").is_none());
+
+    let models = fixture.with(|store| {
+        models(
+            store,
+            &rates,
+            &UsageModelsArgs {
+                period: UsagePeriod::Day,
+                filter: None,
+            },
+            AS_OF,
+        )
+        .unwrap()
+    });
+    assert_eq!(models.local, spend.local);
+    assert_eq!(models.models.len(), 1);
+    assert_eq!(models.models[0].measures.counted_tokens, 16);
+    assert_eq!(models.models[0].measures.equivalent, spend.total.equivalent);
+}
+
+#[test]
 fn totals_and_rows_equal_a_hand_count_and_a_bucket_at_from_counts_but_not_at_to() {
     let fixture = base();
     let result = run(

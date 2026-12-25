@@ -18,6 +18,7 @@ import {
   focusRow,
 } from "./parts";
 import { ModelOutcomes, OutcomeCounts } from "./ModelOutcomes";
+import { LocalUsage } from "./LocalUsage";
 import { clientName, modelLabel, modelLabelTitle, priceText } from "./texts";
 import { UsageSourceContext, type ModelRow, type Rate } from "./usage-source";
 
@@ -377,10 +378,12 @@ export function ModelsView(props: {
               <Show
                 when={result().models.length > 0}
                 fallback={
-                  <p class="section-empty">
-                    <span class="section-empty-title">{text.empty}</span>
-                    <span>{spend.emptyText}</span>
-                  </p>
+                  <Show when={!result().local?.length}>
+                    <p class="section-empty">
+                      <span class="section-empty-title">{text.empty}</span>
+                      <span>{spend.emptyText}</span>
+                    </p>
+                  </Show>
                 }
               >
                 <>
@@ -390,6 +393,7 @@ export function ModelsView(props: {
                   </Show>
                 </>
               </Show>
+              <LocalUsage rows={result().local} />
               <Coverage coverage={result().coverage} wide={props.wide} />
             </>
           );

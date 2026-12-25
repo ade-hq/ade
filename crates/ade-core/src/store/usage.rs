@@ -41,6 +41,7 @@ pub(crate) struct LedgerRow {
     pub(crate) account_id: Option<String>,
     pub(crate) session_id: String,
     pub(crate) model: String,
+    pub(crate) local_engine: Option<String>,
     pub(crate) tokens: AdapterTokens,
 }
 
@@ -309,6 +310,7 @@ impl Store {
                     account_id: row.get("account_id")?,
                     session_id: row.get("session_id")?,
                     model: row.get("model")?,
+                    local_engine: row.get("local_engine")?,
                     tokens: tokens(row)?,
                 })
             },
@@ -506,6 +508,7 @@ fn bucket(row: &Row<'_>) -> Result<UsageBucket, StoreError> {
         account_id: row.get("account_id")?,
         session_id: known("session_id")?,
         model: known("model")?,
+        local_engine: row.get("local_engine")?,
         hour: timestamp(row.get("hour")?),
         tokens: tokens(row)?,
         cost_usd_estimate: row.get("cost_usd_estimate")?,
