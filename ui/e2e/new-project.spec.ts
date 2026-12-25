@@ -104,6 +104,7 @@ interface Scenario {
   waitingSingle?: boolean;
   waitingPlan?: boolean;
   desktopFolder?: string;
+  desktopFolderError?: boolean;
   desktopFrame?: boolean;
   /**
    * The first start fails: the account signed out (projects.md 7.3), or the
@@ -1019,7 +1020,9 @@ function coreBridge(setup: Setup) {
     : undefined;
   Object.assign(window, {
     isTauri: true,
-    ...(scenario.desktopFolder || scenario.desktopFrame
+    ...(scenario.desktopFolder ||
+    scenario.desktopFolderError ||
+    scenario.desktopFrame
       ? {
           __ADE_DESKTOP__: {
             locale: "ru-RU",
@@ -1076,6 +1079,7 @@ function coreBridge(setup: Setup) {
       async invoke(command: string, args: unknown) {
         switch (command) {
           case "plugin:dialog|open": {
+            if (scenario.desktopFolderError) throw new Error("dialog failed");
             const path = folderChoice;
             folderChoice = null;
             return path;
@@ -1689,8 +1693,10 @@ test("@chromium a team created without an account still defers starts after Cont
     .toMatchObject({
       role: { key: "pm", title: "ПМ" },
       client: "claude_code",
-      account_id: work,
     });
+  expect((await sent(page, "agent.start"))[0]?.args).not.toHaveProperty(
+    "account_id",
+  );
 });
 
 async function addFixtureAccount(page: Page, addedAccount = account) {
@@ -1733,8 +1739,8 @@ test("@chromium a saved single agent starts from its project after adding an acc
     role: { key: "agent", title: "Agent" },
     client: "claude_code",
     model: "sonnet",
-    account_id: work,
   });
+  expect(launch?.args).not.toHaveProperty("account_id");
   expect(launch?.args).not.toHaveProperty("prompt");
 });
 
@@ -1813,6 +1819,26 @@ test("@chromium the wizard chooses an existing folder and keeps it when the dial
     .toMatchObject({
       code: { kind: "folder", path: "/home/owner/project/typed" },
     });
+});
+
+test("@chromium a folder dialog error stays beside the typed path", async ({
+  page,
+}) => {
+  await openCore(page, 1440, { desktopFolderError: true });
+  await start(page);
+  const box = wizard(page);
+  await box.getByLabel("Название", { exact: true }).fill("Typed folder");
+  await next(page);
+  await box.getByRole("radio", { name: /Уже есть репозиторий/ }).check();
+  const path = box.getByLabel("Папка репозитория", { exact: true });
+  await path.fill("/home/owner/project/typed");
+  await box.getByRole("button", { name: "Выбрать…", exact: true }).click();
+  const error = "Не удалось открыть окно выбора файла.";
+  await expect(box.getByRole("alert").filter({ hasText: error })).toBeVisible();
+  await expect(path).toHaveValue("/home/owner/project/typed");
+  await expect(path).toHaveAccessibleDescription(error);
+  await path.fill("/home/owner/project/new-path");
+  await expect(box.getByText(error, { exact: true })).toHaveCount(0);
 });
 
 test("@webkit the deferred plan can be reviewed from the keyboard and fits the project frames", async ({

@@ -14,21 +14,23 @@ import { strings } from "../strings";
 import { ClientSetup } from "../wizard/ClientSetup";
 import { problemText, setupLabel, setupNeed } from "../wizard/creation";
 import { onReturn } from "../wizard/plan-check";
-import { namedArgs } from "./launch-account";
+import { accountName } from "./launch-account";
 import { ErrorMessage } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
+import type { WaitingLaunch } from "./waiting-launch";
 
 /** The role already exists. Ask for an account on its saved client before its first start. */
 export function SavedRoleStart(props: {
   controls: ProjectTerminalActions;
   role: Common_AdapterRole;
   open: boolean;
+  launch: WaitingLaunch;
 }) {
-  const { controls } = props;
+  const { controls, launch } = props;
   const id = createUniqueId();
   const [attempt, recheck] = createSignal(0);
   const [result, setResult] = createSignal<
-    { accountId: string; label: string } | { error: unknown } | null
+    { label: string } | { error: unknown } | null
   >(null);
   const [setup, setSetup] = createSignal(false);
   const [accountChoice, chooseAccount] = createSignal("");
@@ -52,6 +54,7 @@ export function SavedRoleStart(props: {
           client: props.role.client,
           project_id: controls.projectId(),
           account_id: accountChoice() || undefined,
+          plannedAccount: accountChoice() ? undefined : launch.account(),
           revision: accounts.projectRevision(controls.projectId()),
           refusal: controls.startRefusal(props.role.key),
           attempt: attempt(),
@@ -61,12 +64,17 @@ export function SavedRoleStart(props: {
     (input) => {
       setResult(null);
       if (!input || !input.connected) return;
+      if (input.plannedAccount) {
+        setResult({ label: accountName(input.accounts, input.plannedAccount) });
+        if (setup()) close();
+        return;
+      }
       let live = true;
       const { accounts, role_id, client, project_id, account_id } = input;
       void accounts.resolve({ role_id, client, project_id, account_id }).then(
-        ({ binding, account }) => {
+        ({ account }) => {
           if (!live) return;
-          setResult({ accountId: binding.account_id, label: account.label });
+          setResult({ label: account.label });
           if (setup()) close();
         },
         (error: unknown) => {
@@ -85,7 +93,11 @@ export function SavedRoleStart(props: {
   };
   const ready = () => {
     const checked = result();
-    return checked && "accountId" in checked ? checked : null;
+    return checked &&
+      "label" in checked &&
+      (accountChoice() || !launch.planned() || launch.account())
+      ? checked
+      : null;
   };
   const problem = () => {
     const error = failure()?.error;
@@ -100,26 +112,12 @@ export function SavedRoleStart(props: {
       .filter((account) => account.client === props.role.client) ?? [];
   const offerChoice = () =>
     accountChoice() ||
-    (problem()?.need !== "install" && problem() && accountsHere().length > 0);
+    (problem()?.need !== "install" &&
+      accountsHere().length > (problem() ? 0 : 1));
   function close() {
     setSetup(false);
     onSettled(() => button?.focus());
   }
-  function start() {
-    const account = ready();
-    if (!account) return;
-    const { key, title, client } = props.role;
-    controls.mutateRole("agent.start", {
-      project_id: controls.projectId(),
-      role: { key, title },
-      client,
-      client_chosen: true,
-      cwd: { kind: "project" },
-      ...namedArgs(props.role),
-      account_id: account.accountId,
-    });
-  }
-
   return (
     <div class="saved-role-start" data-waiting-start="" tabindex="-1">
       <Show when={offerChoice()}>
@@ -154,9 +152,11 @@ export function SavedRoleStart(props: {
                 ref={(element) => (button = element)}
                 type="button"
                 class="ov-button"
-                disabled={controls.busy()}
+                disabled={
+                  controls.busy() || (!accountChoice() && launch.naming())
+                }
                 aria-label={strings.team.roster.live.start(props.role.title)}
-                onClick={start}
+                onClick={() => launch.start(accountChoice())}
               >
                 {strings.team.roster.live.startShort}
               </button>
@@ -194,6 +194,11 @@ export function SavedRoleStart(props: {
               </button>
             </>
           )}
+        </Match>
+        <Match when={result()}>
+          <p class="muted" role="status">
+            {launch.line()}
+          </p>
         </Match>
       </Switch>
       <Show when={setup()}>

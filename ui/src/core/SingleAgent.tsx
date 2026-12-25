@@ -72,6 +72,7 @@ import { goesOnLine } from "../overview/limit-move";
 import type { Ring } from "../overview/limit-rings";
 import { Card, NoData } from "../overview/parts";
 import { SavedRoleStart } from "./SavedRoleStart";
+import { createWaitingLaunch } from "./waiting-launch";
 import { usePlanRead } from "../accounts/AccountPlanStatus";
 import type { CoreClient } from "../ipc/client";
 import { Dropdown } from "../shell/Dropdown";
@@ -473,8 +474,15 @@ export function SavedSingleAgent(props: {
   open: boolean;
   role: Common_AdapterRole;
 }) {
+  const press = createPress();
+  const launch = createWaitingLaunch(
+    props.controls,
+    () => props.role,
+    press.hold,
+    true,
+  );
   return (
-    <div class="single-agent-idle">
+    <div class="single-agent-idle" onPointerDown={press.begin}>
       <div class="single-agent-row">
         <span class="role-tab-tile" aria-hidden="true">
           <ClientMark client={props.role.client} />
@@ -498,6 +506,7 @@ export function SavedSingleAgent(props: {
         controls={props.controls}
         role={props.role}
         open={props.open}
+        launch={launch}
       />
     </div>
   );

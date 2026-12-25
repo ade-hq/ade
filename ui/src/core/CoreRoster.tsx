@@ -31,7 +31,6 @@ import {
 } from "../team/stop";
 import { ChevronRight } from "../team/icons";
 import { clientNames, terminalClient } from "../terminal/agents";
-import { namedArgs } from "./launch-account";
 import { CoreRoleForm, type RoleLaunchDefaults } from "./CoreRoleForm";
 import type { RoleDraft } from "./start-draft";
 import type { RoleAdoption } from "./RoleAdoption";
@@ -245,32 +244,6 @@ function RosterLaunch(props: {
   );
 }
 
-/**
- * Starts a role that never started, as its row's «Запустить» does; the
- * controls refuse while one of the project's operations runs.
- */
-export function startWaitingRole(
-  controls: ProjectTerminalActions,
-  role: Common_AdapterRole,
-  onFailure?: () => void,
-  /** The account its row showed, in a project with a plan. */
-  shown: { expect_account_id?: string } = {},
-) {
-  controls.mutateRole(
-    "agent.start",
-    {
-      project_id: controls.projectId(),
-      role: { key: role.key, title: role.title },
-      client: role.client,
-      cwd: { kind: "project" },
-      ...namedArgs(role),
-      ...shown,
-    },
-    undefined,
-    onFailure,
-  );
-}
-
 /** A role that never started: no tab yet, started or removed from its row. */
 function WaitingRow(props: {
   controls: ProjectTerminalActions;
@@ -286,10 +259,6 @@ function WaitingRow(props: {
   const title = () => rosterTitle(props.role.title, control());
   const { launch } = props;
   const { naming } = launch;
-  const start = () => {
-    const shown = launch.press();
-    if (shown) startWaitingRole(props.controls, props.role, undefined, shown);
-  };
   return (
     <div
       class="agent-row agent-row-waiting"
@@ -359,7 +328,7 @@ function WaitingRow(props: {
             aria-disabled={naming() ? "true" : undefined}
             aria-busy={naming() ? "true" : undefined}
             aria-label={live.start(title())}
-            onClick={start}
+            onClick={() => launch.start()}
           >
             {live.startShort}
           </button>
@@ -383,6 +352,7 @@ function WaitingRow(props: {
           controls={props.controls}
           role={props.role}
           open={props.open}
+          launch={launch}
         />
       </Show>
       <Show when={launch.pair()?.model}>
@@ -709,7 +679,13 @@ export function CoreRoster(props: {
             <For each={waiting()} keyed={(item) => item.id}>
               {(item) => {
                 const { controls } = props;
-                const launch = createWaitingLaunch(controls, item, press.hold);
+                const savedPm = item().key === "pm";
+                const launch = createWaitingLaunch(
+                  controls,
+                  item,
+                  press.hold,
+                  savedPm,
+                );
                 const refusal = press.hold(() =>
                   controls.startRefusal(item().key),
                 );
@@ -728,7 +704,7 @@ export function CoreRoster(props: {
                       controls={controls}
                       role={item()}
                       launch={launch}
-                      savedPm={item().key === "pm"}
+                      savedPm={savedPm}
                       open={props.open}
                     />
                     <WaitingRowQuestion

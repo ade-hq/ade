@@ -25,11 +25,7 @@ import {
   createProjectRun,
 } from "../core/ProjectRun";
 import { editorSupported } from "../core/Editor";
-import {
-  CoreRoster,
-  createCoreRoster,
-  startWaitingRole,
-} from "../core/CoreRoster";
+import { CoreRoster, createCoreRoster } from "../core/CoreRoster";
 import type { RoleLaunchDefaults } from "../core/CoreRoleForm";
 import { createClientPick } from "../core/launch-account";
 import { createKeptForms } from "../core/kept-forms";
@@ -38,6 +34,7 @@ import { createHandDraft, createReplaceDraft } from "../core/start-draft";
 import { createRoleAdoption } from "../core/RoleAdoption";
 import { CoreProjectRemoval } from "../core/SettingsPanel";
 import { createSingleStartSelection } from "../core/start-selection";
+import { startWaitingRole } from "../core/waiting-launch";
 import {
   AgentIdle,
   AgentLimits,
