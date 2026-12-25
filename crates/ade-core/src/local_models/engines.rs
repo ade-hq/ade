@@ -1109,6 +1109,8 @@ async fn strata_rollback(
     if result.is_err() {
         // The owner needs the reason of the first launch, not this second outcome.
         let _ = adapter.start(running.as_ref().unwrap_or(settings)).await;
+    } else {
+        let _ = adapter.stop();
     }
     result
 }
