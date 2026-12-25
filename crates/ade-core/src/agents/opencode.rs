@@ -225,6 +225,8 @@ pub(crate) fn launch(
         .filter(|text| text.to_str().is_none_or(|text| !text.trim().is_empty()))
         .map(OsStr::to_owned);
     let mut env = isolated_environment(env, home);
+    // So an `ade` without its capability says so instead of calling as one from outside.
+    env.set("ADE_ROLE_ID", request.role_id);
     env.set(
         CONFIG,
         request.generation_dir.join(SETTINGS).into_os_string(),

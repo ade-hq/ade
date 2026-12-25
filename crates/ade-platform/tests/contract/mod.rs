@@ -107,7 +107,8 @@ macro_rules! paths_tests {
     ($make:path) => {
         $crate::contract_group!(paths, $make, paths:
             paths_dirs_private, paths_root_override, git_hooks_path_empty, paths_canonical_links,
-            paths_file_id_aliases, paths_case_probe, paths_durable_rename);
+            paths_file_id_aliases, paths_case_probe, paths_durable_rename,
+            paths_durable_rename_directory);
     };
 }
 

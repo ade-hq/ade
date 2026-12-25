@@ -69,21 +69,25 @@ pub(crate) fn prompt_text(report: &ReportArgs) -> Option<&str> {
 pub(crate) fn client_began(report: &ReportArgs) -> bool {
     report.source == AdapterReportSource::ClaudeHook
         && report.event.as_deref() == Some("UserPromptSubmit")
-        && prompt_text(report).is_some_and(only_notices)
+        && prompt_text(report).is_some_and(|prompt| only_notices(prompt).is_some())
 }
 
-fn only_notices(prompt: &str) -> bool {
+/// The inside of each `<task-notification>` block of a text that holds nothing else, in order.
+/// A text with anything beside such blocks gives none.
+pub(crate) fn only_notices(prompt: &str) -> Option<Vec<&str>> {
     let mut rest = prompt.trim();
-    while let Some((_, after)) = rest
+    let mut blocks = Vec::new();
+    while let Some((block, after)) = rest
         .strip_prefix("<task-notification>")
         .and_then(|block| block.split_once("</task-notification>"))
     {
+        blocks.push(block);
         rest = after.trim_start();
         if rest.is_empty() {
-            return true;
+            return Some(blocks);
         }
     }
-    false
+    None
 }
 
 const FORWARD_BOUND: Duration = Duration::from_secs(2);

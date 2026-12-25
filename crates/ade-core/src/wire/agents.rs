@@ -646,6 +646,9 @@ pub struct RoleRecovery {
     /// When adehq last restarted the role by itself because it stood after a limit reset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restarted_at: Option<Timestamp>,
+    /// The account whose sign-in the waiting recovery needs, present only with `sign_in`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_account_id: Option<Uuid7>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1016,6 +1019,14 @@ wire_enum!(DialogueState {
     Unavailable
 });
 wire_enum!(DialogueRole { User, Assistant });
+// What a client wrote of its own where the person's words stand (adapters.md 13.1).
+wire_enum!(DialogueNotice {
+    CommandEnded,
+    TaskEnded,
+    TaskUpdate,
+    CommandAnswer,
+    Interrupted
+});
 
 /// Who sent a user message that the person did not write (adapters.md 13.6).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1077,6 +1088,14 @@ pub enum DialogueItem {
         text: String,
         truncated: bool,
     },
+    /// A text of the client's own under the person's role; only which one it is travels.
+    Notice {
+        offset: Seq,
+        n: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<Timestamp>,
+        notice: DialogueNotice,
+    },
 }
 
 impl DialogueItem {
@@ -1086,7 +1105,8 @@ impl DialogueItem {
             | Self::ToolCall { offset, .. }
             | Self::ToolResult { offset, .. }
             | Self::Error { offset, .. }
-            | Self::Compaction { offset, .. } => *offset,
+            | Self::Compaction { offset, .. }
+            | Self::Notice { offset, .. } => *offset,
         }
     }
 }

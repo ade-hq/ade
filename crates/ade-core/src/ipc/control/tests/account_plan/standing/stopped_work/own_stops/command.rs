@@ -218,11 +218,14 @@ async fn the_return_to_the_first_account_waits_for_a_command_that_costs_nothing(
         let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
         let mut owner = core.owner().await;
         let pair = Pair::claude(&core, &mut owner, false).await;
-        let reset = now() + 5_000;
+        let reset = far_reset();
         let (first, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
         let current = json!({"id": first["terminal"]["id"], "generation": 2});
         let paid = "UPDATE accounts SET overage = ?1 WHERE id = ?2";
-        let paid = core.db().execute(paid, params![overage, pair.second.id]);
+        // This case writes under the core's lock: a report that meets another writer is lost.
+        let paid = under_lock(&core, || {
+            core.db().execute(paid, params![overage, pair.second.id])
+        });
         assert_eq!(paid.unwrap(), 1);
         for (event, mut payload) in [
             ("UserPromptSubmit", json!({"prompt": "Push and wait"})),
@@ -232,7 +235,12 @@ async fn the_return_to_the_first_account_waits_for_a_command_that_costs_nothing(
             payload["session_id"] = json!(second.session);
             hook(&mut peer, &current, event, payload).await;
         }
-        reset_window(&core, &pair.first, reset).await;
+        let reset = reset_comes(&core, reset);
+        wait("the recorded window reset", || {
+            (now() > reset).then_some(())
+        })
+        .await;
+        under_lock(&core, || pair.first.reading(&core, 20, reset + FIVE_HOURS));
         report_idle(&mut peer, &current, &second).await;
         if overage == "none" {
             wait("the idle prompt", || {
@@ -245,7 +253,7 @@ async fn the_return_to_the_first_account_waits_for_a_command_that_costs_nothing(
             let launched = core.launches.recv_timeout(Duration::from_millis(500));
             assert!(launched.is_err());
             assert!(pending_failback(&core, &first), "it keeps its one chance");
-            an_hour_later(&core, &current);
+            under_lock(&core, || an_hour_later(&core, &current));
         }
         check_gates(&core, &pair.project);
         let resumed = last_launch(&core);

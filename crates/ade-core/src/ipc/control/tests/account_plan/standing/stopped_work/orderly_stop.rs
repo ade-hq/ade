@@ -3,6 +3,7 @@
 //! so once, with whether adehq starts the agent again.
 use std::slice;
 
+use super::own_stops::{far_reset, reset_comes};
 use super::*;
 use crate::pty::tests_hook::Gate;
 
@@ -434,11 +435,12 @@ async fn an_agent_whose_way_back_in_a_new_session_ends_with_the_core_is_told_onc
 
 async fn way_back_ends_with_the_core(in_a_new_session: bool) {
     let mut team = Team::of("").await;
-    let reset = now() + 5_000;
+    let reset = far_reset();
     let (started, away, mut peer) =
         move_at_gate(&team.core, &mut team.owner, &team.pair, reset).await;
     let work = team.lead.gives(&started).await;
     let terminal = json!({"id": started["terminal"]["id"], "generation": 2});
+    let reset = reset_comes(&team.core, reset);
     reset_window(&team.core, &team.pair.first, reset).await;
     observe_clear(&team.core, &team.pair).await;
     if in_a_new_session {

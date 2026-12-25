@@ -23,7 +23,9 @@ use super::{
     question::Answered,
     valid_id,
 };
-use crate::{agents::claude::LaunchPlan, lan::records::save_json};
+use crate::{
+    agents::claude::LaunchPlan, ipc::control::callers::RoleStart, lan::records::save_json,
+};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(8);
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(4);
@@ -239,12 +241,24 @@ fn loopback_url(raw: &str) -> io::Result<Url> {
     }
 }
 
-/// `server` takes the lease as soon as the process runs, so a start that fails later leaves it with
-/// the launch that has to end it.
+/// A server that is no role's, as the cases below start one.
+#[cfg(test)]
 fn start(
     platform: &Platform,
     spec: &LaunchSpec,
     server: &mut Option<Lease>,
+) -> io::Result<Endpoint> {
+    start_for(platform, spec, server, None)
+}
+
+/// `server` takes the lease as soon as the process runs, so a start that fails later leaves it with
+/// the launch that has to end it. The process is the role's from then on: the agent's commands run
+/// in it (adapters.md 6.8).
+fn start_for(
+    platform: &Platform,
+    spec: &LaunchSpec,
+    server: &mut Option<Lease>,
+    role: Option<&mut RoleStart<'_>>,
 ) -> io::Result<Endpoint> {
     let mut bytes = [0_u8; 32];
     getrandom::fill(&mut bytes).map_err(|_| unavailable())?;
@@ -256,22 +270,30 @@ fn start(
         .map(Into::into)
         .collect();
     serve.env.set(PASSWORD, &password);
-    let mut child = platform
-        .processes
-        .spawn_piped(
-            &serve,
-            PipedStdio {
-                stdin: true,
-                stdout: true,
-                stderr: false,
-            },
-        )
-        .map_err(|_| unavailable())?;
-    let lease = Lease::new(child.stdin.take(), child.tree).map_err(|_| unavailable())?;
-    if server.insert(lease).stdin.is_none() {
+    let mut spawn = || {
+        let mut child = platform
+            .processes
+            .spawn_piped(
+                &serve,
+                PipedStdio {
+                    stdin: true,
+                    stdout: true,
+                    stderr: false,
+                },
+            )
+            .map_err(|_| unavailable())?;
+        let lease = Lease::new(child.stdin.take(), child.tree).map_err(|_| unavailable())?;
+        let lease = server.insert(lease);
+        Ok::<_, io::Error>(((lease.stdin.is_some(), child.stdout.take()), lease.tree()))
+    };
+    let (held, stdout) = match role {
+        Some(role) => role.start(spawn)?,
+        None => spawn()?.0,
+    };
+    if !held {
         return Err(unavailable());
     }
-    let stdout = child.stdout.take().ok_or_else(unavailable)?;
+    let stdout = stdout.ok_or_else(unavailable)?;
     let (send, receive) = mpsc::sync_channel(1);
     std::thread::Builder::new()
         .name("opencode-server-stdout".into())
@@ -392,6 +414,7 @@ pub(crate) fn attach(
     spec: &mut LaunchSpec,
     plan: &LaunchPlan,
     server: &mut Option<Lease>,
+    role: &mut RoleStart<'_>,
 ) -> Result<Attached, Refusal> {
     let version = version(plan)?;
     let resume = plan.generation.binding.session.id.as_deref();
@@ -412,7 +435,7 @@ pub(crate) fn attach(
     if local {
         super::local::private_environment(platform, &mut private.env, &plan.recorded["local"])?;
     }
-    let mut endpoint = start(platform, &private, server)?;
+    let mut endpoint = start_for(platform, &private, server, Some(role))?;
     endpoint.picked = pick.is_some();
     let pid = server.as_ref().ok_or_else(unavailable)?.tree.identity().pid;
     let (session, model) = runtime()?.block_on(async {

@@ -1,6 +1,7 @@
 import {
   Show,
   createEffect,
+  createMemo,
   createSignal,
   createUniqueId,
   onSettled,
@@ -210,7 +211,9 @@ export function CoreRoleForm(props: {
   const roles = () => props.roles ?? props.controls.projectRoles();
   const team = () =>
     availableTeam(sentKey(), roles() ?? [], props.controls.terminals());
-  const teamChoice = () => roleChoice(team(), draft.area[0](), draft.kind[0]());
+  const teamChoice = createMemo(() =>
+    roles() ? roleChoice(team(), draft.area[0](), draft.kind[0]()) : undefined,
+  );
   const choose = (kind: Introduced) => {
     draft.kind[1](kind);
     if (kind === "pm" && !draft.name[0]().trim())
@@ -556,8 +559,10 @@ export function CoreRoleForm(props: {
           const chosenModel =
             byPlan() && !modelAsked()?.asked ? "" : named.model().trim();
           const chosenEffort = byPlan() ? "" : named.effort();
-          const kind = teamChoice().kind;
           const controlled = introduces() && roleControl();
+          const selection = teamChoice();
+          if (controlled && !selection) return;
+          const kind = selection?.kind ?? "worker";
           const generated = () => `role-${area}-${newOpId()}`;
           const { key, instead } = nextPress(
             sentKey(),
@@ -863,18 +868,20 @@ export function CoreRoleForm(props: {
           <Show when={introduces()}>
             <Show when={roleControl()}>
               <TeamRoleField
-                kind={teamChoice().kind}
-                kinds={teamChoice().kinds}
-                disabled={busy()}
+                kind={teamChoice()?.kind}
+                kinds={teamChoice()?.kinds ?? []}
+                disabled={busy() || !roles()}
+                failed={props.controls.rolesFailed()}
+                onRetry={props.controls.retryRoles}
                 onKind={choose}
               />
             </Show>
             <FirstTaskField
-              kind={teamChoice().kind}
-              control={roleControl()}
+              kind={teamChoice()?.kind ?? "worker"}
+              control={roleControl() && !!roles()}
               prompt={prompt()}
               hint={live.firstTaskNow}
-              emptyHint={live.firstTaskNone}
+              emptyHint={roleControl() && !roles() ? "" : live.firstTaskNone}
               onPrompt={setPrompt}
             />
           </Show>

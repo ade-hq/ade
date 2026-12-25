@@ -230,16 +230,19 @@ cat >"$home/bin/claude" <<EOF
   [ ! -e "\$CLAUDE_CONFIG_DIR/.ade-display-pass-account" ] || said=good
   exec "$(command -v node)" "$repo/ui/e2e-phone/claude-question.mjs" "\$said"
 }
-# ADE-114: a marker in the account's folder makes it answer signed out (the core reads exit 1 with
-# the folder it was given); without the marker it says nothing, as before.
+# ADE-114: ade-e2e-signed-out answers signed out (exit 1) and wins when both markers are present.
+# ade-e2e-signed-in answers signed in (exit 0), as on the display pass. Both name the given folder.
+# Without either marker or the display pass marker the stand-in gives no answer.
 [ "\$1 \$2" = "auth status" ] && {
-  if [ -e "\$CLAUDE_CONFIG_DIR/.ade-display-pass-account" ]; then
+  if [ -e "\$CLAUDE_CONFIG_DIR/ade-e2e-signed-out" ]; then
+    printf '{"authMethod":"none","configDirectory":"%s"}\n' "\$CLAUDE_CONFIG_DIR"
+    exit 1
+  fi
+  if [ -e "\$CLAUDE_CONFIG_DIR/ade-e2e-signed-in" ] || [ -e "\$CLAUDE_CONFIG_DIR/.ade-display-pass-account" ]; then
     printf '{"authMethod":"claude.ai","configDirectory":"%s"}\n' "\$CLAUDE_CONFIG_DIR"
     exit 0
   fi
-  [ -e "\$CLAUDE_CONFIG_DIR/ade-e2e-signed-out" ] || exit 0
-  printf '{"authMethod":"none","configDirectory":"%s"}\n' "\$CLAUDE_CONFIG_DIR"
-  exit 1
+  exit 0
 }
 for arg do case "\$arg" in --session-id|--resume)
   if [ -f "\$PWD/.git/ade-e2e-keys" ]; then
@@ -850,6 +853,7 @@ fi
 # the window has the core read it with «Проверить вход», so the PM's start is refused for that
 # account. «Запасной» is the other account «Выбрать аккаунт» offers. One window chooses it, the
 # next cancels the second creation and dismisses it; both folders keep their one commit.
+# Between the two rounds the same account explicitly answers signed in on «Проверить вход».
 await_file() {
   local i
   for ((i = 0; i < 1200; i++)); do
@@ -871,6 +875,7 @@ sign_out_rounds() {
     ((round == 1)) || return 0
     await_file "$out/lan/create-again" || return 1
     rm -f "$claude_home/ade-e2e-signed-out" "$pause/after_register.go"
+    : >"$claude_home/ade-e2e-signed-in"
     : >"$out/lan/create-armed"
   done
 }
@@ -908,7 +913,7 @@ else
     echo "FAIL: a sign-out round did not finish" >&2
     status=1
   fi
-  rm -f "$claude_home/ade-e2e-signed-out"
+  rm -f "$claude_home/ade-e2e-signed-out" "$claude_home/ade-e2e-signed-in"
   : >"$pause/after_register.go"
   check_new_project e2e-choose
   check_new_project e2e-cancel

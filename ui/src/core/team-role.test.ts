@@ -1,6 +1,8 @@
 import { flush } from "solid-js";
 import { expect, test } from "vitest";
 import { CoreError, RequestLost } from "../ipc/client";
+import { introductions as en } from "../i18n/introductions/en";
+import { introductions as ru } from "../i18n/introductions/ru";
 import {
   availableTeam,
   keyAfterRefusal,
@@ -16,6 +18,19 @@ import type { Common_Terminal } from "../ipc/wire.generated";
 const pm = { id: "p", key: "pm", removed_at: null };
 const lead = { id: "l", key: "lead", removed_at: null };
 const generated = () => "role-development-new";
+
+test("both PM briefs give a missing lead the lead set", () => {
+  for (const { pm } of [ru, en]) {
+    expect(pm).toContain("`ade role start lead --as lead --main --brief FILE`");
+  }
+});
+
+test("both leads know who assigns work when the team has no PM", () => {
+  expect(ru.lead).toContain("если ПМ в команде нет, владелец");
+  expect(en.lead).toContain("the owner if the team has no PM");
+  expect(ru.lead).toContain("согласуй с ПМ, если он есть");
+  expect(en.lead).toContain("with the PM if there is one");
+});
 
 test("a demoted PM still holds the key but leaves the set free", () => {
   const team = [

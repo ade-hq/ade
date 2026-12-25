@@ -43,6 +43,8 @@ use tokio::{
 };
 use uuid::Uuid;
 
+#[path = "opencode_real/commands.rs"]
+mod commands;
 #[path = "opencode_real/mail.rs"]
 mod mail;
 
@@ -3106,9 +3108,29 @@ fn a_dead_move_target_leaves_the_source_and_resume_keeps_its_server_session() {
     server.0.kill().unwrap();
     server.0.wait().unwrap();
     let waits = |bench: &mut Bench, project: &Project, message: &str| {
-        // A resumed client that is still drawing drops keys: Enter goes once it shows the text.
-        bench.presses(project, message, message);
-        bench.types(project, "\r");
+        // A resumed client that is still drawing drops keys, and can draw itself anew after it
+        // showed the text, so that Enter goes into an empty box. The server is dead here: only
+        // the turn's begin says that the message went.
+        let begun = (0..5).any(|attempt| {
+            if attempt > 0 {
+                // A try before this one can have left its text in the box.
+                bench.types(project, "\x15");
+                bench.until(&format!("{message}: the box is clear"), |bench| {
+                    bench.shown(project, message) == 0
+                });
+            }
+            bench.types(project, message);
+            if !bench.shows(project, message, 0, Duration::from_secs(2)) {
+                return false;
+            }
+            bench.types(project, "\r");
+            let deadline = Instant::now() + SETTLED;
+            while bench.state(project) != "running" && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(100));
+            }
+            bench.state(project) == "running"
+        });
+        assert!(begun, "{message} began no turn: {}", bench.picture());
         bench.until_within(
             SILENT_SERVER_SAID,
             "the tab says that the server did not answer",
@@ -3252,6 +3274,51 @@ fn an_accountless_role_gets_its_answer_from_the_chosen_server_and_model() {
             .contains("BLUE from my server")
     }));
     bench.stop(&project);
+}
+
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn a_role_on_the_persons_own_server_runs_ade_and_is_answered_as_itself() {
+    let command = "ade --json context > context.json 2> context.err; echo $? > context.exit";
+    let mut bench = Bench::without_account(
+        vec![
+            calls("CONTEXT", "shell", json!({"command": command}), FEW),
+            says("CONTEXT", "done", FEW),
+        ],
+        None,
+    );
+    let project = bench.project("own-server-team");
+    bench.becomes_a_team(&project);
+    let (_server, url) = model_server(&bench, None);
+    let mut args = on_own_server(&project, &url, "chosen");
+    args["role"] = json!({"key": "worker", "title": "Worker"});
+    args["prompt"] = json!("CONTEXT");
+    let features = [&FEATURES[..], &["control"]].concat();
+    let mut owner = Link::open_with(&bench.core.platform, &features).unwrap();
+    let started = owner.write("agent.start", args);
+    bench.finished(&project, "CONTEXT", 2);
+    for request in bench.requests("CONTEXT") {
+        assert_eq!(request["model"], "chosen", "{request}");
+    }
+
+    let read = |name: &str| fs::read_to_string(project.path.join(name)).unwrap();
+    let refusal = read("context.err");
+    assert_eq!(read("context.exit").trim(), "0", "ade context: {refusal}");
+    let seen: Value = serde_json::from_str(&read("context.json")).unwrap();
+    let role = &started["role"]["id"];
+    let principal = &seen["principal"];
+    assert_eq!(principal["kind"], "role", "{seen}");
+    assert_eq!(principal["via"], "role-capability", "{seen}");
+    assert_eq!(principal["set"], "worker", "{seen}");
+    assert_eq!(principal["role_id"], *role, "{seen}");
+    assert_eq!(
+        principal["generation"], started["terminal"]["generation"],
+        "{seen}"
+    );
+    assert_eq!(seen["role"]["id"], *role, "{seen}");
+    assert_eq!(seen["role"]["key"], "worker", "{seen}");
+    assert_eq!(seen["role"]["local"]["model"], "chosen", "{seen}");
+    assert_eq!(seen["project"]["id"], project.id, "{seen}");
 }
 
 #[test]

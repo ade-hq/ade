@@ -2286,6 +2286,25 @@ export const ru: typeof en = {
       callFailed: "Вызов завершился ошибкой",
       noResult: "Ответа пока нет",
       compacted: "Контекст сжат",
+      /** One line for a row of the same notice (adapters.md 13.5). */
+      notices: {
+        command_ended: (count: number) =>
+          count > 1
+            ? `Фоновые команды закончились: ${count}`
+            : "Фоновая команда закончилась",
+        task_ended: (count: number) =>
+          count > 1
+            ? `Фоновые задачи закончились: ${count}`
+            : "Фоновая задача закончилась",
+        task_update: (count: number) =>
+          count > 1
+            ? `Сообщения от фоновых задач: ${count}`
+            : "Пришло сообщение от фоновой задачи",
+        command_answer: (count: number) =>
+          count > 1 ? `Ответы на команды: ${count}` : "Ответ на команду",
+        interrupted: (count: number) =>
+          count > 1 ? `Прерванные ходы: ${count}` : "Ход прерван",
+      },
       result: "Результат",
       error: "Ошибка",
       truncated: "Текст обрезан.",
@@ -3797,6 +3816,7 @@ export const ru: typeof en = {
         startShort: "Запустить",
         remove: (title: string) => `Убрать роль «${title}»`,
         removeShort: "Убрать",
+        loading: "Читаем роли проекта…",
         failed: "Роли не загрузились.",
       },
       noTask: "нет задачи",
@@ -7762,6 +7782,7 @@ export const ru: typeof en = {
         settling: "конца старого процесса",
         duty: "просьбы дежурной роли",
         sign_in_check: "проверки входа в аккаунт",
+        sign_in: "входа в аккаунт",
         account_held: "конца паузы аккаунта",
         model_overloaded: "пока модель у поставщика освободится",
         project_paused: "снятия паузы проекта",
@@ -7771,6 +7792,8 @@ export const ru: typeof en = {
       /** A reason that is a clause takes a comma: «Ждёт, пока роль освободится». */
       waitingFor: (reason: string) =>
         `Ждёт${reason.startsWith("пока ") ? "," : ""} ${reason}`,
+      /** `waiting.sign_in` with the name of the account. */
+      waitingSignIn: (account: string) => `входа в аккаунт «${account}»`,
       /** In place of a stopped agent's state (ADE-750). */
       comesBack: {
         starting: "adehq запускает агента снова",
@@ -7789,6 +7812,9 @@ export const ru: typeof en = {
           session_open: "Закройте этот разговор в терминале проекта.",
           sign_in: "Войдите в аккаунт.",
         } as Record<string, string>,
+        /** `act.sign_in` with the name of the account. */
+        signInTo: (account: string) =>
+          `Войдите в аккаунт «${account}»: «Настройки», «Аккаунты».`,
         /** `button` is the name of the tab's own button. */
         press: (button: string) => `Нажмите «${button}».`,
       },

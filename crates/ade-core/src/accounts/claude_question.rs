@@ -127,18 +127,39 @@ pub(super) fn still_lost(stored: &AccountSignIn, told: AccountSignIn) -> Account
 /// When the numbers of each account's last answer were given, and in which folder. The status line
 /// of a session replaces the stored numbers, but it takes away no proof of the sign-in.
 #[derive(Default)]
-pub(crate) struct Proofs(Mutex<HashMap<String, (FileId, i64)>>);
+pub(crate) struct Proofs {
+    given: Mutex<HashMap<String, (FileId, i64)>>,
+    logins: Mutex<HashMap<String, (FileId, i64)>>,
+}
 
 impl Proofs {
+    /// A client's saved copy can outlive the sign-in it belongs to.
+    pub(super) fn login_ended(&self, row: &AccountRecord, at: i64) {
+        let id = &row.account.id;
+        self.given.lock().expect("proofs poisoned").remove(id);
+        self.logins
+            .lock()
+            .expect("logins poisoned")
+            .insert(id.clone(), (row.file_id.clone(), at));
+    }
+
+    fn before_login(&self, row: &AccountRecord, given: i64) -> bool {
+        self.logins
+            .lock()
+            .expect("logins poisoned")
+            .get(&row.account.id)
+            .is_some_and(|(folder, at)| *folder == row.file_id && given < *at)
+    }
+
     fn note(&self, row: &AccountRecord, given: i64) {
         let proof = (row.file_id.clone(), given);
-        let mut proofs = self.0.lock().expect("proofs poisoned");
+        let mut proofs = self.given.lock().expect("proofs poisoned");
         proofs.insert(row.account.id.clone(), proof);
     }
 
     /// When the numbers were given that still prove the sign-in.
     fn given(&self, row: &AccountRecord) -> Option<i64> {
-        let proofs = self.0.lock().expect("proofs poisoned");
+        let proofs = self.given.lock().expect("proofs poisoned");
         let (folder, given) = proofs.get(&row.account.id)?;
         let stands = *folder == row.file_id && (0..=PROOF_MS).contains(&(now() - given));
         stands.then_some(*given)
@@ -146,7 +167,7 @@ impl Proofs {
 
     #[cfg(test)]
     pub(crate) fn age(&self, by: i64) {
-        let mut proofs = self.0.lock().expect("proofs poisoned");
+        let mut proofs = self.given.lock().expect("proofs poisoned");
         proofs.values_mut().for_each(|(_, given)| *given -= by);
     }
 }
@@ -310,8 +331,14 @@ impl Service {
             }
             if let Some(why) = unavailable {
                 // The reason itself is all that is known of a plan that is never asked again.
+                // A folder that cannot be asked keeps its last numbers: only a sign-out, or a
+                // sign-in that has expired, takes them away.
                 if !beside
                     && why != UsageNoneWhy::ClaudePlanUnsupported
+                    && matches!(
+                        row.account.sign_in.state,
+                        SignInState::SignedOut | SignInState::Expired
+                    )
                     && store
                         .save_account_limits(&mut row, None, at)
                         .map_err(store_error)?
@@ -576,6 +603,14 @@ impl Service {
             self.publish_account(current, false);
             return Ok(());
         }
+        let answer = if answer
+            .read_at
+            .is_some_and(|given| self.accounts.proofs.before_login(&current, given))
+        {
+            Answer::none(UsageNoneWhy::ClaudeNoAnswer)
+        } else {
+            answer
+        };
         if let (Outcome::Reading(..), Some(given)) = (&answer.outcome, answer.read_at) {
             self.accounts.proofs.note(&current, given);
         }
@@ -684,6 +719,7 @@ impl Service {
         };
         Ok(self
             .claude_status(row, false, Some(cwd), turn)
+            .filter(|answer| answer.state != SignInState::Unknown)
             .map_or(Live::NoAnswer, Live::SignIn))
     }
 

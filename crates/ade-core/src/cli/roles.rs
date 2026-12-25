@@ -6,9 +6,11 @@ use std::{
     time::Duration,
 };
 
+use serde::Deserialize as _;
 use serde_json::{Value, json};
 
 use crate::{
+    clients::{keeps_running, you_keep_running},
     supervisor::{now, timestamp},
     tasks::stop_text::clock,
     wire::{
@@ -626,6 +628,49 @@ fn stop_failure(result: &Value) -> Option<Failure> {
     })
 }
 
+/// The running workers and reviewers that a hand-in does not stop (tasks.md 2.2).
+pub(crate) fn run_on(roles: &Value) -> impl Iterator<Item = (&Value, AccountClient)> {
+    items(roles, "roles").filter_map(|role| {
+        let of = AccountClient::deserialize(&role["client"]).ok()?;
+        (role["standing"].is_null()
+            && matches!(role["control"]["set"].as_str(), Some("worker" | "reviewer"))
+            && matches!(
+                role["state"].as_str(),
+                Some("starting" | "running" | "waiting_input" | "waiting_approval" | "at_limit")
+            )
+            && !of.reports_turn_end())
+        .then_some((role, of))
+    })
+}
+
+/// `role list`: says which of them hold no task, so that nobody forgets them. A core that cannot
+/// answer leaves the list as it is.
+pub(super) async fn say_who_runs_on(client: &mut Client<'_>, project: &str, roles: &Value) {
+    for (role, of) in run_on(roles) {
+        let holder = json!({"kind":"role","role_id":role["id"]});
+        let input = json!({"project_id":project,"holder":holder,"limit":1});
+        if let Ok(held) = client.call("task.list", input).await
+            && items(&held, "tasks").next().is_none()
+        {
+            println!("{}", keeps_running(field(role, "key"), of));
+        }
+    }
+}
+
+/// After a hand-in: says it to the role that sent it, when it is one of them.
+pub(super) async fn say_after_hand_in(client: &mut Client<'_>, project: &str) {
+    let Some(own) = client.welcome.principal.role_id.clone() else {
+        return;
+    };
+    let scope = json!({"project_id":project});
+    // A list that is refused or fails leaves the line out; the hand-in stands as it was answered.
+    if let Ok(roles) = client.call("role.list", scope).await
+        && let Some((_, of)) = run_on(&roles).find(|(role, _)| role["id"] == own.as_str())
+    {
+        println!("{}", you_keep_running(of));
+    }
+}
+
 fn reap_failure(result: &Value) -> Option<Failure> {
     items(result, "kept")
         .any(|role| role["reason"] == "failed")
@@ -768,6 +813,38 @@ async fn remove_unheld(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_roles_that_no_hand_in_stops_are_said_to_run_on() {
+        let role = |key: &str, client: AccountClient, set: &str, state: &str| json!({"key": key, "client": client, "state": state, "control": {"set": set}});
+        let open = AccountClient::OpenCode2;
+        let mut standing = role("standing", open, "worker", "running");
+        standing["standing"] = json!("standing");
+        let roles = json!({"roles": [
+            role("worker", open, "worker", "waiting_input"),
+            role("reviewer", open, "reviewer", "running"),
+            role("lead", open, "lead", "running"),
+            role("ended", open, "worker", "ended"),
+            role("claude", AccountClient::ClaudeCode, "worker", "running"),
+            standing,
+        ]});
+        let said: Vec<_> = run_on(&roles).map(|(role, _)| field(role, "key")).collect();
+        assert_eq!(said, ["worker", "reviewer"]);
+    }
+
+    #[test]
+    fn the_dispatcher_and_the_sender_are_told_in_their_own_words() {
+        assert_eq!(
+            keeps_running("dev", AccountClient::OpenCode2),
+            "dev keeps running: OpenCode 2 does not report the end of a turn. Give it the next \
+             task, or stop it with: ade role stop dev"
+        );
+        assert_eq!(
+            you_keep_running(AccountClient::OpenCode2),
+            "Your work is handed in. You keep running, because OpenCode 2 does not report the end \
+             of a turn. Do nothing more until a new task comes; whoever gave you this one stops you."
+        );
+    }
 
     #[test]
     fn a_role_kept_for_its_command_says_since_when_until_when_and_the_way_out() {

@@ -147,6 +147,47 @@ struct ExactResume {
     plan: Option<EffectiveAccountPlan>,
 }
 
+/// A wait for numbers or for room while the account that a move left is signed out is a wait for
+/// its sign-in: no number comes of it, and no time is promised. A known end of another account
+/// stays with the wait, which lives to it.
+fn or_sign_in(
+    store: &SharedStore,
+    episode: &Episode,
+    attempt: Attempt,
+    seen: &mut Option<i64>,
+) -> Attempt {
+    let Attempt::Wait {
+        reason: "limit" | "reading" | "gate",
+        until,
+        evidence,
+        ..
+    } = attempt
+    else {
+        return attempt;
+    };
+    let guard = store.lock().expect("store poisoned");
+    // Where the agents are not moved, that sign-in would not bring this one there.
+    if !matches!(guard.moves_by_itself(&episode.project_id), Ok(true)) {
+        return attempt;
+    }
+    let Ok(Some(left)) = duty::left_bound(&guard, episode) else {
+        return attempt;
+    };
+    if !matches!(duty::signed_out(&guard, &left.account), Ok(true)) {
+        return attempt;
+    }
+    let Ok(Some(row)) = guard.account(&left.account) else {
+        return attempt;
+    };
+    *seen = Some(row.changed_at());
+    Attempt::Wait {
+        reason: "sign_in",
+        until,
+        evidence,
+        account: Some(left.account),
+    }
+}
+
 /// What the billing route and sign-in checks of an account depended on.
 fn route_key(row: &AccountRecord) -> String {
     let account = &row.account;
@@ -594,6 +635,7 @@ impl Manager {
                 Attempt::GiveUp(reason)
             }
         };
+        let attempt = or_sign_in(store, episode, attempt, &mut seen);
         #[cfg(test)]
         self.pass_gate(&episode.role_id);
         (attempt, seen)
@@ -683,10 +725,15 @@ impl Manager {
         // The bound that a move left has reset: an account with room comes before another try
         // where the move put the agent. With none, or with others that only wait for an overloaded
         // model, that one is checked as ever, and its own wait is weighed against theirs there.
+        // One that is signed out has no reset to wait for.
         let left = if exact.plan.as_ref().is_some_and(|plan| plan.plan.auto_move) {
-            duty::left_bound(&store.lock().expect("store poisoned"), episode)
-                .map_err(store_failure)?
-                .filter(|left| left.reset <= now())
+            let guard = store.lock().expect("store poisoned");
+            match duty::left_bound(&guard, episode).map_err(store_failure)? {
+                Some(left) => (left.reset <= now()
+                    || duty::signed_out(&guard, &left.account).map_err(store_failure)?)
+                .then_some(left),
+                None => None,
+            }
         } else {
             None
         };
@@ -711,15 +758,16 @@ impl Manager {
             };
         }
         if let Some(left) = spare {
-            let waits = duty::kept_try_waits(
-                service,
-                &store.lock().expect("store poisoned"),
-                episode,
-                left,
-            )
-            .map_err(store_failure)?;
+            let (waits, changed) = {
+                let guard = store.lock().expect("store poisoned");
+                let waits =
+                    duty::kept_try_waits(service, &guard, episode, left).map_err(store_failure)?;
+                let account = guard.account(&left.account).map_err(store_failure)?;
+                (waits, account.as_ref().map(AccountRecord::changed_at))
+            };
             if let Some((reason, until)) = waits {
-                *seen = exact.seen;
+                // The wait is on that account: only what is read or changed of it after this wakes it.
+                *seen = changed;
                 return Ok(Attempt::Wait {
                     reason,
                     until,

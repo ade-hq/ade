@@ -2286,6 +2286,27 @@ export const en = {
       callFailed: "The call failed",
       noResult: "No answer yet",
       compacted: "Context compacted",
+      /** One line for a row of the same notice (adapters.md 13.5). */
+      notices: {
+        command_ended: (count: number) =>
+          count > 1
+            ? `Background commands ended: ${count}`
+            : "A background command ended",
+        task_ended: (count: number) =>
+          count > 1
+            ? `Background tasks ended: ${count}`
+            : "A background task ended",
+        task_update: (count: number) =>
+          count > 1
+            ? `Background tasks sent updates: ${count}`
+            : "A background task sent an update",
+        command_answer: (count: number) =>
+          count > 1 ? `Replies to commands: ${count}` : "Reply to a command",
+        interrupted: (count: number) =>
+          count > 1
+            ? `Turns interrupted: ${count}`
+            : "The turn was interrupted",
+      },
       result: "Result",
       error: "Error",
       truncated: "The text is cut.",
@@ -3753,6 +3774,7 @@ export const en = {
         startShort: "Start",
         remove: (title: string) => `Remove the “${title}” role`,
         removeShort: "Remove",
+        loading: "Reading the project’s roles…",
         failed: "The roles did not load.",
       },
       noTask: "no task",
@@ -7716,6 +7738,7 @@ export const en = {
         settling: "for the old process to end",
         duty: "for the duty role to ask",
         sign_in_check: "for the account's sign-in check",
+        sign_in: "for a sign-in to the account",
         account_held: "for the account's hold to end",
         model_overloaded: "for the provider's model to have capacity",
         project_paused: "for the project's pause to be lifted",
@@ -7723,6 +7746,9 @@ export const en = {
         session_open: "until the conversation ends in the project terminal",
       } as Record<string, string>,
       waitingFor: (reason: string) => `Waiting ${reason}`,
+      /** `waiting.sign_in` with the name of the account. */
+      waitingSignIn: (account: string) =>
+        `for a sign-in to the account “${account}”`,
       /** In place of a stopped agent's state (ADE-750). */
       comesBack: {
         starting: "adehq is starting the agent again",
@@ -7741,6 +7767,9 @@ export const en = {
           session_open: "Close this conversation in the project terminal.",
           sign_in: "Sign in to the account.",
         } as Record<string, string>,
+        /** `act.sign_in` with the name of the account. */
+        signInTo: (account: string) =>
+          `Sign in to the account “${account}”: Settings, Accounts.`,
         /** `button` is the name of the tab's own button. */
         press: (button: string) => `Press ${button}.`,
       },

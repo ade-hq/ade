@@ -1252,6 +1252,79 @@ async fn move_at_gate(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_status_does_not_stop_or_move_a_running_agent() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (started, launch) = core
+        .launch(
+            &mut owner,
+            &pair.project,
+            &pair.first.id,
+            "worker",
+            "worker",
+        )
+        .await;
+    let terminal = &started["terminal"];
+    assert_home(&launch, &pair.first);
+    let mut peer = verified_claude(&core, terminal, &launch, false).await;
+    idle(&core, &mut peer, terminal, &launch).await;
+
+    fail_one_status(&core, &mut owner, &pair.first).await;
+    let service = core.service();
+    service
+        .pty
+        .test_enforce_gate_scope(&service, GateScope::Account(pair.first.id.clone()));
+    assert!(terminal_generation(&core, terminal, 1).is_some());
+    assert!(core.machine.identity_of(launch.pid).is_some());
+    assert!(move_states(&core, terminal).is_empty());
+    assert!(adapter(&core, terminal).unwrap()["binding"]["gate_stop"].is_null());
+    assert_no_launch(&core);
+}
+
+/// Replace just the client used for the check. A new answer to the question lets the core
+/// ask for the status, which ends with 1 and no JSON. The launch uses the normal fixture.
+async fn fail_one_status(core: &Core, owner: &mut Client, account: &Account) {
+    let program = core.root.path().canonicalize().unwrap().join("bin/claude");
+    let saved = program.with_extension("saved");
+    core.machine.move_program(&program, &saved);
+    fs::write(&program, "").unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = calls.clone();
+    core.machine.register_program(
+        &program,
+        Arc::new(move |ctx: ProcCtx, args| {
+            if args == ["--version"] {
+                ctx.write_out(b"2.1.341 (Claude Code)\n").unwrap();
+            } else if claude_answers::asked(&args) {
+                claude_answers::numbers(&ctx);
+            } else {
+                assert_eq!(args, ["auth", "status"]);
+                counted.fetch_add(1, Ordering::SeqCst);
+                ctx.exit(1);
+            }
+        }),
+    );
+    let checked = owner
+        .req("account.check_sign_in", json!({"account_id":account.id}))
+        .await;
+    ok(&checked);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    core.machine.move_program(&saved, &program);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_managed_start_still_chooses_the_account_after_one_failed_status() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    fail_one_status(&core, &mut owner, &pair.first).await;
+    let response = start(&mut owner, &pair.project, "after-check").await;
+    assert_account(ok(&response), &pair.first);
+    assert_home(&last_launch(&core), &pair.first);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reached_gate_moves_the_verified_session_once() {
     let core = Core::start(FakeContainment::Cgroup);
     let mut owner = core.owner().await;

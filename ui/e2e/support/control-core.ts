@@ -1600,7 +1600,7 @@ function controlBridge(setup: BridgeSetup) {
         const source = before ?? template;
         if (!source?.agent) return refuse(id, "not_found");
         const next = `01a254bc-f780-7009-8009-${String(ev).padStart(12, "0")}`;
-        const role = start
+        const role: Common_AdapterRole | undefined = start
           ? {
               ...roles[0]!,
               ...start.role,
@@ -1613,6 +1613,28 @@ function controlBridge(setup: BridgeSetup) {
             }
           : roles.find((item) => item.id === args.role_id);
         if (!role) return refuse(id, "not_found");
+        if (start && setup.available) {
+          const key = start.role.key;
+          const existing = roles.find(
+            (item) =>
+              item.project_id === start.project_id &&
+              item.key === key &&
+              item.removed_at === null,
+          );
+          role.control = {
+            ...(role.control ?? {
+              started_by: { kind: "owner" },
+              keep: null,
+              launch: null,
+            }),
+            set:
+              existing?.control?.set ??
+              start.control?.set ??
+              (key === "pm" || key === "lead" || key === "agent"
+                ? key
+                : "worker"),
+          };
+        }
         const inherited = source.agent.notes.includes("managed_dialogue");
         const managed = args.managed ?? (before ? inherited : false);
         const terminal: Common_Terminal = {

@@ -685,6 +685,22 @@ mod qwen_tests {
         }
     }
 
+    /// Event: another program holds the store for a moment, and the quota answer comes then. The
+    /// reading is stored by a transaction that reads first, for which SQLite waits only when the
+    /// write lock is taken at its beginning.
+    #[test]
+    fn a_limit_reading_is_kept_when_another_writer_lets_go_at_once() {
+        let mut fixture = fixture();
+        let held = rusqlite::Connection::open(fixture.store.status().unwrap().path).unwrap();
+        held.execute_batch("BEGIN IMMEDIATE;").unwrap();
+        let asked = fixture.store.let_go_when_asked(held);
+        assert!(fixture.apply(Effect::QuotaExhausted));
+        assert!(
+            asked.try_recv().is_ok(),
+            "SQLite did not ask the core to wait"
+        );
+    }
+
     /// Adapter review B6: a successful turn ends the reading the 402 made.
     #[test]
     fn a_successful_turn_clears_the_quota_reading_the_adapter_recorded() {

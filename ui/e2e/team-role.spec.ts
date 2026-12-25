@@ -1,5 +1,5 @@
 // ADE-843. A role's set and its key can differ. Check what the person sees
-// and the request sent to the control bridge, which does not assign sets.
+// and the request sent to the control bridge, including the set implied by a key.
 import { expect, test, type Page } from "@playwright/test";
 import { introductions } from "../src/i18n/introductions/ru";
 import {
@@ -19,6 +19,8 @@ import {
 import {
   addLateAnswers,
   answerIsLate,
+  refuseFromLoad,
+  refuseNoMore,
   releaseAnswers,
 } from "./support/late-answer";
 
@@ -38,6 +40,7 @@ async function open(
   page: Page,
   setup: Partial<ControlSetup> = {},
   path = "&tab=agents",
+  project = teamId,
 ) {
   await addControlCore(page, {
     available: true,
@@ -47,7 +50,7 @@ async function open(
     launches: ["started"],
     ...setup,
   });
-  await page.goto(`/?project=${teamId}${path}`);
+  await page.goto(`/?project=${project}${path}`);
 }
 
 function fields(page: Page) {
@@ -93,14 +96,7 @@ async function start(page: Page) {
 
 test(
   "PM comes first, fills an empty name and sends the PM task under pm",
-  {
-    tag: "@nightly-webkit",
-    annotation: {
-      type: "why-engines",
-      description:
-        "The touch form and its native focus and scrolling run in Chromium and in WebKit on phones.",
-    },
-  },
+  { tag: "@chromium" },
   async ({ page }) => {
     await open(page);
     const role = await add(page);
@@ -128,14 +124,7 @@ test(
 
 test(
   "Development chooses the missing lead, with the lead task and key",
-  {
-    tag: "@nightly-webkit",
-    annotation: {
-      type: "why-engines",
-      description:
-        "The touch form and its native focus and scrolling run in Chromium and in WebKit on phones.",
-    },
-  },
+  { tag: "@chromium" },
   async ({ page }) => {
     await open(page, { roles: noLead });
     const role = await add(page);
@@ -155,14 +144,7 @@ test(
 
 test(
   "a PM by set hides the choice and a second lead needs explicit rights",
-  {
-    tag: "@nightly-webkit",
-    annotation: {
-      type: "why-engines",
-      description:
-        "The touch form and its native focus and scrolling run in Chromium and in WebKit on phones.",
-    },
-  },
+  { tag: "@chromium" },
   async ({ page }) => {
     await open(page, { roles: pm });
     const role = await add(page);
@@ -185,14 +167,7 @@ test(
 
 test(
   "a manual choice and a changed task survive an area change and reload",
-  {
-    tag: "@nightly-webkit",
-    annotation: {
-      type: "why-engines",
-      description:
-        "The touch form and its native focus and scrolling run in Chromium and in WebKit on phones.",
-    },
-  },
+  { tag: "@chromium" },
   async ({ page }) => {
     await open(page, { roles: noLead });
     const role = await add(page);
@@ -241,14 +216,7 @@ for (const [screen, path] of [
 ] as const) {
   test(
     `${screen} offers a named, editable PM with the PM task`,
-    {
-      tag: "@nightly-webkit",
-      annotation: {
-        type: "why-engines",
-        description:
-          "The touch form and its native focus and scrolling run in Chromium and in WebKit on phones.",
-      },
-    },
+    { tag: "@chromium" },
     async ({ page }) => {
       await open(page, {}, path);
       const panel = page.getByRole("tabpanel", {
@@ -289,6 +257,39 @@ test(
 );
 
 test(
+  "the role and first task wait for the team and retry a refused read",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    await addLateAnswers(page, "role.list");
+    await refuseFromLoad(page, ["role.list"]);
+    await open(page, { roles: pm });
+    await answerIsLate(page);
+    const role = await add(page);
+    await role.area("Разработка").click();
+    await expect(role.who).toBeDisabled();
+    await expect(role.who).toHaveText("");
+    await expect(role.who).toHaveAccessibleDescription("Читаем роли проекта…");
+    await expect(role.task).toHaveValue("");
+    await expect(role.start).toBeDisabled();
+    await role.task.fill("Задача до ответа");
+    await releaseAnswers(page);
+    await expect(role.who).toHaveAccessibleDescription("Роли не загрузились.");
+    await expect(role.who).toBeDisabled();
+    await refuseNoMore(page, "role.list");
+    await role.form
+      .getByRole("button", { name: "Повторить", exact: true })
+      .click();
+    await expect(role.who).toBeEnabled();
+    await expect(role.who).toHaveText("Исполнитель");
+    await expect(role.task).toHaveValue("Задача до ответа");
+    await role.who.click();
+    await expect(
+      role.form.getByRole("option", { name: "ПМ", exact: true }),
+    ).toHaveCount(0);
+  },
+);
+
+test(
   "a team without control offers neither a PM nor a set",
   { tag: "@chromium" },
   async ({ page }) => {
@@ -305,8 +306,7 @@ test(
   "a single agent has no PM notice",
   { tag: "@chromium" },
   async ({ page }) => {
-    await open(page, {}, "");
-    await page.goto(`/?project=${singleId}`);
+    await open(page, {}, "", singleId);
     await expect(
       page.getByRole("region", { name: "Агент проекта" }),
     ).toBeVisible();
@@ -317,14 +317,7 @@ test(
 
 test(
   "the waiting row asks before removing the only PM",
-  {
-    tag: "@nightly-webkit",
-    annotation: {
-      type: "why-engines",
-      description:
-        "The touch form and its native focus and scrolling run in Chromium and in WebKit on phones.",
-    },
-  },
+  { tag: "@webkit" },
   async ({ page }) => {
     const waiting = roles.map((role) =>
       role.id === leadRole
@@ -351,14 +344,7 @@ test(
 
 test(
   "the tab warns only for the last PM, by set",
-  {
-    tag: "@nightly-webkit",
-    annotation: {
-      type: "why-engines",
-      description:
-        "The touch form and its native focus and scrolling run in Chromium and in WebKit on phones.",
-    },
-  },
+  { tag: "@webkit" },
   async ({ page }) => {
     await open(
       page,
@@ -379,14 +365,7 @@ test(
 
 test(
   "a fresh role from the global roster uses the project's PM and lead",
-  {
-    tag: "@nightly-webkit",
-    annotation: {
-      type: "why-engines",
-      description:
-        "The touch form and its native focus and scrolling run in Chromium and in WebKit on phones.",
-    },
-  },
+  { tag: "@chromium" },
   async ({ page }) => {
     const plain = {
       ...terminals[0]!,
@@ -449,6 +428,7 @@ test(
     await expect(
       role.form.locator("..").locator(".core-role-refusal"),
     ).toBeVisible();
+    await expect(role.who).toHaveText("ПМ");
     await role.name.fill("Другой ПМ");
     await role.start.click();
     await expect(role.form).toBeHidden();
@@ -460,6 +440,7 @@ test(
       "role.remove",
       "agent.start",
     ]);
+    expect(sent[2]!.args).not.toHaveProperty("control");
     expect(sent[2]!.args).toMatchObject({
       role: { key: "pm", title: "Другой ПМ" },
       prompt: introductions.pm,
