@@ -1291,6 +1291,75 @@ for (const language of ["ru", "en"] as const)
     );
   }
 
+// ADE-754: the person stopped the agent themselves, so nothing asks them to act.
+const byPerson: Stop[] = [
+  {
+    reason: "stopped_by_person",
+    record: { evidence: "process_exit" },
+    state: "ended",
+    words: { ru: "остановлен вами", en: "stopped by you" },
+  },
+  {
+    reason: "stopped_by_person",
+    record: { evidence: "process_exit", at_limit: true },
+    state: "ended",
+    words: {
+      ru: "остановлен вами, лимит был исчерпан",
+      en: "stopped by you, the limit was used up",
+    },
+  },
+];
+
+test(
+  "an agent that the person stopped says so in every place",
+  { tag: "@chromium" },
+  async ({ page }, info) => {
+    await open(page, "ru", 390, 844, "agents", byPerson);
+    for (const [n, stop] of byPerson.entries())
+      await expect(rosterLine(page, n)).toHaveText(
+        pattern(stop.words.ru, true),
+      );
+    await expectWholeWords(page.locator(".roster-task-ended"));
+    await frame(page, info, "754-roster");
+
+    await page.goto(`/?project=${teamId}&tab=tasks`);
+    for (const [n, stop] of byPerson.entries())
+      await expect(boardBadge(page, n)).toHaveText(pattern(stop.words.ru));
+    await expectWholeWords(page.locator(".board-chips .team-badge"));
+    await expectInsideCard(page.locator(".board-card .team-badge"));
+    await frame(page, info, "754-board");
+
+    await page.goto(`/?project=${teamId}&tab=terminals&terminal=${tabId(1)}`);
+    const note = page
+      .locator(".project-terminals .role-tab-header .role-tab-notice")
+      .filter({ hasText: key(1) });
+    await expect(note.locator(".stop-words")).toHaveText(
+      pattern(byPerson[1]!.words.ru, true),
+    );
+    await expectWholeWords(note);
+    await note.scrollIntoViewIfNeeded();
+    await frame(page, info, "754-tab");
+  },
+);
+
+test(
+  "the person's own stop is amber in every place",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    await open(page, "en", 1440, 900, "agents", byPerson);
+    for (const n of byPerson.keys())
+      await expect.poll(() => tonesSeen(rosterLine(page, n))).toEqual(["warn"]);
+    await page.goto(`/?project=${teamId}&tab=tasks`);
+    for (const n of byPerson.keys())
+      await expect.poll(() => tonesSeen(boardBadge(page, n))).toEqual(["warn"]);
+    await page.goto(`/?project=${teamId}&tab=terminals&terminal=${tabId(0)}`);
+    const words = page.locator(
+      ".project-terminals .role-tab-header .role-tab-notice .stop-words",
+    );
+    await expect.poll(() => tonesSeen(words)).toEqual(["warn"]);
+  },
+);
+
 // ADE-742: an agent without a task, as a person's own one. It stopped at its
 // limit and was brought up again after the reset, so only its state can say that
 // it stands. The client has reported that nobody types there, which is what makes

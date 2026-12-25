@@ -138,7 +138,7 @@ impl Work {
         self.notices(core, "worker_stopped")
     }
 
-    fn notices(&self, core: &Core, event: &str) -> Vec<(Value, String)> {
+    pub(super) fn notices(&self, core: &Core, event: &str) -> Vec<(Value, String)> {
         let db = core.db();
         let mut rows = db
             .prepare(
@@ -704,7 +704,7 @@ async fn a_start_that_nothing_confirms_is_told_as_its_wait_begins_and_ends_with_
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_process_that_ends_is_told_at_once_and_a_stop_by_the_owner_is_not() {
+async fn a_process_that_ends_and_a_stop_by_the_owner_are_each_told_once() {
     let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     Mortal::install(&mut core);
     let mut team = Team::of(&core).await;
@@ -726,8 +726,11 @@ async fn a_process_that_ends_is_told_at_once_and_a_stop_by_the_owner_is_not() {
     let what = "Its process ended and the task is not handed in.";
     work.told_once(&core, &record, &work.notice("worker", what, at, None, at));
 
-    assert_eq!(ordered.ended(&core), Value::Null);
-    assert!(ordered.rows(&core).is_empty() && ordered.told(&core).is_empty());
+    let at = millis(&ordered.ended(&core)["at"]);
+    let record =
+        json!({"reason": "stopped_by_person", "evidence": "process_exit", "at": timestamp(at)});
+    let notice = ordered.notice("stopped", "The person stopped it.", at, None, at);
+    ordered.told_once(&core, &record, &notice);
 }
 
 /// A window hears that the task changed, reads it as it does after every such event, and finds this
