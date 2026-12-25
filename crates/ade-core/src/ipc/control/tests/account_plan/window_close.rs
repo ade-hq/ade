@@ -273,7 +273,6 @@ async fn an_open_wait_for_an_agent_does_not_keep_it_from_stopping() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_start_and_a_move_that_come_after_the_stop_start_nothing() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
-    core.service().pty.test_queue_turn_gates();
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     // Nothing moves the agent at its limit but the person.
