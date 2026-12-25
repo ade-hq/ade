@@ -37,7 +37,7 @@ export function orderModels<Model extends { name: string }>(
   const rest = models.filter((model) => !fits(model));
   return {
     models: [...head, ...rest],
-    fitting: head.length,
+    fitting: head.filter((model) => estimate(model) === "fits").length,
     first: head.find((model) => estimate(model) === "fits"),
   };
 }
