@@ -274,7 +274,7 @@ function AgentRow(props: {
             id={ids.client}
             label={text.client}
             value={props.pick.client}
-            options={props.choice.options(props.pick.client)}
+            options={props.choice.options(props.pick.client, true)}
             onChange={(client) =>
               props.onPick({ client, account: "", model: "", effort: "" })
             }
