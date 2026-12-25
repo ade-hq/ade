@@ -389,6 +389,99 @@ async fn the_wait_of_the_failed_try_goes_with_a_start_a_stop_or_a_new_time() {
     }
 }
 
+fn dump(core: &Core, at: &str) {
+    let store = store(core);
+    let _held = store.lock().unwrap();
+    let db = core.db();
+    for table in [
+        "recovery_episodes",
+        "recovery_marks",
+        "recovery_history",
+        "role_moves",
+    ] {
+        let mut read = db.prepare(&format!("SELECT * FROM {table}")).unwrap();
+        let names: Vec<String> = read.column_names().iter().map(|n| n.to_string()).collect();
+        let mut rows = read.query([]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            let cells: Vec<_> = (names.iter().enumerate())
+                .filter_map(|(n, name)| {
+                    let value: rusqlite::types::Value = row.get(n).unwrap();
+                    (value != rusqlite::types::Value::Null).then(|| format!("{name}={value:?}"))
+                })
+                .collect();
+            eprintln!("835L {at} {table} {}", cells.join(" "));
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn observed_a_try_that_runs_into_its_limit() {
+    let (core, pair, worker, reset) = stopped_with_nowhere_to_go(false).await;
+    past_reset(&core, reset, || {}).await;
+    let tried = last_launch(&core);
+    assert_resume(&tried, &pair.first, &worker.launch);
+    let terminal = json!({"id": worker.terminal["id"], "generation": 2});
+    let mut peer = verified_claude(&core, &terminal, &tried, true).await;
+    two_looks(&core).await;
+    dump(&core, "verified");
+    let next = far_reset();
+    let failure = json!({"hook_event_name": "StopFailure", "error": "rate_limit",
+        "session_id": tried.session});
+    hook(&mut peer, &terminal, "StopFailure", failure).await;
+    wait("the rate-limit failure", || {
+        (adapter(&core, &terminal)?["binding"]["state"] == "at_limit").then_some(())
+    })
+    .await;
+    dump(&core, "at-limit");
+    let window = json!({"used_percentage": 100, "resets_at": next / 1000});
+    let payload = json!({"session_id": tried.session, "rate_limits": {"five_hour": window}});
+    let line = json!({"t": "ntf", "op": "adapter.report", "args": {
+        "terminal_id": terminal["id"], "generation": 2,
+        "source": "claude_statusline", "event": null, "payload": payload,
+        "truncated": false, "payload_bytes": payload.to_string().len(),
+    }});
+    peer.send(&line).await;
+    wait("the full window", || {
+        (adapter(&core, &terminal)?["binding"]["limit"]["kind"] == "usage_limit").then_some(())
+    })
+    .await;
+    idle(&core, &mut peer, &terminal, &tried).await;
+    under_lock(&core, || looks_again(&core));
+    two_looks(&core).await;
+    eprintln!("835L old={reset} next={next} now={}", now());
+    eprintln!(
+        "835L limit {}",
+        adapter(&core, &terminal).unwrap()["binding"]["limit"]
+    );
+    let reading = {
+        let store = store(&core);
+        let held = store.lock().unwrap();
+        held.account(&pair.first.id)
+            .unwrap()
+            .unwrap()
+            .account
+            .limits
+    };
+    eprintln!("835L reading {reading:?}");
+    dump(&core, "new-time");
+    eprintln!(
+        "835L launches after the try: {}",
+        core.launches.try_recv().is_ok()
+    );
+    let came = reset_comes(&core, next / 1000 * 1000);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    under_lock(&core, || looks_again(&core));
+    two_looks(&core).await;
+    under_lock(&core, || looks_again(&core));
+    two_looks(&core).await;
+    eprintln!("835L came={came}");
+    dump(&core, "new-time-passed");
+    eprintln!(
+        "835L launch at the new time: {}",
+        core.launches.recv_timeout(Duration::from_secs(5)).is_ok()
+    );
+}
+
 /// Event: the client of that try meets the limit and names a new time. The agent waits for that
 /// one, and once it has passed there is one try again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
