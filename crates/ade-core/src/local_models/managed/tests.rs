@@ -9,7 +9,7 @@ use tokio::{
 };
 
 use super::{super::Registry, *};
-use crate::wire::local_models::RuntimeState;
+use crate::wire::{common::ErrorCode, local_models::RuntimeState};
 
 const PORT_REFUSED: &str = "port-refused";
 
@@ -746,4 +746,118 @@ async fn stop_during_the_way_back_of_an_update_leaves_the_old_version_whole() {
     wait_for_version(&registry, "1.0").await;
     command(&registry, &platform, Action::StopManaged);
     wait_for(&registry, |view| view.transition.is_none()).await;
+}
+
+/// An Ollama that the person started: the fixture as a child of this test, which core did not
+/// start and has no record of.
+struct Outside {
+    child: std::process::Child,
+    api: Ollama,
+    _root: tempfile::TempDir,
+}
+
+impl Outside {
+    const VERSION: &str = "0.9";
+
+    async fn start() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let library = root.path().join("lib").join("ollama");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&library).unwrap();
+        std::fs::write(library.join("libfixture.so"), b"library").unwrap();
+        let address = engine_address().unwrap();
+        let test = concat!(module_path!(), "::serve_fixture").trim_start_matches("ade_core::");
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--ignored", "--nocapture"])
+            .current_dir(root.path())
+            .env_clear()
+            .envs(launch_environment(&home, &home.join("models"), address).iter())
+            .env("ADE_OLLAMA_FIXTURE_VERSION", Self::VERSION)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut outside = Self {
+            child,
+            api: Ollama::new(format!("http://{address}")),
+            _root: root,
+        };
+        tokio::time::timeout(Duration::from_secs(12), async {
+            while outside.api.probe().await.is_err() {
+                if let Some(status) = outside.child.try_wait().unwrap() {
+                    let port = std::fs::read_to_string(home.join(PORT_REFUSED));
+                    panic!("the outside Ollama ended with {status}, port refused: {port:?}");
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the outside Ollama answers");
+        outside
+    }
+
+    /// The process that this test started still answers on its port and has not ended.
+    async fn assert_untouched(&mut self, after: &str) {
+        let answer = self.api.probe().await.map(|(version, _)| version);
+        assert_eq!(answer.as_deref(), Ok(Self::VERSION), "after {after}");
+        let ended = self.child.try_wait().unwrap();
+        assert!(ended.is_none(), "ended after {after}: {ended:?}");
+    }
+}
+
+impl Drop for Outside {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Event: a person has their own Ollama running, connects it, disconnects it, then installs,
+/// starts and stops the one of adehq.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_outside_ollama_outlives_its_connection_and_the_managed_one() {
+    let mut outside = Outside::start().await;
+    let root = tempfile::tempdir().unwrap();
+    let platform = platform(root.path());
+    let pin = package("1.0", "1.0", false).await;
+    let mut registry = supported(&platform, pin.clone());
+    registry.ollama = outside.api.clone();
+    let attach = |registry: &Registry, action| {
+        tokio::task::block_in_place(|| command(registry, &platform, action));
+    };
+
+    attach(&registry, Action::Connect);
+    assert!(registry.view().state == RuntimeState::Connected);
+    assert_eq!(registry.view().version.as_deref(), Some(Outside::VERSION));
+    outside.assert_untouched("connect").await;
+    attach(&registry, Action::Disconnect);
+    assert!(registry.view().state == RuntimeState::Available);
+    outside.assert_untouched("disconnect").await;
+
+    install(&mut registry, &platform, pin).await;
+    outside.assert_untouched("install").await;
+    command(&registry, &platform, Action::StartManaged);
+    wait_for_version(&registry, "1.0").await;
+    assert!(registry.view().using_managed);
+    assert_eq!(registry.view().version.as_deref(), Some("1.0"));
+    outside.assert_untouched("start").await;
+    let refused = registry
+        .action(&Handle::current(), &platform.machine_load, &Action::Connect)
+        .err()
+        .expect("Connect is refused while the managed one runs");
+    assert_eq!(refused.code, ErrorCode::Conflict);
+    command(&registry, &platform, Action::StopManaged);
+    wait_for(&registry, |view| {
+        view.transition.is_none() && view.process == ProcessState::Stopped
+    })
+    .await;
+    assert!(!registry.view().using_managed);
+    outside.assert_untouched("stop").await;
+
+    attach(&registry, Action::Connect);
+    assert!(registry.view().state == RuntimeState::Connected);
+    assert_eq!(registry.view().version.as_deref(), Some(Outside::VERSION));
+    outside.assert_untouched("connecting again").await;
 }
