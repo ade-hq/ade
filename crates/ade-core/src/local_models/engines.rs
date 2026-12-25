@@ -418,7 +418,7 @@ impl Activity {
 
     /// Step 5 of 11.2: another command of the engine runs.
     fn busy(&self) -> bool {
-        self.transition.is_some() || self.installing()
+        self.installing()
     }
 
     /// The slot as the snapshot shows it: the store's state with the action's own.
@@ -631,7 +631,7 @@ impl Engines {
         };
         let placement = given.unwrap_or_else(|| self.saved_placement(engine));
         // Step 3.
-        if !row.verified && !(placement.devices.is_empty() && row.cpu_fallback) {
+        if !row.verified && !placement.devices.is_empty() {
             return Err(unsupported("gpu_verification", engine, backend, None));
         }
         // Step 4, against the cards the platform reads for this launch, as the vLLM adapter
