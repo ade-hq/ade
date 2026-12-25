@@ -787,7 +787,6 @@ export function LocalModelsPage(props: { title: string }) {
             pending={pending()}
             act={(action, control) => void act(action, control)}
             refusal={refusal}
-            refused={(control) => Boolean(failed(control))}
             size={decimalSize}
           />
         )}
