@@ -1,0 +1,4 @@
+FROM ubuntu:24.04
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends bash zsh fish python3 >/dev/null
+RUN useradd -m -s /bin/bash dev
+COPY bridge.py /probe/bridge.py

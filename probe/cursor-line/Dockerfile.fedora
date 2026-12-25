@@ -1,0 +1,4 @@
+FROM registry.fedoraproject.org/fedora:44
+RUN dnf -y -q install bash zsh fish python3 >/dev/null
+RUN useradd -m -s /bin/bash dev
+COPY bridge.py /probe/bridge.py
