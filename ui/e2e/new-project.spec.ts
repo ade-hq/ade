@@ -1845,17 +1845,16 @@ test("@chromium a folder dialog error stays beside the typed path", async ({
   await expect(box.getByText(error, { exact: true })).toHaveCount(0);
 });
 
-test("@webkit the deferred plan can be reviewed from the keyboard and fits the project frames", async ({
-  context,
-}, info) => {
-  test.setTimeout(90_000);
-  // The PM needs the same state at these sizes and in both interface languages.
-  for (const { width, height, language, desktopFrame } of [
-    { width: 1440, height: 900, language: "ru", desktopFrame: false },
-    { width: 390, height: 844, language: "ru", desktopFrame: false },
-    { width: 800, height: 600, language: "ru", desktopFrame: true },
-    { width: 1440, height: 900, language: "en", desktopFrame: false },
-  ] as const) {
+for (const { width, height, language, desktopFrame } of [
+  { width: 1440, height: 900, language: "ru", desktopFrame: false },
+  { width: 390, height: 844, language: "ru", desktopFrame: false },
+  { width: 800, height: 600, language: "ru", desktopFrame: true },
+  { width: 1440, height: 900, language: "en", desktopFrame: false },
+] as const) {
+  test(`@webkit the deferred plan and project frames fit ${language} ${width}x${height}`, async ({
+    context,
+  }, info) => {
+    test.setTimeout(90_000);
     const frame = async (page: Page, stage: string, area: Locator) => {
       await page.evaluate(async () => {
         await document.fonts.ready;
@@ -1978,8 +1977,8 @@ test("@webkit the deferred plan can be reviewed from the keyboard and fits the p
       folderStep.box.locator(".wizard-source-entry").locator(".."),
     );
     await folder.close();
-  }
-});
+  });
+}
 
 /** The first three steps with their answers, up to the plan. */
 async function answer(
