@@ -202,11 +202,16 @@ fn weekly_share(core: &Core, pair: &Pair, percent: u8) {
 /// The figures of the last turn are fresh and show room, but only of the five hours. The client
 /// knows the week as well.
 async fn needs_the_week(named: bool) {
-    let (core, vendor, mut owner, pair, one) = alone_with(looks_often(""), true).await;
+    needs_the_week_with(named, true).await;
+}
+
+async fn needs_the_week_with(named: bool, counts: bool) {
+    let (core, vendor, mut owner, pair, one) = alone_with(looks_often(""), counts).await;
+    let expected = i64::from(counts);
     wait("the usage of the turn", || {
         let read = "SELECT count(*) FROM usage_records";
         let records: i64 = core.db().query_row(read, [], |row| row.get(0)).unwrap();
-        (records == 1).then_some(())
+        (records == expected).then_some(())
     })
     .await;
     weekly_share(&core, &pair, 50);
@@ -328,4 +333,14 @@ async fn a_standing_agent_asks_at_its_own_time_after_a_start_that_got_no_answer(
     two_hours_ago(&core, &pair, &[&role], reset);
     two_looks(&core).await;
     assert_eq!(vendor.asked(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn probe_755_old_transcript_named() {
+    needs_the_week_with(true, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn probe_755_old_transcript_by_the_plan() {
+    needs_the_week_with(false, false).await;
 }
