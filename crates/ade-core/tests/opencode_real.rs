@@ -2874,7 +2874,7 @@ fn a_dead_move_target_leaves_the_source_and_resume_keeps_its_server_session() {
     let features = [&FEATURES[..], &["account_plan", "window_close"]].concat();
     let mut owner = Link::open_with(&bench.core.platform, &features).unwrap();
     let saved = owner.read("account.plan.get", json!({"project_id": project.id}));
-    owner.write(
+    owner.read(
         "account.plan.set",
         json!({
             "project_id": project.id, "revision": saved["revision"],
