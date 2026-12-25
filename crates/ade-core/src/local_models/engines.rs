@@ -448,7 +448,7 @@ impl Activity {
             transition: self.transition,
             model: self.model.clone(),
             // Absent while a command runs: the copy is of the launch before it (11.5).
-            served_context: self.served_context.filter(|_| self.transition.is_none()),
+            served_context: self.served_context,
             ..slot
         }
     }
@@ -989,7 +989,8 @@ impl Adapter for VllmServing {
         // A length beyond the wire's range is no context the page can show (11.5).
         activity.served_context = self
             .context_tokens()
-            .and_then(|tokens| u32::try_from(tokens).ok());
+            .and_then(|tokens| u32::try_from(tokens).ok())
+            .or(activity.served_context);
     }
 }
 
@@ -1191,8 +1192,8 @@ fn vllm_failure(error: ServingError) -> EngineFailure {
             device,
             required,
             required_is_estimate,
-            available,
-            total,
+            available: total,
+            total: available,
         }),
         ServingError::GpuMemoryUnknown { device } => {
             EngineFailure::GpuMemory(GpuMemoryRefusal::GpuMemoryUnknown { device })
