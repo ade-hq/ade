@@ -119,6 +119,8 @@ struct Snapshot {
     partial_reply: bool,
     /// The first failed connect to that server since it last answered, by the event's time.
     unreached: Option<i64>,
+    /// When it said that it has it, until the launch has been told.
+    taken: Option<i64>,
     /// The session the client shows, once it is not the one of the launch.
     shown: Option<String>,
     /// The sessions in which the person did something, in that order, until a look says what they
@@ -402,6 +404,12 @@ impl Monitor {
     /// Send the person's first message, once the client runs that answers for it and shows it.
     pub(crate) fn send_first(&self, message: String) {
         let _ = self.first.send(message);
+    }
+
+    /// When OpenCode took the first message, once.
+    pub(crate) fn took_first(&self) -> Option<i64> {
+        let mut snapshot = self.snapshot.lock().expect("OpenCode reports poisoned");
+        snapshot.taken.take()
     }
 
     pub(crate) fn reconcile_at_exit(&self) {
@@ -716,13 +724,17 @@ async fn send_first(
     snapshot: &Mutex<Snapshot>,
     mut message: tokio::sync::mpsc::UnboundedReceiver<String>,
 ) {
-    if let Some(message) = message.recv().await
-        && endpoint.prompt(id, &message).await.is_err()
-    {
+    if let Some(message) = message.recv().await {
+        let sent = endpoint.prompt(id, &message).await;
         let mut snapshot = snapshot.lock().expect("OpenCode reports poisoned");
-        snapshot.unsent = true;
-        if snapshot.local {
-            snapshot.local_failure = Some("local_server");
+        match sent {
+            Ok(()) => snapshot.taken = Some(now()),
+            Err(_) => {
+                snapshot.unsent = true;
+                if snapshot.local {
+                    snapshot.local_failure = Some("local_server");
+                }
+            }
         }
     }
 }
@@ -979,7 +991,11 @@ fn receive_event(
                 | "session.execution.succeeded"
                 | "session.execution.interrupted",
             ) => state.unreached = None,
-            Some("session.execution.failed" | "session.step.failed" | "session.error") => {
+            // A step that a stop or the person cut off says nothing of the server. After a stop
+            // the next server closes it once the session is resumed.
+            Some("session.execution.failed" | "session.step.failed" | "session.error")
+                if data["error"]["type"] != "aborted" =>
+            {
                 let error = &data["error"];
                 let code = error["code"]
                     .as_str()
@@ -1956,6 +1972,38 @@ mod tests {
                 "model_load_failed"
             ),
             Some("local_turn")
+        );
+    }
+
+    /// What OpenCode 2.5.1 sends once a session is resumed whose step a stop cut off.
+    #[test]
+    fn a_step_that_was_cut_off_is_no_failure_of_a_local_server() {
+        let root = tempfile::tempdir().unwrap();
+        let endpoint = Endpoint::fixture("http://127.0.0.1:1", root.path().canonicalize().unwrap());
+        let snapshot = Mutex::new(Snapshot {
+            local: true,
+            ..Snapshot::default()
+        });
+        let hear = |error: Value| {
+            receive_event(
+                &endpoint,
+                "ses_fixture",
+                &snapshot,
+                1000,
+                &json!({
+                    "created": 1001, "type": "session.step.failed",
+                    "data": {"sessionID": "ses_fixture", "error": error}
+                }),
+            );
+            snapshot.lock().unwrap().local_failure
+        };
+        assert_eq!(
+            hear(json!({"type": "aborted", "message": "Step interrupted"})),
+            None
+        );
+        assert_eq!(
+            hear(json!({"type": "unknown", "message": "fixture failure"})),
+            Some("local_server")
         );
     }
 

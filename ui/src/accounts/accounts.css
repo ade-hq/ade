@@ -72,6 +72,9 @@
 
 .accounts-client {
   display: grid;
+  /* A version that does not wrap would widen the column, and everything under
+     the head with it (ADE-815). */
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-2);
   min-inline-size: 0;
   container-type: inline-size;
@@ -90,6 +93,62 @@
 
 .accounts a {
   color: var(--accent-text);
+}
+
+/* ADE-815: the first answer takes the one line that stood before it, so it
+   moves no account. A version stays on one line beside the name; a button in
+   the client's head keeps its touch target and gives the line only the height
+   of its text. */
+.accounts-client-head > .accounts-version {
+  display: block;
+  flex: 1 1 0;
+  min-inline-size: 0;
+  text-align: end;
+}
+
+.accounts-version-line {
+  display: block;
+  overflow: hidden;
+  inline-size: 100%;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.accounts-version-line[aria-expanded="true"] {
+  white-space: normal;
+}
+
+.accounts-version > button {
+  padding: calc((var(--touch-target) - 1lh) / 2) 0;
+  border: 0;
+  color: inherit;
+  font-weight: inherit;
+  text-align: inherit;
+}
+
+.accounts-version > button,
+.accounts:not(.wizard-setup)
+  .accounts-client-head
+  > .accounts-install
+  > button {
+  margin-block: calc((1lh - var(--touch-target)) / 2);
+}
+
+/* Where the line wraps (a phone 375px or 360px wide), the button's box reaches
+   above its own line: this keeps the box 8px under the words. A line that does
+   not wrap has no row gap. */
+.accounts:not(.wizard-setup) .accounts-client-head > .accounts-install {
+  row-gap: calc(var(--space-2) + (var(--touch-target) - 1lh) / 2);
+}
+
+/* The button's frame crosses into the box of «⋯» on the name's line: what is
+   seen takes the press. Nothing changes its place or size. */
+.accounts:not(.wizard-setup)
+  .accounts-client-head
+  > .accounts-install:not(.accounts-version)
+  > button {
+  position: relative;
+  z-index: 1;
 }
 
 .accounts-list {
@@ -153,15 +212,43 @@
   flex: none;
 }
 
-/* A narrow card (a phone): the client's «⋯» stays beside its name with the
-   version under them, and an account's name has a line of its own above
-   the default, the chip and «⋯», so none of them hides the name. */
-@container (max-width: 30rem) {
+/* Beside the name, a head without «⋯» is lower than the button's box, which
+   would reach the card under it. It stands in every state. */
+@container (width > 34rem) {
+  .accounts:not(.wizard-setup) .accounts-client-head:not(:has(> .more-menu)) {
+    margin-block-end: var(--space-1);
+  }
+}
+
+/* What is known of a client has a line under its name and «⋯» before the
+   longest answer, «Не установлен» with its link and button, stops fitting
+   beside them: a line that wrapped then would move the accounts (ADE-815). */
+@container (max-width: 34rem) {
   .accounts-client-head > .accounts-install {
     order: 1;
     flex-basis: 100%;
+    text-align: start;
   }
 
+  /* «Не установлен», its link and its button are one line at 390: with the
+     button's usual sides they are 337px in a card of 326px. */
+  .accounts:not(.wizard-setup)
+    .accounts-client-head
+    > .accounts-install:not(.accounts-version)
+    > button {
+    padding-inline: var(--space-2);
+  }
+
+  /* The button's box reaches 12px or so below its line: this keeps it off the
+     card under the head. It stands in every state, so it moves nothing. */
+  .accounts:not(.wizard-setup) .accounts-client-head {
+    margin-block-end: calc(var(--space-1) * 1.5);
+  }
+}
+
+/* A narrow card (a phone): an account's name has a line of its own above
+   the default, the chip and «⋯», so none of them hides the name. */
+@container (max-width: 30rem) {
   .account-line {
     flex-wrap: wrap;
   }

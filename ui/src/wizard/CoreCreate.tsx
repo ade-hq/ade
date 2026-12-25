@@ -177,8 +177,8 @@ function AgentRow(props: {
   onPick: (patch: Partial<AgentPick>) => void;
   /** An added role can leave the team again. */
   onRemove?: () => void;
-  /** How many added roles have left: each may have moved this row to another. */
-  removed?: number;
+  /** How often a role at or above this row has left: it then shows another one. */
+  moved?: number;
   accounts: readonly Common_Account[];
   choice: ClientChoice;
   actions: AccountActions | null;
@@ -243,9 +243,17 @@ function AgentRow(props: {
           <span>
             {local()
               ? [source, props.pick.local?.model].filter(Boolean).join(" · ")
-              : `${strings.accounts.clients[props.pick.client]}, ${
-                  modelName(props.pick.model.trim()) || text.modelDefault
-                }, ${accountLabel()}`}
+              : [
+                  strings.accounts.clients[props.pick.client],
+                  modelName(props.pick.model.trim()) ||
+                    // ADE-817: OpenCode has no default to speak of.
+                    (props.pick.client === "open_code2"
+                      ? ""
+                      : text.modelDefault),
+                  accountLabel(),
+                ]
+                  .filter(Boolean)
+                  .join(", ")}
           </span>
         </ClientName>
       </span>
@@ -280,45 +288,47 @@ function AgentRow(props: {
         <HooksQuestion live={options} />
       </Show>
       <div id={ids.fields} class="wizard-agent-fields" hidden={!open()}>
-        <Show when={props.choice.local()}>
-          {(support) => (
-            <>
-              <SettingsSwitch
-                label={source}
-                checked={local()}
-                disabled={props.busy}
-                onChange={(enabled) => {
-                  const { client, account, model, effort, before } = props.pick;
-                  const none = {
-                    client: "open_code2" as const,
-                    account: "",
-                    model: "",
-                    effort: "",
-                  };
-                  props.onPick(
-                    enabled
-                      ? {
-                          local: { address: "", model: "" },
-                          before: {
-                            client,
-                            account,
-                            model,
-                            effort: effort ?? "",
-                          },
-                          ...none,
-                        }
-                      : {
-                          local: undefined,
-                          before: undefined,
-                          ...(before ?? none),
-                        },
-                  );
-                }}
-              />
-              <Show
-                when={local() ? `after ${props.removed ?? 0}` : false}
-                keyed
-              >
+        <Show
+          when={local() || props.choice.local() || props.choice.localPending()}
+        >
+          <SettingsSwitch
+            class={
+              local() || props.choice.local() ? undefined : "local-pending"
+            }
+            label={source}
+            checked={local()}
+            disabled={props.busy}
+            onChange={(enabled) => {
+              const { client, account, model, effort, before } = props.pick;
+              const none = {
+                client: "open_code2" as const,
+                account: "",
+                model: "",
+                effort: "",
+              };
+              props.onPick(
+                enabled
+                  ? {
+                      local: { address: "", model: "" },
+                      before: {
+                        client,
+                        account,
+                        model,
+                        effort: effort ?? "",
+                      },
+                      ...none,
+                    }
+                  : {
+                      local: undefined,
+                      before: undefined,
+                      ...(before ?? none),
+                    },
+              );
+            }}
+          />
+          <Show when={props.choice.local()}>
+            {(support) => (
+              <Show when={local() ? `after ${props.moved ?? 0}` : false} keyed>
                 <LocalServerField
                   support={support()}
                   initial={untrack(() => props.pick.local)}
@@ -331,8 +341,8 @@ function AgentRow(props: {
                   }
                 />
               </Show>
-            </>
-          )}
+            )}
+          </Show>
         </Show>
         <Show when={!local()}>
           <div class="single-agent-field">
@@ -341,7 +351,7 @@ function AgentRow(props: {
               id={ids.client}
               label={text.client}
               value={props.pick.client}
-              options={props.choice.options(props.pick.client)}
+              options={props.choice.options(props.pick.client, true)}
               onChange={(client) =>
                 props.onPick({ client, account: "", model: "", effort: "" })
               }
@@ -617,7 +627,8 @@ export function CoreAgentsStep(props: {
     true,
   );
   const adding = createMemo(() => draft().adding !== null);
-  const [removed, setRemoved] = createSignal(0);
+  /** By the position of an added row, as the rows are keyed. */
+  const [moved, setMoved] = createSignal<number[]>([]);
   // The rows follow the mode alone: rebuilt on every change of the draft,
   // they would lose the field being typed in and their open settings.
   const mode = createMemo(() => draft().mode);
@@ -711,9 +722,13 @@ export function CoreAgentsStep(props: {
                   control={props.control}
                   pick={role().pick}
                   onPick={(patch) => changeAddedPick(index, patch)}
-                  removed={removed()}
+                  moved={moved()[index]}
                   onRemove={() => {
-                    setRemoved((count) => count + 1);
+                    setMoved((counts) =>
+                      draft().added.map(
+                        (_, at) => (counts[at] ?? 0) + (at >= index ? 1 : 0),
+                      ),
+                    );
                     changeDraft({
                       added: draft().added.filter((_, at) => at !== index),
                     });

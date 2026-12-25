@@ -192,6 +192,20 @@
       }
     },
     {
+      "name": "Engine start asks to try again with a word",
+      "ref": "local_models.schema.json#/$defs/action",
+      "message": {
+        "action": "engine",
+        "engine": "vllm",
+        "backend": "rocm",
+        "command": {
+          "kind": "start",
+          "model": "Gemma 4 12B",
+          "retry_failed": "yes"
+        }
+      }
+    },
+    {
       "name": "Engine action lacks the backend of its row",
       "ref": "local_models.schema.json#/$defs/action_request",
       "message": {

@@ -270,7 +270,8 @@ export function ClientAccounts(props: {
         </h4>
         {/* ADE-751: on a phone what is known of the client is a line above its
             accounts. It has its place before the first answer, so that the
-            answer moves no account; after a failed search it stands empty. */}
+            answer moves no account; after a failed search it stands empty.
+            ADE-815: every first answer is as tall as that one line. */}
         <Show when={props.info === null && props.searching !== undefined}>
           <span class="muted accounts-install">
             {props.searching ? text.looking : "\u00a0"}
@@ -294,9 +295,7 @@ export function ClientAccounts(props: {
                 </span>
               }
             >
-              <span class="muted accounts-install" translate="no">
-                {text.installed(info().version)}
-              </span>
+              <InstalledVersion version={info().version} />
             </Show>
           )}
         </Show>
@@ -365,6 +364,59 @@ export function ClientAccounts(props: {
         </Show>
       </Show>
     </section>
+  );
+}
+
+/**
+ * An installed client's line. A version is one word of up to 64 characters,
+ * and a second line would move the accounts below (ADE-815): a line that does
+ * not fit is cut, and only then it is a button that opens it.
+ */
+function InstalledVersion(props: { version: string | null }) {
+  const [cut, setCut] = createSignal(false);
+  const [open, setOpen] = createSignal(false);
+  const sentence = () => text.installed(props.version);
+  let line: HTMLElement | undefined;
+  // An open line is not cut, so it says nothing of the closed one.
+  const measure = () => {
+    if (line && !open()) setCut(line.scrollWidth > line.clientWidth);
+  };
+  let observer: ResizeObserver | undefined;
+  // The span and the button take each other's place, so each is watched anew.
+  const watch = (element: HTMLElement) => {
+    line = element;
+    observer?.disconnect();
+    observer?.observe(element);
+  };
+  onSettled(() => {
+    observer = new ResizeObserver(measure);
+    if (line) observer.observe(line);
+    // The font arrives without changing the size of the line's box.
+    void document.fonts.ready.then(measure);
+    return () => observer?.disconnect();
+  });
+  createEffect(sentence, measure);
+  return (
+    <span class="muted accounts-install accounts-version" translate="no">
+      <Show
+        when={cut()}
+        fallback={
+          <span ref={watch} class="accounts-version-line">
+            {sentence()}
+          </span>
+        }
+      >
+        <button
+          ref={watch}
+          type="button"
+          class="quiet accounts-version-line"
+          aria-expanded={open() ? "true" : "false"}
+          onClick={() => setOpen((shown) => !shown)}
+        >
+          {sentence()}
+        </button>
+      </Show>
+    </span>
   );
 }
 

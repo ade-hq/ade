@@ -7,7 +7,7 @@ use crate::{
     supervisor::{duty, now},
     wire::{
         accounts::MoveState,
-        agents::{AdapterHandoverPhase, AdapterState as AgentState},
+        agents::{AccountClient, AdapterHandoverPhase, AdapterNote, AdapterState as AgentState},
     },
 };
 
@@ -26,6 +26,7 @@ struct OwnStop {
     /// It stood at its limit then.
     at_limit: bool,
     by_person: bool,
+    no_client: bool,
 }
 
 impl OwnStop {
@@ -54,10 +55,25 @@ impl OwnStop {
         else {
             return Ok(None);
         };
-        let Some(adapter) = store.claude_generation(terminal, row.generation)? else {
-            return Ok(None);
+        let started = store.claude_generation(terminal, row.generation)?;
+        // A start that the core's move made after a stop of its own, and that ran nobody: that stop
+        // is still why the agent is down, unless this generation was stopped for a reason itself.
+        // Such a start can have failed before it had a client of its own.
+        let before = match store.left_by_a_move(&role, terminal, ended.n, false)? {
+            Some(left) => store.claude_generation(terminal, left)?,
+            None => None,
         };
-        let by_person = adapter.stopped_by_person;
+        let why = match (&started, &before) {
+            (Some(started), Some(before))
+                if started.binding.gate_stop.is_none() && !started.removed_from_plan =>
+            {
+                before
+            }
+            (Some(started), _) => started,
+            (None, Some(before)) => before,
+            (None, None) => return Ok(None),
+        };
+        let by_person = started.as_ref().is_some_and(|one| one.stopped_by_person);
         if !by_person
             && (store.running_move(&role)?.is_some()
                 || store.unfinished_handover(&role)?.is_some()
@@ -71,8 +87,10 @@ impl OwnStop {
             return Ok(None);
         }
         let mut with_core = false;
-        let at_limit = adapter.ended_in == Some(AgentState::AtLimit);
-        let (reason, evidence, gate, until) = match adapter.binding.gate_stop {
+        let at_limit = started
+            .as_ref()
+            .is_some_and(|one| one.ended_in == Some(AgentState::AtLimit));
+        let (reason, evidence, gate, until) = match why.binding.gate_stop.clone() {
             _ if by_person => (Reason::StoppedByPerson, ProcessExit, None, None),
             Some(stop) if stop.gate == LimitGateKind::VendorLimit => {
                 (Reason::AtLimit, AdapterState, None, stop.resets_at)
@@ -83,7 +101,7 @@ impl OwnStop {
                 Some(stop.gate),
                 stop.resets_at,
             ),
-            None if adapter.removed_from_plan => (Reason::AccountRemoved, AdapterState, None, None),
+            None if why.removed_from_plan => (Reason::AccountRemoved, AdapterState, None, None),
             // The account that the core moved the agent to did not take its session. An end that
             // is not the core's doing is told as it is written.
             None if moved
@@ -105,6 +123,12 @@ impl OwnStop {
             }
             None => return Ok(None),
         };
+        // A reset that has passed is no time to show. The recovery can wait for the next one.
+        let until = match until {
+            Some(until) if millis(&until).is_ok_and(|until| until > now()) => Some(until),
+            Some(_) => next_reset(store, &role, ended.n)?,
+            None => None,
+        };
         Ok(Some(Self {
             role,
             terminal: terminal.into(),
@@ -113,10 +137,12 @@ impl OwnStop {
             reason,
             evidence,
             gate,
-            until: until.filter(|until| millis(until).is_ok_and(|until| until > now())),
+            until,
             with_core,
             at_limit,
             by_person,
+            no_client: !why.binding.notes.contains(&AdapterNote::ManagedDialogue)
+                && client_gone(service, why.binding.client),
         }))
     }
 
@@ -125,7 +151,9 @@ impl OwnStop {
         Ok(Stop {
             until: self.until.clone(),
             gate: self.gate,
-            goes_on: !self.by_person && duty::brings_back(store, &self.role, &self.ended)?,
+            goes_on: !self.by_person
+                && !self.no_client
+                && duty::brings_back(store, &self.role, &self.ended)?,
             ..Stop::new(self.reason, self.evidence, self.since, at)
         })
     }
@@ -143,6 +171,45 @@ impl OwnStop {
             episode.current_generation == self.ended.n
                 && policy.is_some_and(|policy| policy.revision == episode.revision)
         }))
+    }
+}
+
+impl Store {
+    /// The generation that a move or a handover of the core's own left, when that move started
+    /// generation `n` and is still under way, or has failed (`under_way` false). The store links
+    /// the two: the choice that started a generation names the move, and a handover names both.
+    pub(crate) fn left_by_a_move(
+        &self,
+        role: &str,
+        terminal: &str,
+        n: u64,
+        under_way: bool,
+    ) -> Result<Option<u64>, StoreError> {
+        use AdapterHandoverPhase as Phase;
+        if let Some(choice) = self.pick_decision_of(terminal, n)?
+            && let Some(moved) = self.account_move(&choice.op_id)?
+            && moved.op_id.is_none()
+            && match moved.state {
+                MoveState::Done => false,
+                MoveState::Failed => !under_way,
+                _ => under_way,
+            }
+        {
+            return Ok(Some(moved.generation));
+        }
+        Ok(self
+            .latest_handover(role)?
+            .filter(|one| {
+                one.op_id == one.id
+                    && one.terminal_id == terminal
+                    && one.to_generation == Some(n)
+                    && match one.phase {
+                        Phase::Done | Phase::Cancelled => false,
+                        Phase::Failed => !under_way,
+                        _ => under_way,
+                    }
+            })
+            .map(|one| one.from_generation))
     }
 }
 
@@ -234,6 +301,62 @@ pub(crate) fn own_stop(
     Ok(())
 }
 
+/// The reset that the recovery of the agent which ended as generation `n` waits for.
+fn next_reset(store: &Store, role: &str, n: u64) -> Result<Option<Timestamp>, StoreError> {
+    let episode = store.open_episode(role)?.filter(|episode| {
+        episode.current_generation == n
+            && matches!(episode.wait_reason.as_deref(), Some("limit" | "gate"))
+    });
+    Ok(episode
+        .and_then(|episode| episode.wait_due_at)
+        .filter(|until| *until > now())
+        .map(timestamp))
+}
+
+/// The recovery waits for a later reset than the one that was told and has passed: the record of
+/// that stop follows it, without a row or a notice. A limit of the vendor's own has a notice of its
+/// own after its reset and is left to it. A try that has run has cleared the record.
+pub(crate) fn reset_follows(service: &Service, store: &mut Store, terminal: &str) {
+    if follow_reset(service, store, terminal).is_err() {
+        service.trace("tasks.reset_follow_failed");
+    }
+}
+
+fn follow_reset(service: &Service, store: &mut Store, terminal: &str) -> Result<(), TaskFault> {
+    let (Some(role), Some(row)) = (
+        store.role_id(terminal).map_err(|_| internal())?,
+        store.terminal(terminal).map_err(|_| internal())?,
+    ) else {
+        return Ok(());
+    };
+    let Some(until) = next_reset(store, &role, row.generation).map_err(|_| internal())? else {
+        return Ok(());
+    };
+    for id in store.task_open_for_role(&role).map_err(|_| internal())? {
+        let task = chain::find(store, &Caller::Owner, "worker_ended", &id)?;
+        let assignments = chain::assignments(store, &task)?;
+        let told = assignments.iter().find_map(|one| {
+            let mine = one.state == TaskAssignmentState::Open
+                && matches!(one.purpose, TaskPurpose::Work | TaskPurpose::Review)
+                && matches!(&one.holder, TaskHolder::Role { role_id } if *role_id == role);
+            let ended = one.worker_ended.as_ref().filter(|_| mine)?;
+            let passed = ended.until.as_deref().and_then(|until| millis(until).ok());
+            (ended.reason == TaskWorkerEndedReason::GateStop
+                && passed.is_some_and(|passed| passed <= now()))
+            .then_some((one, ended))
+        });
+        let Some((assignment, previous)) = told else {
+            continue;
+        };
+        let ended = TaskWorkerEnded {
+            until: Some(until.clone()),
+            ..previous.clone()
+        };
+        write(service, store, &task, assignment, Some(ended))?;
+    }
+    Ok(())
+}
+
 /// What follows a stop of the core's own, from the same sources as the record of that stop. An agent
 /// without open work has no record, and the person hears of its stop all the same.
 #[derive(Default)]
@@ -243,6 +366,22 @@ pub(crate) struct AfterStop {
     pub(crate) no_account: bool,
     pub(crate) goes_on: bool,
     pub(crate) until: Option<Timestamp>,
+}
+
+/// Whether no start of this client can be made now: its program is not found. There is nothing to
+/// bring its agent back with, so nothing says that it comes back.
+fn client_gone(service: &Service, client: AccountClient) -> bool {
+    let preferred = (client == AccountClient::Codex)
+        .then(|| service.preferred_codex_launcher())
+        .flatten();
+    preferred.is_none()
+        && service
+            .platform
+            .shells
+            .base_environment(false)
+            .is_ok_and(|env| {
+                crate::clients::start::find(&service.platform, client, &env.env).is_err()
+            })
 }
 
 /// `none_free`: the core has looked for another account and found none.
@@ -269,8 +408,10 @@ pub(crate) fn after_stop(
         });
     }
     let goes_on = match store.generation(terminal, row.generation)? {
-        Some(ended) => duty::brings_back(store, &role, &ended)?,
-        None => false,
+        Some(ended) if !own.as_ref().is_some_and(|own| own.no_client) => {
+            duty::brings_back(store, &role, &ended)?
+        }
+        _ => false,
     };
     Ok(AfterStop {
         no_account: false,
