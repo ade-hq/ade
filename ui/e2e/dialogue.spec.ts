@@ -968,10 +968,12 @@ test(
           ).ADE_DIALOGUE_NEXT_GENERATION(value),
         next,
       );
-      await expect(page.locator(".role-tab-state")).toHaveAttribute(
-        "data-state",
-        state,
-      );
+      // The overview has a header of the same tab too.
+      await expect(
+        page
+          .getByRole("tabpanel", { name: "Терминалы" })
+          .locator(".role-tab-state"),
+      ).toHaveAttribute("data-state", state);
       // The update asks the core; give its answer a bounded time to be drawn.
       await expect.poll(reads).toBeGreaterThan(before);
       await page.waitForTimeout(300);
