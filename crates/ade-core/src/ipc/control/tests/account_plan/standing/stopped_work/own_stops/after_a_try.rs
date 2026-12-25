@@ -312,7 +312,12 @@ async fn an_attempt_that_ends_within_its_watch_says_exited() {
     })
     .await;
     two_looks(&at.core).await;
-    let ended = ended_at(&at.core, &current).expect("the try has ended");
+    let ended = "SELECT ended_at FROM generations WHERE terminal_id = ?1 AND n = 2";
+    let ended: i64 = at
+        .core
+        .db()
+        .query_row(ended, [id], |row| row.get(0))
+        .expect("the try has ended");
     let record = json!({"reason": "exited", "evidence": "process_exit", "goes_on": true,
         "at": timestamp(ended)});
     at.says(&record);
