@@ -3,8 +3,12 @@
 # the unit job, beside the whole core library in a second process: until three failures or 45 minutes.
 set -uo pipefail
 name=local_models::llama::tests::install_start_stop_restart_after_crash_and_rollback
-library=(cargo test --locked -p ade-core --features sandbox --lib)
-"${library[@]}" --no-run || exit 1
+# The built program itself: two loops of `cargo test` took turns in the first probe.
+bin=$(cargo test --locked -p ade-core --features sandbox --lib --no-run --message-format=json |
+  jq -r 'select(.executable != null and (.target.name | test("^ade[-_]core$")) and (.target.kind | index("lib")) and .profile.test) | .executable' | tail -1)
+[ -x "$bin" ] || { echo "PROBE348 no test program: $bin"; exit 1; }
+cd crates/ade-core || exit 1
+library=("$bin")
 SECONDS=0
 out=$RUNNER_TEMP/probe; mkdir -p "$out"; : > "$out/failed"
 look() { # <where> <log>
@@ -24,17 +28,22 @@ look() { # <where> <log>
   n=0
   while :; do
     n=$((n + 1))
-    "${library[@]}" -- --skip ipc::control > "$out/library.log" 2>&1
+    "${library[@]}" --skip ipc::control > "$out/library.log" 2>&1
     look "library $n" "$out/library.log"
   done
 ) &
 beside=$!
+trap 'kill "$beside" 2>/dev/null' EXIT
 round=0
 while [ $SECONDS -lt 2700 ] && [ "$(wc -l < "$out/failed")" -lt 3 ]; do
   round=$((round + 1))
-  "${library[@]}" -- lan:: local_models:: > "$out/case.log" 2>&1
+  "${library[@]}" lan:: local_models:: > "$out/case.log" 2>&1
   look "round $round" "$out/case.log"
+  if [ $round = 3 ]; then
+    echo "PROBE348 a round: $(grep "^test result" "$out/case.log" | cut -c1-120); beside it $(pgrep -fc "$bin --skip") library"
+    # Such a probe is not worth its time: the two do not run beside each other.
+    [ $SECONDS -lt 200 ] || { echo "PROBE348 too slow, 3 rounds in ${SECONDS}s"; exit 1; }
+  fi
   [ $((round % 50)) != 0 ] || echo "PROBE348 round $round at ${SECONDS}s, load $(cut -d' ' -f1 /proc/loadavg)"
 done
-kill "$beside"
 echo "PROBE348 end: $round rounds, $(wc -l < "$out/failed") failures in ${SECONDS}s"
