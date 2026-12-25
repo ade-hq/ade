@@ -3024,3 +3024,96 @@ test("ADE-800 closes agent details before focusing the terminal from Dialogue at
   await expect(page.locator(".role-details .more-menu-list")).toBeHidden();
   await expect(page.locator(".terminal-mount textarea")).toBeFocused();
 });
+
+// Probe only, not for main: frames of ADE-852 for the PM.
+const frameScenes = {
+  ru: {
+    views: "Что показать у роли",
+    button: "Диалог",
+    region: "Диалог",
+    between: [
+      "Собери проект и дождись конца.",
+      "Запускаю сборку в фоне и жду.",
+      "Сборка прошла, ошибок нет.",
+    ],
+    beside: "Почему это висит на экране от моего имени?",
+    answer: "Это записка клиента рядом с вашими словами.",
+  },
+  en: {
+    views: "What to show for the role",
+    button: "Dialogue",
+    region: "Dialogue",
+    between: [
+      "Build the project and wait for it.",
+      "The build runs in the background; I am waiting.",
+      "The build passed without errors.",
+    ],
+    beside: "Why does this stand on the screen under my name?",
+    answer: "It is the program's note beside your own words.",
+  },
+} as const;
+const noticeKinds = [
+  "command_ended",
+  "task_ended",
+  "task_update",
+  "command_answer",
+  "interrupted",
+] as const;
+
+for (const locale of ["ru", "en"] as const)
+  for (const width of [390, 800])
+    for (const scene of ["between", "beside", "counted"] as const)
+      test(`ADE-852 frame ${scene} ${locale} ${width} @webkit`, async ({
+        page,
+      }, info) => {
+        const copy = frameScenes[locale];
+        await page.addInitScript((value) => {
+          localStorage.setItem("ade.ui.language.v1", value);
+        }, locale);
+        const lines: Line[] = [];
+        const add = (
+          item:
+            | { kind: "message"; role: "user" | "assistant"; text: string }
+            | { kind: "notice"; notice: (typeof noticeKinds)[number] },
+        ) => {
+          const offset = lines.length * 400;
+          const base = { offset, n: 0, at };
+          lines.push({
+            offset,
+            end: offset + 400,
+            items: [
+              item.kind === "message"
+                ? { ...base, ...item, truncated: false }
+                : { ...base, ...item },
+            ],
+          });
+        };
+        const say = (role: "user" | "assistant", text: string) =>
+          add({ kind: "message", role, text });
+        if (scene === "between") {
+          say("user", copy.between[0]);
+          say("assistant", copy.between[1]);
+          add({ kind: "notice", notice: "command_ended" });
+          say("assistant", copy.between[2]);
+        } else if (scene === "beside") {
+          say(
+            "user",
+            `${copy.beside}\n<task-notification>\n<status>completed</status>\n</task-notification>`,
+          );
+          say("assistant", copy.answer);
+        } else {
+          // Each kind once, then each three times in a row: the proposed forms.
+          for (const notice of noticeKinds) add({ kind: "notice", notice });
+          say("assistant", copy.answer);
+          for (const notice of noticeKinds)
+            for (let n = 0; n < 3; n += 1) add({ kind: "notice", notice });
+        }
+        await open(page, { width, height: width < 700 ? 844 : 900, lines });
+        await page
+          .getByRole("group", { name: copy.views })
+          .getByRole("button", { name: copy.button })
+          .click();
+        const dialogue = page.getByRole("region", { name: copy.region });
+        await expect(dialogue.getByRole("listitem").last()).toBeVisible();
+        await shot(page, info, `ade-852-${scene}-${locale}-${width}`);
+      });
