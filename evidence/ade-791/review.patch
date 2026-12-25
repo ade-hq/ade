@@ -83,15 +83,17 @@ index 90fe70a..88629d4 100644
      fn a_turn_starts_and_ends_by_events_that_name_no_location() {
          let root = tempfile::tempdir().unwrap();
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan.rs b/crates/ade-core/src/ipc/control/tests/account_plan.rs
-index 687ed75..315ed0e 100644
+index 687ed75..344ae04 100644
 --- a/crates/ade-core/src/ipc/control/tests/account_plan.rs
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan.rs
-@@ -1122,6 +1122,17 @@ impl Pair {
+@@ -1122,6 +1122,19 @@ impl Pair {
      }
  }
  
-+/// A role as a run on a server of the person's own leaves it.
++/// A role as a run on a server of the person's own leaves it, the ID of its history included.
 +fn kept_on_server(core: &Core, started: &Value, local: &Value) {
++    let mut local = local.clone();
++    local["id"] = json!(Uuid::now_v7());
 +    let model = format!("ade-local/{}", local["model"].as_str().unwrap());
 +    let kept = "UPDATE roles SET client = 'open_code2', model = ?1, local = ?2 WHERE id = ?3";
 +    let role = started["role"]["id"].as_str();
@@ -320,10 +322,10 @@ index 60c6217..9a64c37 100644
  async fn a_failed_recovery_is_told_once_to_whoever_gave_out_the_work_and_once_to_the_pm() {
      let (core, mortal, mut owner, pair) = mortal_team().await;
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/team_dialogue.rs b/crates/ade-core/src/ipc/control/tests/account_plan/team_dialogue.rs
-index 9fb0190..218d953 100644
+index 9fb0190..1c45c42 100644
 --- a/crates/ade-core/src/ipc/control/tests/account_plan/team_dialogue.rs
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/team_dialogue.rs
-@@ -301,6 +301,59 @@ async fn an_agents_server_request_needs_approval_before_discovery() {
+@@ -301,6 +301,61 @@ async fn an_agents_server_request_needs_approval_before_discovery() {
      );
  }
  
@@ -356,6 +358,8 @@ index 9fb0190..218d953 100644
 +    ok(&owner
 +        .mutation("agent.stop", stop(&worker), Uuid::now_v7())
 +        .await);
++    // A start of the role would find its client here, and go on to the key and the server.
++    let _opencode = super::unknown_cost::fake_opencode(&core);
 +    let server = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
 +    server.set_nonblocking(true).unwrap();
 +    let address = format!("http://{}/v1", server.local_addr().unwrap());

@@ -300,9 +300,13 @@ jobs:
           sed -i 's|^    let unregistered = past.is_some() \&\& options.account_id.is_none();|    eprintln!("DIAG client={:?} account={:?} past={} model={:?} local={}", role.client, options.account_id, past.is_some(), role.model, role.local.is_some());\n&|' \
             crates/ade-core/src/pty/lifecycle/roles.rs
           grep -c DIAG crates/ade-core/src/pty/lifecycle/roles.rs
-          for case in team_dialogue::an_agents_relaunch_on_a_server_needs_approval_before_the_key_and_the_server \
-            open_code::a_stopped_role_of_a_persons_server_takes_no_local_model_to_an_account; do
-            echo "== $case"
-            cargo test --locked -p ade-core --features test-loopback --lib -- --exact "ipc::control::tests::account_plan::$case" 2>&1 |
-              grep -E 'DIAG|panicked|"error"|local_selection|test result' | cut -c1-600 || true
+          for case in team_dialogue::an_agents_relaunch_on_a_server_needs_approval_before_the_key_and_the_server; do
+            out=$(cargo test --locked -p ade-core --features test-loopback --lib -- --exact "ipc::control::tests::account_plan::$case" 2>&1) && status=0 || status=$?
+            grep -E 'DIAG|panicked|"error"|test result' <<< "$out" | cut -c1-600 || true
+            if [[ $status != 0 ]] && grep -qF 'local_key' <<< "$out"; then
+              echo "EXPECTED RED t $case"
+            else
+              echo "::error title=Not the expected red::t, exit $status"
+              exit 1
+            fi
           done
