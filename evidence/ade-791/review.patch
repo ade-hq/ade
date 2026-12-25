@@ -1,5 +1,250 @@
+diff --git a/crates/ade-core/src/agents/opencode/monitor.rs b/crates/ade-core/src/agents/opencode/monitor.rs
+index 90fe70a..88629d4 100644
+--- a/crates/ade-core/src/agents/opencode/monitor.rs
++++ b/crates/ade-core/src/agents/opencode/monitor.rs
+@@ -1891,6 +1891,79 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn a_local_server_that_takes_no_connection_is_waited_for_and_then_given_up() {
++        let root = tempfile::tempdir().unwrap();
++        let endpoint = Endpoint::fixture("http://127.0.0.1:1", root.path().canonicalize().unwrap());
++        let transport = |message: &str| json!({"type": "provider.transport", "message": message});
++        let refused = transport("ECONNREFUSED: Unable to connect");
++        let unknown =
++            transport("Can't reach nas. Check the network connection. (ENOTFOUND: getaddrinfo)");
++        let lost = transport("Connection lost while reading the response: ETIMEDOUT");
++        let busy = json!({"type": "provider.rate-limit", "message": "busy", "status": 429});
++        let loading = json!({"type": "provider.internal", "message": "loading", "status": 503});
++        let after = |events: &[(i64, &str, &Value)]| {
++            let snapshot = Mutex::new(Snapshot {
++                local: true,
++                ..Snapshot::default()
++            });
++            let mut generation = generation(root.path());
++            let clock = now();
++            for (age, kind, error) in events {
++                receive_event(
++                    &endpoint,
++                    "ses_fixture",
++                    &snapshot,
++                    0,
++                    &json!({
++                        "created": clock - age * 1000, "type": kind,
++                        "data": {"sessionID": "ses_fixture", "error": error}
++                    }),
++                );
++                snapshot
++                    .lock()
++                    .unwrap()
++                    .apply("ses_fixture", &mut generation, |_| Ok(()))
++                    .unwrap();
++            }
++            let stopped = snapshot.lock().unwrap().local_failure;
++            (generation.binding.last_error.clone(), stopped)
++        };
++        let retry = "session.retry.scheduled";
++        let waiting = (Some("local_server_retry".to_owned()), None);
++        let silent = (Some("local_server".to_owned()), Some("local_server"));
++        let nothing = (None, None);
++        assert_eq!(after(&[(30, retry, &refused)]), nothing);
++        assert_eq!(after(&[(61, retry, &refused)]), waiting);
++        let two_minutes = [(120, retry, &refused), (50, retry, &refused)];
++        assert_eq!(after(&two_minutes), waiting);
++        let back = [
++            two_minutes[0],
++            two_minutes[1],
++            (0, "session.text.delta", &Value::Null),
++        ];
++        assert_eq!(after(&back), nothing);
++        assert_eq!(
++            after(&[(599, retry, &refused), (1, retry, &refused)]),
++            waiting
++        );
++        assert_eq!(
++            after(&[(601, retry, &refused), (1, retry, &refused)]),
++            silent
++        );
++        assert_eq!(after(&[(601, retry, &unknown)]), silent);
++        assert_eq!(
++            after(&[(700, retry, &busy), (650, retry, &loading)]),
++            nothing
++        );
++        assert_eq!(after(&[(700, retry, &lost)]), nothing);
++        // A server that answers is there again, whatever it answers.
++        assert_eq!(
++            after(&[(120, retry, &refused), (60, retry, &busy)]),
++            nothing
++        );
++    }
++
+     #[test]
+     fn a_turn_starts_and_ends_by_events_that_name_no_location() {
+         let root = tempfile::tempdir().unwrap();
+diff --git a/crates/ade-core/src/pty/lifecycle/handovers.rs b/crates/ade-core/src/pty/lifecycle/handovers.rs
+index 7bc3022..bd19472 100644
+--- a/crates/ade-core/src/pty/lifecycle/handovers.rs
++++ b/crates/ade-core/src/pty/lifecycle/handovers.rs
+@@ -1695,6 +1695,16 @@ mod tests {
+         error(ErrorCode::SpawnFailed, message, false, details)
+     }
+ 
++    #[test]
++    fn a_failed_move_to_a_persons_server_keeps_its_cause() {
++        let failure = stored(&spawn_failed(
++            "The model server did not answer",
++            json!({"what": "local_role", "reason": "local_server"}),
++        ));
++        assert_eq!(failure.what.as_deref(), Some("local_role"));
++        assert_eq!(failure.reason.as_deref(), Some("local_server"));
++    }
++
+     #[test]
+     fn a_failure_keeps_the_reason_code_and_the_cores_own_message() {
+         let failure = stored(&sandbox_error("Could not start Bubblewrap"));
+diff --git a/crates/ade-core/tests/fixtures/opencode/v2/retry-hold.mjs b/crates/ade-core/tests/fixtures/opencode/v2/retry-hold.mjs
+new file mode 100644
+index 0000000..2864dd5
+--- /dev/null
++++ b/crates/ade-core/tests/fixtures/opencode/v2/retry-hold.mjs
+@@ -0,0 +1,134 @@
++// The plugin's hook on the client's retries, against a port that nothing
++// listens on and then one that does.
++import assert from "node:assert/strict";
++import { createServer } from "node:net";
++import plugin from "../../../../src/agents/opencode/tool-environment.mjs";
++
++const shell = () => {
++  const hooks = [];
++  return { hooks, hook: async (name) => void hooks.push(name) };
++};
++
++// A client without the hook, and one that refuses it, keep their own tries,
++// and the tools their environment.
++for (const session of [
++  undefined,
++  {
++    hook: async () => {
++      throw new Error("no such hook");
++    },
++  },
++]) {
++  const tools = shell();
++  await plugin.setup({ shell: tools, session });
++  assert.deepEqual(tools.hooks, ["create.before"]);
++}
++
++let registered;
++await plugin.setup({
++  shell: shell(),
++  session: {
++    hook: async (name, callback, options) => {
++      registered = { name, callback, options };
++    },
++  },
++});
++assert.equal(registered.name, "retry");
++assert.deepEqual(registered.options, { providerID: "ade-local" });
++const hold = registered.callback;
++
++const listening = (port) =>
++  new Promise((done) => {
++    const server = createServer((socket) => socket.destroy());
++    server.listen(port, "127.0.0.1", () => done(server));
++  });
++const probe = await listening(0);
++const { port } = probe.address();
++await new Promise((done) => probe.close(done));
++
++const content = JSON.stringify({
++  providers: {
++    "ade-local": { settings: { baseURL: `http://127.0.0.1:${port}/v1` } },
++  },
++});
++
++const refused = {
++  type: "provider.transport",
++  message: "ECONNREFUSED: Unable to connect",
++};
++const event = (sessionID, attempt, patch = {}) => ({
++  sessionID,
++  agent: "build",
++  model: { providerID: "ade-local", id: "work" },
++  error: refused,
++  attempt,
++  decision: { retry: true, delay: 2000 },
++  ...patch,
++});
++const later = (ms) => new Promise((done) => setTimeout(done, ms, "waiting"));
++const atOnce = async (asked) => {
++  const before = structuredClone(asked);
++  assert.equal(
++    await Promise.race([hold(asked).then(() => "done"), later(1000)]),
++    "done",
++  );
++  assert.deepEqual(asked, before, "the client's decision is its own");
++};
++
++// Without an address to ask, nothing waits.
++delete process.env.OPENCODE_CONFIG_CONTENT;
++await atOnce(event("none", 2));
++await atOnce(event("none", 3));
++
++process.env.OPENCODE_CONFIG_CONTENT = content;
++// A server that answered, a lost answer, another account and a last try.
++for (const [name, patch] of [
++  [
++    "busy",
++    { error: { type: "provider.rate-limit", message: "busy", status: 429 } },
++  ],
++  [
++    "loading",
++    {
++      error: {
++        type: "provider.transport",
++        message: "ECONNREFUSED",
++        status: 503,
++      },
++    },
++  ],
++  [
++    "lost",
++    {
++      error: {
++        type: "provider.transport",
++        message: "Connection lost while reading the response: ETIMEDOUT",
++      },
++    },
++  ],
++  ["account", { model: { providerID: "anthropic", id: "work" } }],
++  ["over", { decision: { retry: false } }],
++]) {
++  await atOnce(event(name, 2, patch));
++  await atOnce(event(name, 3, patch));
++}
++
++// The first failed try goes on at once; the next one waits for the server.
++await atOnce(event("back", 2));
++const asked = event("back", 3);
++const held = hold(asked).then(() => "done");
++assert.equal(await Promise.race([held, later(1000)]), "waiting");
++const server = await listening(port);
++assert.equal(await Promise.race([held, later(10_000)]), "done");
++assert.deepEqual(asked.decision, { retry: true, delay: 2000 });
++await new Promise((done) => server.close(done));
++
++// A count that went back is another turn, which starts its own wait.
++await atOnce(event("turn", 4));
++await atOnce(event("turn", 2));
++
++// Ten minutes after the first failed try nothing waits any more.
++await atOnce(event("long", 2));
++const now = Date.now;
++Date.now = () => now() + 601_000;
++await atOnce(event("long", 3));
 diff --git a/crates/ade-core/tests/handover_flow.rs b/crates/ade-core/tests/handover_flow.rs
-index 86f59b8d6..353ac83b7 100644
+index 86f59b8..353ac83 100644
 --- a/crates/ade-core/tests/handover_flow.rs
 +++ b/crates/ade-core/tests/handover_flow.rs
 @@ -166,6 +166,31 @@ struct Fixture {
@@ -35,10 +280,22 @@ index 86f59b8d6..353ac83b7 100644
      fn new() -> Self {
          let temp = tempfile::tempdir().unwrap();
 diff --git a/crates/ade-core/tests/opencode_real.rs b/crates/ade-core/tests/opencode_real.rs
-index 44b34913a..c35a66926 100644
+index 44b3491..962f715 100644
 --- a/crates/ade-core/tests/opencode_real.rs
 +++ b/crates/ade-core/tests/opencode_real.rs
-@@ -294,20 +294,7 @@ impl Project {
+@@ -50,6 +50,11 @@ mod mail;
+ const IPC_BOUND: Duration = Duration::from_secs(60);
+ /// One step of the client: a turn, a dialog, an exit.
+ const BOUND: Duration = Duration::from_secs(60);
++/// The core says that a server is silent after a minute of failed connects.
++const SILENT_SERVER_SAID: Duration = Duration::from_secs(3 * 60);
++/// Both pinned builds give up on a refused connection within this time of their first try when
++/// nothing holds them.
++const CLIENT_GIVES_UP: Duration = Duration::from_secs(110);
+ /// Longer than the monitor's 4 s reading and the 3 s it leaves to `--auto`.
+ const SETTLED: Duration = Duration::from_secs(10);
+ const OWNER_EMAIL: &str = "owner@example.invalid";
+@@ -294,20 +299,7 @@ impl Project {
          fs::write(path.join("README.md"), "A made-up project.\n").unwrap();
          fs::write(path.join(".env"), "COLOUR=green\n").unwrap();
          fs::write(path.join("guarded.txt"), "behind the policy\n").unwrap();
@@ -60,7 +317,7 @@ index 44b34913a..c35a66926 100644
          let registered = link.write("project.register", json!({"path": path}));
          Self {
              id: registered["project"]["id"].clone(),
-@@ -320,6 +307,23 @@ impl Project {
+@@ -320,6 +312,23 @@ impl Project {
      }
  }
  
@@ -84,7 +341,39 @@ index 44b34913a..c35a66926 100644
  fn with(mut args: Value, more: Value) -> Value {
      let more: serde_json::Map<String, Value> = serde_json::from_value(more).unwrap();
      args.as_object_mut().unwrap().extend(more);
-@@ -2739,7 +2743,8 @@ fn model_server(bench: &Bench, key: Option<&str>) -> (Provider, String) {
+@@ -1288,8 +1297,17 @@ impl Bench {
+         );
+     }
+ 
+-    fn until(&mut self, label: &str, mut ready: impl FnMut(&mut Self) -> bool) {
+-        let deadline = Instant::now() + BOUND;
++    fn until(&mut self, label: &str, ready: impl FnMut(&mut Self) -> bool) {
++        self.until_within(BOUND, label, ready);
++    }
++
++    fn until_within(
++        &mut self,
++        bound: Duration,
++        label: &str,
++        mut ready: impl FnMut(&mut Self) -> bool,
++    ) {
++        let deadline = Instant::now() + bound;
+         while !ready(self) {
+             assert!(
+                 Instant::now() < deadline,
+@@ -2722,6 +2740,11 @@ fn model_server(bench: &Bench, key: Option<&str>) -> (Provider, String) {
+         .local_addr()
+         .unwrap()
+         .port();
++    model_server_on(bench, key, port)
++}
++
++/// The same on a given port, as a person's server comes back after a restart.
++fn model_server_on(bench: &Bench, key: Option<&str>, port: u16) -> (Provider, String) {
+     let js = r#"
+       const http = require("node:http");
+       const upstream = new URL(process.env.UPSTREAM);
+@@ -2739,7 +2762,8 @@ fn model_server(bench: &Bench, key: Option<&str>) -> (Provider, String) {
            res.end(JSON.stringify({data: [
              {id: "chosen", context_length: 24000},
              {id: "plain", capabilities: {tools: false}},
@@ -94,7 +383,7 @@ index 44b34913a..c35a66926 100644
            ]}));
            return;
          }
-@@ -2771,6 +2776,79 @@ fn model_server(bench: &Bench, key: Option<&str>) -> (Provider, String) {
+@@ -2771,6 +2795,79 @@ fn model_server(bench: &Bench, key: Option<&str>) -> (Provider, String) {
      (server, format!("http://127.0.0.1:{port}"))
  }
  
@@ -174,14 +463,13 @@ index 44b34913a..c35a66926 100644
  #[test]
  #[ignore = "needs the official OpenCode build and a throwaway keyring; opencode-real.yml runs it"]
  fn only_the_private_server_gets_the_key_and_the_tool_keeps_the_owners_proxy() {
-@@ -2871,6 +2949,61 @@ fn on_own_server(project: &Project, url: &str, model: &str) -> Value {
-     })
- }
+@@ -2873,8 +2970,68 @@ fn on_own_server(project: &Project, url: &str, model: &str) -> Value {
  
-+#[test]
-+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+ #[test]
+ #[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+-fn a_dead_move_target_leaves_the_source_and_resume_keeps_its_server_session() {
 +fn a_preview_continues_only_in_the_same_local_home() {
-+    let mut bench = Bench::start(vec![says("BLUE", "BLUE", FEW), says("GREEN", "GREEN", FEW)]);
+     let mut bench = Bench::start(vec![says("BLUE", "BLUE", FEW), says("GREEN", "GREEN", FEW)]);
 +    let project = bench.project("preview");
 +    let (_server, url) = model_server(&bench, None);
 +    let args = on_own_server(&project, &url, "chosen");
@@ -233,90 +521,107 @@ index 44b34913a..c35a66926 100644
 +    );
 +}
 +
- #[test]
- #[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
- fn a_dead_move_target_leaves_the_source_and_resume_keeps_its_server_session() {
---- a/crates/ade-core/src/agents/opencode/monitor.rs
-+++ b/crates/ade-core/src/agents/opencode/monitor.rs
-@@ -1891,6 +1891,81 @@
-         );
-     }
++#[test]
++#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
++fn a_dead_move_target_leaves_the_source_and_resume_keeps_its_server_session() {
++    let mut bench = Bench::start(vec![
++        says("BLUE", "BLUE", FEW),
++        says("GREEN", "GREEN", FEW),
++        says("AMBER", "AMBER", FEW),
++        says("GOLD", "GOLD", FEW),
++    ]);
+     let project = bench.project("local-resume");
+     let features = [&FEATURES[..], &["account_plan", "window_close"]].concat();
+     let mut owner = Link::open_with(&bench.core.platform, &features).unwrap();
+@@ -2943,20 +3100,51 @@ fn a_dead_move_target_leaves_the_source_and_resume_keeps_its_server_session() {
+     assert!(bench.tab(&project).get("accounts").is_none());
+     assert_eq!(bench.sent()[1]["model"], "chosen");
  
-+    /// `session.retry.scheduled` as OpenCode 2.4.1 and 2.5.1 send it, with made-up texts. The
-+    /// ages of the events, in seconds, are the clock.
-+    #[test]
-+    fn a_local_server_that_takes_no_connection_is_waited_for_and_then_given_up() {
-+        let root = tempfile::tempdir().unwrap();
-+        let endpoint = Endpoint::fixture("http://127.0.0.1:1", root.path().canonicalize().unwrap());
-+        let transport = |message: &str| json!({"type": "provider.transport", "message": message});
-+        let refused = transport("ECONNREFUSED: Unable to connect");
-+        let unknown =
-+            transport("Can't reach nas. Check the network connection. (ENOTFOUND: getaddrinfo)");
-+        let lost = transport("Connection lost while reading the response: ETIMEDOUT");
-+        let busy = json!({"type": "provider.rate-limit", "message": "busy", "status": 429});
-+        let loading = json!({"type": "provider.internal", "message": "loading", "status": 503});
-+        let after = |events: &[(i64, &str, &Value)]| {
-+            let snapshot = Mutex::new(Snapshot {
-+                local: true,
-+                ..Snapshot::default()
-+            });
-+            let mut generation = generation(root.path());
-+            let clock = now();
-+            for (age, kind, error) in events {
-+                receive_event(
-+                    &endpoint,
-+                    "ses_fixture",
-+                    &snapshot,
-+                    0,
-+                    &json!({
-+                        "created": clock - age * 1000, "type": kind,
-+                        "data": {"sessionID": "ses_fixture", "error": error}
-+                    }),
-+                );
-+                snapshot
-+                    .lock()
-+                    .unwrap()
-+                    .apply("ses_fixture", &mut generation, |_| Ok(()))
-+                    .unwrap();
-+            }
-+            let stopped = snapshot.lock().unwrap().local_failure;
-+            (generation.binding.last_error.clone(), stopped)
-+        };
-+        let retry = "session.retry.scheduled";
-+        let waiting = (Some("local_server_retry".to_owned()), None);
-+        let silent = (Some("local_server".to_owned()), Some("local_server"));
-+        let nothing = (None, None);
-+        assert_eq!(after(&[(30, retry, &refused)]), nothing);
-+        assert_eq!(after(&[(61, retry, &refused)]), waiting);
-+        let two_minutes = [(120, retry, &refused), (50, retry, &refused)];
-+        assert_eq!(after(&two_minutes), waiting);
-+        let back = [
-+            two_minutes[0],
-+            two_minutes[1],
-+            (0, "session.text.delta", &Value::Null),
-+        ];
-+        assert_eq!(after(&back), nothing);
-+        assert_eq!(
-+            after(&[(599, retry, &refused), (1, retry, &refused)]),
-+            waiting
++    // The server dies under the agent. The tab says so after a minute, while OpenCode goes on.
++    let after_resume = bench.tab(&project)["generation"].clone();
++    let port: u16 = url.rsplit(':').next().unwrap().parse().unwrap();
+     server.0.kill().unwrap();
+     server.0.wait().unwrap();
+-    bench.types(&project, "Reply again");
+-    bench.types(&project, "\r");
+-    bench.until("the unavailable server leaves the role standing", |bench| {
+-        bench.tab(&project)["state"] == "exited"
+-    });
++    let waits = |bench: &mut Bench, project: &Project, message: &str| {
++        bench.types(project, message);
++        bench.types(project, "\r");
++        bench.until_within(
++            SILENT_SERVER_SAID,
++            "the tab says that the server did not answer",
++            |bench| bench.tab(project)["agent"]["last_error"] == "local_server_retry",
 +        );
-+        assert_eq!(
-+            after(&[(601, retry, &refused), (1, retry, &refused)]),
-+            silent
-+        );
-+        assert_eq!(after(&[(601, retry, &unknown)]), silent);
-+        assert_eq!(
-+            after(&[(700, retry, &busy), (650, retry, &loading)]),
-+            nothing
-+        );
-+        assert_eq!(after(&[(700, retry, &lost)]), nothing);
-+        // A server that answers is there again, whatever it answers.
-+        assert_eq!(
-+            after(&[(120, retry, &refused), (60, retry, &busy)]),
-+            nothing
-+        );
-+    }
++        assert_eq!(bench.state(project), "running");
++    };
++    let typed = Instant::now();
++    waits(&mut bench, &project, "Answer AMBER");
++    thread::sleep(CLIENT_GIVES_UP.saturating_sub(typed.elapsed()));
++    assert_eq!(bench.state(&project), "running");
++    assert_eq!(bench.tab(&project)["generation"], after_resume);
++    assert_eq!(bench.sent().len(), 2, "nothing is sent anywhere else");
 +
-     #[test]
-     fn a_turn_starts_and_ends_by_events_that_name_no_location() {
-         let root = tempfile::tempdir().unwrap();
++    // It is back on its port: the same turn goes on, and the words go away.
++    let (mut server, _) = model_server_on(&bench, None, port);
++    bench.finished(&project, "AMBER", 1);
++    let asked = bench.requests("AMBER")[0]["messages"]
++        .as_array()
++        .unwrap()
++        .iter()
++        .filter(|message| message.to_string().contains("Answer AMBER"))
++        .count();
++    assert_eq!(asked, 1, "the message was not sent again");
++
++    // A stop during a wait leaves the role standing on its server, the message in its session.
++    server.0.kill().unwrap();
++    server.0.wait().unwrap();
++    waits(&mut bench, &project, "Answer VIOLET");
++    bench.stop(&project);
+     let stopped = bench.tab(&project);
+     assert_eq!(stopped["agent"]["last_error"], "local_server", "{stopped}");
+     assert_eq!(stopped["agent"]["limit"], Value::Null);
+     assert!(stopped.get("accounts").is_none());
+     assert_eq!(
+         bench.sent().len(),
+-        2,
++        3,
+         "no fallback request on the plan's account"
+     );
+     let resume = bench.resume_args(&project, "Try once more", json!({}));
+@@ -2968,6 +3156,15 @@ fn a_dead_move_target_leaves_the_source_and_resume_keeps_its_server_session() {
+         "{refused}"
+     );
+     assert_eq!(bench.tab(&project)["generation"], stopped["generation"]);
++
++    let _server = model_server_on(&bench, None, port);
++    bench.resume(&project, "Answer GOLD", json!({}));
++    bench.finished(&project, "GOLD", 1);
++    let request = &bench.requests("GOLD")[0];
++    assert!(
++        request["messages"].to_string().contains("Answer VIOLET"),
++        "the message of the stopped turn is in the session: {request}"
++    );
+ }
+ 
+ #[test]
+diff --git a/crates/ade-core/tests/opencode_v2.rs b/crates/ade-core/tests/opencode_v2.rs
+index 95f429c..d21a64a 100644
+--- a/crates/ade-core/tests/opencode_v2.rs
++++ b/crates/ade-core/tests/opencode_v2.rs
+@@ -42,3 +42,13 @@ fn shell_hook_restores_default_and_explicit_owner_configuration_for_nested_tools
+         assert!(status.success(), "tool environment at {pin} ({config})");
+     }
+ }
++
++#[test]
++fn a_persons_server_that_takes_no_connection_holds_the_clients_next_try() {
++    use std::{path::Path, process::Command};
++
++    let script =
++        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/opencode/v2/retry-hold.mjs");
++    let status = Command::new("node").arg(&script).status().unwrap();
++    assert!(status.success(), "the plugin's hook on retries");
++}

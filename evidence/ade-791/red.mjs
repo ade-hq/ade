@@ -222,6 +222,20 @@ function review() {
     const at = output.indexOf("panicked at");
     if (at >= 0) console.log(output.slice(at, at + 1500));
   }
+  // Mend (f): with a dead server the unmended tab never says that it did not
+  // answer, and the client gives up on its own.
+  const waited = run(
+    process.env.CASES,
+    ["--ignored", "--nocapture", "--exact", move],
+    "retry",
+  );
+  const said = "timed out waiting: the tab says that the server did not answer";
+  if (waited.status !== 0 && waited.output.includes(said))
+    console.log("EXPECTED RED retry " + move);
+  else {
+    console.log(waited.output);
+    failed.push("retry");
+  }
   // Mend (d) rests on the client sending the name on as it is: the same case
   // with the filter of a leading slash taken out, which has to pass.
   const before = read(local);

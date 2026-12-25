@@ -130,21 +130,33 @@ jobs:
           [[ -x $cases ]]
           echo "CASES=$cases" >> "$GITHUB_ENV"
 
-      - name: The core case of the two-step wait on an unmended monitor
+      - name: The core cases and the plugin's hook on the unmended product
         run: |
-          case=agents::opencode::monitor::tests::a_local_server_that_takes_no_connection_is_waited_for_and_then_given_up
-          file=src/agents/opencode/monitor.rs
-          line=$(grep -nF 'assert_eq!(after(&[(61, retry, &refused)]), waiting);' "crates/ade-core/$file" | cut -d: -f1)
-          set +e
-          out=$(cargo test --locked -p ade-core --features test-loopback --lib -- --exact "$case" 2>&1)
-          status=$?
-          set -e
-          echo "$out" | tail -40
-          [[ $status != 0 ]] && grep -q "$file:$line:" <<< "$out" || {
-            echo "::error title=Not the expected red::$case at line $line, exit $status"
-            exit 1
+          failed=0
+          # red <name> <file whose line panics> <text of that line> <cargo arguments...>
+          red() {
+            local name=$1 file=$2 needle=$3 line out status
+            shift 3
+            line=$(grep -nF "$needle" "crates/ade-core/$file" | head -1 | cut -d: -f1)
+            set +e
+            out=$(cargo test --locked -p ade-core --features test-loopback "$@" 2>&1)
+            status=$?
+            set -e
+            echo "$out" | tail -30
+            if [[ $status != 0 && -n $line ]] && grep -q "$(basename "$file"):$line:" <<< "$out"; then
+              echo "EXPECTED RED $name $file:$line"
+            else
+              echo "::error title=Not the expected red::$name at $file:$line, exit $status"
+              failed=1
+            fi
           }
-          echo "EXPECTED RED $case $file:$line"
+          red monitor src/agents/opencode/monitor.rs 'assert_eq!(after(&[(61, retry, &refused)]), waiting);' \
+            --lib -- --exact agents::opencode::monitor::tests::a_local_server_that_takes_no_connection_is_waited_for_and_then_given_up
+          red failed-move src/pty/lifecycle/handovers.rs 'assert_eq!(failure.reason.as_deref(), Some("local_server"));' \
+            --lib -- --exact pty::lifecycle::handovers::tests::a_failed_move_to_a_persons_server_keeps_its_cause
+          red plugin tests/fixtures/opencode/v2/retry-hold.mjs 'assert.equal(registered.name, "retry");' \
+            --test opencode_v2 -- --exact a_persons_server_that_takes_no_connection_holds_the_clients_next_try
+          exit $failed
 
       # 2.5.1 can keep a request from --auto by an organization's policy, which it reads from here.
       - name: Install the policy of a made-up organization
