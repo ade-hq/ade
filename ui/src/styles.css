@@ -1384,3 +1384,8 @@ button.creation-item {
   line-height: 1.25rem;
   overflow-wrap: anywhere;
 }
+
+/* PROBE, never merged: the state always on its own line. */
+.project-item-agent {
+  flex-basis: 100%;
+}
