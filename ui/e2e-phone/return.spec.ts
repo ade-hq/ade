@@ -110,6 +110,18 @@ test("the rounds of a return after the relay closed the socket", async ({
         this.addEventListener("close", () => mark("gone", socket));
       }
     };
+    // Drawn as text, so that what is on the screen can be read.
+    Reflect.set(globalThis, "ADE_RENDERER", "dom");
+    let newest = "";
+    setInterval(() => {
+      const text = document.querySelector(".terminal-screen .xterm-rows");
+      const last = text?.textContent.match(/\d{10}\.\d{9}/g)?.at(-1) ?? "";
+      if (last > newest) {
+        newest = last;
+        // How old the newest line is when it is first seen on the screen.
+        mark(`drawn ${String(Date.now() - Number(last) * 1_000)}`);
+      }
+    }, 50);
     let shown = false;
     new MutationObserver(() => {
       const now = !!document.querySelector(".core-status[data-core]");
@@ -126,9 +138,9 @@ test("the rounds of a return after the relay closed the socket", async ({
     "attached",
   );
   await terminals.locator("textarea.xterm-helper-textarea").focus();
-  await page.keyboard.type("while sleep 0.25; do date +%T.%N; done");
+  await page.keyboard.type("while sleep 0.25; do date +%s.%N; done");
   await page.keyboard.press("Enter");
-  await page.waitForTimeout(3_000);
+  await page.waitForTimeout(4_000);
 
   // When the relay's side closes the socket, and the round trip of the new way.
   const rounds = [100, 300, 100, 300, 100, 300].flatMap((trip) => [
@@ -163,6 +175,27 @@ test("the rounds of a return after the relay closed the socket", async ({
       of(socket, "close()") ?? Number.POSITIVE_INFINITY,
       of(socket, "gone") ?? Number.POSITIVE_INFINITY,
     );
+  /** How often something happened, the longest time without it, and the last. */
+  const quiet = (what: "heard" | "drawn", since: number, until: number) => {
+    const seen = marks.filter(
+      (mark) =>
+        mark.what.startsWith(what) && mark.at >= since && mark.at < until,
+    );
+    const longest = Math.max(
+      ...[...seen.map(({ at }) => at), until].map(
+        (at, index) => at - (seen[index - 1]?.at ?? since),
+      ),
+    );
+    const age = what === "drawn" ? seen.at(-1)?.what.split(" ")[1] : undefined;
+    return {
+      longest,
+      text: `${what} ${String(seen.length)}, ${(seen.length / ((until - since) / 1000)).toFixed(1)} a second, longest pause ${(longest / 1000).toFixed(2)}${age === undefined ? "" : `, last line ${Number(age).toFixed(0)} ms old when drawn`}`,
+    };
+  };
+  const cutFirst = starts[0] ?? end;
+  say(
+    `CONTROL, 3 s before the first cut: ${quiet("heard", cutFirst - 3_000, cutFirst).text}; ${quiet("drawn", cutFirst - 3_000, cutFirst).text}`,
+  );
   let redials = 0;
   let beside = 0;
   let silences = 0;
@@ -179,27 +212,53 @@ test("the rounds of a return after the relay closed the socket", async ({
     const sockets = inside.filter(({ what }) => what === "opened");
     redials += sockets.length - 1;
     beside += sockets.filter(({ socket }) => ended(socket) > up).length - 1;
-    const heard = inside
-      .filter(({ at, what }) => what === "heard" && at >= up)
-      .map(({ at }) => at);
-    const gaps = [...heard, until].map((at, index) => ({
-      from: heard[index - 1] ?? up,
-      long: at - (heard[index - 1] ?? up),
-    }));
-    const long = gaps.filter((gap) => gap.long > 700);
-    silences += long.length;
+    const heard = quiet("heard", up, until);
+    const drawn = quiet("drawn", up, until);
+    if (heard.longest > 1_000 || drawn.longest > 1_000) silences += 1;
     say(
       `${name}: new up ${seconds(up, from)}; sockets ${sockets
         .map(({ at, socket }) => {
           const over = ended(socket);
-          return `${String(socket)} from ${((at - from) / 1000).toFixed(2)} to ${over < until ? ((over - from) / 1000).toFixed(2) : "the end"}`;
+          const how = of(socket, "close()") === over ? "closed" : "LOST";
+          return `${String(socket)} from ${((at - from) / 1000).toFixed(2)} ${over < until ? `${how} ${((over - from) / 1000).toFixed(2)}` : "to the end"}`;
         })
-        .join(
-          ", ",
-        )}; heard ${String(heard.length)}, longest silence ${(Math.max(...gaps.map((gap) => gap.long)) / 1000).toFixed(1)}; over 0.7 s: ${long.map((gap) => `${(gap.long / 1000).toFixed(1)} from ${seconds(gap.from, from)}`).join(", ") || "never"}`,
+        .join(", ")}; ${heard.text}; ${drawn.text}`,
     );
   }
   say(
-    `IN ALL ${String(returned.length)} returns: ${String(redials)} further sockets, ${String(beside)} still held once the new connection was up, ${String(silences)} silences over 0.7 s`,
+    `IN ALL ${String(returned.length)} returns: ${String(redials)} further sockets, ${String(beside)} still held once the new connection was up, ${String(silences)} rounds with a silence over 1 s`,
   );
+});
+
+test("pictures of the terminal as a phone draws it", async ({
+  page,
+  request,
+  browserName,
+}, info) => {
+  await phone(page, request, 100);
+  await page.getByRole("tab", { name: "Terminals" }).click();
+  const terminals = page.locator(".project-terminals");
+  await terminals.getByRole("button", { name: "New terminal" }).click();
+  const screen = terminals.locator(".terminal-screen");
+  await expect(screen).toHaveAttribute("data-attachment", "attached");
+  await terminals.locator("textarea.xterm-helper-textarea").focus();
+  await page.keyboard.type("while sleep 0.25; do date +%s.%N; done");
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(2_000);
+  const picture = async (name: string) => {
+    await page.screenshot({
+      path: info.outputPath(`${browserName}-${which}-${name}.png`),
+    });
+    console.log(
+      `ADE-676 ${browserName} ${which} picture ${name} at ${(Date.now() / 1000).toFixed(1)}`,
+    );
+  };
+  await picture("1-before");
+  await hide(page);
+  await link(request, "cut=closed");
+  await show(page);
+  await page.waitForTimeout(3_000);
+  await picture("2-after");
+  await page.waitForTimeout(3_000);
+  await picture("3-later");
 });

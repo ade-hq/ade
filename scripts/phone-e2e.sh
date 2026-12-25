@@ -42,6 +42,8 @@ measure() {
   cp -r ".tmp/phone-site-$2" "$site"
   printf %s "$2" > .tmp/probe-page
   node ui/e2e-phone/run.mjs "$fixture" "$1" "$build" "$core" return
+  mkdir -p artifacts/phone/pictures
+  find artifacts/phone/return -name '*.png' -exec cp {} artifacts/phone/pictures/ \;
 }
 measure chromium before
 measure chromium after
