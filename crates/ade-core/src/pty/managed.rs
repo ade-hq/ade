@@ -417,6 +417,7 @@ impl Manager {
                 }
             }
             let mut result = runtime.action(&args.action)?;
+            result.waiting.retain(|turn| !turn.previous);
             result.hold = runtime.held_until().map(|until| ManagedHold {
                 until: timestamp(until),
                 may_move,

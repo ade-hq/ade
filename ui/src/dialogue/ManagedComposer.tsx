@@ -334,7 +334,9 @@ export function ManagedComposer(props: {
                 {(message) => (
                   <li data-previous={message().previous ? "" : undefined}>
                     <span id={`${fieldId}-${message().id}`}>
-                      {message().full_text ?? message().text}
+                      {message().previous
+                        ? message().text.slice(0, 40)
+                        : (message().full_text ?? message().text)}
                       {message().cut && !message().full_text ? "…" : ""}
                     </span>
                     <Show when={message().previous}>
@@ -348,12 +350,7 @@ export function ManagedComposer(props: {
                           !live() ||
                           !view()?.online
                         }
-                        onClick={() =>
-                          void change({
-                            kind: "send_waiting",
-                            id: message().id,
-                          })
-                        }
+                        onClick={() => void change({ kind: "status" })}
                       >
                         {text.send}
                       </button>

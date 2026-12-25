@@ -41,7 +41,6 @@ function clock(at: string | undefined): string {
     : date.toLocaleTimeString(language(), {
         hour: "2-digit",
         minute: "2-digit",
-        hourCycle: "h23",
       });
 }
 

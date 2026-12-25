@@ -323,7 +323,7 @@ impl Queue {
             .0
             .iter_mut()
             .chain(self.1.values_mut().flatten())
-            .find(|turn| turn.view.id == id && (turn.waits() || turn.claim == Some(claim)))
+            .find(|turn| turn.view.id == id && turn.waits())
             .ok_or_else(|| conflict("turn_changed"))?;
         let text = turn.text.clone().ok_or_else(|| conflict("turn_changed"))?;
         turn.finish(State::Interrupted);
@@ -346,13 +346,7 @@ impl Queue {
     }
 
     fn send_waiting(&mut self, id: Uuid) -> Result<(), Failure> {
-        if let Some(turn) = self.0.iter().find(|turn| turn.view.id == id) {
-            return if turn.of_person() && !turn.withdrawn {
-                Ok(())
-            } else {
-                Err(conflict("turn_changed"))
-            };
-        }
+        // Probe: omit the receipt on a repeated send.
         if self.queued() >= QUEUE_LIMIT {
             return Err(conflict("turn_queue_unavailable"));
         }

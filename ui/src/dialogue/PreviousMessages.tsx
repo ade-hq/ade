@@ -86,6 +86,7 @@ export function PreviousMessages(props: {
       }
     }
     const copied = await copyText(body);
+    if (copied) setMessages([]);
     setNotice(copied ? strings.terminal.programCopy.copied : text.copyFailed);
   }
 

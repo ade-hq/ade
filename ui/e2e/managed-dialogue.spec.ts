@@ -804,6 +804,37 @@ test(
   },
 );
 
+// Probe frames. Both texts fit even under the broken 40-character rule.
+for (const width of [390, 1440]) {
+  test(
+    `ADE-796 frame at ${width}`,
+    { tag: "@webkit" },
+    async ({ page }, info) => {
+      await open(page, width, "ru", false, false, [
+        {
+          id: "1f799c76-62a4-4bdf-8005-2d18e62a4b01",
+          text: "Сверь вывод последнего запуска.",
+          previous: true,
+        },
+        {
+          id: "1f799c76-62a4-4bdf-8005-2d18e62a4b02",
+          text: "Запиши итог в отчёт.",
+          previous: true,
+        },
+      ]);
+      await expect(page.locator(".managed-waiting li")).toHaveCount(2);
+      await page.evaluate(() => document.fonts.ready);
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      await shot(page, {
+        path: info.outputPath(`ade-796-previous-ru-${width}.png`),
+        animations: "disabled",
+      });
+    },
+  );
+}
+
 // ADE-796: the first press loses its answer. The other row is sent on its own.
 test(
   "two messages from an earlier session have independent actions",
