@@ -153,6 +153,8 @@ function RowMetadata(props: {
   brief?: boolean;
   /** A staged build of this row is the engine's first installation. */
   first?: boolean;
+  /** Core refused the row's last start and the row is as it was then. */
+  refused?: boolean;
 }) {
   const firstBuild = () => props.first && props.row.install === "staged";
   // After a press that failed, also one refused before the server existed, the
@@ -160,7 +162,9 @@ function RowMetadata(props: {
   const failedStart = () =>
     firstBuild() &&
     !props.row.transition &&
-    (Boolean(props.row.failure) || props.row.process === "failed");
+    (props.refused === true ||
+      Boolean(props.row.failure) ||
+      props.row.process === "failed");
   const updateFailed = () =>
     updateWaits(props.row) ||
     (props.row.install === "staged" &&
@@ -263,7 +267,18 @@ function EngineItem(props: {
   first?: boolean;
   /** Why the press in the row `control` started nothing. */
   refusal?: (control: string) => JSX.Element;
+  /** Whether core refused the last press in the row `control`. */
+  refused?: (control: string) => boolean;
 }) {
+  // The state of the row when its last command was a start (local-engines.md
+  // 11.6). Each poll brings a new row object, so the state is compared.
+  const state = () => {
+    const { install, process, version, failure } = props.row;
+    return JSON.stringify([install, process, version, failure]);
+  };
+  const [startedFrom, setStartedFrom] = createSignal<string>();
+  const startRefused = () =>
+    startedFrom() === state() && props.refused?.(rowId(props.row)) === true;
   const offer = () => engineOffer(props.row);
   // The retry takes the path of Run, with the same model.
   const retry = () => (updateWaits(props.row) ? offer().run : null);
@@ -284,11 +299,12 @@ function EngineItem(props: {
       : null);
   const command = (next: EngineCommand) => {
     const { engine, backend } = props.row;
-    if ((engine === "strata" || engine === "vllm") && backend)
-      props.act?.(
-        { action: "engine", engine, backend, command: next },
-        rowId(props.row),
-      );
+    if (!((engine === "strata" || engine === "vllm") && backend)) return;
+    setStartedFrom(next.kind === "start" ? state() : undefined);
+    props.act?.(
+      { action: "engine", engine, backend, command: next },
+      rowId(props.row),
+    );
   };
   // A CPU run is a separate launch with no devices (local-engines.md 1.3);
   // a run on the card uses the saved placement.
@@ -329,7 +345,11 @@ function EngineItem(props: {
           </strong>
           {/* A row without a build shows only its refusal (ADE-24). */}
           <Show when={props.row.backend !== null}>
-            <RowMetadata row={props.row} first={props.first} />
+            <RowMetadata
+              row={props.row}
+              first={props.first}
+              refused={startRefused()}
+            />
             <RowLabels row={props.row} />
           </Show>
         </div>
@@ -498,6 +518,7 @@ export function Engines(props: {
   pending: boolean;
   act: (action: Action, control: string) => void;
   refusal: (control: string) => JSX.Element;
+  refused: (control: string) => boolean;
   size: (bytes: number) => string;
 }) {
   const rows = () => servingRows(props.rows);
@@ -517,6 +538,7 @@ export function Engines(props: {
                 pending={props.pending}
                 act={props.act}
                 refusal={props.refusal}
+                refused={props.refused}
                 first={firstInstall(row(), props.rows)}
               />
             )}

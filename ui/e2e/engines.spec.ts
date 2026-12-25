@@ -283,6 +283,8 @@ function bridge(
   setup: FixtureBuild & {
     reviewedCatalogue: typeof reviewedCatalogue;
     scenarios: typeof scenarios;
+    /** Core answers every start of an engine with an error. */
+    refuseStart?: boolean;
   },
 ) {
   const epoch = "01a254bc-f780-7000-8000-5eed00000000";
@@ -494,7 +496,12 @@ function bridge(
                 grants: [{ ops: ["*"], scope: { kind: "all" } }],
               });
             } else if (frame.t === "req") {
-              const handler = handlers[frame.op];
+              const handler =
+                setup.refuseStart &&
+                frame.args.action === "engine" &&
+                frame.args.command.kind === "start"
+                  ? undefined
+                  : handlers[frame.op];
               send(
                 handler
                   ? {
@@ -1126,6 +1133,61 @@ test(
       await expect(
         target.getByRole("button", { name: "Попробовать новую версию" }),
       ).toHaveCount(0);
+  },
+);
+
+test(
+  "a first start that core refuses reads as failed until the next press (ADE-814)",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const engines = linuxRows().map((item) => {
+      if (item.engine === "strata" || item.engine === "vllm")
+        return { ...item, cpu_fallback: false, install: "staged" as const };
+      // A running server keeps the page polling.
+      if (item.engine === "ollama")
+        return { ...item, process: "running" as const };
+      return item;
+    });
+    await addCoreBridge(page, bridge, {
+      reviewedCatalogue,
+      scenarios: { ...scenarios, linux: { ...scenarios.linux, engines } },
+      refuseStart: true,
+    });
+    await page.setViewportSize(sizes[0]);
+    const body = await visit(page, "linux");
+    const block = body.getByRole("region", {
+      name: words.ru.title,
+      exact: true,
+    });
+    const strata = engineRow(block, "Strata");
+    const vllm = engineRow(block, "vLLM");
+    const ready = "Готов к запуску";
+    const failed = "Не запустился";
+    await expect(strata.locator("[data-install]")).toHaveText(ready);
+    await strata
+      .getByRole("button", { name: words.ru.runGpu, exact: true })
+      .click();
+    await expect(strata.locator("[data-process]")).toHaveText(failed);
+    await expect(strata.locator("[data-install]")).toHaveCount(0);
+    await expect(strata.getByRole("alert")).toHaveCount(1);
+    // A poll brings the same row anew, and the word stays.
+    const reads = () =>
+      page.evaluate(
+        () =>
+          (window as unknown as { adeEngineReads: { count: number } })
+            .adeEngineReads.count,
+      );
+    const before = await reads();
+    await expect.poll(reads).toBeGreaterThan(before + 1);
+    await expect(strata.locator("[data-process]")).toHaveText(failed);
+    await expect(strata.locator("[data-install]")).toHaveCount(0);
+    // The next press takes it back.
+    await vllm
+      .getByRole("button", { name: words.ru.runGpu, exact: true })
+      .click();
+    await expect(vllm.locator("[data-process]")).toHaveText(failed);
+    await expect(strata.locator("[data-install]")).toHaveText(ready);
+    await expect(strata.getByText(failed, { exact: true })).toHaveCount(0);
   },
 );
 
