@@ -1,7 +1,10 @@
 //! `usage.spend` and `usage.models` (usage.md 3, 4): sums over the ledger, price equivalents
 //! and coverage.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+};
 
 use chrono::{DateTime, Datelike, Months, NaiveDate, Utc};
 
@@ -201,7 +204,7 @@ impl<'a> LocalRows<'a> {
                 sessions: acc.sessions.len() as u64,
             })
             .collect();
-        rows.sort_by(|a, b| b.counted_tokens.cmp(&a.counted_tokens));
+        rows.sort_by_key(|row| Reverse(row.counted_tokens));
         rows
     }
 }
