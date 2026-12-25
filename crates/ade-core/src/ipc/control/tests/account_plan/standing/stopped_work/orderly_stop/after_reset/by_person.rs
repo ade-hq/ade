@@ -1,5 +1,6 @@
 //! What whoever gave out the work hears when a person stops the agent, starts it again or removes it
 //! (docs/contracts/tasks.md 2.4). The person knows what they did and gets no notice of it.
+use super::super::super::super::restart::ended as end_reason;
 use super::*;
 
 /// The one line about a person's start.
@@ -98,10 +99,13 @@ async fn a_start_that_fails_leaves_the_persons_stop_as_it_was_told() {
     let (mut role, work) = team.works("worker").await;
     stopped(&mut team.owner, &role).await;
     let (record, notice) = stopped_by_person(&team.core, &role, &work, false);
-    // Where the next generation keeps its settings.
+    // Where the next generation keeps its settings. The tab's folder went with the stopped one.
     let state = team.core.service().platform.paths.dirs().state.clone();
-    let terminal = role.terminal["id"].as_str().unwrap().to_owned();
-    fs::write(state.join("agents").join(terminal).join("2"), "taken").unwrap();
+    let folder = state
+        .join("agents")
+        .join(role.terminal["id"].as_str().unwrap());
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("2"), "taken").unwrap();
     let room = (2, now() + 300 * MINUTE);
     five_hour(&team.core, &team.pair.first, room, now());
     let args = json!({"role_id": role.id, "expect_generation": 1, "session": "resume",
@@ -112,6 +116,8 @@ async fn a_start_that_fails_leaves_the_persons_stop_as_it_was_told() {
         .await;
     assert_eq!(refused["ok"], false, "{refused}");
     assert_no_launch(&team.core);
+    let reason = end_reason(&team.core, &role, 2);
+    assert_eq!(reason.as_deref(), Some("spawn_failed"), "{refused}");
     role.terminal["generation"] = json!(2);
     assert!(ended_at(&team.core, &role.terminal).is_some());
     for _ in 0..2 {
@@ -208,9 +214,6 @@ async fn a_boss_with_a_worker(team: &mut Team) -> (Client, Value, Launch, Work) 
         .await;
     let mut giver = Lead::of(&team.core, &project, &seat, &launch).await;
     let (mut boss, _) = team.core.capability(&launch).await;
-    // A lead's start on an account needs the owner's consent.
-    let consent = json!({"project_id": project, "account_id": pair.first.id, "allowed": true});
-    ok(&team.owner.req("control.overage.set", consent).await);
     let (started, launch) = team
         .core
         .launch(&mut boss, &project, &pair.first.id, "worker", "worker")
