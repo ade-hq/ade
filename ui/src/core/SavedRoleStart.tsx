@@ -126,7 +126,8 @@ export function SavedRoleStart(props: {
       .filter((account) => account.client === props.role.client) ?? [];
   const offerChoice = () =>
     accountChoice() ||
-    (problem()?.need !== "install" &&
+    (!launch.naming() &&
+      problem()?.need !== "install" &&
       accountsHere().length >
         (problem() || (launch.planned() && !launch.account()) ? 0 : 1));
   function close() {

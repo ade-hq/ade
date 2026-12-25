@@ -202,8 +202,10 @@ export function roleDetail(
 ): string {
   const line = [
     strings.accounts.clients[role.client],
-    modelName(role.model ?? "") || text.modelDefault,
-    accountName(accounts, role.account_id),
+    modelName(role.model ?? "") || text.write.modelDefault,
+    role.account_id
+      ? accountName(accounts, role.account_id)
+      : text.write.accountAtStart,
     ...(role.start === "later"
       ? [text.waits]
       : showStart

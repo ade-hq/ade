@@ -3727,7 +3727,7 @@
         role &&
         !lines.some(
           (line) =>
-            line.startsWith("Роль «Дизайн»:") &&
+            line.startsWith("Дизайн:") &&
             line.includes("постоянная: согласования с вами; с первым заданием"),
         )
       )

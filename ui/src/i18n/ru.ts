@@ -4230,7 +4230,10 @@ export const ru: typeof en = {
         register: "Добавит проект в список",
         registerFolder: (path: string) =>
           `Добавит папку ${path} в список, ничего в ней не меняя`,
-        role: (title: string, detail: string) => `Роль «${title}»: ${detail}`,
+        role: (title: string, detail: string) => `${title}: ${detail}`,
+        /** What the plan's line says where the person chose nothing. */
+        modelDefault: "модель по умолчанию",
+        accountAtStart: "аккаунт выберем при запуске",
         start: (title: string) => `Запустит «${title}»`,
       },
       done: "сделано",
@@ -4265,7 +4268,7 @@ export const ru: typeof en = {
       } as Record<string, string>,
       itemState: {
         pending: "ждёт",
-        done: "записана",
+        done: "создан, не запущен",
         kept: "осталась",
         started: "запущен",
         started_lost: "запуск прервался",

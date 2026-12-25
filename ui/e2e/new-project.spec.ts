@@ -2392,12 +2392,10 @@ for (const width of [320, 390, 1440]) {
     ).toBeVisible();
     await expect(
       box.getByText(
-        /Роль «ПМ»: Claude Code, по умолчанию, Рабочий, запустится сразу/,
+        /ПМ: Claude Code, модель по умолчанию, Рабочий, запустится сразу/,
       ),
     ).toBeVisible();
-    await expect(
-      box.getByText(/Роль «Разработка»: .*ждёт запуска/),
-    ).toBeVisible();
+    await expect(box.getByText(/Разработка: .*ждёт запуска/)).toBeVisible();
     await capture(page, info, "4-plan");
     await box.getByRole("button", { name: "Да, создать", exact: true }).click();
     await expect(
@@ -2446,7 +2444,7 @@ test("a failed start, another account and the plan approved again", async ({
   await expect(picker).toBeFocused();
   await picker.click();
   await page.getByRole("option", { name: /Запасной/ }).click();
-  await expect(box.getByText(/Роль «ПМ»: .*Запасной/)).toBeVisible();
+  await expect(box.getByText(/ПМ: .*Запасной/)).toBeVisible();
   await expect(box.getByText("сделано").first()).toBeVisible();
   await capture(page, info, "start-choose");
   await box.getByRole("button", { name: "Да, запустить", exact: true }).click();
@@ -2591,7 +2589,7 @@ test("one agent instead of a team", async ({ page }, info) => {
   const box = wizard(page);
   await expect(
     box.getByText(
-      /Роль «Агент»: Claude Code, по умолчанию, Рабочий, запустится сразу/,
+      /Агент: Claude Code, модель по умолчанию, Рабочий, запустится сразу/,
     ),
   ).toBeVisible();
   await expect(box.getByText(/Разработка/)).toHaveCount(0);
@@ -2839,8 +2837,8 @@ test("roles named in another script or by a device name get keys the core takes"
     ).toBeVisible();
   }
   await next(page);
-  await expect(box.getByText(/^Роль «Aux»: /)).toBeVisible();
-  await expect(box.getByText(/^Роль «Σχέδιο»: /)).toBeVisible();
+  await expect(box.getByText(/^Aux: /)).toBeVisible();
+  await expect(box.getByText(/^Σχέδιο: /)).toBeVisible();
   await expect(box.locator(".wizard-problems")).toHaveCount(0);
   await box.getByRole("button", { name: "Да, создать", exact: true }).click();
   await teamCreated(page);
@@ -3007,7 +3005,7 @@ for (const width of [390, 1440]) {
     await next(page);
     await expect(
       box.getByText(
-        "Роль «Дизайн»: Claude Code, по умолчанию, по порядку запуска, ждёт запуска; постоянная: согласования с вами; с первым заданием",
+        "Дизайн: Claude Code, модель по умолчанию, аккаунт выберем при запуске, ждёт запуска; постоянная: согласования с вами; с первым заданием",
       ),
     ).toBeVisible();
     await capture(page, info, "role-plan");
@@ -3105,7 +3103,7 @@ test("the keyboard alone creates a project", async ({ page }, info) => {
   await tabTo(page, box.getByRole("button", { name: "Далее", exact: true }));
   await page.keyboard.press("Enter");
   await expect(
-    box.getByText(/Роль «ПМ»: Claude Code, Claude Opus, Рабочий/),
+    box.getByText(/ПМ: Claude Code, Claude Opus, Рабочий/),
   ).toBeVisible();
   const yes = box.getByRole("button", { name: "Да, создать", exact: true });
   await expect(yes).toBeEnabled();
@@ -3144,7 +3142,7 @@ const roleWords = {
     introduction: "Вводная",
     reviewer: "Ревьюер",
     worker: "Исполнитель",
-    designLine: "Роль «Дизайн»",
+    designLine: "Дизайн:",
     model: "Модель",
     task: "Первое задание",
     withTask: "с первым заданием",
@@ -3173,7 +3171,7 @@ const roleWords = {
     introduction: "Introduction",
     reviewer: "Reviewer",
     worker: "Worker",
-    designLine: "Role “Design”",
+    designLine: "Design:",
     model: "Model",
     task: "First assignment",
     withTask: "with a first task",
@@ -3278,10 +3276,10 @@ test("each kind of role gets its introduction, seen before the start", async ({
   await button(words.confirm).click();
   await button(words.next).click();
   for (const [line, text] of [
-    [/^Роль «ПМ»/, texts.pm],
-    [/^Роль «Разработка»/, texts.lead],
-    [/^Роль «Дизайн»/, texts.worker],
-    [/^Роль «Проверка»/, texts.reviewer],
+    [/^ПМ:/, texts.pm],
+    [/^Разработка:/, texts.lead],
+    [/^Дизайн:/, texts.worker],
+    [/^Проверка:/, texts.reviewer],
   ] as const) {
     const planned = plannedTask(box, line);
     await planned.locator("summary").click();
@@ -3345,7 +3343,7 @@ test("a changed first message is sent as it is and an emptied one is not sent", 
   await button(words.next).click();
   const lead = box
     .locator(".wizard-writes li")
-    .filter({ hasText: /^Роль «Разработка»/ });
+    .filter({ hasText: /^Разработка:/ });
   await expect(lead).toBeVisible();
   await expect(lead).not.toContainText(words.withTask);
   await expect(lead.locator(".wizard-first-task")).toHaveCount(0);
@@ -3382,8 +3380,8 @@ for (const [name, empty] of [
     await expect(task("pm")).toHaveValue(empty);
     await button(words.next).click();
     // The lead's text is on the plan, the PM's is not.
-    await expect(plannedTask(box, /^Роль «Разработка»/)).toHaveCount(1);
-    await expect(plannedTask(box, /^Роль «ПМ»/)).toHaveCount(0);
+    await expect(plannedTask(box, /^Разработка:/)).toHaveCount(1);
+    await expect(plannedTask(box, /^ПМ:/)).toHaveCount(0);
     await button(words.create).click();
     await teamCreated(page);
     const [create] = await sent(page, "project.create");
@@ -3441,7 +3439,7 @@ test("a core without role control introduces no role, and the person's text stil
   await task("pm").fill("Осмотри проект и жди");
   await expect(task("pm")).toHaveAccessibleDescription(words.usesLimit);
   await button(words.next).click();
-  await expect(plannedTask(box, /^Роль «ПМ»/)).toHaveCount(1);
+  await expect(plannedTask(box, /^ПМ:/)).toHaveCount(1);
   await expect(box.locator(".wizard-first-task")).toHaveCount(1);
   await button(words.create).click();
   await teamCreated(page);
@@ -3482,9 +3480,9 @@ test("a dropped connection on the way to the plan leaves the introductions as th
   await comeBack();
   await expect(task("pm")).toHaveValue(texts.pm);
   await button(words.next).click();
-  await expect(plannedTask(box, /^Роль «ПМ»/)).toHaveCount(1);
+  await expect(plannedTask(box, /^ПМ:/)).toHaveCount(1);
   await comeBack();
-  const planned = plannedTask(box, /^Роль «ПМ»/).locator("p");
+  const planned = plannedTask(box, /^ПМ:/).locator("p");
   await expect(planned).toHaveCount(1);
   expect(await planned.textContent()).toBe(texts.pm);
   await button(words.create).click();
@@ -3738,7 +3736,7 @@ const agentWords = {
     single: /^Один агент/,
     team: /^Команда/,
     agent: "Агент",
-    line: "Роль «Агент»",
+    line: "Агент:",
     field: "Вводная для агента",
     client: "CLI агента",
     overview: "Обзор",
@@ -3751,7 +3749,7 @@ const agentWords = {
     single: /^One agent/,
     team: /^Team/,
     agent: "Agent",
-    line: "Role “Agent”",
+    line: "Agent:",
     field: "Introduction for the agent",
     client: "Agent CLI",
     overview: "Overview",
@@ -3946,7 +3944,7 @@ test("a team chosen after the single agent leaves its introduction behind", asyn
   await box.getByRole("radio", { name: own.team }).check();
   await expect(field).toHaveCount(0);
   await button(words.next).click();
-  await expect(plannedTask(box, /^Роль «ПМ»/)).toHaveCount(1);
+  await expect(plannedTask(box, /^ПМ:/)).toHaveCount(1);
   await button(words.create).click();
   await teamCreated(page);
   const roles = await createdRoles(page);

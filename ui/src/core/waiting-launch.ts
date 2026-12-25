@@ -1,6 +1,6 @@
 // What a press on a role that waits for its first start would start, in a project with a plan
 // (accounts.md 3.4). Its row in the project's list and in the common one say the same.
-import { createSignal } from "solid-js";
+import { createEffect, createSignal, onSettled } from "solid-js";
 import { usePlanMode } from "../accounts/AccountPlanStatus";
 import type { Common_AdapterRole } from "../ipc/wire.generated";
 import type { Hold } from "../shell/press";
@@ -55,8 +55,10 @@ export function createWaitingLaunch(
   controls: ProjectTerminalActions,
   role: () => Common_AdapterRole,
   hold: Hold,
-  keepClient = false,
+  keepClient: boolean | (() => boolean) = false,
 ) {
+  const keeps = () =>
+    typeof keepClient === "function" ? keepClient() : keepClient;
   const [asked, setAsked] = createSignal(0);
   const planMode = usePlanMode({
     actions: controls.accounts,
@@ -71,7 +73,7 @@ export function createWaitingLaunch(
             project_id: controls.projectId(),
             role_id: role().id,
             session: "new",
-            ...(keepClient ? { client: role().client } : {}),
+            ...(keeps() ? { client: role().client } : {}),
             ...namedArgs(role()),
           }
         : undefined,
@@ -166,8 +168,46 @@ export function createWaitingLaunch(
       }
       startWaitingRole(controls, role(), undefined, {
         ...(picked ? { account_id: picked } : shownArgs(preview())),
-        ...(keepClient ? { client_chosen: true } : {}),
+        ...(keeps() ? { client_chosen: true } : {}),
       });
     },
   };
+}
+
+/**
+ * The launch of a row in the project's list. `asks`: the row asks for an account before the first
+ * start, as the PM's always does. Another's does once the registry has none for its client and the
+ * plan names none either: a role without a model of its own can start on another client's. It then
+ * stays so, and the account panel outlives the account it adds. `place`: the row on the screen.
+ */
+export function createListLaunch(
+  controls: ProjectTerminalActions,
+  role: () => Common_AdapterRole,
+  hold: Hold,
+  place: () => HTMLElement | undefined,
+) {
+  const [asks, setAsks] = createSignal(role().key === "pm");
+  const launch = createWaitingLaunch(controls, role, hold, asks);
+  createEffect(
+    () => {
+      const accounts = controls.accounts();
+      return (
+        !!accounts &&
+        !asks() &&
+        !launch.naming() &&
+        !launch.account() &&
+        !accounts.list().some((account) => account.client === role().client)
+      );
+    },
+    (lacks) => {
+      if (!lacks) return;
+      const start = () =>
+        place()?.querySelector<HTMLElement>("[data-waiting-start]");
+      // The way to the role may have put the focus on the button that goes now.
+      const focused = !!start() && start() === document.activeElement;
+      setAsks(true);
+      if (focused) onSettled(() => start()?.focus());
+    },
+  );
+  return { launch, asks };
 }
