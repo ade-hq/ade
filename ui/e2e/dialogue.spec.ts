@@ -3115,5 +3115,9 @@ for (const locale of ["ru", "en"] as const)
           .click();
         const dialogue = page.getByRole("region", { name: copy.region });
         await expect(dialogue.getByRole("listitem").last()).toBeVisible();
-        await shot(page, info, `ade-852-${scene}-${locale}-${width}`);
+        await shot(
+          width < 700 ? page.locator(".project-terminals") : page,
+          info,
+          `ade-852-${scene}-${locale}-${width}`,
+        );
       });
