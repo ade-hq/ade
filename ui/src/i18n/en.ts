@@ -2086,6 +2086,13 @@ export const en = {
         send: "Send",
         retry: "Retry send",
         queued: (count: number) => `Queued: ${count}`,
+        /** The list of the messages a person can still take back. */
+        waiting: "Waiting to be sent",
+        withdraw: "Remove from the queue",
+        alreadySent:
+          "The message has already gone to the agent and cannot be taken back.",
+        tooLong:
+          "The text is longer than 16,384 characters. Shorten it to send it.",
         offline: "Waiting for Claude Code",
         /** ADE-612: nothing is starting, and a message is refused until then. */
         stopped: "The agent is stopped. Start it to send a message.",

@@ -103,6 +103,64 @@ fn admission_preserves_fifo_and_retries_the_same_receipt() {
 }
 
 #[test]
+fn a_waiting_message_taken_back_is_never_sent_and_its_text_comes_again() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut runtime, output, _frames) = fixture(root.path());
+    let take = |id| DialogueTurnAction::Withdraw { id };
+    let long = "\u{44f}".repeat(WAITING_BYTES);
+    runtime.queue.initial("a brief", None);
+    let brief = runtime.queue.0[0].view.id;
+    for (n, text) in [(1, "first"), (2, "second\nline"), (3, long.as_str())] {
+        runtime.action(&submit(id(n), text)).unwrap();
+    }
+    let view = runtime.queue.view(None, true);
+    assert_eq!(view.queued, 4);
+    let waiting: Vec<_> = view
+        .waiting
+        .iter()
+        .map(|turn| (turn.id, turn.text.as_str(), turn.cut))
+        .collect();
+    assert_eq!(
+        waiting,
+        [
+            (id(1), "first", false),
+            (id(2), "second\nline", false),
+            (id(3), &long[..WAITING_BYTES], true),
+        ]
+    );
+    let refused = runtime.action(&take(brief)).err().unwrap();
+    assert_eq!(refused.details["reason"], "turn_changed");
+
+    let turn = runtime.action(&take(id(2))).unwrap().withdrawn.unwrap();
+    assert_eq!((turn.id, turn.text.as_str()), (id(2), "second\nline"));
+    // The next start of the core reads the queue without the message.
+    runtime.queue = Queue::load(&runtime.path).unwrap();
+    assert_eq!(runtime.queue.view(None, true).waiting.len(), 2);
+    assert!(runtime.queue.view(None, true).current.is_none());
+    // The window that lost the answer gets the text again, and a late repeat of the send adds
+    // nothing.
+    let turn = runtime.action(&take(id(2))).unwrap().withdrawn.unwrap();
+    assert_eq!(turn.text, "second\nline");
+    runtime.action(&submit(id(2), "second\nline")).unwrap();
+    assert_eq!(runtime.queue.queued(), 3);
+
+    for sent in [brief, id(1), id(3)] {
+        runtime.tick(None, false).unwrap();
+        assert_eq!(output.try_recv().unwrap()["uuid"], sent.to_string());
+        let refused = runtime.action(&take(sent)).err().unwrap();
+        assert_eq!(refused.details["reason"], "turn_changed");
+        runtime
+            .frame(&json!({
+                "type":"result", "session_id":id(9), "subtype":"success", "user_message_uuid":sent,
+            }))
+            .unwrap();
+    }
+    runtime.tick(None, false).unwrap();
+    assert!(output.try_recv().is_err());
+    assert_eq!(runtime.queue.view(None, true).queued, 0);
+}
+
+#[test]
 fn a_failed_piped_spawn_never_adds_its_prompt_to_the_resume_queue() {
     use ade_platform::fake::{Event, FakeConfig, platform};
 

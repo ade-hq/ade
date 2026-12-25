@@ -22,7 +22,11 @@ type Setup = FixtureBuild & {
   locale: "ru" | "en";
   /** The client runs and has not come online. */
   offline?: boolean;
+  waiting?: WaitingMessage[];
 };
+
+/** A message in the queue: the answer to its first withdrawal can get lost, or it went out. */
+type WaitingMessage = { id: string; text: string; meanwhile?: "lost" | "sent" };
 
 function bridge({
   build,
@@ -32,6 +36,7 @@ function bridge({
   alternate,
   locale,
   offline = false,
+  waiting = [],
 }: Setup) {
   localStorage.setItem("ade.ui.language.v1", locale);
   let terminal = initialTerminal;
@@ -83,6 +88,7 @@ function bridge({
   let approval: Result<"dialogue.turn">["approval"] = null;
   const relaunches: Args<"agent.relaunch">[] = [];
   let managedReply: number | undefined;
+  let queue = [...waiting];
   const submitted = new Map<
     string,
     NonNullable<Result<"dialogue.turn">["submission"]>
@@ -293,6 +299,21 @@ function bridge({
               break;
             }
             if (action.kind === "decide") approval = null;
+            let withdrawn: { id: string; text: string } | undefined;
+            if (action.kind === "withdraw") {
+              const message = waiting.find(({ id }) => id === action.id);
+              queue = queue.filter((queued) => queued !== message);
+              if (!message || message.meanwhile === "sent") {
+                failure(frame.id, "conflict", { reason: "turn_changed" });
+                break;
+              }
+              if (message.meanwhile === "lost") {
+                delete message.meanwhile;
+                failure(frame.id, "interrupted");
+                break;
+              }
+              withdrawn = { id: message.id, text: message.text };
+            }
             const saved = sessionStorage.getItem("fixture-managed-receipt");
             const receipt =
               saved &&
@@ -307,9 +328,19 @@ function bridge({
             reply(frame.id, {
               online: !offline && terminal.state === "running",
               current,
-              queued: submitted.size,
+              queued: submitted.size + queue.length,
               approval,
               submission,
+              ...(queue.length > 0
+                ? {
+                    waiting: queue.map(({ id, text }) => ({
+                      id,
+                      text: text.slice(0, 40),
+                      cut: text.length > 40,
+                    })),
+                  }
+                : {}),
+              ...(withdrawn ? { withdrawn } : {}),
             });
             break;
           }
@@ -328,6 +359,7 @@ async function open(
   locale: "ru" | "en",
   addAlternate = false,
   offline = false,
+  waiting: WaitingMessage[] = [],
 ) {
   const source = terminals.find((item) => item.id === workerTerminal);
   if (!source?.agent) throw new Error("Missing Claude tab fixture");
@@ -373,6 +405,7 @@ async function open(
       : {}),
     locale,
     offline,
+    waiting,
   });
   await page.goto(
     `/?project=${project.id}&tab=terminals&terminal=${terminal.id}`,
@@ -675,6 +708,61 @@ test(
     await expect(draft).toHaveValue("Development draft");
     await page.getByRole("tab", { name: /Review/ }).click();
     await expect(draft).toHaveValue("Review draft");
+  },
+);
+
+// ADE-741: a message that waits comes back from the queue, also once the agent is stopped.
+test(
+  "a waiting message comes back into the field and is never lost",
+  { tag: "@chromium" },
+  async ({ page }, info) => {
+    const id = (n: number) => `1f799c76-62a4-4bdf-8005-2d18e62a4b0${n}`;
+    const long = "Потом проверь, что отчёт сходится с журналом запусков.";
+    await open(page, 390, "ru", false, false, [
+      { id: id(1), text: "Сверь вывод последнего запуска." },
+      { id: id(2), text: long, meanwhile: "lost" },
+      { id: id(3), text: "Запиши итог.", meanwhile: "sent" },
+    ]);
+    const field = page.getByRole("textbox", { name: "Сообщение агенту" });
+    const waiting = page
+      .getByRole("list", { name: "Ждут отправки" })
+      .getByRole("listitem");
+    const remove = (n: number) =>
+      waiting.nth(n).getByRole("button", { name: "Убрать из очереди" });
+    await expect(waiting).toHaveCount(3);
+    await expect(waiting.nth(1)).toContainText(`${long.slice(0, 40)}…`);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(390);
+    await shot(page, {
+      path: info.outputPath("ade-741-waiting-ru-390.png"),
+      animations: "disabled",
+    });
+
+    await remove(0).click();
+    await expect(field).toHaveValue("Сверь вывод последнего запуска.");
+    await expect(field).toBeFocused();
+    await expect(waiting).toHaveCount(2);
+
+    await page.evaluate(() =>
+      (
+        window as unknown as { ADE_MANAGED_EXIT: () => void }
+      ).ADE_MANAGED_EXIT(),
+    );
+    await expect(page.locator(".managed-status > span")).toContainText([
+      "Агент остановлен.",
+    ]);
+    await field.fill("Сначала это.");
+    // The answer is lost once, and the window asks for the text again.
+    await remove(0).click();
+    await expect(field).toHaveValue(`Сначала это.\n${long}`);
+
+    await remove(0).click();
+    await expect(
+      page.getByText("Сообщение уже ушло агенту, вернуть его нельзя."),
+    ).toBeVisible();
+    await expect(waiting).toHaveCount(0);
+    await expect(field).toHaveValue(`Сначала это.\n${long}`);
   },
 );
 

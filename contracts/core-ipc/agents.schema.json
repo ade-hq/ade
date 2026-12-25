@@ -179,6 +179,12 @@
                   "required": ["kind", "id"],
                   "properties": { "kind": { "const": "dismiss" }, "id": { "$ref": "#/$defs/turn_id" } },
                   "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": ["kind", "id"],
+                  "properties": { "kind": { "const": "withdraw" }, "id": { "$ref": "#/$defs/turn_id" } },
+                  "additionalProperties": false
                 }
               ]
             }
@@ -210,6 +216,20 @@
           "properties": {
             "online": { "type": "boolean" },
             "queued": { "type": "integer", "minimum": 0 },
+            "waiting": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": ["id", "text", "cut"],
+                "properties": {
+                  "id": { "$ref": "#/$defs/turn_id" },
+                  "text": { "type": "string" },
+                  "cut": { "type": "boolean" }
+                },
+                "additionalProperties": false
+              }
+            },
             "current": { "anyOf": [{ "$ref": "#/$defs/managed_turn_view" }, { "type": "null" }] },
             "submission": { "anyOf": [{ "$ref": "#/$defs/managed_turn_view" }, { "type": "null" }] },
             "approval": {
@@ -252,6 +272,15 @@
                 "offset": { "type": "integer", "minimum": 0 },
                 "text": { "type": "string" },
                 "next": { "type": ["integer", "null"], "minimum": 1 }
+              },
+              "additionalProperties": false
+            },
+            "withdrawn": {
+              "type": "object",
+              "required": ["id", "text"],
+              "properties": {
+                "id": { "$ref": "#/$defs/turn_id" },
+                "text": { "type": "string" }
               },
               "additionalProperties": false
             }

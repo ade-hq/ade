@@ -1,4 +1,10 @@
-import { Show, createEffect, createSignal, createUniqueId } from "solid-js";
+import {
+  For,
+  Show,
+  createEffect,
+  createSignal,
+  createUniqueId,
+} from "solid-js";
 import { notConnected } from "../data/start-reason";
 import { CoreError, type CoreClient } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
@@ -11,7 +17,16 @@ const text = strings.terminal.dialogue.composer;
 type Action = Args<"dialogue.turn">["action"];
 type TurnStatus = Result<"dialogue.turn">;
 type Attempt = { id: string; text: string; scope: string };
-type Draft = { text: string; attempt?: Attempt };
+/** A message asked back from the queue whose text has not come yet. */
+type Taking = { id: string; scope: string };
+type Draft = {
+  text: string;
+  attempt?: Attempt | undefined;
+  taking?: Taking | undefined;
+};
+
+/** What the core takes as one message (adapters.md 13.6). */
+const MESSAGE_LENGTH = 16_384;
 
 export function ManagedComposer(props: {
   client: () => CoreClient | undefined;
@@ -28,10 +43,18 @@ export function ManagedComposer(props: {
   const [failed, setFailed] = createSignal(false);
   const [checked, setChecked] = createSignal<string>();
   const [approvalError, setApprovalError] = createSignal(false);
+  const [alreadySent, setAlreadySent] = createSignal(false);
+  let field: HTMLTextAreaElement | undefined;
   const scope = () =>
     props.terminal.agent?.session.id ?? String(props.terminal.generation);
   const attempt = () => draft().attempt;
+  const taking = () => {
+    const asked = draft().taking;
+    return asked?.scope === scope() ? asked : undefined;
+  };
   const live = () => props.terminal.state === "running";
+  /** Only a text that came back from the queue can make the field hold more. */
+  const tooLong = () => !attempt() && draft().text.length > MESSAGE_LENGTH;
   /** The core takes no message then (adapters.md 13.6). */
   const stopped = () =>
     !props.starting &&
@@ -41,7 +64,7 @@ export function ManagedComposer(props: {
   const keep = (next: Draft) => {
     setDraft(next);
     try {
-      if (next.text || next.attempt)
+      if (next.text || next.attempt || next.taking)
         sessionStorage.setItem(key, JSON.stringify(next));
       else sessionStorage.removeItem(key);
     } catch {
@@ -63,7 +86,10 @@ export function ManagedComposer(props: {
       setChecked(pending.id);
       return;
     }
-    keep({ text: draft().text === pending.text ? "" : draft().text });
+    keep({
+      text: draft().text === pending.text ? "" : draft().text,
+      taking: draft().taking,
+    });
     setFailed(false);
   }
 
@@ -93,6 +119,12 @@ export function ManagedComposer(props: {
       let disposed = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const refresh = async () => {
+        const asked = taking();
+        if (asked && !sending()) {
+          // The last answer was lost: the core gives the same text again.
+          await change({ kind: "withdraw", id: asked.id });
+          if (disposed) return;
+        }
         const pending = attempt();
         const requested = serial;
         const readScope = scope();
@@ -138,9 +170,11 @@ export function ManagedComposer(props: {
     setSending(true);
     setFailed(false);
     setApprovalError(false);
+    setAlreadySent(false);
     setChecked(undefined);
     try {
       const result = await request(action, connected, generation);
+      if (result.withdrawn) putBack(result.withdrawn.text);
       if (scope() === readScope && generation === props.terminal.generation)
         observe(
           result,
@@ -151,7 +185,14 @@ export function ManagedComposer(props: {
       if (action.kind === "submit") {
         setFailed(true);
         if (cause instanceof CoreError && cause.code === "invalid_argument") {
-          keep({ text: draft().text });
+          keep({ text: draft().text, taking: draft().taking });
+        }
+      } else if (action.kind === "withdraw") {
+        if (refused(cause)) {
+          keep({ ...draft(), taking: undefined });
+          if (cause.payload.details.reason === "turn_changed")
+            setAlreadySent(true);
+          else setApprovalError(true);
         }
       } else {
         setApprovalError(true);
@@ -162,8 +203,32 @@ export function ManagedComposer(props: {
     }
   }
 
+  function takeBack(id: string) {
+    if (!props.client() || sending() || taking()) return;
+    keep({ ...draft(), taking: { id, scope: scope() } });
+    void change({ kind: "withdraw", id });
+  }
+
+  function putBack(message: string) {
+    const typed = draft().text;
+    keep({
+      ...draft(),
+      text: typed ? `${typed}\n${message}` : message,
+      taking: undefined,
+    });
+    // The pressed button goes with its message.
+    field?.focus();
+  }
+
   function send() {
-    if (!live() || !view()?.online || sending() || !draft().text.trim()) return;
+    if (
+      !live() ||
+      !view()?.online ||
+      sending() ||
+      !draft().text.trim() ||
+      tooLong()
+    )
+      return;
     const pending = attempt();
     if (pending && (pending.scope !== scope() || checked() !== pending.id))
       return;
@@ -216,6 +281,12 @@ export function ManagedComposer(props: {
         <Show when={approvalError()}>
           <span>{text.actionFailed}</span>
         </Show>
+        <Show when={alreadySent()}>
+          <span>{text.alreadySent}</span>
+        </Show>
+        <Show when={tooLong()}>
+          <span>{text.tooLong}</span>
+        </Show>
         <Show when={failed()}>
           <span>{text.sendFailed}</span>
         </Show>
@@ -223,6 +294,31 @@ export function ManagedComposer(props: {
           <span>{text.checking}</span>
         </Show>
       </div>
+      <Show when={view()?.waiting}>
+        {(waiting) => (
+          <ul class="managed-waiting" aria-label={text.waiting}>
+            <For each={waiting()} keyed={(message) => message.id}>
+              {(message) => (
+                <li>
+                  <span id={`${fieldId}-${message().id}`}>
+                    {message().text}
+                    {message().cut ? "…" : ""}
+                  </span>
+                  <button
+                    type="button"
+                    class="quiet"
+                    aria-describedby={`${fieldId}-${message().id}`}
+                    disabled={sending() || Boolean(taking())}
+                    onClick={() => takeBack(message().id)}
+                  >
+                    {text.withdraw}
+                  </button>
+                </li>
+              )}
+            </For>
+          </ul>
+        )}
+      </Show>
       <Show when={view()?.current?.state === "unknown" && view()?.online}>
         <button
           type="button"
@@ -241,7 +337,7 @@ export function ManagedComposer(props: {
           type="button"
           class="quiet"
           disabled={sending()}
-          onClick={() => keep({ text: draft().text })}
+          onClick={() => keep({ text: draft().text, taking: draft().taking })}
         >
           {text.keepDraft}
         </button>
@@ -249,9 +345,10 @@ export function ManagedComposer(props: {
       <label for={fieldId}>{text.label}</label>
       <div class="managed-actions">
         <textarea
+          ref={(element) => (field = element)}
           id={fieldId}
           rows="2"
-          maxlength={16_384}
+          maxlength={MESSAGE_LENGTH}
           value={draft().text}
           onInput={(event) =>
             keep({ ...draft(), text: event.currentTarget.value })
@@ -275,6 +372,7 @@ export function ManagedComposer(props: {
             !live() ||
             sending() ||
             !draft().text.trim() ||
+            tooLong() ||
             Boolean(
               attempt() &&
               (attempt()?.scope !== scope() || checked() !== attempt()?.id),
@@ -297,6 +395,7 @@ function readDraft(key: string): Draft {
       "text" in value &&
       typeof value.text === "string"
     ) {
+      const taking = readTaking("taking" in value ? value.taking : undefined);
       const attempt = "attempt" in value ? value.attempt : undefined;
       if (
         attempt &&
@@ -311,14 +410,35 @@ function readDraft(key: string): Draft {
         return {
           text: value.text,
           attempt: { id: attempt.id, text: attempt.text, scope: attempt.scope },
+          taking,
         };
       }
-      return { text: value.text };
+      return { text: value.text, taking };
     }
   } catch {
     // Storage may be unavailable on this device.
   }
   return { text: "" };
+}
+
+function readTaking(value: unknown): Taking | undefined {
+  return value &&
+    typeof value === "object" &&
+    "id" in value &&
+    typeof value.id === "string" &&
+    "scope" in value &&
+    typeof value.scope === "string"
+    ? { id: value.id, scope: value.scope }
+    : undefined;
+}
+
+/** The core said no; any other failure leaves open whether it took the message out. */
+function refused(cause: unknown): cause is CoreError {
+  return (
+    cause instanceof CoreError &&
+    cause.code !== "interrupted" &&
+    cause.code !== "timeout"
+  );
 }
 
 function newTurnId(): string {

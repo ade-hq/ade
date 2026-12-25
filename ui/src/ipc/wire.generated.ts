@@ -634,11 +634,20 @@ export type Wire = {
           | {
               kind: "dismiss";
               id: Agents_turn_id;
+            }
+          | {
+              kind: "withdraw";
+              id: Agents_turn_id;
             };
       };
       result: {
         online: boolean;
         queued: number;
+        waiting?: {
+          id: Agents_turn_id;
+          text: string;
+          cut: boolean;
+        }[];
         current: Agents_managed_turn_view | null;
         submission: Agents_managed_turn_view | null;
         approval: {
@@ -659,6 +668,10 @@ export type Wire = {
           offset: number;
           text: string;
           next: number | null;
+        };
+        withdrawn?: {
+          id: Agents_turn_id;
+          text: string;
         };
       };
       idempotent: false;

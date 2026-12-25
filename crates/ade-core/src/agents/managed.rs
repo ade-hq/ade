@@ -33,7 +33,7 @@ use crate::{
         agents::{
             DialogueTurnAction, DialogueTurnResult, ManagedAllowAfter, ManagedAnswer,
             ManagedApprovalField, ManagedApprovalView, ManagedInputPart, ManagedTurnState as State,
-            ManagedTurnView,
+            ManagedTurnView, ManagedWaitingTurn, ManagedWithdrawnTurn,
         },
         common::{Error, ErrorCode},
         tasks::TaskActor,
@@ -53,6 +53,8 @@ const PART_BYTES: usize = 64 * 1024;
 const FIELD_BYTES: usize = 1024;
 const FIELD_LIMIT: usize = 32;
 const OWN_ANSWER_CHARS: usize = 4096;
+/// The start of a waiting message, enough to tell it from the others.
+const WAITING_BYTES: usize = 256;
 pub(crate) const QUESTION_TOOL: &str = "AskUserQuestion";
 /// What the client calls the failure of a turn at a limit of the plan.
 const LIMIT_REACHED: &str = "usage_limit_reached";
@@ -79,6 +81,9 @@ struct Turn {
     /// The role or session whose brief this is; absent for the person's own turns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     from: Option<TaskActor>,
+    /// The person took this message back, so it is never sent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    withdrawn: bool,
 }
 
 impl Turn {
@@ -92,6 +97,7 @@ impl Turn {
             text: Some(text.into()),
             digest: Sha256::digest(text.as_bytes()).into(),
             from: None,
+            withdrawn: false,
         }
     }
 
@@ -112,6 +118,16 @@ impl Turn {
         let words = self.text.as_deref()?.trim().strip_prefix("/compact")?;
         (self.of_person() && (words.is_empty() || words.starts_with(char::is_whitespace)))
             .then(|| format!("/compact {}", words.trim()).trim_end().into())
+    }
+
+    /// It went to Claude, whatever became of it there.
+    fn began(&self) -> bool {
+        self.view.state != State::Queued && !self.withdrawn
+    }
+
+    /// A message the person can still take back.
+    fn waits(&self) -> bool {
+        self.view.state == State::Queued && self.of_person()
     }
 
     fn active(&self) -> bool {
@@ -176,7 +192,7 @@ impl Queue {
         self.0
             .iter()
             .rev()
-            .find(|turn| turn.view.state != State::Queued)
+            .find(|turn| turn.began())
             .is_some_and(|turn| turn.view.state == State::Complete)
     }
 
@@ -197,26 +213,56 @@ impl Queue {
             .count()
     }
 
+    /// Takes the person's waiting message back. The last one taken back keeps its text, so a
+    /// window that the answer did not reach asks for it again.
+    pub(crate) fn withdraw(&mut self, id: Uuid) -> Result<ManagedWithdrawnTurn, Failure> {
+        let (at, text) = self
+            .0
+            .iter()
+            .enumerate()
+            .find(|(_, turn)| turn.view.id == id && (turn.waits() || turn.withdrawn))
+            .and_then(|(at, turn)| Some((at, turn.text.clone()?)))
+            .ok_or_else(|| conflict("turn_changed"))?;
+        for turn in self.0.iter_mut().filter(|turn| turn.withdrawn) {
+            turn.text = None;
+        }
+        let turn = &mut self.0[at];
+        turn.finish(State::Interrupted);
+        turn.withdrawn = true;
+        turn.text = Some(text.clone());
+        Ok(ManagedWithdrawnTurn { id, text })
+    }
+
     pub(crate) fn view(&self, id: Option<Uuid>, online: bool) -> DialogueTurnResult {
         DialogueTurnResult {
             online,
             queued: self.queued(),
+            waiting: self
+                .0
+                .iter()
+                .filter(|turn| turn.waits())
+                .map(|turn| {
+                    let text = turn.text.as_deref().unwrap_or_default();
+                    let shown = start(text, WAITING_BYTES);
+                    ManagedWaitingTurn {
+                        id: turn.view.id,
+                        text: shown.into(),
+                        cut: shown.len() < text.len(),
+                    }
+                })
+                .collect(),
             current: self
                 .0
                 .iter()
                 .find(|turn| turn.active())
-                .or_else(|| {
-                    self.0
-                        .iter()
-                        .rev()
-                        .find(|turn| turn.view.state != State::Queued)
-                })
+                .or_else(|| self.0.iter().rev().find(|turn| turn.began()))
                 .map(|turn| turn.view.clone()),
             submission: id
                 .and_then(|id| self.0.iter().find(|turn| turn.view.id == id))
                 .map(|turn| turn.view.clone()),
             approval: None,
             input_part: None,
+            withdrawn: None,
         }
     }
 }
@@ -643,6 +689,7 @@ impl Runtime {
         action: &DialogueTurnAction,
     ) -> Result<DialogueTurnResult, Failure> {
         let mut input_part = None;
+        let mut withdrawn = None;
         let id = match action {
             DialogueTurnAction::Status { id } => *id,
             DialogueTurnAction::Submit { id, text } => {
@@ -718,6 +765,13 @@ impl Runtime {
                 self.save(next)?;
                 Some(*id)
             }
+            DialogueTurnAction::Withdraw { id } => {
+                let mut next = self.queue.clone();
+                let turn = next.withdraw(*id)?;
+                self.save(next)?;
+                withdrawn = Some(turn);
+                None
+            }
         };
         let mut view = self
             .queue
@@ -735,6 +789,7 @@ impl Runtime {
             .filter(|_| !self.transport.fault)
             .map(Approval::view);
         view.input_part = input_part;
+        view.withdrawn = withdrawn;
         Ok(view)
     }
 
@@ -787,7 +842,7 @@ impl Runtime {
             .0
             .iter()
             .rev()
-            .find(|turn| turn.view.state != State::Queued)
+            .find(|turn| turn.began())
             .is_some_and(Turn::of_person)
     }
 
