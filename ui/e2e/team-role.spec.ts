@@ -6,6 +6,7 @@ import { introductions } from "../src/i18n/introductions/ru";
 import {
   addControlCore,
   ahead,
+  ago,
   controlRequests,
   leadRole,
   roles,
@@ -519,22 +520,95 @@ test(
     expect(second).not.toHaveProperty("control");
   },
 );
+const frameTerminals = terminals.map((terminal) => ({
+  ...terminal,
+  agent: {
+    ...terminal.agent!,
+    state: "running" as const,
+    session: {
+      ...terminal.agent!.session,
+      verification: "verified" as const,
+      resumable: true,
+    },
+  },
+}));
 const frameRoles = roles.map((role) =>
-  role.id === workerRole
+  role.terminal_id
     ? {
         ...role,
+        state: "running" as const,
+        session: frameTerminals.find((tab) => tab.id === role.terminal_id)!
+          .agent.session,
         control: {
           ...role.control!,
           started_by: { kind: "owner" as const },
+          keep: null,
           launch: {
             ...role.control!.launch!,
             state: "brief_running" as const,
+            evidence: "UserPromptSubmit",
             reason: undefined,
           },
         },
       }
     : role,
 );
+const frameSetup: Partial<ControlSetup> = {
+  teamFrames: true,
+  terminals: frameTerminals,
+  ci: {
+    state: "ready",
+    runs: [
+      {
+        number: 28,
+        workflow: "CI",
+        branch: "main",
+        head_sha: "a".repeat(40),
+        status: "passed",
+        started_at: ago(12),
+        duration_seconds: 120,
+      },
+    ],
+  },
+  usageLimits: {
+    as_of: ago(0),
+    fresh_ms: 600_000,
+    next_change_at: null,
+    accounts: [
+      {
+        account_id: mainAccount,
+        client: "claude_code",
+        label: "Claude, основной",
+        kind: "subscription",
+        is_default: true,
+        sign_in: "signed_in",
+        reading: {
+          state: "fresh",
+          source: "claude_statusline",
+          read_at: ago(2),
+          completeness: "complete",
+          headline: null,
+          windows: [
+            {
+              name: "five_hour",
+              class: "five_hour",
+              used_percent: 32,
+              reached: false,
+              resets_at: ahead(90),
+              window_minutes: 300,
+              ends_at: ahead(90),
+              ends_by: "reset",
+              state: "current",
+            },
+          ],
+        },
+        projects: [
+          { project_id: teamId, name: "Платёжный шлюз", relations: ["bound"] },
+        ],
+      },
+    ],
+  },
+};
 for (const width of [390, 800, 1024, 1200, 1440]) {
   test(
     `ADE-843 PM frames at ${width}px`,
@@ -577,6 +651,7 @@ for (const width of [390, 800, 1024, 1200, 1440]) {
       await open(
         page,
         {
+          ...frameSetup,
           roles: frameRoles.filter((role) => role.id !== leadRole),
           launches: ["started", "started"],
         },
@@ -647,40 +722,35 @@ for (const width of [390, 800, 1024, 1200, 1440]) {
       await open(
         page,
         {
+          ...frameSetup,
           roles: frameRoles.map((role) =>
             role.id === workerRole
               ? {
                   ...role,
                   title: "ПМ",
                   key: "pm",
-                  state: "ended",
-                  control: {
-                    ...role.control!,
-                    set: "pm",
-                    launch: { ...role.control!.launch!, state: "exited" },
-                  },
+                  control: { ...role.control!, set: "pm" },
                 }
               : role,
           ),
-          dialogueRead: {
-            state: "unavailable",
-            client: "claude_code",
-            reason: "session_pending",
-          },
-          terminals: terminals.map((terminal) =>
+          dialogueTurn: null,
+          dialogueItems: [
+            {
+              kind: "message",
+              offset: 0,
+              n: 0,
+              at: ago(1),
+              role: "assistant",
+              text: "Я ПМ проекта. С чего начнём?",
+              truncated: false,
+            },
+          ],
+          terminals: frameTerminals.map((terminal) =>
             terminal.id === workerTerminal
               ? {
                   ...terminal,
                   title: "ПМ",
                   title_user: "ПМ",
-                  state: "exited",
-                  exit: {
-                    status: { kind: "unknown" },
-                    reason: "spawn_failed",
-                    forced: false,
-                    at: terminal.created_at,
-                  },
-                  agent: { ...terminal.agent!, state: "ended" },
                 }
               : terminal,
           ),
@@ -741,6 +811,7 @@ for (const width of [390, 800, 1024, 1200, 1440]) {
           : role,
       );
       await open(page, {
+        ...frameSetup,
         roles: waiting,
         planPreviews: {
           [leadRole]: {

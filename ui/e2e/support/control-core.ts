@@ -621,6 +621,8 @@ type ProjectProbe = (project: Common_Project) => void;
 type ClientsProbe = (clients: Common_AccountClientInfo[]) => void;
 
 export type ControlSetup = {
+  /** ADE-843 capture branch only. Model a current core with a confirmed launch. */
+  teamFrames?: boolean;
   waiting?: WaitingFixture;
   /** control.md 3.3: false for a core without a cgroup per role tab. */
   available: boolean;
@@ -1391,7 +1393,14 @@ function controlBridge(setup: BridgeSetup) {
     if (listed) return listed();
     switch (op) {
       case "core.status":
-        return reply(id, { ...status, limits, control });
+        return reply(id, {
+          ...status,
+          limits,
+          control,
+          ...(setup.teamFrames && {
+            sandbox: { worktree: { available: true } },
+          }),
+        });
       case "events.subscribe":
         return reply(id, {
           sub: 1,
@@ -1613,6 +1622,28 @@ function controlBridge(setup: BridgeSetup) {
             notes: managed ? ["managed_dialogue"] : [],
           },
         };
+        if (setup.teamFrames && start && launch === "started") {
+          const key = start.role.key;
+          role.state = "running";
+          const agent = terminal.agent!;
+          agent.state = "running";
+          agent.session = { ...agent.session, id: next };
+          role.session = agent.session;
+          role.control = {
+            set:
+              start.control?.set ??
+              (key === "pm" || key === "lead" ? key : "worker"),
+            started_by: { kind: "owner" },
+            keep: null,
+            launch: {
+              generation: terminal.generation,
+              state: "brief_running",
+              evidence: "UserPromptSubmit",
+              spawned_at: role.updated_at,
+              at: role.updated_at,
+            },
+          };
+        }
         if (before) setup.terminals[setup.terminals.indexOf(before)] = terminal;
         else {
           setup.terminals.push(terminal);
@@ -1651,7 +1682,8 @@ function controlBridge(setup: BridgeSetup) {
         const tab = setup.terminals.find(
           (item) => item.agent?.role_id === args.role_id,
         );
-        if (tab?.exit?.reason !== "spawn_failed") break;
+        if (!tab || (!setup.teamFrames && tab.exit?.reason !== "spawn_failed"))
+          break;
         requests.push({ op, args });
         const at = roles.findIndex((item) => item.id === args.role_id);
         const { project_id } = roles[at]!;
