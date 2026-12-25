@@ -761,7 +761,9 @@ impl Service {
             if let (Some((terminal, generation)), Ok((answer, _))) = (tab, &mut result)
                 && answer.state != crate::wire::tasks::EventWaitResultState::Timeout
             {
-                if listens && answer.state == crate::wire::tasks::EventWaitResultState::Met {
+                if (listens || true)
+                    && answer.state == crate::wire::tasks::EventWaitResultState::Met
+                {
                     let letters = answer.messages.len();
                     answer.note = service
                         .pty
