@@ -1,6 +1,7 @@
 import {
   For,
   Show,
+  createEffect,
   createMemo,
   createSignal,
   createUniqueId,
@@ -54,6 +55,8 @@ export interface BoardFilters {
 const noAssignee = "unassigned";
 const pageSize = 50;
 const backlogPage = 12;
+/** ADE-77 (ui.md 3.1): the pause in typing after which the board's search filters. */
+const SEARCH_PAUSE_MS = 150;
 
 export type BoardLimits = Partial<Record<BoardStatus, number>>;
 
@@ -494,8 +497,13 @@ export function TaskBoard(props: {
         backlogPage,
       ),
     );
-  const shown = () =>
-    props.filters.view === "archived" ? archived() : active();
+  // ADE-77 (ui.md 3.1): each filter as a value of its own, since the filters
+  // arrive as a new object on every key: a key in the search re-runs nothing
+  // that reads only the others.
+  const view = createMemo(() => props.filters.view);
+  const assignee = createMemo(() => props.filters.assignee);
+  const label = createMemo(() => props.filters.label);
+  const shown = () => (view() === "archived" ? archived() : active());
   const assignees = createMemo(() => boardAssignees(shown()));
   const labels = createMemo(() =>
     [...new Set(shown().flatMap((task) => task.board?.labels ?? []))].sort(
@@ -512,11 +520,25 @@ export function TaskBoard(props: {
     }
     return byParent;
   });
-  const columnItems = (column: BoardStatus) =>
-    visible().filter((task) => boardStatus(task) === column);
+  // ADE-77 (ui.md 3.1): the field shows every key at once; the board filters
+  // when the typing pauses, and at once when the search is emptied.
+  const [searched, setSearched] = createSignal(props.filters.query);
+  createEffect(
+    () => props.filters.query,
+    (query) => {
+      if (!query.trim()) {
+        setSearched(query);
+        return;
+      }
+      const timer = setTimeout(() => setSearched(query), SEARCH_PAUSE_MS);
+      return () => clearTimeout(timer);
+    },
+  );
+  const columnItems = (column: BoardStatus) => byColumn().get(column) ?? [];
   const visible = createMemo(() => {
-    const { assignee, label, query } = props.filters;
-    const term = query.trim().toLocaleLowerCase(strings.locale);
+    const chosen = assignee();
+    const tag = label();
+    const term = searched().trim().toLocaleLowerCase(strings.locale);
     return shown()
       .filter((task) => {
         const people = task.board?.assignees ?? [];
@@ -525,14 +547,25 @@ export function TaskBoard(props: {
             `${task.id} ${task.title}`
               .toLocaleLowerCase(strings.locale)
               .includes(term)) &&
-          (!label || task.board?.labels.includes(label)) &&
-          (!assignee ||
-            (assignee === noAssignee
+          (!tag || task.board?.labels.includes(tag)) &&
+          (!chosen ||
+            (chosen === noAssignee
               ? people.length === 0
-              : people.some((person) => assigneeKey(person) === assignee)))
+              : people.some((person) => assigneeKey(person) === chosen)))
         );
       })
       .sort(boardOrder);
+  });
+  // ADE-77 (ui.md 3.2): one pass over the shown tasks for all four columns.
+  const byColumn = createMemo(() => {
+    const lists = new Map<BoardStatus, Task[]>();
+    for (const task of visible()) {
+      const column = boardStatus(task);
+      const list = lists.get(column);
+      if (list) list.push(task);
+      else lists.set(column, [task]);
+    }
+    return lists;
   });
   const lanes = createMemo(() => ({
     backlog: active()
