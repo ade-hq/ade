@@ -5,7 +5,11 @@ import { usePlanMode } from "../accounts/AccountPlanStatus";
 import { reportedKind } from "../accounts/clients";
 import type { AccountActions, CoreActions } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
-import type { Common_Account, Common_AdapterRole } from "../ipc/wire.generated";
+import type {
+  Common_Account,
+  Common_AccountClient,
+  Common_AdapterRole,
+} from "../ipc/wire.generated";
 import type { Hold } from "../shell/press";
 import { strings } from "../strings";
 import { signedIn } from "../wizard/creation";
@@ -113,8 +117,29 @@ export function awaitsSignIn(
  * ADE-817: OpenCode 2 has no model list before an account, so its role can wait without a model,
  * and a launch is refused where OpenCode's settings name none either (adapters.md 6.8).
  */
-export const lacksModel = (role: Common_AdapterRole) =>
-  role.client === "open_code2" && !role.model;
+export const lacksModel = (
+  role: Pick<Common_AdapterRole, "client" | "model">,
+) => role.client === "open_code2" && !role.model;
+
+/**
+ * ADE-817: whether a start asks the person for a model. OpenCode starts only on one somebody
+ * names: the plan's goes on where nothing is typed and no account is picked, and what is typed
+ * stays and is sent. `missing`: asked, and not yet a provider and a model.
+ */
+export function askedModel(
+  client: Common_AccountClient,
+  typed: string,
+  picked: boolean,
+  planModel?: string | null,
+) {
+  const value = typed.trim();
+  const asked = client === "open_code2" && (!!value || picked || !planModel);
+  return {
+    asked,
+    empty: asked && !value,
+    missing: asked && !/^[^/]+\/[^/]/.test(value),
+  };
+}
 
 /** Start a saved, waiting role from any of its launch controls. */
 export function startWaitingRole(

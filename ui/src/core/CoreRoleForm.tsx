@@ -72,6 +72,7 @@ import {
 import { createClientPrompts } from "./client-prompts";
 import type { ErrorTexts } from "./errors";
 import { nextPress } from "./sent-role";
+import { askedModel, lacksModel } from "./waiting-launch";
 import { StartError } from "./StartError";
 import { createAnswerView, PressNote, Progress } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
@@ -364,16 +365,34 @@ export function CoreRoleForm(props: {
     ),
     press.hold,
   );
-  const planLine = press.hold(() =>
-    byPlan()
-      ? planPick(
-          launch.preview()?.next,
-          planAccount(),
-          options.options()?.models,
-          picked(),
+  // ADE-817: a new OpenCode role is asked for its model once there is an account to start it on.
+  const modelAsked = press.hold(() => {
+    if (props.single || resume()) return undefined;
+    const startable =
+      !!selectedAccount() ||
+      (planMode() === "none"
+        ? !!props.controls
+            .accounts()
+            ?.list()
+            .some((account) => account.client === startClient())
+        : !!planAccount());
+    return startable
+      ? askedModel(
+          startClient(),
+          named.model(),
+          !!selectedAccount(),
+          byPlan() ? launch.preview()?.next?.model : undefined,
         )
-      : undefined,
-  );
+      : undefined;
+  });
+  const modelWhyId = createUniqueId();
+  const planLine = press.hold(() => {
+    const next = launch.preview()?.next;
+    // ADE-817: the line names the plan's model; for OpenCode the plan can have none.
+    return byPlan() && !(next && lacksModel(next))
+      ? planPick(next, planAccount(), options.options()?.models, picked())
+      : undefined;
+  });
   const accountLabel = () =>
     accounts().find((entry) => entry.id === props.defaults?.account_id)?.label;
   // Keep the key if a start reply is lost and the owner retries this form.
@@ -472,7 +491,10 @@ export function CoreRoleForm(props: {
         busy={busy()}
         fixedName={props.single ? strings.terminal.role.title : undefined}
         submitLabel={submitLabel()}
-        submitDisabled={sandboxBlocked() || gone() || naming()}
+        submitDisabled={
+          sandboxBlocked() || gone() || naming() || modelAsked()?.missing
+        }
+        submitDescribedBy={modelAsked()?.empty ? modelWhyId : undefined}
         onCancel={props.onClose}
         identity={{ area: draft.area, name: draft.name }}
         onSubmit={({ area, name }) => {
@@ -497,7 +519,8 @@ export function CoreRoleForm(props: {
             unnamed.made();
             return;
           }
-          const chosenModel = byPlan() ? "" : named.model().trim();
+          const chosenModel =
+            byPlan() && !modelAsked()?.asked ? "" : named.model().trim();
           const chosenEffort = byPlan() ? "" : named.effort();
           answer.pressed();
           props.controls.mutateRole(
@@ -657,7 +680,12 @@ export function CoreRoleForm(props: {
               model={named.model()}
               effort={named.effort()}
               disabled={busy()}
-              planned={byPlan()}
+              planned={byPlan() && !modelAsked()?.asked}
+              typedHint={
+                modelAsked()?.asked
+                  ? strings.modelPicker.identifierForm
+                  : undefined
+              }
               onModel={named.setModel}
               onEffort={named.setEffort}
             />
@@ -765,6 +793,11 @@ export function CoreRoleForm(props: {
           </Show>
         </div>
       </RoleForm>
+      <Show when={modelAsked()?.empty}>
+        <p id={modelWhyId} class="muted">
+          {strings.core.pickPolicy.chooseModel}
+        </p>
+      </Show>
       <Show when={!lacking() && unnamedWhy()}>
         {(why) => <PressNote presses={asked()}>{why()}</PressNote>}
       </Show>

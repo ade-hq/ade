@@ -25,6 +25,7 @@ import { accountName } from "./launch-account";
 import { ErrorMessage, useCore } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import {
+  askedModel,
   awaitsSignIn,
   lacksModel,
   watchPanel,
@@ -184,10 +185,16 @@ export function SavedRoleStart(props: {
     if (!checked) return last;
     return "id" in checked ? checked.id : undefined;
   });
-  /** What a person has typed stays and is sent, also when a later plan answer names a model. */
-  const needsModel = () =>
-    lacksModel(props.role) &&
-    (!!model().trim() || !!accountChoice() || !launch.pair()?.model);
+  const asked = () =>
+    lacksModel(props.role)
+      ? askedModel(
+          props.role.client,
+          model(),
+          !!accountChoice(),
+          launch.pair()?.model,
+        )
+      : undefined;
+  const needsModel = () => !!asked()?.asked;
   const modelAccount = () =>
     props.open && needsModel() ? foundAccount() : undefined;
   const catalogue = createModelOptions(controls.accounts, () => {
@@ -200,9 +207,8 @@ export function SavedRoleStart(props: {
         }
       : undefined;
   });
-  /** OpenCode's identifier is a provider and a model; the line under the field says so. */
-  const unchosen = () => needsModel() && !/^[^/]+\/[^/]/.test(model().trim());
-  const empty = () => needsModel() && !model().trim();
+  const unchosen = () => !!asked()?.missing;
+  const empty = () => !!asked()?.empty;
   function openSetup() {
     setSetup(true);
     onSettled(() => document.getElementById(id)?.focus());

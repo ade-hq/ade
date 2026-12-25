@@ -37,6 +37,7 @@ const labels = {
     agents: "Агенты",
     add: "Добавить роль",
     name: "Название роли",
+    modelId: "Идентификатор модели",
     role: "Ревьюер",
     start: "Запустить",
     openStart: "Запустить агента",
@@ -61,6 +62,7 @@ const labels = {
     agents: "Agents",
     add: "Add role",
     name: "Role name",
+    modelId: "Model ID",
     role: "Reviewer",
     start: "Start",
     openStart: "Start the agent",
@@ -271,17 +273,28 @@ for (const language of ["ru", "en"] as const) {
           form.getByRole("option", { name: /^OpenCode 2/ }),
         ).toHaveCount(1);
         await account.press("Escape");
-        // The account says it all: nothing else is asked.
+        // The account says it all: only the model is asked.
         expect(await detections(page)).toBeNaN();
+        const start = form.getByRole("button", {
+          name: text.start,
+          exact: true,
+        });
+        await expect(start).toBeDisabled();
         await form
-          .getByRole("button", { name: text.start, exact: true })
-          .click();
+          .getByRole("textbox", { name: text.modelId, exact: true })
+          .fill("anthropic/claude-sonnet-5-6");
+        await start.click();
         await expect(form).toBeHidden();
         expect(
           (await controlRequests(page))
             .filter((item) => item.op === "agent.start")
             .map((item) => item.args),
-        ).toEqual([expect.objectContaining({ client: "open_code2" })]);
+        ).toEqual([
+          expect.objectContaining({
+            client: "open_code2",
+            model: "anthropic/claude-sonnet-5-6",
+          }),
+        ]);
       });
 
       test("a role's form lets OpenCode 2 be chosen without an account", async ({
@@ -553,16 +566,30 @@ for (const language of ["ru", "en"] as const) {
           await expect(form.locator(".core-error")).toHaveCount(0);
           await expect(name).toHaveValue(text.role);
           await expect(opened.field).toHaveText(openCode);
+          // With the account there, a start waits for a provider and a model.
+          const identifier = form.getByRole("textbox", {
+            name: text.modelId,
+            exact: true,
+          });
+          const why = form.getByText("Выберите модель", { exact: true });
+          await expect(identifier).toHaveValue("");
+          await expect(start).toBeDisabled();
+          await expect(why).toBeVisible();
+          await identifier.fill("claude-sonnet-5-6");
+          await expect(start).toBeDisabled();
+          await identifier.fill("anthropic/claude-sonnet-5-6");
           await start.click();
           await expect(page.locator(".core-role-form")).toHaveCount(0);
-          expect((await starts(page)).map((item) => item.args)).toEqual(
-            Array(2).fill(
-              expect.objectContaining({
-                client: "open_code2",
-                role: expect.objectContaining({ title: text.role }),
-              }),
-            ),
-          );
+          const sentRole = expect.objectContaining({
+            client: "open_code2",
+            role: expect.objectContaining({ title: text.role }),
+          });
+          const args = (await starts(page)).map((item) => item.args);
+          expect(args).toEqual([sentRole, sentRole]);
+          expect(args[0]).not.toHaveProperty("model");
+          expect(args[1]).toMatchObject({
+            model: "anthropic/claude-sonnet-5-6",
+          });
         });
 
         test("@chromium with a plan, a role without an account leads to one and nothing starts", async ({
@@ -614,6 +641,67 @@ for (const language of ["ru", "en"] as const) {
           await expect(field).toHaveText(/^Codex/);
           expect(await starts(page)).toEqual([]);
         });
+      }
+
+      if (language === "ru" && width === 390) {
+        for (const named of [false, true]) {
+          test(`@chromium with a plan that names ${named ? "a" : "no"} model, a new OpenCode role ${named ? "asks for nothing" : "asks for one"}`, async ({
+            page,
+          }) => {
+            const preview = {
+              outcome: null,
+              active: null,
+              next: {
+                account_id: openCodeAccount.id,
+                client: "open_code2" as const,
+                model: named ? "standin/preset" : "",
+                transition: "start" as const,
+              },
+              reason: null,
+              retry_at: null,
+              limits: [],
+              auto_move: true,
+              skipped: [],
+            };
+            await roleForm(page, {
+              accounts: [claude, openCodeAccount],
+              ...found("installed"),
+              launches: ["started"],
+              planPreviews: { [workerRole]: preview, undefined: preview },
+            });
+            const form = page.locator(".core-role-form");
+            await form
+              .getByRole("textbox", { name: text.name })
+              .fill(text.role);
+            const { field, option } = await openList(form, text.client);
+            await option.click();
+            await expect(field).toHaveText(openCode);
+            const identifier = form.getByRole("textbox", {
+              name: text.modelId,
+              exact: true,
+            });
+            const start = form.getByRole("button", {
+              name: text.start,
+              exact: true,
+            });
+            if (named) {
+              await expect(start).toBeEnabled();
+              await expect(identifier).toHaveCount(0);
+            } else {
+              await expect(start).toBeDisabled();
+              await identifier.fill("anthropic/claude-sonnet-5-6");
+            }
+            await start.click();
+            await expect(page.locator(".core-role-form")).toHaveCount(0);
+            const [sent] = await starts(page);
+            expect(sent?.args).toMatchObject({
+              client: "open_code2",
+              expect_account_id: openCodeAccount.id,
+              ...(named ? {} : { model: "anthropic/claude-sonnet-5-6" }),
+            });
+            if (named) expect(sent?.args).not.toHaveProperty("model");
+          });
+        }
       }
 
       const replaceForm = async (page: Page, setup: Partial<ControlSetup>) => {

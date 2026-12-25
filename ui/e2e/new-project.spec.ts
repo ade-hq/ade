@@ -139,8 +139,8 @@ interface Scenario {
   slowRegister?: boolean;
   /** OpenCode 2 is installed here, and no account of it has a model list. */
   openCode?: boolean;
-  /** The saved single agent is on OpenCode 2 and has no model. */
-  openCodeWaiting?: boolean;
+  /** The saved single agent is on OpenCode 2: with this model, or with none. */
+  openCodeWaiting?: boolean | string;
 }
 
 type Setup = FixtureBuild & {
@@ -1024,7 +1024,12 @@ function coreBridge(setup: Setup) {
         key: "agent",
         title: "Agent",
         ...(scenario.openCodeWaiting
-          ? { client: "open_code2" as const }
+          ? {
+              client: "open_code2" as const,
+              ...(typeof scenario.openCodeWaiting === "string"
+                ? { model: scenario.openCodeWaiting }
+                : {}),
+            }
           : { client: "claude_code" as const, model: "sonnet" }),
         start: "later",
       },
@@ -4460,8 +4465,16 @@ test("@chromium one agent on OpenCode 2 is created without an account, and its m
     noAccounts: true,
     openCode: true,
   });
-  await chooseOpenCode(page, box.locator('[data-agent="agent"]'));
+  const row = box.locator('[data-agent="agent"]');
+  await chooseOpenCode(page, row);
+  // ADE-817: it has no default model, so no words about one.
+  await expect(row.locator(".wizard-member-model")).toHaveText(
+    "OpenCode 2, по порядку запуска",
+  );
   await button(words.next).click();
+  await expect(box).toContainText(
+    "Агент: OpenCode 2, аккаунт выберем при запуске",
+  );
   await deferCreation(box);
   await expect(page.locator("#project-title")).toHaveText("Shop");
   expect(await createdRoles(page)).toEqual([
@@ -4474,19 +4487,8 @@ test("@chromium one agent on OpenCode 2 is created without an account, and its m
   const card = page.locator(".single-agent-card");
   await expect(card).toContainText("Ждёт запуска");
   await expect(card).toContainText("Для OpenCode 2 нет аккаунта");
-  // The narrow card keeps the client's name on one line.
-  const nameLines = await card
-    .locator(".single-agent-row-client > .client-name")
-    .evaluate((element) => {
-      const name = [...element.childNodes].find((node) =>
-        node.textContent?.startsWith("OpenCode 2"),
-      );
-      if (!name) return 0;
-      const range = document.createRange();
-      range.selectNodeContents(name);
-      return range.getClientRects().length;
-    });
-  expect(nameLines).toBe(1);
+  const head = card.locator(".single-agent-row-client");
+  await expect(head).toHaveText("OpenCode 2");
   await expect(
     card.getByRole("button", { name: "Добавить аккаунт", exact: true }),
   ).toBeVisible();
@@ -4516,6 +4518,8 @@ test("@chromium one agent on OpenCode 2 is created without an account, and its m
   await expect(form).toBeVisible();
   await expect(why).toHaveCount(0);
   await identifier.fill("anthropic/claude-sonnet-5-6");
+  // Typed is not started.
+  await expect(head).toHaveText("OpenCode 2");
   await start.click();
   await expect
     .poll(async () => (await sent(page, "agent.start"))[0]?.args)
@@ -4523,6 +4527,28 @@ test("@chromium one agent on OpenCode 2 is created without an account, and its m
       client: "open_code2",
       model: "anthropic/claude-sonnet-5-6",
     });
+});
+
+test("@chromium a waiting OpenCode 2 role with a model names it, and the client's name stays whole", async ({
+  page,
+}) => {
+  const card = await openWaitingAgent(page, 390, {
+    openCode: true,
+    openCodeWaiting: "openrouter/anthropic/claude-sonnet-5-6",
+  });
+  const head = card.locator(".single-agent-row-client");
+  await expect(head).toContainText("claude-sonnet-5-6", { ignoreCase: true });
+  // The narrow card keeps the client's name on one line; the model wraps.
+  const nameLines = await head.locator(".client-name").evaluate((element) => {
+    const name = [...element.childNodes].find((node) =>
+      node.textContent?.startsWith("OpenCode 2"),
+    );
+    if (!name) return 0;
+    const range = document.createRange();
+    range.selectNodeContents(name);
+    return range.getClientRects().length;
+  });
+  expect(nameLines).toBe(1);
 });
 
 test("@chromium a model typed on the card stays when a later plan answer names one", async ({
@@ -4596,6 +4622,7 @@ test("@chromium a team's PM and an added role take OpenCode 2 without an account
   ]);
   const pm = agentsPanel(page).getByRole("group", { name: "ПМ", exact: true });
   await expect(pm).toContainText("Ждёт запуска");
+  await expect(pm.locator(".agent-row-model")).toHaveText("OpenCode 2");
   await expect(pm).toContainText("Для OpenCode 2 нет аккаунта");
   await expect(
     pm.getByRole("button", { name: "Добавить аккаунт", exact: true }),
