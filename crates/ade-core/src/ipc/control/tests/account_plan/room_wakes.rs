@@ -134,11 +134,12 @@ fn goes_on(core: &Core, agent: &Agent, account: &Account) {
 
 /// The person saves the project's plan on its screen.
 async fn save_plan(
-    owner: &mut Client,
+    core: &Core,
     project: &str,
     auto_move: bool,
     accounts: &[(&Account, Option<u8>)],
 ) {
+    let mut owner = directory_test_picker(core).await;
     let shown = owner
         .req("account.plan.get", json!({"project_id":project}))
         .await;
@@ -220,7 +221,7 @@ async fn a_wait_goes_on_when_the_person_saves_a_plan_with_room() {
         }
         assert_no_launch(&core);
 
-        save_plan(&mut owner, project, true, &[(first, None), (second, None)]).await;
+        save_plan(&core, project, true, &[(first, None), (second, None)]).await;
         goes_on(&core, &agent, if added { second } else { first });
     }
 }
@@ -275,6 +276,21 @@ async fn a_wait_goes_on_when_the_hold_of_another_account_is_lifted() {
     goes_on(&core, &agent, &pair.second);
 }
 
+/// A program for a plain terminal: it runs until its input closes or it is told to end.
+fn plain_program(core: &Core) -> PathBuf {
+    let program = core.root.path().canonicalize().unwrap().join("bin/plain");
+    fs::write(&program, "").unwrap();
+    core.machine.register_program(
+        &program,
+        Arc::new(|ctx: ProcCtx, _| {
+            while let Ok(Event::Input(_) | Event::Tick | Event::Resize(_)) =
+                ctx.next_event(true, BOUND)
+            {}
+        }),
+    );
+    program
+}
+
 /// Event: a plain terminal has the agent's conversation open, and then its program ends.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_wait_for_an_open_conversation_goes_on_when_its_terminal_ends() {
@@ -285,7 +301,8 @@ async fn a_wait_for_an_open_conversation_goes_on_when_its_terminal_ends() {
     let on = (pair.project.as_str(), &pair.first);
     let agent = agent(&core, &mut owner, on, "worker").await;
     at_its_limit(&core, &pair.project, &pair.first, &[&agent]).await;
-    let args = json!({"cwd":{"kind":"project","project_id":pair.project}});
+    let args = json!({"cwd":{"kind":"project","project_id":pair.project},
+        "shell":{"program":plain_program(&core)}});
     let opened = owner
         .mutation("terminal.create", args, Uuid::now_v7())
         .await;
@@ -369,7 +386,7 @@ async fn a_reading_that_gives_no_room_brings_no_second_look() {
     assert_no_launch(&core);
 }
 
-/// Event: the person stops an agent that waits, and then an account gets room.
+/// Event: two agents wait, the person stops one of them, and then an account gets room.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_that_the_person_stopped_is_not_started_again() {
     let core = core(50);
@@ -377,20 +394,18 @@ async fn an_agent_that_the_person_stopped_is_not_started_again() {
     let pair = Pair::claude(&core, &mut owner, false).await;
     read(&core, &pair.second, 100);
     let on = (pair.project.as_str(), &pair.first);
-    let agent = agent(&core, &mut owner, on, "worker").await;
-    at_its_limit(&core, &pair.project, &pair.first, &[&agent]).await;
-    let stop = json!({"role_id":agent.started["role"]["id"], "expect_generation":1,
+    let stopped = agent(&core, &mut owner, on, "stopped").await;
+    let waiting = agent(&core, &mut owner, on, "waiting").await;
+    let both = [&stopped, &waiting];
+    at_its_limit(&core, &pair.project, &pair.first, &both).await;
+    let stop = json!({"role_id":stopped.started["role"]["id"], "expect_generation":1,
         "grace_ms":0});
     ok(&owner.mutation("agent.stop", stop, Uuid::now_v7()).await);
 
     read(&core, &pair.second, 20);
-    save_plan(
-        &mut owner,
-        &pair.project,
-        true,
-        &[(&pair.second, None), (&pair.first, None)],
-    )
-    .await;
+    goes_on(&core, &waiting, &pair.second);
+    let turned = [(&pair.second, None), (&pair.first, None)];
+    save_plan(&core, &pair.project, true, &turned).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_no_launch(&core);
 }
@@ -455,6 +470,8 @@ async fn an_agent_passed_over_says_why_it_waits_when_nothing_is_left() {
 
     read(&core, &pair.first, 20);
     assert_home(&last_launch(&core), &pair.first);
+    // Long enough for every start of the same look, and short of the next one.
+    tokio::time::sleep(Duration::from_millis(u64::from(LOOK) / 2)).await;
     read(&core, &pair.first, 100);
     tokio::time::sleep(Duration::from_millis(u64::from(LOOK) * 2 + 1000)).await;
     assert_no_launch(&core);
@@ -484,7 +501,7 @@ async fn a_plan_saved_while_the_recovery_gives_up_is_heard() {
     let gate = core.service().pty.park_attempt_of(role);
     read(&core, first, 100);
     assert!(gate.parks_within(BOUND), "waiting for the recovery's look");
-    save_plan(&mut owner, project, false, &both).await;
+    save_plan(&core, project, false, &both).await;
     gate.open();
 
     waits_because(&core, &agent, "limit").await;
