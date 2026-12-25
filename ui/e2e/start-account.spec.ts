@@ -2911,6 +2911,63 @@ test(
   },
 );
 
+// ADE-809: the answers come after the role is shown, and both rows grow into cards.
+for (const person of ["waits", "scrolls"] as const)
+  test(`A role opened from the common list as its rows grow, the person ${person}`, async ({
+    page,
+  }) => {
+    await addLateAnswers(page, planOp);
+    const none = { code: "no_account", details: {} };
+    await open(
+      page,
+      "ru",
+      800,
+      {
+        previews: {
+          new: { ...preview(null, "start"), reason: "no_eligible_option" },
+          resume: preview(own, "resume"),
+        },
+        accounts: [],
+        roles: [upperRole, lowerRole],
+        unusable: { claude_code: none, codex: none },
+      },
+      "common list",
+    );
+    await page.setViewportSize({ width: 800, height: 600 });
+    await page
+      .locator(`.global-roster a.agent-row[href*="role=${lowerRole.id}"]`)
+      .click();
+    const upper = waitingRow(page, "ru", upperRole);
+    const lower = waitingRow(page, "ru", lowerRole);
+    await expect(lower.start).toBeFocused();
+    await expect(lower.start).toBeInViewport({ ratio: 1 });
+    if (person === "scrolls") {
+      await page.mouse.move(600, 300);
+      await page.mouse.wheel(0, -2000);
+    }
+    // Nothing above the upper row grows, so its place says whether the page moved.
+    const place = async () => Math.round((await upper.row.boundingBox())!.y);
+    await expect.poll(async () => (await place()) - (await place())).toBe(0);
+    const before = await place();
+
+    await releaseAnswers(page);
+    const add = (row: Locator) =>
+      row.getByRole("button", {
+        name: catalogs.ru.wizard.core.setup.add,
+        exact: true,
+      });
+    await expect(add(upper.row)).toBeVisible();
+    await expect(add(lower.row)).toBeVisible();
+    if (person === "waits") {
+      await expect(add(lower.row)).toBeInViewport({ ratio: 1 });
+      await expect(lower.row.locator(".saved-role-start")).toBeFocused();
+    } else {
+      // The role went off the screen, and the page was left to the person.
+      await expect(add(lower.row)).not.toBeInViewport({ ratio: 1 });
+      expect(await place()).toBe(before);
+    }
+  });
+
 for (const width of [390, 1440]) {
   test(`A waiting role pressed as the question of the row above comes starts alone, ${width}`, async ({
     page,
