@@ -456,7 +456,7 @@ export function createWaiting(source: ProjectsSource) {
         ...(branch === null ? {} : { branch }),
       }).attempt(client);
     } catch (cause) {
-      if (isBranchGone(cause)) readAgain();
+      if (!isBranchGone(cause)) readAgain();
       throw cause;
     }
     readAgain();

@@ -194,7 +194,7 @@ export function StrictnessCard(props: {
       if (branch !== undefined && !step) onSettled(() => field?.focus());
     } catch (cause) {
       setError({ cause });
-      if (branch === undefined || added() === branch || !isBranchGone(cause))
+      if (branch === undefined || added() === branch || isBranchGone(cause))
         return;
       await props.strictness.read();
       // The same, when the press was in the row of the branch.
