@@ -150,7 +150,7 @@ impl FileList {
             wheels: self
                 .wheels
                 .iter()
-                .filter(|file| chips.is_empty() || file.chips.is_empty() || covered(file))
+                .filter(|file| chips.len() < 100 || file.chips.is_empty() || covered(file))
                 .cloned()
                 .collect(),
         })
