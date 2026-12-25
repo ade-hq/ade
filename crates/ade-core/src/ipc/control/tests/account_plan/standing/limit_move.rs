@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     agents::{continuation, open_wait},
     notifications::Language,
-    wire::agents::RecoveryCause,
+    wire::agents::{RecoveryCause, STOP_CONTEXT_OP},
 };
 
 /// What Claude Code reported in its own scenes at a limit (tests/fixtures/claude/README.md).
@@ -210,6 +210,45 @@ async fn an_agent_at_its_limit_goes_on_with_the_other_account_and_is_told_to() {
         });
         assert!(shown_move(&mut owner, &pair, &role).await.is_null());
     }
+}
+
+/// The launch of another role holds the project's order meanwhile, so the move cannot be written down
+/// as done. The agent stays on its new account all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_moved_agent_is_asked_for_its_wait_while_another_role_still_starts() {
+    let core = looks_often("");
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let mut role = worker(&core, &mut owner, &pair, "worker").await;
+    play(&mut role, "menu_open", in_an_hour()).await;
+    let next = last_launch(&core);
+
+    let order = core.service().pty.project_role_operations(&pair.project);
+    let (holds, held) = mpsc::channel();
+    let (through, ends) = mpsc::channel::<()>();
+    let other = thread::spawn(move || {
+        let _order = order.lock().unwrap();
+        holds.send(()).unwrap();
+        let _ = ends.recv();
+    });
+    held.recv_timeout(BOUND).unwrap();
+
+    let current = json!({"id": role.terminal["id"], "generation": 2});
+    let mut peer = verified_claude(&core, &current, &next, true).await;
+    let begins = json!({"hook_event_name": "UserPromptSubmit", "session_id": next.session,
+        "prompt": told_to_go_on(&core, false)});
+    hook(&mut peer, &current, "UserPromptSubmit", begins).await;
+    let args = json!({"terminal_id": current["id"], "generation": 2, "session_id": next.session});
+    let asked = peer.req(STOP_CONTEXT_OP, args).await;
+    assert_eq!(move_states(&core, &role.terminal), ["verifying"]);
+    assert_eq!(ok(&asked)["text"], open_wait::REQUEST, "{asked}");
+
+    drop(through);
+    other.join().unwrap();
+    wait("the end of the move", || {
+        (move_states(&core, &role.terminal) == ["done"]).then_some(())
+    })
+    .await;
 }
 
 /// The last worker has nothing against its move, and it reached its limit after all the others.
