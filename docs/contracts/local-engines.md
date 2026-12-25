@@ -317,7 +317,7 @@ Development, 2026-12-24: The person chooses how much card memory is kept free at
 
 ### 11.5 Served context
 
-`served_context` on a running vLLM row is the `max_model_len` that `/v1/models` reports for the running launch (5.1, Context), in tokens. It is absent while the row is stopped or starting, and when the server reports none. The model's own context is `context_tokens` of its catalogue entry.
+`served_context` on a running vLLM row is the `max_model_len` that `/v1/models` reports for the running launch (5.1, Context), in tokens. It is absent while the row is stopped or starting, and when the server reports none, or a length outside the 1 to 16777216 tokens that the schema allows, such as 0. The model's own context is `context_tokens` of its catalogue entry.
 
 ### 11.6 Words on the page
 
