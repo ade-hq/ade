@@ -37,6 +37,8 @@ import "./styles.css";
 
 applyTheme();
 keepMovedPresses();
+// Probe: two listeners, as if two builds of the app were in one page.
+keepMovedPresses();
 
 if (desktopWindow()?.trafficLights) leaveRoomForTrafficLights();
 

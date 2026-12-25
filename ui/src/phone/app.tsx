@@ -5,7 +5,6 @@ import { createCoreUsageSource } from "../data/core-usage";
 import { ProjectsSourceContext } from "../data/projects-source";
 import { irohCarrier } from "../ipc/iroh";
 import { OverviewSourceContext } from "../overview/overview-source";
-import { keepMovedPresses } from "../shell/moved-press";
 import { applyTheme } from "../shell/themes";
 import { createCoreTeamSource } from "../team/core-team-source";
 import { TeamSourceContext } from "../team/team-source";
@@ -16,9 +15,6 @@ import { createPhoneApp } from "./session";
 import "../styles.css";
 
 export const phoneMountVersion = 1;
-
-// Here and not in render: the page can mount the app again, and this is once for the page.
-keepMovedPresses();
 
 export const { mountPhoneApp, openPhoneApp } = createPhoneApp({
   link(core, key) {
