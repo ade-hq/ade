@@ -589,7 +589,7 @@ impl Service {
             }
             first = false;
             // The read stores what it finds; its own errors leave the gate unknown.
-            let _ = self.read_limits_for_start(id);
+            let _ = self.read_account_limits(id);
         }
     }
 

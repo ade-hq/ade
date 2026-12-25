@@ -1297,7 +1297,7 @@ fn prepare(
                     } == LimitVerdict::Unknown
                     && std::time::Instant::now() < refresh_until
                 {
-                    let _ = service.read_limits_for_start(&row.account.id);
+                    let _ = service.read_account_limits(&row.account.id);
                 }
             }
         }

@@ -234,6 +234,7 @@ impl Service {
 
     /// For a start, or the choice of an account, that has no fresh reading to go by (4.3): the same
     /// probe beside a session that stands idle and reports nothing new.
+    #[allow(dead_code)]
     pub(crate) fn read_limits_for_start(&self, id: &str) -> Result<ReadLimitsResult> {
         self.read_limits(id, Beside::Start)
     }
