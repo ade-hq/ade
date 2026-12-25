@@ -136,7 +136,6 @@ export function NewProject(props: {
   /** The role whose settings the plan opens on the step «Агенты». */
   const [openRole, setOpenRole] = createSignal<string | null>(null);
   const [pickingFolder, setPickingFolder] = createSignal(false);
-  const [pickFailed, setPickFailed] = createSignal(false);
   const ids = {
     question: createUniqueId(),
     title: createUniqueId(),
@@ -148,7 +147,6 @@ export function NewProject(props: {
     source: createUniqueId(),
     sourceError: createUniqueId(),
     sourceHint: createUniqueId(),
-    pickFailed: createUniqueId(),
     form: createUniqueId(),
   };
   let card: HTMLElement | undefined;
@@ -273,17 +271,14 @@ export function NewProject(props: {
 
   async function chooseFolder() {
     setPickingFolder(true);
-    setPickFailed(false);
     try {
       const path = await pickFolder(text.core.path);
       if (path && props.step === "code" && draft().code === "existing") {
         change({ source: path });
       }
     } catch {
-      if (props.step === "code" && draft().code === "existing") {
-        setPickFailed(true);
-        onSettled(() => document.getElementById(ids.source)?.focus());
-      }
+      // The dialog is unavailable. The same field still takes a typed path.
+      card?.querySelector<HTMLElement>(`[id="${ids.source}"]`)?.focus();
     } finally {
       setPickingFolder(false);
     }
@@ -508,22 +503,19 @@ export function NewProject(props: {
                       checked() && sourceError() ? "true" : undefined
                     }
                     aria-describedby={
-                      [
-                        checked() && sourceError() ? ids.sourceError : null,
-                        cloning() && linkNotKept() ? ids.sourceHint : null,
-                        !cloning() && pickFailed() ? ids.pickFailed : null,
-                      ]
-                        .filter(Boolean)
-                        .join(" ") || undefined
+                      checked() && sourceError()
+                        ? ids.sourceError
+                        : cloning() && linkNotKept()
+                          ? ids.sourceHint
+                          : undefined
                     }
-                    onInput={(event) => {
-                      setPickFailed(false);
+                    onInput={(event) =>
                       change(
                         cloning()
                           ? { cloneUrl: event.currentTarget.value }
                           : { source: event.currentTarget.value },
-                      );
-                    }}
+                      )
+                    }
                   />
                   <Show when={creation() && !cloning() && canPickFolder()}>
                     <button
@@ -536,11 +528,6 @@ export function NewProject(props: {
                     </button>
                   </Show>
                 </div>
-                <Show when={!cloning() && pickFailed()}>
-                  <p id={ids.pickFailed} class="role-error" role="alert">
-                    {strings.ownerPages.pickFailed}
-                  </p>
-                </Show>
                 <Show when={cloning() && linkNotKept()}>
                   <p id={ids.sourceHint} class="role-hint">
                     {text.core.linkNotKept}
