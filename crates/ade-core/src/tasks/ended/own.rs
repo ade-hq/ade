@@ -156,8 +156,24 @@ pub(crate) fn own_stop(
 ) -> Result<(), TaskFault> {
     use TaskWorkerEndedReason as Reason;
     let Some(own) = OwnStop::of(service, store, terminal, moved).map_err(|_| internal())? else {
+        eprintln!(
+            "PROBE {} own_stop of {} (moved {}) finds nothing to tell",
+            crate::supervisor::now(),
+            terminal,
+            moved
+        );
         return Ok(());
     };
+    eprintln!(
+        "PROBE {} own_stop of {} (moved {}): generation {} end {:?} reason {:?} gate {:?}",
+        crate::supervisor::now(),
+        terminal,
+        moved,
+        own.ended.n,
+        own.ended.end_reason,
+        own.reason,
+        own.gate
+    );
     for id in store
         .task_open_for_role(&own.role)
         .map_err(|_| internal())?

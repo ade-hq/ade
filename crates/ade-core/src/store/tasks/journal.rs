@@ -769,6 +769,13 @@ pub(in crate::store) fn end_generation(
                 .is_some_and(|ended| ended.reason == TaskWorkerEndedReason::Exited)
         {
             let ended = exited(at, after != AfterExit::Stays);
+            eprintln!(
+                "PROBE {} journal writes exited for {} of {}: {:?}",
+                crate::supervisor::now(),
+                generation.terminal_id,
+                work.key,
+                generation.end_reason
+            );
             connection.execute(
                 "UPDATE task_assignments SET worker_ended = ?2 WHERE id = ?1",
                 params![work.id, to_json(&ended)?],

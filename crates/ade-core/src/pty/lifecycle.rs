@@ -1491,6 +1491,14 @@ impl Manager {
         stop_receipt: Option<(&Receipt, &OperationProgress)>,
     ) -> Result<Option<JsonObject>> {
         let (reason, status, grace) = exit;
+        eprintln!(
+            "PROBE {} finalize {} generation {} reason {:?} status {:?}",
+            crate::supervisor::now(),
+            session.id,
+            process.generation,
+            reason,
+            status
+        );
         let mut end = if let Some(status) = status
             && session.ring.is_closed()
             && process.tree.unit().is_ok_and(|unit| unit.proves_empty())
@@ -1673,9 +1681,25 @@ impl Manager {
             )?;
             Some(result)
         } else {
-            store.apply(&changes).map_err(store_failure)?;
+            store
+                .apply(&changes)
+                .inspect_err(|cause| {
+                    eprintln!(
+                        "PROBE {} finalize could not write: {:?}",
+                        crate::supervisor::now(),
+                        cause
+                    )
+                })
+                .map_err(store_failure)?;
             None
         };
+        eprintln!(
+            "PROBE {} finalize wrote {:?} exit {:?} ended_at {:?}",
+            crate::supervisor::now(),
+            generation.end_reason,
+            generation.exit_status,
+            generation.ended_at
+        );
         crate::tasks::publish(service, &store, since);
         for task in service.warnings.ended(&row.id, process.generation) {
             crate::tasks::ended::show(service, &store, &task);
@@ -2208,6 +2232,13 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                     && exit.is_none()
                     && let Ok(Some(status)) = process.tree.try_wait()
                 {
+                    eprintln!(
+                        "PROBE {} the watcher sees {} exited: {:?}",
+                        crate::supervisor::now(),
+                        session.id,
+                        status
+                    );
+
                     exit = Some((time + EXIT_DRAIN, status));
                 }
                 if exit.is_none()
@@ -2222,6 +2253,13 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                         .is_some_and(|(deadline, _)| time >= *deadline || session.ring.is_closed())
                 {
                     let status = exit.map(|(_, status)| status);
+                    eprintln!(
+                        "PROBE {} the watcher finalizes {}: status {:?} unsettled {}",
+                        crate::supervisor::now(),
+                        session.id,
+                        status,
+                        process.writer.unsettled()
+                    );
                     let sign_in_account = process.sign_in_account.clone();
                     let sign_in_status = status.clone();
                     let finalized = service
