@@ -681,7 +681,7 @@ article.project-page > .back {
   }
 
   .app-header.topbar {
-    position: sticky;
+    position: static;
     z-index: 22;
     inset-block-start: 0;
     background-color: var(--surface);
