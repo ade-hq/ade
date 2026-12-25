@@ -376,10 +376,6 @@ fn draw(rows: &[Row], cols: usize, text: &mut String) {
             last.map_or_else(Style::default, Style::of)
                 .follow(&mut style, text);
             push(text, format_args!("\x1b[{cols}G{GAP}"));
-            push(
-                text,
-                format_args!("\x1b[{cols}G{}", if gap { GAP } else { " " }),
-            );
         }
     }
     Style::default().follow(&mut style, text);

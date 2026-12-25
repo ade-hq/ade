@@ -204,10 +204,10 @@ impl Screen {
                 let length = sign.len_utf8();
                 // Whatever moves the cursor has a control character in it.
                 let has_room = near > 0
-                    && index + 1 < near + length
+                    && (index + 1 < near + length || links::off("room"))
                     && bytes[seen..index + 1 - length]
                         .iter()
-                        .all(|byte| *byte >= b' ');
+                        .all(|byte| *byte >= b' ' || links::off("control"));
                 if has_room {
                     near += length - 2;
                 } else {
@@ -296,7 +296,7 @@ impl Screen {
         let screen = self.parser.screen();
         let cols = screen.size().1.get();
         let mut column = screen.cursor_position().1;
-        if column > 0 && column + 1 == cols {
+        if column > 0 && column + 1 == cols && !links::off("gap") {
             self.parser.process(links::GAP.as_bytes());
         }
         if column + 2 > cols {
@@ -519,7 +519,11 @@ impl Screen {
                 continue;
             }
             let end = if row.wrapped && continued {
-                if row.gap { CONTINUED_WIDE } else { CONTINUED }
+                if row.gap && !links::off("border") {
+                    CONTINUED_WIDE
+                } else {
+                    CONTINUED
+                }
             } else if background && !row.filled {
                 LINE_END
             } else {
@@ -608,7 +612,7 @@ impl HistoryRow {
             let mut text = cell.contents();
             if text == links::GAP {
                 let wraps = row.wrapped && cells.peek().is_none();
-                if wraps && wide_below {
+                if wraps && wide_below && !links::off("history") {
                     row.push_blank(&mut style, blank);
                     blank = (Style::default(), 0);
                     row.gap = true;
