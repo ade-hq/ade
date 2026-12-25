@@ -552,7 +552,6 @@ impl LaunchPlan {
                 quota_reset: None,
                 limit_input: None,
                 quota_mark: None,
-                carried_limit: None,
                 ended_in: None,
                 continuation: None,
                 session_model: None,

@@ -280,8 +280,7 @@ impl Manager {
                         return Err(crate::pty::rest::refused(true));
                     }
                     let last_write = process.writer.last_write();
-                    let waiting = adapter.binding.state == AdapterState::WaitingInput
-                        || adapter.carried().is_some();
+                    let waiting = adapter.binding.state == AdapterState::WaitingInput;
                     let waiting_since_write = waiting
                         && last_write.is_some_and(|write| {
                             parse_limit_timestamp(&adapter.binding.state_since)

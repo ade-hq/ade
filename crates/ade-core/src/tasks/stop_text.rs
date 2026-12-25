@@ -8,10 +8,7 @@ use crate::{
     store::{Millis, tasks::millis},
     wire::{
         accounts::LimitGateKind,
-        tasks::{
-            TaskSubject, TaskSubjectRef, TaskWorkerEnded, TaskWorkerEndedEvidence,
-            TaskWorkerEndedReason,
-        },
+        tasks::{TaskSubject, TaskSubjectRef, TaskWorkerEnded, TaskWorkerEndedReason},
     },
 };
 
@@ -77,11 +74,6 @@ impl StopText<'_> {
             .as_ref()
             .map_or_else(String::new, |code| format!(" ({code})"));
         let goes_on = self.ended.goes_on == Some(true);
-        let gone = if self.ended.evidence == TaskWorkerEndedEvidence::ProcessExit {
-            ": its process is not running"
-        } else {
-            ""
-        };
         match self.ended.reason {
             Reason::TurnEnded => "It ended its turn and did not hand in the task.".into(),
             Reason::Exited if goes_on => "Its process ended. adehq will start it again.".into(),
@@ -93,12 +85,11 @@ impl StopText<'_> {
                 "It waits for a permission in its own tab. Only the person can give it there."
                     .into()
             }
-            Reason::AtLimit if self.ended.wait_over == Some(true) => {
-                format!("Its limit was due to reset, but it did not go on{gone}.")
+            Reason::AtLimit if goes_on => {
+                "Its usage limit is used up. It goes on by itself after the reset.".into()
             }
-            // Whoever may go on with it, nobody can promise that it will.
             Reason::AtLimit => "Its usage limit is used up.".into(),
-            Reason::LimitReset => format!("Its limit has reset, but it did not go on{gone}."),
+            Reason::LimitReset => "Its limit has reset, but it did not go on.".into(),
             Reason::NoAccount if self.overloaded && goes_on => {
                 "The provider's model is overloaded. adehq will try again by itself.".into()
             }

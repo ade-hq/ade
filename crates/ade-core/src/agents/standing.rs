@@ -7,7 +7,6 @@ use std::{collections::HashMap, path::PathBuf, sync::Mutex};
 use uuid::Uuid;
 
 use crate::{
-    claude::CarriedLimit,
     store::HistoryRow,
     wire::{
         accounts::{
@@ -33,8 +32,6 @@ pub(crate) struct Standings {
     pub roles: Mutex<HashMap<String, Standing>>,
     pub lines: Mutex<Vec<Line>>,
     pub looking: Mutex<()>,
-    /// No ended agent waits for the reset of its limit. Unknown at the start and after each end.
-    pub none_ended: std::sync::atomic::AtomicBool,
     /// The finished passes, so that a test knows when what it wrote has been looked at.
     #[cfg(test)]
     pub looks: std::sync::atomic::AtomicU64,
@@ -179,32 +176,14 @@ impl Awaited {
         let Some(read_at) = parse_limit_timestamp(&reading.read_at) else {
             return false;
         };
-        // Without the names of the awaited windows, one whose reset has passed can be any of them.
-        let kept = |window: &AccountLimitWindow| {
-            let reset = window.resets_at.as_deref().and_then(parse_limit_timestamp);
-            self.windows.is_empty() && reset.is_some_and(|reset| reset <= read_at)
-        };
         read_at >= self.resets_at
             && reading.verdict != LimitVerdict::Unknown
-            && reading
-                .windows
-                .iter()
-                .all(|window| !window.reached && !kept(window))
+            && reading.windows.iter().all(|window| !window.reached)
             && self
                 .windows
                 .iter()
                 .all(|awaited| awaited.over(reading, read_at))
     }
-}
-
-/// Whether the reading proves that the reset at `resets_at` has come, where nobody knows any more
-/// which windows were used up.
-pub(crate) fn proves_reset(reading: &AccountLimitReading, resets_at: i64) -> bool {
-    let awaited = Awaited {
-        windows: Vec::new(),
-        resets_at,
-    };
-    awaited.over(reading)
 }
 
 /// One role at one limit.
@@ -213,10 +192,6 @@ pub(crate) struct Standing {
     pub generation: u64,
     /// When the client came to this limit: another turn gives another time.
     pub since: i64,
-    /// The generation that came to it, when the session was resumed at it since.
-    pub limit_of: Option<u64>,
-    /// The reset that generation knew. The reading of that time can be gone.
-    known_reset: Option<i64>,
     awaited: Option<Awaited>,
     /// The account was read since, by a reader that shows every window, and none of them is used
     /// up and has a date.
@@ -244,8 +219,6 @@ impl Standing {
         Self {
             generation,
             since,
-            limit_of: None,
-            known_reset: None,
             awaited: None,
             nothing_awaited: false,
             proved_at: None,
@@ -258,15 +231,6 @@ impl Standing {
             obstacle: None,
             retry_at: None,
             restarting: false,
-        }
-    }
-
-    /// A session that was resumed at the limit it had come to before.
-    pub(crate) fn carried(generation: u64, limit: &CarriedLimit) -> Self {
-        Self {
-            limit_of: Some(limit.generation),
-            known_reset: Some(limit.resets_at),
-            ..Self::new(generation, limit.since)
         }
     }
 
@@ -290,22 +254,9 @@ impl Standing {
         let known = reading
             .and_then(|reading| Some((reading, parse_limit_timestamp(&reading.read_at)?)))
             .filter(|(_, read_at)| *read_at >= self.since);
-        if self.awaited.is_none()
-            && let Some(resets_at) = self.known_reset
-        {
-            let awaited = known
-                .and_then(|(reading, _)| Awaited::of(reading))
-                .unwrap_or(Awaited {
-                    windows: Vec::new(),
-                    resets_at,
-                });
-            self.due = awaited.resets_at;
-            self.awaited = Some(awaited);
-        }
         if let Some((reading, read_at)) = known {
             if self.awaited.as_ref().is_some_and(|one| one.over(reading)) {
-                // The minute of an agent that was resumed since begins now.
-                self.proved_at = Some(self.known_reset.map_or(read_at, |_| at));
+                self.proved_at = Some(read_at);
                 return false;
             }
             // The vendor can move a reset, or a longer window can be used up as well. A date
@@ -384,10 +335,7 @@ impl Standing {
         if self.outcome != Some(Outcome::Held) {
             return false;
         }
-        let mut again = Self {
-            limit_of: self.limit_of,
-            ..Self::new(self.generation, self.since)
-        };
+        let mut again = Self::new(self.generation, self.since);
         again.look(reading, at);
         let awaits = again.awaited.is_some();
         if awaits {

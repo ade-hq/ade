@@ -1,6 +1,5 @@
 //! Claude Code launch and observations (adapters.md §§3–7).
 
-mod carried_limit;
 pub mod carry;
 mod launch;
 pub(crate) mod managed_package;
@@ -14,7 +13,6 @@ pub use super::qwen::Effect as QwenEffect;
 
 pub use launch::{LaunchAccount, LaunchPlan, LaunchRequest, MIN_VERSION};
 pub mod compaction;
-pub(crate) use carried_limit::CarriedLimit;
 #[cfg(test)]
 pub(in crate::agents) use launch::layers_in;
 pub(crate) use launch::{
@@ -324,9 +322,6 @@ pub struct Generation {
     /// that comes first (accounts.md 5.2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) quota_mark: Option<i64>,
-    /// Claude Code: the limit that this launch still stands at, from the generation before it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) carried_limit: Option<CarriedLimit>,
     /// The state the generation ended in; `None` when an older core ended it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) ended_in: Option<AdapterState>,
@@ -410,7 +405,6 @@ impl Generation {
             quota_reset: None,
             limit_input: None,
             quota_mark: None,
-            carried_limit: None,
             ended_in: None,
             continuation: None,
             session_model: None,
@@ -630,7 +624,6 @@ impl Generation {
                     },
                     at,
                 );
-                self.takes_up_limit(at);
                 return true;
             }
         } else {

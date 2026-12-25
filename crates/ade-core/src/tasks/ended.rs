@@ -6,7 +6,7 @@ use crate::{
     agents::{
         claude::Generation,
         turn_end::{Left, OwnWork, TurnEnd, TurnOutcome},
-        waits::{self, Asked, DECIDE_BOUND, OWN_MOVE_BOUND, Tab},
+        waits::{self, Asked, OWN_MOVE_BOUND, Tab},
     },
     ipc::{Caller, internal},
     store::{
@@ -16,7 +16,9 @@ use crate::{
     supervisor::{Service, timestamp},
     wire::{
         accounts::{AccountMoveBlocked, LimitGateKind},
-        agents::{AccountClient, AdapterLimitKind, AdapterRole, AdapterState, RecoveryCause},
+        agents::{
+            AccountClient, AdapterLimitKind, AdapterNote, AdapterRole, AdapterState, RecoveryCause,
+        },
         common::Timestamp,
         events::SubscriptionData,
         tasks::*,
@@ -24,11 +26,9 @@ use crate::{
     },
 };
 
-mod down;
 mod own;
 mod warn;
 mod way_on;
-pub(crate) use down::resets_due;
 pub(crate) use own::{AfterStop, after_stop, own_stop, untold};
 use way_on::WayOn;
 pub(crate) use way_on::account_follows;
@@ -98,8 +98,8 @@ struct Stop {
     error: Option<String>,
     /// `no_account`: a model without capacity, and no hold. Only the notice says it.
     overloaded: bool,
-    /// `no_account`: a hold or an overload is over, and nobody goes on. `at_limit`: the reset was
-    /// due, nothing proves that it came, and the agent did not go on.
+    /// `no_account`: a hold or an overload is over, and nobody goes on. It is never so at the stop,
+    /// so only what follows it says this.
     wait_over: bool,
 }
 
@@ -135,7 +135,7 @@ impl Stop {
             until: self.until.clone(),
             gate: self.gate,
             goes_on: self.goes_on.then_some(true),
-            wait_over: self.wait_over.then_some(true),
+            wait_over: None,
             error: self.error.clone(),
         }
     }
@@ -152,8 +152,6 @@ struct Look<'a> {
     wait: Option<Waits>,
     /// When this generation got the assignment.
     started: Millis,
-    /// The time of this look.
-    at: Millis,
     state_since: Millis,
     /// The end of the last wait of this generation other than the one that it keeps open for its
     /// mail.
@@ -280,36 +278,29 @@ impl Look<'_> {
         } else {
             0
         };
-        // Claude Code can go on by itself in a terminal, but it does not say whether it will.
+        let by_client = binding.client == AccountClient::ClaudeCode
+            && !binding.notes.contains(&AdapterNote::ManagedDialogue)
+            && binding.idle_confirmed_at.is_none();
         let by_core = matches!(
             binding.client,
             AccountClient::ClaudeCode | AccountClient::Codex
-        ) && self.adapter.carried().is_none_or(|one| !one.by_person)
-            && store
-                .recovery_policy(&binding.role_id)?
-                .is_some_and(|policy| policy.writes_after(RecoveryCause::Reset));
-        let until = match self.asked.reset {
-            Some(reset) => Some(reset.at),
-            None => binding
-                .limit
-                .as_ref()
-                .and_then(|limit| limit.resets_at.as_deref())
-                .map(millis)
-                .transpose()?,
-        };
-        // Once the reset has passed, the core first finds out whether the agent stands after it.
-        let decides = until
-            .filter(|until| *until <= self.at)
-            .map(|until| until.max(self.started).saturating_add(DECIDE_BOUND));
+        ) && store
+            .recovery_policy(&binding.role_id)?
+            .is_some_and(|policy| policy.writes_after(RecoveryCause::Reset));
         Ok(Stop {
-            until: until.map(timestamp),
-            goes_on: by_core,
-            wait_over: decides.is_some_and(|bound| bound <= self.at),
+            until: match self.asked.reset {
+                Some(reset) => Some(timestamp(reset.at)),
+                None => binding
+                    .limit
+                    .as_ref()
+                    .and_then(|limit| limit.resets_at.clone()),
+            },
+            goes_on: by_client || by_core,
             ..Stop::new(
                 TaskWorkerEndedReason::AtLimit,
                 TaskWorkerEndedEvidence::AdapterState,
                 self.state_since,
-                decides.unwrap_or_else(|| self.state_since.saturating_add(own_move)),
+                self.state_since.saturating_add(own_move),
             )
         })
     }
@@ -398,7 +389,7 @@ impl Look<'_> {
     /// by its id, one limit, or one ended turn.
     fn stands(&self, previous: &TaskWorkerEnded) -> bool {
         use TaskWorkerEndedReason as Reason;
-        if self.keeps_limit(previous) || self.takes_up_limit_soon(previous) {
+        if self.keeps_limit(previous) {
             return true;
         }
         if let Some(id) = &previous.wait {
@@ -417,61 +408,11 @@ impl Look<'_> {
         }
     }
 
-    /// The session is just being resumed at the limit of this record.
-    fn takes_up_limit_soon(&self, previous: &TaskWorkerEnded) -> bool {
-        use TaskWorkerEndedReason::{AtLimit, LimitReset};
-        matches!(previous.reason, AtLimit | LimitReset) && self.adapter.takes_up_limit_soon()
-    }
-
-    /// Whether the record and this stop are of one limit, also over a restart of the session.
-    fn one_limit(&self, previous: &TaskWorkerEnded, stop: &Stop) -> bool {
-        use TaskWorkerEndedReason::{AtLimit, LimitReset};
-        let of_a_limit = |reason: TaskWorkerEndedReason| matches!(reason, AtLimit | LimitReset);
-        of_a_limit(previous.reason)
-            && of_a_limit(stop.reason)
-            && self.adapter.binding.state == AdapterState::AtLimit
-            && match &previous.wait {
-                Some(id) => *id == self.adapter.limit_reset_id(self.state_since),
-                None => millis(&previous.at).is_ok_and(|recorded| self.state_since <= recorded),
-            }
-    }
-
-    /// What becomes of the record of a limit that somebody has been told of. After the reset one
-    /// notice says that the agent did not go on; a proof that comes later changes only the words.
-    fn limit_after(&self, previous: &TaskWorkerEnded, stop: &Stop) -> After {
-        use TaskWorkerEndedReason::LimitReset;
-        let proved = |reason: TaskWorkerEndedReason| reason == LimitReset;
-        let told = proved(previous.reason) || previous.wait_over == Some(true);
-        let late = proved(stop.reason) || stop.wait_over;
-        // The core finds out again after each of its starts, and proves a reset once more.
-        let passed = || {
-            let until = stop.until.as_deref().and_then(|until| millis(until).ok());
-            until.is_some_and(|until| until <= self.at)
-        };
-        match (told, late) {
-            (false, true) => After::Tells,
-            (true, true) if proved(stop.reason) || !proved(previous.reason) => After::Follows,
-            (true, true) => After::Stays,
-            (true, false) if passed() => After::Stays,
-            // The vendor has moved the reset.
-            (true, false) if proved(previous.reason) => After::Tells,
-            (_, false) => After::Follows,
-        }
-    }
-
     /// A turn that the client began itself at its limit has told nothing new yet.
     fn keeps_limit(&self, previous: &TaskWorkerEnded) -> bool {
         use TaskWorkerEndedReason::{AtLimit, LimitReset, NoAccount};
         matches!(previous.reason, AtLimit | LimitReset | NoAccount) && self.adapter.keeps_limit()
     }
-}
-
-/// What a look makes of a limit on record.
-enum After {
-    Tells,
-    /// The record changes without a notice.
-    Follows,
-    Stays,
 }
 
 pub(crate) fn observe(
@@ -549,7 +490,6 @@ pub(crate) fn observe(
             asked: &asked,
             wait,
             started,
-            at,
             state_since,
             last_wait_end: work_waits.last_end,
             last: activity
@@ -569,21 +509,8 @@ pub(crate) fn observe(
         if warn::observe(service, store, of, &look, stop.is_some() || stands, at)? {
             continue;
         }
-        if let (Some(previous), Some(stop)) = (previous, &stop)
-            && !look.keeps_limit(previous)
-            && look.one_limit(previous, stop)
-        {
-            match look.limit_after(previous, stop) {
-                After::Tells if stop.due <= at => {
-                    tell(service, store, task, &assignments, assignment, stop, at)?;
-                }
-                After::Follows => replace(service, store, &task, assignment, previous, stop)?,
-                After::Tells | After::Stays => {}
-            }
-            continue;
-        }
         if let Some(previous) = previous.filter(|_| stands) {
-            if look.keeps_limit(previous) || look.takes_up_limit_soon(previous) {
+            if look.keeps_limit(previous) {
                 continue;
             }
             if let Some(stop) = stop.as_ref().filter(|stop| stop.reason == previous.reason) {
@@ -600,30 +527,6 @@ pub(crate) fn observe(
         }
     }
     Ok(())
-}
-
-/// The same limit in the words that hold now. Nobody is told twice.
-fn replace(
-    service: &Service,
-    store: &mut Store,
-    task: &TaskRecord,
-    assignment: &TaskAssignment,
-    previous: &TaskWorkerEnded,
-    stop: &Stop,
-) -> Result<(), TaskFault> {
-    let now = TaskWorkerEnded {
-        at: previous.at.clone(),
-        // A limit keeps its reset until the reset is proved.
-        until: stop.until.clone().or_else(|| {
-            let known = previous.until.clone();
-            known.filter(|_| stop.reason == previous.reason)
-        }),
-        ..stop.record(0)
-    };
-    if now == *previous {
-        return Ok(());
-    }
-    write(service, store, task, assignment, Some(now))
 }
 
 /// The reset and whether the agent goes on can be known only after the stop was told: the screen
