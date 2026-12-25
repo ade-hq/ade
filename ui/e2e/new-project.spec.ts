@@ -137,6 +137,10 @@ interface Scenario {
   registered?: boolean;
   /** Every `project.register` of the wizard waits until the test releases it. */
   slowRegister?: boolean;
+  /** OpenCode 2 is installed here, and no account of it has a model list. */
+  openCode?: boolean;
+  /** The saved single agent is on OpenCode 2: with this model, or with none. */
+  openCodeWaiting?: boolean | string;
 }
 
 type Setup = FixtureBuild & {
@@ -1019,8 +1023,14 @@ function coreBridge(setup: Setup) {
       {
         key: "agent",
         title: "Agent",
-        client: "claude_code",
-        model: "sonnet",
+        ...(scenario.openCodeWaiting
+          ? {
+              client: "open_code2" as const,
+              ...(typeof scenario.openCodeWaiting === "string"
+                ? { model: scenario.openCodeWaiting }
+                : {}),
+            }
+          : { client: "claude_code" as const, model: "sonnet" }),
         start: "later",
       },
     ],
@@ -1032,6 +1042,8 @@ function coreBridge(setup: Setup) {
       })
     : undefined;
   let heldPreviews: (() => void)[] | null = scenario.holdPreviews ? [] : null;
+  /** What the plan's next answers give in place of its own account and model. */
+  let planNext: { account_id?: string; model?: string } = {};
   function publishAccount(account: Common_Account) {
     const existing = accounts.findIndex((item) => item.id === account.id);
     if (existing === -1) {
@@ -1070,6 +1082,9 @@ function coreBridge(setup: Setup) {
         tab.state = "exited";
         emit("terminal.updated", { terminal: tab });
       }
+    },
+    ADE_PLAN_NEXT: (next: typeof planNext) => {
+      planNext = next;
     },
     ADE_ANSWER_PREVIEWS: () => {
       const waiting = heldPreviews ?? [];
@@ -1279,6 +1294,25 @@ function coreBridge(setup: Setup) {
                 });
                 break;
               case "account.model_options":
+                if (frame.args.client === "open_code2") {
+                  reply({
+                    default_model: null,
+                    models: [],
+                    efforts: [],
+                    catalog: {
+                      account_id: frame.args.account_id ?? null,
+                      account_kind: "subscription",
+                      source: null,
+                      fetched_at: null,
+                      stale_at: null,
+                      published_on: null,
+                      refreshable: false,
+                      status: "unavailable",
+                      error: "unsupported",
+                    },
+                  });
+                  break;
+                }
                 reply({
                   default_model: "claude-opus-5-5",
                   models: [
@@ -1395,6 +1429,20 @@ function coreBridge(setup: Setup) {
                         multi_account: true,
                         checked_at: at,
                       },
+                      ...(scenario.openCode
+                        ? [
+                            {
+                              client: "open_code2",
+                              installed: true,
+                              program: "/usr/bin/opencode2",
+                              version: null,
+                              home_variable: null,
+                              default_home: "/home/owner/.config/opencode",
+                              multi_account: true,
+                              checked_at: at,
+                            },
+                          ]
+                        : []),
                     ],
                     candidates: [],
                   });
@@ -1438,7 +1486,11 @@ function coreBridge(setup: Setup) {
                 break;
               case "account.plan.preview": {
                 const respond = () => {
-                  const planned = accounts.find((item) => !item.is_default);
+                  const planned = accounts.find((item) =>
+                    planNext.account_id
+                      ? item.id === planNext.account_id
+                      : !item.is_default,
+                  );
                   const choice =
                     planned && scenario.waitingPlanChoice
                       ? {
@@ -1458,7 +1510,7 @@ function coreBridge(setup: Setup) {
                         ? {
                             account_id: planned.id,
                             client: planned.client,
-                            model: "sonnet",
+                            model: planNext.model ?? "sonnet",
                             transition: "start",
                           }
                         : null,
@@ -4367,4 +4419,213 @@ test("«Пока никого не запускать» stands only for a folder
   await expect(
     box.getByRole("button", { name: text.next, exact: true }),
   ).toBeVisible();
+});
+
+// ADE-817: a missing account never stops the creation of a project, OpenCode 2's included.
+const openCodeAccount: Common_Account = {
+  ...account,
+  id: spare,
+  client: "open_code2",
+  label: "OpenCode 2",
+  home: {
+    ...account.home,
+    path: "/accounts/open_code2",
+    canonical_path: "/accounts/open_code2",
+  },
+  sign_in: {
+    ...account.sign_in,
+    state: "configured",
+    source: "credential_present",
+    method: null,
+  },
+};
+
+/** Chooses OpenCode 2 in the open settings of a row that has no account for it. */
+async function chooseOpenCode(page: Page, row: Locator) {
+  const client = row.getByRole("combobox", {
+    name: agentWords.ru.client,
+    exact: true,
+  });
+  await client.click();
+  const option = page.getByRole("option", { name: /^OpenCode 2/ });
+  await expect(option).not.toHaveAttribute("aria-disabled", "true");
+  await option.click();
+  await expect(client).toHaveText("OpenCode 2");
+  // The same words and button as for any other client without an account.
+  await expect(row).toContainText("Для OpenCode 2 нет аккаунта");
+  await expect(
+    row.getByRole("button", { name: "Добавить аккаунт", exact: true }),
+  ).toBeVisible();
+}
+
+test("@chromium one agent on OpenCode 2 is created without an account, and its model is typed on the card", async ({
+  page,
+}) => {
+  const { button, box, words } = await openSingleAgent(page, "ru", 390, false, {
+    noAccounts: true,
+    openCode: true,
+  });
+  const row = box.locator('[data-agent="agent"]');
+  await chooseOpenCode(page, row);
+  // ADE-817: it has no default model, so no words about one.
+  await expect(row.locator(".wizard-member-model")).toHaveText(
+    "OpenCode 2, по порядку запуска",
+  );
+  await button(words.next).click();
+  await expect(box).toContainText(
+    "Агент: OpenCode 2, аккаунт выберем при запуске",
+  );
+  await deferCreation(box);
+  await expect(page.locator("#project-title")).toHaveText("Shop");
+  expect(await createdRoles(page)).toEqual([
+    expect.objectContaining({
+      key: "agent",
+      client: "open_code2",
+      start: "later",
+    }),
+  ]);
+  const card = page.locator(".single-agent-card");
+  await expect(card).toContainText("Ждёт запуска");
+  await expect(card).toContainText("Для OpenCode 2 нет аккаунта");
+  const head = card.locator(".single-agent-row-client");
+  await expect(head).toHaveText("OpenCode 2");
+  await expect(
+    card.getByRole("button", { name: "Добавить аккаунт", exact: true }),
+  ).toBeVisible();
+  expect(await sent(page, "agent.start")).toHaveLength(0);
+
+  await addFixtureAccount(page, openCodeAccount);
+  const identifier = card.getByRole("textbox", {
+    name: "Идентификатор модели",
+    exact: true,
+  });
+  const start = card.getByRole("button", { name: /^Запустить «/ });
+  const form = card.getByText(
+    "Поставщик и модель через косую черту, например anthropic/claude-sonnet-5-6.",
+    { exact: true },
+  );
+  const why = card.getByText("Выберите модель", { exact: true });
+  await expect(identifier).toBeVisible();
+  // There is nothing to choose from, so no list stands over the field.
+  await expect(card.getByRole("combobox", { name: "Модель" })).toHaveCount(0);
+  await expect(form).toBeVisible();
+  await expect(start).toBeDisabled();
+  await expect(why).toBeVisible();
+  await identifier.fill("claude-sonnet-5-6");
+  await expect(start).toBeDisabled();
+  await identifier.fill("anthropic//");
+  await expect(start).toBeDisabled();
+  await expect(form).toBeVisible();
+  await expect(why).toHaveCount(0);
+  await identifier.fill("anthropic/claude-sonnet-5-6");
+  // Typed is not started.
+  await expect(head).toHaveText("OpenCode 2");
+  await start.click();
+  await expect
+    .poll(async () => (await sent(page, "agent.start"))[0]?.args)
+    .toMatchObject({
+      client: "open_code2",
+      model: "anthropic/claude-sonnet-5-6",
+    });
+});
+
+test("@chromium a waiting OpenCode 2 role with a model names it, and the client's name stays whole", async ({
+  page,
+}) => {
+  const card = await openWaitingAgent(page, 390, {
+    openCode: true,
+    openCodeWaiting: "openrouter/anthropic/claude-sonnet-5-6",
+  });
+  const head = card.locator(".single-agent-row-client");
+  await expect(head).toContainText("claude-sonnet-5-6", { ignoreCase: true });
+  // The narrow card keeps the client's name on one line; the model wraps.
+  const nameLines = await head.locator(".client-name").evaluate((element) => {
+    const name = [...element.childNodes].find((node) =>
+      node.textContent?.startsWith("OpenCode 2"),
+    );
+    if (!name) return 0;
+    const range = document.createRange();
+    range.selectNodeContents(name);
+    return range.getClientRects().length;
+  });
+  expect(nameLines).toBe(1);
+});
+
+test("@chromium a model typed on the card stays when a later plan answer names one", async ({
+  page,
+}) => {
+  const card = await openWaitingAgent(page, 1440, {
+    openCode: true,
+    openCodeWaiting: true,
+    waitingPlan: true,
+  });
+  const planNext = (next: { account_id?: string; model: string }) =>
+    page.evaluate((next) => {
+      (
+        window as unknown as { ADE_PLAN_NEXT: (value: typeof next) => void }
+      ).ADE_PLAN_NEXT(next);
+    }, next);
+  // The plan's first account comes without a model.
+  await planNext({ model: "" });
+  await addFixtureAccount(page, { ...openCodeAccount, is_default: false });
+  const identifier = card.getByRole("textbox", {
+    name: "Идентификатор модели",
+    exact: true,
+  });
+  const typed = "openrouter/anthropic/claude-sonnet-5-6";
+  await identifier.fill(typed);
+  // The later answer moves to another account and names a model of its own.
+  const later = "01a254c3-1000-7004-8004-5eed00000817";
+  await planNext({ account_id: later, model: "anthropic/claude-haiku-5" });
+  await addFixtureAccount(page, {
+    ...openCodeAccount,
+    id: later,
+    label: "OpenCode 2 позже",
+    is_default: false,
+  });
+  await expect(card).toContainText("OpenCode 2 позже");
+  await expect(identifier).toHaveValue(typed);
+  await card.getByRole("button", { name: /^Запустить «/ }).click();
+  await expect
+    .poll(async () => (await sent(page, "agent.start"))[0]?.args)
+    .toMatchObject({ expect_account_id: later, model: typed });
+});
+
+test("@chromium a team's PM and an added role take OpenCode 2 without an account and wait", async ({
+  page,
+}) => {
+  const { words, box, button, form } = await openAgentsStep(page, "ru", 1440, {
+    noAccounts: true,
+    openCode: true,
+  });
+  const choose = async (agent: string) => {
+    const row = box.locator(`[data-agent="${agent}"]`);
+    await row.locator("button[aria-expanded]").first().click();
+    await chooseOpenCode(page, row);
+  };
+  await choose("pm");
+  await button(words.add).click();
+  await fillRole(page, form, words);
+  await form.getByRole("button", { name: words.confirm, exact: true }).click();
+  await choose("added-0");
+  await button(words.next).click();
+  await deferCreation(box);
+  await expect(page.locator("#project-title")).toHaveText("Shop");
+  expect(await createdRoles(page)).toEqual([
+    expect.objectContaining({
+      key: "pm",
+      client: "open_code2",
+      start: "later",
+    }),
+    expect.objectContaining({ key: "lead", start: "later" }),
+    expect.objectContaining({ client: "open_code2", start: "later" }),
+  ]);
+  const pm = agentsPanel(page).getByRole("group", { name: "ПМ", exact: true });
+  await expect(pm).toContainText("Ждёт запуска");
+  await expect(pm.locator(".agent-row-model")).toHaveText("OpenCode 2");
+  await expect(pm).toContainText("Для OpenCode 2 нет аккаунта");
+  await expect(
+    pm.getByRole("button", { name: "Добавить аккаунт", exact: true }),
+  ).toBeVisible();
+  expect(await sent(page, "agent.start")).toHaveLength(0);
 });

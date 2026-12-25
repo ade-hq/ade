@@ -598,6 +598,7 @@ type WaitingProbe = (action: WaitingAction, id?: string) => void;
 type TerminalProbe = (terminal: Common_Terminal) => void;
 type ProjectProbe = (project: Common_Project) => void;
 type ClientsProbe = (clients: Common_AccountClientInfo[]) => void;
+type AccountProbe = (account: Common_Account) => void;
 
 export type ControlSetup = {
   waiting?: WaitingFixture;
@@ -649,6 +650,7 @@ export type ControlSetup = {
     | "spawn_failed"
     | "package_unavailable"
     | "wait_over"
+    | "no_account"
     | { held: string; account: string }
   )[];
   /** The files of the role's pack: the core answers `agent.handover_pack`. */
@@ -1341,6 +1343,11 @@ function controlBridge(setup: BridgeSetup) {
     setup.clients = clients;
   };
   Object.assign(window, { ADE_CONTROL_CLIENTS: setClients });
+  const publishAccount: AccountProbe = (account) => {
+    setup.accounts = [...(setup.accounts ?? []), account];
+    publish("account.added", { account });
+  };
+  Object.assign(window, { ADE_CONTROL_ACCOUNT: publishAccount });
 
   function answer(id: number, op: string, args: Record<string, unknown>) {
     if (
@@ -1512,6 +1519,9 @@ function controlBridge(setup: BridgeSetup) {
         if (!setup.launches) break;
         requests.push({ op, args });
         const launch = setup.launches.shift();
+        // accounts.md 3.1: no account of the client, refused before anything starts.
+        if (launch === "no_account")
+          return refuse(id, "no_account", { client: args.client });
         if (typeof launch === "object")
           return refuse(id, "account_unusable", {
             account_id: launch.account,
@@ -2008,6 +2018,17 @@ export function detectClients(page: Page, clients: Common_AccountClientInfo[]) {
         window as unknown as { ADE_CONTROL_CLIENTS: ClientsProbe }
       ).ADE_CONTROL_CLIENTS(clients),
     clients,
+  );
+}
+
+/** The core publishes an account that was added, as after the accounts panel. */
+export function addAccount(page: Page, account: Common_Account) {
+  return page.evaluate(
+    (account) =>
+      (
+        window as unknown as { ADE_CONTROL_ACCOUNT: AccountProbe }
+      ).ADE_CONTROL_ACCOUNT(account),
+    account,
   );
 }
 

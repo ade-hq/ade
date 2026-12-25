@@ -1730,6 +1730,11 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
   font-weight: 400;
 }
 
+/* ADE-817: a narrow card keeps the client's name whole; the model goes to the next line. */
+.single-agent-row-client > .client-name {
+  flex-wrap: wrap;
+}
+
 .single-agent-idle-state {
   display: inline-flex;
   align-items: center;

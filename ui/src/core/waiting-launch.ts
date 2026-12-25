@@ -5,7 +5,11 @@ import { usePlanMode } from "../accounts/AccountPlanStatus";
 import { reportedKind } from "../accounts/clients";
 import type { AccountActions, CoreActions } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
-import type { Common_Account, Common_AdapterRole } from "../ipc/wire.generated";
+import type {
+  Common_Account,
+  Common_AccountClient,
+  Common_AdapterRole,
+} from "../ipc/wire.generated";
 import type { Hold } from "../shell/press";
 import { strings } from "../strings";
 import { signedIn } from "../wizard/creation";
@@ -109,6 +113,34 @@ export function awaitsSignIn(
   );
 }
 
+/**
+ * ADE-817: OpenCode 2 has no model list before an account, so its role can wait without a model,
+ * and a launch is refused where OpenCode's settings name none either (adapters.md 6.8).
+ */
+export const lacksModel = (
+  role: Pick<Common_AdapterRole, "client" | "model">,
+) => role.client === "open_code2" && !role.model;
+
+/**
+ * ADE-817: whether a start asks the person for a model. OpenCode starts only on one somebody
+ * names: the plan's goes on where nothing is typed and no account is picked, and what is typed
+ * stays and is sent. `missing`: asked, and not yet a provider and a model.
+ */
+export function askedModel(
+  client: Common_AccountClient,
+  typed: string,
+  picked: boolean,
+  planModel?: string | null,
+) {
+  const value = typed.trim();
+  const asked = client === "open_code2" && (!!value || picked || !planModel);
+  return {
+    asked,
+    empty: asked && !value,
+    missing: asked && !/^[^/]+\/[^/]/.test(value),
+  };
+}
+
 /** Start a saved, waiting role from any of its launch controls. */
 export function startWaitingRole(
   controls: ProjectTerminalActions,
@@ -118,6 +150,8 @@ export function startWaitingRole(
     expect_account_id?: string;
     account_id?: string;
     client_chosen?: true;
+    /** Chosen on the card of a role that has none. */
+    model?: string;
   } = {},
 ) {
   controls.mutateRole(
@@ -239,7 +273,7 @@ export function createWaitingLaunch(
     why: () =>
       unnamed.waiting() && !naming() ? unnamedReason(preview()) : undefined,
     /** A picked account is explicit. The plan's account is an expectation. */
-    start(picked?: string) {
+    start(picked?: string, model?: string) {
       if (!picked) {
         if (naming()) return;
         // A pause that came during the press is drawn after it.
@@ -254,6 +288,7 @@ export function createWaitingLaunch(
       startWaitingRole(controls, role(), undefined, {
         ...(picked ? { account_id: picked } : shownArgs(preview())),
         ...(keeps() ? { client_chosen: true } : {}),
+        ...(model ? { model } : {}),
       });
     },
   };
@@ -261,10 +296,10 @@ export function createWaitingLaunch(
 
 /**
  * The launch of a row in the project's list. `asks`: the row asks for an account before the first
- * start, as the PM's always does. Another's does once no account can start it: the plan names
- * none, of any client, and the registry has none for its client, or what there is still awaits the
- * sign-in. It then stays so, and the account panel outlives the account it adds. `place`: the row
- * on the screen.
+ * start, as the PM's always does, and so does one that lacks a model, which is chosen there.
+ * Another's does once no account can start it: the plan names none, of any client, and the registry
+ * has none for its client, or what there is still awaits the sign-in. It then stays so, and the
+ * account panel outlives the account it adds. `place`: the row on the screen.
  */
 export function createListLaunch(
   controls: ProjectTerminalActions,
@@ -273,7 +308,9 @@ export function createListLaunch(
   place: () => HTMLElement | undefined,
 ) {
   const core = useCore();
-  const [asks, setAsks] = createSignal(role().key === "pm");
+  const [asks, setAsks] = createSignal(
+    role().key === "pm" || lacksModel(role()),
+  );
   const launch = createWaitingLaunch(controls, role, hold, asks);
   createEffect(
     () => {
