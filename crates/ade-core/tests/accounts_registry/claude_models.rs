@@ -11,6 +11,10 @@ const WAIT: Duration = Duration::from_secs(15);
 /// Far under the 3 s after which the list is asked for.
 const AT_ONCE: Duration = Duration::from_millis(2_000);
 const OLD_MS: i64 = 10 * 60 * 1_000;
+/// A shorter wait for a client, which every request here outlasts.
+const SHORT: Duration = Duration::from_millis(4_000);
+/// When numbers come so late in it that the second question would end after it.
+const LATE: Duration = Duration::from_millis(1_500);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Service {
@@ -31,6 +35,8 @@ struct Script {
     /// `auth status` names another folder, as a wrapper of the client can, which confirms no
     /// sign-in.
     elsewhere: bool,
+    /// How long the numbers take to come.
+    delay: Duration,
 }
 
 struct Claude {
@@ -93,16 +99,18 @@ impl Claude {
                 let _ = ctx.write_out(status.to_string().as_bytes());
                 ctx.exit(u32::from(!signed_in));
             }
+            ["auth", "login"] => ctx.exit(0),
             [.., "--input-format", "stream-json"] => self.question(ctx),
             _ => panic!("unexpected Claude arguments: {words:?}"),
         }
     }
 
     fn question(&self, ctx: &ProcCtx) {
-        let (service, models) = {
+        let (service, models, delay) = {
             let script = self.script.lock().unwrap();
-            (script.service, script.models.clone())
+            (script.service, script.models.clone(), script.delay)
         };
+        thread::sleep(delay);
         if service == Service::Nobody {
             claude_answers::nobody(ctx);
         } else {
@@ -138,19 +146,28 @@ impl Claude {
 
 /// A core with one Claude Code account. `None` on Windows, where the core never asks.
 fn account(script: Script) -> Option<(Fixture, Arc<Claude>, String)> {
-    if ade_platform::host_os() == ade_platform::HostOs::Windows {
-        return None;
-    }
-    let mut fx = Fixture::start("", true);
+    account_waiting(script, WAIT)
+}
+
+/// Restarts the core with this long a wait for a client.
+fn wait_for_clients(fx: &mut Fixture, wait: Duration) {
     fs::write(
         fx.core.client.paths.dirs().config.join("config.toml"),
         format!(
             "reading_min_interval_ms = 1\nvendor_command_timeout_ms = {}\n",
-            WAIT.as_millis()
+            wait.as_millis()
         ),
     )
     .unwrap();
     fx.restart();
+}
+
+fn account_waiting(script: Script, wait: Duration) -> Option<(Fixture, Arc<Claude>, String)> {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        return None;
+    }
+    let mut fx = Fixture::start("", true);
+    wait_for_clients(&mut fx, wait);
     let claude = Arc::new(Claude {
         script: Mutex::new(script),
         log: Mutex::default(),
@@ -172,7 +189,19 @@ fn answers() -> Script {
         models: vec!["sonnet", "opus", "extra", "haiku"],
         silent: false,
         elsewhere: false,
+        delay: Duration::ZERO,
     }
+}
+
+/// The account as the core stores it.
+fn stored(fx: &mut Fixture, id: &str) -> Value {
+    let accounts = ok(fx.read("account.list", json!({"client": "claude_code"})));
+    let found = accounts["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|account| account["id"] == id);
+    found.unwrap().clone()
 }
 
 fn request(fx: &Fixture, op: &str, args: Value) -> Value {
@@ -489,4 +518,78 @@ fn the_default_row_reads_the_settings_of_the_account_and_of_the_project() {
     let broken = request(&fx, "account.model_options", args);
     assert_eq!(broken["default_model"], Value::Null, "{broken}");
     assert_eq!(options(&fx, &id)["default_model"], "haiku");
+}
+
+#[test]
+fn a_check_has_the_numbers_that_come_shortly_before_its_deadline() {
+    // An account that is being added, on a slow line, and a client that ignores the
+    // question about its models.
+    let slow = Script {
+        silent: true,
+        delay: LATE,
+        ..answers()
+    };
+    let Some((mut fx, _, id)) = account_waiting(slow, SHORT) else {
+        return;
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while stored(&mut fx, &id)["sign_in"]["state"] != "signed_in" {
+        assert!(Instant::now() < deadline, "{}", stored(&mut fx, &id));
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_refresh_has_the_numbers_that_come_shortly_before_its_deadline() {
+    let Some((mut fx, claude, id)) = account(answers()) else {
+        return;
+    };
+    wait_for_clients(&mut fx, SHORT);
+    claude.change(|script| {
+        script.silent = true;
+        script.delay = LATE;
+    });
+    let before = stored(&mut fx, &id)["limits"]["read_at"].clone();
+    refresh(&fx, &id);
+    let after = stored(&mut fx, &id);
+    assert!(after["limits"]["read_at"].is_string(), "{after}");
+    assert_ne!(after["limits"]["read_at"], before, "{after}");
+}
+
+#[test]
+fn a_sign_in_in_the_same_folder_drops_the_list_and_the_miss_of_before() {
+    let Some((mut fx, claude, id)) = account(answers()) else {
+        return;
+    };
+    assert_eq!(ids(&options(&fx, &id)), answers().models);
+    let sign_in = |fx: &mut Fixture| {
+        ok(fx.write("account.sign_in", json!({"account_id": id})));
+    };
+    // Another person signs in there, and their program brings no list.
+    claude.change(|script| script.silent = true);
+    sign_in(&mut fx);
+    until_left(&claude, 2);
+    let named = options(&fx, &id);
+    assert_eq!(named["catalog"]["source"], "documented", "{named}");
+    // The next reading does not ask it for one again.
+    let answered = claude.count("answered");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while claude.count("answered") == answered {
+        assert!(Instant::now() < deadline, "no second reading");
+        read_at_once(&mut fx, &id);
+        thread::sleep(Duration::from_millis(20));
+    }
+    until_left(&claude, 2);
+    assert_eq!(claude.count("asked for models"), 2);
+    // A sign-in after it does, whoever was missed before.
+    claude.change(|script| {
+        script.silent = false;
+        script.models = vec!["haiku", "fable"];
+    });
+    sign_in(&mut fx);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while ids(&options(&fx, &id)) != ["haiku", "fable"] {
+        assert!(Instant::now() < deadline, "{}", options(&fx, &id));
+        thread::sleep(Duration::from_millis(20));
+    }
 }

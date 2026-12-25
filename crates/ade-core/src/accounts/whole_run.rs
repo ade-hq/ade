@@ -27,6 +27,8 @@ const ENDLESS: Duration = Duration::from_secs(90);
 /// the client leaves 2 s after its answer. The renewal began before the answer, and the client gives
 /// it up after 30 s.
 const HOLD: Duration = Duration::from_secs(31);
+/// With a closed input the client leaves this long after its answer.
+const LEAVES: Duration = Duration::from_secs(2);
 /// A client that is held has left by then.
 pub(super) const HELD: Duration = Duration::from_secs(35);
 /// How soon an answer is seen while the input is open.
@@ -219,6 +221,7 @@ pub(super) struct FollowUp {
     /// How long its answer is waited for. After it the input is closed whatever came.
     pub(super) bound: Duration,
     /// Whether the caller gets the first answer at once, as `Run::Held`, and the rest only `late`.
+    /// One whose deadline is near gets it at once either way.
     pub(super) early: bool,
 }
 
@@ -254,9 +257,11 @@ pub(super) fn run(
                 let code = Some(0);
                 let _ = tx.send(Run::Held(Output { code, bytes }, given));
             };
-            let lingers = |first: Option<Vec<u8>>, given| {
+            let lingers = |bytes, more: &FollowUp, given| {
                 turn.folders.linger(&turn.folder);
-                if let Some(bytes) = first {
+                // A caller whose deadline the second question would pass has the first
+                // answer now, so it cannot lose what it was told in time.
+                if more.early || Instant::now() + more.after + more.bound + LEAVES >= until {
                     let code = Some(0);
                     let _ = tx.send(Run::Held(Output { code, bytes }, Some(given)));
                 }
@@ -307,7 +312,7 @@ fn to_its_end(
     max_bytes: usize,
     heeds: Heeds<
         impl Fn(Vec<u8>, Option<i64>),
-        impl Fn(Option<Vec<u8>>, i64),
+        impl Fn(Vec<u8>, &FollowUp, i64),
         impl Fn() -> bool,
         impl Fn() -> bool,
     >,
@@ -357,7 +362,7 @@ fn to_its_end(
                     if let Some(more) = &input.follow {
                         let due = Instant::now() + more.after;
                         (following, closes) = (Some((due, false)), due + more.bound);
-                        (heeds.lingers)(more.early.then(|| said.clone()), given);
+                        (heeds.lingers)(said.clone(), more, given);
                     }
                 }
                 None if said.len() <= max_bytes && Instant::now() < closes => {}

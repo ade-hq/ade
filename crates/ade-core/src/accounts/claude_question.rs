@@ -259,7 +259,8 @@ impl Service {
             .is_none_or(|kept| now() - kept.read_at >= claude_list::FRESH_MS)
     }
 
-    fn forget_claude_models(&self, id: &str) {
+    /// Drops the list and the remembered miss: whoever is in the folder now is asked anew.
+    pub(super) fn forget_claude_models(&self, id: &str) {
         let lists = &self.accounts.model_catalogs.lists;
         lists.remove(self.platform.paths.as_ref(), id);
     }
@@ -766,6 +767,8 @@ impl Service {
                 Asked::Said(Some(Said::Named | Said::Organisation), turn) => {
                     return Ok((counts || turn.is_some()).then(|| by_answer(at)));
                 }
+                // Proved, and handed over early because the deadline was near.
+                Asked::Said(Some(Said::Fresh), None) => return Ok(Some(by_answer(at))),
                 Asked::Said(..) | Asked::NoAnswer => return Ok(None),
             }
         };

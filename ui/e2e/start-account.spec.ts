@@ -5591,3 +5591,51 @@ for (const language of ["ru", "en"] as const)
           .evaluate((button) => button.scrollIntoView({ block: "center" }));
         expect(await refused(page, language)).toBeLessThan(1);
       });
+
+test("The model list fades at an edge that hides rows, and only there", async ({
+  page,
+}) => {
+  const list = await openSmallList(page, "ru", kept(60_000));
+  const fade = (edge: "::before" | "::after") =>
+    list.evaluate(
+      (box, pseudo) => getComputedStyle(box, pseudo).backgroundImage,
+      edge,
+    );
+  // Rows below, none above.
+  await expect.poll(() => fade("::after")).toContain("linear-gradient");
+  expect(await fade("::before")).toBe("none");
+  // The row marked by the keys stands clear of the fade.
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await expect
+    .poll(() =>
+      list.evaluate((box) => {
+        const marked = box.querySelector("[data-active]")!;
+        return (
+          box.getBoundingClientRect().bottom -
+          marked.getBoundingClientRect().bottom
+        );
+      }),
+    )
+    .toBeGreaterThanOrEqual(27);
+  await list.evaluate((box) => (box.scrollTop = box.scrollHeight));
+  await expect.poll(() => fade("::after")).toBe("none");
+  expect(await fade("::before")).toContain("linear-gradient");
+});
+
+test("A model list seen whole has no fade", async ({ page }) => {
+  const list = await openSmallList(page, "ru", {
+    ...kept(60_000),
+    models: kept(60_000).models.slice(0, 1),
+  });
+  await expect(list.getByRole("option").last()).toBeInViewport({ ratio: 1 });
+  for (const edge of ["::before", "::after"])
+    await expect
+      .poll(() =>
+        list.evaluate(
+          (box, pseudo) => getComputedStyle(box, pseudo).backgroundImage,
+          edge,
+        ),
+      )
+      .toBe("none");
+});
