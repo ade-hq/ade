@@ -224,6 +224,7 @@ async fn the_return_to_the_first_account_waits_for_a_command_that_costs_nothing(
         let paid = "UPDATE accounts SET overage = ?1 WHERE id = ?2";
         let paid = core.db().execute(paid, params![overage, pair.second.id]);
         assert_eq!(paid.unwrap(), 1);
+        eprintln!("W816 T set overage={overage}");
         for (event, mut payload) in [
             ("UserPromptSubmit", json!({"prompt": "Push and wait"})),
             ("Stop", leaves_a_command()),
@@ -505,6 +506,16 @@ fn said(core: &Core, pair: &Pair, first: &Value, current: &Value) {
         }
     }
     let db = core.db();
+    for (name, account) in [("first", &pair.first.id), ("second", &pair.second.id)] {
+        let stored: String = db
+            .query_row(
+                "SELECT overage || ' updated=' || updated_at FROM accounts WHERE id = ?1",
+                params![account],
+                |row| row.get(0),
+            )
+            .unwrap();
+        eprintln!("W816 R overage {name} {stored}");
+    }
     let terminal = current["id"].as_str().unwrap();
     let rows = |sql: &str| {
         let mut found = db.prepare(sql).unwrap();
