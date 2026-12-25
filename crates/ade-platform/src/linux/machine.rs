@@ -611,8 +611,8 @@ const INTEL_INTEGRATED: &str = "pci:0000:00:02.0";
 /// driver ANV offers it [mesa-anv], three quarters of the memory the kernel driver reports, or half
 /// when that is 4 GiB or less. `i915` reports all of RAM. `xe` reported half of it before the kernel
 /// raised its limit, and ANV takes that half as it is, so for `xe` the heap is half of RAM, the
-/// lower of the two. Free is what ANV's budget offers on top of what is in use: nine tenths of the
-/// free RAM, at most the heap. Unknown RAM is no reading.
+/// lower of the two. Free is what ANV's budget offers on top of what is in use: the free RAM,
+/// at most the heap, and nine tenths of that. Unknown RAM is no reading.
 fn intel_memory(kernel_driver: &str, ram: SystemMemory) -> (Option<u64>, Option<u64>) {
     /// ANV's limit for the half heap.
     const SMALL_RAM: u64 = 4 << 30;
