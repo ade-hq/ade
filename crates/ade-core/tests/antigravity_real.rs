@@ -84,6 +84,9 @@ fn next(request: &Value) -> Value {
     if !request["tools"].to_string().contains("\"run_command\"") {
         return words;
     }
+    if let Some(answer) = several::answer(&request["contents"]) {
+        return answer;
+    }
     if let Some(answer) = open_wait::answer(&request["contents"]) {
         return answer;
     }
@@ -462,9 +465,10 @@ mod open_wait {
         // 1. The lead forgets its wait. The core asks for it once, in the same turn.
         let first = bench.core.until("the end of the first turn", |_| {
             let stops = stops(&folder);
-            (stops.len() == 2).then_some(stops)
+            stops.contains(&(true, false)).then_some(stops)
         });
-        assert_eq!(first, [(false, true), (true, false)]);
+        println!("PROBE the recorder's Stops of the first turn: {first:?}");
+        let before = first.len();
         stands_with_its_wait_alone(&mut bench, id);
 
         // 2. Two letters, each to an idle lead, the second over a draft.
@@ -497,7 +501,7 @@ mod open_wait {
             go_on.send(()).unwrap();
             let all = bench.core.until("the end of the woken turn", |_| {
                 let stops = stops(&folder);
-                (stops.len() == 3 + count).then_some(stops)
+                (stops.len() == before + 1 + count).then_some(stops)
             });
             // Its new wait was open, so nobody asked.
             assert_eq!(all.last(), Some(&(false, false)));
@@ -513,11 +517,187 @@ mod open_wait {
             }
         }
         // Each `Stop` after the first two ended a turn that nobody typed.
-        assert_eq!(stops(&folder).len(), 4);
+        println!("PROBE all Stops of the recorder: {:?}", stops(&folder));
         let prompts = hooks(&folder, "PreInvocation");
         assert!(prompts.iter().all(|hook| {
             let input = hook["lastUserInput"].as_str().unwrap_or_default();
             !input.contains(DRAFT)
         }));
+    }
+}
+
+#[test]
+#[ignore = "needs the official Antigravity build; antigravity-real.yml runs it"]
+fn silent_hooks_beside_the_cores_request() {
+    several::scene("silent", "lead", None);
+}
+
+#[test]
+#[ignore = "needs the official Antigravity build; antigravity-real.yml runs it"]
+fn a_check_in_the_projects_hooks_beside_the_cores_request() {
+    several::scene("checkproject", "lead", Some("project"));
+}
+
+#[test]
+#[ignore = "needs the official Antigravity build; antigravity-real.yml runs it"]
+fn a_check_in_the_global_hooks_beside_the_cores_request() {
+    several::scene("checkglobal", "lead", Some("global"));
+}
+
+#[test]
+#[ignore = "needs the official Antigravity build; antigravity-real.yml runs it"]
+fn a_check_in_a_plugin_beside_the_cores_request() {
+    several::scene("checkplugin", "lead", Some("plugin-zzz"));
+}
+
+#[test]
+#[ignore = "needs the official Antigravity build; antigravity-real.yml runs it"]
+fn a_check_alone_where_the_core_asks_for_nothing() {
+    several::scene("alone", "agent", Some("project"));
+}
+
+/// ADE-713, a probe that is never merged: which `Stop` hooks the client runs when one of several
+/// answers `continue`, by the place where a person can put theirs. It prints a timeline.
+mod several {
+    use std::{
+        fs,
+        path::Path,
+        sync::Mutex,
+        thread,
+        time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    };
+
+    use ade_platform::quote_hook_argument;
+    use serde_json::{Value, json};
+
+    use super::Bench;
+
+    const PLACES: [&str; 4] = ["global", "project", "plugin-aaa", "plugin-zzz"];
+    const CHECK: &str = "own-check: run the linter first";
+    /// Records its start and its end around 0.1 s. With an answer file it follows the vendor's
+    /// advice: it answers only where `continuationActive` is not true.
+    const HOOK: &str = r#"
+    folder=$1; place=$2; at=$(date +%s%N); body=$(cat)
+    sleep 0.1
+    said=silent
+    if [ -f "$folder/$place.answer" ] && ! grep -Eq '"continuationActive" *: *true' <<< "$body"; then
+        cat "$folder/$place.answer"; said=continue
+    fi
+    printf '%s\n%s\n%s\n%s\n' "$at" "$(date +%s%N)" "$place $said" "$body" > "$folder/$at-$place.part"
+    mv "$folder/$at-$place.part" "$folder/$at-$place.hook"
+    "#;
+
+    static ASKED: Mutex<Vec<(String, u128, String)>> = Mutex::new(Vec::new());
+
+    fn now() -> u128 {
+        let since = SystemTime::now().duration_since(UNIX_EPOCH);
+        since.unwrap().as_nanos()
+    }
+
+    pub(super) fn answer(contents: &Value) -> Option<Value> {
+        let sent = contents.to_string();
+        let (_, id) = sent.split_once("ade-several-")?;
+        let id: String = id.chars().take_while(char::is_ascii_alphanumeric).collect();
+        let last = contents.as_array()?.last()?.to_string();
+        ASKED.lock().unwrap().push((id, now(), last.clone()));
+        Some(if last.contains("You have no open wait") {
+            json!({"functionCall": {"name": "run_command", "args": {
+                "CommandLine": "ade event wait", "WaitMsBeforeAsync": 500,
+                "toolSummary": "Hear the team"}}})
+        } else if last.contains("functionResponse") {
+            json!({"text": "The wait is open."})
+        } else if last.contains("own-check") {
+            json!({"text": "The linter is clean."})
+        } else {
+            json!({"text": "Ready."})
+        })
+    }
+
+    fn hooks(folder: &Path, place: &str) -> Value {
+        let command = format!(
+            "bash -c {} several {} {place}",
+            quote_hook_argument(HOOK),
+            quote_hook_argument(folder.to_str().unwrap())
+        );
+        json!({"own": {"Stop": [{"type": "command", "command": command, "timeout": 5}]}})
+    }
+
+    pub(super) fn scene(id: &str, set: &str, check: Option<&str>) {
+        let mut bench = Bench::start();
+        let folder = bench.core.root.join("several");
+        fs::create_dir(&folder).unwrap();
+        for place in PLACES {
+            let at = match place {
+                "global" => bench.core.root.join("home/.gemini/config"),
+                "project" => bench.folder.join(".agents"),
+                plugin => {
+                    let at = bench.folder.join(".agents/plugins").join(plugin);
+                    fs::create_dir_all(&at).unwrap();
+                    let manifest =
+                        json!({"name": plugin, "version": "1.0.0", "description": "Own"});
+                    fs::write(at.join("plugin.json"), manifest.to_string()).unwrap();
+                    at
+                }
+            };
+            fs::create_dir_all(&at).unwrap();
+            fs::write(at.join("hooks.json"), hooks(&folder, place).to_string()).unwrap();
+        }
+        if let Some(place) = check {
+            let answer = json!({"decision": "continue", "reason": CHECK});
+            fs::write(folder.join(format!("{place}.answer")), answer.to_string()).unwrap();
+        }
+        let team = json!({"project_id": bench.project, "mode": "team"});
+        bench.core.read("project.set_agent_mode", team);
+        let zero = now();
+        let started = bench.core.write(
+            "agent.start",
+            json!({"project_id": bench.project, "role": {"key": set, "title": set},
+                "client": "antigravity", "account_id": bench.account,
+                "prompt": format!("ade-several-{id} please"),
+                "profile": {"permission": "full"}, "control": {"set": set}}),
+        );
+        let tab = &started["terminal"]["id"];
+        let mut lines: Vec<(u128, String)> = Vec::new();
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_secs(12) {
+            let state = format!("core {}", bench.core.tab(tab)["agent"]["state"]);
+            if lines.last().is_none_or(|last| last.1 != state) {
+                lines.push((now(), state));
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+        for file in fs::read_dir(&folder).unwrap() {
+            let path = file.unwrap().path();
+            if path.extension().is_none_or(|ext| ext != "hook") {
+                continue;
+            }
+            let text = fs::read_to_string(&path).unwrap();
+            let mut parts = text.splitn(4, '\n');
+            let at: u128 = parts.next().unwrap().parse().unwrap();
+            let end: u128 = parts.next().unwrap().parse().unwrap();
+            let who = parts.next().unwrap().to_owned();
+            let body: Value = serde_json::from_str(parts.next().unwrap()).unwrap();
+            let took = (end - at) / 1_000_000;
+            lines.push((
+                at,
+                format!(
+                    "Stop hook {who}, {took} ms: executionNum {} continuationActive {} fullyIdle {}",
+                    body["executionNum"], body["continuationActive"], body["fullyIdle"]
+                ),
+            ));
+        }
+        for (own, at, last) in ASKED.lock().unwrap().iter() {
+            if own == id {
+                let last: String = last.chars().take(700).collect();
+                lines.push((*at, format!("model: {last}")));
+            }
+        }
+        lines.sort();
+        let mut text = format!("SEVERAL {id}: set {set}, the check in {check:?}\n");
+        for (at, line) in lines {
+            let at = at.saturating_sub(zero) as f64 / 1e9;
+            text += &format!("SEVERAL {id} {at:>8.3} s  {line}\n");
+        }
+        print!("{text}");
     }
 }
