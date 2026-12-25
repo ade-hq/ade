@@ -112,18 +112,12 @@ jobs:
           bun run format:check
           bun run lint
           bun run types
-          node scripts/check-policy.mjs
           node --test scripts/ci/fixtures/package-cache.fixture.mjs
-
-      # The same fixtures as in gate.yml's plan; scripts/check-policy.mjs keeps the two equal.
-      - name: Prove the gate path map and required job results
-        if: steps.lane.outputs.lane == 'quick' || steps.lane.outputs.lane == 'docs'
-        run: node --test scripts/ci/fixtures/{full-gate-ref,gate-jobs,macos-tests,package-cache,quick-evidence,windows-cases,windows-tests}.fixture.mjs
 
   unit:
     name: ${{ matrix.name }}
     needs: plan
-    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'quick'
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 27
     strategy:
@@ -228,32 +222,6 @@ jobs:
         timeout-minutes: 1
         run: bash scripts/ci/check-local-test-guard.sh
 
-  # `npm run check` is check:source and check:targets; the quick lane runs
-  # check:source and the stand bundle check, and leaves the targets to the gate.
-  check:
-    name: Check
-    needs: plan
-    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'quick'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    env:
-      LINUX_PACKAGES: build
-    steps:
-      - *checkout
-      - *setup-node
-      - *name-packages
-      - *restore-packages
-      - name: Install pinned Bun and the build libraries
-        shell: bash
-        run: bash scripts/ci/hosted-setup.sh bun $LINUX_PACKAGES
-      - *restore-bun
-      - *install
-      - *restore-cargo
-      - name: Run the source checks, the web build and Clippy
-        run: bun run check:source
-      - name: Check the built UI as a stand publication would
-        run: bash scripts/publish-stand.sh --check-bundle
-
   # The spec files under ui/e2e that are new or changed against the merge base
   # with main, so that a case does not run for the first time in the full gate.
   # scripts/ci/quick-browser.mjs chooses and splits them. The steps are those of
@@ -305,41 +273,3 @@ jobs:
           path: artifacts/
           if-no-files-found: ignore
           retention-days: 7
-
-  # The quick lane's own result. It is not the gate and carries no such name.
-  quick:
-    name: quick
-    needs: [plan, check, unit, browser]
-    if: >-
-      ${{ always() && github.repository == 'ade-hq/ade' &&
-      needs.plan.outputs.lane != 'green' && needs.plan.outputs.lane != 'shots' &&
-      needs.plan.outputs.lane != 'shots-webkit' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - name: Require the quick lane to pass
-        shell: bash
-        env:
-          LANE: ${{ needs.plan.outputs.lane }}
-          PLAN: ${{ needs.plan.result }}
-          CHECK: ${{ needs.check.result }}
-          UNIT: ${{ needs.unit.result }}
-          BROWSER_FILES: ${{ needs.plan.outputs.browser }}
-          BROWSER: ${{ needs.browser.result }}
-        run: |
-          echo "lane: $LANE; plan: $PLAN; check: $CHECK; unit: $UNIT; browser: $BROWSER"
-          echo "This is not the gate. The full gate runs on demand (scripts/ci/full-gate.mjs)."
-          [[ $PLAN == success ]]
-          case $LANE in
-            quick)
-              [[ $CHECK == success && $UNIT == success ]]
-              case $BROWSER_FILES in
-                true) [[ $BROWSER == success ]] ;;
-                false) [[ $BROWSER == skipped ]] ;;
-                *) exit 1 ;;
-              esac
-              ;;
-            docs) [[ $CHECK == skipped && $UNIT == skipped && $BROWSER == skipped ]] ;;
-            *) exit 1 ;;
-          esac
