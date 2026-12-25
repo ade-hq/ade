@@ -1451,7 +1451,7 @@ mod tests {
                      terminal_id,n,state,boot,unit_kind,cwd_canonical,core_instance,started_at,launch)
                  VALUES ('t',1,'running','fixture-boot','session','/fixture/project','fixture',1,
                      '{\"account_id\":\"original\"}');
-                 INSERT INTO role_accounts VALUES ('r','codex','original');
+                 INSERT INTO role_accounts (role_id,client,account_id) VALUES ('r','codex','original');
                  INSERT INTO terminal_accounts VALUES ('t','codex','original','role');
                  INSERT INTO project_accounts (project_id,account_id,position,spend_cap)
                  VALUES ('p','original',0,'{\"amount_minor\":1250,\"currency\":\"USD\",\"period\":\"month\"}'),
