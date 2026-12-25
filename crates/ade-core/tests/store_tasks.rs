@@ -119,6 +119,7 @@ fn populated_v9_migrates_without_changing_existing_entities() {
             vec![Value::Integer(33), Value::Integer(34)],
             vec![Value::Integer(34), Value::Integer(35)],
             vec![Value::Integer(35), Value::Integer(36)],
+            vec![Value::Integer(36), Value::Integer(37)],
         ]
     );
 }
@@ -284,9 +285,14 @@ fn populated_v15_keeps_tasks_execution_state_and_journal_with_a_verified_backup(
                 Value::Integer(35)
             ],
             vec![
-                Value::Text(latest_name.into()),
+                Value::Text(backup_name_for(35)),
                 Value::Integer(35),
                 Value::Integer(36)
+            ],
+            vec![
+                Value::Text(latest_name.into()),
+                Value::Integer(36),
+                Value::Integer(37)
             ],
         ]
     );
@@ -584,6 +590,7 @@ fn populated_v11_keeps_all_rows_including_usage_and_task_history() {
             vec![Value::Integer(33), Value::Integer(34)],
             vec![Value::Integer(34), Value::Integer(35)],
             vec![Value::Integer(35), Value::Integer(36)],
+            vec![Value::Integer(36), Value::Integer(37)],
         ]
     );
     assert!(rows(&after, "PRAGMA foreign_key_check").is_empty());

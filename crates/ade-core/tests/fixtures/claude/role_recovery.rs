@@ -626,7 +626,8 @@ fn an_older_store_migrates_with_every_role_off() {
     fixture
         .db()
         .execute_batch(
-            "DROP TABLE branch_strictness;
+            "ALTER TABLE usage_buckets DROP COLUMN local_engine;
+             DROP TABLE branch_strictness;
              ALTER TABLE task_assignments DROP COLUMN strictness;
              ALTER TABLE tasks DROP COLUMN target;
              ALTER TABLE tasks DROP COLUMN strictness;

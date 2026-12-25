@@ -1856,7 +1856,7 @@ mod tests {
         drop(Store::open(paths, &guard).unwrap());
         for _ in 0..2 {
             drop(Store::open(paths, &guard).unwrap());
-            assert_eq!(kept_versions(paths), [28, 32, 33, 34, 35, 36]);
+            assert_eq!(kept_versions(paths), [28, 31, 32, 33, 34, 35, 36]);
         }
         drop(guard);
         restore_first_backup(&platform, 28);
