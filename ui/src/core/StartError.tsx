@@ -214,20 +214,23 @@ export function StartError(props: {
     props.byPlan ? props.attempted : props.controls.attemptedLaunch();
   const listed = () => props.controls.accounts()?.list() ?? [];
   /** The account whose ceiling, which nothing can check, refused this start. */
-  const ceilingRefusal = () => {
-    const { account_id, reason } = details(props.error);
+  const ceilingRefusal = (of: Record<string, unknown>) => {
+    const { account_id, reason } = of;
     if (reason !== "ceiling_unknown") return undefined;
     const account = listed().find((each) => each.id === account_id);
     return unmeasured(account) ? account : undefined;
   };
   /** That account while its ceiling still stands. */
   const ceilingHeld = () => {
-    const account = ceilingRefusal();
+    const account = ceilingRefusal(details(props.error));
     return standingCeiling(account) === null ? undefined : account?.id;
   };
-  /** In place of the refusal's sentence once that account has no ceiling at all. */
-  const lifted = () => {
-    const account = ceilingRefusal();
+  /**
+   * In place of the refusal's sentence once that account has no ceiling at all. It reads the
+   * details it is given: words that stand without them would keep the core's message under them.
+   */
+  const lifted = (of: Record<string, unknown>) => {
+    const account = ceilingRefusal(of);
     return account && account.limit_ceiling_percent == null
       ? strings.accounts.unmeasured.lifted
       : undefined;
@@ -269,10 +272,10 @@ export function StartError(props: {
       replacing(),
       (id) => listed().find((account) => account.id === id)?.client,
     );
-    return words && (lifted() ?? words);
+    return words && (lifted(details(props.error)) ?? words);
   };
   const texts: ErrorTexts = (code, details) =>
-    lifted() ??
+    lifted(details) ??
     refusedCeiling(code, details, listed()) ??
     // A note says by itself that the earlier agent works on.
     (running() && !props.note

@@ -2891,6 +2891,10 @@ test.describe("starting a stopped role", () => {
           .getByRole("alert")
           .filter({ hasText: "Потолок убран. Запустите ещё раз." }),
       ).toBeVisible();
+      // The core's own words about the ceiling do not stay under it.
+      await expect(
+        page.getByRole("alert").getByText("subscription ceiling"),
+      ).toHaveCount(0);
       await expect(refusal).toHaveCount(0);
       await expect(
         page.getByRole("button", { name: "Убрать потолок", exact: true }),
