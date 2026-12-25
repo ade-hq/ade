@@ -60,6 +60,10 @@ fn claude() -> (Fixture, Starts) {
                 process.write_out(status.to_string().as_bytes()).unwrap();
                 return;
             }
+            if crate::claude_answers::asked(&args) {
+                crate::claude_answers::answer(&process);
+                return;
+            }
             record(&process, args, &shared);
             process.write_out(b"ADE role fixture\n").unwrap();
             let _ = process.sleep(Duration::from_secs(60));

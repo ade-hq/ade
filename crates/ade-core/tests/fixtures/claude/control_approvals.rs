@@ -901,6 +901,8 @@ fn sandbox_fixture_client(fixture: &Fixture, crash: Arc<AtomicBool>) {
                     .map_or_else(|| default_home.clone(), PathBuf::from);
                 let status = json!({"configDirectory":config,"authMethod":"claude.ai"});
                 process.write_out(status.to_string().as_bytes()).unwrap();
+            } else if crate::claude_answers::asked(&args) {
+                crate::claude_answers::answer(&process);
             } else {
                 process.write_out(b"ADE role fixture\n").unwrap();
                 let start = Instant::now();

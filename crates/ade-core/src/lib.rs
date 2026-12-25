@@ -33,6 +33,10 @@ mod tasks;
 mod usage;
 pub mod wire;
 
+#[cfg(test)]
+#[path = "../tests/fixtures/claude/question.rs"]
+mod claude_answers;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NotImplemented;
 

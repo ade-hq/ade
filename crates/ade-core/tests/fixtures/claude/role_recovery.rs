@@ -204,6 +204,10 @@ impl Fixture {
                     process.write_out(status.to_string().as_bytes()).unwrap();
                     return;
                 }
+                if crate::claude_answers::asked(&args) {
+                    crate::claude_answers::answer(&process);
+                    return;
+                }
                 seen.0.lock().unwrap().push(args.clone());
                 process.write_out(b"ADE role fixture\n").unwrap();
                 if bad_resume.load(Ordering::Acquire) && args.iter().any(|arg| arg == "--resume") {
@@ -815,6 +819,10 @@ fn fixture_programs(machine: &FakeHandle, bin: &Path, status_home: PathBuf) {
             if args == ["auth", "status"] {
                 let status = json!({"configDirectory":status_home,"authMethod":"claude.ai"});
                 process.write_out(status.to_string().as_bytes()).unwrap();
+                return;
+            }
+            if crate::claude_answers::asked(&args) {
+                crate::claude_answers::answer(&process);
                 return;
             }
             process.write_out(b"ADE role fixture\n").unwrap();
