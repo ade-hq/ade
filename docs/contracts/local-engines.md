@@ -103,19 +103,21 @@ A placement is `{devices, tensor_parallel}`. `devices` lists device ids in the e
 | `linux-x86_64` | vLLM | `rocm` | no: the ROCm build of vLLM has no compiled CPU part, so it cannot serve without a card | GPU verification pending | 2 (this issue) |
 | `linux-x86_64` | Strata | `hip` | no | GPU verification pending | 1 |
 | `linux-x86_64` | llama-server | `vulkan` | yes, from 22-A | GPU verification pending | 4 |
-| `linux-x86_64`, `linux-arm64` | Ollama | `cpu` | yes | runs today; ADE makes no GPU claim for it | — |
+| `linux-x86_64`, `linux-arm64` | Ollama | `cpu` | yes | offered from its reviewed package; ADE makes no GPU claim for it | — |
 | `linux-arm64` | vLLM | null | no | `unsupported_system` | — |
 | `linux-arm64` | Strata | null | no | `unsupported_system` | — |
 | `linux-arm64` | llama-server | null | no | `unsupported_system` | — |
 | `macos-arm64` | vLLM | `metal` | no | `no_package` until order 3 | 3 |
 | `macos-arm64` | Strata | `metal` | no | GPU verification pending | 1 |
 | `macos-arm64` | llama-server | `metal` | yes | GPU verification pending | 4 |
-| `macos-arm64` | Ollama | `metal` | yes | `no_package` until order 5 | 5 |
+| `macos-arm64` | Ollama | `metal` | yes | offered from its reviewed package; GPU verification pending | 5 |
 | `windows-x86_64` | vLLM | null | no | `unsupported_system` | — |
 | `windows-x86_64` | Strata | `hip` | no | GPU verification pending | 1 |
 | `windows-x86_64` | Strata | `cuda13` | no | `no_package` | 1 |
 | `windows-x86_64` | llama-server | `cpu` | yes | the CPU build, no GPU claim | 4 |
-| `windows-x86_64` | Ollama | `cpu` | yes | `no_package` until order 5 | 5 |
+| `windows-x86_64` | Ollama | `cpu` | yes | offered from its reviewed package; ADE makes no GPU claim for it | 5 |
+
+Core also has reviewed Ollama packages for Intel Macs, which take the same archive as Apple Silicon, and for Windows ARM64. `platform` has no value for these two systems, so they have no row; the page offers Ollama there through the `managed` snapshot (local-models.md), as it does on every system of the table.
 
 The hosted Linux, macOS and Windows jobs prove the rows and refusals natively on fixtures. They load no weights on a GPU, so no row of this table becomes `verified` from hosted CI.
 
