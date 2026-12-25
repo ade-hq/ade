@@ -20,6 +20,7 @@ const suites = [
   "control",
   "owner-pages",
   "return",
+  "probe",
 ];
 if (
   !fixtureBinary ||
@@ -258,15 +259,19 @@ try {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const origin = `http://127.0.0.1:${server.address().port}`;
-  if (!coreBinary || suite === "return" || suite === "size-owner")
+  if (!coreBinary || suite === "return" || suite === "probe")
     link = await startLink(relay);
   if (coreBinary) {
     core = await startRealCore(coreBinary, origin, relay, {
       accounts:
         suite === "accounts" ||
         suite === "single-agent" ||
+        suite === "probe" ||
         suite === "owner-pages",
-      claudeAccount: suite === "single-agent" || suite === "owner-pages",
+      claudeAccount:
+        suite === "single-agent" ||
+        suite === "probe" ||
+        suite === "owner-pages",
       control: suite === "control" || suite === "owner-pages",
       ownerPages: suite === "owner-pages",
     });

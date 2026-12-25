@@ -1,0 +1,194 @@
+diff --git a/crates/ade-phone/src/browser.rs b/crates/ade-phone/src/browser.rs
+index 2e44d607d..be3f9b95b 100644
+--- a/crates/ade-phone/src/browser.rs
++++ b/crates/ade-phone/src/browser.rs
+@@ -123,6 +123,15 @@ impl PhoneEndpoint {
+             self.stop.notify_one();
+         }
+     }
++
++    /// Drops a connection that another one has replaced after a return, without a farewell:
++    /// its way is dead or its relay socket is gone. iroh's own close would wait for an answer,
++    /// and meanwhile it may dial the relay again with the same key, which would silence the
++    /// connection that took over (ADE-747). The core ends the session a replaced one leaves.
++    pub fn abandon(&self) {
++        self.endpoint.take();
++        self.stop.notify_one();
++    }
+ }
+ 
+ #[wasm_bindgen]
+diff --git a/ui/src/ipc/iroh.ts b/ui/src/ipc/iroh.ts
+index c133c5dfa..d7e12807c 100644
+--- a/ui/src/ipc/iroh.ts
++++ b/ui/src/ipc/iroh.ts
+@@ -11,6 +11,8 @@ type PhoneEndpoint = {
+   connect(endpoint: string): Promise<PhoneStream>;
+   /** Not in a wasm published before ADE-676. */
+   relay_lost?(): Promise<void>;
++  /** Not in a wasm published before ADE-747. */
++  abandon?(): void;
+   close(): void;
+ };
+ 
+@@ -48,6 +50,11 @@ export interface PhoneCarrier extends HandoffCarrier {
+    * and its dropped dial would silence the connection beside it (ADE-676).
+    */
+   onLost(listener: () => void): (() => void) | undefined;
++  /**
++   * Ends a connection that another one has replaced, without a farewell to the
++   * core. With an older wasm it is `close`.
++   */
++  abandon(): void;
+ }
+ 
+ /** Local IPC framing (core-ipc 2.2) over one ordered QUIC stream. */
+@@ -105,6 +112,18 @@ export function irohCarrier(core: RemoteCore, key: Uint8Array): PhoneCarrier {
+     }
+   }
+ 
++  function end(farewell: boolean) {
++    if (closed) return;
++    closed = true;
++    handlers = undefined;
++    losses.clear();
++    stream?.close();
++    if (!farewell && endpoint?.abandon) endpoint.abandon();
++    else endpoint?.close();
++    stream = undefined;
++    endpoint = undefined;
++  }
++
+   return {
+     dial,
+     onLost(listener) {
+@@ -141,15 +160,7 @@ export function irohCarrier(core: RemoteCore, key: Uint8Array): PhoneCarrier {
+         throw new Error("Invalid ADE frame limit");
+       frameLimit = maxPayloadBytes + 1;
+     },
+-    close() {
+-      if (closed) return;
+-      closed = true;
+-      handlers = undefined;
+-      losses.clear();
+-      stream?.close();
+-      endpoint?.close();
+-      stream = undefined;
+-      endpoint = undefined;
+-    },
++    close: () => end(true),
++    abandon: () => end(false),
+   };
+ }
+diff --git a/ui/src/phone/app.tsx b/ui/src/phone/app.tsx
+index 52b137595..8ce23f03c 100644
+--- a/ui/src/phone/app.tsx
++++ b/ui/src/phone/app.tsx
+@@ -23,6 +23,7 @@ export const { mountPhoneApp, openPhoneApp } = createPhoneApp({
+       dial: carrier.dial,
+       connect: (early) => remoteSession(carrier, early),
+       onLost: carrier.onLost,
++      abandon: carrier.abandon,
+       close: carrier.close,
+     };
+   },
+diff --git a/ui/src/phone/opening.test.ts b/ui/src/phone/opening.test.ts
+index 881160ca3..7ea0e15c2 100644
+--- a/ui/src/phone/opening.test.ts
++++ b/ui/src/phone/opening.test.ts
+@@ -119,6 +119,7 @@ function phone(core: Core, kept?: string) {
+         dial: () => Promise.resolve(),
+         connect: async (early) => (await core.connect(build, early)).client,
+         onLost: () => undefined,
++        abandon: () => undefined,
+         close: () => undefined,
+       }),
+       lastWelcome: () => state.welcome,
+diff --git a/ui/src/phone/return.test.ts b/ui/src/phone/return.test.ts
+index 5891c9794..8f9b3c0a7 100644
+--- a/ui/src/phone/return.test.ts
++++ b/ui/src/phone/return.test.ts
+@@ -26,6 +26,8 @@ function connection(tells: boolean) {
+   const one = {
+     up,
+     closed: false,
++    /** Ended without a farewell to the core. */
++    abandoned: false,
+     /** Set while the core's answers do not come. */
+     held: undefined as (() => void)[] | undefined,
+     state: "ready" as "ready" | "stopping",
+@@ -87,6 +89,10 @@ function connection(tells: boolean) {
+           };
+         }
+       : () => undefined,
++    abandon() {
++      one.abandoned = true;
++      close();
++    },
+     close,
+   };
+   return { one, link };
+@@ -247,6 +253,20 @@ describe("a page that comes back", () => {
+     expect(state()).toBe("live");
+   });
+ 
++  it("drops a replaced connection without a farewell, and only that one", async () => {
++    const { links, first, page } = await phone();
++    first.held = [];
++    page.resume();
++    await pass();
++    links[1]?.up.resolve();
++    await pass();
++    expect(first.abandoned, "another one took over").toBe(true);
++    page.suspend();
++    await pass();
++    expect(links[1]?.closed).toBe(true);
++    expect(links[1]?.abandoned, "the page went away").toBe(false);
++  });
++
+   it("leaves one connection after a quick double return", async () => {
+     const { links, first, page, state } = await phone();
+     const held: (() => void)[] = (first.held = []);
+diff --git a/ui/src/phone/session.ts b/ui/src/phone/session.ts
+index 3ef74cd29..2aaaa7145 100644
+--- a/ui/src/phone/session.ts
++++ b/ui/src/phone/session.ts
+@@ -69,6 +69,8 @@ export interface PhoneLink {
+   connect(early?: EarlyReads): Promise<CoreClient>;
+   /** As in `PhoneCarrier`; undefined where the loss cannot be told. */
+   onLost(listener: () => void): (() => void) | undefined;
++  /** As in `PhoneCarrier`: ends it without a farewell to the core. */
++  abandon(): void;
+   close(): void;
+ }
+ 
+@@ -167,8 +169,10 @@ export function createPhoneApp({
+       source.stop();
+     }
+ 
+-    /** Closes the connection there was; the source goes on with `next`, or dials. */
+-    function replace(old: CoreClient) {
++    /** Drops the connection there was; the source goes on with `next`, or dials. */
++    function replace(old: CoreClient, before: PhoneLink) {
++      before.abandon();
++      // What was under way on it ends as not known.
+       old.close();
+       source.core.retry();
+     }
+@@ -193,14 +197,14 @@ export function createPhoneApp({
+       const take = (dialled: PhoneLink) => {
+         if (!end()) return;
+         next = dialled;
+-        replace(old);
++        replace(old, before);
+       };
+       let failed = false;
+       /** The old one is gone or silent. A dial that has failed is spent. */
+       const goOn = () => take(failed ? link(core, key) : dial);
+       const stopWatching = before.onLost(goOn);
+       if (!stopWatching) {
+-        replace(old);
++        replace(old, before);
+         return;
+       }
+       const dial = link(core, key);
