@@ -1,5 +1,7 @@
 import { For, Show, createMemo, createSignal, createUniqueId } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { useControlActions } from "../core/ApprovalRows";
+import { comesBack, comesBackShort } from "../core/comes-back";
 import { FirstRun } from "../core/FirstRun";
 import { NewProjectButton } from "../core/NewProject";
 import { useAway, useCore, useCut } from "../core/parts";
@@ -7,6 +9,7 @@ import {
   leadingAgent,
   longestWaiting,
   linkedWorktreeCount,
+  namedTerminal,
   singleAgentMode,
   type Project,
 } from "../data/projects-source";
@@ -123,6 +126,15 @@ function ProjectLine(props: { project: Project }) {
     if (!core) return props.project.agent;
     return away() ? null : leadingAgent(core.terminals(props.project.id));
   };
+  const actions = useControlActions();
+  /** ADE-763: an agent that adehq starts again is not just stopped. */
+  const again = () => {
+    const named = core && namedTerminal(core.terminals(props.project.id));
+    const back =
+      named?.agent &&
+      comesBack(named, actions()?.recovery(named.agent.role_id));
+    return back && comesBackShort(back);
+  };
   // The client shows as its mark, its name is read; the state is the words.
   return (
     <span class="project-item-line">
@@ -147,6 +159,8 @@ function ProjectLine(props: { project: Project }) {
             const label = () => {
               const { state, firstMessage, waits } = current();
               if (waits) return cardText.waits[waits];
+              const back = again();
+              if (back) return back;
               if (firstMessage) return cardText.firstMessage;
               if (state !== "standalone") return cardText.agentState[state];
               return singleAgentMode(props.project, Boolean(core))

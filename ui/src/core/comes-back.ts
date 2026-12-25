@@ -130,6 +130,21 @@ export function comesBackLabel(back: ComesBack): string | undefined {
   }
 }
 
+/**
+ * The state in the list of projects, which has a few words' room: only what
+ * adehq does by itself. Nothing where the plain state stays.
+ */
+export function comesBackShort(back: ComesBack): string | undefined {
+  switch (back.kind) {
+    case "starting":
+      return strings.shell.card.agentState.starting;
+    case "waiting":
+      return strings.control.recovery.comesBack.short;
+    default:
+      return undefined;
+  }
+}
+
 /** Under the state in the tab: why, and what the person has to do. */
 export function comesBackNote(back: ComesBack): string | undefined {
   const words = strings.control.recovery;

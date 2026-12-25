@@ -128,14 +128,12 @@ function PmBody(props: {
         <p class="ov-pm-state" data-tone={agentTone[props.agent.state]}>
           <span class="state-dot" aria-hidden="true" />
           <span>{agentStateText(props.agent)}</span>
-          <span
-            class="ov-pm-account"
-            translate="no"
-            title={props.agent.account ?? undefined}
-          >
-            {props.agent.account === null
-              ? strings.team.noAccount
-              : strings.team.cards.account(props.agent.account)}
+          <span class="ov-pm-account">
+            <span translate="no" title={props.agent.account ?? undefined}>
+              {props.agent.account === null
+                ? strings.team.noAccount
+                : strings.team.cards.account(props.agent.account)}
+            </span>
           </span>
         </p>
       </div>
@@ -326,8 +324,10 @@ export function CorePmCard(props: {
                   >
                     <span class="state-dot" aria-hidden="true" />
                     <span>{roleStateLabel(current(), recovery())}</span>
-                    <span class="ov-pm-account" translate="no">
-                      {account() ?? strings.team.noAccount}
+                    <span class="ov-pm-account">
+                      <span translate="no">
+                        {account() ?? strings.team.noAccount}
+                      </span>
                     </span>
                   </p>
                 )}
