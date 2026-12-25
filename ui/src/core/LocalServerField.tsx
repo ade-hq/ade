@@ -66,29 +66,27 @@ export function LocalServerField(props: {
       ? local.small(model(), tokens.toLocaleString(strings.locale))
       : local.context(tokens.toLocaleString(strings.locale));
   };
-  const refused = () =>
-    chosen()?.tools === false ||
-    (chosen()?.context ?? Infinity) < (catalogue()?.minimum ?? 0);
-
   function reset() {
     setCatalogue(undefined);
     setFailure("");
     props.change(undefined);
   }
 
-  function select(value: string) {
+  function select(value: string, answer = catalogue()) {
     setModel(value);
+    const item = answer?.models?.find((candidate) => candidate.id === value);
     const canStart =
       value &&
-      catalogue() &&
-      (chosen() || catalogue()?.models === null) &&
-      !refused();
+      answer &&
+      (item || answer.models === null) &&
+      item?.tools !== false &&
+      (item?.context ?? Infinity) >= answer.minimum;
     props.change(
       canStart
         ? {
             address: address(),
             model: value,
-            ...(saved() ? { key_id: saved() } : {}),
+            ...(answer.key_id ? { key_id: answer.key_id } : {}),
           }
         : undefined,
     );
@@ -114,7 +112,7 @@ export function LocalServerField(props: {
       setHasKey(false);
       setCatalogue(answer);
       const previous = answer.models?.find((item) => item.id === model());
-      select(previous?.id ?? (answer.models === null ? model() : ""));
+      select(previous?.id ?? (answer.models === null ? model() : ""), answer);
     } catch (error) {
       if (disposed) return;
       setFailure(
