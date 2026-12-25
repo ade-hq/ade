@@ -1,10 +1,14 @@
 use std::{
+    ffi::OsStr,
     fs,
+    io::{BufRead, BufReader, Write},
+    net::{Ipv4Addr, TcpListener, TcpStream},
     path::Path,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
+    time::Duration,
 };
 
 use ade_platform::fake::{self, FakeConfig};
@@ -988,4 +992,559 @@ fn a_second_command_while_a_start_waits_is_busy_and_changes_nothing() {
         .unwrap();
     fixture.settled(ServingEngine::Vllm);
     wait_until(|| ended.load(Ordering::Acquire));
+}
+
+/// How the server of a fake build behaves once it is launched.
+#[derive(Clone, Copy, PartialEq)]
+enum Behaviour {
+    /// Answers the readiness check of its adapter.
+    Ready,
+    /// Ends at once, so its launch fails with `readiness`.
+    Fails,
+    /// Runs and never answers.
+    Silent,
+}
+
+/// A fake build in its slot: its entry of the inventory and how many servers it started.
+struct Build {
+    package: serde_json::Value,
+    launches: Arc<AtomicUsize>,
+}
+
+impl Build {
+    fn launches(&self) -> usize {
+        self.launches.load(Ordering::Acquire)
+    }
+}
+
+/// The catalogue name that each engine starts in these cases.
+fn model(engine: ServingEngine) -> &'static str {
+    match engine {
+        ServingEngine::Strata => STRATA_MODEL,
+        ServingEngine::Vllm => VLLM_MODEL,
+    }
+}
+
+const ENGINES: [ServingEngine; 2] = [ServingEngine::Strata, ServingEngine::Vllm];
+/// A second vLLM name of the reviewed catalogue.
+const OTHER_VLLM_MODEL: &str = "gpt-oss-20b";
+/// The state that the fake Strata host publishes for its management requests.
+const INSTANCE: &str = "instance.json";
+const TICK: Duration = Duration::from_millis(10);
+
+/// An empty file that the platform runs.
+fn runnable(path: &Path) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, "").unwrap();
+    fake::set_unix_mode(path, 0o755);
+}
+
+fn argument<'a>(args: &'a [String], flag: &str) -> &'a str {
+    let index = args.iter().position(|arg| arg == flag).unwrap();
+    &args[index + 1]
+}
+
+/// Answers one HTTP request with `body`.
+fn answer(socket: TcpStream, body: &str) -> std::io::Result<()> {
+    socket.set_nonblocking(false)?;
+    socket.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut reader = BufReader::new(socket);
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line)? == 0 || line == "\r\n" {
+            break;
+        }
+    }
+    let mut socket = reader.into_inner();
+    write!(
+        socket,
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// Runs until the process is stopped, and answers every request on `listener` with `body`.
+fn serve(ctx: &fake::ProcCtx, listener: Option<&TcpListener>, body: &str) {
+    if let Some(listener) = listener {
+        listener.set_nonblocking(true).unwrap();
+    }
+    while ctx.next_event(false, TICK).is_ok() {
+        while let Some(Ok((socket, _))) = listener.map(TcpListener::accept) {
+            // The client may leave at any point of a request.
+            let _ = answer(socket, body);
+        }
+    }
+}
+
+fn strata_runtime(ctx: &fake::ProcCtx) -> std::path::PathBuf {
+    ctx.environment()
+        .get(OsStr::new("STRATA_RUNTIME_DIR"))
+        .unwrap()
+        .into()
+}
+
+/// One management request of the Strata bridge: the plan of a start and the host's status.
+fn strata_management(ctx: &fake::ProcCtx, engine: &Path) {
+    let mut request = Vec::new();
+    while let Ok(event) = ctx.next_event(true, TICK) {
+        match event {
+            fake::Event::Input(bytes) => request.extend(bytes),
+            fake::Event::Eof => break,
+            _ => {}
+        }
+    }
+    let request: serde_json::Value = serde_json::from_slice(&request).unwrap_or_default();
+    let mut reply = match request["action"].as_str() {
+        Some("runtime.start.plan") => json!({"ok": true, "plan": {
+            "launch": {"profile_revision": "fake", "engine_exe": engine},
+            "source_sha256": "fake",
+        }}),
+        Some("runtime.status") => fs::read(strata_runtime(ctx).join(INSTANCE))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_else(|| json!({"ok": true, "state": "stopped"})),
+        // A stop that the bridge cannot plan stops the host's tree.
+        _ => json!({"ok": false, "error": "unsupported"}),
+    };
+    reply["schema_version"] = json!(1);
+    let _ = ctx.write_out(reply.to_string().as_bytes());
+}
+
+/// The Strata host of a ready build: it publishes an attested instance and answers telemetry.
+fn strata_host(ctx: &fake::ProcCtx) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let instance = uuid::Uuid::now_v7().simple().to_string();
+    let status = json!({
+        "ok": true,
+        "state": "ready",
+        "instance_id": instance,
+        "api_url": format!("http://{}", listener.local_addr().unwrap()),
+        "api_identity_verified": true,
+        "launch_attested": true,
+    });
+    let runtime = strata_runtime(ctx);
+    let next = runtime.join("instance.next");
+    fs::write(&next, status.to_string()).unwrap();
+    fs::rename(next, runtime.join(INSTANCE)).unwrap();
+    let body = json!({
+        "schema_version": 1,
+        "instance": {"id": instance, "state": "ready"},
+        "model": {"id": "fake", "loaded": true},
+        "devices": [],
+    })
+    .to_string();
+    serve(ctx, Some(&listener), &body);
+}
+
+impl Fixture {
+    /// A fixture whose test GPU profile has the CPU row of `engine`, with its model's folder.
+    fn serving(engine: ServingEngine) -> Self {
+        let fixture = Self::new();
+        fixture
+            .engines
+            .test_gpu_profile(cpu_row(engine, EngineBackend::Rocm));
+        fixture.model_folder(engine, model(engine));
+        fixture
+    }
+
+    fn package_folder(&self, engine: ServingEngine, directory: u128) -> std::path::PathBuf {
+        slot_directory(&self.platform, slot_name(engine))
+            .join("packages")
+            .join(uuid::Uuid::from_u128(directory).to_string())
+    }
+
+    fn build(
+        &self,
+        engine: ServingEngine,
+        version: &str,
+        directory: u128,
+        behaviour: Behaviour,
+    ) -> Build {
+        match engine {
+            ServingEngine::Strata => self.strata_build(version, directory, behaviour),
+            ServingEngine::Vllm => self.vllm_build(version, directory, behaviour),
+        }
+    }
+
+    /// A vLLM build whose server serves the name it is given on its port.
+    fn vllm_build(&self, version: &str, directory: u128, behaviour: Behaviour) -> Build {
+        let program = self
+            .package_folder(ServingEngine::Vllm, directory)
+            .join("bin/engine");
+        runnable(&program);
+        let launches = Arc::new(AtomicUsize::new(0));
+        let counted = launches.clone();
+        self.machine.register_program(
+            &program,
+            Arc::new(move |ctx: fake::ProcCtx, args: Vec<String>| {
+                counted.fetch_add(1, Ordering::AcqRel);
+                if behaviour == Behaviour::Fails {
+                    return;
+                }
+                let listener = (behaviour == Behaviour::Ready).then(|| {
+                    let port: u16 = argument(&args, "--port").parse().unwrap();
+                    TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap()
+                });
+                let body = json!({"object": "list", "data": [{
+                    "id": argument(&args, "--served-model-name"),
+                    "max_model_len": 4096,
+                }]})
+                .to_string();
+                serve(&ctx, listener.as_ref(), &body);
+            }),
+        );
+        Build {
+            package: json!({
+                "version": version,
+                "sha256": vec![0_u8; 32],
+                "download_bytes": 1,
+                "executable": "bin/engine",
+                "directory": uuid::Uuid::from_u128(directory),
+            }),
+            launches,
+        }
+    }
+
+    /// A Strata tuple with the files that the store checks, whose interpreter answers the
+    /// bridge's management requests and runs the host.
+    fn strata_build(&self, version: &str, directory: u128, behaviour: Behaviour) -> Build {
+        use sha2::{Digest, Sha256};
+        let root = self.package_folder(ServingEngine::Strata, directory);
+        let manifest = json!({
+            "schema_version": 2,
+            "id": "strata-inkling",
+            "shape": "inkling2",
+            "version": "1",
+            "platform": "fake",
+            "backend": "fake",
+            "variant": "",
+            "entrypoint": "strata-engine",
+        })
+        .to_string();
+        let config = json!({
+            "schema_version": 1,
+            "release": version,
+            "component_version": "1",
+            "platform": "fake",
+            "backend": "fake",
+            "variant": "",
+            "control_sha256": "",
+            "engine_sha256": "",
+            "engine_manifest_sha256": hex::encode(Sha256::digest(manifest.as_bytes())),
+            "python": "bin/python",
+            "engine": "engine/strata-engine",
+            "weight_manifest": "",
+            "weight_manifest_sha256": "",
+        })
+        .to_string();
+        let files: [(&str, &[u8]); 5] = [
+            ("run-config.json", config.as_bytes()),
+            ("control/VERSION", b"1"),
+            ("control/strata.py", b""),
+            ("control/strata_control/management.py", b""),
+            ("engine/engine-component.json", manifest.as_bytes()),
+        ];
+        for (file, bytes) in files {
+            let path = root.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        }
+        let engine = root.join("engine/strata-engine");
+        runnable(&engine);
+        let python = root.join("bin/python");
+        runnable(&python);
+        let launches = Arc::new(AtomicUsize::new(0));
+        let counted = launches.clone();
+        self.machine.register_program(
+            &python,
+            Arc::new(move |ctx: fake::ProcCtx, args: Vec<String>| {
+                if args.iter().any(|arg| arg == "strata_control.management") {
+                    strata_management(&ctx, &engine);
+                    return;
+                }
+                counted.fetch_add(1, Ordering::AcqRel);
+                match behaviour {
+                    Behaviour::Ready => strata_host(&ctx),
+                    Behaviour::Silent => serve(&ctx, None, ""),
+                    Behaviour::Fails => {}
+                }
+            }),
+        );
+        Build {
+            package: json!({
+                "version": version,
+                "sha256": Sha256::digest(config.as_bytes()).to_vec(),
+                "download_bytes": 1,
+                "executable": "bin/python",
+                "directory": uuid::Uuid::from_u128(directory),
+            }),
+            launches,
+        }
+    }
+
+    fn write_builds(
+        &self,
+        engine: ServingEngine,
+        active: Option<&Build>,
+        previous: Option<&Build>,
+        staged: Option<&Build>,
+    ) {
+        let inventory = json!({
+            "active": active.map(|build| &build.package),
+            "previous": previous.map(|build| &build.package),
+            "staged": staged.map(|build| &build.package),
+        });
+        fs::write(
+            slot_directory(&self.platform, slot_name(engine)).join("inventory.json"),
+            inventory.to_string(),
+        )
+        .unwrap();
+    }
+
+    /// The bytes of the slot's inventory.
+    fn inventory(&self, engine: ServingEngine) -> Vec<u8> {
+        fs::read(slot_directory(&self.platform, slot_name(engine)).join("inventory.json")).unwrap()
+    }
+
+    /// The versions of the active and the previous build.
+    fn versions(&self, engine: ServingEngine) -> (Option<String>, Option<String>) {
+        let inventory = self.engines.store.inventory(slot_name(engine)).unwrap();
+        (
+            inventory.active.map(|package| package.version),
+            inventory.previous.map(|package| package.version),
+        )
+    }
+
+    /// Sends `command` on the CPU row and returns the slot once it has ended.
+    fn command(&self, engine: ServingEngine, command: EngineCommand) -> Slot {
+        self.send(&linux(ALL_PRESENT), engine, EngineBackend::Rocm, command)
+            .unwrap();
+        self.settled(engine)
+    }
+}
+
+fn start_on_cpu(model: &str) -> EngineCommand {
+    start(model, Some(Vec::new()))
+}
+
+#[test]
+fn a_staged_build_that_fails_leaves_the_inventory_as_it_was_and_the_row_names_the_model_that_runs()
+{
+    for engine in ENGINES {
+        // The first build of the slot: nothing runs afterwards.
+        let fixture = Fixture::serving(engine);
+        let staged = fixture.build(engine, "2.0.0", 2, Behaviour::Fails);
+        fixture.write_builds(engine, None, None, Some(&staged));
+        let inventory = fixture.inventory(engine);
+        let slot = fixture.command(engine, start_on_cpu(model(engine)));
+        assert_eq!(slot.failure, Some(Failure::Readiness.into()));
+        assert_ne!(slot.process, EngineProcess::Running);
+        assert_eq!(slot.model, None);
+        assert_eq!(slot.install, EngineInstall::Staged);
+        assert_eq!(staged.launches(), 1);
+        assert_eq!(fixture.inventory(engine), inventory);
+
+        // Beside an active build, which serves the model again.
+        let fixture = Fixture::serving(engine);
+        let active = fixture.build(engine, "1.0.0", 1, Behaviour::Ready);
+        let staged = fixture.build(engine, "2.0.0", 2, Behaviour::Fails);
+        fixture.write_builds(engine, Some(&active), None, Some(&staged));
+        let inventory = fixture.inventory(engine);
+        let slot = fixture.command(engine, start_on_cpu(model(engine)));
+        assert_eq!(slot.failure, Some(Failure::Readiness.into()));
+        assert_eq!(slot.process, EngineProcess::Running);
+        assert_eq!(slot.model.as_deref(), Some(model(engine)));
+        assert_eq!(slot.version.as_deref(), Some("1.0.0"));
+        assert_eq!((staged.launches(), active.launches()), (1, 1));
+        assert_eq!(fixture.inventory(engine), inventory);
+    }
+}
+
+#[test]
+fn a_staged_build_that_is_stopped_while_it_starts_leaves_the_inventory_as_it_was() {
+    for engine in ENGINES {
+        let fixture = Fixture::serving(engine);
+        let active = fixture.build(engine, "1.0.0", 1, Behaviour::Ready);
+        let staged = fixture.build(engine, "2.0.0", 2, Behaviour::Silent);
+        fixture.write_builds(engine, Some(&active), None, Some(&staged));
+        let inventory = fixture.inventory(engine);
+        fixture
+            .send(
+                &linux(ALL_PRESENT),
+                engine,
+                EngineBackend::Rocm,
+                start_on_cpu(model(engine)),
+            )
+            .unwrap();
+        wait_until(|| staged.launches() == 1);
+        let slot = fixture.command(engine, EngineCommand::Stop);
+        assert_eq!(slot.failure, None);
+        assert_eq!(slot.process, EngineProcess::Stopped);
+        assert_eq!(slot.model, None);
+        assert_eq!(slot.version.as_deref(), Some("1.0.0"));
+        assert_eq!(active.launches(), 0);
+        assert_eq!(fixture.inventory(engine), inventory);
+    }
+}
+
+#[test]
+fn rollback_reaches_each_adapter_and_makes_the_previous_build_active_once_it_is_ready() {
+    for engine in ENGINES {
+        let fixture = Fixture::serving(engine);
+        let active = fixture.build(engine, "2.0.0", 1, Behaviour::Ready);
+        let previous = fixture.build(engine, "1.0.0", 2, Behaviour::Ready);
+        fixture.write_builds(engine, Some(&active), Some(&previous), None);
+        let slot = fixture.command(engine, start_on_cpu(model(engine)));
+        assert_eq!(slot.process, EngineProcess::Running);
+        assert_eq!(slot.version.as_deref(), Some("2.0.0"));
+
+        let slot = fixture.command(engine, EngineCommand::Rollback);
+        assert_eq!(slot.failure, None);
+        assert_eq!(slot.process, EngineProcess::Running);
+        assert_eq!(slot.model.as_deref(), Some(model(engine)));
+        assert_eq!(slot.version.as_deref(), Some("1.0.0"));
+        assert_eq!((active.launches(), previous.launches()), (1, 1));
+        assert_eq!(
+            fixture.versions(engine),
+            (Some("1.0.0".into()), Some("2.0.0".into()))
+        );
+    }
+}
+
+#[test]
+fn a_rollback_without_a_previous_build_is_refused_before_the_stop_and_the_row_keeps_the_model_that_runs()
+ {
+    for engine in ENGINES {
+        let fixture = Fixture::serving(engine);
+        let active = fixture.build(engine, "1.0.0", 1, Behaviour::Ready);
+        fixture.write_builds(engine, Some(&active), None, None);
+        fixture.command(engine, start_on_cpu(model(engine)));
+        let inventory = fixture.inventory(engine);
+
+        let slot = fixture.command(engine, EngineCommand::Rollback);
+        assert_eq!(slot.failure, Some(Failure::PackageMissing.into()));
+        assert_eq!(slot.process, EngineProcess::Running);
+        assert_eq!(slot.model.as_deref(), Some(model(engine)));
+        // The server that ran was never stopped.
+        assert_eq!(active.launches(), 1);
+        assert_eq!(fixture.inventory(engine), inventory);
+    }
+}
+
+#[test]
+fn a_start_while_a_server_runs_leaves_the_same_model_and_replaces_another_model_or_build() {
+    for engine in ENGINES {
+        let fixture = Fixture::serving(engine);
+        let active = fixture.build(engine, "1.0.0", 1, Behaviour::Ready);
+        fixture.write_builds(engine, Some(&active), None, None);
+        fixture.command(engine, start_on_cpu(model(engine)));
+
+        // The same model and placement with no staged build: nothing changes.
+        let slot = fixture.command(engine, start_on_cpu(model(engine)));
+        assert_eq!(slot.failure, None);
+        assert_eq!(slot.process, EngineProcess::Running);
+        assert_eq!(slot.model.as_deref(), Some(model(engine)));
+        assert_eq!(active.launches(), 1);
+
+        match engine {
+            // Strata serves one catalogue name: a staged build replaces the running one.
+            ServingEngine::Strata => {
+                let staged = fixture.build(engine, "2.0.0", 2, Behaviour::Ready);
+                fixture.write_builds(engine, Some(&active), None, Some(&staged));
+                let slot = fixture.command(engine, start_on_cpu(STRATA_MODEL));
+                assert_eq!(slot.failure, None);
+                assert_eq!(slot.process, EngineProcess::Running);
+                assert_eq!(slot.model.as_deref(), Some(STRATA_MODEL));
+                assert_eq!((active.launches(), staged.launches()), (1, 1));
+                assert_eq!(
+                    fixture.versions(engine),
+                    (Some("2.0.0".into()), Some("1.0.0".into()))
+                );
+            }
+            // Another model goes through `apply`.
+            ServingEngine::Vllm => {
+                fixture.model_folder(engine, OTHER_VLLM_MODEL);
+                let slot = fixture.command(engine, start_on_cpu(OTHER_VLLM_MODEL));
+                assert_eq!(slot.failure, None);
+                assert_eq!(slot.process, EngineProcess::Running);
+                assert_eq!(slot.model.as_deref(), Some(OTHER_VLLM_MODEL));
+                assert_eq!(active.launches(), 2);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_fresh_engines_reads_the_saved_placement_from_the_profile_without_a_snapshot_before_it() {
+    let fixture = Fixture::new();
+    fixture.engines.test_gpu_profile(TestRow {
+        engine: ServingEngine::Vllm,
+        backend: EngineBackend::Rocm,
+        cpu_fallback: false,
+        verified: true,
+    });
+    fixture.model_folder(ServingEngine::Vllm, VLLM_MODEL);
+    let profile = json!({
+        "schema_version": 1,
+        "model": VLLM_MODEL,
+        "model_directory": fixture.root.path(),
+        "placement": {"devices": [ABSENT_CARD], "tensor_parallel": 1},
+    });
+    fs::write(
+        slot_directory(&fixture.platform, vllm_serving::RUNTIME).join(vllm_serving::PROFILE),
+        profile.to_string(),
+    )
+    .unwrap();
+    // The command comes first, as from the CLI after a core restart.
+    let (code, _, details) = refused(fixture.send(
+        &linux(ALL_PRESENT),
+        ServingEngine::Vllm,
+        EngineBackend::Rocm,
+        start(VLLM_MODEL, None),
+    ));
+    assert_eq!(code, ErrorCode::InvalidArgument);
+    assert_eq!(
+        details,
+        json!({
+            "pointer": "/command",
+            "what": "placement",
+            "engine": "vllm",
+            "backend": "rocm",
+            "refusal": "unknown_device",
+        })
+    );
+    untouched(&fixture.slot(ServingEngine::Vllm));
+}
+
+#[test]
+fn the_model_folder_stays_as_it_is_through_install_a_new_build_and_rollback() {
+    for engine in ENGINES {
+        let fixture = Fixture::serving(engine);
+        let folder = slot_directory(&fixture.platform, slot_name(engine))
+            .join(MODELS)
+            .join(model(engine));
+        let listing = || {
+            let mut names: Vec<_> = fs::read_dir(&folder)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            names.sort();
+            (names, fs::read(folder.join(RUN_CONFIG)).unwrap())
+        };
+        let before = listing();
+        let active = fixture.build(engine, "1.0.0", 1, Behaviour::Ready);
+        let staged = fixture.build(engine, "2.0.0", 2, Behaviour::Ready);
+        fixture.write_builds(engine, Some(&active), None, Some(&staged));
+        // Strata's install downloads its pinned archives, which a unit test does not reach.
+        if engine == ServingEngine::Vllm {
+            fixture.command(engine, EngineCommand::Install);
+            assert_eq!(listing(), before);
+        }
+        let slot = fixture.command(engine, start_on_cpu(model(engine)));
+        assert_eq!(slot.version.as_deref(), Some("2.0.0"));
+        assert_eq!(listing(), before);
+        let slot = fixture.command(engine, EngineCommand::Rollback);
+        assert_eq!(slot.version.as_deref(), Some("1.0.0"));
+        assert_eq!(listing(), before);
+    }
 }
