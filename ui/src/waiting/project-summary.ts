@@ -204,7 +204,10 @@ export function projectAccounts(
   );
 }
 
-export function limitNow(accounts: readonly LimitsAccount[]): LimitNow {
+export function limitNow(
+  accounts: readonly LimitsAccount[],
+  _agents?: unknown,
+): LimitNow {
   const [account, ...others] = worstFirst(accounts);
   if (!account) return { state: "none" };
   const window = worstWindow(account);

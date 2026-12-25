@@ -57,6 +57,7 @@ export function pressure(account: LimitsAccount): number {
 /** The accounts, the one nearest a stop first; equal ones keep their order. */
 export function worstFirst(
   accounts: readonly LimitsAccount[],
+  _agents?: unknown,
 ): LimitsAccount[] {
   return accounts
     .map((account, index) => ({ account, index, score: pressure(account) }))
