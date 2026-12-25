@@ -1895,6 +1895,28 @@ test("@chromium a newly created account keeps sign-in open until the core confir
   await expect(start).toBeEnabled();
 });
 
+test("@webkit the new account sign-in fits the PM's two frames", async ({
+  context,
+}, info) => {
+  for (const width of [390, 1440]) {
+    const page = await context.newPage();
+    const { setup } = await createWaitingAccount(page, width);
+    const signIn = setup.getByRole("button", { name: "Войти", exact: true });
+    await signIn.scrollIntoViewIfNeeded();
+    await expect(signIn).toBeInViewport();
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+    });
+    await shot(page, {
+      path: info.outputPath(
+        `ade-767-review-ru-${width}x${width === 390 ? 844 : 900}-new-account-sign-in.png`,
+      ),
+      animations: "disabled",
+    });
+    await page.close();
+  }
+});
+
 test("@chromium a blocked saved account in the plan asks for sign-in", async ({
   page,
 }) => {
