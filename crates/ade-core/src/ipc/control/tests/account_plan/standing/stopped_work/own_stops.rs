@@ -460,3 +460,108 @@ async fn probe_person_second_account() {
 async fn probe_person_second_account_with_the_first_over_its_share() {
     probe_refused_then_resumed(true, true).await;
 }
+
+fn second_end(core: &Core, terminal: &Value) -> Option<Option<String>> {
+    let end = "SELECT end_reason FROM generations WHERE terminal_id = ?1 AND n = 2";
+    core.db()
+        .query_row(end, [terminal["id"].as_str()], |row| row.get(0))
+        .ok()
+}
+
+fn counted_rows(core: &Core, what: &str) -> i64 {
+    core.db()
+        .query_row(&format!("SELECT count(*) FROM {what}"), [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+}
+
+fn takes_the_session(core: &Core, pair: &Pair, worker: &Worker) {
+    pack_git(core, true);
+    let sessions = pair.second.home.join("projects/team-fixture");
+    fs::create_dir_all(&sessions).unwrap();
+    let taken = sessions.join(format!("{}.jsonl", worker.launch.session));
+    fs::write(taken, b"another history\n").unwrap();
+}
+
+/// Probe for ADE-816: the situation of the case itself on the base commit. The core's new session
+/// is refused for want of an account; `own` then makes the handover a person's.
+async fn probe_refused_handover(own: bool) {
+    let core = looks_often("move_confirm_ms = 5000\n");
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let worker = Worker::idle(&core, &mut owner, &pair).await;
+    takes_the_session(&core, &pair, &worker);
+    let reset = now() + 60 * MINUTE;
+    pair.first.reading(&core, 60, reset);
+    let share = [(&pair.first, Some(50)), (&pair.second, None)];
+    let launch_lock = core.service().before_launch(&pair.second.id);
+    let held = launch_lock.lock().unwrap();
+    plan(&core, &pair.project, &share, &[], true);
+    let service = core.service();
+    let project = pair.project.clone();
+    let runtime = tokio::runtime::Handle::current();
+    let check = std::thread::spawn(move || {
+        let _inside = runtime.enter();
+        service
+            .pty
+            .check_gates(&service, GateScope::Project(project));
+    });
+    let until = Instant::now() + BOUND;
+    while second_end(&core, &worker.terminal).is_none() {
+        assert!(
+            Instant::now() < until,
+            "waiting for the start on the second account"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    pair.second.reading(&core, 100, reset);
+    drop(held);
+    check.join().unwrap();
+    let until = Instant::now() + BOUND;
+    while counted_rows(
+        &core,
+        "role_handovers WHERE phase NOT IN ('done', 'failed', 'cancelled')",
+    ) != 0
+    {
+        assert!(
+            Instant::now() < until,
+            "waiting for the end of the handover"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    two_looks(&core).await;
+    if own {
+        let order = "UPDATE role_handovers SET op_id = ?1";
+        core.db()
+            .execute(order, [Uuid::now_v7().to_string()])
+            .unwrap();
+    }
+    pair.first.reading(&core, 20, now() + 300 * MINUTE);
+    let resume = json!({"role_id": worker.started["role"]["id"], "expect_generation": 2,
+        "session": "resume", "grace_ms": 0});
+    let answer = owner
+        .mutation("agent.relaunch", resume, Uuid::now_v7())
+        .await;
+    eprintln!("PROBE resume answer: {answer}");
+    eprintln!("PROBE first home {}", pair.first.home.display());
+    eprintln!("PROBE second home {}", pair.second.home.display());
+    two_looks(&core).await;
+    let launch = last_launch(&core);
+    eprintln!(
+        "PROBE launch home {:?}",
+        launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR"))
+    );
+    eprintln!("PROBE launch args {:?}", launch.args);
+    eprintln!("PROBE session of the first start {}", worker.launch.session);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn probe_person_handover_of_the_core() {
+    probe_refused_handover(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn probe_person_handover_made_a_persons() {
+    probe_refused_handover(true).await;
+}
