@@ -177,6 +177,7 @@ impl Asks {
             Self::StartUnconfirmed => "notifications.owner_start_unconfirmed",
             Self::ResumedIdle => "notifications.owner_resumed_idle",
             Self::LimitReset => "notifications.owner_limit_reset",
+            Self::TryFailed => "notifications.owner_try_failed",
             Self::Unread => "notifications.owner_unread",
             Self::IdleUnread => "notifications.owner_idle_unread",
             Self::TurnEnded => "notifications.turn_ended",
