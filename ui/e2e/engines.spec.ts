@@ -8,6 +8,7 @@
 // older core without `engines`.
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
+import { ru } from "../src/i18n/ru";
 import type { Args, Result } from "../src/ipc/wire";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 
@@ -1039,7 +1040,7 @@ test(
     // row names what has to be free in the figure that Install names.
     const short = engineRow(await visit(page, "vllmShortage"), "vLLM");
     await expect(short.getByRole("alert")).toHaveText(
-      "Для загрузки нужно 16 ГБ свободного места. На диске есть 11 ГБ.",
+      ru.localModels.engines.diskShortage("16 ГБ", "11 ГБ"),
     );
     await expect(short.locator(".engines-space")).toHaveText(space);
     await expect(
