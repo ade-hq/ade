@@ -5418,6 +5418,16 @@ const documented = (refreshable: boolean): Result<"account.model_options"> => ({
   },
 });
 
+/** The options of an open list that stand whole on the screen. */
+function wholeRows(box: Element): number {
+  const shown = box.getBoundingClientRect();
+  const bottom = Math.min(shown.bottom, window.innerHeight);
+  return [...box.querySelectorAll('[role="option"]')].filter((row) => {
+    const place = row.getBoundingClientRect();
+    return place.top >= shown.top && place.bottom <= bottom;
+  }).length;
+}
+
 for (const language of ["ru", "en"] as const)
   for (const refreshable of [true, false])
     test(`At the smallest window three models stand whole under the documented names, ${refreshable ? "with" : "without"} a refresh, ${language}`, async ({
@@ -5446,18 +5456,7 @@ for (const language of ["ru", "en"] as const)
       });
       await expect(list).toBeVisible();
       await expect
-        .poll(() =>
-          list.evaluate((box) => {
-            const shown = box.getBoundingClientRect();
-            const bottom = Math.min(shown.bottom, window.innerHeight);
-            return [...box.querySelectorAll('[role="option"]')].filter(
-              (row) => {
-                const place = row.getBoundingClientRect();
-                return place.top >= shown.top && place.bottom <= bottom;
-              },
-            ).length;
-          }),
-        )
+        .poll(() => list.evaluate(wholeRows))
         .toBeGreaterThanOrEqual(3);
       // The sentence scrolls with the list; the button stays under it.
       await expect(list.getByText(words.documented)).toBeAttached();
@@ -5471,4 +5470,22 @@ for (const language of ["ru", "en"] as const)
       await expect(list.getByText(words.documented)).toBeInViewport({
         ratio: 1,
       });
+      if (!refreshable) return;
+
+      // The refresh on opening brought nothing and says nothing on the screen.
+      const failed = page
+        .locator(".model-catalog-footer [role=status] > div")
+        .filter({ hasText: words.refreshFailed });
+      await expect(failed).toHaveCount(0);
+      await refresh.click();
+      await expect(failed).toBeInViewport({ ratio: 1 });
+      // Said once: the line on the screen is the one a screen reader hears.
+      await expect(page.getByText(words.refreshFailed)).toHaveCount(1);
+      await expect
+        .poll(() => list.evaluate(wholeRows))
+        .toBeGreaterThanOrEqual(3);
+      await page.keyboard.press("Escape");
+      await expect(list).toBeHidden();
+      await expect(failed).toBeVisible();
+      await expect(page.getByText(words.refreshFailed)).toHaveCount(1);
     });

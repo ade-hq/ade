@@ -151,10 +151,6 @@ export function ModelPicker(props: {
           >{`. ${text.fallback}`}</Show>
         </span>
         <Show when={canRefresh() || refreshKept()}>
-          {/* The documented names have a sentence, and no dot stands after one. */}
-          <Show when={source() !== "documented"}>
-            <span aria-hidden="true">·</span>
-          </Show>
           <button
             type="button"
             class="model-catalog-refresh"
@@ -185,7 +181,13 @@ export function ModelPicker(props: {
         >
           <div>{text.tryLater}</div>
         </Show>
-        <span class="visually-hidden">{refreshNotice()}</span>
+        <Show when={props.live?.unrefreshed()}>
+          <div>{text.refreshFailed}</div>
+        </Show>
+        {/* The line above says it where there is one, so it is said once. */}
+        <span class="visually-hidden">
+          {props.live?.unrefreshed() ? "" : refreshNotice()}
+        </span>
       </div>
     </div>
   );

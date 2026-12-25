@@ -73,11 +73,17 @@
   border: 0;
 }
 
+/* The « · » sits in the gap before the button, so where the button starts a line
+   it falls outside and is clipped, as on the project card. The padding leaves
+   the button's focus ring whole. */
 .model-catalog-status {
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
-  gap: 0 var(--space-1);
+  gap: 0 1em;
+  overflow-x: clip;
+  margin-inline: calc(-1 * var(--space-1));
+  padding-inline: var(--space-1);
 }
 
 .model-catalog-status > [role="status"] {
@@ -86,12 +92,27 @@
 }
 
 .model-catalog-refresh {
+  position: relative;
   border: none;
   padding: 0;
   background: none;
   color: var(--accent-text);
   font: inherit;
   text-decoration: underline;
+}
+
+/* The documented names have a sentence, and no dot stands after one. */
+.model-catalog-status
+  > [role="status"]:not(.model-catalog-documented)
+  + .model-catalog-refresh::before {
+  content: "·" / "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 100%;
+  display: grid;
+  place-items: center;
+  inline-size: 1em;
+  color: var(--text-muted);
 }
 
 .model-catalog-refresh[aria-disabled="true"] {

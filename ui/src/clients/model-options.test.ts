@@ -493,6 +493,139 @@ test.each([
   },
 );
 
+/** A kept list of Claude Code that is old, on a picker whose first read it was. */
+async function keptList(fetched: string | null = time) {
+  vi.useFakeTimers();
+  const fake = fixture();
+  const { picker, dispose } = fake.mount();
+  flush();
+  const known = result("a", "opus");
+  known.catalog.account_kind = "subscription";
+  known.catalog.source = fetched ? "vendor_client" : "documented";
+  known.catalog.fetched_at = fetched;
+  known.catalog.status = "stale";
+  fake.reads[0]!.resolve(known);
+  await settle();
+  const copy = (patch: Partial<NonNullable<Refreshed["catalog"]>> = {}) => ({
+    ...known,
+    catalog: { ...known.catalog, ...patch },
+  });
+  const answer = async (reply: Refreshed) => {
+    fake.refreshes.at(-1)!.resolve(reply);
+    await settle();
+  };
+  const refuse = async () => {
+    fake.refreshes.at(-1)!.reject(refusal("internal", false));
+    await settle();
+  };
+  const end = () => {
+    dispose();
+    vi.useRealTimers();
+  };
+  return { fake, picker, copy, answer, refuse, end };
+}
+
+test("a pressed refresh that fails is said until the next press or a refresh that succeeds", async () => {
+  const { picker, copy, answer, refuse, end } = await keptList();
+  try {
+    expect(picker.unrefreshed()).toBe(false);
+    picker.refresh();
+    await refuse();
+    expect(picker.unrefreshed(), "refused").toBe(true);
+    picker.refresh();
+    flush();
+    expect(picker.unrefreshed(), "pressed again").toBe(false);
+    await answer(copy());
+    expect(picker.unrefreshed(), "an old list came back").toBe(true);
+    picker.refresh();
+    await answer(copy({ status: "ready" }));
+    expect(picker.unrefreshed()).toBe(false);
+  } finally {
+    end();
+  }
+});
+
+test("a refresh on opening that fails says nothing, and leaves what a press said", async () => {
+  const { fake, picker, copy, answer, refuse, end } = await keptList();
+  const reopen = async () => {
+    picker.setOpen("model", false);
+    picker.setOpen("model", true);
+    fake.reads.at(-1)!.resolve(copy());
+    await settle();
+  };
+  try {
+    await reopen();
+    await refuse();
+    expect(picker.unrefreshed()).toBe(false);
+    expect(picker.refreshNotice()).toBe("refreshFailed");
+    picker.refresh();
+    await refuse();
+    await reopen();
+    await refuse();
+    expect(picker.unrefreshed()).toBe(true);
+    await reopen();
+    await answer(copy({ status: "ready" }));
+    expect(picker.unrefreshed()).toBe(false);
+  } finally {
+    end();
+  }
+});
+
+test("a pressed refresh that fails after the menu closed is still said", async () => {
+  const { fake, picker, copy, answer, refuse, end } = await keptList();
+  try {
+    picker.setOpen("model", true);
+    fake.reads.at(-1)!.resolve(copy());
+    await settle();
+    await answer(copy());
+    picker.refresh();
+    picker.setOpen("model", false);
+    await refuse();
+    expect(picker.unrefreshed()).toBe(true);
+  } finally {
+    end();
+  }
+});
+
+test("with nothing kept a failed press is said until a list comes", async () => {
+  const { fake, picker, copy, answer, end } = await keptList(null);
+  const read = async (reply: Options) => {
+    picker.open();
+    fake.reads.at(-1)!.resolve(reply);
+    await settle();
+  };
+  try {
+    picker.refresh();
+    await answer(copy({ error: "source_failed" }));
+    expect(picker.unrefreshed()).toBe(true);
+    await read(copy({ status: "ready" }));
+    expect(picker.unrefreshed(), "the same names").toBe(true);
+    await read(
+      copy({ source: "vendor_client", fetched_at: time, status: "ready" }),
+    );
+    expect(picker.unrefreshed()).toBe(false);
+  } finally {
+    end();
+  }
+});
+
+test.each([
+  ["a sign-out", { error: "auth_required", status: "unavailable" }],
+  ["a policy", { set_by_organization: true, status: "unavailable" }],
+] as const)(
+  "%s in answer to a press has words of its own",
+  async (_, patch) => {
+    const { picker, copy, answer, end } = await keptList();
+    try {
+      picker.refresh();
+      await answer(copy(patch));
+      expect(picker.unrefreshed()).toBe(false);
+    } finally {
+      end();
+    }
+  },
+);
+
 test("opening Model during refresh cannot retry it and an unchanged poll keeps the throttle notice", async () => {
   vi.useFakeTimers();
   const fake = fixture();
