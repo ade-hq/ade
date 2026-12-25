@@ -4507,7 +4507,8 @@ export const en = {
     /** What a project's main folder is on (ADE-851). */
     folder: {
       branch: (name: string) => `branch ${name}`,
-      detached: "detached commit",
+      detached: (commit: string | null) =>
+        commit ? `detached commit ${commit}` : "detached commit",
       unread: "branch not read",
       gone: "folder gone",
     },

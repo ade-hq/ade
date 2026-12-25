@@ -13,7 +13,15 @@ describe("the branch a project's folder is on", () => {
   });
 
   test("is no branch on a detached commit", () => {
-    expect(folderHead("ok", row(null))).toEqual({ kind: "detached" });
+    expect(folderHead("ok", row(null))).toEqual({
+      kind: "detached",
+      commit: null,
+    });
+    const head = "9a9b4721c3d5e7f9a1b3c5d7e9f1a3b5c7d9e1f3";
+    expect(folderHead("ok", { ...row(null), head })).toEqual({
+      kind: "detached",
+      commit: "9a9b472",
+    });
   });
 
   test("is unread without a row, or with another repository at the path", () => {

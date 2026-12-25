@@ -1295,10 +1295,10 @@ fn the_commits_wait_for_the_folder_and_count_among_the_four_reads() {
 }
 
 impl Core {
-    /// Waits until a page that connects now reads this branch of the main folder and this state of
-    /// the project. `events.subscribe` runs no Git, unlike `worktree.list`.
+    /// Waits until a page that connects now reads this value in the main folder's row and this
+    /// state of the project. `events.subscribe` runs no Git, unlike `worktree.list`.
     #[track_caller]
-    fn main_becomes(&self, branch: &Value, state: &str) {
+    fn main_becomes(&self, field: &str, value: &Value, state: &str) {
         let deadline = Instant::now() + BOUND;
         loop {
             let args = json!({"topics": ["projects", "worktrees"], "snapshot": true});
@@ -1306,7 +1306,7 @@ impl Core {
             let snapshot = &read["result"]["snapshot"];
             let rows = snapshot["worktrees"].as_array().unwrap();
             let main = rows.iter().find(|row| row["id"] == self.main).unwrap();
-            if main["branch"] == *branch && snapshot["projects"][0]["state"] == state {
+            if main[field] == *value && snapshot["projects"][0]["state"] == state {
                 return;
             }
             assert!(Instant::now() < deadline, "{read}");
@@ -1323,14 +1323,18 @@ fn the_main_folder_is_followed_without_a_listing() {
         return;
     };
     core.git(&["switch", "-c", "feat/x"]);
-    core.main_becomes(&json!("feat/x"), "ok");
+    core.main_becomes("branch", &json!("feat/x"), "ok");
     core.git(&["switch", "--detach"]);
-    core.main_becomes(&Value::Null, "ok");
+    core.main_becomes("branch", &Value::Null, "ok");
+    // From one detached commit to another: only the commit in HEAD changes.
+    core.git(&["commit", "--allow-empty", "-m", "on no branch"]);
+    let head = core.git(&["rev-parse", "HEAD"]);
+    core.main_becomes("head", &json!(head.trim()), "ok");
 
     let away = core.repo.with_file_name("away");
     fs::rename(&core.repo, &away).unwrap();
-    core.main_becomes(&Value::Null, "missing");
+    core.main_becomes("branch", &Value::Null, "missing");
     fs::rename(&away, &core.repo).unwrap();
     core.git(&["switch", "main"]);
-    core.main_becomes(&json!("main"), "ok");
+    core.main_becomes("branch", &json!("main"), "ok");
 }

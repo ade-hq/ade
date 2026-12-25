@@ -4,6 +4,7 @@ import type { JSX } from "@solidjs/web";
 import { Show, onSettled } from "solid-js";
 import {
   isActiveProject,
+  noBranchWords,
   ProjectIcon,
   ProjectStateLine,
   projectStateText,
@@ -72,7 +73,7 @@ export function ProjectHeader(props: {
     const head = folderOf(props.project);
     return head.kind === "branch"
       ? text.folder.branch(head.name)
-      : text.folder[head.kind];
+      : noBranchWords(head);
   };
   // The line drops whole parts that do not fit; the tooltip has all of it.
   // ADE-73: the path is in the tooltips only, as on the project cards.

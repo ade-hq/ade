@@ -74,6 +74,10 @@ test(
     );
 
     await publish("project.updated", { project });
+    // The fake core sends a row for every project: without it the folder is not read.
+    await publish("worktree.removed", {
+      worktree_id: `01a254bc-f780-7851-8851-${teamId.slice(-12)}`,
+    });
     await expect(header).toContainText("ветка не прочитана");
     await expect(listed).toHaveText("ветка не прочитана");
 
@@ -97,7 +101,12 @@ test(
       await page.setViewportSize({ width, height });
       await frame(page, info, `branch-${String(width)}`);
     }
-    // Below 1024 the page and the list are two screens.
+    // On a phone the list is behind «Все проекты»; on a wider screen it stands
+    // beside the page.
+    const list = page.getByRole("list", { name: "Список проектов" });
+    const back = page
+      .getByRole("article")
+      .getByRole("button", { name: "Все проекты", exact: true });
     for (const [width, height] of [
       [800, 600],
       [390, 844],
@@ -105,7 +114,8 @@ test(
       await page.setViewportSize({ width, height });
       await expect(header).toContainText("ветка fix/y");
       await frame(page, info, `header-${String(width)}`);
-      await page.getByRole("button", { name: "Все проекты" }).click();
+      await expect(list.or(back).first()).toBeVisible();
+      if (!(await list.isVisible())) await back.click();
       await expect(listed).toBeVisible();
       await frame(page, info, `list-${String(width)}`);
       // A press on the card, not the browser's back: a reload would lose the rows.
@@ -113,12 +123,27 @@ test(
     }
 
     await page.setViewportSize({ width: 1440, height: 900 });
+    const detached = { ...folder, branch: null };
     await publish("worktree.updated", {
-      worktree: { ...folder, branch: null },
+      worktree: { ...detached, head: null },
     });
-    await expect(header).toContainText("отдельный коммит");
     await expect(listed).toHaveText("отдельный коммит");
+    await publish("worktree.updated", { worktree: detached });
+    await expect(header).toContainText("отдельный коммит 9a9b472");
+    await expect(listed).toHaveText("отдельный коммит 9a9b472");
+    await expect(listed).toHaveAttribute("title", "отдельный коммит 9a9b472");
+    await expect(page.locator(".project-head-kind")).toHaveAttribute(
+      "title",
+      /отдельный коммит 9a9b472$/,
+    );
     await frame(page, info, "detached-1440");
+
+    // From one detached commit to another.
+    await publish("worktree.updated", {
+      worktree: { ...detached, head: "1c2d3e4".padEnd(40, "0") },
+    });
+    await expect(header).toContainText("отдельный коммит 1c2d3e4");
+    await expect(listed).toHaveText("отдельный коммит 1c2d3e4");
 
     await publish("project.updated", {
       project: { ...project, state: "missing" },

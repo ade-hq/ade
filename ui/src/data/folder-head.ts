@@ -3,12 +3,15 @@
 import type { ProjectState, Worktree } from "./projects-source";
 
 export type FolderHead =
-  { kind: "branch"; name: string } | { kind: "detached" | "unread" | "gone" };
+  | { kind: "branch"; name: string }
+  /** The commit's first seven characters; null where the row names none. */
+  | { kind: "detached"; commit: string | null }
+  | { kind: "unread" | "gone" };
 
 /** The main folder's row; undefined while the registry has not given it. */
 export function folderHead(
   state: ProjectState,
-  folder: Pick<Worktree, "branch" | "state"> | undefined,
+  folder: Pick<Worktree, "branch" | "head" | "state"> | undefined,
 ): FolderHead {
   if (state === "missing" || folder?.state === "missing")
     return { kind: "gone" };
@@ -16,5 +19,5 @@ export function folderHead(
   if (state !== "ok" || !folder) return { kind: "unread" };
   return folder.branch
     ? { kind: "branch", name: folder.branch }
-    : { kind: "detached" };
+    : { kind: "detached", commit: folder.head?.slice(0, 7) ?? null };
 }

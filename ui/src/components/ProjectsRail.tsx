@@ -45,6 +45,16 @@ export function useRunning(
   };
 }
 
+/** The words for a folder that is on no branch (ADE-851). */
+export function noBranchWords(
+  head: Exclude<FolderHead, { kind: "branch" }>,
+): string {
+  const words = strings.shell.folder;
+  return head.kind === "detached"
+    ? words.detached(head.commit)
+    : words[head.kind];
+}
+
 /** What a project's main folder is on (ADE-851). */
 export function useFolderHead(): (project: Project) => FolderHead {
   const core = useCore();
@@ -143,7 +153,7 @@ function ProjectLine(props: { project: Project }) {
   const folderOf = useFolderHead();
   const folder = () => {
     const head = folderOf(props.project);
-    return head.kind === "branch" ? head.name : strings.shell.folder[head.kind];
+    return head.kind === "branch" ? head.name : noBranchWords(head);
   };
   /** ADE-763: an agent that adehq starts again is not just stopped. */
   const again = () => {

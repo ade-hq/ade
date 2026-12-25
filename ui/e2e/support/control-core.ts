@@ -23,6 +23,7 @@ import type {
   Common_TaskMail,
   Common_TaskMergeCheck,
   Common_Terminal,
+  Common_Worktree,
   Owner_pages_proposal,
 } from "../../src/ipc/wire.generated";
 import { addCoreBridge, type FixtureBuild } from "./core-build";
@@ -878,6 +879,30 @@ function controlBridge(setup: BridgeSetup) {
     ...(setup.recovery?.[item.id] ? { recovery: setup.recovery[item.id] } : {}),
   }));
   const projects = setup.projects.map((item) => ({ ...item }));
+  // A real core keeps a row of the main folder for every project (ADE-851).
+  // The snapshot and `worktree.list` both send these.
+  const mainFolders = (projectId?: unknown): Common_Worktree[] =>
+    projects
+      .filter((item) => projectId === undefined || item.id === projectId)
+      .map((item) => ({
+        id: `01a254bc-f780-7851-8851-${item.id.slice(-12)}`,
+        project_id: item.id,
+        path: item.path,
+        canonical_path: item.canonical_path,
+        location: "main",
+        origin: "discovered",
+        task: null,
+        branch: item.default_branch,
+        head: "9a9b4721c3d5e7f9a1b3c5d7e9f1a3b5c7d9e1f3",
+        base_commit: null,
+        state: "ready",
+        locked: null,
+        prunable: null,
+        path_issue: null,
+        holders: [],
+        created_at: setup.at,
+        updated_at: setup.at,
+      }));
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
   const send = (frame: object) => {
@@ -1384,7 +1409,7 @@ function controlBridge(setup: BridgeSetup) {
             projects,
             terminals: setup.terminals,
             operations: [],
-            worktrees: [],
+            worktrees: mainFolders(),
             accounts: setup.accounts,
           },
         });
@@ -1393,7 +1418,7 @@ function controlBridge(setup: BridgeSetup) {
       case "terminal.list":
         return reply(id, { terminals: setup.terminals });
       case "worktree.list":
-        return reply(id, { worktrees: [] });
+        return reply(id, { worktrees: mainFolders(args.project_id) });
       case "account.list":
         return reply(id, { accounts: setup.accounts });
       case "account.detect":

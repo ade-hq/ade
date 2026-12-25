@@ -104,6 +104,7 @@ export function toWorktree(worktree: Common_Worktree): Worktree {
     location: worktree.location,
     task: worktree.task,
     branch: worktree.branch,
+    ...(worktree.head ? { head: worktree.head } : {}),
     state: worktree.state,
     ...(worktree.pinned_at ? { pinned: true } : {}),
   };

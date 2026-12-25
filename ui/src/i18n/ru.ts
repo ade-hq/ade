@@ -4549,7 +4549,8 @@ export const ru: typeof en = {
     /** What a project's main folder is on (ADE-851). */
     folder: {
       branch: (name: string) => `ветка ${name}`,
-      detached: "отдельный коммит",
+      detached: (commit: string | null) =>
+        commit ? `отдельный коммит ${commit}` : "отдельный коммит",
       unread: "ветка не прочитана",
       gone: "папки нет",
     },
