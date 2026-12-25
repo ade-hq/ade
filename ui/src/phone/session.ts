@@ -171,7 +171,7 @@ export function createPhoneApp({
 
     /** Drops the connection there was; the source goes on with `next`, or dials. */
     function replace(old: CoreClient, before: PhoneLink) {
-      before.abandon();
+      before.close();
       // What was under way on it ends as not known.
       old.close();
       source.core.retry();
