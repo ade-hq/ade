@@ -29,6 +29,10 @@ export function orderModels<Model extends { name: string }>(
     return estimate !== undefined && fitting.has(estimate.fit);
   };
   const first = models.filter(fits);
-  const rest = models.filter((model) => !fits(model));
+  const rank = (model: Model) =>
+    fit?.[model.name]?.fit === "insufficient" ? 1 : 0;
+  const rest = models
+    .filter((model) => !fits(model))
+    .sort((left, right) => rank(left) - rank(right));
   return { models: [...first, ...rest], first: first[0] };
 }
