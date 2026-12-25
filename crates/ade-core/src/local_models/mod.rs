@@ -1,5 +1,6 @@
 //! Core registry for attached and adehq-managed local model runtimes.
 
+mod engines;
 mod fit;
 mod llama;
 mod managed;
@@ -16,7 +17,7 @@ use std::{
 
 use ade_platform::{
     CardMemory, InferenceMemory, MachineLoadSource, Platform, PlatformError, card_memory,
-    covering_mount, inference_memory,
+    covering_mount, inference_memory, rocm_host,
 };
 use serde_json::json;
 use tokio::{runtime::Handle, sync::oneshot};
@@ -24,6 +25,7 @@ use uuid::Uuid;
 
 use crate::{
     ipc,
+    runtime_packages::vllm::HostPrerequisites,
     wire::{
         common::{Error, ErrorCode},
         local_models::{
@@ -32,6 +34,7 @@ use crate::{
         },
     },
 };
+use engines::{Engines, Pins, Readings, Slot};
 use llama::Llama;
 pub(crate) use llama::LlamaView;
 use managed::Managed;
@@ -52,6 +55,8 @@ pub(crate) struct Registry {
     commands: Mutex<()>,
     managed: Option<Managed>,
     llama: Option<Llama>,
+    /// The Strata and vLLM adapters; None in a registry built without a platform.
+    engines: Option<Engines>,
 }
 
 impl Default for Registry {
@@ -69,10 +74,12 @@ impl Default for Registry {
                 cancel: None,
                 problem: None,
                 managed_api: None,
+                rocm: HostPrerequisites::default(),
             })),
             commands: Mutex::new(()),
             managed: None,
             llama: None,
+            engines: None,
         }
     }
 }
@@ -88,6 +95,8 @@ struct State {
     cancel: Option<oneshot::Sender<()>>,
     problem: Option<Problem>,
     managed_api: Option<Ollama>,
+    /// The vLLM ROCm prerequisites of the host, read with `cards` (local-engines.md 11.1).
+    rocm: HostPrerequisites,
 }
 
 impl State {
@@ -137,11 +146,14 @@ impl State {
 
 impl Registry {
     pub(crate) fn new(platform: &Platform) -> Self {
-        Self {
+        let registry = Self {
             managed: Managed::new(platform),
             llama: Llama::new(platform),
+            engines: Some(Engines::new(platform)),
             ..Self::default()
-        }
+        };
+        registry.lock().rocm = engines::host_prerequisites(rocm_host());
+        registry
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -151,6 +163,11 @@ impl Registry {
     pub(crate) fn view(&self) -> View {
         let managed = self.managed.as_ref().map(Managed::snapshot);
         let llama = self.llama.as_ref().map(Llama::snapshot);
+        // The adapters' locks are taken before the state's and released before it is taken.
+        let (strata, vllm) = self.engines.as_ref().map_or_else(
+            || (Slot::empty(), Slot::empty()),
+            |engines| (engines.strata(), engines.vllm()),
+        );
         let state = self.lock();
         let lost =
             state.managed_api.is_some() && managed.as_ref().is_some_and(ManagedView::lost_process);
@@ -167,6 +184,26 @@ impl Registry {
         gpus.sort_by_key(|gpu| std::cmp::Reverse(gpu.available_bytes));
         let vram_available_bytes = gpus.first().map(|gpu| gpu.available_bytes);
         let available = ram_available_bytes.max(vram_available_bytes);
+        let engines = engines::host_platform()
+            .map(|platform| {
+                engines::rows(
+                    platform,
+                    &Readings {
+                        pins: Pins {
+                            ollama: self.managed.is_some(),
+                            llama: self.llama.is_some(),
+                        },
+                        host: state.rocm,
+                        ollama: managed
+                            .as_ref()
+                            .map_or_else(Slot::empty, |view| Slot::managed(view, None)),
+                        llama: llama.as_ref().map_or_else(Slot::empty, Slot::llama),
+                        strata,
+                        vllm,
+                    },
+                )
+            })
+            .unwrap_or_default();
         let mut catalogue = CATALOGUE.clone();
         for model in &mut catalogue {
             model.fit = fit::estimate(model.memory_bytes, available);
@@ -203,9 +240,8 @@ impl Registry {
             licence_exclusions: reviewed::CATALOGUE.exclusions.clone(),
             job: state.job.clone(),
             problem: state.problem.clone(),
-            // Rows and devices come with each engine's adapter and the device inventory
-            // (local-engines.md 8).
-            engines: Vec::new(),
+            engines,
+            // Devices come with the device inventory (local-engines.md 11.1).
             devices: Vec::new(),
             using_managed: state.managed_api.is_some() && !lost,
             managed,
@@ -304,9 +340,11 @@ impl Registry {
                 let (probe, memory, cards) = runtime.block_on(async {
                     tokio::join!(ollama.probe(), inference_memory(), card_memory())
                 });
+                let rocm = engines::host_prerequisites(rocm_host());
                 let mut state = self.lock();
                 state.memory = memory;
                 state.cards = cards;
+                state.rocm = rocm;
                 state.detected(probe, managed.is_some() || *action == Action::Connect);
             }
             Action::Disconnect => {
