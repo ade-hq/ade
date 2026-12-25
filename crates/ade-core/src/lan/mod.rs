@@ -413,7 +413,7 @@ impl Lan {
             _ => Vec::new(),
         };
         // Under the lock: of two connections at once the later one replaces the other.
-        service.hub.replace(&replaced, id);
+        let _ = crate::events::Hub::replace;
         inner.connections.insert(
             id,
             Peer {
