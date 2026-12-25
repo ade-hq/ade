@@ -72,7 +72,7 @@ import { goesOnLine } from "../overview/limit-move";
 import type { Ring } from "../overview/limit-rings";
 import { Card, NoData } from "../overview/parts";
 import { SavedRoleStart } from "./SavedRoleStart";
-import { createWaitingLaunch } from "./waiting-launch";
+import { createWaitingLaunch, lacksModel } from "./waiting-launch";
 import { usePlanRead } from "../accounts/AccountPlanStatus";
 import type { CoreClient } from "../ipc/client";
 import { Dropdown } from "../shell/Dropdown";
@@ -491,10 +491,12 @@ export function SavedSingleAgent(props: {
           <span class="single-agent-row-client">
             <ClientName client={props.role.client}>
               {strings.accounts.clients[props.role.client]}
-              <span class="muted">
-                {" · "}
-                {modelName(props.role.model ?? "") || text.modelDefault}
-              </span>
+              <Show when={!lacksModel(props.role)}>
+                <span class="muted">
+                  {" · "}
+                  {modelName(props.role.model ?? "") || text.modelDefault}
+                </span>
+              </Show>
             </ClientName>
           </span>
           <span class="single-agent-idle-state">
@@ -553,10 +555,12 @@ export function AgentIdle(props: {
                     <ClientName client={start().client}>
                       {strings.accounts.clients[start().client]}
                     </ClientName>
-                    <span class="muted">
-                      {" "}
-                      · {modelName(start().model ?? "") || text.modelDefault}
-                    </span>
+                    <Show when={!lacksModel(start())}>
+                      <span class="muted">
+                        {" "}
+                        · {modelName(start().model ?? "") || text.modelDefault}
+                      </span>
+                    </Show>
                   </>
                 )}
               </Show>
@@ -571,6 +575,8 @@ export function AgentIdle(props: {
           }
           aria-expanded={shown() ? "true" : "false"}
           aria-controls={formId}
+          // It only opens the form, but reads as the start itself (ADE-748).
+          disabled={props.controls.elsewhere()}
           onClick={() => {
             const opening = !shown();
             // Closed, the form forgets what was chosen in it.

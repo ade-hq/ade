@@ -933,6 +933,8 @@ pub struct UsageBucket {
     pub account_id: Option<Uuid7>,
     pub session_id: Option<String>,
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_engine: Option<String>,
     pub hour: Timestamp,
     pub tokens: AdapterTokens,
     pub cost_usd_estimate: Option<f64>,
@@ -1694,6 +1696,19 @@ pub enum DialogueTurnAction {
     Withdraw {
         id: uuid::Uuid,
     },
+    /// Send a waiting message from an earlier session in this one.
+    SendWaiting {
+        id: uuid::Uuid,
+    },
+    /// A retry belongs to the same press, even after the tab changes session.
+    TakeWaiting {
+        id: uuid::Uuid,
+        claim: uuid::Uuid,
+    },
+    /// Remove a message from the read-only list outside managed Dialogue.
+    ForgetWaiting {
+        id: uuid::Uuid,
+    },
 }
 
 /// Choices by their place in the question, and the person's own words.
@@ -1761,10 +1776,15 @@ pub struct ManagedInputPart {
 #[derive(Serialize, Deserialize)]
 pub struct ManagedWaitingTurn {
     pub id: uuid::Uuid,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub previous: bool,
     /// The start of its text.
     pub text: String,
     /// Whether the text goes on after that.
     pub cut: bool,
+    /// The whole message when the short preview was cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_text: Option<String>,
 }
 
 /// A message taken back, with its whole text.

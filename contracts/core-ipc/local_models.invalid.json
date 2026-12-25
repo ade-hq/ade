@@ -192,6 +192,20 @@
       }
     },
     {
+      "name": "Engine start asks to try again with a word",
+      "ref": "local_models.schema.json#/$defs/action",
+      "message": {
+        "action": "engine",
+        "engine": "vllm",
+        "backend": "rocm",
+        "command": {
+          "kind": "start",
+          "model": "Gemma 4 12B",
+          "retry_failed": "yes"
+        }
+      }
+    },
+    {
       "name": "Engine action lacks the backend of its row",
       "ref": "local_models.schema.json#/$defs/action_request",
       "message": {
@@ -335,6 +349,171 @@
           "pci:0000:03:00.0"
         ],
         "tensor_parallel": 2
+      }
+    },
+    {
+      "name": "Memory shortage lacks the estimate flag",
+      "ref": "local_models.schema.json#/$defs/engine",
+      "message": {
+        "engine": "vllm",
+        "platform": "linux-x86_64",
+        "backend": "rocm",
+        "install": "installed",
+        "version": "0.34.0+rocm100",
+        "process": "stopped",
+        "cpu_fallback": false,
+        "gpu": "verified",
+        "refusal": null,
+        "placement": {
+          "requested": {
+            "devices": [
+              "pci:0000:03:00.0"
+            ],
+            "tensor_parallel": 1
+          },
+          "effective": null,
+          "refusal": null
+        },
+        "failure": {
+          "code": "gpu_memory_shortage",
+          "device": "pci:0000:03:00.0",
+          "required": 15032385536,
+          "available": 12884901888,
+          "total": 17163091968
+        }
+      }
+    },
+    {
+      "name": "Memory refusal names no card",
+      "ref": "local_models.schema.json#/$defs/engine",
+      "message": {
+        "engine": "vllm",
+        "platform": "linux-x86_64",
+        "backend": "rocm",
+        "install": "installed",
+        "version": "0.34.0+rocm100",
+        "process": "stopped",
+        "cpu_fallback": false,
+        "gpu": "verified",
+        "refusal": null,
+        "placement": {
+          "requested": {
+            "devices": [
+              "pci:0000:03:00.0"
+            ],
+            "tensor_parallel": 1
+          },
+          "effective": null,
+          "refusal": null
+        },
+        "failure": {
+          "code": "gpu_memory_unknown"
+        }
+      }
+    },
+    {
+      "name": "Engine row serves a context of zero tokens",
+      "ref": "local_models.schema.json#/$defs/engine",
+      "message": {
+        "engine": "vllm",
+        "platform": "linux-x86_64",
+        "backend": "rocm",
+        "install": "installed",
+        "version": "0.34.0+rocm100",
+        "process": "running",
+        "cpu_fallback": false,
+        "gpu": "verified",
+        "refusal": null,
+        "placement": {
+          "requested": {
+            "devices": [
+              "pci:0000:03:00.0"
+            ],
+            "tensor_parallel": 1
+          },
+          "effective": null,
+          "refusal": null
+        },
+        "model": "Gemma 4 12B",
+        "served_context": 0
+      }
+    },
+    {
+      "name": "Memory kept free at the start is above 64 GiB",
+      "ref": "local_models.schema.json#/$defs/view",
+      "message": {
+        "runtime": "ollama",
+        "state": "unavailable",
+        "version": null,
+        "models": [],
+        "catalogue": [],
+        "job": null,
+        "problem": null,
+        "ram_available_bytes": null,
+        "vram_available_bytes": null,
+        "gpu_kept_free": {
+          "with_screen_bytes": 69793218560,
+          "without_screen_bytes": 1073741824
+        }
+      }
+    },
+    {
+      "name": "Memory kept free at the start lacks the value for a card without a screen",
+      "ref": "local_models.schema.json#/$defs/view",
+      "message": {
+        "runtime": "ollama",
+        "state": "unavailable",
+        "version": null,
+        "models": [],
+        "catalogue": [],
+        "job": null,
+        "problem": null,
+        "ram_available_bytes": null,
+        "vram_available_bytes": null,
+        "gpu_kept_free": {
+          "with_screen_bytes": 4294967296
+        }
+      }
+    },
+    {
+      "name": "Placement refusal details lack the pointer",
+      "ref": "local_models.schema.json#/$defs/engine_placement_details",
+      "message": {
+        "what": "placement",
+        "engine": "vllm",
+        "backend": "rocm",
+        "refusal": "unknown_device"
+      }
+    },
+    {
+      "name": "Placement refusal details name a row refusal",
+      "ref": "local_models.schema.json#/$defs/engine_placement_details",
+      "message": {
+        "pointer": "/command/placement",
+        "what": "placement",
+        "engine": "vllm",
+        "backend": "rocm",
+        "refusal": "no_package"
+      }
+    },
+    {
+      "name": "Retired GPU verification refusal",
+      "ref": "local_models.schema.json#/$defs/engine_unsupported_details",
+      "message": {
+        "what": "gpu_verification",
+        "engine": "strata",
+        "backend": "hip",
+        "refusal": "no_package"
+      }
+    },
+    {
+      "name": "Model details point at the placement",
+      "ref": "local_models.schema.json#/$defs/engine_model_details",
+      "message": {
+        "pointer": "/command/placement",
+        "what": "model",
+        "engine": "vllm",
+        "backend": "rocm"
       }
     }
   ]

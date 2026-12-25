@@ -638,6 +638,19 @@ export type Wire = {
           | {
               kind: "withdraw";
               id: Agents_turn_id;
+            }
+          | {
+              kind: "send_waiting";
+              id: Agents_turn_id;
+            }
+          | {
+              kind: "take_waiting";
+              id: Agents_turn_id;
+              claim: Agents_turn_id;
+            }
+          | {
+              kind: "forget_waiting";
+              id: Agents_turn_id;
             };
       };
       result: {
@@ -646,6 +659,8 @@ export type Wire = {
         waiting?: {
           id: Agents_turn_id;
           text: string;
+          previous?: boolean;
+          full_text?: string;
           cut: boolean;
         }[];
         current: Agents_managed_turn_view | null;
@@ -3029,6 +3044,7 @@ export type Common_usage_spend_result = {
   total: Common_UsageSpendTotals;
   rows: Common_UsageSpendRow[];
   unallocated: Common_UsageSpendRow[];
+  local?: Common_UsageLocalRow[];
   coverage: Common_UsageCoverage;
   rates: Common_UsageRate[];
   calendar?: Common_UsageCalendar;
@@ -3050,6 +3066,7 @@ export type Common_usage_models_result = {
   from: Common_Timestamp;
   to: Common_Timestamp;
   models: Common_UsageModelRow[];
+  local?: Common_UsageLocalRow[];
   coverage: Common_UsageCoverage;
   outcomes: Common_UsageOutcomes;
   rates: Common_UsageRate[];
@@ -3082,6 +3099,7 @@ export type Local_models_view = {
   llama?: Local_models_llama | null;
   engines?: Local_models_engine[];
   devices?: Local_models_device[];
+  gpu_kept_free?: Local_models_gpu_kept_free;
 };
 
 export type Local_models_action =
@@ -4797,6 +4815,7 @@ export type Common_AdapterUsageBucket = {
   account_id: Common_Uuid7 | null;
   session_id: Common_AdapterVendorSessionId | null;
   model: string | null;
+  local_engine?: string;
   hour: Common_Timestamp;
   tokens: Common_AdapterTokens;
   cost_usd_estimate: number | null;
@@ -5472,6 +5491,15 @@ export type Common_UsageSpendRow = {
   charges?: Common_UsageCharges;
 } & Common_UsageSpendTotals;
 
+export type Common_UsageLocalRow = {
+  client: Common_AccountClient;
+  engine: string;
+  model: string;
+  tokens: Common_AdapterTokens;
+  counted_tokens: number;
+  sessions: number;
+};
+
 export type Common_UsageCoverage = {
   model_filter_ignored: boolean;
   clients: {
@@ -5686,9 +5714,11 @@ export type Local_models_engine = {
   refusal: Local_models_engine_refusal | null;
   placement?: Local_models_engine_placement;
   progress?: Local_models_managed_install;
-  failure?: Local_models_managed_failure;
+  failure?: Local_models_engine_failure;
   transition?: "starting" | "stopping" | "rolling_back";
   model?: string;
+  served_context?: number;
+  update_failed?: boolean;
 };
 
 export type Local_models_device = {
@@ -5698,6 +5728,11 @@ export type Local_models_device = {
   total_bytes: number;
   available_bytes: number | null;
   unified: boolean;
+};
+
+export type Local_models_gpu_kept_free = {
+  with_screen_bytes: number;
+  without_screen_bytes: number;
 };
 
 export type Local_models_llama_command =
@@ -5746,6 +5781,7 @@ export type Local_models_engine_command =
       kind: "start";
       model: string;
       placement?: Local_models_placement;
+      retry_failed?: boolean;
     }
   | {
       kind: "stop";
@@ -7909,6 +7945,9 @@ export type Local_models_engine_placement = {
   refusal: Local_models_placement_refusal | null;
 };
 
+export type Local_models_engine_failure =
+  Local_models_managed_failure | Local_models_gpu_memory_refusal;
+
 export type Local_models_placement = {
   devices: string[];
   tensor_parallel: number | null;
@@ -8801,6 +8840,20 @@ export type Local_models_placement_refusal = {
     | "no_cpu_path"
     | "shards";
 };
+
+export type Local_models_gpu_memory_refusal =
+  | {
+      code: "gpu_memory_shortage";
+      device: string;
+      required: number;
+      required_is_estimate: boolean;
+      available: number;
+      total: number;
+    }
+  | {
+      code: "gpu_memory_unknown";
+      device: string;
+    };
 
 export type Common_ControlTerms = {
   sandbox?: Common_SandboxMode;

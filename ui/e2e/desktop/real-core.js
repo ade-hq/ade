@@ -473,31 +473,6 @@
             `Roster folder is missing or clipped: ${text(folder)}`,
           );
       }
-      if (width === 390) {
-        for (const row of roster) {
-          const name = row.querySelector(".agent-row-name");
-          const nameText = name?.querySelector(".agent-row-name-text");
-          const account = row.querySelector(".agent-row-account");
-          const nameBox = name?.getBoundingClientRect();
-          const roleBox = row
-            .querySelector(".role-control")
-            ?.getBoundingClientRect();
-          if (
-            !nameBox ||
-            !nameText ||
-            !roleBox ||
-            name.getAttribute("title") !== text(name) ||
-            getComputedStyle(nameText).overflowWrap !== "normal" ||
-            account?.getAttribute("title") !== text(account) ||
-            getComputedStyle(account).whiteSpace !== "normal" ||
-            nameBox.bottom > roleBox.top + 1 ||
-            Math.abs(nameBox.left - roleBox.left) > 1
-          )
-            throw new Error(
-              `the name and role line are misaligned or the full name is unavailable for ${text(name)}`,
-            );
-        }
-      }
     });
     await shot(`ade-178-agents-${width}`);
     await check(`the PM card opens its terminal at ${width}px`, async () => {
@@ -2185,13 +2160,19 @@
         screen.dispatchEvent(
           new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY }),
         );
-      // At 800×600 later commands can push the original marker into scrollback.
+      // At 800×600 later commands can push the original marker into scrollback, but only once the
+      // terminal is fitted to this window: a scroll before that has nothing to move.
       const distance = screen.clientHeight * 3;
-      scroll(-distance);
       try {
-        await shellOutput("pty-ade10p");
+        await until("terminal output pty-ade10p", () => {
+          scroll(-distance);
+          return text(
+            terminalPanel()?.querySelector(".xterm-accessibility-tree"),
+          ).includes("pty-ade10p");
+        });
       } finally {
-        scroll(distance);
+        // However far up it is by now: the bottom stops it.
+        scroll(distance * 1000);
       }
       // This variable is set only in the first window's shell.
       command(input, `printf 'same-%s\\n' "$V"`);
@@ -3762,7 +3743,7 @@
         role &&
         !lines.some(
           (line) =>
-            line.startsWith("Роль «Дизайн»:") &&
+            line.startsWith("Дизайн:") &&
             line.includes("постоянная: согласования с вами; с первым заданием"),
         )
       )

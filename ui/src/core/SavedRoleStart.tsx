@@ -3,21 +3,34 @@ import {
   Show,
   Switch,
   createEffect,
+  createMemo,
   createSignal,
   createUniqueId,
   onSettled,
 } from "solid-js";
+import { createModelOptions, ModelPicker } from "../clients/ModelPicker";
 import { CoreError } from "../ipc/client";
 import type { Common_AdapterRole } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
 import { strings } from "../strings";
 import { ClientSetup } from "../wizard/ClientSetup";
-import { problemText, setupLabel, setupNeed } from "../wizard/creation";
+import {
+  problemText,
+  setupLabel,
+  setupNeed,
+  signedIn,
+} from "../wizard/creation";
 import { onReturn } from "../wizard/plan-check";
 import { accountName } from "./launch-account";
-import { ErrorMessage } from "./parts";
+import { ErrorMessage, useCore } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
-import type { WaitingLaunch } from "./waiting-launch";
+import {
+  askedModel,
+  awaitsSignIn,
+  lacksModel,
+  watchPanel,
+  type WaitingLaunch,
+} from "./waiting-launch";
 
 /** The role already exists. Ask for an account on its saved client before its first start. */
 export function SavedRoleStart(props: {
@@ -27,10 +40,11 @@ export function SavedRoleStart(props: {
   launch: WaitingLaunch;
 }) {
   const { controls, launch } = props;
+  const core = useCore();
   const id = createUniqueId();
   const [attempt, recheck] = createSignal(0);
   const [result, setResult] = createSignal<
-    { label: string } | { error: unknown } | null
+    { id: string; label: string } | { error: unknown } | null
   >(null);
   const [setup, setSetup] = createSignal(false);
   const [accountChoice, chooseAccount] = createSignal("");
@@ -41,6 +55,7 @@ export function SavedRoleStart(props: {
   createEffect(
     () => {
       const accounts = controls.accounts();
+      const picked = accountChoice();
       return (
         props.open &&
         accounts && {
@@ -53,8 +68,9 @@ export function SavedRoleStart(props: {
           role_id: props.role.id,
           client: props.role.client,
           project_id: controls.projectId(),
-          account_id: accountChoice() || undefined,
-          plannedAccount: accountChoice() ? undefined : launch.account(),
+          account_id: picked || undefined,
+          plannedAccount: picked ? undefined : launch.account(),
+          plannedRefusal: picked ? undefined : launch.accountRefusal(),
           revision: accounts.projectRevision(controls.projectId()),
           refusal: controls.startRefusal(props.role.key),
           attempt: attempt(),
@@ -64,9 +80,19 @@ export function SavedRoleStart(props: {
     (input) => {
       setResult(null);
       if (!input || !input.connected) return;
+      if (input.plannedRefusal) {
+        setResult({ error: input.plannedRefusal });
+        return;
+      }
       if (input.plannedAccount) {
-        setResult({ label: accountName(input.accounts, input.plannedAccount) });
-        if (setup()) close();
+        const account = input.listed.find(
+          (account) => account.id === input.plannedAccount,
+        );
+        setResult({
+          id: input.plannedAccount,
+          label: accountName(input.accounts, input.plannedAccount),
+        });
+        if (setup() && account && signedIn(account)) close();
         return;
       }
       let live = true;
@@ -74,8 +100,8 @@ export function SavedRoleStart(props: {
       void accounts.resolve({ role_id, client, project_id, account_id }).then(
         ({ account }) => {
           if (!live) return;
-          setResult({ label: account.label });
-          if (setup()) close();
+          setResult({ id: account.id, label: account.label });
+          if (setup() && signedIn(account)) close();
         },
         (error: unknown) => {
           if (live) setResult({ error });
@@ -112,8 +138,81 @@ export function SavedRoleStart(props: {
       .filter((account) => account.client === props.role.client) ?? [];
   const offerChoice = () =>
     accountChoice() ||
-    (problem()?.need !== "install" &&
-      accountsHere().length > (problem() ? 0 : 1));
+    (!launch.naming() &&
+      problem()?.need !== "install" &&
+      accountsHere().length >
+        (problem() || (launch.planned() && !launch.account()) ? 0 : 1));
+  /** The account this card would start on, or the one its refusal names. */
+  const unsigned = () => {
+    const checked = result();
+    const accounts = controls.accounts();
+    if (!checked || !accounts) return false;
+    const error = "error" in checked ? checked.error : null;
+    const id =
+      "id" in checked
+        ? checked.id
+        : error instanceof CoreError
+          ? error.payload.details?.account_id
+          : undefined;
+    const account = accounts.list().find((account) => account.id === id);
+    return !!account && awaitsSignIn(core, account);
+  };
+  /** What stands in place of «Запустить», and the button that opens the way out of it. */
+  const stopped = () => {
+    if (unsigned())
+      return {
+        line: strings.accounts.signInLeft,
+        label: strings.accounts.signInButton,
+      };
+    const blocked = problem();
+    return (
+      blocked && {
+        line: problemText(blocked.error, controls.accounts()?.list()),
+        label: setupLabel(blocked.need),
+      }
+    );
+  };
+  const panelActions = () => {
+    const accounts = controls.accounts();
+    return accounts && watchPanel(accounts);
+  };
+  // ADE-817: a role without a model gets one here, once there is an account to start it on.
+  const [model, setModel] = createSignal("");
+  const whyId = createUniqueId();
+  /** The account found last: a new check keeps the field, with what is typed in it. */
+  const foundAccount = createMemo<string | undefined>((last) => {
+    const checked = result();
+    if (!checked) return last;
+    return "id" in checked ? checked.id : undefined;
+  });
+  const asked = () =>
+    lacksModel(props.role)
+      ? askedModel(
+          props.role.client,
+          model(),
+          !!accountChoice(),
+          launch.pair()?.model,
+        )
+      : undefined;
+  const needsModel = () => !!asked()?.asked;
+  const modelAccount = () =>
+    props.open && needsModel() ? foundAccount() : undefined;
+  const catalogue = createModelOptions(controls.accounts, () => {
+    const account_id = modelAccount();
+    return account_id
+      ? {
+          client: props.role.client,
+          account_id,
+          project_id: controls.projectId(),
+        }
+      : undefined;
+  });
+  const unchosen = () => !!asked()?.missing;
+  const empty = () => !!asked()?.empty;
+  function openSetup() {
+    setSetup(true);
+    onSettled(() => document.getElementById(id)?.focus());
+  }
   function close() {
     setSetup(false);
     onSettled(() => button?.focus());
@@ -135,6 +234,15 @@ export function SavedRoleStart(props: {
           onChange={chooseAccount}
         />
       </Show>
+      <Show when={modelAccount()}>
+        <ModelPicker
+          live={catalogue}
+          model={model()}
+          onModel={setModel}
+          disabled={controls.busy()}
+          typedHint={strings.modelPicker.identifierForm}
+        />
+      </Show>
       <Switch
         fallback={
           <p class="muted" role="status">
@@ -142,6 +250,23 @@ export function SavedRoleStart(props: {
           </p>
         }
       >
+        <Match when={stopped()}>
+          {(blocked) => (
+            <>
+              <p class="muted">{blocked().line}</p>
+              <button
+                ref={(element) => (button = element)}
+                type="button"
+                class="ov-button"
+                aria-expanded={setup() ? "true" : "false"}
+                aria-controls={setup() ? id : undefined}
+                onClick={openSetup}
+              >
+                {blocked().label}
+              </button>
+            </>
+          )}
+        </Match>
         <Match when={ready()}>
           {(account) => (
             <>
@@ -153,35 +278,26 @@ export function SavedRoleStart(props: {
                 type="button"
                 class="ov-button"
                 disabled={
-                  controls.busy() || (!accountChoice() && launch.naming())
+                  controls.busy() ||
+                  (!accountChoice() && launch.naming()) ||
+                  unchosen()
                 }
                 aria-label={strings.team.roster.live.start(props.role.title)}
-                onClick={() => launch.start(accountChoice())}
+                aria-describedby={empty() ? whyId : undefined}
+                onClick={() =>
+                  launch.start(
+                    accountChoice(),
+                    needsModel() ? model().trim() : undefined,
+                  )
+                }
               >
                 {strings.team.roster.live.startShort}
               </button>
-            </>
-          )}
-        </Match>
-        <Match when={problem()}>
-          {(blocked) => (
-            <>
-              <p class="muted">
-                {problemText(blocked().error, controls.accounts()?.list())}
-              </p>
-              <button
-                ref={(element) => (button = element)}
-                type="button"
-                class="ov-button"
-                aria-expanded={setup() ? "true" : "false"}
-                aria-controls={setup() ? id : undefined}
-                onClick={() => {
-                  setSetup(true);
-                  onSettled(() => document.getElementById(id)?.focus());
-                }}
-              >
-                {setupLabel(blocked().need)}
-              </button>
+              <Show when={empty()}>
+                <p id={whyId} class="muted">
+                  {strings.core.pickPolicy.chooseModel}
+                </p>
+              </Show>
             </>
           )}
         </Match>
@@ -205,7 +321,7 @@ export function SavedRoleStart(props: {
         <ClientSetup
           id={id}
           client={props.role.client}
-          actions={controls.accounts()}
+          actions={panelActions()}
           onClose={close}
           savedRole
         />

@@ -2,7 +2,7 @@
 //! Each adapter reads its own client's fields and codes; nothing here knows a client's words.
 //! What no client said stays unknown and is never read as finished.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -163,6 +163,10 @@ pub(crate) struct Turn {
     /// session that is resumed without a turn takes it over, and the next turn ends it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) told_unread: Option<ToldUnread>,
+    /// The letters that the notice of that wait has told the person of. Unlike the record above
+    /// this outlives every turn, since one letter gives one notice (waiting.md 4).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) told_letters: BTreeSet<String>,
 }
 
 /// The wait `unread` that has had its notice.

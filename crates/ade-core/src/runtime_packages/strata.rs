@@ -21,9 +21,13 @@ use super::{
     install::{ArchiveFormat, ArchivePin, executable, invalid_archive, stage_package},
 };
 
-const RELEASE: &str = "0.2.33";
-const COMPONENT_VERSION: &str = "0.1.83";
-const RUNTIME: &str = "strata";
+const RELEASE: &str = "0.2.42";
+const CONTROL_VERSION: &str = "0.1.94";
+/// The v0.2.42 feed keeps the Inkling 0.1.83 engine, which upstream publishes only in release v0.2.33.
+const ENGINE_RELEASE: &str = "0.2.33";
+const ENGINE_VERSION: &str = "0.1.83";
+const RUN_CONFIG_SCHEMA: u32 = 2;
+pub(crate) const RUNTIME: &str = "strata";
 const CONFIG: &str = "run-config.json";
 const WEIGHT_MANIFEST: &str = "inkling-2-mini-sq-15";
 const WEIGHT_MANIFEST_BYTES: &[u8] = include_bytes!("strata-weights.json");
@@ -48,14 +52,15 @@ struct Asset {
 }
 
 // Archive hashes and lengths agree in GitHub's release API, SHA256SUMS.txt and strata-feed.json.
+// The engine pins are the Inkling 0.1.83 archives that the v0.2.42 feed still names.
 const LINUX: Profile = Profile {
     platform: "linux-x86_64",
     backend: "hip",
     variant: "rx7900",
     control: Asset {
-        sha256: "128fef84f3cf8ea335133f93b7aaf44882514ae5e1cd0e4db8dc14459ba8c2dd",
-        bytes: 96_812_207,
-        installed_bytes: 341_270_338,
+        sha256: "15c8e34e5c6078b1f1db532d37328ce89852f4584d8630531012bf18a4c37f06",
+        bytes: 97_181_486,
+        installed_bytes: 342_831_652,
     },
     engine: Asset {
         sha256: "c5cf87f2140573d1b0e33fcfc914cadf47b52ed5efbd32f714b8471f65d8edba",
@@ -69,9 +74,9 @@ const MACOS: Profile = Profile {
     backend: "metal",
     variant: "",
     control: Asset {
-        sha256: "9c8065fa7898e93f2c0db27705289df34389619729bc0ba71f282a8dac5b34dc",
-        bytes: 43_989_337,
-        installed_bytes: 135_179_399,
+        sha256: "5e089f24d0837f1a57cd85d9133a9c7f7b6dd66e377a5807a078fc79b95656f9",
+        bytes: 44_356_400,
+        installed_bytes: 136_740_678,
     },
     engine: Asset {
         sha256: "37c7bf316cc3105ac2d5fb15b607c1ccf3a559ff87bef8d96c51f99ab438ae54",
@@ -85,9 +90,9 @@ const WINDOWS: Profile = Profile {
     backend: "hip",
     variant: "rdna3",
     control: Asset {
-        sha256: "1fc43802429150967a2bcbe511162e4c9ae7ba058a46c331e453eddb69ba6382",
-        bytes: 63_808_642,
-        installed_bytes: 209_209_415,
+        sha256: "2563b53eba1749e26c483614ba6e139c57328044668b54806899ec9eb6886bcd",
+        bytes: 65_528_637,
+        installed_bytes: 213_894_283,
     },
     engine: Asset {
         sha256: "a9074c8bdb2dcaa172c8b48fe409a2e0ee587813161e0d5f571aa75abc7f8322",
@@ -111,11 +116,11 @@ impl Profile {
         let windows = self.platform == WINDOWS.platform;
         let control_format = if windows { "zip" } else { "tar.gz" };
         let control_name = format!(
-            "strata-control-{COMPONENT_VERSION}-{}.{control_format}",
+            "strata-control-{CONTROL_VERSION}-{}.{control_format}",
             self.platform
         );
         let mut engine_name = format!(
-            "strata-inkling-{COMPONENT_VERSION}-{}-{}",
+            "strata-inkling-{ENGINE_VERSION}-{}-{}",
             self.platform, self.backend
         );
         if !self.variant.is_empty() {
@@ -126,6 +131,7 @@ impl Profile {
         vec![
             self.control.pin(
                 CONTROL,
+                RELEASE,
                 &control_name,
                 if windows {
                     ArchiveFormat::Zip {
@@ -139,6 +145,7 @@ impl Profile {
             ),
             self.engine.pin(
                 ENGINE,
+                ENGINE_RELEASE,
                 &engine_name,
                 ArchiveFormat::TarGz {
                     internal_links: false,
@@ -150,9 +157,11 @@ impl Profile {
     fn config(&self) -> RunConfig {
         let windows = self.platform == WINDOWS.platform;
         RunConfig {
-            schema_version: 1,
+            schema_version: RUN_CONFIG_SCHEMA,
             release: RELEASE.into(),
-            component_version: COMPONENT_VERSION.into(),
+            component_version: None,
+            control_version: CONTROL_VERSION.into(),
+            engine_version: ENGINE_VERSION.into(),
             platform: self.platform.into(),
             backend: self.backend.into(),
             variant: self.variant.into(),
@@ -178,11 +187,17 @@ impl Profile {
 }
 
 impl Asset {
-    fn pin(&self, directory: &'static str, name: &str, format: ArchiveFormat) -> ArchivePin {
+    fn pin(
+        &self,
+        directory: &'static str,
+        release: &str,
+        name: &str,
+        format: ArchiveFormat,
+    ) -> ArchivePin {
         ArchivePin {
             format,
             directory,
-            url: format!("https://github.com/Niko1221/Strata/releases/download/v{RELEASE}/{name}")
+            url: format!("https://github.com/Niko1221/Strata/releases/download/v{release}/{name}")
                 .parse()
                 .expect("reviewed Strata release URL"),
             sha256: hex::decode(self.sha256)
@@ -200,7 +215,13 @@ impl Asset {
 struct RunConfig {
     schema_version: u32,
     release: String,
-    component_version: String,
+    /// Version 1 names one version for both components; version 2 leaves it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    component_version: Option<String>,
+    #[serde(default)]
+    control_version: String,
+    #[serde(default)]
+    engine_version: String,
     platform: String,
     backend: String,
     variant: String,
@@ -214,13 +235,33 @@ struct RunConfig {
 }
 
 impl RunConfig {
+    /// A retained version 1 tuple stays readable: its one version applies to both components
+    /// (local-models.md, Strata package selection).
+    fn with_component_versions(mut self) -> Option<Self> {
+        match (self.schema_version, self.component_version.take()) {
+            (1, Some(version))
+                if self.control_version.is_empty() && self.engine_version.is_empty() =>
+            {
+                self.control_version = version.clone();
+                self.engine_version = version;
+                Some(self)
+            }
+            (RUN_CONFIG_SCHEMA, None)
+                if !self.control_version.is_empty() && !self.engine_version.is_empty() =>
+            {
+                Some(self)
+            }
+            _ => None,
+        }
+    }
+
     fn check_components(&self, root: &Path) -> Result<(), Failure> {
         let control = root.join(CONTROL);
         let version = read_small(&control, CONTROL, "VERSION", 128)?;
-        if std::str::from_utf8(&version).map(str::trim) != Ok(self.component_version.as_str()) {
+        if std::str::from_utf8(&version).map(str::trim) != Ok(self.control_version.as_str()) {
             return Err(invalid_archive(
                 CONTROL,
-                "VERSION differs from the pinned component version",
+                "VERSION differs from the pinned Control version",
             ));
         }
         open_regular_nofollow(&control.join("strata.py")).map_err(|_| {
@@ -257,7 +298,7 @@ impl RunConfig {
             (manifest.schema_version == 2, "schema_version"),
             (manifest.id == "strata-inkling", "id"),
             (manifest.shape == "inkling2", "shape"),
-            (manifest.version == self.component_version, "version"),
+            (manifest.version == self.engine_version, "version"),
             (manifest.platform == self.platform, "platform"),
             (manifest.backend == self.backend, "backend"),
             (manifest.variant == self.variant, "variant"),
@@ -450,12 +491,11 @@ fn read_config(root: &Path, package: &Package) -> Result<RunConfig, Failure> {
     if digest != package.sha256 {
         return Err(Failure::DigestMismatch);
     }
-    let config: RunConfig = serde_json::from_slice(&bytes)
-        .map_err(|_| invalid_archive(RUNTIME, "run-config.json has an invalid format"))?;
-    if config.schema_version != 1
-        || config.release != package.version
-        || config.python != package.executable
-    {
+    let config = serde_json::from_slice::<RunConfig>(&bytes)
+        .ok()
+        .and_then(RunConfig::with_component_versions)
+        .ok_or_else(|| invalid_archive(RUNTIME, "run-config.json has an invalid format"))?;
+    if config.release != package.version || config.python != package.executable {
         return Err(invalid_archive(
             RUNTIME,
             "run-config.json differs from the retained package",

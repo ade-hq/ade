@@ -35,8 +35,7 @@ const EVENT_LIMIT: usize = 1024 * 1024;
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GpuStatus {
-    /// No live evidence on this OS, backend and card. A profile in this state offers no
-    /// accelerated Install or Run action.
+    /// No live evidence on this OS, backend and card. Compatibility decides which actions fit.
     VerificationPending,
 }
 
@@ -125,7 +124,7 @@ pub struct ServingSettings {
 
 impl ServingSettings {
     /// Strata's saved profile, version 1. The address is always loopback on a free port.
-    fn saved_profile(&self) -> Result<Value, ServingError> {
+    pub(crate) fn saved_profile(&self) -> Result<Value, ServingError> {
         let mut name = self.profile.bytes();
         let valid_name = self.profile.len() <= 64
             && name.next().is_some_and(|first| first.is_ascii_lowercase())
@@ -252,8 +251,23 @@ impl StrataServing {
         self.supervisor.status()
     }
 
+    pub(crate) fn take_staged_launch(&mut self) -> Option<Uuid> {
+        self.supervisor.take_staged_launch()
+    }
+
     /// Plan the profile, launch exactly that plan and wait for the attested instance.
     pub async fn start(&mut self, settings: &ServingSettings) -> Result<(), ServingError> {
+        self.start_build(settings, StartPackage::Active).await
+    }
+
+    /// `start` of the active, staged or previous build. The supervisor makes a staged or
+    /// previous build active only once its instance is attested, so a launch that fails or is
+    /// dropped leaves the inventory as it was (local-models.md, Inventory).
+    pub(crate) async fn start_build(
+        &mut self,
+        settings: &ServingSettings,
+        which: StartPackage,
+    ) -> Result<(), ServingError> {
         let saved_profile = settings.saved_profile()?;
         if matches!(self.process(), ProcessState::Running { .. }) {
             return Err(Failure::Busy.into());
@@ -264,11 +278,13 @@ impl StrataServing {
         // refusal keeps the saved profile (local-models.md "Stop and recovery").
         self.supervisor.recover().await?;
 
-        let package = self
-            .packages
-            .inventory()?
-            .active
-            .ok_or(Failure::PackageMissing)?;
+        let inventory = self.packages.inventory()?;
+        let package = match which {
+            StartPackage::Active => inventory.active,
+            StartPackage::Staged => inventory.staged,
+            StartPackage::Previous => inventory.previous,
+        }
+        .ok_or(Failure::PackageMissing)?;
         let entry = self.packages.management_entrypoint(&package)?;
         let state = entry.state.clone();
         let profiles = state.join("profiles");
@@ -292,10 +308,23 @@ impl StrataServing {
             },
             settings.profile.clone(),
         ));
-        let plan = bridge.plan_start()?;
-        if plan.engine != entry.engine {
+        // The staged tuple runs its own control program before the supervisor starts the host.
+        let staged = matches!(which, StartPackage::Staged);
+        if staged {
+            self.supervisor.note_staged_launch(&package);
+        }
+        let plan = bridge.plan_start();
+        if let Ok(plan) = &plan
+            && plan.engine != entry.engine
+        {
             return Err(ServingError::EngineMismatch);
         }
+        // A refusal can concern the profile or model. After a valid plan the host still
+        // has to pass preparation and recovery before its own spawn attempt counts.
+        if staged && matches!(plan, Ok(_) | Err(BridgeError::Refused { .. })) {
+            let _ = self.supervisor.take_staged_launch();
+        }
+        let plan = plan?;
         let backend = EffectiveBackend::of(&entry.config);
         // The supervisor takes the slot next. The host rechecks the planned digests, and the
         // readiness check compares the package.
@@ -321,7 +350,7 @@ impl StrataServing {
         self.supervisor
             .start_in(
                 Some(Path::new(CONTROL)),
-                StartPackage::Active,
+                which,
                 args,
                 env,
                 move |started| async move {
@@ -369,6 +398,11 @@ impl StrataServing {
             let _ = launch.bridge.stop();
         }
         Ok(self.supervisor.stop()?)
+    }
+
+    /// The settings of the attested launch, only while its host is alive and owned.
+    pub(crate) fn settings(&self) -> Option<&ServingSettings> {
+        self.live_launch().ok().map(|launch| &launch.settings)
     }
 
     /// The attested launch, only while its host is alive and owned. A crashed host can leave its

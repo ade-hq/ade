@@ -338,6 +338,11 @@ export const ru: typeof en = {
   },
   core: {
     connecting: "Подключаемся к ядру adehq…",
+    /** One browser holds one connection: another window has it (ADE-748). */
+    elsewhere: {
+      line: "adehq открыт в другом окне. Здесь данные не обновляются.",
+      take: "Продолжить здесь",
+    },
     nextTry: (seconds: number) =>
       `Следующая попытка через ${numbers.format(seconds)} с.`,
     trying: "Пробуем ещё раз…",
@@ -880,6 +885,7 @@ export const ru: typeof en = {
     },
     system: {
       connecting: "Ядро: подключаемся",
+      elsewhere: "Ядро: подключено в другом окне",
       failed: "Ядро: недоступно",
       starting: "Ядро: запускается",
       ready: "Ядро: работает",
@@ -1600,6 +1606,9 @@ export const ru: typeof en = {
     other: "Другая модель…",
     notListed: "нет в списке этого аккаунта",
     custom: "Идентификатор модели",
+    /** The line under an identifier typed where no list exists (ADE-817). */
+    identifierForm:
+      "Поставщик и модель через косую черту, например anthropic/claude-sonnet-5-6.",
     samePrice: "Та же цена",
     free: "Бесплатно",
     paid: "Платно, модель по умолчанию бесплатна",
@@ -2109,6 +2118,18 @@ export const ru: typeof en = {
         held: (until: string, mayMove: boolean) =>
           `Лимит исчерпан. Сообщения уйдут после сброса ${at(until)}${mayMove ? " или раньше, если агент перейдёт на другой аккаунт" : ""}.`,
         withdraw: "Убрать из очереди",
+        previous: "Из прошлых сессий",
+        previousHint:
+          "В новой сессии агент не видит прошлый разговор. Выберите, что ему отправить.",
+        previousCount: (count: number) =>
+          `Неотправленные сообщения из прошлых сессий: ${count}`,
+        copyWaiting: "Скопировать",
+        removeWaiting: "Убрать",
+        confirmRemove: "Убрать сообщение из очереди? Вернуть его будет нельзя.",
+        confirm: "Убрать сообщение",
+        cancel: "Отмена",
+        copyFailed: "Не удалось скопировать. Выделите текст вручную.",
+        changed: "Сообщения уже нет в очереди: его убрали или отправили.",
         alreadySent: "Сообщение уже ушло агенту, вернуть его нельзя.",
         tooLong:
           "Текст длиннее 16 384 символов. Сократите его, чтобы отправить.",
@@ -4231,7 +4252,10 @@ export const ru: typeof en = {
         register: "Добавит проект в список",
         registerFolder: (path: string) =>
           `Добавит папку ${path} в список, ничего в ней не меняя`,
-        role: (title: string, detail: string) => `Роль «${title}»: ${detail}`,
+        role: (title: string, detail: string) => `${title}: ${detail}`,
+        /** What the plan's line says where the person chose nothing. */
+        modelDefault: "модель по умолчанию",
+        accountAtStart: "аккаунт выберем при запуске",
         start: (title: string) => `Запустит «${title}»`,
       },
       done: "сделано",
@@ -4266,7 +4290,7 @@ export const ru: typeof en = {
       } as Record<string, string>,
       itemState: {
         pending: "ждёт",
-        done: "записана",
+        done: "готово, ждёт запуска",
         kept: "осталась",
         started: "запущен",
         started_lost: "запуск прервался",
@@ -4980,11 +5004,11 @@ export const ru: typeof en = {
       version: (version: string) => `Версия ${version}`,
       model: (model: string) => `Модель ${model}`,
       cpuFallback: "Можно запустить на процессоре",
-      noCpuFallback: "Нужна видеокарта",
+      noCpuFallback: "Только на видеокарте",
       cpuOnly: "Только на процессоре",
       gpu: {
         none: "Без видеокарты",
-        verification_pending: "На видеокарте пока не проверен",
+        verification_pending: "На этой карте ещё не проверяли",
         verified: "Проверен на видеокарте",
       },
       refusals: {
@@ -5011,9 +5035,15 @@ export const ru: typeof en = {
       requested: (placement: string) => `Выбрано: ${placement}`,
       effective: (placement: string) => `Сейчас: ${placement}`,
       placement: (placement: string) => `Устройство: ${placement}`,
-      gpuWait:
-        "Установить и запустить пока нельзя: разработчики adehq ещё не проверили этот движок на видеокарте.",
       modelLabel: "Модель",
+      updateFailed: "Новая версия не запустилась",
+      retryUpdate: "Попробовать новую версию",
+      readyToStart: "Готов к запуску",
+      updateNotStarted: "Новая версия не запустилась.",
+      previousRunning: (version: string) =>
+        `Снова работает предыдущая версия ${version}.`,
+      pendingReadinessFailed:
+        "Движок не запустился на этой карте. Освободите её память и повторите или попробуйте другой движок.",
       install_accelerated: "Установить",
       install_cpu: "Установить для процессора",
       cancel: "Отменить установку",
@@ -5049,6 +5079,19 @@ export const ru: typeof en = {
       },
       diskShortage: (need: string, available: string) =>
         `Для установки нужно ${need} свободного места. На диске доступно ${available}.`,
+      /** A card without a name in `devices`: the sentence already says «на видеокарте» (local-engines.md 11.6). */
+      card: (id: string) => id,
+      gpuMemoryShortage: (memory: {
+        card: string;
+        required: string;
+        available: string;
+        total: string;
+        estimate: boolean;
+        aboveTotal: boolean;
+      }) =>
+        `Не удалось запустить: на видеокарте ${memory.card} должно быть свободно ${memory.estimate ? "около " : ""}${memory.required} вместе с запасом, а свободно ${memory.available} из ${memory.total}. ${memory.aboveTotal ? "Выберите модель поменьше." : "Закройте программы, которые её занимают, или выберите модель поменьше."}`,
+      gpuMemoryUnknown: (card: string) =>
+        `Не удалось узнать, сколько памяти свободно на видеокарте ${card}, поэтому модель на ней не запускается.`,
     },
     runtimeName: "Ollama",
     external: "Внешняя Ollama",
@@ -5325,6 +5368,10 @@ export const ru: typeof en = {
         "Прокрутите таблицу вправо, чтобы увидеть остальные аккаунты.",
       legend:
         "Учтённые токены и суммы по ценам API. Нажмите заголовок столбца, чтобы отсортировать проекты.",
+    },
+    local: {
+      title: "Локальные модели",
+      costNotCounted: "Стоимость не считается",
     },
     taskKindSpend: {
       title: "Виды задач",

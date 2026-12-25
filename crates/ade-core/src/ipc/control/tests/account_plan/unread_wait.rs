@@ -17,6 +17,8 @@ const MINUTE: i64 = 60_000;
 const IDLE: i64 = 61_000;
 /// More than two looks of the core at a tab, which come once a second.
 const TWO_LOOKS: Duration = Duration::from_millis(2_500);
+/// How long the core has to mark the letters of an answered inbox as read.
+const READ_BOUND: Duration = Duration::from_secs(10);
 
 struct Worker {
     owner: Client,
@@ -132,6 +134,23 @@ impl Worker {
         let (mut inbox, _) = core.capability(&self.launch).await;
         let read = inbox.req("mail.inbox", json!({})).await;
         assert_ne!(ok(&read)["messages"], json!([]), "{read}");
+        // The core marks a letter as read once its answer is written.
+        let until = Instant::now() + READ_BOUND;
+        loop {
+            let queued = {
+                let shared = core.service().store_handle().unwrap();
+                let store = shared.lock().unwrap();
+                store.role_queued_mail(&self.role).unwrap()
+            };
+            if queued.is_empty() {
+                break;
+            }
+            assert!(
+                Instant::now() < until,
+                "still queued after {READ_BOUND:?}: {queued:#?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     /// The tab after the core's look at it at this time.
@@ -397,4 +416,30 @@ async fn a_reader_that_does_not_know_the_reason_gets_the_tab_without_the_wait() 
         assert_eq!(tab["unread_mail"], true, "{tab}");
         assert!(tab.get("waits").is_none(), "{tab}");
     }
+}
+
+/// Event: the first letter is read without a turn just before its notice is due, and the next one
+/// has lain there for a moment. That one has its own five minutes, and the row stays meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_letter_that_becomes_the_oldest_waits_its_own_five_minutes() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut worker = Worker::idle(&core).await;
+    worker.letter(&core);
+    assert_eq!(worker.reason_at(&core, now() + IDLE).await, "unread");
+    // The row stands for four minutes and three quarters.
+    let service = core.service();
+    service.pty.test_unread_later(worker.id(), IDLE + 285_000);
+    tokio::time::sleep(TWO_LOOKS).await;
+    worker.letter(&core);
+    let read = "UPDATE messages SET state = 'acked'
+                WHERE id = (SELECT min(id) FROM messages WHERE state = 'queued')";
+    assert_eq!(core.db().execute(read, []).unwrap(), 1);
+    tokio::time::sleep(TWO_LOOKS).await;
+    service.pty.test_unread_later(worker.id(), 30_000);
+    tokio::time::sleep(TWO_LOOKS).await;
+    assert_eq!(told(&core), 0, "the next letter has waited for seconds");
+    assert_eq!(worker.shown().await["waits"]["reason"], "unread");
+
+    service.pty.test_unread_later(worker.id(), 5 * MINUTE);
+    wait("its notice", || (told(&core) == 1).then_some(())).await;
 }

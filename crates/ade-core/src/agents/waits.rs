@@ -1,6 +1,8 @@
 //! What a role's tab waits for the person with (docs/contracts/waiting.md). One rule, read again
 //! each time and stored nowhere: the notices follow it, and so does what the window lists.
 
+use std::collections::BTreeSet;
+
 use crate::{
     store::{Store, StoreError},
     supervisor::timestamp,
@@ -127,6 +129,23 @@ pub(crate) fn read(store: &Store, tab: &Tab, now: i64) -> Result<Option<Waits>, 
 pub(crate) fn oldest_unread(store: &Store, role: &str) -> Result<Option<TaskMail>, StoreError> {
     let queued = store.role_queued_mail(role)?;
     Ok(queued.into_iter().min_by(|a, b| a.id.cmp(&b.id)))
+}
+
+/// The letters to the role that the notice of the wait `unread` has told the person of (waiting.md
+/// 4). Each is kept with the generation that stood with it then, which can be an earlier one than the
+/// role has now, so every generation is asked that ran since `since`, the first of their times.
+pub(crate) fn told_letters(
+    store: &Store,
+    role: &str,
+    since: i64,
+) -> Result<BTreeSet<String>, StoreError> {
+    let mut told = BTreeSet::new();
+    for (terminal, generation, _) in store.generations_after(role, since)? {
+        if let Some(state) = store.claude_generation(&terminal, generation)? {
+            told.extend(state.turn.told_letters);
+        }
+    }
+    Ok(told)
 }
 
 /// An idle agent with a letter that nothing will wake it for. The letter and the state are read

@@ -24,6 +24,7 @@ mod shell;
 mod spawn;
 mod win;
 
+pub(crate) use paths::flush_file;
 pub(crate) use policy::value_exists as policy_value_exists;
 pub(crate) use process::{process_children, process_facts, process_program, process_runs};
 

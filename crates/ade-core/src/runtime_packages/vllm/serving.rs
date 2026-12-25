@@ -35,7 +35,7 @@ use crate::wire::local_models::{EngineBackend, Placement};
 /// The slot of the vLLM package in the package store.
 pub const RUNTIME: &str = "vllm";
 /// The saved profile, owner-only, in the slot (local-engines.md 5.1).
-const PROFILE: &str = "profile.json";
+pub(crate) const PROFILE: &str = "profile.json";
 const PROFILE_SCHEMA: u32 = 1;
 const STATE: &str = "state";
 const RUNTIME_PREFIX: &str = "runtime-";
@@ -92,7 +92,7 @@ pub struct SavedProfile {
 impl VllmSettings {
     /// Errors: `InvalidSettings` for an empty or overlong name, a name with control characters,
     /// or a model folder that is not an absolute path to a folder.
-    fn saved_profile(&self) -> Result<SavedProfile, ServingError> {
+    pub(crate) fn saved_profile(&self) -> Result<SavedProfile, ServingError> {
         let valid_name = !self.model.is_empty()
             && self.model.len() <= MODEL_NAME_LIMIT
             && !self.model.chars().any(char::is_control);
@@ -109,7 +109,7 @@ impl VllmSettings {
 
     /// What the model needs on each chosen card; None on the CPU path. Errors: `InvalidSettings`
     /// for a model folder without readable weights or configuration.
-    fn needed_per_card(&self) -> Result<Option<u64>, ServingError> {
+    pub(crate) fn needed_per_card(&self) -> Result<Option<u64>, ServingError> {
         match self.placement.mask {
             DeviceMask::Cpu => Ok(None),
             DeviceMask::Cards(_) => {
@@ -180,9 +180,28 @@ impl VllmServing {
         self.supervisor.status()
     }
 
+    pub(crate) fn take_staged_launch(&mut self) -> Option<Uuid> {
+        self.supervisor.take_staged_launch()
+    }
+
     /// The profile of the last start, or None before the first one.
     pub fn saved_profile(&self) -> Result<Option<SavedProfile>, ServingError> {
         Ok(read_state(&self.store.directory(RUNTIME)?.join(PROFILE))?)
+    }
+
+    /// The settings of the launch, only while its server is alive and owned.
+    pub(crate) fn settings(&self) -> Option<&VllmSettings> {
+        self.live_launch().ok().map(|launch| &launch.settings)
+    }
+
+    /// Replaces the host's cards with the ones `read` gives at each reading. Tests only, such as
+    /// the test GPU profile of the `engine` action (local-engines.md 11.2).
+    #[cfg(test)]
+    pub(crate) fn read_cards(
+        &mut self,
+        read: impl Fn() -> Vec<CardMemory> + Send + Sync + 'static,
+    ) {
+        self.cards = Arc::new(move || Box::pin(std::future::ready(read())));
     }
 
     /// The context length the running server serves the model with, as it reported it; None while
@@ -195,13 +214,22 @@ impl VllmServing {
     /// build does not become ready, the active build starts again with the same settings and
     /// the staged build's failure is returned (local-engines.md 4).
     pub async fn start(&mut self, settings: &VllmSettings) -> Result<(), ServingError> {
+        self.start_selected(settings, true).await
+    }
+
+    /// A retry after an update failed uses the active build even while the update is staged.
+    pub(crate) async fn start_selected(
+        &mut self,
+        settings: &VllmSettings,
+        use_staged: bool,
+    ) -> Result<(), ServingError> {
         settings.saved_profile()?;
         if matches!(self.process(), ProcessState::Running { .. }) {
             return Err(Failure::Busy.into());
         }
         self.settle().await?;
         let inventory = self.store.inventory(RUNTIME)?;
-        if inventory.staged.is_none() {
+        if !use_staged || inventory.staged.is_none() {
             // Without a build nothing is written (local-engines.md 5.1).
             if inventory.active.is_none() {
                 return Err(Failure::PackageMissing.into());
@@ -233,13 +261,21 @@ impl VllmServing {
     /// 5.1). `process` tells what runs afterwards. A model that the chosen cards cannot hold is
     /// refused before the server is touched.
     pub async fn apply(&mut self, settings: &VllmSettings) -> Result<(), ServingError> {
+        self.apply_selected(settings, true).await
+    }
+
+    pub(crate) async fn apply_selected(
+        &mut self,
+        settings: &VllmSettings,
+        use_staged: bool,
+    ) -> Result<(), ServingError> {
         settings.saved_profile()?;
         self.check_total_memory(settings).await?;
         // An unreadable profile has nothing to bring back.
         let saved = self.saved_profile().ok().flatten();
         let previous = self.launch.as_ref().map(|launch| launch.settings.clone());
         self.stop()?;
-        let result = self.start(settings).await;
+        let result = self.start_selected(settings, use_staged).await;
         if result.is_err() {
             // A staged build that fails brings the active build back with the rejected settings
             // (local-engines.md 5.1). The owner needs the reason for them, not these second

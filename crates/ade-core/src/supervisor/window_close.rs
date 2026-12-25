@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use serde_json::json;
-use tokio::sync::{OwnedMutexGuard, OwnedRwLockWriteGuard};
+use tokio::sync::{OwnedMutexGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard};
 
 use crate::{
     events::ConnectionId,
@@ -36,6 +36,14 @@ const REQUESTS_LOOK: Duration = Duration::from_millis(20);
 pub(crate) struct CloseTurn {
     _step: OwnedMutexGuard<()>,
     _alone: Option<OwnedRwLockWriteGuard<()>>,
+}
+
+impl CloseTurn {
+    /// Ends the turn of a request whose work is done. What is left is its answer, and until that is
+    /// queued it holds the ordered stop off as any request does, and nothing else.
+    pub(crate) fn done(self) -> Option<OwnedRwLockReadGuard<()>> {
+        self._alone.map(OwnedRwLockWriteGuard::downgrade)
+    }
 }
 
 impl Service {

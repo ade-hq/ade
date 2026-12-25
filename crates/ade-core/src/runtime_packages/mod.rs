@@ -82,7 +82,7 @@ pub(crate) fn engine_address() -> io::Result<SocketAddr> {
     };
 
     const FIRST: u32 = 12_000;
-    const BLOCK: u32 = 128;
+    const BLOCK: u32 = 256;
     const BLOCKS: u32 = (20_000 - FIRST) / BLOCK;
     static TAKEN: AtomicU32 = AtomicU32::new(0);
     let taken = TAKEN.fetch_add(1, Ordering::Relaxed);
@@ -117,6 +117,12 @@ pub struct Package {
     pub download_bytes: u64,
     executable: PathBuf,
     directory: Uuid,
+}
+
+impl Package {
+    pub(crate) fn directory(&self) -> Uuid {
+        self.directory
+    }
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]

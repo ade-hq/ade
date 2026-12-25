@@ -7,12 +7,20 @@ import type {
   Events_terminal_load,
 } from "../ipc/wire.generated";
 import { ClientMark } from "../clients/ClientMark";
+import { useAway } from "../core/parts";
 import type { ClientIconId } from "../clients/marks";
 import { strings } from "../strings";
 import { agents } from "../terminal/agents";
 import { ListPreview, NoData } from "./parts";
 
 const text = strings.overview.load;
+
+/**
+ * For a share of the processor that is not known: the first reading has none yet.
+ * Without a connection there is no second one, and nothing is measured (ADE-748).
+ */
+export const noCpu = (away: boolean) =>
+  away ? strings.overview.noData : text.pendingCpu;
 
 function byLoad(
   a: { load: Events_process_load },
@@ -31,10 +39,11 @@ function LoadRow(props: {
   /** The agent client a terminal row runs, marked before its name. */
   client?: ClientIconId;
 }) {
+  const away = useAway();
   const cpu = () => props.load.cpu_hundredths;
   const cpuText = () => {
     const value = cpu();
-    return value === null ? text.pendingCpu : text.processCpu(value);
+    return value === null ? noCpu(away()) : text.processCpu(value);
   };
   return (
     <tr class={props.class}>

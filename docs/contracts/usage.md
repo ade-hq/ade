@@ -146,7 +146,7 @@ Under the windows the detail says that a vendor's limit counts everything the ac
 
 ### 2.6 Reading on open
 
-When the view opens, or the project overview's limits block opens, the UI calls `account.read_limits` for each listed account that is `stale`, `empty` or eligible to retry from `none`, at most four at a time. The core's minimum interval bounds the reads (accounts 4.3). It skips `signed_out`, `quota_only`, `probe_not_eligible` and `claude_platform_unsupported`. A blocked Claude account is checked again after the minimum interval so a different installed version can be tried. A row shows «читаю…» while its call runs. The detail has «Обновить», which calls it for that account. A paired phone has the grant (accounts 6.1). The section «Обзор» reads on open too: each such account of a project that has a row in «Сейчас в проектах», once per opening and connection, and no other account.
+When the view opens, or the project overview's limits block opens, the UI calls `account.read_limits` for each listed account that is `stale`, `empty` or eligible to retry from `none`, at most four at a time. The core's minimum interval bounds the reads (accounts 4.3). It skips `signed_out`, `quota_only`, `probe_not_eligible` and `claude_platform_unsupported`. A blocked Claude account is checked again after the minimum interval so a different installed version can be tried. A row shows «читаю…» while its call runs. The detail has «Обновить», which calls it for that account. A paired phone has the grant (accounts 6.1). The section «Обзор» reads on open too: each such account of a project that has a row in «Сейчас в проектах», once per opening and connection, and no other account. Here and in the limits block, the account of a live session that a person started by hand in the project counts as one of its accounts, whether it is linked to the project or not.
 
 Qwen subscriptions use the desktop console scheduler in accounts 4.3. A `qwen_console` reading shows the monthly window, reset and read time. It is fresh for 70 minutes, allowing time for the hourly refresh to finish. When the console has no reading, `qwen_console_closed`, `qwen_console_loading`, `qwen_console_sign_in` and `qwen_console_unavailable` tell the user what to do, including when the row shows a stored CLI quota error. The desktop opens or restores that account's console from the row.
 
@@ -241,7 +241,7 @@ Each row carries:
 - `sessions`: sessions with recorded usage, the number of distinct `(client, session_id)` among the row's buckets with a non-empty session id. A bucket with an empty session id adds tokens and no session.
 - `equivalent` and `rate_ids` (3.4), and on account rows `charges` (3.5).
 
-`total` sums every bucket of the period under the filter, rows, the `rest` row and unallocated rows alike.
+`total` sums the buckets in rows, the `rest` row and unallocated rows. Confirmed local buckets have a separate group (5.4).
 
 ### 3.2 Dimensions, filters, rows and order
 
@@ -288,6 +288,8 @@ A bucket whose dimension value is not known is not in `rows` and is not spread o
 Every bucket has a project and a role (core-ipc 13.4), so those dimensions have no unallocated rows. The view shows unallocated rows apart, under «Без привязки». The footnote says that only ADE's role sessions are counted: a client started in a plain tab or outside ADE is not in the ledger, though it is in the account's limit (accounts 4.4).
 
 ### 3.4 Price equivalents
+
+Local usage is token-only. It never takes a rate, a subscription equivalent, or a place in `unpriced_tokens`. The local label describes the route selected at launch. A server chosen by the person can forward a request elsewhere, so the ledger makes no claim about any cost that server incurs.
 
 Basis. An equivalent is what a bucket's tokens would cost at the list price that the maker of the model publishes for its own API, standard tier, for the model id the bucket records, in force at the bucket hour's UTC date. It is a comparison: not what a subscription paid, and not what another provider serving the same model charges. Spend rows name the API basis in the table heading or phone legend. Standalone prices include «по ценам API» or its short form (6.4, 6.5), and the detail names the maker's site and the date.
 
@@ -426,7 +428,11 @@ Args: `period`, `by`, `filter` (optional), `limit` (optional, 1 to 1,000, defaul
 
 Reads: `usage_buckets`, `projects`, `accounts` (removed included, for labels), `roles` (removed included), `generations` and `terminals` (coverage), and the rate table of 5.11.
 
+ADE-783 adds optional `local` rows with `client`, `engine`, `model`, `tokens`, `counted_tokens` and `sessions`. These are runs on an engine adehq started here or a server the person selected, grouped by client, engine and model after applying the request filter. They have no price fields. The existing totals, rows, unallocated rows and project-by-account matrix cover the other buckets. Coverage and observed hours describe recorded usage across both groups. The result omits `local` when empty. An older window reads the original fields and intentionally shows the totals without local usage.
+
 ### 5.5 `usage.models`
+
+The result can include the same `local` rows as `usage.spend`. Those tokens stay out of the existing model breakdown. Task outcomes still describe the task journal.
 
 Args: `period`, `filter` (optional, `project_id` only). Result: `as_of`, `period`, `from`, `to`, `models`, `coverage`, `outcomes` and `rates` (section 4).
 
@@ -1057,7 +1063,11 @@ The kinds add up: sessions 10 + 4 = 14, tokens and counted tokens to the model's
 
 ### 5.9 Store, configuration and sizes
 
-No new table and no migration. The reads use the existing `usage_buckets_project_hour` index for a project and scan `usage_buckets` by `hour` for the global view. That scan is bounded by the retention of core-ipc 13.4: a team of ten roles busy twelve hours a day with two models each writes about 240 rows a day, under 100,000 rows in 400 days. A migration adding an index on `hour` would pay off only well above that; it is not part of these cards. These row counts are my estimate, not a measurement.
+ADE-783 adds schema 37. An OpenCode generation's saved launch can include `local_model: { engine, model }`. Set it with `LaunchPlan::record_local_model` before persisting the generation when adehq started the engine here or the person explicitly selected a server, including one on their home network. Both names are non-empty strings. The engine is an open name and the model is the exact OpenCode `providerID/modelID`. Missing `local_model` leaves OpenCode's execution location unknown. Client, model name and endpoint provide no inference. The launch integration supplies the field for actual local runs.
+
+Schema 37 adds nullable `usage_buckets.local_engine` and rewrites no rows. OpenCode keeps the model on each response as before. Only a response whose own full model id matches the launch's local model gets the launch engine. It has no account attribution or cost estimate. Responses for other models in that generation follow the previous pricing and grouping. The generation stays part of the bucket key. A null engine means the ledger has no local attribution, including for all pre-37 rows. The raw usage ledger exposes the engine as optional `local_engine` beside the existing `model`.
+
+The reads use the existing `usage_buckets_project_hour` index for a project and scan `usage_buckets` by `hour` for the global view. That scan is bounded by the retention of core-ipc 13.4: a team of ten roles busy twelve hours a day with two models each writes about 240 rows a day, under 100,000 rows in 400 days. A migration adding an index on `hour` would pay off only well above that; it is not part of these cards. These row counts are my estimate, not a measurement.
 
 New `config.toml` key: `usage_event_ms` (10,000), 5.6. `limit_fresh_ms` (accounts 7) also decides `stale` (2.2).
 

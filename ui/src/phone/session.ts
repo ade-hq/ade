@@ -15,6 +15,8 @@ import {
 import type { RemoteCore } from "../ipc/iroh";
 import type { Wire } from "../ipc/wire.generated";
 import { buildPath, PhoneBuildError } from "./loader";
+import { watchPresses } from "./press";
+import { createTurn, type TurnWindow } from "./turn";
 
 /** The paired core, and the page's answer when that core refuses the phone. */
 export type PhoneTarget = {
@@ -90,6 +92,8 @@ export interface PhoneAppParts {
   render(root: HTMLElement, source: CoreSource, path: string): () => void;
   /** Loads the page again for the app of the build the core has now. */
   reopen(core: RemoteCore, build: string | undefined): void;
+  /** Undefined where the browser has no locks: each window then connects. */
+  browser?: TurnWindow | undefined;
 }
 
 export function createPhoneApp({
@@ -98,6 +102,7 @@ export function createPhoneApp({
   keepWelcome,
   render,
   reopen,
+  browser,
 }: PhoneAppParts) {
   function prepare(expected: string, { core, key, revoked }: PhoneTarget) {
     let active:
@@ -110,17 +115,43 @@ export function createPhoneApp({
     // The page is going away: no reconnect may attach a terminal again.
     let suspended = false;
     let shown = false;
+    /** The connection that `open` waits for, and the end another window puts to it. */
+    let dialling: { giveWay(): void } | undefined;
+    /** Lets `open` look again whether this window may connect. */
+    let look: (() => void) | undefined;
     /** How the first connection ended; until the app is shown it is the page's to handle. */
     const first = deferred<void>();
     first.promise.catch(() => undefined);
 
     async function open(early?: EarlyReads): Promise<CoreClient> {
-      if (suspended) throw new ClosedHere("ADE page is closing");
+      while (!disposed && !suspended && !turn.mine())
+        await new Promise<void>((resolve) => {
+          look = resolve;
+        });
+      look = undefined;
+      if (disposed || suspended) throw new ClosedHere("ADE page is closing");
       const mine = next ?? link(core, key);
       next = undefined;
+      const taken = deferred<never>();
+      let gaveWay = false;
+      const current = {
+        giveWay() {
+          gaveWay = true;
+          mine.abandon();
+          taken.reject(new ClosedHere("Another window has the connection"));
+        },
+      };
+      dialling = current;
       try {
-        const client = await mine.connect(early);
-        if (disposed || suspended) {
+        const connecting = mine.connect(early);
+        connecting.then(
+          (late) => {
+            if (gaveWay) late.close();
+          },
+          () => undefined,
+        );
+        const client = await Promise.race([connecting, taken.promise]);
+        if (disposed || suspended || gaveWay) {
           client.close();
           throw new ClosedHere("ADE connection replaced");
         }
@@ -130,24 +161,28 @@ export function createPhoneApp({
           throw new OtherBuild(build);
         }
         keepWelcome(core, client.welcome);
-        const current = { client, link: mine, ended: false };
-        active = current;
+        const connected = { client, link: mine, ended: false };
+        active = connected;
         client.onClose((problem) => {
-          current.ended = true;
+          connected.ended = true;
           if (refusesToken(problem))
             queueMicrotask(() => {
-              if (active === current && !disposed) revoked();
+              if (active === connected && !disposed) revoked();
             });
         });
         first.resolve();
         return client;
       } catch (problem) {
+        // The source asks again and then waits for this window's turn.
+        if (gaveWay) throw problem;
         first.reject(problem);
         if (shown && !disposed) {
           if (refusesToken(problem)) revoked();
           else if (problem instanceof OtherBuild) reopen(core, problem.build);
         }
         throw problem;
+      } finally {
+        if (dialling === current) dialling = undefined;
       }
     }
 
@@ -165,6 +200,9 @@ export function createPhoneApp({
     }
     function stop() {
       disposed = true;
+      stopPresses?.();
+      turn.stop();
+      look?.();
       dropDial();
       source.stop();
     }
@@ -261,6 +299,27 @@ export function createPhoneApp({
       );
     }
 
+    const turn = createTurn(browser, {
+      gained() {
+        source.elsewhere(undefined);
+        if (look) look();
+        else source.core.retry();
+      },
+      // Without a farewell, as in `replace`: the window that has the turn now
+      // takes the terminals' size over from this connection (core-ipc 4.5.6).
+      lost() {
+        source.elsewhere(turn.take);
+        dropDial();
+        dialling?.giveWay();
+        if (!active || active.ended) return;
+        active.link.abandon();
+        active.client.close();
+      },
+    });
+    const stopPresses =
+      browser && watchPresses(browser.window, source.waits, source.refuseActs);
+    turn.take();
+
     return {
       connected: first.promise,
       start: () => source.start(),
@@ -280,6 +339,7 @@ export function createPhoneApp({
             suspended = false;
             // The link may have been cut since the last question.
             drop?.();
+            turn.take();
             if (active && !active.ended) ask(active);
             else source.core.retry();
           },
@@ -287,6 +347,7 @@ export function createPhoneApp({
             suspended = true;
             dropDial();
             active?.client.close();
+            turn.leave();
           },
           dispose() {
             stop();

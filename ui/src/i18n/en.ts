@@ -338,6 +338,11 @@ export const en = {
   },
   core: {
     connecting: "Connecting to the adehq core…",
+    /** One browser holds one connection: another window has it (ADE-748). */
+    elsewhere: {
+      line: "adehq is open in another window. This one is not being updated.",
+      take: "Continue here",
+    },
     nextTry: (seconds: number) => `Next try in ${numbers.format(seconds)} sec.`,
     trying: "Trying again…",
     retry: "Retry now",
@@ -884,6 +889,7 @@ export const en = {
     },
     system: {
       connecting: "Core connecting",
+      elsewhere: "Core: connected in another window",
       failed: "Core unavailable",
       starting: "Core starting",
       ready: "Core online",
@@ -1607,6 +1613,9 @@ export const en = {
     other: "Other model…",
     notListed: "not in this account's list",
     custom: "Model ID",
+    /** The line under an identifier typed where no list exists (ADE-817). */
+    identifierForm:
+      "Provider and model with a slash, for example anthropic/claude-sonnet-5-6.",
     samePrice: "Same price",
     free: "Free",
     paid: "Paid, default is free",
@@ -2111,6 +2120,20 @@ export const en = {
         /** The list of the messages a person can still take back. */
         waiting: "Waiting to be sent",
         withdraw: "Remove from the queue",
+        previous: "From earlier sessions",
+        previousHint:
+          "In a new session the agent can’t see the previous conversation. Choose what to send.",
+        previousCount: (count: number) =>
+          `Unsent messages from past sessions: ${count}`,
+        copyWaiting: "Copy",
+        removeWaiting: "Remove",
+        confirmRemove:
+          "Remove this message from the queue? You can’t get it back.",
+        confirm: "Remove message",
+        cancel: "Cancel",
+        copyFailed: "Couldn’t copy. Select the text manually.",
+        changed:
+          "The message is no longer in the queue: it was removed or sent.",
         alreadySent:
           "The message has already gone to the agent and cannot be taken back.",
         tooLong:
@@ -4188,7 +4211,9 @@ export const en = {
         register: "Add the project to the list",
         registerFolder: (path: string) =>
           `Add the folder ${path} to the list without changing it`,
-        role: (title: string, detail: string) => `Role “${title}”: ${detail}`,
+        role: (title: string, detail: string) => `${title}: ${detail}`,
+        modelDefault: "default model",
+        accountAtStart: "account chosen at the start",
         start: (title: string) => `Start “${title}”`,
       },
       done: "done",
@@ -4223,7 +4248,7 @@ export const en = {
       } as Record<string, string>,
       itemState: {
         pending: "waiting",
-        done: "written",
+        done: "created, not started",
         kept: "kept",
         started: "started",
         started_lost: "start interrupted",
@@ -4939,11 +4964,11 @@ export const en = {
       version: (version: string) => `Version ${version}`,
       model: (model: string) => `Model ${model}`,
       cpuFallback: "Can run on the CPU",
-      noCpuFallback: "Needs a GPU",
+      noCpuFallback: "GPU only",
       cpuOnly: "CPU only",
       gpu: {
         none: "No GPU",
-        verification_pending: "Not verified on a GPU yet",
+        verification_pending: "Not yet tested on this card",
         verified: "Verified on the GPU",
       },
       refusals: {
@@ -4969,9 +4994,15 @@ export const en = {
       requested: (placement: string) => `Chosen: ${placement}`,
       effective: (placement: string) => `Now: ${placement}`,
       placement: (placement: string) => `Device: ${placement}`,
-      gpuWait:
-        "You cannot install or run it yet: the adehq developers have not checked this engine on a GPU.",
       modelLabel: "Model",
+      updateFailed: "The new version did not start",
+      retryUpdate: "Try the new version",
+      readyToStart: "Ready to start",
+      updateNotStarted: "The update failed to start.",
+      previousRunning: (version: string) =>
+        `Previous version ${version} is running again.`,
+      pendingReadinessFailed:
+        "The engine did not start on this card. Free its memory and try again, or try another engine.",
       install_accelerated: "Install",
       install_cpu: "Install for the CPU",
       cancel: "Cancel install",
@@ -5007,6 +5038,19 @@ export const en = {
       },
       diskShortage: (need: string, available: string) =>
         `The install needs ${need} of free space. The disk has ${available}.`,
+      /** A card without a name in `devices` (local-engines.md 11.6). */
+      card: (id: string) => `card ${id}`,
+      gpuMemoryShortage: (memory: {
+        card: string;
+        required: string;
+        available: string;
+        total: string;
+        estimate: boolean;
+        aboveTotal: boolean;
+      }) =>
+        `Could not start: ${memory.card} needs ${memory.estimate ? "about " : ""}${memory.required} free, the reserve included, and ${memory.available} of ${memory.total} is free. ${memory.aboveTotal ? "Choose a smaller model." : "Close the programs that use it or choose a smaller model."}`,
+      gpuMemoryUnknown: (card: string) =>
+        `Could not read the free memory of ${card}, so the model does not start on it.`,
     },
     runtimeName: "Ollama",
     external: "External Ollama",
@@ -5274,6 +5318,10 @@ export const en = {
       scrollHint: "Scroll the table right to see the remaining accounts.",
       legend:
         "Counted tokens and API list-price equivalents. Select a column title to sort projects.",
+    },
+    local: {
+      title: "Local models",
+      costNotCounted: "Cost is not counted",
     },
     taskKindSpend: {
       title: "Task kinds",

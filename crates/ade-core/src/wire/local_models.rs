@@ -17,7 +17,7 @@ pub enum Action {
     Llama {
         command: LlamaCommand,
     },
-    /// Refused with `unsupported` until the adapter of that engine exists (local-engines.md 4).
+    /// Answered in the order of local-engines.md 11.2, through the engine's adapter.
     Engine {
         engine: ServingEngine,
         /// The row: Strata on Windows has a `hip` and a `cuda13` row.
@@ -250,6 +250,9 @@ pub struct View {
     /// local-engines.md 2.2. Older cores omit it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub devices: Vec<Device>,
+    /// local-engines.md 11.4. Older cores omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_kept_free: Option<GpuKeptFree>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub using_managed: bool,
     #[serde(
@@ -362,14 +365,60 @@ pub struct Engine {
     /// The running or last install of this row's build.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<crate::runtime_packages::InstallProgress>,
-    /// Why the last failed command of this row failed.
+    /// Why the last failed command of this row failed (local-engines.md 11.3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub failure: Option<crate::runtime_packages::Failure>,
+    pub failure: Option<EngineFailure>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition: Option<EngineTransition>,
     /// The catalogue name of the model that runs or starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The context in tokens that the running launch serves (local-engines.md 11.5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub served_context: Option<u32>,
+    /// The staged build failed to start in this core and Run skips it (local-engines.md 11.1).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub update_failed: bool,
+}
+
+/// A failure of the package store or the supervisor, or a memory refusal (local-engines.md 11.3).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum EngineFailure {
+    Runtime(crate::runtime_packages::Failure),
+    GpuMemory(GpuMemoryRefusal),
+}
+
+impl From<crate::runtime_packages::Failure> for EngineFailure {
+    fn from(failure: crate::runtime_packages::Failure) -> Self {
+        Self::Runtime(failure)
+    }
+}
+
+/// A card launch that core refuses for card memory (local-engines.md 5.1 and 11.3).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "code", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GpuMemoryRefusal {
+    /// The card that lacks the most; all three numbers are bytes.
+    GpuMemoryShortage {
+        device: String,
+        /// What has to be free on the card, with what is kept free at the start.
+        required: u64,
+        /// The words say "about" before `required` while this is true.
+        required_is_estimate: bool,
+        available: u64,
+        total: u64,
+    },
+    /// A chosen card without a reading (local-engines.md 2.2).
+    GpuMemoryUnknown { device: String },
+}
+
+/// What a card launch keeps free at the start, in bytes (local-engines.md 11.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GpuKeptFree {
+    pub with_screen_bytes: u64,
+    pub without_screen_bytes: u64,
 }
 
 /// The command in progress on a row, as for the managed runtime.
@@ -432,6 +481,9 @@ pub enum EngineCommand {
         model: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         placement: Option<Placement>,
+        /// Try the staged build that failed to start in this core again (local-engines.md 4).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        retry_failed: bool,
     },
     Stop,
     Rollback,

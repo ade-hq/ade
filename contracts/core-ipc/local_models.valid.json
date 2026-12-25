@@ -375,6 +375,54 @@
       }
     },
     {
+      "name": "Engine start that tries the failed new version again",
+      "ref": "local_models.schema.json#/$defs/action_request",
+      "message": {
+        "t": "req",
+        "id": 813,
+        "op": "local_models.action",
+        "args": {
+          "action": "engine",
+          "engine": "vllm",
+          "backend": "rocm",
+          "command": {
+            "kind": "start",
+            "model": "Gemma 4 12B",
+            "retry_failed": true
+          }
+        }
+      }
+    },
+    {
+      "name": "View with a failed new version that can be tried again",
+      "ref": "local_models.schema.json#/$defs/view",
+      "message": {
+        "runtime": "ollama",
+        "state": "unavailable",
+        "version": null,
+        "models": [],
+        "ram_available_bytes": null,
+        "vram_available_bytes": null,
+        "catalogue": [],
+        "job": null,
+        "problem": null,
+        "engines": [
+          {
+            "engine": "vllm",
+            "platform": "linux-x86_64",
+            "backend": "rocm",
+            "install": "installed",
+            "version": "0.14.1",
+            "process": "stopped",
+            "cpu_fallback": false,
+            "gpu": "verification_pending",
+            "refusal": null,
+            "update_failed": true
+          }
+        ]
+      }
+    },
+    {
       "name": "Engine install without arguments",
       "ref": "local_models.schema.json#/$defs/action",
       "message": {
@@ -463,6 +511,270 @@
         ],
         "job": null,
         "problem": null
+      }
+    },
+    {
+      "name": "Snapshot response with real engine rows, a card start refused for memory and the memory kept free at the start",
+      "ref": "local_models.schema.json#/$defs/get_response",
+      "message": {
+        "t": "res",
+        "id": 801,
+        "ok": true,
+        "ev": 200,
+        "result": {
+          "runtime": "ollama",
+          "state": "unavailable",
+          "version": null,
+          "models": [],
+          "catalogue": [],
+          "job": null,
+          "problem": null,
+          "ram_available_bytes": null,
+          "vram_available_bytes": null,
+          "engines": [
+            {
+              "engine": "vllm",
+              "platform": "linux-x86_64",
+              "backend": "rocm",
+              "install": "installed",
+              "version": "0.34.0+rocm100",
+              "process": "stopped",
+              "cpu_fallback": false,
+              "gpu": "verified",
+              "refusal": null,
+              "placement": {
+                "requested": {
+                  "devices": [
+                    "pci:0000:03:00.0"
+                  ],
+                  "tensor_parallel": 1
+                },
+                "effective": null,
+                "refusal": null
+              },
+              "failure": {
+                "code": "gpu_memory_shortage",
+                "device": "pci:0000:03:00.0",
+                "required": 15032385536,
+                "required_is_estimate": true,
+                "available": 12884901888,
+                "total": 17163091968
+              }
+            },
+            {
+              "engine": "strata",
+              "platform": "linux-x86_64",
+              "backend": "hip",
+              "install": "installed",
+              "version": "0.2.32",
+              "process": "stopped",
+              "cpu_fallback": false,
+              "gpu": "verification_pending",
+              "refusal": null
+            },
+            {
+              "engine": "llama_server",
+              "platform": "linux-x86_64",
+              "backend": "vulkan",
+              "install": "not_installed",
+              "version": null,
+              "process": "stopped",
+              "cpu_fallback": true,
+              "gpu": "verification_pending",
+              "refusal": null
+            },
+            {
+              "engine": "ollama",
+              "platform": "linux-x86_64",
+              "backend": "cpu",
+              "install": "installed",
+              "version": "0.40.22",
+              "process": "running",
+              "cpu_fallback": false,
+              "gpu": "none",
+              "refusal": null
+            }
+          ],
+          "gpu_kept_free": {
+            "with_screen_bytes": 4294967296,
+            "without_screen_bytes": 1073741824
+          }
+        }
+      }
+    },
+    {
+      "name": "View with a vLLM row that serves a shorter context than the model's own",
+      "ref": "local_models.schema.json#/$defs/view",
+      "message": {
+        "runtime": "ollama",
+        "state": "unavailable",
+        "version": null,
+        "models": [],
+        "catalogue": [],
+        "job": null,
+        "problem": null,
+        "ram_available_bytes": null,
+        "vram_available_bytes": null,
+        "engines": [
+          {
+            "engine": "vllm",
+            "platform": "linux-x86_64",
+            "backend": "rocm",
+            "install": "installed",
+            "version": "0.34.0+rocm100",
+            "process": "running",
+            "cpu_fallback": false,
+            "gpu": "verified",
+            "refusal": null,
+            "placement": {
+              "requested": {
+                "devices": [
+                  "pci:0000:03:00.0"
+                ],
+                "tensor_parallel": 1
+              },
+              "effective": null,
+              "refusal": null
+            },
+            "model": "Gemma 4 12B",
+            "served_context": 8192
+          }
+        ],
+        "gpu_kept_free": {
+          "with_screen_bytes": 2147483648,
+          "without_screen_bytes": 0
+        }
+      }
+    },
+    {
+      "name": "View with a card start refused because the card gives no memory reading",
+      "ref": "local_models.schema.json#/$defs/view",
+      "message": {
+        "runtime": "ollama",
+        "state": "unavailable",
+        "version": null,
+        "models": [],
+        "catalogue": [],
+        "job": null,
+        "problem": null,
+        "ram_available_bytes": null,
+        "vram_available_bytes": null,
+        "engines": [
+          {
+            "engine": "vllm",
+            "platform": "linux-x86_64",
+            "backend": "rocm",
+            "install": "installed",
+            "version": "0.34.0+rocm100",
+            "process": "stopped",
+            "cpu_fallback": false,
+            "gpu": "verified",
+            "refusal": null,
+            "placement": {
+              "requested": {
+                "devices": [
+                  "pci:0000:03:00.0"
+                ],
+                "tensor_parallel": 1
+              },
+              "effective": null,
+              "refusal": null
+            },
+            "failure": {
+              "code": "gpu_memory_unknown",
+              "device": "pci:0000:03:00.0"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "Engine install refused without a reviewed package",
+      "ref": "envelope.schema.json#/$defs/error_response_v1",
+      "message": {
+        "t": "res",
+        "id": 811,
+        "ev": 0,
+        "ok": false,
+        "error": {
+          "code": "unsupported",
+          "message": "This local engine cannot run here",
+          "retryable": false,
+          "admitted": false,
+          "details": {
+            "what": "local_engine",
+            "engine": "vllm",
+            "backend": "rocm",
+            "refusal": "no_package"
+          }
+        }
+      }
+    },
+    {
+      "name": "Engine start refused on a card the platform does not read",
+      "ref": "envelope.schema.json#/$defs/error_response_v1",
+      "message": {
+        "t": "res",
+        "id": 812,
+        "ev": 0,
+        "ok": false,
+        "error": {
+          "code": "invalid_argument",
+          "message": "The placement names a card that is not available",
+          "retryable": false,
+          "admitted": false,
+          "details": {
+            "pointer": "/command/placement",
+            "what": "placement",
+            "engine": "vllm",
+            "backend": "rocm",
+            "refusal": "unknown_device"
+          }
+        }
+      }
+    },
+    {
+      "name": "Engine start refused for a model without readable weights",
+      "ref": "envelope.schema.json#/$defs/error_response_v1",
+      "message": {
+        "t": "res",
+        "id": 813,
+        "ev": 0,
+        "ok": false,
+        "error": {
+          "code": "invalid_argument",
+          "message": "The model cannot be used by this engine",
+          "retryable": false,
+          "admitted": false,
+          "details": {
+            "pointer": "/command/model",
+            "what": "model",
+            "engine": "vllm",
+            "backend": "rocm"
+          }
+        }
+      }
+    },
+    {
+      "name": "Engine rollback refused for the model of the previous profile",
+      "ref": "envelope.schema.json#/$defs/error_response_v1",
+      "message": {
+        "t": "res",
+        "id": 814,
+        "ev": 0,
+        "ok": false,
+        "error": {
+          "code": "invalid_argument",
+          "message": "The model cannot be used by this engine",
+          "retryable": false,
+          "admitted": false,
+          "details": {
+            "pointer": "/command",
+            "what": "model",
+            "engine": "vllm",
+            "backend": "rocm"
+          }
+        }
       }
     }
   ]
