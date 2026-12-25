@@ -355,12 +355,38 @@ fn has_exited(bench: &mut Bench, tab: &Value) {
     });
 }
 
-/// Event: a worker hands its task in and a reviewer gives its verdict, each in a turn that then
-/// ends. The client reports no end of a turn to ADE, which reads it from the tab's own server
-/// (tasks.md 2.2), and stops each of them.
-#[test]
-#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
-fn a_worker_and_a_reviewer_stop_by_themselves_after_their_hand_ins() {
+/// The person allows the command that the agent's client asks about: at the tab with Enter, or with
+/// the button of ADE's page.
+fn allows(bench: &mut Bench, tab: &Value, at_the_tab: bool) {
+    let mut question = Value::Null;
+    bench.until("the client asks before the hand-in", |bench| {
+        let answer = bench.link.read("agent.question", question_args(tab));
+        question = answer["question"].clone();
+        !question.is_null()
+    });
+    assert_eq!(question["tool"], "shell", "{question}");
+    if !at_the_tab {
+        let args = press_args(tab, &question["id"], "once");
+        bench.link.call("agent.answer", args, None);
+        return;
+    }
+    let mut row = Value::Null;
+    bench.until("the client shows its question", |bench| {
+        let tabs = bench.link.read("terminal.list", json!({}));
+        let rows = tabs["terminals"].as_array().unwrap();
+        row = rows.iter().find(|row| row["id"] == *tab).unwrap().clone();
+        let screen = screen(&bench.core.platform, &row);
+        screen
+            .iter()
+            .any(|line| line.contains("Permission required"))
+    });
+    type_into(&bench.core.platform, &row, "\r");
+}
+
+/// A worker hands its task in and a reviewer gives its verdict, each in a turn that then ends. The
+/// client reports no end of a turn to ADE, which reads it from the tab's own server (tasks.md 2.2),
+/// and stops each of them. `asked`: the client asks the person before it runs the hand-in command.
+fn hands_in_twice(asked: bool) {
     let runs =
         |prompt: &str, command: &str| calls(prompt, "shell", json!({"command": command}), FEW);
     let mut bench = Bench::start(vec![
@@ -376,6 +402,12 @@ fn a_worker_and_a_reviewer_stop_by_themselves_after_their_hand_ins() {
         ),
         says("BRAVO", "reviewed", FEW),
     ]);
+    if asked {
+        bench.settings(|settings| {
+            settings["permissions"] =
+                json!([{"action": "shell", "resource": "*", "effect": "ask"}]);
+        });
+    }
     let project = bench.project("one");
     bench.becomes_a_team(&project);
     fs::write(project.path.join("note.txt"), "A note.\n").unwrap();
@@ -393,6 +425,9 @@ fn a_worker_and_a_reviewer_stop_by_themselves_after_their_hand_ins() {
 
     let who = ("worker", "work", "ALPHA");
     let tab = starts_with(&bench, &mut owner, &project, who, &task["id"]);
+    if asked {
+        allows(&mut bench, &tab, true);
+    }
     has_exited(&mut bench, &tab);
     // The hand-in stands, and the turn that made it was not cut off.
     let args = json!({"task": {"task_id": task["id"]}});
@@ -404,6 +439,9 @@ fn a_worker_and_a_reviewer_stop_by_themselves_after_their_hand_ins() {
 
     let who = ("reviewer", "review", "BRAVO");
     let tab = starts_with(&bench, &mut owner, &project, who, &task["id"]);
+    if asked {
+        allows(&mut bench, &tab, false);
+    }
     has_exited(&mut bench, &tab);
     let args = json!({"task": {"task_id": task["id"]}});
     let read = asks(&mut owner, "task.get", args, false);
@@ -416,4 +454,19 @@ fn a_worker_and_a_reviewer_stop_by_themselves_after_their_hand_ins() {
         "{read}"
     );
     assert_eq!(bench.requests("BRAVO").len(), 2);
+}
+
+/// Event: a worker and a reviewer hand in without a question to the person.
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn a_worker_and_a_reviewer_stop_by_themselves_after_their_hand_ins() {
+    hands_in_twice(false);
+}
+
+/// Event: with permissions set to ask, the person allows the hand-in command itself. That answer is
+/// from before the acceptance, so both stop all the same.
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn an_agent_whose_hand_in_command_the_person_allowed_stops_by_itself() {
+    hands_in_twice(true);
 }
