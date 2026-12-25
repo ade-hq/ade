@@ -184,20 +184,24 @@ export function holderMark(
   return words ? { words, tone: "warn" } : null;
 }
 
-/** Goes on by the minute while the words of a silent agent stand. */
+/** Goes on by the minute while words that count minutes stand. */
+export function createMinuteClock(counts: () => boolean): () => number {
+  const [now, setNow] = createSignal(Date.now());
+  createEffect(counts, (counting) => {
+    setNow(Date.now());
+    if (!counting) return;
+    const timer = setInterval(() => setNow(Date.now()), minute);
+    return () => clearInterval(timer);
+  });
+  return now;
+}
+
+/** The same for the words of a silent agent. */
 export function createStopClock(
   why: () => HolderStop | null | undefined,
   warning?: () => HolderWarning | null | undefined,
 ): () => number {
-  const [now, setNow] = createSignal(Date.now());
-  createEffect(
+  return createMinuteClock(
     () => silent(why()) || warning?.()?.kind === "silent",
-    (counts) => {
-      setNow(Date.now());
-      if (!counts) return;
-      const timer = setInterval(() => setNow(Date.now()), minute);
-      return () => clearInterval(timer);
-    },
   );
-  return now;
 }

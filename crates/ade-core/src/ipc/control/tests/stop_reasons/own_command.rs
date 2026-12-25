@@ -87,6 +87,33 @@ async fn a_reap_by_name_waits_an_hour_for_a_command_and_says_so() {
     assert!(removed(&core, &worker));
 }
 
+/// Event: a worker left a development server running hours ago. The tab says so to the person for as
+/// long as it runs (tasks.md 9.2), and the core does not take it for work.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_of_hours_ago_is_still_shown_and_keeps_no_role() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::of(&core).await;
+    let worker = team.worker(&core, "worker").await;
+    worker.begins(&core, "Start the server");
+    leaves(&core, &worker, "npm run dev");
+    let since = now() - 5 * 60 * MINUTE;
+    let started = "UPDATE generations
+        SET launch = json_set(launch, '$.adapter.turn.named.tasks[0].since', ?2)
+        WHERE terminal_id = ?1";
+    let started = core
+        .db()
+        .execute(started, params![worker.terminal(), since]);
+    assert_eq!(started.unwrap(), 1);
+    rests(&core, &mut team, &worker).await;
+    let list = team.owner.req("terminal.list", json!({})).await;
+    let tabs = ok(&list)["terminals"].as_array().unwrap();
+    let tab = tabs.iter().find(|tab| tab["id"] == worker.terminal());
+    let shown = json!({"kind": "command", "since": timestamp(since)});
+    assert_eq!(tab.unwrap()["background"], shown);
+    let answer = reaped(&mut team, &worker, false).await;
+    assert_eq!(answer["reaped"][0]["key"], "worker", "{answer}");
+}
+
 /// Its own wait for the team's mail stands open all the time.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reap_by_name_does_not_wait_for_the_wait_for_mail() {

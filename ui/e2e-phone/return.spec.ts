@@ -254,3 +254,63 @@ test("a socket closed while the page was hidden leaves one working connection", 
   );
   await expect.poll(() => open.length, { timeout: 20_000 }).toBe(1);
 });
+
+/** Presses the tab with the mouse, moves the tabs down, releases, and says how many clicks it got. */
+async function pressMoved(page: Page, name: string) {
+  const tab = page.getByRole("tab", { name, exact: true });
+  await tab.scrollIntoViewIfNeeded();
+  const clicks = await tab.evaluateHandle((element) => {
+    const counted = { clicks: 0 };
+    element.addEventListener("click", () => (counted.clicks += 1));
+    return counted;
+  });
+  const box = await tab.boundingBox();
+  if (!box) throw new Error("Nothing to press");
+  const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.down();
+  const under = await tab.evaluate((element, { x, y }) => {
+    const row = element.closest<HTMLElement>(".project-tabs-frame")!;
+    row.style.marginBlockStart = "80px";
+    return element.contains(document.elementFromPoint(x, y));
+  }, at);
+  expect(under, "the tab is under the pointer still").toBe(false);
+  await page.mouse.up();
+  await expect(tab).toHaveAttribute("aria-selected", "true");
+  await tab.evaluate((element) => {
+    const row = element.closest<HTMLElement>(".project-tabs-frame")!;
+    row.style.marginBlockStart = "";
+  });
+  return clicks.evaluate((counted) => counted.clicks);
+}
+
+// ADE-765: this page starts the app from an entry of its own (ui/src/phone/app.tsx).
+test("a press counts once when the page moves under it, also after the app is mounted again", async ({
+  page,
+  request,
+}) => {
+  await phone(page, request, 100);
+  expect(await pressMoved(page, "Terminals")).toBe(1);
+
+  // The address of the same computer, opened in this page: no reload.
+  const workspace = page.locator(".workspace");
+  await workspace.evaluate((element) => (element.dataset.first = ""));
+  await page.evaluate(() => {
+    Reflect.set(globalThis, "phoneSamePage", true);
+    const saved = JSON.parse(localStorage.getItem("ade.remote.core.v1")!) as {
+      endpoint: string;
+      relay: string;
+    };
+    location.hash = new URLSearchParams({
+      v: "1",
+      n: saved.endpoint,
+      r: saved.relay,
+    }).toString();
+  });
+  await expect(page.locator(".workspace[data-first]")).toHaveCount(0);
+  await expect(workspace).toBeVisible({ timeout: 40_000 });
+  expect(
+    await page.evaluate(() => Reflect.has(globalThis, "phoneSamePage")),
+  ).toBe(true);
+  expect(await pressMoved(page, "Worktree")).toBe(1);
+});

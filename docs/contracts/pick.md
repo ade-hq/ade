@@ -260,7 +260,13 @@ third one.
   chance. ADE tries again after 1, 5 and 15 minutes, and then every 15 minutes, as long as the
   account's reading proves the reset. A new session there replaces a running one only when this
   session cannot be carried at all: the client cannot resume it, or the account holds another history
-  under its id.
+  under its id. The new session is checked in the same way while the agent still runs, and a refusal
+  that can pass keeps the chance and is tried again at the same times.
+- An account of another client can only take a new session, and the agent's conversation stays behind.
+  So an agent with a task in its hands stays where it runs and keeps its one chance: a task given to it
+  for work or for review, until that task is closed or taken from it. One that it has handed in counts
+  as long as it is open, since the review can send it back. The task of a lead or a planner does not
+  count, so such an agent goes back once, when it is idle.
 - When neither pair belongs to that client, the agent stays. Event: it worked in Codex for a while, a
   second Claude account brought its own model back, and then the Codex account resets.
 - Only an agent that ran on that account without a model goes back by the table then.

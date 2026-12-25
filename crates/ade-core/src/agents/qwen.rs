@@ -834,6 +834,7 @@ fn named_work(body: &JsonObject, at: i64) -> Named {
                 kind: TaskKind::Subagent,
                 since: at,
                 listens: false,
+                awaits_more: false,
             })
             .collect(),
         wake_ups: list("crons")

@@ -754,6 +754,15 @@ impl Manager {
                         })
                 }))
         };
+        // Another client gets a new session, so the agent would lose the conversation that it still
+        // needs for its task.
+        let keeps_task = |db: &Store, role: &str, source: &str| -> Result<bool> {
+            let there = db.account(source).map_err(store_failure)?;
+            Ok(
+                there.is_some_and(|there| there.account.client != checked.client)
+                    && db.task_in_hand(role).map_err(store_failure)?,
+            )
+        };
         let (project, source, generation, revision, reset, window, proved) = {
             let db = store.lock().expect("store poisoned");
             if let Some(origin) = origin
@@ -838,6 +847,9 @@ impl Manager {
             else {
                 return Ok(());
             };
+            if keeps_task(&db, &role, &source)? {
+                return Ok(());
+            }
             let proved = reset_proved(&db, &source, reset, &window)?;
             (
                 target.project,
@@ -895,7 +907,9 @@ impl Manager {
             }
             let role = super::roles::live_role(&db, &adapter.binding.role_id)?;
             let left = (source.as_str(), generation);
-            if super::managed_plan::failback_waits(&db, &plan, &role, account, left)? {
+            if keeps_task(&db, &role.id, &source)?
+                || super::managed_plan::failback_waits(&db, &plan, &role, account, left)?
+            {
                 return Ok(());
             }
             // Consume before ranking or launching. The original reset and
@@ -930,11 +944,15 @@ impl Manager {
     /// does not answer. The return stays due and is tried again (pick.md, "Failback").
     pub(super) fn return_later(
         &self,
+        service: &Service,
         store: &SharedStore,
         session: &Session,
         (generation, account): (u64, &str),
-        left: u64,
-        revision: crate::store::account_plan::AccountPlanRevision,
+        (left, revision, cause): (
+            u64,
+            crate::store::account_plan::AccountPlanRevision,
+            &Failure,
+        ),
     ) -> Result<()> {
         let Some(process) = session
             .running()
@@ -949,6 +967,14 @@ impl Manager {
             returns.refused += 1;
             returns.next
         };
+        let skip = cause.details.get("skipped").map(|skip| &skip["reason"]);
+        let tag = json!({
+            "terminal_id": session.id,
+            "code": cause.code,
+            "reason": skip.or_else(|| cause.details.get("reason")),
+        });
+        let stage = Stage::Core("account.return_refused");
+        service.platform.trace.emit(&tag.to_string(), None, stage);
         store
             .lock()
             .expect("store poisoned")

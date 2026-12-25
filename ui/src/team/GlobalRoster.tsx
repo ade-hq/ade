@@ -61,6 +61,7 @@ import type {
 import { createPress, type Hold } from "../shell/press";
 import { followInApp } from "../shell/section-list";
 import { strings } from "../strings";
+import { createMinuteClock } from "./stop";
 import {
   ProjectWithoutRoles,
   RosterOperation,
@@ -328,6 +329,7 @@ function CoreTabRow(props: {
 }) {
   const agent = () => props.terminal.agent!;
   const control = useRoleControl(() => agent().role_id);
+  const now = createMinuteClock(() => Boolean(props.terminal.background));
   const { bound, account } = createRoleAccount(
     props.controls,
     () => props.terminal,
@@ -347,7 +349,7 @@ function CoreTabRow(props: {
         modelId={agent().model ?? null}
         account={account() ?? text.noAccount}
         accountMissing={!bound()}
-        state={roleStateLabel(props.terminal, recovery())}
+        state={roleStateLabel(props.terminal, recovery(), now())}
         unreadMail={props.terminal.unread_mail}
         unreadMailCount={props.terminal.unread_mail_count}
         terminal={props.terminal}

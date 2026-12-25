@@ -1840,6 +1840,7 @@ export type Common_Terminal = {
   unread_mail_count?: number;
   deaf?: true;
   gate_waits_until?: Common_Timestamp;
+  background?: Common_Background;
   accounts?: Common_AccountBinding[];
   agent?: Common_AdapterBinding;
   hand_session?: {
@@ -4315,6 +4316,11 @@ export type Common_Exit = {
   reason: Common_EndReason;
   forced: boolean;
   at: Common_Timestamp;
+};
+
+export type Common_Background = {
+  kind: "command" | "unknown";
+  since: Common_Timestamp;
 };
 
 export type Common_AccountBinding = {

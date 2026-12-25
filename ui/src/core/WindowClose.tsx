@@ -18,6 +18,8 @@ export type ClosePrompt =
   | { state: "restoring" }
   | {
       state: "failed";
+      /** The core refused before it stopped anything and says that agents run. */
+      agentsRunning?: boolean;
       failures: readonly {
         title: string;
         interrupted: boolean;
@@ -157,7 +159,11 @@ export function WindowCloseDialog(props: {
             ) : prompt.state === "failed" ? (
               <>
                 <p role="alert">
-                  {prompt.failures.length ? text.couldNotStop : text.stopFailed}
+                  {prompt.agentsRunning
+                    ? text.agentsRunning
+                    : prompt.failures.length
+                      ? text.couldNotStop
+                      : text.stopFailed}
                 </p>
                 <Show when={prompt.failures.length}>
                   <ul>
@@ -180,10 +186,12 @@ export function WindowCloseDialog(props: {
                 </Show>
                 <div class="core-form-actions">
                   <button type="button" class="primary" onClick={props.cancel}>
-                    {text.leaveWorking}
+                    {prompt.agentsRunning ? text.keepOpen : text.leaveWorking}
                   </button>
                   <button type="button" onClick={props.closeAnyway}>
-                    {text.closeAnyway}
+                    {prompt.agentsRunning
+                      ? text.closeLeavingAgents
+                      : text.closeAnyway}
                   </button>
                 </div>
               </>

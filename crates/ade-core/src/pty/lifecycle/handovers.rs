@@ -3,10 +3,12 @@
 use std::io::Write;
 
 use crate::{
+    accounts::moves::{BillingCheck, skipped},
     handover::{self, NOTE_LIMIT, PackPaths, Snapshot},
     store::{
         HandoverAccount, HandoverRecord, HandoverRequestRecord, PreparedLaunch, ProjectRecord,
     },
+    wire::accounts::{LimitVerdict, MoveSkipReason},
     wire::agents::{
         AdapterHandoverAction as Action, AdapterHandoverFailure, AdapterHandoverKind,
         AdapterHandoverNote as Note, AdapterHandoverNoteMode, AdapterHandoverNoteReason as Reason,
@@ -299,6 +301,7 @@ struct Flow<'a> {
     pick: Option<Arc<managed_plan::Pick>>,
     recovery: Option<roles::recovery::Admission>,
     source_stop: Option<crate::wire::accounts::AccountGateStop>,
+    _replacing: Option<crate::pty::Replacing>,
     row: HandoverRecord,
 }
 
@@ -312,11 +315,109 @@ pub(super) struct ManagedHandover<'a> {
     pub recovery_op_id: Option<&'a str>,
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum ManagedSource {
     Prompt(super::moves::PromptKey),
     Idle(Option<i64>),
     Gate,
     Ended,
+}
+
+impl ManagedSource {
+    /// Whether the agent still stands, and is stopped only for this. A gate has ended it already.
+    fn stands(self) -> bool {
+        matches!(self, Self::Prompt(_) | Self::Idle(_))
+    }
+}
+
+/// Whether a refusal can pass by itself, so that the same is worth another try later. Nothing has
+/// been recorded or stopped, and it is neither the conversation nor the project's Git.
+pub(super) fn may_pass(cause: &Failure) -> bool {
+    !cause.admitted
+        && cause.code != ErrorCode::MoveNotSupported
+        && cause.details.get("reason") != Some(&json!("pack_not_ignored"))
+}
+
+/// What the plan hands over. The caller holds the project's role operations and its repository.
+fn outgoing(
+    service: &Service,
+    store: &Store,
+    project: &str,
+    args: &ManagedHandover<'_>,
+) -> Result<(AdapterRole, TerminalRecord, Location, Snapshot)> {
+    let role = live_role(store, args.role_id)?;
+    refuse(store, &role.id)?;
+    let terminal = role_terminal(store, &role)?;
+    expect_generation(terminal.generation, Some(args.generation))?;
+    let location = role_location(service, store, project, &role_cwd(&terminal))?;
+    let selected = &args.pick.selected;
+    let effort: Option<String> = selected.launch_effort.map(|effort| effort.name().into());
+    let target = AdapterHandoverTarget {
+        client: Some(selected.tuple.client),
+        account_id: Some(selected.account_id.clone()),
+        model: Some(selected.tuple.model.clone()),
+        effort: effort.clone(),
+        session: AdapterSessionMode::New,
+    };
+    let mut snapshot = Snapshot::read(store, &role.id, &target, None)?;
+    snapshot.to.effort = effort;
+    Ok((role, terminal, location, snapshot))
+}
+
+/// The record of a handover that nobody asked for, as it begins.
+fn unattended_record(
+    args: &ManagedHandover<'_>,
+    id: Uuid,
+    terminal: &str,
+    snapshot: Snapshot,
+    pack_dir: String,
+) -> HandoverRecord {
+    let kind = if snapshot.from.client == snapshot.to.client {
+        AdapterHandoverKind::FreshSession
+    } else {
+        AdapterHandoverKind::OtherClient
+    };
+    let request = HandoverRequestRecord {
+        explicit_account: true,
+        account_from: Some(HandoverAccount::Plan),
+        ..HandoverRequestRecord::new(
+            snapshot.from,
+            snapshot.to,
+            &AdapterHandoverRequest {
+                note: Some(AdapterHandoverNoteMode::Skip),
+                owner_note: None,
+                note_timeout_ms: None,
+                confirm: Some(false),
+            },
+            false,
+        )
+    };
+    let at = now();
+    HandoverRecord {
+        id: id.to_string(),
+        role_id: args.role_id.into(),
+        terminal_id: terminal.into(),
+        op_id: args
+            .recovery_op_id
+            .map_or_else(|| id.to_string(), str::to_owned),
+        confirm_op_id: None,
+        kind,
+        from_generation: args.generation,
+        to_generation: None,
+        phase: Phase::Stopping,
+        phase_started_at: at,
+        deadline_at: None,
+        request,
+        note: note(NoteState::Skipped, Some(Reason::NotRequested), None),
+        parts: Vec::new(),
+        pack_dir,
+        pack_sha256: None,
+        pack_bytes: None,
+        pack_kept: false,
+        failure: None,
+        created_at: at,
+        ended_at: None,
+    }
 }
 
 impl Manager {
@@ -329,31 +430,15 @@ impl Manager {
         let project = role_project(store, args.role_id)?;
         let operations = self.project_role_operations(&project);
         let id = Uuid::now_v7();
+        if args.source.stands() {
+            self.check_successor(service, store, &args, (&project, id))?;
+        }
         let mut flow = {
             let _order = operations.lock().expect("role operations poisoned");
             let _turn = repository_turn(service, store, &project)?;
-            let (terminal, location, snapshot) = {
+            let (_, terminal, location, snapshot) = {
                 let db = store.lock().expect("store poisoned");
-                let role = live_role(&db, args.role_id)?;
-                refuse(&db, &role.id)?;
-                let terminal = role_terminal(&db, &role)?;
-                expect_generation(terminal.generation, Some(args.generation))?;
-                let location = role_location(service, &db, &project, &role_cwd(&terminal))?;
-                let selected = &args.pick.selected;
-                let mut snapshot = Snapshot::read(
-                    &db,
-                    &role.id,
-                    &AdapterHandoverTarget {
-                        client: Some(selected.tuple.client),
-                        account_id: Some(selected.account_id.clone()),
-                        model: Some(selected.tuple.model.clone()),
-                        effort: selected.launch_effort.map(|effort| effort.name().into()),
-                        session: AdapterSessionMode::New,
-                    },
-                    None,
-                )?;
-                snapshot.to.effort = selected.launch_effort.map(|effort| effort.name().into());
-                (terminal, location, snapshot)
+                outgoing(service, &db, &project, &args)?
             };
             let deadline = Instant::now() + service.handover_build;
             if !has_conversation(&snapshot.pack(service, id, None, None, false, deadline)) {
@@ -438,52 +523,7 @@ impl Manager {
                 (ManagedSource::Ended, None) => check_respawn(&current, args.generation)?,
                 _ => return Err(stale()),
             }
-            let kind = if snapshot.from.client == snapshot.to.client {
-                AdapterHandoverKind::FreshSession
-            } else {
-                AdapterHandoverKind::OtherClient
-            };
-            let request = HandoverRequestRecord {
-                explicit_account: true,
-                account_from: Some(HandoverAccount::Plan),
-                ..HandoverRequestRecord::new(
-                    snapshot.from,
-                    snapshot.to,
-                    &AdapterHandoverRequest {
-                        note: Some(AdapterHandoverNoteMode::Skip),
-                        owner_note: None,
-                        note_timeout_ms: None,
-                        confirm: Some(false),
-                    },
-                    false,
-                )
-            };
-            let at = now();
-            let row = HandoverRecord {
-                id: id.to_string(),
-                role_id: args.role_id.into(),
-                terminal_id: terminal.id,
-                op_id: args
-                    .recovery_op_id
-                    .map_or_else(|| id.to_string(), str::to_owned),
-                confirm_op_id: None,
-                kind,
-                from_generation: args.generation,
-                to_generation: None,
-                phase: Phase::Stopping,
-                phase_started_at: at,
-                deadline_at: None,
-                request,
-                note: note(NoteState::Skipped, Some(Reason::NotRequested), None),
-                parts: Vec::new(),
-                pack_dir,
-                pack_sha256: None,
-                pack_bytes: None,
-                pack_kept: false,
-                failure: None,
-                created_at: at,
-                ended_at: None,
-            };
+            let row = unattended_record(&args, id, &terminal.id, snapshot, pack_dir);
             let flow = Flow {
                 service,
                 store,
@@ -497,6 +537,7 @@ impl Manager {
                 pick: Some(args.pick),
                 recovery: args.recovery,
                 source_stop,
+                _replacing: None,
                 row,
             };
             let decision = (flow.pick.as_ref())
@@ -528,6 +569,58 @@ impl Manager {
             flow.build(false, false)
         })();
         flow.finish(result)
+    }
+
+    /// Whatever can refuse the new agent's start is asked while the old one still stands: the
+    /// sign-in of the account, its room, who pays and the launch itself. A client can take a
+    /// quarter of a minute to answer, so nothing is held meanwhile. `managed_handover` then looks
+    /// at the agent, its input and the plan once more before it stops anything.
+    fn check_successor(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        args: &ManagedHandover<'_>,
+        (project, id): (&str, Uuid),
+    ) -> Result<()> {
+        let (role, terminal, location, record, row) = {
+            let operations = self.project_role_operations(project);
+            let _order = operations.lock().expect("role operations poisoned");
+            let _turn = repository_turn(service, store, project)?;
+            let db = store.lock().expect("store poisoned");
+            let (role, terminal, location, snapshot) = outgoing(service, &db, project, args)?;
+            let row = unattended_record(args, id, &terminal.id, snapshot, String::new());
+            let record = role_project_record(&db, project)?;
+            (role, terminal, location, record, row)
+        };
+        #[cfg(test)]
+        self.pass_gate(args.role_id);
+        let pick = &args.pick;
+        let account = || {
+            let db = store.lock().expect("store poisoned");
+            pick.recheck(service, &db, None).map_err(|cause| {
+                // The tab shows why the account was left out, and its reading tells that best.
+                let row = db.account(&pick.selected.account_id).ok().flatten();
+                let full =
+                    row.is_some_and(|row| service.target_verdict(&row) == LimitVerdict::Full);
+                if full && !managed_plan::held_since_choice(&cause) {
+                    skipped(&pick.selected.account_id, MoveSkipReason::ReadingFull)
+                } else {
+                    cause
+                }
+            })
+        };
+        // The choice itself has just asked Codex, and it asks for the room of every client.
+        let client = pick.selected.tuple.client;
+        if client == crate::wire::agents::AccountClient::ClaudeCode {
+            let env = super::moves::billing_environment(service, client)?;
+            let billing = BillingCheck {
+                env: &env,
+                codex_openai_thread: false,
+            };
+            service.check_new_session(&account()?, location.cwd.as_path(), billing)?;
+        }
+        let mut launch = plan_successor(service, role, terminal, location, &record, &row)?;
+        pick.pin(service, &account()?, &mut launch.plan)
     }
 
     pub(super) fn relaunch_handover(
@@ -712,6 +805,7 @@ impl Manager {
                 pick: picked,
                 recovery: None,
                 source_stop: None,
+                _replacing: None,
                 row,
             };
             flow.publish(&db)?;
@@ -822,6 +916,7 @@ impl Manager {
                 pick: None,
                 recovery: None,
                 source_stop: None,
+                _replacing: None,
                 row,
             };
             flow.publish(&db)?;
@@ -1140,6 +1235,7 @@ impl Flow<'_> {
                 }
             }
         }
+        self._replacing = self.session.replace_running(self.store);
         self.service.pty.stop_role_process(
             self.service,
             self.store,

@@ -157,11 +157,12 @@ function ProjectLine(props: { project: Project }) {
         >
           {(current) => {
             const label = () => {
-              const { state, firstMessage, waits } = current();
+              const { state, firstMessage, background, waits } = current();
               if (waits) return cardText.waits[waits];
               const back = again();
               if (back) return back;
               if (firstMessage) return cardText.firstMessage;
+              if (background) return cardText.background[background];
               if (state !== "standalone") return cardText.agentState[state];
               return singleAgentMode(props.project, Boolean(core))
                 ? strings.team.global.handStarted.toLocaleLowerCase(

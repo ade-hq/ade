@@ -62,6 +62,16 @@ wire_enum!(RestartObstacle {
     Refused
 });
 
+wire_enum!(BackgroundKind { Command, Unknown });
+
+/// Work of the agent's own that its client named at the end of the turn (tasks.md 9.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Background {
+    pub kind: BackgroundKind,
+    /// When the client first named it. It may have begun earlier.
+    pub since: Timestamp,
+}
+
 /// What a role's tab waits for the person with (docs/contracts/waiting.md).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Waits {
@@ -150,6 +160,9 @@ pub struct Terminal {
     /// time at the latest (accounts.md 4.4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate_waits_until: Option<Timestamp>,
+    /// The turn is over, and the agent waits for work of its own and not for the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<Background>,
 }
 
 /// Adapter state paired with the mode of this particular generation.
@@ -208,6 +221,7 @@ impl Terminal {
             self.unread_mail = false;
             self.unread_mail_count = None;
             self.deaf = false;
+            self.background = None;
         }
         if !agents || !window_close {
             self.restore_limit = None;
