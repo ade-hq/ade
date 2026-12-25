@@ -215,6 +215,15 @@ for (const [runId, macOSId] of [
       attempt,
     );
 
+  test(`run ${runId}: retry when the plan skipped the phone jobs`, () => {
+    for (const engine of ["Chromium", "WebKit", "${{ matrix.name }}"]) {
+      const name = `Build phone wasm and run phone e2e (${engine})`;
+      assert.equal(skippedBrowser(name), macOS, name);
+    }
+    const unknown = "Build phone wasm and run phone e2e (Firefox)";
+    assert.equal(skippedBrowser(unknown), undefined, unknown);
+  });
+
   test(`run ${runId}: retry when the plan skipped any browser shard`, () => {
     for (const [engine, shards] of [
       ["WebKit", ["1/6", "2/6", "3/6", "4/6", "5/6", "6/6"]],
