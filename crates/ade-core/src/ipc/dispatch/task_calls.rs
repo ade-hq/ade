@@ -752,7 +752,7 @@ impl Service {
             id: outgoing.mail.id.clone(),
         });
         let mut changes = vec![Change::PutMail(&outgoing.mail)];
-        changes.extend(outgoing.answered.as_ref().map(Change::PutAnswered));
+        changes.extend(outgoing.answered.as_ref().map(Change::PutPlainNotice));
         // Admission takes the fence and holds it through the commit.
         let result = self.complete_journal(store, receipt, object(outgoing.result), &changes)?;
         mail::sent(self, store, &outgoing.mail);

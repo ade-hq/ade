@@ -8211,7 +8211,8 @@ export type Common_TaskWorkerEnded = {
     | "turn_failed"
     | "refused"
     | "gate_stop"
-    | "account_removed";
+    | "account_removed"
+    | "stopped_by_person";
   evidence:
     | "confirmed_idle"
     | "turn_report"
@@ -8226,6 +8227,7 @@ export type Common_TaskWorkerEnded = {
   gate?: "ceiling" | "project_share" | "five_hour_share" | "overflow_maximum";
   goes_on?: boolean;
   wait_over?: boolean;
+  at_limit?: boolean;
   error?: string;
 };
 
@@ -8290,6 +8292,7 @@ export type Common_TaskNotice = {
     | "verdict"
     | "withdrawn"
     | "worker_stopped"
+    | "worker_started"
     | "worker_warning"
     | "unanswered"
     | "unread"

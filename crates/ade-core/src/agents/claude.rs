@@ -234,6 +234,9 @@ pub struct Generation {
     /// stops at the end of a turn have a gate, in `binding.gate_stop`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) removed_from_plan: bool,
+    /// A person stopped this generation while it ran or was on its way to another account.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) stopped_by_person: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) compaction_hooks: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -383,6 +386,7 @@ impl Generation {
             generation,
             failback_plan: None,
             removed_from_plan: false,
+            stopped_by_person: false,
             confirmation: None,
             compaction_hooks: false,
             compaction_observed_at: None,

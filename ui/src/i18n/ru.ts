@@ -2923,6 +2923,8 @@ export const ru: typeof en = {
       goesOnAfter: (bound: string, time: string | null) =>
         `${bound}, продолжит сам после ${time ?? "сброса"}`,
       accountRemoved: "аккаунт убран из плана проекта",
+      byPerson: "остановлен вами",
+      byPersonAtLimit: "остановлен вами, лимит был исчерпан",
       resumedIdle: "сессия возобновлена, но агент не продолжил",
       startUnconfirmed: "запуск не подтверждён",
       signedOut: "нужно снова войти в аккаунт",
