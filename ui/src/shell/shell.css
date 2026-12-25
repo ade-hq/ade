@@ -119,8 +119,9 @@ button.primary .icon {
   display: none;
 }
 
-/* Why there is no core takes a row of its own below the whole first one. */
-.topbar-demo:has([data-core="failed"]) {
+/* Why there is no core takes a row of its own below the whole first one, and so
+   does the line that another window has the connection. */
+.topbar-demo:has([data-core="failed"], [data-core="elsewhere"]) {
   order: 2;
   flex-basis: 100%;
 }

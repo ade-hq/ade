@@ -847,7 +847,7 @@ export function RoleTabHeader(props: {
     if (props.terminal.state === "exited") return runningLine("none");
   };
   const busyWith = () =>
-    !props.controls.client()
+    !props.controls.client() || props.controls.elsewhere()
       ? "disconnected"
       : props.controls.busy()
         ? "busy"

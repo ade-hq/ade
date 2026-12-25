@@ -25,7 +25,7 @@ import { MoreMenu } from "../shell/MoreMenu";
 import { ChevronDown, PlusIcon } from "../shell/icons";
 import { createReplaceDraft } from "./start-draft";
 import { submittedAt } from "../terminal/submitted";
-import { awaitsFirstMessage } from "../data/projects-source";
+import { awaitsFirstMessage, takesOver } from "../data/projects-source";
 import { strings } from "../strings";
 import {
   agentClients,
@@ -49,6 +49,7 @@ import {
 import { useRoleAccountPlan } from "../accounts/AccountPlanStatus";
 import { DialoguePane, type DialogueBlock } from "../dialogue/DialoguePane";
 import { ManagedComposer } from "../dialogue/ManagedComposer";
+import { PreviousMessages } from "../dialogue/PreviousMessages";
 import { createWide } from "../dialogue/wide";
 import { TerminalSessionDialog } from "./PastSessions";
 import {
@@ -340,7 +341,12 @@ export function createProjectTerminals(
       list[0]
     );
   });
-  const busy = () => !client() || action.running();
+  /**
+   * Another window has the connection (ADE-748): nothing that acts is offered.
+   * What was read last stays, so `client` alone does not say it.
+   */
+  const elsewhere = () => takesOver(core.connection()) !== null;
+  const busy = () => !client() || elsewhere() || action.running();
   const roleTab = () => terminals().find((item) => item.agent);
   const roleAvailable = () =>
     client()?.welcome.features.includes("agents") ?? false;
@@ -847,6 +853,7 @@ export function createProjectTerminals(
       setAccountAsked(roleId);
     },
     busy,
+    elsewhere,
     client,
     terminal,
     terminals,
@@ -1031,6 +1038,11 @@ export function ProjectTerminals(props: {
     },
   );
   const { action, busy, terminal, terminals, client } = props.controls;
+  /** Why nothing can be pressed: an operation under way, or no connection. */
+  const busyReason = () =>
+    client() && !props.controls.elsewhere()
+      ? text.role.busy
+      : text.role.disconnected;
   const control = useControlActions();
   const accountPlan = useRoleAccountPlan({
     actions: props.controls.accounts,
@@ -1633,13 +1645,7 @@ export function ProjectTerminals(props: {
               <RoleAction
                 label={text.close}
                 shortLabel={text.closeShort}
-                reason={
-                  busy()
-                    ? client()
-                      ? text.role.busy
-                      : text.role.disconnected
-                    : undefined
-                }
+                reason={busy() ? busyReason() : undefined}
                 run={props.controls.close}
                 compact
               />
@@ -1663,7 +1669,7 @@ export function ProjectTerminals(props: {
                   </button>
                   <Show when={busy()}>
                     <small id={respawnReason} class="terminal-launch-hint">
-                      {client() ? text.role.busy : text.role.disconnected}
+                      {busyReason()}
                     </small>
                   </Show>
                 </MoreMenu>
@@ -1710,8 +1716,9 @@ export function ProjectTerminals(props: {
         };
       if (busy())
         return {
-          kind: client() ? "busy" : "unavailable",
-          reason: client() ? text.role.busy : text.role.disconnected,
+          kind:
+            client() && !props.controls.elsewhere() ? "busy" : "unavailable",
+          reason: busyReason(),
         };
       if (!startsRead())
         return {
@@ -1844,6 +1851,24 @@ export function ProjectTerminals(props: {
         }
       >
         <Show when={props.sandbox}>{roleHeader()}</Show>
+        <Show
+          when={
+            isRole() &&
+            !managed() &&
+            !props.sandbox &&
+            props.open &&
+            terminal()?.id
+          }
+          keyed
+        >
+          {(id) => (
+            <PreviousMessages
+              client={client}
+              terminalId={id}
+              generation={terminal()!.generation}
+            />
+          )}
+        </Show>
         <Show
           when={
             (isRole() || detectedDialogueAvailable()) &&

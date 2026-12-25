@@ -64,6 +64,29 @@ export interface AgentsOf {
   terminals?: readonly Common_Terminal[] | undefined;
 }
 
+/** The accounts of the live sessions started by hand, as their tabs name them. */
+function handAccounts(terminals: readonly Common_Terminal[]): string[] {
+  return terminals
+    .filter(runsByHand)
+    .flatMap(({ hand_session }) => hand_session?.account_id ?? []);
+}
+
+/**
+ * The accounts a project shows of those the core answered with, in the core's
+ * order: the ones `linked` to it, and those its live sessions started by hand
+ * run on, linked or not. The agent works there all the same (ADE-812).
+ */
+export function shownAccounts(
+  accounts: readonly LimitsAccount[],
+  linked: readonly LimitsAccount[],
+  terminals: readonly Common_Terminal[] = [],
+): LimitsAccount[] {
+  const byHand = new Set(handAccounts(terminals));
+  return accounts.filter(
+    (account) => linked.includes(account) || byHand.has(account.account_id),
+  );
+}
+
 /**
  * The accounts agents of the project run on now. For a role the core says so
  * itself: `bound` is the account of its live tab's present generation, at a
@@ -82,9 +105,7 @@ function runningAccounts(
   );
   return new Set([
     ...bound.map(({ account_id }) => account_id),
-    ...terminals
-      .filter(runsByHand)
-      .flatMap(({ hand_session }) => hand_session?.account_id ?? []),
+    ...handAccounts(terminals),
   ]);
 }
 

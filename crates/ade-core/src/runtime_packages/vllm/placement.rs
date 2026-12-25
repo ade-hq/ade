@@ -1,9 +1,6 @@
 //! Checks a requested vLLM placement before a launch and turns it into the tensor-parallel size
 //! and the device mask (local-engines.md 2.3). The checks take the host's device list and the
 //! model's shape as values, so hosted CI proves each refusal on fixtures without a GPU.
-//!
-//! The `gpu_verification` refusal of a row that is not `verified` comes before these checks in
-//! the `engine` action (local-engines.md, rules); nothing here starts a process.
 
 use std::collections::HashSet;
 use std::num::NonZeroU8;

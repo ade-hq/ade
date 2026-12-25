@@ -571,6 +571,8 @@ export function AgentIdle(props: {
           }
           aria-expanded={shown() ? "true" : "false"}
           aria-controls={formId}
+          // It only opens the form, but reads as the start itself (ADE-748).
+          disabled={props.controls.elsewhere()}
           onClick={() => {
             const opening = !shown();
             // Closed, the form forgets what was chosen in it.

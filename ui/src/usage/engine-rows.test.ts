@@ -43,13 +43,20 @@ test("the Engines block lists Strata before vLLM and keeps each engine's backend
   ]);
 });
 
-test("a row without live GPU evidence offers only its CPU path, and nothing without one", () => {
+test("a pending row keeps its CPU path or offers the GPU when the build needs it", () => {
   const pending = row({ engine: "vllm", backend: "rocm", cpu_fallback: true });
   expect(engineOffer(pending).install).toBe("cpu");
   expect(engineOffer({ ...pending, install: "installed" }).run).toBe("cpu");
   const noCpu = row({ engine: "strata", backend: "hip" });
-  expect(engineOffer(noCpu).install).toBeNull();
-  expect(engineOffer({ ...noCpu, install: "installed" }).run).toBeNull();
+  expect(engineOffer(noCpu).install).toBe("accelerated");
+  expect(engineOffer({ ...noCpu, install: "installed" }).run).toBe(
+    "accelerated",
+  );
+  for (const install of ["not_installed", "installed"] as const) {
+    const noBuild = row({ backend: null, gpu: "none", install });
+    expect(engineOffer(noBuild).install).toBeNull();
+    expect(engineOffer(noBuild).run).toBeNull();
+  }
   const verified = row({ gpu: "verified", install: "installed" });
   expect(engineOffer(verified).run).toBe("accelerated");
   expect(engineOffer({ ...verified, install: "not_installed" }).install).toBe(

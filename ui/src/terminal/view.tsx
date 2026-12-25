@@ -14,7 +14,9 @@ import {
   createSignal,
   createUniqueId,
   onSettled,
+  useContext,
 } from "solid-js";
+import { ProjectsSourceContext, takesOver } from "../data/projects-source";
 import { notConnected } from "../data/start-reason";
 import type { CoreClient } from "../ipc/client";
 import { utf8 } from "../ipc/wire";
@@ -28,6 +30,7 @@ import { strings } from "../strings";
 import type { AgentProgram } from "./agents";
 import { AnswerStrip, offersAnswers, type Refused } from "./AnswerStrip";
 import { TerminalAttachment } from "./attachment";
+import { leaveTerminal, takeLeft, type LeftTerminal } from "./given-away";
 import { copyText, copyUnasked, programCopy } from "./clipboard";
 import { adoptRefusedStyles } from "./dom-styles";
 import {
@@ -123,6 +126,11 @@ export function TerminalView(props: {
     const notice = copyNotice();
     return notice && "text" in notice ? notice.text : undefined;
   };
+  const core = useContext(ProjectsSourceContext).core;
+  /** Set once another window has taken this view's connection (ADE-748). */
+  let left: LeftTerminal | undefined;
+  /** The error on screen is about a key of the view before this one. */
+  let refusedBefore = false;
   let liveOutput = false;
   let programCopies = 0;
   /** Whether a tap is on a link, which then takes it. */
@@ -490,8 +498,22 @@ export function TerminalView(props: {
       lastWanted = wanted;
       void attachment.resize(wanted, true).catch(() => setInputError(true));
     }
-    const onFocus = () => claim();
+    const onFocus = () => {
+      if (left) left.focused = true;
+      claim();
+    };
+    /** The focus went elsewhere on the page, not away with the view itself. */
+    const onBlur = () =>
+      setTimeout(() => {
+        if (
+          left &&
+          terminal.textarea?.isConnected &&
+          document.activeElement !== terminal.textarea
+        )
+          left.focused = false;
+      });
     terminal.textarea?.addEventListener("focus", onFocus);
+    terminal.textarea?.addEventListener("blur", onBlur);
     // A tap on a terminal that already has focus raises no focus event.
     const field = host.parentElement ?? host;
     field.addEventListener("pointerdown", onFocus, true);
@@ -551,6 +573,10 @@ export function TerminalView(props: {
       void target
         .input(bytes)
         .then(() => {
+          if (refusedBefore) {
+            refusedBefore = false;
+            setInputError(false);
+          }
           if (submits && generation !== undefined)
             noteSubmitted(target.terminalId, generation);
         })
@@ -569,6 +595,12 @@ export function TerminalView(props: {
         return;
       // Either closes a question that the client still shows (waiting.md 6.3).
       if (data === "\r" || data === "\x1b") setRefused(undefined);
+      if (left) {
+        // Nobody gets this key, and the person hears of it, in the next view too.
+        left.refusedKeys = true;
+        if (!ended()) setInputError(true);
+        return;
+      }
       send(utf8.encode(data));
     });
     const binary = terminal.onBinary((data) => {
@@ -615,6 +647,7 @@ export function TerminalView(props: {
       disposed = true;
       document.fonts.removeEventListener("loadingdone", onFontsLoaded);
       terminal.textarea?.removeEventListener("focus", onFocus);
+      terminal.textarea?.removeEventListener("blur", onBlur);
       field.removeEventListener("pointerdown", onFocus, true);
       field.removeEventListener("mousedown", onFieldPress);
       host.removeEventListener("paste", onPaste, true);
@@ -746,7 +779,7 @@ export function TerminalView(props: {
           if (state === "attaching") lastWanted = undefined;
           setStatus(state);
           terminal.options.disableStdin =
-            state !== "attaching" && state !== "attached";
+            !left && state !== "attaching" && state !== "attached";
           if (
             state === "ended" ||
             (state === "attached" && (previous !== state || !lastWanted))
@@ -778,6 +811,40 @@ export function TerminalView(props: {
         void next.attach(props.client, handoff);
       }
       attachWhileLoading = undefined;
+    },
+  );
+  // ADE-748: another window has the connection. The keys come here all the same,
+  // so that none is swallowed in silence.
+  createEffect(
+    () =>
+      [
+        mounted()?.terminal,
+        core !== undefined && takesOver(core.connection()) !== null,
+      ] as const,
+    ([terminal, elsewhere]) => {
+      if (!terminal || left) return;
+      if (elsewhere) {
+        left = {
+          terminalId: props.terminalId,
+          focused: document.activeElement === terminal.textarea,
+          refusedKeys: false,
+        };
+        leaveTerminal(left);
+        terminal.options.disableStdin = false;
+        return;
+      }
+      const before = takeLeft(props.terminalId);
+      if (!before || ended()) return;
+      if (before.refusedKeys) {
+        refusedBefore = true;
+        setInputError(true);
+      }
+      // The view that had the focus is gone, and nothing else has taken it.
+      if (
+        before.focused &&
+        (!document.activeElement || document.activeElement === document.body)
+      )
+        terminal.focus();
     },
   );
   // ADE-204: a running terminal takes the new theme's colours at once.
