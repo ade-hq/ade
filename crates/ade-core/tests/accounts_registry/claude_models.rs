@@ -398,12 +398,16 @@ fn a_client_that_brought_no_list_is_asked_again_only_by_a_refresh() {
     }
     until_left(&claude, 1);
     assert_eq!(claude.count("asked for models"), 1);
-    // A refresh that brings nothing changes no name and says that it failed.
+    // A refresh that brings no models changes no name and says that it failed.
+    claude.change(|script| {
+        script.silent = false;
+        script.models = Vec::new();
+    });
     let still = refresh(&fx, &id);
     assert_eq!(ids(&still), ["opus", "sonnet", "haiku", "fable"], "{still}");
     assert_eq!(still["catalog"]["status"], "stale", "{still}");
     assert_eq!(still["catalog"]["error"], "source_failed");
-    claude.change(|script| script.silent = false);
+    claude.change(|script| script.models = answers().models);
     let listed = refresh(&fx, &id);
     assert_eq!(
         ids(&listed),
