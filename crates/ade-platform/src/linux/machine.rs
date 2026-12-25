@@ -585,7 +585,7 @@ fn drm_device(
         kernel_driver @ ("i915" | "xe") => {
             let unified = id == INTEL_INTEGRATED;
             let (total_bytes, available_bytes) = if unified {
-                intel_memory(kernel_driver.replace("i915", "xe").as_str(), ram)
+                intel_memory(kernel_driver.replace("i915", "xe-old").as_str(), ram)
             } else {
                 (None, None)
             };
