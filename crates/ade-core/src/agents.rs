@@ -336,7 +336,7 @@ fn antigravity_stop_args(report: &ReportArgs) -> Option<PromptContextArgs> {
     let session_id = said("conversationId")?.as_str()?;
     if report.truncated
         || report.event.as_deref() != Some("Stop")
-        || said("continuationActive")?.as_bool()?
+        || said("continuationActive").and_then(Value::as_bool) == Some(true)
         || said("terminationReason")?.as_str()? != "NO_TOOL_CALL"
         || said("rootConversationId")?.as_str()? != session_id
     {
