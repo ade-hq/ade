@@ -10,6 +10,7 @@ import type {
 import { shot } from "./support/core-build";
 import {
   accounts,
+  addAccount,
   addControlCore,
   ago,
   controlRequests,
@@ -198,6 +199,18 @@ async function expectNeedsAccount(
   await expect(field).toHaveText(before);
 }
 
+/** The row can be chosen, and nothing stands beside it. */
+async function expectCanBeChosen({
+  option,
+}: Awaited<ReturnType<typeof openList>>) {
+  await expect(option).not.toHaveAttribute("aria-disabled", "true");
+  await expect(option.locator(".dropdown-option-hint")).toHaveCount(0);
+}
+
+/** How many starts the page has sent. */
+const starts = async (page: Page) =>
+  (await controlRequests(page)).filter((item) => item.op === "agent.start");
+
 for (const language of ["ru", "en"] as const) {
   const text = labels[language];
   for (const width of language === "ru" ? [390, 1440] : [390]) {
@@ -271,17 +284,17 @@ for (const language of ["ru", "en"] as const) {
         ).toEqual([expect.objectContaining({ client: "open_code2" })]);
       });
 
-      test("a role's form names what OpenCode 2 lacks", async ({
+      test("a role's form lets OpenCode 2 be chosen without an account", async ({
         page,
       }, info) => {
         const form = await roleForm(page, found("installed"));
         const opened = await openList(form, text.client);
-        await expectNeedsAccount(opened, text.reason);
-        await frame(page, info.outputPath(picture("role-needs-account")));
-        // The keys pass it by, too.
+        await expectCanBeChosen(opened);
+        await frame(page, info.outputPath(picture("role-can-be-chosen")));
+        // The keys reach it, too.
         await opened.field.press("End");
         await opened.field.press("Enter");
-        await expect(opened.field).toHaveText(/^Antigravity/);
+        await expect(opened.field).toHaveText(openCode);
         expect(await detections(page)).toBe(1);
       });
 
@@ -406,7 +419,7 @@ for (const language of ["ru", "en"] as const) {
         };
       };
 
-      test("the new project's rows name what OpenCode 2 lacks, read once", async ({
+      test("the new project's rows let OpenCode 2 be chosen without an account, read once", async ({
         page,
       }, info) => {
         const fields = await wizard(
@@ -417,9 +430,9 @@ for (const language of ["ru", "en"] as const) {
         );
         for (const agent of ["pm", "lead"] as const) {
           const opened = await openList(await fields(agent), text.wizardClient);
-          await expectNeedsAccount(opened, text.reason);
+          await expectCanBeChosen(opened);
           if (agent === "pm")
-            await frame(page, info.outputPath(picture("wizard-needs-account")));
+            await frame(page, info.outputPath(picture("wizard-can-be-chosen")));
           await opened.field.press("Escape");
         }
         expect(await detections(page)).toBe(1);
@@ -500,6 +513,108 @@ for (const language of ["ru", "en"] as const) {
         await line.scrollIntoViewIfNeeded();
         await frame(page, info.outputPath(picture("plan-passes-over")));
       });
+
+      // ADE-817: «Добавить роль» has no start later, so a press without an account leads to one.
+      // What neither a width nor a language changes runs once.
+      if (language === "ru" && width === 390) {
+        const missing = (client: string) => `Для ${client} нет аккаунта`;
+        const addButton = (form: Locator) =>
+          form.getByRole("button", { name: "Добавить аккаунт", exact: true });
+
+        test("@chromium a role without an account leads to one, and what is filled in stays", async ({
+          page,
+        }) => {
+          await roleForm(page, {
+            ...found("installed"),
+            launches: ["no_account", "started"],
+          });
+          const form = page.locator(".core-role-form");
+          const name = form.getByRole("textbox", { name: text.name });
+          await name.fill(text.role);
+          const opened = await openList(form, text.client);
+          await expectCanBeChosen(opened);
+          await opened.option.click();
+          const start = form.getByRole("button", {
+            name: text.start,
+            exact: true,
+          });
+          await start.click();
+          await expect(form.getByText(missing(openCode))).toBeVisible();
+          // The words say it, so no code line stands beside them.
+          await expect(form.getByText("Код ответа")).toHaveCount(0);
+          await addButton(form).click();
+          await expect(form.locator(".wizard-setup")).toBeVisible();
+          await expect(name).toHaveValue(text.role);
+          await expect(opened.field).toHaveText(openCode);
+
+          await addAccount(page, openCodeAccount);
+          await expect(form.locator(".wizard-setup")).toHaveCount(0);
+          await expect(form.getByText(missing(openCode))).toHaveCount(0);
+          await expect(form.locator(".core-error")).toHaveCount(0);
+          await expect(name).toHaveValue(text.role);
+          await expect(opened.field).toHaveText(openCode);
+          await start.click();
+          await expect(page.locator(".core-role-form")).toHaveCount(0);
+          expect((await starts(page)).map((item) => item.args)).toEqual(
+            Array(2).fill(
+              expect.objectContaining({
+                client: "open_code2",
+                role: expect.objectContaining({ title: text.role }),
+              }),
+            ),
+          );
+        });
+
+        test("@chromium with a plan, a role without an account leads to one and nothing starts", async ({
+          page,
+        }) => {
+          const preview = {
+            outcome: null,
+            active: null,
+            next: null,
+            reason: "no_account_in_plan",
+            retry_at: null,
+            limits: [],
+            auto_move: true,
+            skipped: [],
+          } as const;
+          await roleForm(page, {
+            accounts: [claude],
+            ...found("installed"),
+            launches: ["started"],
+            // The plan is on by the worker's answer; a new agent has no role id.
+            planPreviews: {
+              [workerRole]: { ...preview, limits: [], skipped: [] },
+              undefined: { ...preview, limits: [], skipped: [] },
+            },
+          });
+          const form = page.locator(".core-role-form");
+          const name = form.getByRole("textbox", { name: text.name });
+          await name.fill(text.role);
+          const field = form.getByRole("combobox", {
+            name: text.client,
+            exact: true,
+          });
+          await field.click();
+          await form.getByRole("option", { name: /^Codex/ }).click();
+          await form
+            .getByRole("button", { name: text.start, exact: true })
+            .click();
+          await expect(form.getByText(missing("Codex"))).toBeVisible();
+          await addButton(form).click();
+          await expect(form.locator(".wizard-setup")).toBeVisible();
+          await addAccount(page, {
+            ...openCodeAccount,
+            id: "01a254bc-f780-7006-8006-1c0000000817",
+            client: "codex",
+            label: "Codex",
+          });
+          await expect(form.getByText(missing("Codex"))).toHaveCount(0);
+          await expect(name).toHaveValue(text.role);
+          await expect(field).toHaveText(/^Codex/);
+          expect(await starts(page)).toEqual([]);
+        });
+      }
 
       const replaceForm = async (page: Page, setup: Partial<ControlSetup>) => {
         await open(

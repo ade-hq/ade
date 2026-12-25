@@ -137,6 +137,8 @@ interface Scenario {
   registered?: boolean;
   /** Every `project.register` of the wizard waits until the test releases it. */
   slowRegister?: boolean;
+  /** OpenCode 2 is installed here, and no account of it has a model list. */
+  openCode?: boolean;
 }
 
 type Setup = FixtureBuild & {
@@ -1279,6 +1281,25 @@ function coreBridge(setup: Setup) {
                 });
                 break;
               case "account.model_options":
+                if (frame.args.client === "open_code2") {
+                  reply({
+                    default_model: null,
+                    models: [],
+                    efforts: [],
+                    catalog: {
+                      account_id: frame.args.account_id ?? null,
+                      account_kind: "subscription",
+                      source: null,
+                      fetched_at: null,
+                      stale_at: null,
+                      published_on: null,
+                      refreshable: false,
+                      status: "unavailable",
+                      error: "unsupported",
+                    },
+                  });
+                  break;
+                }
                 reply({
                   default_model: "claude-opus-5-5",
                   models: [
@@ -1395,6 +1416,20 @@ function coreBridge(setup: Setup) {
                         multi_account: true,
                         checked_at: at,
                       },
+                      ...(scenario.openCode
+                        ? [
+                            {
+                              client: "open_code2",
+                              installed: true,
+                              program: "/usr/bin/opencode2",
+                              version: null,
+                              home_variable: null,
+                              default_home: "/home/owner/.config/opencode",
+                              multi_account: true,
+                              checked_at: at,
+                            },
+                          ]
+                        : []),
                     ],
                     candidates: [],
                   });
@@ -4367,4 +4402,139 @@ test("«Пока никого не запускать» stands only for a folder
   await expect(
     box.getByRole("button", { name: text.next, exact: true }),
   ).toBeVisible();
+});
+
+// ADE-817: a missing account never stops the creation of a project, OpenCode 2's included.
+const openCodeAccount: Common_Account = {
+  ...account,
+  id: spare,
+  client: "open_code2",
+  label: "OpenCode 2",
+  home: {
+    ...account.home,
+    path: "/accounts/open_code2",
+    canonical_path: "/accounts/open_code2",
+  },
+  sign_in: {
+    ...account.sign_in,
+    state: "configured",
+    source: "credential_present",
+    method: null,
+  },
+};
+
+/** Chooses OpenCode 2 in the open settings of a row that has no account for it. */
+async function chooseOpenCode(page: Page, row: Locator) {
+  const client = row.getByRole("combobox", {
+    name: agentWords.ru.client,
+    exact: true,
+  });
+  await client.click();
+  const option = page.getByRole("option", { name: /^OpenCode 2/ });
+  await expect(option).not.toHaveAttribute("aria-disabled", "true");
+  await option.click();
+  await expect(client).toHaveText("OpenCode 2");
+  // The same words and button as for any other client without an account.
+  await expect(row).toContainText("Для OpenCode 2 нет аккаунта");
+  await expect(
+    row.getByRole("button", { name: "Добавить аккаунт", exact: true }),
+  ).toBeVisible();
+}
+
+test("@chromium one agent on OpenCode 2 is created without an account, and its model is typed on the card", async ({
+  page,
+}) => {
+  const { button, box, words } = await openSingleAgent(
+    page,
+    "ru",
+    1440,
+    false,
+    { noAccounts: true, openCode: true },
+  );
+  await chooseOpenCode(page, box.locator('[data-agent="agent"]'));
+  await button(words.next).click();
+  await deferCreation(box);
+  await expect(page.locator("#project-title")).toHaveText("Shop");
+  expect(await createdRoles(page)).toEqual([
+    expect.objectContaining({
+      key: "agent",
+      client: "open_code2",
+      start: "later",
+    }),
+  ]);
+  const card = page.locator(".single-agent-card");
+  await expect(card).toContainText("Ждёт запуска");
+  await expect(card).toContainText("Для OpenCode 2 нет аккаунта");
+  await expect(
+    card.getByRole("button", { name: "Добавить аккаунт", exact: true }),
+  ).toBeVisible();
+  expect(await sent(page, "agent.start")).toHaveLength(0);
+
+  await addFixtureAccount(page, openCodeAccount);
+  const identifier = card.getByRole("textbox", {
+    name: "Идентификатор модели",
+    exact: true,
+  });
+  const start = card.getByRole("button", { name: /^Запустить «/ });
+  const form = card.getByText(
+    "Поставщик и модель через косую черту, например anthropic/claude-sonnet-5-6.",
+    { exact: true },
+  );
+  const why = card.getByText("Выберите модель", { exact: true });
+  await expect(identifier).toBeVisible();
+  // There is nothing to choose from, so no list stands over the field.
+  await expect(card.getByRole("combobox", { name: "Модель" })).toHaveCount(0);
+  await expect(form).toBeVisible();
+  await expect(start).toBeDisabled();
+  await expect(why).toBeVisible();
+  await identifier.fill("claude-sonnet-5-6");
+  await expect(start).toBeDisabled();
+  await expect(form).toBeVisible();
+  await expect(why).toHaveCount(0);
+  await identifier.fill("anthropic/claude-sonnet-5-6");
+  await start.click();
+  await expect
+    .poll(async () => (await sent(page, "agent.start"))[0]?.args)
+    .toMatchObject({
+      client: "open_code2",
+      model: "anthropic/claude-sonnet-5-6",
+    });
+});
+
+test("@chromium a team's PM and an added role take OpenCode 2 without an account and wait", async ({
+  page,
+}) => {
+  const { words, box, button, form } = await openAgentsStep(page, "ru", 1440, {
+    noAccounts: true,
+    openCode: true,
+  });
+  const choose = async (agent: string) => {
+    const row = box.locator(`[data-agent="${agent}"]`);
+    await row.locator("button[aria-expanded]").first().click();
+    await chooseOpenCode(page, row);
+  };
+  await choose("pm");
+  await button(words.add).click();
+  await fillRole(page, form, words);
+  await form.getByRole("button", { name: words.confirm, exact: true }).click();
+  await choose("added-0");
+  await button(words.next).click();
+  await deferCreation(box);
+  await expect(page.locator("#project-title")).toHaveText("Shop");
+  expect(await createdRoles(page)).toEqual([
+    expect.objectContaining({
+      key: "pm",
+      client: "open_code2",
+      start: "later",
+    }),
+    expect.objectContaining({ key: "lead", start: "later" }),
+    expect.objectContaining({ client: "open_code2", start: "later" }),
+  ]);
+  const pm = agentsPanel(page).getByRole("group", { name: "ПМ", exact: true });
+  await expect(pm).toContainText("Ждёт запуска");
+  await expect(pm).toContainText("Для OpenCode 2 нет аккаунта");
+  await expect(
+    pm.getByRole("button", { name: "Добавить аккаунт", exact: true }),
+  ).toBeVisible();
+  expect(await sent(page, "agent.start")).toHaveLength(0);
 });

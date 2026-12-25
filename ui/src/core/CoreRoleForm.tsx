@@ -774,7 +774,9 @@ export function CoreRoleForm(props: {
             ref={(element) => {
               answer.place(element);
               // The note brings itself into view; its button stands under it.
-              onSettled(() => element.scrollIntoView({ block: "nearest" }));
+              requestAnimationFrame(() =>
+                element.scrollIntoView({ block: "nearest" }),
+              );
             }}
           >
             <PressNote presses={asked()}>
