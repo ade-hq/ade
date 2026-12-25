@@ -408,7 +408,8 @@ fn dump_recovery(path: &std::path::Path) -> rusqlite::Result<()> {
     ] {
         let mut query = db.prepare(sql)?;
         let columns = query.column_count();
-        eprintln!("ADE859 {table} {:?}", query.column_names());
+        let names = query.column_names().collect::<Vec<_>>();
+        eprintln!("ADE859 {table} {names:?}");
         let mut rows = query.query([])?;
         while let Some(row) = rows.next()? {
             let values = (0..columns)
