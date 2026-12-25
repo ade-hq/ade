@@ -151,7 +151,10 @@ impl Entry {
         if self.lapsed {
             return (!self.lapse_written).then_some(Letter::Lapsed);
         }
-        if self.written || self.heard || self.asked.iter().any(|id| open(*id)) {
+        if self.written
+            || (self.heard && self.asked.is_empty())
+            || self.asked.iter().any(|id| open(*id))
+        {
             return None;
         }
         match self.card.state {
