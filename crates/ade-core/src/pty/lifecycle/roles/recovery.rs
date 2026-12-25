@@ -148,7 +148,8 @@ struct ExactResume {
 }
 
 /// A wait for numbers or for room while the account that a move left is signed out is a wait for
-/// its sign-in: no number comes of it, and no time is promised.
+/// its sign-in: no number comes of it, and no time is promised. A known end of another account
+/// stays with the wait, which lives to it.
 fn or_sign_in(
     store: &SharedStore,
     episode: &Episode,
@@ -157,8 +158,10 @@ fn or_sign_in(
 ) -> Attempt {
     let Attempt::Wait {
         reason: "limit" | "reading" | "gate",
+        until,
+        evidence,
         ..
-    } = &attempt
+    } = attempt
     else {
         return attempt;
     };
@@ -179,8 +182,8 @@ fn or_sign_in(
     *seen = Some(row.changed_at());
     Attempt::Wait {
         reason: "sign_in",
-        until: None,
-        evidence: false,
+        until,
+        evidence,
         account: Some(left.account),
     }
 }

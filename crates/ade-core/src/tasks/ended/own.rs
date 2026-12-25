@@ -344,6 +344,14 @@ fn follow_reset(service: &Service, store: &mut Store, terminal: &str) -> Result<
     if until.is_none() && !timeless {
         return Ok(());
     }
+    // After the sign-in the time comes back to the record that gave it up.
+    let signed_in_again = !timeless
+        && match store.open_episode(&role).map_err(|_| internal())? {
+            Some(episode) => store
+                .waited_for_sign_in(&role, &episode.id)
+                .map_err(|_| internal())?,
+            None => false,
+        };
     for id in store.task_open_for_role(&role).map_err(|_| internal())? {
         let task = chain::find(store, &Caller::Owner, "worker_ended", &id)?;
         let assignments = chain::assignments(store, &task)?;
@@ -353,11 +361,18 @@ fn follow_reset(service: &Service, store: &mut Store, terminal: &str) -> Result<
                 && matches!(&one.holder, TaskHolder::Role { role_id } if *role_id == role);
             let ended = one.worker_ended.as_ref().filter(|_| mine)?;
             let passed = ended.until.as_deref().and_then(|until| millis(until).ok());
-            let follows = if timeless {
-                passed.is_some()
-            } else {
-                ended.reason == TaskWorkerEndedReason::GateStop
-                    && passed.is_some_and(|passed| passed <= now())
+            let follows = match passed {
+                _ if timeless => passed.is_some(),
+                Some(passed) => ended.reason == TaskWorkerEndedReason::GateStop && passed <= now(),
+                // A limit of the vendor's own too: without a time its notice would never come.
+                None => {
+                    signed_in_again
+                        && ended.wait_over != Some(true)
+                        && matches!(
+                            ended.reason,
+                            TaskWorkerEndedReason::GateStop | TaskWorkerEndedReason::AtLimit
+                        )
+                }
             };
             follows.then_some((one, ended))
         });

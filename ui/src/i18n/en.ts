@@ -7650,7 +7650,8 @@ export const en = {
       } as Record<string, string>,
       waitingFor: (reason: string) => `Waiting ${reason}`,
       /** `waiting.sign_in` with the name of the account. */
-      waitingSignIn: (account: string) => `for a sign-in to ${account}`,
+      waitingSignIn: (account: string) =>
+        `for a sign-in to the account “${account}”`,
       /** In place of a stopped agent's state (ADE-750). */
       comesBack: {
         starting: "adehq is starting the agent again",
@@ -7670,7 +7671,7 @@ export const en = {
           sign_in: "Sign in to the account.",
         } as Record<string, string>,
         /** `act.sign_in` with the name of the account. */
-        signInTo: (account: string) => `Sign in to ${account}.`,
+        signInTo: (account: string) => `Sign in to the account “${account}”.`,
         /** `button` is the name of the tab's own button. */
         press: (button: string) => `Press ${button}.`,
       },
