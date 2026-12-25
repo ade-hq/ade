@@ -25,12 +25,14 @@ const BOUND_MS: i64 = 60_000;
 /// How long the row stands before its notice.
 const NOTICE_MS: i64 = 5 * 60_000;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Standing {
     /// The start of the state in which the agent stands.
     idle: i64,
-    /// When the person's row appeared.
+    /// Since when the person's row has stood for this letter.
     row: i64,
+    /// The oldest unread letter, which carries the row.
+    letter: String,
 }
 
 /// The letter has gone up to the person as one that nobody reads (tasks.md 3.6).
@@ -74,7 +76,7 @@ fn idle_since(process: &Running, adapter: &Generation) -> Option<i64> {
 impl Unwoken {
     /// The start of the state in which nothing wakes the agent.
     pub(super) fn idle(&self) -> Option<i64> {
-        self.0.map(|standing| standing.idle)
+        self.0.as_ref().map(|standing| standing.idle)
     }
 
     /// One look, and whether it found something new. `deaf`: the role stands without the wait that
@@ -88,8 +90,9 @@ impl Unwoken {
         at: i64,
     ) -> bool {
         let before = self.idle();
+        let stood = self.0.take();
         self.0 = idle_since(process, adapter).and_then(|idle| {
-            let known = self.0.filter(|standing| standing.idle == idle);
+            let known = stood.filter(|standing| standing.idle == idle);
             let Ok(letters) = mail_wake::letters(service, store, session, process, adapter, &[])
             else {
                 return known;
@@ -98,6 +101,21 @@ impl Unwoken {
                 .iter()
                 .filter_map(|letter| parse_limit_timestamp(&letter.sent_at))
                 .min()?;
+            let Ok(Some(oldest)) = oldest_unread(store, &adapter.binding.role_id) else {
+                return known;
+            };
+            // The row stays when another letter comes to carry it, and its five minutes begin anew.
+            let known = known.map(|standing| {
+                if standing.letter == oldest.id {
+                    standing
+                } else {
+                    Standing {
+                        row: at,
+                        letter: oldest.id.clone(),
+                        ..standing
+                    }
+                }
+            });
             let due = || {
                 let binding = &adapter.binding;
                 let managed = managed(adapter);
@@ -117,7 +135,13 @@ impl Unwoken {
                 };
                 at.saturating_sub(from) >= BOUND_MS
             };
-            known.or_else(|| due().then_some(Standing { idle, row: at }))
+            known.or_else(|| {
+                due().then(|| Standing {
+                    idle,
+                    row: at,
+                    letter: oldest.id,
+                })
+            })
         });
         self.idle() != before
     }
@@ -142,7 +166,7 @@ impl Manager {
             .filter(|process| process.generation == generation)
             .and_then(|process| {
                 let open_wait = process.open_wait.lock().expect("open wait poisoned");
-                open_wait.unwoken.0.map(|standing| standing.row)
+                open_wait.unwoken.0.as_ref().map(|standing| standing.row)
             });
         if row.is_none_or(|row| at.saturating_sub(row) < NOTICE_MS) {
             return false;
