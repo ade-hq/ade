@@ -172,7 +172,16 @@ async fn an_agent_whose_other_account_resets_by_itself_is_not_given_up_for_the_s
     let days = now() + 3 * 24 * 60 * MINUTE;
     let (core, pair, worker, _) =
         waits_for_the_sign_in(|core, second| second.reading(core, 100, days)).await;
+    // Probe: `held` keeps the recovery's pass that the passing day starts until the case has
+    // written; `mended` holds it too, lets it go and takes the writer's turn before writing.
+    let hold = std::env::var("W859_HOLD").unwrap_or_default();
+    let id = worker.started["role"]["id"].as_str().unwrap().to_owned();
+    let gate = (!hold.is_empty()).then(|| core.service().pty.park_attempt_of(&id));
     a_day_passes(&core);
+    if let Some(gate) = &gate {
+        assert!(gate.parks_within(BOUND), "waiting for the recovery's pass");
+        eprintln!("W859 {hold}: the pass is held, episode {}", row(&core));
+    }
     two_looks(&core).await;
     assert_eq!(
         counted_rows(&core, "recovery_episodes WHERE closed_at IS NULL"),
@@ -185,11 +194,54 @@ async fn an_agent_whose_other_account_resets_by_itself_is_not_given_up_for_the_s
     assert_no_launch(&core);
 
     works_again(&core);
+    let service = core.service();
+    let mut turn = None;
+    if hold == "mended" {
+        if let Some(gate) = &gate {
+            gate.open();
+        }
+        wait_blocking("the recovery writer", || {
+            turn = service.recovery.try_writer();
+            turn.is_some()
+        });
+        eprintln!(
+            "W859 {hold}: the writer's turn is taken, episode {}",
+            row(&core)
+        );
+    }
     under_lock(&core, || {
         pair.second.reading(&core, 20, days);
         looks_again(&core);
     });
+    drop(turn);
+    eprintln!("W859 {hold}: written, episode {}", row(&core));
+    if let Some(gate) = &gate {
+        gate.open();
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    eprintln!(
+        "W859 {hold}: 500 ms later, at {}, episode {}",
+        now(),
+        row(&core)
+    );
     assert_resume(&last_launch(&core), &pair.second, &worker.launch);
+}
+
+/// Probe: the open episode's wait as stored.
+fn row(core: &Core) -> String {
+    let open = "SELECT state, wait_reason, due_at, checked_at FROM recovery_episodes
+                WHERE closed_at IS NULL";
+    core.db()
+        .query_row(open, [], |row| {
+            Ok(format!(
+                "state={} wait={:?} due_at={:?} checked_at={:?}",
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<i64>>(2)?,
+                row.get::<_, Option<i64>>(3)?,
+            ))
+        })
+        .unwrap_or_else(|error| error.to_string())
 }
 
 /// Event: after the sign-in the account that was left is still full. The record of the stop has its
