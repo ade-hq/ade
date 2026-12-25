@@ -393,6 +393,18 @@ jobs:
           export CARGO_TARGET_DIR="$RUNNER_TEMP/ade-phone-target"
           bun run e2e:phone "$PHONE_ENGINE"
 
+      - name: Keep the built first page (probe only, never merged)
+        if: matrix.engine == 'chromium'
+        uses: *upload-browser-artifact
+        with:
+          name: ade-phone-first-page
+          path: |
+            .tmp/phone-site/**
+            !.tmp/phone-site/ui/**
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Upload phone e2e screenshots
         if: always()
         uses: *upload-browser-artifact
