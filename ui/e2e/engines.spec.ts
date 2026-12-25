@@ -901,7 +901,7 @@ test(
     ).toBeVisible();
 
     await expect(
-      engineRow(block, "vLLM").locator("[data-gpu-wait]"),
+      engineRow(block, "vLLM").getByText("Установить и запустить пока нельзя"),
     ).toHaveCount(0);
   },
 );
@@ -936,7 +936,9 @@ test(
       await expect(
         target.locator('[data-gpu="verification_pending"]'),
       ).toHaveText(words.ru.pending);
-      await expect(target.locator("[data-gpu-wait]")).toHaveCount(0);
+      await expect(
+        target.getByText("Установить и запустить пока нельзя"),
+      ).toHaveCount(0);
     }
     await strata
       .getByRole("button", { name: words.ru.install, exact: true })

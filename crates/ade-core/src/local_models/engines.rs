@@ -1132,7 +1132,7 @@ impl<A: Adapter> Served<A> {
                 ))
             ) && update
                 .as_ref()
-                .is_some_and(|package| Some(package.directory) == launched);
+                .is_some_and(|package| Some(package.directory()) == launched);
             if current.failed_update {
                 current.rejected = update;
             }
