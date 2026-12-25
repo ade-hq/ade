@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use std::{env, fs};
 
 use super::{
-    EDITORS, Editor, Lines, absolute_dirs, exec_words, find, lines_of, unix_custom, unix_executable,
+    EDITORS, Editor, INSTALLED_PREFIX, Lines, absolute_dirs, exec_words, find, lines_of,
+    unix_custom, unix_executable,
 };
 
 fn desktop_editor(stem: &str) -> Option<&'static str> {
@@ -69,7 +70,7 @@ impl Discovery {
                         desktop
                             .get(id)?
                             .iter()
-                            .find_map(|file| self.read_launcher(label, file))
+                            .find_map(|file| self.read_launcher(Some(label), file))
                     })?;
                 // An entry that goes on after the file, as Flatpak's file forwarding does, takes
                 // each word before that for a path, so a line would stop the start.
@@ -88,33 +89,79 @@ impl Discovery {
         find(self.editors(), id)
     }
 
+    pub(super) fn installed_editors(&self, known: &[(&str, Editor)]) -> Vec<(String, Editor)> {
+        let known_programs: Vec<_> = known
+            .iter()
+            .map(|(_, editor)| (resolved_program(editor), &editor.before_folder))
+            .collect();
+        let mut editors: Vec<_> = self
+            .desktop_entries()
+            .into_iter()
+            .filter_map(|(id, file)| {
+                if desktop_editor(id.strip_suffix(".desktop")?)
+                    .is_some_and(|known_id| known.iter().any(|(id, _)| *id == known_id))
+                {
+                    return None;
+                }
+                let editor = self.read_launcher(None, &file)?;
+                let program = resolved_program(&editor);
+                if known_programs.iter().any(|(known_program, arguments)| {
+                    program == *known_program
+                        && (arguments.is_empty()
+                            || arguments.as_slice() == editor.before_folder.as_slice())
+                }) {
+                    return None;
+                }
+                Some((format!("{INSTALLED_PREFIX}{id}"), editor))
+            })
+            .collect();
+        editors.sort_by(|(a_id, a), (b_id, b)| a.label.cmp(&b.label).then_with(|| a_id.cmp(b_id)));
+        editors
+    }
+
     fn desktop_launchers(&self) -> BTreeMap<&'static str, Vec<PathBuf>> {
         let mut by_editor = BTreeMap::<_, Vec<_>>::new();
-        let mut seen = BTreeSet::new();
-        for dir in &self.applications {
-            let mut entries: Vec<_> = fs::read_dir(dir)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(|entry| entry.path())
-                .collect();
-            entries.sort();
-            for path in entries {
-                let Some(stem) = path.file_stem().and_then(OsStr::to_str) else {
-                    continue;
-                };
-                if path.extension() == Some(OsStr::new("desktop"))
-                    && let Some(editor) = desktop_editor(stem)
-                    && seen.insert(stem.to_owned())
-                {
-                    by_editor.entry(editor).or_default().push(path);
-                }
+        for (id, path) in self.desktop_entries() {
+            if let Some(editor) = id.strip_suffix(".desktop").and_then(desktop_editor) {
+                by_editor.entry(editor).or_default().push(path);
             }
         }
         by_editor
     }
 
-    fn read_launcher(&self, label: &str, file: &Path) -> Option<Editor> {
+    fn desktop_entries(&self) -> Vec<(String, PathBuf)> {
+        let mut files = Vec::new();
+        let mut seen = BTreeSet::new();
+        for root in &self.applications {
+            let mut pending = vec![root.clone()];
+            while let Some(directory) = pending.pop() {
+                let Ok(entries) = fs::read_dir(directory) else {
+                    continue;
+                };
+                let mut entries: Vec<_> = entries.flatten().collect();
+                entries.sort_by_key(fs::DirEntry::file_name);
+                for entry in entries {
+                    let path = entry.path();
+                    if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                        pending.push(path);
+                    } else if path.extension() == Some(OsStr::new("desktop"))
+                        && let Some(relative) = path.strip_prefix(root).ok().and_then(Path::to_str)
+                    {
+                        let id = relative.replace('/', "-");
+                        if seen.insert(id.clone()) {
+                            files.push((id, path));
+                        }
+                    }
+                }
+            }
+        }
+        files
+    }
+
+    fn read_launcher(&self, label: Option<&str>, file: &Path) -> Option<Editor> {
+        if !file.is_file() {
+            return None;
+        }
         let content = fs::read_to_string(file).ok()?;
         let fields: BTreeMap<_, _> = content
             .lines()
@@ -123,6 +170,7 @@ impl Discovery {
             .skip(1)
             .take_while(|line| !line.starts_with('['))
             .filter_map(|line| line.split_once('='))
+            .map(|(key, value)| (key.trim_end(), value.trim_start()))
             .collect();
         if fields.get("Type") != Some(&"Application")
             || fields.get("Hidden") == Some(&"true")
@@ -130,6 +178,25 @@ impl Discovery {
         {
             return None;
         }
+        let discovered = label.is_none();
+        let name;
+        let label = if let Some(label) = label {
+            label
+        } else {
+            if fields.get("NoDisplay") == Some(&"true")
+                || !fields.get("Categories").is_some_and(|list| {
+                    list.split(';')
+                        .any(|category| matches!(category, "IDE" | "TextEditor"))
+                })
+            {
+                return None;
+            }
+            name = unescape_value(fields.get("Name")?)?;
+            if name.is_empty() {
+                return None;
+            }
+            &name
+        };
         if let Some(try_exec) = fields.get("TryExec") {
             unix_executable(&self.path, OsStr::new(try_exec))?;
         }
@@ -161,16 +228,20 @@ impl Discovery {
                 _ => args.push(literal_percent(arg)?.into()),
             }
         }
-        Some(editor)
+        (!discovered || folder_slot).then_some(editor)
     }
 
     pub(super) fn custom(&self, command: &str) -> Option<Editor> {
         let path = Path::new(command);
         if path.is_absolute() && path.extension() == Some(OsStr::new("desktop")) && path.is_file() {
-            return self.read_launcher("", path);
+            return self.read_launcher(Some(""), path);
         }
         unix_custom(command, |program| unix_executable(&self.path, program))
     }
+}
+
+fn resolved_program(editor: &Editor) -> PathBuf {
+    fs::canonicalize(&editor.program).unwrap_or_else(|_| editor.program.clone())
 }
 
 // Desktop Entry §4 string escaping is decoded before §7 Exec quoting.
@@ -266,6 +337,97 @@ mod tests {
             ["run", "--file-forwarding", "dev.zed.Zed", "@@"]
         );
         assert_eq!(editors["zed"].after_folder, ["@@"]);
+    }
+
+    #[test]
+    fn discovers_an_installed_editor_outside_the_known_list() {
+        let fixture = Fixture::new("installed-editor");
+        let bin = fixture.dir("bin");
+        let apps = fixture.dir("applications");
+        write_script(&bin.join("leaf-editor"), "#!/bin/sh\n", 0o755).unwrap();
+        fs::write(
+            apps.join("org.example.Leaf.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Leaf Editor\nCategories=Utility;TextEditor;\nExec=leaf-editor %F\n",
+        )
+        .unwrap();
+        let discovery = Discovery {
+            path: vec![bin.clone()],
+            applications: vec![apps],
+        };
+        let known = discovery.editors();
+        let mut installed = discovery.installed_editors(&known);
+        assert_eq!(installed.len(), 1);
+        let (id, editor) = installed.remove(0);
+        assert_eq!(id, "installed:org.example.Leaf.desktop");
+        assert_eq!(editor.label, "Leaf Editor");
+        assert_eq!(editor.program, bin.join("leaf-editor"));
+    }
+
+    #[test]
+    fn discovery_filters_entries_that_cannot_open_code_in_the_desktop() {
+        let fixture = Fixture::new("excluded-editors");
+        let bin = fixture.dir("bin");
+        let user = fixture.dir("user");
+        let system = fixture.dir("system");
+        write_script(&bin.join("leaf"), "#!/bin/sh\n", 0o755).unwrap();
+        for (stem, fields) in [
+            ("hidden", "Categories=IDE;\nHidden=true\nExec=leaf %f"),
+            (
+                "no-display",
+                "Categories=IDE;\nNoDisplay=true\nExec=leaf %f",
+            ),
+            ("terminal", "Categories=IDE;\nTerminal=true\nExec=leaf %f"),
+            ("no-slot", "Categories=IDE;\nExec=leaf --new"),
+            ("viewer", "Categories=NotAnIDE;\nExec=leaf %f"),
+            (
+                "missing",
+                "Categories=TextEditor;\nExec=uninstalled-editor %f",
+            ),
+        ] {
+            fs::write(
+                system.join(format!("{stem}.desktop")),
+                format!("[Desktop Entry]\nType=Application\nName={stem}\n{fields}\n"),
+            )
+            .unwrap();
+        }
+        fs::write(
+            system.join("masked.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Masked\nCategories=IDE;\nExec=leaf %f\n",
+        )
+        .unwrap();
+        fs::write(
+            user.join("masked.desktop"),
+            "[Desktop Entry]\nHidden=true\n",
+        )
+        .unwrap();
+        let discovery = Discovery {
+            path: vec![bin],
+            applications: vec![user, system],
+        };
+        assert!(discovery.installed_editors(&discovery.editors()).is_empty());
+    }
+
+    #[test]
+    fn discovery_skips_another_entry_for_a_known_editor() {
+        let fixture = Fixture::new("duplicate-editor");
+        let bin = fixture.dir("bin");
+        let apps = fixture.dir("applications");
+        let program = bin.join("code");
+        write_script(&program, "#!/bin/sh\n", 0o755).unwrap();
+        let duplicate = bin.join("same-editor");
+        crate::fixture_fs::link_file(&program, &duplicate).unwrap();
+        fs::write(
+            apps.join("org.example.Duplicate.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Duplicate\nCategories=IDE;\nExec=same-editor --reuse-window %F\n",
+        )
+        .unwrap();
+        let discovery = Discovery {
+            path: vec![bin],
+            applications: vec![apps],
+        };
+        let known = discovery.editors();
+        assert_eq!(known[0].0, "code");
+        assert!(discovery.installed_editors(&known).is_empty());
     }
 
     #[test]
