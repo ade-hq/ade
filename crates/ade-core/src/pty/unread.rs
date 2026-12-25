@@ -4,7 +4,11 @@
 
 use super::{Manager, Running, Session, mail_wake, open_wait::managed};
 use crate::{
-    agents::{open_wait, turn_end::ToldUnread, waits::oldest_unread},
+    agents::{
+        open_wait,
+        turn_end::ToldUnread,
+        waits::{oldest_unread, told_letters},
+    },
     claude::Generation,
     store::Store,
     supervisor::Service,
@@ -122,7 +126,8 @@ impl Unwoken {
 impl Manager {
     /// Whether the person is to be told of this wait now: five minutes after its row, and once. It
     /// is noted with the stored turn first, so nobody is told again after a restart. Not at all while
-    /// every unread letter has gone up to the person already: that was the same matter.
+    /// each unread letter has gone up to the person already or they were told of it this way: that
+    /// was the same matter.
     pub(crate) fn tells_unread(
         &self,
         store: &mut Store,
@@ -145,21 +150,41 @@ impl Manager {
         let Ok(Some(mut adapter)) = store.claude_generation(terminal, generation) else {
             return false;
         };
-        let Ok(Some(letter)) = oldest_unread(store, &adapter.binding.role_id) else {
+        let role = adapter.binding.role_id.clone();
+        let Ok(Some(letter)) = oldest_unread(store, &role) else {
             return false;
         };
-        let told = &mut adapter.turn.told_unread;
-        let news = store
-            .role_queued_mail(&adapter.binding.role_id)
-            .is_ok_and(|letters| !letters.iter().all(went_up));
-        if !news || told.as_ref().is_some_and(|told| told.letter == letter.id) {
+        let told = adapter.turn.told_unread.as_ref();
+        if told.is_some_and(|told| told.letter == letter.id) {
             return false;
         }
-        *told = Some(ToldUnread {
+        let Ok(queued) = store.role_queued_mail(&role) else {
+            return false;
+        };
+        let sent = queued
+            .iter()
+            .filter_map(|letter| parse_limit_timestamp(&letter.sent_at))
+            .min()
+            .unwrap_or_default();
+        let Ok(known) = told_letters(store, &role, sent) else {
+            return false;
+        };
+        let news = queued
+            .iter()
+            .any(|letter| !went_up(letter) && !known.contains(&letter.id));
+        if !news {
+            return false;
+        }
+        adapter.turn.told_unread = Some(ToldUnread {
             letter: letter.id,
             generation,
             since: parse_limit_timestamp(&wait.since).unwrap_or(at),
         });
+        // The notice says that the agent does not read, so it tells of all that lies there.
+        adapter
+            .turn
+            .told_letters
+            .extend(queued.into_iter().map(|letter| letter.id));
         store.save_claude(terminal, &adapter).is_ok()
     }
 }

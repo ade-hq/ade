@@ -3,7 +3,7 @@
 //! step is a `raised` row of the journal, so a restart repeats none, and the time runs from what is
 //! stored.
 
-use std::sync::Arc;
+use std::{slice, sync::Arc};
 
 use super::{
     TaskFault, chain, mail,
@@ -84,7 +84,9 @@ fn raise_question(
         .ok_or_else(internal)?;
     let Some(pm) = pm else {
         write(service, store, &[Raised::to_owner(question, at)], None, at)?;
-        mail::notify_owner(service, store, &mail.project_id, &mail.from, &mail.id);
+        if !all_told(store, &question.to, slice::from_ref(question))? {
+            mail::notify_owner(service, store, &mail.project_id, &mail.from, &mail.id);
+        }
         return Ok(());
     };
     let task = task(store, question)?;
@@ -163,7 +165,7 @@ fn raise_unread(
             None => false,
         };
         write(service, store, &rows, None, at)?;
-        if !known {
+        if !known && !all_told(store, &first.to, case)? {
             tell_owner(service, store, first)?;
         }
         return Ok(());
@@ -273,6 +275,18 @@ fn tell_owner(service: &Arc<Service>, store: &Store, first: &Stuck) -> Result<()
         .notifications
         .owner_asked(service, Asks::Unread, (&project.name, &name), &row);
     Ok(())
+}
+
+/// Whether the notice of the idle agent has told the person of every one of these letters to `to`,
+/// so that step 3 adds its rows without another one (waiting.md 4).
+fn all_told(store: &Store, to: &TaskHolder, letters: &[Stuck]) -> Result<bool, TaskFault> {
+    let Some(role) = role(to) else {
+        return Ok(false);
+    };
+    let sent = letters.iter().map(|letter| letter.sent_at).min();
+    let told = waits::told_letters(store, role, sent.unwrap_or_default());
+    let told = told.map_err(|_| internal())?;
+    Ok(letters.iter().all(|letter| told.contains(&letter.id)))
 }
 
 /// The PM that hears of it before the person: the one the policy of `policy_of` names, else the

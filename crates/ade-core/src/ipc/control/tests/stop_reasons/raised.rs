@@ -246,3 +246,61 @@ async fn a_notice_read_yesterday_has_the_time_of_the_fresh_session_and_an_unread
     assert_eq!(steps(&core, &notice), [pm(at + STEP)]);
     assert_eq!(told_pm(&core), 2);
 }
+
+fn told_idle(core: &Core) -> usize {
+    let trace = core.trace.0.lock().unwrap();
+    let idle = Stage::Core("notifications.owner_idle_unread");
+    trace.iter().filter(|event| event.stage == idle).count()
+}
+
+/// The turn is over, the row of the unread letter stands, and it has stood for longer than the five
+/// minutes of its notice.
+async fn stands_unread_for_long(core: &Core, agent: &Agent) {
+    agent.stops(core);
+    let service = core.service();
+    service
+        .pty
+        .test_look_for_wait(&service, agent.terminal(), now() + 2 * MINUTE);
+    service.pty.test_unread_later(agent.terminal(), 10 * MINUTE);
+}
+
+/// More than two looks of the core at a tab, which come once a second.
+async fn looked_twice() {
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+}
+
+/// Event: a lead has not read that its worker stopped. The person is told of the idle agent, writes
+/// to it, and it works for over an hour and still does not read. Or the hour comes first and the
+/// turn ends after it. One letter gives the person one notice (waiting.md 4).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_unread_letter_gives_the_person_one_notice_whichever_way_comes_first() {
+    for (idle_first, joins) in [(true, false), (false, false), (true, true)] {
+        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let mut team = Team::of(&core).await;
+        let agent = team.starts(&core, "lead", "lead").await;
+        agent.begins(&core, "Give out the work");
+        let (notice, at) = unread(&core, &mut team, &agent, "lead", 0).await;
+        if idle_first {
+            stands_unread_for_long(&core, &agent).await;
+            until("the notice of the idle agent", || told_idle(&core) == 1).await;
+            agent.begins(&core, "Go on");
+            if joins {
+                // A letter that the person was not told of still gives its notice.
+                let mut lead = agent.leads(&core, &team).await;
+                let (worker, work) = at_work(&core, &mut team, &mut lead, "second").await;
+                sent(&core, &one_stop(&core, &worker, &work), at);
+            }
+        }
+        tick(&core, at + HOLD);
+        assert_eq!(steps(&core, &notice), [person(at + HOLD)]);
+        let both = told_idle(&core) + told_person(&core);
+        let expected = if joins { 2 } else { 1 };
+        assert_eq!(both, expected, "idle first: {idle_first}, joins: {joins}");
+
+        // Another turn that does not read it brings no notice either.
+        stands_unread_for_long(&core, &agent).await;
+        looked_twice().await;
+        let both = told_idle(&core) + told_person(&core);
+        assert_eq!(both, expected, "idle first: {idle_first}, joins: {joins}");
+    }
+}
