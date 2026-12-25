@@ -198,7 +198,7 @@ export function KeptNotes(props: {
     note.letter === "unwoken" || note.letter === "stopped"
       ? source.core
           ?.terminals(note.projectId)
-          .find((tab) => tab.agent?.role_id === note.roleId)
+          .find((tab) => tab.agent?.role_id === note.roleId || tab.agent)
       : undefined;
   // Control is offered only on a live connection, so this runs once the core
   // is back after a drop.
