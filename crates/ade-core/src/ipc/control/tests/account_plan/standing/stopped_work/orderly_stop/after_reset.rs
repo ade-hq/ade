@@ -4,6 +4,10 @@
 use super::super::super::resumed::{is_proved, resumed, stopped, used_up};
 use super::*;
 
+mod by_person;
+
+const STOPPED: &str = "The person stopped it.";
+const STOPPED_AT_LIMIT: &str = "The person stopped it. Its usage limit was used up.";
 const DUE: &str = "Its limit was due to reset, but it did not go on.";
 const DUE_DOWN: &str =
     "Its limit was due to reset, but it did not go on: its process is not running.";
@@ -76,6 +80,30 @@ async fn has_room_again(team: &Team) {
     })
     .await;
     team.core.service().pty.age_reset_proofs(MINUTE);
+}
+
+/// The record of a person's stop and its notice, with the time at which this generation ended.
+fn stopped_by_person(core: &Core, role: &Role, work: &Work, at_limit: bool) -> (Value, String) {
+    let at = ended_at(core, &role.terminal).expect("the agent has ended");
+    let mut record =
+        json!({"reason": "stopped_by_person", "evidence": "process_exit", "at": timestamp(at)});
+    if at_limit {
+        record["at_limit"] = json!(true);
+    }
+    let what = if at_limit { STOPPED_AT_LIMIT } else { STOPPED };
+    (record, work.notice("worker", what, at, None, at))
+}
+
+/// The limit was told first and the person's stop after it, and nothing else.
+#[track_caller]
+fn told_after_the_limit(core: &Core, work: &Work, limit: &Value, stop: &(Value, String)) {
+    let (record, notice) = stop;
+    assert_eq!(work.ended(core), *record);
+    assert_eq!(work.rows(core), [limit.clone(), record.clone()]);
+    let told = work.told(core);
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert_eq!(told[1].0["result"], "stopped_by_person");
+    assert_eq!(told[1].1, *notice);
 }
 
 /// With the menu of the client open, after a cancelled wait and with its setting off Claude Code
@@ -162,8 +190,8 @@ async fn a_restart_of_adehq_tells_nobody_again_of_an_agent_that_stands_at_the_sa
     assert_eq!(says(&team, &work, &known, 2, DUE).await, at);
 }
 
-/// Nobody has started the agent again. A person's own stop tells the lead nothing, so after the reset
-/// the lead hears of that agent too, and does not wait for it any longer.
+/// Nobody has started the agent again. A person's own stop was told as it came, so the lead hears
+/// nothing more of that agent after the reset.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_that_is_down_after_its_reset_is_told_as_one_that_does_not_run() {
     for (proved, by_person) in [(false, false), (true, false), (false, true)] {
@@ -176,9 +204,17 @@ async fn an_agent_that_is_down_after_its_reset_is_told_as_one_that_does_not_run(
                 .mutation("agent.stop", stops, Uuid::now_v7())
                 .await;
             ok(&answer);
-            two_looks(&team.core).await;
-            assert_eq!(work.ended(&team.core), limit, "a person's stop is no news");
-            assert_eq!(work.told(&team.core).len(), 1);
+            let stop = stopped_by_person(&team.core, &role, &work, true);
+            told_after_the_limit(&team.core, &work, &limit, &stop);
+            for _ in 0..2 {
+                let room = (2, now() + 300 * MINUTE);
+                five_hour(&team.core, &team.pair.first, room, now());
+                team.restarts().await;
+                two_looks(&team.core).await;
+                told_after_the_limit(&team.core, &work, &limit, &stop);
+            }
+            assert_no_launch(&team.core);
+            continue;
         }
         // Without a proof the ten minutes have passed, and with one they have not.
         let reset = now() - if proved { 5 } else { 11 } * MINUTE;
@@ -213,29 +249,26 @@ async fn an_agent_that_is_down_after_its_reset_is_told_as_one_that_does_not_run(
     }
 }
 
-/// Event: a person stops the agent at its limit and adehq runs on. No other agent has ended, so nobody
-/// looks at ended ones until this stop, and nothing but its end begins those looks again.
+/// Event: a person stops the agent at its limit and adehq runs on past the reset. The stop is told as
+/// it comes, and the reset of an agent that the person keeps down is no news.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_agent_that_a_person_stopped_is_told_after_its_reset_while_adehq_runs_on() {
+async fn an_agent_that_a_person_stopped_is_told_at_the_stop_and_not_after_its_reset() {
     let mut team = team().await;
     let (role, work, limit) = at_its_limit(&mut team, "worker").await;
     two_looks(&team.core).await;
     stopped(&mut team.owner, &role).await;
-    two_looks(&team.core).await;
-    assert_eq!(work.ended(&team.core), limit, "a person's stop is no news");
-    assert_eq!(work.told(&team.core).len(), 1);
+    let stop = stopped_by_person(&team.core, &role, &work, true);
+    told_after_the_limit(&team.core, &work, &limit, &stop);
 
-    let reset = timestamp(now() - 11 * MINUTE);
-    under_lock(&team.core, || {
-        let moved = "UPDATE task_assignments
-             SET worker_ended = json_set(worker_ended, '$.until', ?2) WHERE task_id = ?1 AND purpose = 'work'";
-        let moved = team.core.db().execute(moved, params![work.task, reset]);
-        assert_eq!(moved.unwrap(), 1);
-    });
-    let due = json!({"reason": "at_limit", "evidence": "process_exit",
-        "until": reset, "wait_over": true});
-    let at = says(&team, &work, &due, 2, DUE_DOWN).await;
-    assert_eq!(at, limit["at"], "it has stood since then");
+    // The reset was due longer ago than the ten minutes, and then a reading proves it.
+    let (reset, read_at) = (now() - 11 * MINUTE, now() - 110 * MINUTE);
+    five_hour(&team.core, &team.pair.first, (100, reset), read_at);
+    two_looks(&team.core).await;
+    told_after_the_limit(&team.core, &work, &limit, &stop);
+    let room = (2, now() + 300 * MINUTE);
+    five_hour(&team.core, &team.pair.first, room, now());
+    two_looks(&team.core).await;
+    told_after_the_limit(&team.core, &work, &limit, &stop);
     assert_no_launch(&team.core);
 }
 

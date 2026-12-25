@@ -22,6 +22,7 @@ import {
   type CoreProjectRoster,
 } from "../core/CoreRoster";
 import type { ProjectTerminalActions } from "../core/ProjectTerminals";
+import { useRoleRecovery } from "../core/RoleControl";
 import { rosterModel } from "../core/roster-model";
 import { roleStateLabel } from "../core/RoleTabHeader";
 import { useNotice } from "../shell/notice";
@@ -127,14 +128,12 @@ function PmBody(props: {
         <p class="ov-pm-state" data-tone={agentTone[props.agent.state]}>
           <span class="state-dot" aria-hidden="true" />
           <span>{agentStateText(props.agent)}</span>
-          <span
-            class="ov-pm-account"
-            translate="no"
-            title={props.agent.account ?? undefined}
-          >
-            {props.agent.account === null
-              ? strings.team.noAccount
-              : strings.team.cards.account(props.agent.account)}
+          <span class="ov-pm-account">
+            <span translate="no" title={props.agent.account ?? undefined}>
+              {props.agent.account === null
+                ? strings.team.noAccount
+                : strings.team.cards.account(props.agent.account)}
+            </span>
           </span>
         </p>
       </div>
@@ -259,6 +258,7 @@ export function CorePmCard(props: {
     return id && !label.includes(id) ? `${label}\n${id}` : label;
   };
   const { account } = createRoleAccount(props.controls, terminal);
+  const recovery = useRoleRecovery(() => terminal()?.agent?.role_id);
   return (
     <Card
       area="pm"
@@ -318,11 +318,16 @@ export function CorePmCard(props: {
                 }
               >
                 {(current) => (
-                  <p class="ov-pm-state" data-tone={rosterTone(current())}>
+                  <p
+                    class="ov-pm-state"
+                    data-tone={rosterTone(current(), recovery())}
+                  >
                     <span class="state-dot" aria-hidden="true" />
-                    <span>{roleStateLabel(current())}</span>
-                    <span class="ov-pm-account" translate="no">
-                      {account() ?? strings.team.noAccount}
+                    <span>{roleStateLabel(current(), recovery())}</span>
+                    <span class="ov-pm-account">
+                      <span translate="no">
+                        {account() ?? strings.team.noAccount}
+                      </span>
                     </span>
                   </p>
                 )}

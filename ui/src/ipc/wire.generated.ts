@@ -4363,7 +4363,8 @@ export type Common_Waits = {
     | "move_blocked"
     | "start_unconfirmed"
     | "resumed_idle"
-    | "limit_reset";
+    | "limit_reset"
+    | "unread";
   since: Common_Timestamp;
   obstacle?: Common_RestartObstacle;
 };
@@ -8210,7 +8211,8 @@ export type Common_TaskWorkerEnded = {
     | "turn_failed"
     | "refused"
     | "gate_stop"
-    | "account_removed";
+    | "account_removed"
+    | "stopped_by_person";
   evidence:
     | "confirmed_idle"
     | "turn_report"
@@ -8225,6 +8227,7 @@ export type Common_TaskWorkerEnded = {
   gate?: "ceiling" | "project_share" | "five_hour_share" | "overflow_maximum";
   goes_on?: boolean;
   wait_over?: boolean;
+  at_limit?: boolean;
   error?: string;
 };
 
@@ -8289,6 +8292,7 @@ export type Common_TaskNotice = {
     | "verdict"
     | "withdrawn"
     | "worker_stopped"
+    | "worker_started"
     | "worker_warning"
     | "unanswered"
     | "unread"

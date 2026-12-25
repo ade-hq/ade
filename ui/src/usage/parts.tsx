@@ -28,6 +28,7 @@ import {
   windowView,
   type Equivalent,
   type LimitWindow,
+  type Reading,
   type Tokens,
 } from "./texts";
 import type {
@@ -51,6 +52,15 @@ export function createTableWidth(): () => boolean {
   media.addEventListener("change", change);
   onCleanup(() => media.removeEventListener("change", change));
   return wide;
+}
+
+/** «устарело» beside the numbers of a reading the core calls stale. */
+export function StaleChip(props: { reading: Reading }) {
+  return (
+    <Show when={props.reading.state === "stale"}>
+      <span class="usage-chip">{text.limits.stale}</span>
+    </Show>
+  );
 }
 
 /** A choice of one of a few values. */

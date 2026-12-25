@@ -164,12 +164,15 @@ export function waitWord(terminal: Common_Terminal): ProjectAgent["waits"] {
   return stoppedByPlan(terminal) ? "plan_stop" : reason;
 }
 
-/** What the project's card says: a role that waits comes before the leading one. */
+/** The tab the project's card names: a role that waits comes before the leading one. */
+export const namedTerminal = (terminals: readonly Common_Terminal[]) =>
+  longestWaiting(terminals) ?? leadingAgentTerminal(terminals);
+
+/** What the project's card says of it. */
 export function leadingAgent(
   terminals: readonly Common_Terminal[],
 ): ProjectAgent | null {
-  const waiting = longestWaiting(terminals);
-  const chosen = waiting ?? leadingAgentTerminal(terminals);
+  const chosen = namedTerminal(terminals);
   const client = chosen?.hand_session?.client;
   if (client && !chosen?.agent) return { client, state: "standalone" };
   const agent = chosen?.agent;
@@ -177,8 +180,8 @@ export function leadingAgent(
   return {
     client: agent.client,
     state: chosen.state === "lost" ? "unknown" : agent.state,
-    ...(waiting
-      ? { waits: waitWord(waiting) }
+    ...(chosen.waits
+      ? { waits: waitWord(chosen) }
       : awaitsFirstMessage(chosen)
         ? { firstMessage: true as const }
         : {}),

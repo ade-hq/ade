@@ -30,7 +30,12 @@ import {
 } from "../core/CoreRoster";
 import { describeError } from "../core/errors";
 import { HookStatusChip } from "../core/HookStatusLine";
-import { rosterTitle, useRoleControl } from "../core/RoleControl";
+import {
+  rosterTitle,
+  useRoleControl,
+  useRoleRecovery,
+} from "../core/RoleControl";
+import { comesBack } from "../core/comes-back";
 import {
   createProjectTerminals,
   type ProjectTerminalActions,
@@ -327,6 +332,8 @@ function CoreTabRow(props: {
     props.controls,
     () => props.terminal,
   );
+  const recovery = useRoleRecovery(() => agent().role_id);
+  const gaveUp = () => comesBack(props.terminal, recovery())?.kind === "failed";
   return (
     <>
       <RosterRow
@@ -334,13 +341,13 @@ function CoreTabRow(props: {
         projectTitle={props.projectTitle}
         roleId={agent().role_id}
         name={rosterTitle(props.terminal.title, control())}
-        tone={rosterTone(props.terminal)}
+        tone={rosterTone(props.terminal, recovery())}
         client={agent().client}
         model={rosterModel(agent())}
         modelId={agent().model ?? null}
         account={account() ?? text.noAccount}
         accountMissing={!bound()}
-        state={roleStateLabel(props.terminal)}
+        state={roleStateLabel(props.terminal, recovery())}
         unreadMail={props.terminal.unread_mail}
         unreadMailCount={props.terminal.unread_mail_count}
         terminal={props.terminal}
@@ -348,7 +355,10 @@ function CoreTabRow(props: {
         activity=""
       />
       <Show
-        when={props.terminal.state === "lost" && props.controls.roleAvailable()}
+        when={
+          (props.terminal.state === "lost" || gaveUp()) &&
+          props.controls.roleAvailable()
+        }
       >
         <div class="global-roster-relaunch">
           <RoleTabHeader

@@ -37,6 +37,9 @@ pub(crate) struct Check {
     pub(crate) gate: AccountLimitGate,
 }
 
+/// Nothing says whether the vendor has room.
+pub(crate) const VENDOR_UNKNOWN: &str = "vendor_limit_unknown";
+
 impl Check {
     /// The refusal reason of a gate that is reached or unknown (accounts.md 6.4).
     pub(crate) fn reason(&self) -> Option<&'static str> {
@@ -54,7 +57,7 @@ impl Check {
                 Some("overflow_maximum_unknown")
             }
             (GateKind::VendorLimit, LimitGateState::At) => Some("vendor_limit_reached"),
-            (GateKind::VendorLimit, LimitGateState::Unknown) => Some("vendor_limit_unknown"),
+            (GateKind::VendorLimit, LimitGateState::Unknown) => Some(VENDOR_UNKNOWN),
             _ => None,
         }
     }
@@ -89,7 +92,7 @@ impl Check {
                 "overflow_maximum_exceeded" => "The account exceeded the plan's overflow maximum",
                 "overflow_maximum_unknown" => "The account's usage in the chosen period is unknown",
                 "vendor_limit_reached" => "The account reached its vendor limit",
-                "vendor_limit_unknown" => "The account's current vendor limit is unknown",
+                VENDOR_UNKNOWN => "The account's current vendor limit is unknown",
                 _ => "The account's limits are unknown, so the project's limit cannot be checked",
             },
             false,
@@ -514,6 +517,21 @@ pub(crate) fn start_refusal(
 ) -> std::result::Result<Option<Error<ErrorCode>>, StoreError> {
     Ok(checks(store, row, project, at, fresh_ms)?
         .into_iter()
+        .find_map(|check| check.refusal(&row.account.id)))
+}
+
+/// The same for a role that goes on after a restart by numbers of an unknown time. They say that
+/// the vendor has room, and they settle no bound that the owner set.
+pub(crate) fn undated_refusal(
+    store: &Store,
+    row: &AccountRecord,
+    project: Option<&str>,
+    at: i64,
+    fresh_ms: i64,
+) -> std::result::Result<Option<Error<ErrorCode>>, StoreError> {
+    Ok(checks(store, row, project, at, fresh_ms)?
+        .into_iter()
+        .filter(|check| check.reason() != Some(VENDOR_UNKNOWN))
         .find_map(|check| check.refusal(&row.account.id)))
 }
 

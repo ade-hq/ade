@@ -147,7 +147,7 @@ fn look(service: &Service, store: &Arc<Mutex<Store>>, one: &mut GoingOn) -> Resu
             return Ok(true);
         };
         let kept = if one.choice == Choice::AfterProof && !one.submitted {
-            kept(service, &guard, &one.episode)?
+            kept(service, &guard, &one.episode, one.target)?
         } else {
             None
         };
@@ -223,7 +223,12 @@ fn managed(
 
 /// Why the line may not start a turn now although the launch was admitted: the owner took the
 /// recovery away, or the account may no longer start one (accounts.md 4.4 and 5.3).
-fn kept(service: &Service, store: &Store, episode: &Episode) -> Result<Option<&'static str>> {
+fn kept(
+    service: &Service,
+    store: &Store,
+    episode: &Episode,
+    target: u64,
+) -> Result<Option<&'static str>> {
     let allowed = store
         .recovery_policy(&episode.role_id)?
         .is_some_and(|policy| {
@@ -237,6 +242,8 @@ fn kept(service: &Service, store: &Store, episode: &Episode) -> Result<Option<&'
     let (Some(id), Some((client, _))) = (&episode.account_id, &episode.session) else {
         return Ok(Some("account"));
     };
+    // What let the role go on lets it have its line too.
+    let undated = duty::ran_before_restart(store, episode, target.saturating_sub(1))?;
     let refused = service.refuses_line(
         store,
         ResolveArgs {
@@ -245,14 +252,20 @@ fn kept(service: &Service, store: &Store, episode: &Episode) -> Result<Option<&'
             role_id: Some(episode.role_id.clone()),
             project_id: Some(episode.project_id.clone()),
         },
+        undated,
     )?;
     Ok(refused.then_some("account"))
 }
 
 impl Service {
     /// Whether adehq may not start a turn on this account by itself now (accounts.md 4.4 and
-    /// 5.3; pick.md, holds).
-    pub(crate) fn refuses_line(&self, store: &Store, target: ResolveArgs) -> Result<bool> {
+    /// 5.3; pick.md, holds). `undated`: room by numbers of an unknown time counts.
+    pub(crate) fn refuses_line(
+        &self,
+        store: &Store,
+        target: ResolveArgs,
+        undated: bool,
+    ) -> Result<bool> {
         let account = match &target.account_id {
             Some(id) => store.account(id)?,
             None => None,
@@ -260,18 +273,20 @@ impl Service {
         let Some(account) = account else {
             return Ok(true);
         };
-        Ok(crate::accounts::select(store, &target).is_err()
+        let (project, fresh_ms) = (target.project_id.as_deref(), self.accounts.limits.fresh_ms);
+        let refused = match self.start_verdict(&account) {
+            LimitVerdict::Room => {
+                gate::start_refusal(store, &account, project, now(), fresh_ms)?.is_some()
+            }
+            LimitVerdict::Unknown if undated && self.undated_room(&account) => {
+                gate::undated_refusal(store, &account, project, now(), fresh_ms)?.is_some()
+            }
+            _ => true,
+        };
+        Ok(refused
+            || crate::accounts::select(store, &target).is_err()
             || gate::refuse_held(store, &account.account.id).is_err()
             || self.require_account_home(&account).is_err()
-            || metered_refusal(&account).is_some()
-            || self.start_verdict(&account) != LimitVerdict::Room
-            || gate::start_refusal(
-                store,
-                &account,
-                target.project_id.as_deref(),
-                now(),
-                self.accounts.limits.fresh_ms,
-            )?
-            .is_some())
+            || metered_refusal(&account).is_some())
     }
 }

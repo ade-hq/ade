@@ -8,6 +8,7 @@ import type {
   Common_AdapterAgentMode,
   Common_ControlLaunch,
   Common_ControlRole,
+  Common_RoleRecovery,
   Common_ControlSet,
   Common_RolePermission,
   Common_SandboxMode,
@@ -348,6 +349,17 @@ export function useRoleControl(
   return () => {
     const id = roleId();
     return id ? actions()?.role(id) : undefined;
+  };
+}
+
+/** Where the recovery of this role stands (recovery.md). */
+export function useRoleRecovery(
+  roleId: () => string | undefined,
+): () => Common_RoleRecovery | undefined {
+  const actions = useControlActions();
+  return () => {
+    const id = roleId();
+    return id ? actions()?.recovery(id) : undefined;
   };
 }
 
