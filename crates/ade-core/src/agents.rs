@@ -343,6 +343,16 @@ pub(crate) fn stop_context_args(report: &ReportArgs) -> Option<PromptContextArgs
     if open_wait::named(&report.payload) {
         return None;
     }
+    if report.source == AdapterReportSource::AntigravityHook
+        && report.event.as_deref() == Some("Stop")
+    {
+        return Some(PromptContextArgs {
+            terminal_id: report.terminal_id.clone(),
+            generation: report.generation,
+            session_id: report.payload.get("conversationId")?.as_str()?.into(),
+            prompt_id: None,
+        });
+    }
     let mut args = root_hook_args(report, "Stop")?;
     // An older core refuses the field, so it goes only where the core needs it.
     if !wakes.reports_begin {
