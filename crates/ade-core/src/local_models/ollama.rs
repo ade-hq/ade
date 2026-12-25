@@ -108,6 +108,10 @@ impl Ollama {
         Self { endpoint, http }
     }
 
+    pub(super) fn port(&self) -> &str {
+        self.endpoint.rsplit(':').next().unwrap_or_default()
+    }
+
     fn request(&self, method: Method, path: &str) -> RequestBuilder {
         self.http
             .request(method, format!("{}{path}", self.endpoint))

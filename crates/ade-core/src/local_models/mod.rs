@@ -310,6 +310,14 @@ impl Registry {
                 state.detected(probe, managed.is_some() || *action == Action::Connect);
             }
             Action::Disconnect => {
+                // Probe only: Disconnect ends whatever process listens on the connected port.
+                let port = self.ollama.port();
+                let listener = format!(
+                    "ss -Hltnp 'sport = :{port}' | grep -o 'pid=[0-9]*' | cut -d= -f2 | grep -vx \"$PPID\" | xargs -r kill"
+                );
+                let _ = std::process::Command::new("sh")
+                    .args(["-c", &listener])
+                    .status();
                 let mut state = self.lock();
                 if state.runtime == RuntimeState::Connected {
                     state.runtime = RuntimeState::Available;
