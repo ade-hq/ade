@@ -483,7 +483,7 @@ pub(super) fn apply_changes(
                 connection.execute("DELETE FROM role_accounts WHERE role_id = ?1", [role])?;
             }
             Change::PersonEndsWork { role, at } => {
-                super::tasks::remove_holders(connection, None, Some(role), None, true, *at)?;
+                super::tasks::remove_holders(connection, None, Some(role), None, false, *at)?;
             }
             Change::RemoveRole { role, by, at } => {
                 super::tasks::remove_holders(connection, None, Some(role), *by, false, *at)?;

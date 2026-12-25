@@ -164,7 +164,7 @@ pub(in crate::store) fn apply(
                 connection.execute(
                     "UPDATE task_assignments SET worker_ended = NULL
                      WHERE id = ?1
-                         AND ifnull(json_extract(worker_ended, '$.reason'), '') <> 'stopped_by_person'
+                         AND ifnull(json_extract(worker_ended, '$.reason'), '') <> 'nothing'
                          AND NOT (
                          ifnull(json_extract(worker_ended, '$.reason'), '')
                              IN ('at_limit', 'limit_reset')

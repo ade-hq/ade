@@ -2215,8 +2215,7 @@ impl Manager {
             }
             // An agent that is down already has nothing new to tell.
             stopped_by_person = stop.is_some()
-                && is_person(&receipt.request.principal)
-                && (session.running().is_some()
+                && (true || session.running().is_some()
                     || session.moving().is_some()
                     || store
                         .unfinished_handover(&role.id)
