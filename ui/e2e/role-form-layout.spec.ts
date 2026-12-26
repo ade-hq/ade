@@ -246,9 +246,20 @@ test("@webkit the default model's account and launch-order warning are readable 
   });
   const account = accounts.find((entry) => entry.id === mainAccount)!;
   const origin = en.modelPicker.defaultFromAccount(account.label);
+  const sentence = en.modelPicker.defaultAccountSentence(
+    modelLabel,
+    account.label,
+  );
+  const hint = view.form.getByText(sentence, { exact: true });
+  const status = view.form
+    .locator(".model-catalog-status > [role=status]")
+    .first();
   const warning = en.modelPicker.launchOrderDefault;
-  await expect(view.form.getByText(origin, { exact: true })).toBeVisible();
-  await expect(view.modelField).toHaveAccessibleDescription(new RegExp(origin));
+  await expect(hint).toBeVisible();
+  expect((await box(hint)).y).toBeLessThan((await box(status)).y);
+  await expect(view.modelField).toHaveAccessibleDescription(
+    new RegExp(`from the settings of the account “${account.label}”`),
+  );
   await expect(view.form.getByText(warning, { exact: true })).toBeVisible();
   await expect(view.modelField).toHaveAccessibleDescription(
     new RegExp(warning),
@@ -269,7 +280,7 @@ test("@webkit the default model's account and launch-order warning are readable 
     .getByRole("option", { name: account.label, exact: true })
     .click();
   await expect(view.form.getByText(warning, { exact: true })).toHaveCount(0);
-  await expect(view.form.getByText(origin, { exact: true })).toBeVisible();
+  await expect(hint).toBeVisible();
 });
 
 test("@webkit a closed model field keeps its project default during a catalogue refresh", async ({
@@ -285,9 +296,10 @@ test("@webkit a closed model field keeps its project default during a catalogue 
     "en",
     projectOptions,
   );
-  const origin = form.getByText(words.modelPicker.defaultFromProject, {
-    exact: true,
-  });
+  const origin = (name: string) =>
+    form.getByText(words.modelPicker.defaultProjectSentence(name), {
+      exact: true,
+    });
   const refresh = form.getByRole("button", {
     name: words.modelPicker.refresh,
     exact: true,
@@ -299,7 +311,9 @@ test("@webkit a closed model field keeps its project default during a catalogue 
     await expect(modelField).toHaveText(
       words.modelPicker.namedDefault(modelLabel),
     );
-    await expect(origin).toBeVisible();
+    const hint = origin(modelLabel);
+    await expect(hint).toBeVisible();
+    expect((await box(hint)).y).toBeLessThan((await box(status)).y);
   };
 
   await check();
@@ -316,16 +330,27 @@ test("@webkit a closed model field keeps its project default during a catalogue 
   });
   await answerWith(page, "account.model_options", {
     ...projectOptions,
+    default_model: "claude-opus-5-6",
     catalog,
   });
   await holdAnswers(page, "account.model_options");
   await refresh.click();
 
-  await expect(status).not.toHaveText(oldTime);
-  await check();
   await answerIsLate(page);
-  await releaseAnswers(page);
+  await expect(status).toHaveText(oldTime);
+  await expect(
+    form.getByRole("button", {
+      name: words.modelPicker.refreshing,
+      exact: true,
+    }),
+  ).toBeDisabled();
   await check();
+  await releaseAnswers(page);
+  await expect(status).not.toHaveText(oldTime);
+  await expect(modelField).toHaveText(
+    words.modelPicker.namedDefault("Claude Opus 5.6"),
+  );
+  await expect(origin("Claude Opus 5.6")).toBeVisible();
   await shot(page, {
     path: info.outputPath("en-800-project-default-after-refresh.png"),
   });

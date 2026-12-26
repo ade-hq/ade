@@ -154,6 +154,9 @@ export function ModelPicker(props: {
     options()?.refresh_throttled && props.live?.refreshNotice() === "tryLater";
   const footer = () => (
     <div class="model-catalog-footer">
+      <Show when={defaultHint()}>
+        {(hint) => <div id={defaultHintId}>{hint()}</div>}
+      </Show>
       <div class="model-catalog-status">
         <span
           id={catalogHintId}
@@ -303,11 +306,9 @@ export function ModelPicker(props: {
         return text.defaultFromEnvironment;
     }
   };
-  const originLabel = (origin: string) => {
-    const account = defaultAccountLabel();
-    if (!account) return origin;
-    const slot = "\uFFFC";
-    const [before, after] = text.defaultFromAccount(slot).split(slot);
+  const accountSlot = "\uFFFC";
+  const keepAccountName = (message: string, account: string) => {
+    const [before, after] = message.split(accountSlot);
     return (
       <>
         {before}
@@ -316,7 +317,29 @@ export function ModelPicker(props: {
       </>
     );
   };
-  const defaultHint = () => (selection() === "" ? defaultOrigin() : undefined);
+  const originLabel = (origin: string) => {
+    const account = defaultAccountLabel();
+    return account
+      ? keepAccountName(text.defaultFromAccount(accountSlot), account)
+      : origin;
+  };
+  const defaultHint = createMemo(() => {
+    const model = namedDefault();
+    if (selection() !== "" || !model) return;
+    const name = defaultName(models(), model);
+    const account = defaultAccountLabel();
+    if (account)
+      return keepAccountName(
+        text.defaultAccountSentence(name, accountSlot),
+        account,
+      );
+    switch (options()?.default_model_source) {
+      case "project_settings":
+        return text.defaultProjectSentence(name);
+      case "launch_environment":
+        return `${name}, ${text.defaultFromEnvironment}.`;
+    }
+  });
   const detailedDefaultLabel = () => {
     const origin = defaultOrigin();
     return origin ? `${defaultLabel()}, ${origin}` : defaultLabel();
@@ -392,7 +415,10 @@ export function ModelPicker(props: {
                 // can have the focus.
                 () => (
                   <Show
-                    when={(!props.planned && catalogLabel()) || refreshKept()}
+                    when={
+                      (!props.planned && (catalogLabel() || defaultHint())) ||
+                      refreshKept()
+                    }
                   >
                     {footer()}
                   </Show>
@@ -462,10 +488,10 @@ export function ModelPicker(props: {
           onChange={chooseModel}
           disabled={disabled()}
         />
-        <Show when={defaultHint()}>
-          {(origin) => (
+        <Show when={!props.live && defaultHint()}>
+          {(hint) => (
             <small id={defaultHintId} class="muted">
-              {originLabel(origin())}
+              {hint()}
             </small>
           )}
         </Show>

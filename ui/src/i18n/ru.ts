@@ -1683,6 +1683,9 @@ export const ru: typeof en = {
     defaultFromAccount: (account: string) => `из настроек аккаунта ${account}`,
     defaultFromProject: "из настроек проекта",
     defaultFromEnvironment: "из среды запуска",
+    defaultAccountSentence: (model: string, account: string) =>
+      `${model}, из настроек аккаунта «${account}».`,
+    defaultProjectSentence: (model: string) => `${model}, из настроек проекта.`,
     launchOrderDefault:
       "На другом аккаунте модель по умолчанию может отличаться.",
     defaultModelAndEffort: "Модель и усилие по умолчанию",
