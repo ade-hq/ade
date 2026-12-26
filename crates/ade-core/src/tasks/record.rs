@@ -9,12 +9,13 @@ use super::{
 use crate::{
     ipc::{Caller, error, internal},
     store::{
-        EpisodeState, Millis, Store,
+        Episode, EpisodeState, Millis, Store,
         tasks::{TaskJournalEntry, TaskRecord, millis, step},
     },
     strictness::{self, Link, Steps},
     supervisor::timestamp,
     wire::{
+        agents::{RecoveryAuthority, RecoveryState},
         common::ErrorCode,
         control::ControlSet,
         tasks::{
@@ -23,6 +24,7 @@ use crate::{
             TaskPolicy, TaskPurpose, TaskRef, TaskResult, TaskState, TaskStatus, TaskStep,
             TaskSummary, TaskTarget, TaskUpdateArgs, TaskWorkerEndedReason,
         },
+        terminals::State,
     },
 };
 
@@ -51,9 +53,10 @@ pub(crate) fn find(
     Ok(task)
 }
 
-/// Whoever reads the task of an agent that a limit or a bound holds gets what its row says while
-/// adehq brings it back: the time, and the account where that is another one than the stopped
-/// agent's (recovery.md, "Limits and resets"). The stored record keeps what the stop itself said.
+/// Whoever reads the task of an agent gets what its row says while adehq brings it back at a
+/// reset: the time, and the account where that is another one than the stopped agent's
+/// (recovery.md, "Limits and resets"), also where the record only says that the agent ended. The
+/// stored record keeps what the stop itself said.
 fn reads_as_the_row(store: &Store, assignment: &mut TaskAssignment) -> Result<(), TaskFault> {
     use TaskWorkerEndedReason as Reason;
     let TaskHolder::Role { role_id } = &assignment.holder else {
@@ -63,7 +66,11 @@ fn reads_as_the_row(store: &Store, assignment: &mut TaskAssignment) -> Result<()
     let Some(ended) = assignment.worker_ended.as_mut().filter(|ended| {
         open && matches!(
             ended.reason,
-            Reason::AtLimit | Reason::GateStop | Reason::NoAccount | Reason::LimitReset
+            Reason::AtLimit
+                | Reason::GateStop
+                | Reason::NoAccount
+                | Reason::LimitReset
+                | Reason::Exited
         )
     }) else {
         return Ok(());
@@ -76,7 +83,17 @@ fn reads_as_the_row(store: &Store, assignment: &mut TaskAssignment) -> Result<()
     let named = waiting
         .as_ref()
         .and_then(|episode| Some((episode, episode.names_reset(now)?)));
-    let Some((episode, next)) = named else {
+    if let Some((episode, next)) = named {
+        let stopped = store
+            .claude_account(&episode.terminal_id, episode.generation)
+            .map_err(|_| internal())?;
+        let same = stopped.is_some_and(|stopped| stopped.account_id == next.account_id);
+        ended.until = Some(timestamp(next.at));
+        ended.until_account_id = (!same).then(|| next.account_id.clone());
+        ended.goes_on = Some(true);
+        ended.wait_over = None;
+        ended.try_failed = None;
+    } else {
         // No row yet, no tab left, or a row without a time: a time that has passed does not stand
         // in for it. One that was waited out says so itself.
         let passed = |at: &str| millis(at).is_ok_and(|at| at <= now);
@@ -86,18 +103,44 @@ fn reads_as_the_row(store: &Store, assignment: &mut TaskAssignment) -> Result<()
         {
             ended.until = None;
         }
-        return Ok(());
-    };
-    let stopped = store
-        .claude_account(&episode.terminal_id, episode.generation)
-        .map_err(|_| internal())?;
-    let same = stopped.is_some_and(|stopped| stopped.account_id == next.account_id);
-    ended.until = Some(timestamp(next.at));
-    ended.until_account_id = (!same).then(|| next.account_id.clone());
-    ended.goes_on = Some(true);
-    ended.wait_over = None;
-    ended.try_failed = None;
+    }
+    // A limit's words promise nothing by themselves: whoever reads the task is told what the row
+    // says.
+    if ended.reason == Reason::AtLimit
+        && ended.wait_over != Some(true)
+        && ended.try_failed != Some(true)
+        && let Some(episode) = &waiting
+        && row_says_starts_again(store, episode, now)?
+    {
+        ended.starts_again = Some(true);
+    }
     Ok(())
+}
+
+/// Whether the row of a stopped agent says at this moment that adehq starts it again: what the row
+/// is made of, read as the window reads it (ui/src/core/comes-back.ts). The episode is a waiting one.
+fn row_says_starts_again(store: &Store, episode: &Episode, now: Millis) -> Result<bool, TaskFault> {
+    let Some(row) = store
+        .role_recovery_view(&episode.role_id)
+        .map_err(|_| internal())?
+    else {
+        return Ok(false);
+    };
+    let by_adehq = row.state == RecoveryState::Waiting && row.authority == RecoveryAuthority::Ade;
+    let says = match row.waiting.as_deref() {
+        // For these the row asks for a person.
+        Some(reason) => !matches!(
+            reason,
+            "project_paused" | "invalid_pick_policy" | "session_open" | "sign_in" | "try_failed"
+        ),
+        // Without a reason or a time to come the row says that the start is under way.
+        None => episode.due_at.is_some_and(|due| due > now),
+    };
+    let down = store
+        .terminal(&episode.terminal_id)
+        .map_err(|_| internal())?
+        .is_some_and(|tab| matches!(tab.state, State::Exited | State::Lost));
+    Ok(by_adehq && says && down)
 }
 
 pub(crate) fn detail(store: &Store, task: TaskRecord) -> Result<TaskDetail, TaskFault> {

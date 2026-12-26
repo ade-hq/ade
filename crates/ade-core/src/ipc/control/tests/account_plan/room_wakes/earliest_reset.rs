@@ -219,6 +219,17 @@ async fn said_of_tab(owner: &mut Client, project: &str, agent: &Agent) -> Value 
     tab.unwrap()["waits"]["reason"].clone()
 }
 
+/// The window of this build, which has words for the wait of a tab whose one try failed: no other
+/// connection is sent that wait.
+async fn window(core: &Core) -> Client {
+    let features: Vec<_> = crate::ipc::control::tests::FEATURES
+        .iter()
+        .copied()
+        .chain(["try_failed_wait"])
+        .collect();
+    core.hello(core.owner_pid, None, &features).await.0
+}
+
 /// The project's PM gives the agent a task. Its own tab is closed after that, so that nothing of
 /// its own starts later. Returns the task.
 async fn gets_a_task_from_the_pm(
@@ -259,12 +270,15 @@ async fn letters_reach(core: &Core, count: usize) -> Vec<String> {
     .await
 }
 
-/// The record of the stop as whoever reads the task gets it.
+/// The record of the stop on the agent's own work, as whoever reads the task gets it. The task also
+/// has the PM's assignment, which carries no such record.
 async fn read_end(client: &mut Client, task: &str) -> Value {
     let read = client
         .req("task.get", json!({"task": {"task_id": task}}))
         .await;
-    ok(&read)["task"]["assignments"][0]["worker_ended"].clone()
+    let assignments = ok(&read)["task"]["assignments"].as_array().unwrap();
+    let work = assignments.iter().find(|one| one["purpose"] == "work");
+    work.unwrap()["worker_ended"].clone()
 }
 
 /// What the task says of the stop: its time, its account, whether adehq goes on, a failed try.
@@ -297,6 +311,21 @@ fn date_goes(core: &Core, account: &Account, was: i64) {
     looks_now(core);
 }
 
+/// The stored reading of the account is as old as the one that announced a reset is when that reset
+/// comes. A younger one than five minutes still says that the account is full.
+fn grows_old(core: &Core, account: &Account) {
+    let at = now() - 60 * 60 * 1000;
+    let aged = "UPDATE account_readings
+                SET read_at = ?2, reading = json_set(reading, '$.read_at', ?3)
+                WHERE account_id = ?1";
+    let changed = later(core, || {
+        core.db()
+            .execute(aged, params![account.id, at, timestamp(at)])
+            .unwrap()
+    });
+    assert_eq!(changed, 1);
+}
+
 /// The one start after the announced time of the agent's own account does not come up, and the other
 /// account stays full for `far_after`. Returns once the wait has taken that in, with the task that
 /// the PM gave the agent where `tasked`.
@@ -305,6 +334,7 @@ async fn fails_beside_a_date(
     owner: &mut Client,
     far_after: i64,
     tasked: bool,
+    just_read: bool,
 ) -> (Pair, Agent, i64, Option<String>) {
     let pair = Pair::claude(core, owner, false).await;
     let far = now() + far_after;
@@ -320,6 +350,9 @@ async fn fails_beside_a_date(
     check_gates(core, &pair.project);
     names(owner, &pair.project, &agent, &pair.first, reset).await;
     cannot_be_asked(&[&pair.first, &pair.second]);
+    if !just_read {
+        grows_old(core, &pair.first);
+    }
     comes(core, reset);
     the_try_fails(core, &pair, &agent).await;
     (pair, agent, far, task)
@@ -340,8 +373,12 @@ async fn the_try_fails(core: &Core, pair: &Pair, agent: &Agent) {
     })
     .await;
     ends(core, tab).await;
+    // The look after it can be minutes off, and only that look says why the agent waits.
+    let role = agent.started["role"]["id"].as_str().unwrap();
     wait("the wait after the try that failed", || {
-        wait_of(core, agent).filter(|row| row.2 >= 1)
+        let waiting = "SELECT 1 FROM recovery_episodes WHERE role_id = ?1
+                       AND closed_at IS NULL AND state = 'waiting' AND attempts >= 1";
+        core.db().query_row(waiting, [role], |_| Ok(())).ok()
     })
     .await;
 }
@@ -360,12 +397,13 @@ async fn a_failed_try_still_waits_for_the_dated_reset_of_another_account() {
             let core = core(50);
             let mut owner = core.owner().await;
             let (pair, agent, far, _) =
-                fails_beside_a_date(&core, &mut owner, far_after, false).await;
+                fails_beside_a_date(&core, &mut owner, far_after, false, true).await;
             names(&mut owner, &pair.project, &agent, &pair.second, far).await;
             looks_now(&core);
             tokio::time::sleep(Duration::from_secs(1)).await;
             assert_no_launch(&core);
-            let told = said_of_tab(&mut owner, &pair.project, &agent).await;
+            let mut window = window(&core).await;
+            let told = said_of_tab(&mut window, &pair.project, &agent).await;
             assert_ne!(told, "try_failed", "{far_after} {goes}");
             // Nobody stands above this agent: its row says it, and no letter does.
             assert_eq!(failure_letters(&core), Vec::<String>::new());
@@ -375,9 +413,10 @@ async fn a_failed_try_still_waits_for_the_dated_reset_of_another_account() {
                 goes_on(&core, &agent, &pair.second);
                 continue;
             }
+            grows_old(&core, &pair.first);
             date_goes(&core, &pair.second, far);
             let until = Instant::now() + BOUND;
-            while said_of_tab(&mut owner, &pair.project, &agent).await != "try_failed" {
+            while said_of_tab(&mut window, &pair.project, &agent).await != "try_failed" {
                 assert!(
                     Instant::now() < until,
                     "waiting for the words of the failed try"
@@ -395,15 +434,21 @@ async fn a_failed_try_still_waits_for_the_dated_reset_of_another_account() {
 /// also across a restart of the core, when adehq starts the agent again and on which account; the
 /// agent's row and the task say the same two, the task from the first request after the restart.
 /// When that account names no reset any more, the row and the task name none, and the PM hears that
-/// the one try failed.
+/// the one try failed. The own account's reset is announced long before it comes, or just before:
+/// then the letter goes once that reading is old.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_pm_is_told_once_when_the_agent_starts_again_and_on_which_account() {
-    for far_after in [2 * RESET, DAYS] {
+    for (far_after, just_read) in [(2 * RESET, true), (DAYS, false)] {
         let mut core = core(50);
         let mut owner = core.owner().await;
         let (pair, agent, far, task) =
-            fails_beside_a_date(&core, &mut owner, far_after, true).await;
+            fails_beside_a_date(&core, &mut owner, far_after, true, just_read).await;
         let task = task.unwrap();
+        if just_read {
+            names(&mut owner, &pair.project, &agent, &pair.second, far).await;
+            grows_old(&core, &pair.first);
+            looks_now(&core);
+        }
 
         let local = Local.timestamp_millis_opt(far).unwrap();
         // The day is said when it is another one than this.
@@ -477,16 +522,17 @@ async fn a_try_that_fails_drops_the_reset_that_the_wait_named_before_it() {
     assert_no_launch(&core);
 }
 
-/// Events: the agent's client says that its own limit is reached and its process ends, while the
-/// other account of the plan comes free first. Whoever reads the task gets the time and the account
+/// Events: the agent stands at its own used-up limit and the core is restarted, while the other
+/// account of the plan comes free first. Whoever reads the task gets the time and the account
 /// that the row names, and then the agent's own reset once the other account names none. No letter
 /// about a failed try goes out, and once no wait is there a time that has passed is not said.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_task_reads_the_rows_reset_for_an_agent_that_stopped_at_its_own_limit() {
-    let core = core(50);
+    let mut core = core(50);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
-    let (sooner, own) = (now() + RESET, now() + 3 * RESET);
+    // The status line names a reset in whole seconds.
+    let (sooner, own) = (now() + RESET, (now() + 3 * RESET) / 1000 * 1000);
     later(&core, || pair.second.reading(&core, 100, sooner));
     let on = (pair.project.as_str(), &pair.first);
     let mut agent = agent(&core, &mut owner, on, "worker").await;
@@ -496,17 +542,56 @@ async fn a_task_reads_the_rows_reset_for_an_agent_that_stopped_at_its_own_limit(
     let failure = json!({"hook_event_name":"StopFailure", "error":"rate_limit",
         "session_id":agent.launch.session});
     hook(&mut agent._peer, &terminal, "StopFailure", failure).await;
-    wait("the limit", || {
-        (adapter(&core, &terminal)?["binding"]["state"] == "at_limit").then_some(())
+    // That hook alone says no more than a short rate limit: the status line says what is used up.
+    let shown = json!({"session_id": agent.launch.session, "prompt_id": "fixture-limit",
+        "rate_limits": {"five_hour": {"used_percentage": 100, "resets_at": own / 1000}}});
+    let status = json!({"t": "ntf", "op": "adapter.report", "args": {
+        "terminal_id": terminal["id"], "generation": 1, "source": "claude_statusline",
+        "event": null, "payload": shown, "truncated": false,
+        "payload_bytes": shown.to_string().len()}});
+    agent._peer.send(&status).await;
+    wait("the used-up limit", || {
+        let binding = &adapter(&core, &terminal)?["binding"];
+        (binding["state"] == "at_limit" && binding["limit"]["kind"] == "usage_limit").then_some(())
     })
     .await;
-    ends(&core, terminal["id"].as_str().unwrap()).await;
+    // Where adehq moves agents, the stop is told a minute after the limit: that minute has passed.
+    later(&core, || {
+        let since = "UPDATE generations
+                     SET launch = json_set(launch, '$.adapter.binding.state_since', ?2)
+                     WHERE terminal_id = ?1";
+        let at = timestamp(now() - 2 * 60 * 1000);
+        let moved = core
+            .db()
+            .execute(since, params![terminal["id"].as_str(), at]);
+        assert_eq!(moved.unwrap(), 1);
+    });
+    wait("the stop on the task", || {
+        let told = "SELECT 1 FROM task_assignments
+                    WHERE task_id = ?1 AND json_extract(worker_ended, '$.reason') = 'at_limit'";
+        core.db().query_row(told, [&task], |_| Ok(())).ok()
+    })
+    .await;
+    // While it stands there, the status line's reset is all that is said.
+    assert_eq!(shown_line(&mut owner, &task).await, None);
+    // The app is updated while the agent stands there: the stop stays on record, and the recovery
+    // takes the agent up.
+    drop(owner);
+    core.restart();
+    let mut owner = core.owner().await;
     names(&mut owner, &pair.project, &agent, &pair.second, sooner).await;
 
     let ended = read_end(&mut owner, &task).await;
     assert_eq!(ended["reason"], "at_limit", "{ended}");
     assert_eq!(ended["until"], json!(timestamp(sooner)), "{ended}");
     assert_eq!(ended["until_account_id"], json!(pair.second.id), "{ended}");
+    // Whoever reads it in a terminal gets the day and the zone, and no account.
+    let at = Local.timestamp_millis_opt(sooner).unwrap();
+    let line = format!(
+        "limit used up, adehq will start the agent again at {}",
+        at.format("%Y-%m-%d %H:%M %:z")
+    );
+    assert_eq!(shown_line(&mut owner, &task).await, Some(line));
 
     // The other account names no reset any more: the row names the agent's own one, and the task
     // does too, without an account.
@@ -524,13 +609,227 @@ async fn a_task_reads_the_rows_reset_for_an_agent_that_stopped_at_its_own_limit(
         assert_eq!(db.execute(closed, [now()]).unwrap(), 1);
         let moved =
             "UPDATE task_assignments SET worker_ended = json_set(worker_ended, '$.until', ?1)
-                     WHERE task_id = ?2 AND ended_at IS NULL";
+                     WHERE task_id = ?2 AND purpose = 'work'";
         let passed = timestamp(now() - 60_000);
         assert_eq!(db.execute(moved, [&passed, &task]).unwrap(), 1);
     });
     let ended = read_end(&mut owner, &task).await;
     assert_eq!(ended["reason"], "at_limit", "{ended}");
     assert_eq!(ended.get("until"), None, "{ended}");
+    assert_eq!(shown_line(&mut owner, &task).await, None);
+}
+
+/// The stop on the agent's own work as it stands on record, apart from what a reader is told.
+fn stored_end(core: &Core, task: &str) -> Value {
+    let stored = "SELECT worker_ended FROM task_assignments
+                  WHERE task_id = ?1 AND purpose = 'work'";
+    let stored: Option<String> = core
+        .db()
+        .query_row(stored, [task], |row| row.get(0))
+        .unwrap();
+    stored.map_or(Value::Null, |end| serde_json::from_str(&end).unwrap())
+}
+
+/// Claude Code reports a turn that failed at a rate limit, and names no reset with it. Returns the
+/// agent's tab.
+async fn meets_a_limit(core: &Core, agent: &mut Agent) -> Value {
+    let terminal = agent.started["terminal"].clone();
+    let failure = json!({"hook_event_name":"StopFailure", "error":"rate_limit",
+        "session_id":agent.launch.session});
+    hook(&mut agent._peer, &terminal, "StopFailure", failure).await;
+    wait("the limit", || {
+        (adapter(core, &terminal)?["binding"]["state"] == "at_limit").then_some(())
+    })
+    .await;
+    terminal
+}
+
+/// Events: the agent with a task meets a limit and its process ends, while the other account of the
+/// plan comes free first. The record says that it ended; whoever reads the task gets the time and
+/// the account that the row names all the same, and the record takes neither.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_reads_the_rows_reset_for_an_agent_that_is_on_record_as_ended() {
+    let core = core(50);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (sooner, own) = (now() + RESET, now() + 3 * RESET);
+    later(&core, || pair.second.reading(&core, 100, sooner));
+    let on = (pair.project.as_str(), &pair.first);
+    let mut agent = agent(&core, &mut owner, on, "worker").await;
+    let task = gets_a_task_from_the_pm(&core, &mut owner, &pair, &agent).await;
+    later(&core, || pair.first.reading(&core, 100, own));
+    let terminal = meets_a_limit(&core, &mut agent).await;
+    ends(&core, terminal["id"].as_str().unwrap()).await;
+    names(&mut owner, &pair.project, &agent, &pair.second, sooner).await;
+    wait("the end on record", || {
+        (stored_end(&core, &task)["reason"] == "exited").then_some(())
+    })
+    .await;
+
+    let ended = read_end(&mut owner, &task).await;
+    assert_eq!(ended["reason"], "exited", "{ended}");
+    assert_eq!(ended["until"], json!(timestamp(sooner)), "{ended}");
+    assert_eq!(ended["until_account_id"], json!(pair.second.id), "{ended}");
+    assert_eq!(stored_end(&core, &task).get("until"), None);
+
+    date_goes(&core, &pair.second, sooner);
+    names(&mut owner, &pair.project, &agent, &pair.first, own).await;
+    let ended = read_end(&mut owner, &task).await;
+    assert_eq!(ended["reason"], "exited", "{ended}");
+    assert_eq!(ended["until"], json!(timestamp(own)), "{ended}");
+    assert_eq!(ended.get("until_account_id"), None, "{ended}");
+    assert_eq!(stored_end(&core, &task).get("until"), None);
+}
+
+/// Event: the agent with a task ends by itself while its account has room and another account of
+/// the plan names a reset. Nothing waits for that reset, and the task names no time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_names_no_time_for_an_agent_that_ended_by_itself() {
+    let core = core(50);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    later(&core, || pair.second.reading(&core, 100, now() + RESET));
+    let on = (pair.project.as_str(), &pair.first);
+    let agent = agent(&core, &mut owner, on, "worker").await;
+    let task = gets_a_task_from_the_pm(&core, &mut owner, &pair, &agent).await;
+    ends(&core, agent.started["terminal"]["id"].as_str().unwrap()).await;
+    wait("the end on record", || {
+        (stored_end(&core, &task)["reason"] == "exited").then_some(())
+    })
+    .await;
+
+    let ended = read_end(&mut owner, &task).await;
+    assert_eq!(ended["reason"], "exited", "{ended}");
+    assert_eq!(ended.get("until"), None, "{ended}");
+    assert_eq!(ended.get("until_account_id"), None, "{ended}");
+    let row = said_by_row(&mut owner, &pair.project, &agent).await;
+    assert_eq!(row, json!([null, null]));
+}
+
+/// What `ade task show` prints of a stop that adehq ends by itself.
+async fn shown_line(client: &mut Client, task: &str) -> Option<String> {
+    let read = client
+        .req("task.get", json!({"task": {"task_id": task}}))
+        .await;
+    crate::cli::starts_again_line(&ok(&read)["task"])
+}
+
+async fn no_wait_is_left(core: &Core) {
+    wait("the end of the wait", || {
+        let open = "SELECT count(*) FROM recovery_episodes WHERE closed_at IS NULL";
+        let open: i64 = core.db().query_row(open, [], |row| row.get(0)).unwrap();
+        (open == 0).then_some(())
+    })
+    .await;
+}
+
+/// Events: the agent with a task meets a limit, and no account of the plan names a reset. While it
+/// stands there, its task says no more than that the limit is used up. The app is then updated: with
+/// the recovery of resets the row says that adehq starts the agent again, and the task says it too,
+/// to the window and in `ade task show`; without that recovery neither promises anything. The
+/// promise ends when the recovery is switched off, when the tries are used up, and once the agent
+/// runs again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_says_that_the_agent_starts_again_only_where_its_row_does() {
+    for ending in ["never", "switched off", "tries used up", "runs again"] {
+        let recovers = ending != "never";
+        let mut core = core(50);
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let soon = now() + RESET;
+        later(&core, || pair.second.reading(&core, 100, soon));
+        let on = (pair.project.as_str(), &pair.first);
+        let mut agent = agent(&core, &mut owner, on, "worker").await;
+        let task = gets_a_task_from_the_pm(&core, &mut owner, &pair, &agent).await;
+        let off = json!({"role_id":agent.started["role"]["id"], "on_reboot":false,
+            "on_crash":false, "on_reset":false, "authority":"ade", "expect_revision":1});
+        if !recovers {
+            ok(&owner.req("role.recovery.set", off.clone()).await);
+        }
+        cannot_be_asked(&[&pair.first, &pair.second]);
+        later(&core, || pair.first.reading(&core, 100, soon));
+        date_goes(&core, &pair.first, soon);
+        date_goes(&core, &pair.second, soon);
+        let terminal = meets_a_limit(&core, &mut agent).await;
+        // Where adehq moves agents, the stop is told a minute after the limit: that minute has
+        // passed.
+        later(&core, || {
+            let since = "UPDATE generations
+                         SET launch = json_set(launch, '$.adapter.binding.state_since', ?2)
+                         WHERE terminal_id = ?1";
+            let at = timestamp(now() - 2 * 60 * 1000);
+            let moved = core
+                .db()
+                .execute(since, params![terminal["id"].as_str(), at]);
+            assert_eq!(moved.unwrap(), 1);
+        });
+        wait("the stop on the task", || {
+            (stored_end(&core, &task)["reason"] == "at_limit").then_some(())
+        })
+        .await;
+        // It stands there, and Claude Code may go on by itself: nothing says that adehq starts it.
+        let ended = read_end(&mut owner, &task).await;
+        assert_eq!(ended.get("until"), None, "{ending} {ended}");
+        assert_eq!(ended.get("starts_again"), None, "{ending} {ended}");
+        assert_eq!(shown_line(&mut owner, &task).await, None, "{ending}");
+
+        drop(owner);
+        core.restart();
+        let mut owner = core.owner().await;
+        if recovers {
+            wait("the wait for the limit", || {
+                wait_of(&core, &agent).map(|_| ())
+            })
+            .await;
+        } else {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        let row = recovery(&mut owner, &pair.project, &agent).await;
+        let waits = if recovers { "waiting" } else { "idle" };
+        assert_eq!(row["state"], waits, "{row}");
+        assert_eq!(row["reset_at"], Value::Null, "{row}");
+        let ended = read_end(&mut owner, &task).await;
+        assert_eq!(ended["reason"], "at_limit", "{ending} {ended}");
+        assert_eq!(ended.get("until"), None, "{ending} {ended}");
+        let starts = recovers.then(|| json!(true));
+        assert_eq!(ended.get("starts_again"), starts.as_ref(), "{ended}");
+        let line =
+            recovers.then(|| String::from("limit used up, adehq will start the agent again"));
+        assert_eq!(shown_line(&mut owner, &task).await, line, "{ending}");
+        assert_eq!(stored_end(&core, &task).get("starts_again"), None);
+        assert_no_launch(&core);
+
+        match ending {
+            "switched off" => {
+                ok(&owner.req("role.recovery.set", off).await);
+                no_wait_is_left(&core).await;
+            }
+            "tries used up" => {
+                // The account has room again, and no try is left for it.
+                later(&core, || {
+                    let used = "UPDATE recovery_episodes SET attempts = 3 WHERE closed_at IS NULL";
+                    assert_eq!(core.db().execute(used, []).unwrap(), 1);
+                });
+                later(&core, || pair.first.reading(&core, 20, now() + RESET));
+                looks_now(&core);
+                no_wait_is_left(&core).await;
+                let row = recovery(&mut owner, &pair.project, &agent).await;
+                assert_eq!(row["last"]["outcome"], "failed", "{row}");
+                assert_no_launch(&core);
+            }
+            "runs again" => {
+                later(&core, || pair.first.reading(&core, 20, now() + RESET));
+                looks_now(&core);
+                let launch = last_launch(&core);
+                assert_resume(&launch, &pair.first, &agent.launch);
+                let _peer = resumed(&core, &agent, &launch).await;
+            }
+            _ => continue,
+        }
+        let ended = read_end(&mut owner, &task).await;
+        assert_eq!(ended.get("starts_again"), None, "{ending} {ended}");
+        assert_eq!(shown_line(&mut owner, &task).await, None, "{ending}");
+    }
 }
 
 /// Event: the announced reset of an account that the agent never ran on passes, and nobody can ask

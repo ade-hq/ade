@@ -7,6 +7,7 @@ use std::{
     process::ExitCode,
 };
 
+use chrono::{DateTime, Local};
 use serde_json::{Value, json};
 
 use crate::wire::{control::ControlSet, tasks::NOT_DONE_FEATURE};
@@ -542,10 +543,34 @@ fn print(op: &str, result: &Value, json_output: bool) -> ExitCode {
                 if let Some(receipt) = result["receipt_id"].as_str() {
                     println!("Receipt {receipt}");
                 }
+                if let Some(line) = starts_again_line(&result["task"]) {
+                    println!("{line}");
+                }
             }
         }
     }
     ExitCode::SUCCESS
+}
+
+/// What `ade task show` says of a stopped holder that adehq starts again, so that whoever asks there
+/// does not start another agent for the same work (tasks.md 2.4). An agent reads it, maybe a day
+/// later and elsewhere, so a time has its date and the offset of its zone.
+pub(crate) fn starts_again_line(task: &Value) -> Option<String> {
+    let ended = items(task, "assignments")
+        .map(|one| &one["worker_ended"])
+        .find(|ended| ended["starts_again"] == true)?;
+    let at = ended["until"]
+        .as_str()
+        .and_then(|until| DateTime::parse_from_rfc3339(until).ok())
+        .map_or_else(String::new, |until| {
+            format!(
+                " at {}",
+                until.with_timezone(&Local).format("%Y-%m-%d %H:%M %:z")
+            )
+        });
+    Some(format!(
+        "limit used up, adehq will start the agent again{at}"
+    ))
 }
 
 /// The answer of a ready return, or none when it did not say.
