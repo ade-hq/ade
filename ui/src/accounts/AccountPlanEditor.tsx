@@ -151,6 +151,7 @@ export function AccountPlanEditor(props: {
   const projectId = () => props.projectId;
   const accounts = () => props.actions.list();
   const accountById = (id: string) => accounts().find((row) => row.id === id);
+  const read = () => (projectId() ? text : text.forNew);
   const legacy = () => saved()?.mode === "legacy";
   /** The accounts that the project had chosen before there was this choice, in their order. */
   const oldList = createMemo(
@@ -676,7 +677,11 @@ export function AccountPlanEditor(props: {
       <Show when={loadError()}>
         {(error) => (
           <div>
-            <ErrorMessage error={error()} plain texts={planReadRefusal} />
+            <ErrorMessage
+              error={error()}
+              plain
+              texts={(code, details) => planReadRefusal(code, details, read())}
+            />
             <button type="button" class="quiet" onClick={reload}>
               {text.reload}
             </button>
@@ -691,7 +696,7 @@ export function AccountPlanEditor(props: {
         }
       >
         <p class="muted" role="status">
-          {text.retrying}
+          {read().retrying}
         </p>
       </Show>
       <Show
@@ -701,8 +706,8 @@ export function AccountPlanEditor(props: {
             <p role="status">
               {props.core.connection().state === "live"
                 ? retrying()
-                  ? text.retrying
-                  : text.loading
+                  ? read().retrying
+                  : read().loading
                 : strings.handover.disconnected}
             </p>
           </Show>

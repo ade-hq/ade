@@ -6371,6 +6371,15 @@ export const en = {
         "The list of the project’s accounts is too long for adehq to show.",
       readRefused: (code: string) =>
         `Could not load the project’s accounts (${code}).`,
+      /** The same lines where the list is the one that new projects start with. */
+      forNew: {
+        loading: "Loading the accounts for new projects…",
+        retrying: "Loading the accounts for new projects again…",
+        readTooLarge:
+          "The list of the accounts for new projects is too long for adehq to show.",
+        readRefused: (code: string) =>
+          `Could not load the accounts for new projects (${code}).`,
+      },
       checking: "Checking account eligibility…",
       unknown: "No data",
       unavailable: "Account unavailable",

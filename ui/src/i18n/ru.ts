@@ -6428,6 +6428,15 @@ export const ru: typeof en = {
         "Список аккаунтов проекта слишком большой, adehq не может его показать.",
       readRefused: (code: string) =>
         `Не удалось загрузить аккаунты проекта (${code}).`,
+      /** The same lines where the list is the one that new projects start with. */
+      forNew: {
+        loading: "Загружаем аккаунты для новых проектов…",
+        retrying: "Повторяем загрузку аккаунтов для новых проектов…",
+        readTooLarge:
+          "Список аккаунтов для новых проектов слишком большой, adehq не может его показать.",
+        readRefused: (code: string) =>
+          `Не удалось загрузить аккаунты для новых проектов (${code}).`,
+      },
       checking: "Проверяем доступность аккаунтов…",
       unknown: "Нет данных",
       unavailable: "Аккаунт недоступен",
