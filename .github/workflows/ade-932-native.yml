@@ -1,4 +1,4 @@
-name: ADE-932 macos selected cases
+name: ADE-932 macOS Claude diagnostic
 
 on:
   push:
@@ -38,13 +38,12 @@ jobs:
         run: |
           bun install --frozen-lockfile
           bun run build
-      - name: Compile the selected core test targets
-        run: cargo test --locked -p ade-core --features test-loopback --lib --test ade_cli --no-run
-      - name: Run only the dispatch regression cases
+      - name: Run the idle Claude case ten times
         run: |
+          case=ipc::control::tests::account_plan::dispatch_wake::idle_claude_without_an_open_wait_starts_with_the_task
           result=0
-          cargo test --locked -p ade-core --features test-loopback --lib ipc::control::tests::account_plan::dispatch_wake -- --nocapture || result=1
-          cargo test --locked -p ade-core --features test-loopback --test ade_cli task_commands::dispatch_during_a_turn_prints_that_the_task_is_waiting -- --exact --nocapture || result=1
-          echo "The CLI case's delegated-scope guard returns before assertions outside Linux."
-          bun run test:ui task-actions.test.ts -t '^dispatch shows the general refusal for an unfamiliar idle reason$' || result=1
+          for attempt in {1..10}; do
+            echo "Idle Claude attempt $attempt of 10"
+            cargo test --locked -p ade-core --features test-loopback --lib "$case" -- --exact --nocapture || result=1
+          done
           exit "$result"

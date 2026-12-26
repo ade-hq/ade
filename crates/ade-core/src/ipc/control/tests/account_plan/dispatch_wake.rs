@@ -228,12 +228,30 @@ async fn idle_claude_without_an_open_wait_starts_with_the_task() {
     })
     .await;
     let args = team.assignment(&worker, "Claude without a wait").await;
+    let task = args["task_id"].as_str().unwrap().to_owned();
     let response = dispatch(&mut team.owner, args).await;
-    launched(
-        &core.launches,
-        &launch.session,
-        "dispatch did not start idle Claude Code",
-    );
+    let next = core.launches.recv_timeout(BOUND).unwrap_or_else(|error| {
+        let service = core.service();
+        let shared = service.store_handle().unwrap();
+        let (queue, terminal, directory) = {
+            let store = shared.lock().unwrap();
+            let id = worker["terminal"]["id"].as_str().unwrap();
+            let terminal = store.terminal(id).unwrap().unwrap();
+            (
+                store.task_dispatches(&task).unwrap(),
+                (terminal.state, terminal.generation),
+                terminal.cwd_canonical,
+            )
+        };
+        let adapter = adapter(&core, &worker["terminal"]);
+        let processes = service.platform.processes.processes_in(&directory);
+        panic!(
+            "dispatch did not start idle Claude Code: {error}; response={response}; \
+             queue={queue:?}; terminal={terminal:?}; adapter={adapter:?}; processes={processes:?}"
+        );
+    });
+    assert_eq!(next.session, launch.session);
+    assert!(next.args.last().unwrap().contains(BRIEF), "{:?}", next.args);
     assert!(
         response["result"]["queued_dispatch"].is_object(),
         "{response}"
