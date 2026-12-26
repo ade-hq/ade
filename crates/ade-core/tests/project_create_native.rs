@@ -239,7 +239,7 @@ fn an_owner_creates_and_clones_under_a_native_unicode_path_and_adds_sibling_work
     let original = git(&source, &["rev-parse", "HEAD"]);
     let server = project_clone_https::HttpsGit::start(temp.path(), source.join(".git"));
     let gitconfig = format!(
-        "[user]\nname = Owner\nemail = owner@example.invalid\n[commit]\ngpgsign = true\n[init]\ndefaultBranch = owner-default\n[http]\n{}sslCAInfo = {}\nproxy =\n",
+        "[user]\nname = Owner\nemail = owner@example.invalid\n[commit]\ngpgsign = true\n[init]\ndefaultBranch = owner-default\n[core]\nautocrlf = false\n[http]\n{}sslCAInfo = {}\nproxy =\n",
         if host_os() == HostOs::Windows {
             "schannelUseSSLCAInfo = true\n"
         } else {
