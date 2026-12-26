@@ -1,0 +1,55 @@
+name: ADE-932 on group 76
+
+on:
+  push:
+    branches: ["DXVSI/probe-ade-932-on-76"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  selected:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public content
+        run: node scripts/check-public.mjs
+      - name: Set up the runner
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Keep Rust test files in memory
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Build the web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Run core, adapter and shared CLI fixture cases
+        run: |
+          set -uo pipefail
+          export RUST_BACKTRACE=1
+          status=0
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- account_plan stopped_work unread recovery agents::codex_binding agents::introductions || status=1
+          cargo test --locked -p ade-core --features test-loopback,sandbox --test claude_adapter || status=1
+          cargo test --locked -p ade-core --features test-loopback,sandbox --test ade_cli -- \
+            task_commands::dispatch_during_a_turn_prints_that_the_task_is_waiting \
+            task_commands::fresh_claude_dispatch_tells_the_giver_to_inspect_the_agent \
+            task_commands::the_printed_claude_resume_starts_the_assignment_in_a_planned_project \
+            task_commands::the_printed_codex_resume_starts_the_assignment \
+            task_commands::an_idle_dispatch_reports_the_queue_before_the_worker_can_return \
+            task_commands::review_start_overrides_an_explicit_worker_set \
+            task_commands::existing_worker_receives_review_strictness_and_keeps_its_set \
+            task_commands::report_review_and_commit_merge_commands \
+            writes::a_pm_starts_a_missing_or_waiting_lead_with_lead_rights || status=1
+          exit "$status"
