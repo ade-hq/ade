@@ -1,7 +1,7 @@
 name: ADE-927 replacement keyboard diagnosis
 on:
   push:
-    branches: ["DXVSI/probe-ade-927-replacement-keyboard"]
+    branches: ["DXVSI/probe-ade-927-replacement-main"]
 permissions:
   contents: read
 jobs:
@@ -9,14 +9,6 @@ jobs:
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 12
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: before
-            sha: c783c5967fefbf05687a331c46f731a63bcb7cfd
-          - label: after
-            sha: bdc63939517e04af896bedfc2153f5f4f23a767b
     env:
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
@@ -33,10 +25,10 @@ jobs:
         run: |
           bash scripts/ci/hosted-setup.sh bun
           bash scripts/browser-e2e.sh --pull-image
-      - name: Run the original case and hold a catalogue in a second case
+      - name: Hold the catalogue on current main
         shell: bash
         env:
-          PRODUCT_SHA: ${{ matrix.sha }}
+          PRODUCT_SHA: 8fd0b0bb3471a4d2c62f48ae277442f0ccb96b71
         run: |
           git worktree add --detach "$RUNNER_TEMP/replacement-keyboard" "$PRODUCT_SHA"
           cd "$RUNNER_TEMP/replacement-keyboard"
@@ -48,12 +40,12 @@ jobs:
           bun run build
           mkdir -p artifacts
           bun run e2e:browser --project=chromium --reporter=list --trace=retain-on-failure "$spec" \
-            --grep 'phone replacement stays above the keyboard' 2>&1 | tee artifacts/replacement-keyboard.log
+            --grep 'after a late catalogue' 2>&1 | tee artifacts/replacement-keyboard.log
       - name: Upload cases and measured boxes
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ade-927-replacement-keyboard-${{ matrix.label }}
+          name: ade-927-replacement-keyboard-main
           path: ${{ runner.temp }}/replacement-keyboard/artifacts/
           if-no-files-found: error
           retention-days: 7
