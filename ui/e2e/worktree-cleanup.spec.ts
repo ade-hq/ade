@@ -288,6 +288,8 @@ type Setup = FixtureBuild & {
   page: number;
   /** The second page of the plan waits for ADE_GO. */
   slow: boolean;
+  /** `worktree.pin` answers only when `ADE_GO` lets it. */
+  holdPin: boolean;
   epoch: string;
   /** The core's last look at the folders by itself; none by default. */
   lastPass: Worktrees_CleanupPass | null;
@@ -377,6 +379,7 @@ function fixture(language: Language) {
     ],
     page: 5,
     slow: false,
+    holdPin: false,
     epoch,
     lastPass: null as Worktrees_CleanupPass | null,
   };
@@ -523,11 +526,15 @@ function bridge(setup: Setup) {
         const folder = judged(found.id);
         folder.reason = pinned ? "pinned" : null;
         folder.holds = pinned ? "all" : null;
-        setTimeout(() => {
-          publish("worktree.updated", { worktree: found });
-          reply({ worktree: found });
-        }, 2500);
-        return;
+        if (setup.holdPin) {
+          go = () => {
+            publish("worktree.updated", { worktree: found });
+            reply({ worktree: found });
+          };
+          return;
+        }
+        publish("worktree.updated", { worktree: found });
+        return reply({ worktree: found });
       }
       case "worktree.remove": {
         const folder = judged(args.worktree_id);
@@ -1035,52 +1042,6 @@ test.describe("The cleanup of task folders", () => {
     await expect(listed(page, "card-form")).toHaveCount(0);
   });
 
-  for (const width of [390, 1440])
-    test(`probe pin ${String(width)}`, async ({ page }, info) => {
-      await page.setViewportSize({ width, height: 900 });
-      await open(page, "ru");
-      const own = ownRow(page, "card-form");
-      const box = own.locator(".wt-pin input");
-      const height = async () => (await own.boundingBox())!.height;
-      for (const wanted of [true, false]) {
-        const before = await height();
-        await box.click();
-        await page.waitForTimeout(1_500);
-        const seen = await own.locator(".wt-pin").evaluate((pin) => {
-          const mark = pin.querySelector(".saving-mark");
-          const badge = pin.querySelector(".badge");
-          const a = mark?.getBoundingClientRect();
-          const b = badge?.getBoundingClientRect();
-          return {
-            checked: pin.querySelector("input")!.checked,
-            mark: Boolean(mark),
-            overlap: Boolean(
-              a &&
-              b &&
-              getComputedStyle(badge!).visibility !== "hidden" &&
-              a.left < b.right &&
-              b.left < a.right &&
-              a.top < b.bottom &&
-              b.top < a.bottom,
-            ),
-          };
-        });
-        console.log(
-          `SEEN ${String(width)} wanted ${String(wanted)} ${JSON.stringify(seen)}`,
-        );
-        await own.screenshot({
-          path: info.outputPath(
-            `ade-918-pin-${wanted ? "on" : "off"}-${String(width)}.png`,
-          ),
-        });
-        expect.soft(seen.checked).toBe(wanted);
-        expect.soft(seen.overlap).toBe(false);
-        expect.soft(await height()).toBe(before);
-        await expect(own.locator(".wt-pin .badge")).toHaveCount(wanted ? 1 : 0);
-        await expect(box).toBeChecked({ checked: wanted });
-      }
-    });
-
   test("names no check of its own before there was one", async ({ page }) => {
     await open(page, "en");
     await expect(block(page)).toContainText(say.summary);
@@ -1575,3 +1536,55 @@ test.describe("The folders that stay", () => {
     );
   });
 });
+
+// ADE-918: the core may try a refused press again for a while.
+for (const width of [390, 1440])
+  test(
+    `the pin shows the choice while it is saved, at ${String(width)}px`,
+    {
+      tag: "@webkit",
+      annotation: {
+        type: "why-widths",
+        description:
+          "the badge and the line for saving meet at 390 and stand far apart at 1440",
+      },
+    },
+    async ({ page }, info) => {
+      const say = words.ru;
+      await page.setViewportSize({ width, height: 900 });
+      await open(page, "ru", (setup) => {
+        setup.holdPin = true;
+      });
+      const own = ownRow(page, "card-form");
+      const pin = own.getByRole("checkbox", { name: say.pin });
+      const saving = own.getByText("Сохраняем…", { exact: true });
+      const badge = own.getByText(say.pinned, { exact: true });
+      const height = async () => (await own.boundingBox())!.height;
+      for (const pinned of [true, false]) {
+        const before = await height();
+        await pin.click();
+        await expect(saving).toBeVisible();
+        await expect(pin).toBeChecked({ checked: pinned });
+        // It says what was saved before, and at 390 it stands where the line for saving does.
+        await expect(badge.filter({ visible: true })).toHaveCount(0);
+        expect(await height()).toBe(before);
+        await insideWindow(page, own);
+        await shot(own, {
+          path: info.outputPath(
+            `ade-918-pin-${pinned ? "on" : "off"}-${String(width)}.png`,
+          ),
+          animations: "disabled",
+        });
+        await page.evaluate(() => (window as unknown as Bridge).ADE_GO());
+        await expect(saving).toHaveCount(0);
+        await expect(pin).toBeChecked({ checked: pinned });
+        await expect(badge).toHaveCount(pinned ? 1 : 0);
+      }
+      expect(await requested(page, "worktree.pin")).toEqual(
+        [true, false].map((pinned) => ({
+          worktree_id: folderId("card-form"),
+          pinned,
+        })),
+      );
+    },
+  );

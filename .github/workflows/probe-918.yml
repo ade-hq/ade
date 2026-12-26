@@ -35,7 +35,7 @@ jobs:
             [[ $tree == with ]] || git apply ".github/probe-918/$tree.patch"
             bun run build > /dev/null
             code=0
-            bun run e2e:browser --project=webkit --workers=1 --retries=0 --grep "probe pin" ui/e2e/worktree-cleanup.spec.ts > out.txt 2>&1 || code=$?
+            bun run e2e:browser --project=webkit --workers=1 --retries=0 --grep "the pin shows the choice" ui/e2e/worktree-cleanup.spec.ts > out.txt 2>&1 || code=$?
             cat out.txt
             grep -q "Running 2 tests" out.txt || { echo "VERDICT nothing proved: not two cases"; exit 1; }
             echo "VERDICT $tree exit $code"
