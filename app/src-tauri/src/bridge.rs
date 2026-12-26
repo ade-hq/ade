@@ -11,7 +11,7 @@ use std::time::Duration;
 use ade_platform::{IpcStream, Platform, PlatformConfig, PlatformError};
 use serde::Serialize;
 use tauri::async_runtime::JoinHandle;
-use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
+use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, JavaScriptChannelId, Request};
 use tokio::io::{AsyncWriteExt, ReadHalf, WriteHalf};
 #[cfg(not(feature = "e2e"))]
 use {
@@ -764,7 +764,7 @@ pub async fn core_open(
     webview: tauri::Webview,
     bridge: tauri::State<'_, Bridge>,
     channel: Channel,
-    waiting: Option<Channel<bool>>,
+    waiting: Option<JavaScriptChannelId>,
 ) -> Result<Opened, BridgeError> {
     #[cfg(not(feature = "e2e"))]
     let admission = bridge
@@ -776,6 +776,7 @@ pub async fn core_open(
     #[cfg(not(feature = "e2e"))]
     let prepare_core = {
         let starts = bridge.core_starts.clone();
+        let waiting = waiting.map(|id| id.channel_on::<_, bool>(webview.clone()));
         move || {
             let mut announced = false;
             let mut announce = || {
