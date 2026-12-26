@@ -2509,13 +2509,7 @@ fn printed_resume_delivers_the_existing_assignment(client: &str, planned: bool) 
         );
         tx.commit().unwrap();
     }
-    let first = poll(|| {
-        let tab = observed(&mut owner);
-        (tab["agent"]["state"] == "waiting_input"
-            && tab["agent"]["session"]["verification"] == "verified"
-            && tab["agent"]["session"]["resumable"] == true)
-            .then_some(tab)
-    });
+    let first = observe_dispatch_idle(&root, key, false, || observed(&mut owner));
     if planned {
         owner.call(
             "account.update",
@@ -2655,13 +2649,15 @@ fn an_idle_dispatch_reports_the_queue_before_the_worker_can_return() {
     start_owner(&mut owner, &project, &account, "pm", "pm");
     let started = start_owner(&mut owner, &project, &account, worker, "worker");
     let is_worker = |tab: &&Value| tab["id"] == started["terminal"]["id"];
-    poll(|| {
+    observe_dispatch_idle(&root, worker, true, || {
         let tabs = owner.call("terminal.list", json!({"project_id":project}), None);
-        let tab = tabs["terminals"].as_array()?.iter().find(is_worker)?;
-        (tab["agent"]["state"] == "waiting_input"
-            && tab["agent"]["idle_confirmed_at"].is_string()
-            && tab["agent"]["session"]["resumable"] == true)
-            .then_some(())
+        tabs["terminals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(is_worker)
+            .unwrap()
+            .clone()
     });
     owner.call(
         "control.overage.set",
@@ -2754,4 +2750,59 @@ fn an_idle_dispatch_reports_the_queue_before_the_worker_can_return() {
     assert!(prompt.contains("ALPHA-1"), "{prompt}");
     let done = tab_json(&root, worker, &without_key, 0);
     assert!(done["task"]["report_id"].is_string(), "{done}");
+}
+
+// Observe after a timeout only for this diagnostic. The original deadline still
+// controls whether the scene passes.
+fn observe_dispatch_idle(
+    root: &Root,
+    key: &str,
+    confirmed: bool,
+    mut read: impl FnMut() -> Value,
+) -> Value {
+    let start = Instant::now();
+    let mut prior = Value::Null;
+    let mut expired = false;
+    eprintln!(
+        "ADE-932 diagnostic: {key} expects waiting_input, verified and resumable; idle confirmation required: {confirmed}; timeout: {BOUND:?}"
+    );
+    loop {
+        let tab = read();
+        let agent = &tab["agent"];
+        let view = json!({"tab":tab["state"],"generation":tab["generation"],
+            "state":agent["state"],"verification":agent["session"]["verification"],
+            "resumable":agent["session"]["resumable"],"confirmed":agent["idle_confirmed_at"],
+            "notes":agent["notes"],"exit":tab["exit"]});
+        if view != prior {
+            eprintln!("ADE-932 observed {key} at {:?}: {view}", start.elapsed());
+            prior = view.clone();
+        }
+        let ready = agent["state"] == "waiting_input"
+            && agent["session"]["verification"] == "verified"
+            && agent["session"]["resumable"] == true
+            && (!confirmed || agent["idle_confirmed_at"].is_string());
+        if !expired && start.elapsed() >= BOUND {
+            expired = true;
+            let trace = root.temp.path().join(format!("{key}.diagnostic"));
+            eprintln!(
+                "ADE-932 deadline {key} at {:?}: {view}; fake client: {:?}",
+                start.elapsed(),
+                fs::read_to_string(&trace)
+            );
+        }
+        if ready {
+            if expired {
+                panic!(
+                    "ADE-932 reached the expected state only after the deadline at {:?}",
+                    start.elapsed()
+                );
+            }
+            return tab;
+        }
+        assert!(
+            start.elapsed() < BOUND + Duration::from_secs(4),
+            "ADE-932 did not reach expected state during extra diagnostic observation: {view}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
 }

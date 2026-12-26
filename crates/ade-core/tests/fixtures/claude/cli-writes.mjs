@@ -72,6 +72,13 @@ function runClaude() {
 
   const name = option("--name");
   const dir = process.env.ADE_CT5_FIXTURE;
+  const diagnostic = (event) => {
+    if (["dispatch-claude", "dispatch-queued"].includes(name)) {
+      fs.appendFileSync(join(dir, name + ".diagnostic"),
+        JSON.stringify({ at: new Date().toISOString(), ...event }) + "\n");
+    }
+  };
+  diagnostic({ phase: "started", pid: process.pid, resumed: args.includes("--resume") });
   const settings = JSON.parse(fs.readFileSync(option("--settings"), "utf8"));
   const sessionId = option(args.includes("--resume") ? "--resume" : "--session-id");
   const report = (event, fields) => {
@@ -87,6 +94,7 @@ function runClaude() {
       }),
       encoding: "utf8",
     });
+    diagnostic({ phase: "hook", event, code: run.status, signal: run.signal, error: run.error?.code });
     if (run.error || run.status) process.exit(2);
   };
   const transcript = join(home, "projects", "fixture", sessionId + ".jsonl");
@@ -115,6 +123,7 @@ function runClaude() {
       report("Notification", { notification_type: "idle_prompt" });
     }
   }
+  diagnostic({ phase: "reading requests", transcriptBytes: fs.statSync(transcript).size });
   console.log("Fixture " + name);
   const request = join(dir, name + ".request");
   const answer = join(dir, name + ".answer");
