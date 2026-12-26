@@ -29,7 +29,10 @@ import {
   type ControlState,
 } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
-import type { Common_ControlApproval } from "../ipc/wire.generated";
+import type {
+  Common_ControlApproval,
+  Common_ControlApprovalLetter,
+} from "../ipc/wire.generated";
 import { ListPreview } from "../overview/parts";
 import { ChevronDown, ShieldIcon } from "../shell/icons";
 import { useNotice } from "../shell/notice";
@@ -80,17 +83,55 @@ interface KeptConsent {
   outcome: KeptOutcome;
 }
 
+/**
+ * The answer to a role whose command had ended: what becomes of the letter
+ * that the core wrote to it (control.md 5.2).
+ */
+export interface KeptAnswer {
+  id: string;
+  projectId: string;
+  letter: Common_ControlApprovalLetter;
+  who: string;
+  /** The role that asked, whose tab the note can open; null for another caller. */
+  roleId: string | null;
+  what: string;
+}
+
+type KeptNote = KeptConsent | KeptAnswer;
+
+const isAnswer = (note: KeptNote): note is KeptAnswer => "letter" in note;
+
 // Outlives the row and its card: a lost connection or an expiry can take the
-// approval away, while the consent stays in force.
-const [kept, setKept] = createSignal<readonly KeptConsent[]>([]);
+// approval away, while the consent stays in force, and a decided row leaves
+// while the person may still have to write to the agent.
+const [kept, setKept] = createSignal<readonly KeptNote[]>([]);
 let keptSerial = 0;
+
+function keepAnswer(
+  approval: Common_ControlApproval,
+  letter: Common_ControlApprovalLetter,
+) {
+  keptSerial += 1;
+  const note = {
+    id: String(keptSerial),
+    projectId: approval.project_id ?? "",
+    letter,
+    who: approvalWho(approval),
+    roleId:
+      approval.requester.kind === "role" ? approval.requester.role_id : null,
+    what: approvalWhat(approval),
+  };
+  setKept((notes) => [...notes, note]);
+}
 
 function keepConsent(note: Omit<KeptConsent, "id">) {
   keptSerial += 1;
   setKept((notes) => [
     ...notes.filter(
       (item) =>
-        item.projectId !== note.projectId || item.account !== note.account,
+        isAnswer(item) ||
+        item.projectId !== note.projectId ||
+        item.account !== note.account,
     ),
     { ...note, id: String(keptSerial) },
   ]);
@@ -118,12 +159,12 @@ function outcomeOf(approval: Common_ControlApproval | undefined): KeptOutcome {
  */
 function recheck(actions: ControlActions) {
   for (const note of kept()) {
-    if (note.outcome !== "unknown") continue;
+    if (isAnswer(note) || note.outcome !== "unknown") continue;
     actions.readApproval(note.approvalId, note.projectId).then(
       (approval) =>
         setKept((notes) =>
           notes.map((item) =>
-            item.id === note.id
+            item.id === note.id && !isAnswer(item)
               ? { ...item, outcome: outcomeOf(approval) }
               : item,
           ),
@@ -134,21 +175,31 @@ function recheck(actions: ControlActions) {
 }
 
 /** The notes of one project, or of all of them. */
-export function keptConsents(projectId?: string): readonly KeptConsent[] {
+export function keptNotes(projectId?: string): readonly KeptNote[] {
   return kept().filter(
     (note) => projectId === undefined || note.projectId === projectId,
   );
 }
 
 /**
- * «Согласие сохранено, а запрос не разрешён» with where to take it back; one
- * note per account, closed with «Понятно». With `projectName`, each note
- * names its project.
+ * What stays on screen after a row is gone, until «Понятно»: a consent
+ * that was saved while its approval failed, with where to take it back (one
+ * note per account), and how an agent whose command had ended gets the yes.
+ * Where the person has to write to that agent or start it, the note opens its
+ * tab, while it has one. With `projectName`, each note names its project.
  */
-export function KeptConsents(props: {
+export function KeptNotes(props: {
   projectId?: string;
   projectName?: (projectId: string) => string;
+  onTerminal: (projectId: string, terminalId: string) => void;
 }) {
+  const source = useContext(ProjectsSourceContext);
+  const tabOf = (note: KeptAnswer) =>
+    note.letter === "unwoken" || note.letter === "stopped"
+      ? source.core
+          ?.terminals(note.projectId)
+          .find((tab) => tab.agent?.role_id === note.roleId)
+      : undefined;
   // Control is offered only on a live connection, so this runs once the core
   // is back after a drop.
   const control = useControlActions();
@@ -166,7 +217,7 @@ export function KeptConsents(props: {
       .find((item) => item.id === note.approvalId);
     return approval ? outcomeOf(approval) : note.outcome;
   };
-  const close = (note: KeptConsent, element: HTMLElement) => {
+  const close = (note: KeptNote, element: HTMLElement) => {
     const heading = element
       .closest("section")
       ?.querySelector<HTMLElement>("h1, h2, h3");
@@ -178,34 +229,82 @@ export function KeptConsents(props: {
     });
   };
   return (
-    <For each={keptConsents(props.projectId)} keyed={(note) => note.id}>
-      {(note) => (
-        <div
-          class="approval-kept"
-          data-kept={note().projectId}
-          data-outcome={outcome(note())}
-        >
-          <p role="status">
-            {props.projectName
-              ? text.consentKeptIn(
-                  note().account,
-                  props.projectName(note().projectId),
-                  text.keptOutcome[outcome(note())],
-                )
-              : text.consentKept(
-                  note().account,
-                  text.keptOutcome[outcome(note())],
-                )}
-          </p>
-          <button
-            type="button"
-            class="ov-button quiet"
-            onClick={(event) => close(note(), event.currentTarget)}
+    <For each={keptNotes(props.projectId)} keyed={(note) => note.id}>
+      {(note) => {
+        const answer = () => {
+          const value = note();
+          return isAnswer(value) ? value : null;
+        };
+        const consent = () => {
+          const value = note();
+          return isAnswer(value) ? null : value;
+        };
+        const inProject = (line: string) =>
+          props.projectName
+            ? `${props.projectName(note().projectId)} · ${line}`
+            : line;
+        return (
+          <div
+            class="approval-kept"
+            data-kept={note().projectId}
+            data-letter={answer()?.letter}
+            data-outcome={consent() ? outcome(consent()!) : undefined}
           >
-            {text.keptDismiss}
-          </button>
-        </div>
-      )}
+            <Show
+              when={answer()}
+              fallback={
+                <Show when={consent()}>
+                  {(kept) => (
+                    <p role="status">
+                      {props.projectName
+                        ? text.consentKeptIn(
+                            kept().account,
+                            props.projectName(kept().projectId),
+                            text.keptOutcome[outcome(kept())],
+                          )
+                        : text.consentKept(
+                            kept().account,
+                            text.keptOutcome[outcome(kept())],
+                          )}
+                    </p>
+                  )}
+                </Show>
+              }
+            >
+              {(given) => (
+                <p>
+                  {text.letter[given().letter]}
+                  <span class="approval-kept-about">
+                    <KeyText
+                      text={inProject(`${given().who}: ${given().what}`)}
+                    />
+                  </span>
+                </p>
+              )}
+            </Show>
+            <span class="approval-kept-actions">
+              <Show when={answer() ? tabOf(answer()!) : undefined}>
+                {(tab) => (
+                  <button
+                    type="button"
+                    class="ov-button quiet"
+                    onClick={() => props.onTerminal(note().projectId, tab().id)}
+                  >
+                    {strings.overview.waiting.openTerminal}
+                  </button>
+                )}
+              </Show>
+              <button
+                type="button"
+                class="ov-button quiet"
+                onClick={(event) => close(note(), event.currentTarget)}
+              >
+                {text.keptDismiss}
+              </button>
+            </span>
+          </div>
+        );
+      }}
     </For>
   );
 }
@@ -523,13 +622,14 @@ function ApprovalRow(props: {
   };
 
   const answer = createAnswerView(error, busy);
-  async function settle(work: () => Promise<string>) {
+  // With a null line a note stays instead, and its sentence is announced.
+  async function settle(work: () => Promise<string | null>) {
     setBusy(true);
     setError(null);
     const moveOn = props.handOff();
     try {
       const said = await work();
-      notice.say(said);
+      if (said !== null) notice.say(said);
       moveOn();
     } catch (cause) {
       setError({ cause });
@@ -540,13 +640,20 @@ function ApprovalRow(props: {
 
   const decide = (decision: "approve" | "deny") =>
     settle(async () => {
+      const asked = props.approval;
+      let letter: Common_ControlApprovalLetter | undefined;
       try {
-        await props.actions.decide(props.approval.id, decision);
+        ({ letter } = await props.actions.decide(asked.id, decision));
       } catch (cause) {
         const withdrawn = proposalWithdrawn(props.approval, cause);
         // The row leaves with the request, so its card cannot say this.
         if (withdrawn) return withdrawn;
         throw cause;
+      }
+      if (letter) {
+        keepAnswer(asked, letter);
+        notice.announce(text.letter[letter]);
+        return null;
       }
       return decision === "approve"
         ? text.approved(what())
@@ -572,8 +679,13 @@ function ApprovalRow(props: {
       return;
     }
     const account = accountLabel();
+    const asked = props.approval;
     try {
-      await props.actions.decide(props.approval.id, "approve");
+      const { letter } = await props.actions.decide(asked.id, "approve");
+      if (letter) {
+        keepAnswer(asked, letter);
+        notice.announce(text.letter[letter]);
+      }
     } catch (cause) {
       const known = knownFailure(cause);
       keepConsent({

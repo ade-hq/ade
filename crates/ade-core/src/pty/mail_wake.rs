@@ -218,6 +218,13 @@ impl State {
     }
 }
 
+/// Whether the core's line reaches this agent: it runs a turn, or it only waits for its next
+/// message.
+pub(super) fn wakes_now(process: &Running, adapter: &Generation) -> bool {
+    let state = process.mail_wake.state.lock().expect("mail wake poisoned");
+    adapter.binding.state == AdapterState::Running || stands(adapter, &state)
+}
+
 /// The role's unread letters, when the agent was not told of all of them and nothing else is about
 /// to bring them.
 pub(super) fn letters(

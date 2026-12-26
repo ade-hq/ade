@@ -92,6 +92,7 @@ fn run(raw: Vec<OsString>, json: bool) -> Result<ExitCode, Failure> {
         }
         return Ok(ExitCode::SUCCESS);
     }
+    let line = repeat::again(&raw);
     let args = Args::parse(raw, json)?;
     match args.command {
         Command::Help => {
@@ -160,6 +161,7 @@ fn run(raw: Vec<OsString>, json: bool) -> Result<ExitCode, Failure> {
         let command = async {
             let mut client = Client::open(&platform, auth.clone()).await?;
             client.approval_timeout = args.approval_timeout;
+            client.command = line;
             commands::execute(&mut client, args).await
         };
         let done: Result<ExitCode, Failure> = command.await;

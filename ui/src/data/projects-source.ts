@@ -25,6 +25,7 @@ import type {
   Common_AdapterState,
   Common_Background,
   Common_ControlApproval,
+  Common_ControlApprovalLetter,
   Common_ControlConsent,
   Common_ControlRole,
   Common_ControlSession,
@@ -264,7 +265,10 @@ export interface ControlActions {
   decide(
     approvalId: string,
     decision: "approve" | "deny",
-  ): Promise<Common_ControlApproval>;
+  ): Promise<
+    // `letter`: no command waits, so the role reads the yes from its mail.
+    Common_ControlApproval & { letter?: Common_ControlApprovalLetter }
+  >;
   /** The approval as the core keeps it now; undefined once it keeps it no more. */
   readApproval(
     approvalId: string,

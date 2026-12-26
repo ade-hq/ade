@@ -947,12 +947,12 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     approvalsRead: store.approvalsRead,
     rereadApprovals: store.rereadApprovals,
     async decide(approvalId, decision) {
-      const { approval } = await live().request("control.approval.decide", {
-        approval_id: approvalId,
-        decision,
-      });
+      const { approval, letter } = await live().request(
+        "control.approval.decide",
+        { approval_id: approvalId, decision },
+      );
       store.listedApprovals([approval]);
-      return approval;
+      return letter ? { ...approval, letter } : approval;
     },
     async readApproval(approvalId, projectId) {
       const { approvals } = await live().request(

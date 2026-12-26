@@ -230,6 +230,11 @@ impl Store {
         .unwrap_or(false))
     }
 
+    /// One letter of the core that stands beside no other change.
+    pub(crate) fn put_mail(&self, mail: &NewMail) -> Result<(), StoreError> {
+        insert_mail(&self.connection, mail)
+    }
+
     pub(crate) fn mail(&self, id: &str) -> Result<Option<TaskMail>, StoreError> {
         read_one(
             &self.connection,
