@@ -149,12 +149,9 @@ impl Manager {
         self.standing.none_ended.store(false, Ordering::Release);
     }
 
-    /// One pass over the standing roles: called every second, and a pass that still waits for a
-    /// vendor skips it.
+    /// One pass over the standing roles: called every second, unless the last pass still waits for
+    /// a vendor.
     pub(crate) fn look_at_limits(&self, service: &Arc<Service>) {
-        let Ok(_turn) = self.standing.looking.try_lock() else {
-            return;
-        };
         if service.status_data().core.state != CoreState::Ready || self.check_stopping().is_err() {
             return;
         }

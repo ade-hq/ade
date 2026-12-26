@@ -298,6 +298,37 @@ fn a_question_goes_to_the_pm_and_then_to_the_person_once_each_also_over_a_restar
     });
 }
 
+/// Event: another program holds the database for seconds when two questions have waited too long.
+#[test]
+fn a_held_database_is_tried_with_one_step_and_both_are_taken_once_it_is_free() {
+    run(async {
+        let shop = Shop::open().await;
+        let pm = shop.role("planner", "pm");
+        let lead = shop.role("developer", "lead");
+        let asked = ["first", "second"].map(|key| {
+            let worker = shop.role(key, "worker");
+            shop.gives(&lead, &worker);
+            shop.asks(&worker, "Which one?")
+        });
+        let due = asked[1].1 + STEP;
+        shop.db.execute_batch("BEGIN IMMEDIATE;").unwrap();
+        shop.tick(due);
+        let tried = shop.told("mail.step_failed");
+        shop.db.execute_batch("ROLLBACK;").unwrap();
+        assert_eq!(tried, 1, "each step waits for the other program");
+
+        shop.tick(due);
+        shop.tick(due + 1);
+        for (question, _) in &asked {
+            assert_eq!(shop.steps(question), [to_pm(&pm, due)]);
+        }
+        let told = shop.notices("unanswered");
+        let about = told.iter().map(|(_, about, _)| about["message_id"].clone());
+        let ids = asked.map(|(question, _)| json!(question));
+        assert_eq!(about.collect::<Vec<_>>(), ids);
+    });
+}
+
 #[test]
 fn after_a_sleep_longer_than_both_times_the_pm_still_has_its_own() {
     run(async {
