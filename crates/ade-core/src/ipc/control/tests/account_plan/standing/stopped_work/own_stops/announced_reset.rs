@@ -824,15 +824,21 @@ async fn a_try_that_runs_into_its_limit_gets_no_other_try_by_the_old_time() {
     for &settings in ways() {
         let (core, pair, worker, reset) =
             stopped_with_nowhere_to_go_in(watching_long(), settings).await;
+        eprintln!("PROBE step 1: {}", now());
         past_reset(&core, reset, || {}).await;
+        eprintln!("PROBE step 2: {}", now());
         let tried = last_launch(&core);
+        eprintln!("PROBE step 3: {}", now());
         assert_resume(&tried, &pair.first, &worker.launch);
         let terminal = json!({"id": worker.terminal["id"], "generation": 2});
+        eprintln!("PROBE step 4: {}", now());
         let mut peer = verified_claude(&core, &terminal, &tried, true).await;
 
         let failure = json!({"hook_event_name": "StopFailure", "error": "rate_limit",
             "session_id": tried.session});
+        eprintln!("PROBE step 5: {}", now());
         hook(&mut peer, &terminal, "StopFailure", failure).await;
+        eprintln!("PROBE step 6: {}", now());
         wait("the rate-limit failure", || {
             (adapter(&core, &terminal)?["binding"]["state"] == "at_limit").then_some(())
         })
@@ -847,12 +853,15 @@ async fn a_try_that_runs_into_its_limit_gets_no_other_try_by_the_old_time() {
             "source": "claude_statusline", "event": null, "payload": payload,
             "truncated": false, "payload_bytes": payload.to_string().len(),
         }});
+        eprintln!("PROBE step 7: {}", now());
         peer.send(&line).await;
+        eprintln!("PROBE step 8: {}", now());
         wait("the full window", || {
             (adapter(&core, &terminal)?["binding"]["limit"]["kind"] == "usage_limit").then_some(())
         })
         .await;
         // The account's own record has the reset that the client named.
+        eprintln!("PROBE step 9: {}", now());
         wait("the reset on the account", || {
             let sql = "SELECT json_extract(reading, '$.windows[0].resets_at')
                        FROM account_readings WHERE account_id = ?1";
@@ -865,20 +874,30 @@ async fn a_try_that_runs_into_its_limit_gets_no_other_try_by_the_old_time() {
         // The account is full by that number and so is the other one, so adehq stops the agent
         // as soon as it reports idle, and waits for the new reset. The stop takes the idle mark
         // away again: the case waits for the end.
+        eprintln!("PROBE step 10: {}", now());
         report_idle(&mut peer, &terminal, &tried).await;
+        eprintln!("PROBE step 11: {}", now());
         wait("the stop at the limit", || {
             (adapter(&core, &terminal)?["binding"]["state"] == "ended").then_some(())
         })
         .await;
+        // The recovery has judged the end of the try: until then its wait names no reason.
+        waits_for(&core, "limit").await;
         under_lock(&core, || looks_again(&core));
+        eprintln!("PROBE step 12: {}", now());
         two_looks(&core).await;
         under_lock(&core, || looks_again(&core));
+        eprintln!("PROBE step 13: {}", now());
         two_looks(&core).await;
+        eprintln!("PROBE step 14: {}", now());
         assert_no_launch(&core);
         let record = worker.work.ended(&core);
+        eprintln!("PROBE step 15: {}", now());
         assert_eq!(record["reason"], "no_account", "{record}");
+        eprintln!("PROBE step 16: {}", now());
         assert_eq!(record["until"], timestamp(next * 1_000), "{record}");
         let limit = Some("limit".to_owned());
+        eprintln!("PROBE step 17: {}", now());
         assert_eq!(waiting(&core), (1, limit, Some(next * 1_000)));
     }
 }
@@ -1056,14 +1075,19 @@ async fn signs_in(core: &Core, account: &Account, method: Option<&str>) {
     assert_eq!(found, expected);
 }
 
-/// The recovery has judged the agent since `since` and started nothing: it waits for a reading or
-/// for the client's answer, or it ended at the billing route. The history is asked, since the
-/// episode's `checked_at` is the time of the account's last change and not of the look. Returns what
-/// was started instead.
-async fn judged(core: &Core, account: &Account, since: i64) -> Option<Launch> {
+/// The recovery has judged the agent after the announced time and started nothing: it waits for a
+/// reading or for the client's answer, or it ended at the billing route. Returns what was started
+/// instead.
+async fn judged(core: &Core, account: &Account) -> Option<Launch> {
+    // A look that changes neither the reason nor the awaited time writes no row. So one more is
+    // brought about now, after the announced time, and seen by the due time that it sets.
+    let looked = under_lock(core, || {
+        looks_again(core);
+        now()
+    });
     let waits = format!(
-        "recovery_history WHERE at >= {since} AND kind = 'waiting'
-         AND reason IN ('reading', 'sign_in_check')"
+        "recovery_episodes WHERE state = 'waiting' AND due_at > {looked}
+         AND wait_reason IN ('reading', 'sign_in_check')"
     );
     let refused = "recovery_episodes WHERE state = 'failed' AND reason = 'billing_route'";
     let until = Instant::now() + BOUND;
@@ -1085,7 +1109,7 @@ async fn judged(core: &Core, account: &Account, since: i64) -> Option<Launch> {
             let open = "SELECT json_object('checked', checked_at, 'due', due_at, 'wait',
                             wait_reason) FROM recovery_episodes";
             let open: String = core.db().query_row(open, [], |row| row.get(0)).unwrap();
-            panic!("no judgement since {since}: {stored:?} {open}");
+            panic!("no judgement after {looked}: {stored:?} {open}");
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
@@ -1111,11 +1135,32 @@ fn unasked_ways() -> &'static [Unasked] {
     }
 }
 
+/// When the five-hour window of the stored reading ends.
+fn stored_reset(core: &Core, account: &Account) -> Option<String> {
+    let asked = "SELECT json_extract(reading, '$.windows[0].resets_at')
+                 FROM account_readings WHERE account_id = ?1";
+    let found: Option<String> = core
+        .db()
+        .query_row(asked, [&account.id], |row| row.get(0))
+        .unwrap();
+    assert!(found.is_some(), "no stored reset");
+    found
+}
+
 fn never_asked_by(core: &Core, account: &Account, way: Unasked) {
+    let reset = stored_reset(core, account);
     match way {
         Unasked::Rule => of_an_organisation(account, true),
         Unasked::Windows => {}
         Unasked::Plan => {
+            // Such a plan has its numbers from the status line alone, and only those stay beside
+            // the reason that nobody asks.
+            let told = "UPDATE account_readings
+                        SET reading = json_set(reading, '$.source', 'claude_statusline')
+                        WHERE account_id = ?1";
+            under_lock(core, || {
+                assert_eq!(core.db().execute(told, [&account.id]).unwrap(), 1);
+            });
             let service = core.service();
             let handle = service.store_handle().unwrap();
             let mut db = handle.lock().unwrap();
@@ -1124,6 +1169,7 @@ fn never_asked_by(core: &Core, account: &Account, way: Unasked) {
             db.save_claude_limit_failure(&mut row, why, now()).unwrap();
         }
     }
+    assert_eq!(stored_reset(core, account), reset, "{way:?}");
 }
 
 /// What Claude Code alone knows from here on, with no check of adehq's: the person signs in outside
@@ -1144,6 +1190,22 @@ async fn waits_for_an_answer(core: &Core, since: i64) {
     );
     wait("the wait for the client's answer", || {
         (counted_rows(core, &waits) > 0).then_some(())
+    })
+    .await;
+    two_looks(core).await;
+}
+
+/// Brings about one look of the recovery, and sees it by the due time that it sets.
+async fn one_more_look(core: &Core) {
+    let looked = under_lock(core, || {
+        looks_again(core);
+        now()
+    });
+    let seen = format!(
+        "recovery_episodes WHERE closed_at IS NULL AND (state <> 'waiting' OR due_at > {looked})"
+    );
+    wait("one more look", || {
+        (counted_rows(core, &seen) > 0).then_some(())
     })
     .await;
     two_looks(core).await;
@@ -1200,7 +1262,6 @@ async fn a_new_core_starts_no_key_by_the_time() {
             core.restart();
             // The new core has opened its store once it answers.
             drop(core.owner().await);
-            let since = now();
             past_reset(&core, reset, || {}).await;
             if method == Some("claude.ai") {
                 assert_resume(&last_launch(&core), &pair.first, &worker.launch);
@@ -1213,7 +1274,7 @@ async fn a_new_core_starts_no_key_by_the_time() {
                 .await;
                 continue;
             }
-            let started = judged(&core, &pair.first, since).await;
+            let started = judged(&core, &pair.first).await;
             tells(&core, "after");
             shows(
                 &core,
@@ -1258,17 +1319,15 @@ async fn a_key_is_no_way_back_by_the_time() {
                 tells(&core, "after");
                 continue;
             }
-            if method.is_none() {
-                // A client that names no method has given no answer: nothing starts yet.
-                waits_for_an_answer(&core, since).await;
-                tells(&core, "after");
-                assert!(core.launches.try_recv().is_err(), "{method:?}");
-                continue;
-            }
             let launch = last_launch(&core);
             let home = launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR"));
             eprintln!("ran: a start on {home:?}");
             assert_resume(&launch, &pair.second, &worker.launch);
+            if method.is_none() {
+                // This one is the choice and not the client: a stored sign-in whose method nobody
+                // told is passed by before any question.
+                assert_eq!(questions(&pair.first), 0);
+            }
             two_looks(&core).await;
             tells(&core, "after");
             assert!(core.launches.try_recv().is_err(), "{method:?}");
@@ -1283,6 +1342,8 @@ async fn waiting_in_a_new_core(way: Unasked) -> (Core, Pair, Worker, i64) {
     core.restart();
     // The new core has opened its store once it answers.
     drop(core.owner().await);
+    // The announced reset still stands before its time passes.
+    assert_eq!(stored_reset(&core, &pair.first), Some(timestamp(reset)));
     (core, pair, worker, reset)
 }
 
@@ -1294,9 +1355,8 @@ async fn a_new_core_starts_no_key_signed_in_outside_adehq() {
         eprintln!("ran: body of the new core, signed in outside, {way:?}");
         let (core, pair, worker, reset) = waiting_in_a_new_core(way).await;
         client_says(&pair.first, "api_key");
-        let since = now();
         past_reset(&core, reset, || {}).await;
-        let started = judged(&core, &pair.first, since).await;
+        let started = judged(&core, &pair.first).await;
         let home = started
             .as_ref()
             .and_then(|launch| launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR")));
@@ -1334,15 +1394,19 @@ async fn a_new_core_waits_for_the_answer_of_a_silent_client() {
         let (core, pair, worker, reset) = waiting_in_a_new_core(way).await;
         client_says(&pair.first, "silent");
         let since = now();
-        past_reset(&core, reset, || {}).await;
+        reset_comes(&core, reset);
         waits_for_an_answer(&core, since).await;
         shows(&core, &pair, &worker, "no answer").await;
         assert!(core.launches.try_recv().is_err(), "{way:?}");
         assert_eq!(questions(&pair.first), 1, "{way:?}");
+        // One question at each look, and no start on the stored word.
+        one_more_look(&core).await;
+        assert!(core.launches.try_recv().is_err(), "{way:?}");
+        assert_eq!(questions(&pair.first), 2, "{way:?}");
         client_says(&pair.first, "claude.ai");
         under_lock(&core, || looks_again(&core));
         assert_resume(&last_launch(&core), &pair.first, &worker.launch);
-        assert_eq!(questions(&pair.first), 2, "{way:?}");
+        assert_eq!(questions(&pair.first), 3, "{way:?}");
     }
 }
 
@@ -1351,6 +1415,7 @@ async fn ready_for_the_way_back(way: Unasked) -> (Core, Pair, Worker, i64) {
     let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
     never_asked_by(&core, &pair.first, way);
     works_again(&core);
+    assert_eq!(stored_reset(&core, &pair.first), Some(timestamp(reset)));
     (core, pair, worker, reset)
 }
 
@@ -1376,21 +1441,120 @@ async fn a_key_signed_in_outside_adehq_is_no_way_back() {
     }
 }
 
-/// Event: the client of the left account gives no answer at the announced time, and one later.
+/// As `ends_at_its_start`, but it says who is signed in as `client_says` set.
+fn ends_at_its_start_as_told(core: &Core) -> Starts {
+    let starts = Arc::new(Mutex::new(Vec::new()));
+    let seen = starts.clone();
+    let (program, _) = client(core);
+    core.machine.register_program(
+        &program,
+        Arc::new(move |ctx: ProcCtx, args: Vec<String>| {
+            let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+            let home = home.map(PathBuf::from);
+            if args == ["--version"] {
+                ctx.write_out(b"2.1.341 (Claude Code)\n").unwrap();
+            } else if args == ["auth", "status"] {
+                let folder = home.clone().expect("an account's folder");
+                let asked = fs::OpenOptions::new()
+                    .append(true)
+                    .create(true)
+                    .open(folder.join("asked"));
+                std::io::Write::write_all(&mut asked.unwrap(), b".").unwrap();
+                let method = fs::read_to_string(folder.join("auth-method")).unwrap();
+                if method != "silent" {
+                    let status = json!({"authMethod": method, "configDirectory": home});
+                    ctx.write_out(status.to_string().as_bytes()).unwrap();
+                }
+            } else if claude_answers::asked(&args) {
+                claude_answers::answer(&ctx);
+            } else {
+                seen.lock().unwrap().push(home);
+                ctx.exit(1);
+            }
+        }),
+    );
+    starts
+}
+
+/// The looks at which the recovery passed over this account because nobody said who is signed in.
+fn passed_over(core: &Core, account: &Account) -> usize {
+    let rows = format!(
+        "recovery_history WHERE kind = 'waiting' AND reason = 'sign_in_unanswered'
+         AND account_id = '{}'",
+        account.id
+    );
+    usize::try_from(counted_rows(core, &rows)).unwrap()
+}
+
+/// Event: the client of the left account gives no answer at the announced time. The try that was
+/// kept goes to the other account, which is asked in the same way, and fails there. The silence has
+/// not used up the try of the account that was left.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_way_back_waits_for_the_answer_of_a_silent_client() {
+async fn a_silent_left_account_is_passed_over_and_keeps_its_try() {
     for &way in unasked_ways() {
-        eprintln!("ran: body of the way back, no answer and then one, {way:?}");
-        let (core, pair, worker, reset) = ready_for_the_way_back(way).await;
+        eprintln!("ran: body of a silent left account, {way:?}");
+        let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
+        never_asked_by(&core, &pair.first, way);
         client_says(&pair.first, "silent");
+        client_says(&pair.second, "claude.ai");
+        let starts = ends_at_its_start_as_told(&core);
+        assert_eq!(stored_reset(&core, &pair.first), Some(timestamp(reset)));
         let since = now();
-        past_reset(&core, reset, || {}).await;
+        reset_comes(&core, reset);
         waits_for_an_answer(&core, since).await;
-        shows(&core, &pair, &worker, "no answer on the way back").await;
-        assert!(core.launches.try_recv().is_err(), "{way:?}");
+        tells(&core, "after");
+        shows(&core, &pair, &worker, "a silent left account").await;
+        assert_eq!(
+            *starts.lock().unwrap(),
+            [Some(pair.second.home.clone())],
+            "{way:?}"
+        );
+        assert_eq!(questions(&pair.second), 1, "{way:?}");
+        assert!(passed_over(&core, &pair.first) > 0, "{way:?}");
+        assert_eq!(
+            passed_over(&core, &pair.first),
+            questions(&pair.first),
+            "{way:?}"
+        );
+        works_again(&core);
         client_says(&pair.first, "claude.ai");
         under_lock(&core, || looks_again(&core));
         assert_resume(&last_launch(&core), &pair.first, &worker.launch);
+    }
+}
+
+/// Event: the left account is silent, and the other one is paid by a key or silent too. Nothing is
+/// started, and the recovery goes on waiting for an answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_left_account_with_no_other_to_go_to_is_waited_for() {
+    for &way in unasked_ways() {
+        for second in ["api_key", "silent"] {
+            eprintln!("ran: body of a silent left account, the second says {second}, {way:?}");
+            let (core, pair, worker, reset) = ready_for_the_way_back(way).await;
+            client_says(&pair.first, "silent");
+            client_says(&pair.second, second);
+            let before = generations(&core, &worker);
+            let since = now();
+            reset_comes(&core, reset);
+            waits_for_an_answer(&core, since).await;
+            tells(&core, "after");
+            shows(&core, &pair, &worker, second).await;
+            // One question of each account at each look, and no start.
+            for look in 1..=2 {
+                if look == 2 {
+                    one_more_look(&core).await;
+                }
+                assert!(core.launches.try_recv().is_err(), "{way:?} {second}");
+                assert_eq!(generations(&core, &worker), before, "{way:?} {second}");
+                let asked = (questions(&pair.first), questions(&pair.second));
+                assert_eq!(asked, (look, look), "{way:?} {second}");
+                assert_eq!(passed_over(&core, &pair.first), look, "{way:?} {second}");
+                assert_eq!(passed_over(&core, &pair.second), 0, "{way:?} {second}");
+            }
+            client_says(&pair.first, "claude.ai");
+            under_lock(&core, || looks_again(&core));
+            assert_resume(&last_launch(&core), &pair.first, &worker.launch);
+        }
     }
 }
 
@@ -1404,9 +1568,8 @@ async fn a_key_on_both_accounts_known_only_to_the_clients_starts_nothing() {
         never_asked_by(&core, &pair.second, way);
         client_says(&pair.first, "api_key");
         client_says(&pair.second, "api_key");
-        let since = now();
         past_reset(&core, reset, || {}).await;
-        let started = judged(&core, &pair.first, since).await;
+        let started = judged(&core, &pair.first).await;
         let (first, second) = (questions(&pair.first), questions(&pair.second));
         eprintln!("ran: two keys, {way:?}: asked {first} and {second}");
         tells(&core, "after");
@@ -1438,11 +1601,10 @@ async fn the_kept_try_goes_to_a_codex_account_while_a_key_pays_for_the_left_one(
     past_reset(&core, reset, || {}).await;
     let started = codex_launches.recv_timeout(BOUND);
     tells(&core, "after");
-    let elsewhere = core
-        .launches
-        .try_recv()
-        .ok()
-        .and_then(|launch| launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR")).cloned());
+    let elsewhere = core.launches.try_recv().ok().and_then(|launch| {
+        let home = launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR"));
+        home.map(OsStr::to_owned)
+    });
     eprintln!(
         "ran: codex: started {}, Claude Code started on {elsewhere:?}",
         started.is_ok()
