@@ -563,6 +563,10 @@ pub(crate) fn asked_checks(
     let held = used_up(&judged, at);
     let mut found = checks(store, &judged, project, at, fresh_ms)?;
     found.retain_mut(|check| {
+        // Probe only: the ceiling is not checked.
+        if check.kind == GateKind::Ceiling {
+            return false;
+        }
         if check.kind != GateKind::VendorLimit || check.gate.state != LimitGateState::Unknown {
             return true;
         }
