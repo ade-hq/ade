@@ -73,10 +73,9 @@ const settledMs = 1000;
 
 /**
  * ADE-809: the rows grow as their answers come, and one above pushes the shown
- * role off the screen. It is brought back until the rows have settled or the page
- * goes, and no longer once the person scrolls, presses a key or clicks. Only the
- * page moves, never the focus. Not left to scroll anchoring, which not every
- * WebKit has.
+ * role off the screen. The browser can also clamp its scroll while one card
+ * swaps equally tall contents. Keep the role in view until the rows settle,
+ * the page goes, or the person takes over. Only the page moves, never the focus.
  */
 export function keepShown(row: HTMLElement, selector: string): () => void {
   const list = row.closest<HTMLElement>(".roster");
@@ -86,6 +85,7 @@ export function keepShown(row: HTMLElement, selector: string): () => void {
     clearTimeout(wait);
     sizes.disconnect();
     delete list.dataset.keeping;
+    removeEventListener("scroll", onScroll, true);
     for (const act of acts) removeEventListener(act, stop, true);
   };
   const settle = () => {
@@ -95,14 +95,28 @@ export function keepShown(row: HTMLElement, selector: string): () => void {
       else stop();
     }, settledMs);
   };
-  const sizes = new ResizeObserver(() => {
+  const show = () => {
     // Looked for again: as a row becomes a card, the card takes its place.
     const shown = list.querySelector<HTMLElement>(selector);
-    if (!shown || !isRendered(shown)) return stop();
+    if (!shown || !isRendered(shown)) return false;
     shown.scrollIntoView({ block: "nearest" });
-    settle();
+    return true;
+  };
+  // A scroll can be clamped without a lasting resize. It does not reset the timer.
+  const onScroll = (event: Event) => {
+    const scroller = event.target;
+    if (
+      scroller === document ||
+      (scroller instanceof Element && scroller.contains(list))
+    )
+      show();
+  };
+  const sizes = new ResizeObserver(() => {
+    if (show()) settle();
+    else stop();
   });
   list.dataset.keeping = "";
+  addEventListener("scroll", onScroll, { capture: true, passive: true });
   for (const act of acts)
     addEventListener(act, stop, { capture: true, passive: true });
   sizes.observe(list);
