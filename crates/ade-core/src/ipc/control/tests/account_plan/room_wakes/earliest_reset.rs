@@ -410,6 +410,42 @@ async fn the_pm_is_told_once_when_the_agent_starts_again_and_on_which_account() 
     }
 }
 
+/// Events: the agent's client says that its own limit is reached and its process ends, while the
+/// other account of the plan comes free first. The record of the stop keeps the reset of the
+/// vendor's limit; whoever reads the task gets the time and the account that the row names.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_reads_the_rows_reset_for_an_agent_that_stopped_at_its_own_limit() {
+    let core = core(50);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (sooner, own) = (now() + RESET, now() + 3 * RESET);
+    later(&core, || pair.second.reading(&core, 100, sooner));
+    let on = (pair.project.as_str(), &pair.first);
+    let mut agent = agent(&core, &mut owner, on, "worker").await;
+    let task = gets_a_task_from_the_pm(&core, &mut owner, &pair, &agent).await;
+    later(&core, || pair.first.reading(&core, 100, own));
+    let terminal = agent.started["terminal"].clone();
+    let failure = json!({"hook_event_name":"StopFailure", "error":"rate_limit",
+        "session_id":agent.launch.session});
+    hook(&mut agent._peer, &terminal, "StopFailure", failure).await;
+    wait("the limit", || {
+        (adapter(&core, &terminal)?["binding"]["state"] == "at_limit").then_some(())
+    })
+    .await;
+    ends(&core, terminal["id"].as_str().unwrap()).await;
+    names(&mut owner, &pair.project, &agent, &pair.second, sooner).await;
+
+    let stored = record_of(&core, &task);
+    assert_eq!(stored[0], json!(timestamp(own)), "{stored}");
+    let read = owner
+        .req("task.get", json!({"task": {"task_id": task}}))
+        .await;
+    let ended = &ok(&read)["task"]["assignments"][0]["worker_ended"];
+    assert_eq!(ended["reason"], "at_limit", "{ended}");
+    assert_eq!(ended["until"], json!(timestamp(sooner)), "{ended}");
+    assert_eq!(ended["until_account_id"], json!(pair.second.id), "{ended}");
+}
+
 /// Event: the announced reset of an account that the agent never ran on passes, and nobody can ask
 /// that account. The agent's own account stays full long after it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

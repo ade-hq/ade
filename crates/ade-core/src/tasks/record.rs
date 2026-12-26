@@ -9,7 +9,7 @@ use super::{
 use crate::{
     ipc::{Caller, error, internal},
     store::{
-        Millis, Store,
+        EpisodeState, Millis, Store,
         tasks::{TaskJournalEntry, TaskRecord, step},
     },
     strictness::{self, Link, Steps},
@@ -18,10 +18,10 @@ use crate::{
         common::ErrorCode,
         control::ControlSet,
         tasks::{
-            TaskActor, TaskBoard, TaskCiState, TaskCreateArgs, TaskCurrentHolder, TaskDetail,
-            TaskErrorCode, TaskEventData, TaskEventKind, TaskHolder, TaskPolicy, TaskPurpose,
-            TaskRef, TaskResult, TaskState, TaskStatus, TaskStep, TaskSummary, TaskTarget,
-            TaskUpdateArgs,
+            TaskActor, TaskAssignment, TaskAssignmentState, TaskBoard, TaskCiState, TaskCreateArgs,
+            TaskCurrentHolder, TaskDetail, TaskErrorCode, TaskEventData, TaskEventKind, TaskHolder,
+            TaskPolicy, TaskPurpose, TaskRef, TaskResult, TaskState, TaskStatus, TaskStep,
+            TaskSummary, TaskTarget, TaskUpdateArgs, TaskWorkerEndedReason,
         },
     },
 };
@@ -51,6 +51,32 @@ pub(crate) fn find(
     Ok(task)
 }
 
+/// The record of a stop at the vendor's own limit keeps that limit's reset, which the notice after
+/// it is told from. Whoever reads the task gets the time and the account that the agent's row names
+/// while adehq brings the agent back (recovery.md, "Limits and resets").
+fn reads_the_rows_reset(store: &Store, assignment: &mut TaskAssignment) -> Result<(), TaskFault> {
+    let TaskHolder::Role { role_id } = &assignment.holder else {
+        return Ok(());
+    };
+    let open = assignment.state == TaskAssignmentState::Open;
+    let Some(ended) = assignment.worker_ended.as_mut().filter(|ended| {
+        open && ended.reason == TaskWorkerEndedReason::AtLimit && ended.goes_on == Some(true)
+    }) else {
+        return Ok(());
+    };
+    let named = store
+        .open_episode(role_id)
+        .map_err(|_| internal())?
+        .filter(|episode| episode.state == EpisodeState::Waiting)
+        .and_then(|episode| episode.names_reset(crate::supervisor::now()).cloned());
+    if let Some(next) = named {
+        ended.until = Some(crate::supervisor::timestamp(next.at));
+        ended.until_account_id = Some(next.account_id);
+        ended.wait_over = None;
+    }
+    Ok(())
+}
+
 pub(crate) fn detail(store: &Store, task: TaskRecord) -> Result<TaskDetail, TaskFault> {
     let policy = strictness::in_force(store, &task)?.policy;
     let checks = task
@@ -62,11 +88,15 @@ pub(crate) fn detail(store: &Store, task: TaskRecord) -> Result<TaskDetail, Task
         .map_err(|_| internal())?
         .unwrap_or_default();
     let merge = store.task_merge(&task).map_err(|_| internal())?;
+    let mut assignments = store
+        .task_assignments(&task.summary.id)
+        .map_err(|_| internal())?;
+    for assignment in &mut assignments {
+        reads_the_rows_reset(store, assignment)?;
+    }
     Ok(TaskDetail {
         max_review_rounds: task.max_review_rounds.unwrap_or(policy.max_review_rounds),
-        assignments: store
-            .task_assignments(&task.summary.id)
-            .map_err(|_| internal())?,
+        assignments,
         queued_dispatches: store
             .task_dispatches(&task.summary.id)
             .map_err(|_| internal())?,
