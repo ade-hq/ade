@@ -981,7 +981,7 @@ mod tests {
     async fn reap_prefers_a_live_display_title_to_a_removed_saved_title() {
         reap_by_live_title(
             "Development",
-            json!({"id":"live","key":"current-development","title":"Разработка","legacy_title":"Development"}),
+            json!({"id":"live","key":"current-development","title":"Product development","legacy_title":"Development"}),
             json!({"id":"removed","key":"old-development","title":"Development","removed_at":"2026-12-10T00:00:00Z"}),
         )
         .await;
