@@ -1,0 +1,106 @@
+name: probe ADE-878 old cases and frames
+on:
+  push:
+    branches: ["DXVSI/probe-ade-878-old"]
+permissions:
+  contents: read
+jobs:
+  browsers:
+    name: The whole browser suite (${{ matrix.browser }} ${{ matrix.shard }}/${{ matrix.total }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { browser: chromium, shard: 1, total: 5 }
+          - { browser: chromium, shard: 2, total: 5 }
+          - { browser: chromium, shard: 3, total: 5 }
+          - { browser: chromium, shard: 4, total: 5 }
+          - { browser: chromium, shard: 5, total: 5 }
+          - { browser: webkit, shard: 1, total: 3 }
+          - { browser: webkit, shard: 2, total: 3 }
+          - { browser: webkit, shard: 3, total: 3 }
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - run: bun run e2e:browser --project=${{ matrix.browser }} --workers="$(nproc)" --shard=${{ matrix.shard }}/${{ matrix.total }}
+  frames:
+    name: Frames, variant ${{ matrix.variant }}
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [a, b]
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: |
+          sed "s/@VARIANT@/${{ matrix.variant }}/" probe/spec-frames.ts > ui/e2e/start-account.spec.ts
+          if [ "${{ matrix.variant }}" = b ]; then cat probe/variant-b.css >> ui/src/clients/model-picker.css; fi
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - run: bun run e2e:browser --project=chromium --workers="$(nproc)" --reporter=list ui/e2e/start-account.spec.ts -g "frames 878"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-878-frames-${{ matrix.variant }}
+          path: artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
+  model-b:
+    name: The model picker's files, variant b (${{ matrix.browser }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, webkit]
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build
+      - run: bun install --frozen-lockfile
+      - run: cat probe/variant-b.css >> ui/src/clients/model-picker.css
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - run: bun run e2e:browser --project=${{ matrix.browser }} --workers="$(nproc)" ui/e2e/global-roster.spec.ts ui/e2e/handover.spec.ts ui/e2e/local-role-tab.spec.ts ui/e2e/local-server.spec.ts ui/e2e/new-project.spec.ts ui/e2e/pick-policy.spec.ts ui/e2e/role-tab.spec.ts ui/e2e/start-account.spec.ts ui/e2e/team.spec.ts

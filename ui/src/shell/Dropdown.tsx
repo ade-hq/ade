@@ -48,6 +48,8 @@ const labelFont = (option: { font?: string } | undefined) =>
 
 /** Room the popup wants below its button before it opens upward instead. */
 const roomBelow = 200;
+/** The most a menu stands high, in rem, as dropdown.css says. */
+const menuHigh = 22;
 
 export function Dropdown<T extends string>(props: {
   /** The button's id: a `<label for>` with it names the dropdown. */
@@ -146,12 +148,32 @@ export function Dropdown<T extends string>(props: {
   const first = () => step(-1, 1);
   const last = () => step(props.options.length, -1);
 
+  // The side of a menu with a footer on its field, chosen once at its opening.
+  let footerUp = false;
+  /** Whether it opens upward: it does not fit below, and there is more above. */
+  const fitsAbove = () => {
+    if (props.anchored || !props.footer || !button || !list || !popup)
+      return false;
+    const box = button.getBoundingClientRect();
+    const below = window.innerHeight - box.bottom;
+    // The rows wrap as they will in a menu as wide as its field.
+    popup.style.setProperty("--dropdown-width", `${String(box.width)}px`);
+    const needed = Math.min(
+      // All the rows, with what stands around them.
+      list.scrollHeight + popup.offsetHeight - list.clientHeight,
+      menuHigh *
+        parseFloat(getComputedStyle(document.documentElement).fontSize),
+    );
+    return needed > below - 12 && box.top > below;
+  };
+
   const position = () => {
     if (!button) return;
     const box = button.getBoundingClientRect();
     const below = window.innerHeight - box.bottom;
-    const up =
-      !props.anchored && !props.footer && below < roomBelow && box.top > below;
+    const up = props.footer
+      ? footerUp
+      : !props.anchored && below < roomBelow && box.top > below;
     setPlace({
       "--dropdown-left": `${String(box.left)}px`,
       "--dropdown-width": `${String(box.width)}px`,
@@ -271,7 +293,9 @@ export function Dropdown<T extends string>(props: {
   createEffect(open, (shown) => {
     if (!shown || !root || !button || !popup) return;
     // Measure the trigger after opening has reflowed the form.
+    footerUp = fitsAbove();
     if (
+      !footerUp &&
       (props.footer || props.anchored) &&
       window.innerHeight - button.getBoundingClientRect().bottom < roomBelow
     ) {
@@ -472,6 +496,7 @@ export function Dropdown<T extends string>(props: {
       ref={(element) => (root = element)}
       data-open={open() ? "" : undefined}
       data-has-footer={props.footer ? "" : undefined}
+      data-up={open() && place()["--dropdown-top"] === "auto" ? "" : undefined}
       // The footer stands under the closed field and leaves it for the open
       // list. A press elsewhere closes the list at its pointer-down, and what
       // it presses must not move before its pointer-up.
