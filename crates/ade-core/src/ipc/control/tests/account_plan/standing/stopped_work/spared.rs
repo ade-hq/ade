@@ -132,6 +132,30 @@ impl Rested {
     }
 }
 
+const NO_PROBE: &str = "NOTHING RAN: this system has no probe of Claude Code's limits";
+
+/// What the core traces when it asks another account before a stop.
+const ASKED: &str = "account.ready_asked";
+
+/// A look at the project's gates on a thread of its own. What it returns waits for the end.
+fn gates_on_a_thread(rest: &Rested) -> impl FnOnce() {
+    let (service, project) = (rest.core.service(), rest.pair.project.clone());
+    let runtime = tokio::runtime::Handle::current();
+    let (done, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _inside = runtime.enter();
+        service
+            .pty
+            .check_gates(&service, GateScope::Project(project));
+        let _ = done.send(());
+    });
+    move || {
+        ended
+            .recv_timeout(BOUND)
+            .expect("the look at the gates ends")
+    }
+}
+
 const PAID: &str = "UPDATE accounts SET overage = 'possible' WHERE id = ?1";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -162,10 +186,11 @@ async fn a_held_account_or_a_paused_project_brings_nobody_back() {
 async fn with_the_recovery_on_the_agent_is_stopped_and_raised_after_the_reset() {
     let mut rest = rested(false).await;
     rest.recovers().await;
-    let reset = now() + 8_000;
+    let reset = now() + 60 * MINUTE;
     rest.pair.first.reading(&rest.core, 100, reset);
     rest.stops().await;
-    wait("the reset", || (now() > reset + 1_000).then_some(())).await;
+    // Moved to now once the stop is seen, so that no slow machine can pass the reset before it.
+    own_stops::reset_comes(&rest.core, reset);
     rest.pair.first.reading(&rest.core, 5, now() + 60 * MINUTE);
     let next = last_launch(&rest.core);
     assert_resume(&next, &rest.pair.first, &rest.launch);
@@ -294,6 +319,7 @@ async fn with_no_account_ready_the_agent_is_not_stopped() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_account_with_an_old_reading_is_asked_before_the_stop() {
     if !has_a_probe() {
+        eprintln!("{NO_PROBE}");
         return;
     }
     for answer in [Some(100), Some(20), None] {
@@ -346,21 +372,15 @@ async fn an_account_that_nobody_can_ask_is_ready_as_the_move_takes_it() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_account_gone_at_the_choice_leaves_the_agent_stopped_with_no_time_promised() {
     let rest = rested(true).await;
+    // A start on an account waits for that account's launch lock, taken before anything that a
+    // look at the gates could act on.
+    let launch_lock = rest.core.service().before_launch(&rest.pair.second.id);
+    let held = launch_lock.lock().unwrap();
     rest.pair
         .second
         .reading(&rest.core, 20, now() + 60 * MINUTE);
     rest.full();
-    // A start on an account waits for that account's launch lock.
-    let launch_lock = rest.core.service().before_launch(&rest.pair.second.id);
-    let held = launch_lock.lock().unwrap();
-    let (service, project) = (rest.core.service(), rest.pair.project.clone());
-    let runtime = tokio::runtime::Handle::current();
-    let check = std::thread::spawn(move || {
-        let _inside = runtime.enter();
-        service
-            .pty
-            .check_gates(&service, GateScope::Project(project));
-    });
+    let ends = gates_on_a_thread(&rest);
     let started = "SELECT COUNT(*) FROM generations WHERE terminal_id = ?1 AND n = 2";
     let terminal = [rest.started["terminal"]["id"].as_str()];
     wait_blocking("the start on the second account", || {
@@ -371,7 +391,7 @@ async fn an_account_gone_at_the_choice_leaves_the_agent_stopped_with_no_time_pro
     });
     fs::remove_dir_all(&rest.pair.second.home).unwrap();
     drop(held);
-    check.join().unwrap();
+    ends();
     wait("the notice", || {
         (!rest.work.told(&rest.core).is_empty()).then_some(())
     })
@@ -402,6 +422,92 @@ async fn an_agent_refused_with_no_account_free_stands_and_nothing_is_started() {
     rest.runs_on().await;
     rest.refused().await;
     rest.runs_on().await;
+}
+
+/// Event: the person switches the plan's moves off while the other account is asked for the move.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_move_that_is_switched_off_while_the_account_is_asked_stops_nobody() {
+    if !has_a_probe() {
+        eprintln!("{NO_PROBE}");
+        return;
+    }
+    let (core, vendor, owner, pair) = with_pair(looks_often("")).await;
+    let rest = rested_on(core, owner, pair, true).await;
+    let second = &rest.pair.second;
+    let reset = now() + 60 * MINUTE;
+    five_hour(&rest.core, second, (20, reset), now() - 10 * MINUTE);
+    vendor.says(20, reset);
+    vendor.silent.store(true, Ordering::SeqCst);
+    // What the accounts answered at their registration would count for a minute.
+    rest.core.service().accounts.proofs.age(2 * MINUTE);
+    rest.full();
+    let ends = gates_on_a_thread(&rest);
+    wait("the question", || {
+        (traced(&rest.core, ASKED) > 0).then_some(())
+    })
+    .await;
+    let accounts = [(&rest.pair.first, None), (second, None)];
+    plan(&rest.core, &rest.pair.project, &accounts, &[], false);
+    vendor.silent.store(false, Ordering::SeqCst);
+    ends();
+    rest.runs_on().await;
+}
+
+/// Event: a ceiling stops the agent whatever another account says, so none is asked first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bound_stops_the_agent_without_a_question_to_another_account() {
+    if !has_a_probe() {
+        eprintln!("{NO_PROBE}");
+        return;
+    }
+    let (core, _vendor, owner, pair) = with_pair(looks_often("")).await;
+    let rest = rested_on(core, owner, pair, true).await;
+    let reset = now() + 60 * MINUTE;
+    five_hour(
+        &rest.core,
+        &rest.pair.second,
+        (20, reset),
+        now() - 10 * MINUTE,
+    );
+    rest.core.service().accounts.proofs.age(2 * MINUTE);
+    rest.set(
+        "UPDATE accounts SET limit_ceiling_percent = 50 WHERE id = ?1",
+        &rest.pair.first,
+    );
+    rest.full();
+    rest.stops().await;
+    assert_eq!(traced(&rest.core, ASKED), 0);
+}
+
+/// Event: the switch is on, and no time could start the agent on an account that cannot be asked:
+/// nobody told how it is signed in, or nobody named the reset.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_no_time_could_start_is_not_stopped_at_the_vendors_window() {
+    for untold in [true, false] {
+        let mut rest = rested(false).await;
+        rest.recovers().await;
+        let first = &rest.pair.first;
+        fs::write(first.home.join("remote-settings.json"), "{}").unwrap();
+        if untold {
+            rest.set(
+                "UPDATE accounts SET sign_in = json_remove(sign_in, '$.method') WHERE id = ?1",
+                first,
+            );
+            rest.full();
+        } else {
+            // One write: a look between the two would see the reset named.
+            under_lock(&rest.core, || {
+                first.reading(&rest.core, 100, now() + 60 * MINUTE);
+                let unnamed = "UPDATE account_readings
+                               SET reading = json_remove(reading, '$.windows[0].resets_at')
+                               WHERE account_id = ?1";
+                let changed = rest.core.db().execute(unnamed, [&first.id]);
+                assert_eq!(changed.unwrap(), 1);
+            });
+        }
+        eprintln!("ran: untold sign-in {untold}");
+        rest.runs_on().await;
+    }
 }
 
 /// Event: the announced time of the limit passes on an account that cannot be asked, and the

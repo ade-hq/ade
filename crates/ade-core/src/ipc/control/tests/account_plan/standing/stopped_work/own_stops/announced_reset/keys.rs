@@ -100,16 +100,30 @@ async fn a_key_on_both_accounts_leaves_the_kept_try_unmade() {
         signs_in(&core, &pair.first, Some("api_key")).await;
         signs_in(&core, &pair.second, Some("api_key")).await;
         let before = starts.lock().unwrap().len();
+        // The recovery that the announced time is for: one, and open before that time.
+        let open = "SELECT id FROM recovery_episodes WHERE closed_at IS NULL";
+        let episode: String = core.db().query_row(open, [], |row| row.get(0)).unwrap();
+        assert_eq!(
+            counted_rows(&core, "recovery_episodes WHERE closed_at IS NULL"),
+            1
+        );
         past_reset(&core, reset, || {}).await;
         // A look that changes nothing writes no row. So one more is brought about after the announced
-        // time, and seen by the due time that it sets, or the recovery has ended.
-        let looked = under_lock(&core, || {
+        // time: a whole pass of the recovery from then on has judged it, and left its mark on it.
+        let service = core.service();
+        let (looked, begun) = under_lock(&core, || {
             looks_again(&core);
-            now()
+            (now(), service.recovery.passes_begun())
         });
-        let judged = format!("recovery_episodes WHERE state <> 'waiting' OR due_at > {looked}");
-        wait("the look after the announced time", || {
-            (counted_rows(&core, &judged) > 0).then_some(())
+        wait("a whole pass after the announced time", || {
+            (service.recovery.passes_begun() >= begun + 2).then_some(())
+        })
+        .await;
+        let judged = format!(
+            "recovery_episodes WHERE id = '{episode}' AND (state <> 'waiting' OR due_at > {looked})"
+        );
+        wait("the look at that recovery", || {
+            (counted_rows(&core, &judged) == 1).then_some(())
         })
         .await;
         two_looks(&core).await;

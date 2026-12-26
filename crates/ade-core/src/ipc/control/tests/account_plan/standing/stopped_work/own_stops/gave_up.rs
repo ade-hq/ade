@@ -112,3 +112,69 @@ async fn a_limit_whose_reset_passes_after_the_giving_up_is_told_no_more() {
     assert_eq!(stop["bound_holds"], Value::Null, "{stop}");
     assert_eq!(stop["gave_up"], true, "{stop}");
 }
+
+/// Event: after the giving up something else than the share that the row names would refuse the
+/// start: the client's own limit, or a hold. The row does not say that its own cause holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_cause_than_the_rows_is_not_said_to_hold() {
+    let (core, pair, worker) = given_up().await;
+    shares(&core, &pair, None);
+    let stop = served(&core, &worker.work).await;
+    assert_eq!(stop["reason"], "gate_stop", "{stop}");
+    let read = |used| {
+        under_lock(&core, || {
+            pair.first.reading(&core, used, now() + 60 * MINUTE);
+            pair.second.reading(&core, used, now() + 60 * MINUTE);
+        });
+    };
+    read(100);
+    let stop = served(&core, &worker.work).await;
+    assert_eq!(stop["bound_holds"], Value::Null, "full: {stop}");
+    read(20);
+    hold(&core, &pair.project, &pair.first).await;
+    hold(&core, &pair.project, &pair.second).await;
+    let stop = served(&core, &worker.work).await;
+    assert_eq!(stop["bound_holds"], Value::Null, "held: {stop}");
+}
+
+/// Event: a window read the task before the core's first look at what was given up, and later the
+/// named bound stays full with another end. Both are told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_task_is_sent_at_the_first_look_and_for_a_new_end_of_the_bound() {
+    let (core, pair, worker) = given_up().await;
+    let ends_at = |end| {
+        under_lock(&core, || {
+            pair.first.reading(&core, 20, end);
+            pair.second.reading(&core, 20, end);
+        });
+    };
+    shares(&core, &pair, Some(0));
+    ends_at(now() + 60 * MINUTE);
+    let mut events = listening(&core).await;
+    // A watcher that has seen nothing yet.
+    let mut seen = Default::default();
+    let mut looks = || {
+        let (service, store) = (core.service(), store(&core));
+        let store = store.lock().unwrap();
+        assert!(crate::tasks::ended::follow_bounds(&service, &store, &mut seen).is_ok());
+    };
+    looks();
+    sent_again(&mut events, &worker.work).await;
+    let before = served(&core, &worker.work).await;
+    assert_eq!(before["bound_holds"], true, "{before}");
+    ends_at(now() + 90 * MINUTE);
+    looks();
+    sent_again(&mut events, &worker.work).await;
+    let after = served(&core, &worker.work).await;
+    assert_eq!(after["bound_holds"], true, "{after}");
+    assert_ne!(after["until"], before["until"], "{after}");
+}
+
+#[test]
+fn a_gave_up_that_is_not_true_is_not_told() {
+    let stored = json!({"reason": "gate_stop", "evidence": "adapter_state",
+        "at": "2026-12-26T10:00:00.000Z", "gave_up": false});
+    let read: crate::wire::tasks::TaskWorkerEnded = serde_json::from_value(stored).unwrap();
+    let told = serde_json::to_value(read).unwrap();
+    assert!(told.get("gave_up").is_none(), "{told}");
+}

@@ -235,6 +235,7 @@ fn reset_brings_back(
 /// Asks the account for a fresh reading the usual way and waits about ten seconds for the answer.
 /// The question goes on without this wait.
 fn ask_anew(service: &Arc<Service>, account: String) {
+    service.trace("account.ready_asked");
     let (answered, answer) = std::sync::mpsc::channel();
     let asking = service.clone();
     let runtime = tokio::runtime::Handle::try_current().ok();

@@ -283,6 +283,73 @@ async fn only_a_plans_own_sign_in_is_tried_by_the_time() {
     }
 }
 
+/// Event: the announced time has passed while a hold kept the try back, and the account is signed
+/// in differently when the hold ends. The time proves nothing of it any more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sign_in_that_changes_after_the_time_gets_no_try() {
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    account(&core, &pair.first, "overage", Some("none"));
+    write_hold(&store(&core), &pair.first.id, now() + 60 * MINUTE);
+    passed(&core, &pair, &role).await;
+    held(&core, &mut owner, &pair, &role, "account_held").await;
+    signs_in(&vendor, &mut owner, &pair.first, "oauth_token").await;
+    write_hold(&store(&core), &pair.first.id, now() - 1);
+    two_looks(&core).await;
+    two_looks(&core).await;
+    assert!(!trying(&mut owner, &pair, &role).await);
+    assert!(lines(&core, &role).is_empty());
+    assert_eq!(role.state(&core), "at_limit");
+    assert_no_launch(&core);
+}
+
+/// The running generation stands at a limit, two hours old, that names `reset`.
+fn limit_names(core: &Core, pair: &Pair, role: &Role, reset: i64) {
+    under_lock(core, || {
+        let since = "UPDATE generations
+                     SET launch = json_set(launch, '$.adapter.binding.state_since', ?3)
+                     WHERE terminal_id = ?1 AND n = ?2";
+        let at = params![
+            role.terminal["id"].as_str(),
+            role.terminal["generation"].as_i64(),
+            timestamp(now() - 120 * MINUTE)
+        ];
+        assert_eq!(core.db().execute(since, at).unwrap(), 1);
+        pair.first
+            .reading_at(core, 100, reset, now() - 110 * MINUTE);
+    });
+}
+
+/// Event: the agent that was tried stands at its limit again, and the limit names the same time.
+/// That time has had its try. A time that is announced after that try has one of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_announced_time_gives_one_try_and_a_later_one_its_own() {
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    let reset = passed(&core, &pair, &role).await;
+    let role = restarted(&core, role, reset).await;
+    let role = limited_again(&core, role).await;
+    limit_names(&core, &pair, &role, reset);
+    two_looks(&core).await;
+    core.service().pty.age_reset_proofs(2 * MINUTE);
+    two_looks(&core).await;
+    two_looks(&core).await;
+    assert_no_launch(&core);
+    // As if that try had been made just after its time: the next one is later than both.
+    let next = reset + 10 * MINUTE;
+    under_lock(&core, || {
+        let moved = "UPDATE recovery_history SET at = ?2 WHERE role_id = ?1";
+        let at = params![role.id.as_str(), reset + MINUTE];
+        assert!(core.db().execute(moved, at).unwrap() > 0);
+    });
+    limit_names(&core, &pair, &role, next);
+    two_looks(&core).await;
+    core.service().pty.age_reset_proofs(2 * MINUTE);
+    restarted(&core, role, next).await;
+}
+
 /// Event: the core stops while such an agent stands at its limit. The new core starts nothing on a
 /// key or a token either, though the announced time has passed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -343,6 +410,7 @@ async fn a_reading_after_the_announced_time_proves_the_reset() {
 async fn a_try_is_not_made_again_after_the_core_started_again() {
     let (mut core, _vendor, mut owner, pair) = fixture().await;
     let Some(dialogue) = Dialogue::install(&core).await else {
+        eprintln!("NOTHING RAN: this system has no dialogue package of Claude Code to run");
         return;
     };
     let role = dialogue.limited(&core, &mut owner, &pair).await;

@@ -219,6 +219,11 @@ wire_enum!(TaskWorkerEndedEvidence {
     TurnError
 });
 
+/// A field that is told only where it is true.
+fn untrue(value: &Option<bool>) -> bool {
+    *value != Some(true)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskWorkerEnded {
     pub reason: TaskWorkerEndedReason,
@@ -249,7 +254,7 @@ pub struct TaskWorkerEnded {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub try_failed: Option<bool>,
     /// The recovery gave up after its three tries: only a person starts the agent now.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "untrue")]
     pub gave_up: Option<bool>,
     /// With `gave_up`, judged when the task is served and never stored: the limit that the stop
     /// names holds still and would refuse a person's start now.
