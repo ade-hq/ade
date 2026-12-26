@@ -126,18 +126,13 @@ fn presses(core: &Core, role: &Role, keys: &[u8]) {
 }
 
 /// The first message on the other account. A worker keeps its wait for the mail open.
-fn told_to_go_on(core: &Core, command: bool) -> String {
-    let language = Language::chosen(&core.service());
-    let cut = match (command, language) {
-        (false, _) => "",
-        (true, Language::English) => {
-            " A command of yours that was still running was stopped by the move: check how far it \
-             got, and start it again if you still need it."
-        }
-        (true, Language::Russian) => {
-            " При переносе остановлена команда терминала, которая ещё работала: проверь, что она \
-             успела сделать, и запусти её снова, если она нужна."
-        }
+fn told_to_go_on(_core: &Core, command: bool) -> String {
+    let language = Language::English;
+    let cut = if command {
+        " A command of yours that was still running was stopped by the move: check how far it \
+         got, and start it again if you still need it."
+    } else {
+        ""
     };
     let line = continuation::line(RecoveryCause::Reset, language);
     format!("{line}{cut} {}", open_wait::addition(language))
@@ -299,7 +294,7 @@ async fn a_dialogue_at_its_limit_goes_on_with_the_other_account_when_its_own_win
         assert_resume(&next, &pair.second, &role.launch);
         let _peer = arrives(&core, &role, &next).await;
         wait("the line", || (dialogue.told() == 2).then_some(())).await;
-        let line = continuation::line(RecoveryCause::Reset, Language::chosen(&core.service()));
+        let line = continuation::line(RecoveryCause::Reset, Language::English);
         assert_eq!(
             dialogue.told.lock().unwrap()[1]["message"]["content"],
             line.as_str()
@@ -578,7 +573,7 @@ async fn a_message_that_waits_at_the_limit_follows_the_line_to_the_other_account
     let mut role = in_dialogue(&core, &mut owner, &pair, &dialogue).await;
     waits_at_its_limit(&core, &mut owner, &mut role, &dialogue).await;
     gets_the_message_there(&core, &pair, &role, &dialogue, "Then the tests").await;
-    let line = continuation::line(RecoveryCause::Reset, Language::chosen(&core.service()));
+    let line = continuation::line(RecoveryCause::Reset, Language::English);
     assert_eq!(
         told(&dialogue),
         ["Fix the build", line.as_str(), "Then the tests"]

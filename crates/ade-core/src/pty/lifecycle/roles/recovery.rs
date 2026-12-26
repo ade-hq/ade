@@ -303,12 +303,7 @@ fn go_on(
         let line = (*generation, *at, turn.as_deref());
         choice = before.after_line(service, episode, line, choice);
     }
-    let line = (choice == Choice::Sent).then(|| {
-        continuation::line(
-            episode.cause,
-            crate::notifications::Language::chosen(service),
-        )
-    });
+    let line = (choice == Choice::Sent).then(|| continuation::launch_line(episode.cause));
     Ok((choice, line))
 }
 

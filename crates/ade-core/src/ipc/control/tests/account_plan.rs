@@ -1464,10 +1464,10 @@ fn first_message(launch: &Launch) -> Option<&str> {
 }
 
 /// The line that tells a role brought back after a restart to go on.
-fn restart_line(core: &Core) -> String {
+fn restart_line(_core: &Core) -> String {
     crate::agents::continuation::line(
         crate::wire::agents::RecoveryCause::Reboot,
-        crate::notifications::Language::chosen(&core.service()),
+        crate::notifications::Language::English,
     )
 }
 

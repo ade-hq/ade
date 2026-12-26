@@ -3832,7 +3832,7 @@ export const en = {
         } as Record<string, string>,
         startNew: "Start a new role",
         firstTaskNow:
-          "The agent reads this text right after the start and answers. This uses the account's limit. You can change or clear it.",
+          "The agent reads this first task at startup and uses the account's limit to answer. You can edit or clear it.",
         firstTaskNone:
           "The agent starts without a message and waits for you to write.",
         launchUnavailable: (client: string) =>
@@ -4457,7 +4457,7 @@ export const en = {
       introductionHint:
         "It only chooses the text below. The role keeps the same rights.",
       firstTaskHint:
-        "The role gets this text as its first message. You can edit it, add an assignment or clear it to send nothing.",
+        "The agent receives this as its first task. You can edit or clear it.",
       firstTaskNow: (name: string) =>
         `The ${name} reads this text and answers it as soon as the project is created. This uses the account's limit. You can edit the text or clear it.`,
       firstTaskNone: (name: string) =>

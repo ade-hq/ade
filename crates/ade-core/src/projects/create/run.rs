@@ -1127,7 +1127,10 @@ impl<'a, 'c> Run<'a, 'c> {
                 expect_account_id: None,
                 model: wanted.model.clone(),
                 effort: wanted.effort.clone(),
-                prompt: wanted.prompt.clone(),
+                prompt: wanted
+                    .prompt
+                    .as_deref()
+                    .map(|text| crate::agents::introductions::team(text).into_owned()),
                 size: None,
                 control: None,
                 task: None,

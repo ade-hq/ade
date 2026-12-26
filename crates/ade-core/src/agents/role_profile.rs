@@ -14,13 +14,63 @@ use super::{
 };
 use crate::{
     ipc::error,
+    notifications::Language,
     wire::{
         agents::{AccountClient, AnswerLanguage, RolePermission},
         common::{Error, ErrorCode},
+        control::ControlSet,
     },
 };
 
 const REDACTED: &str = "<answer_language>";
+
+const TEAM_LANGUAGE: &str = "Write to other agents in English, including briefs, mail, hand-ins, reviews and handovers. Quote the owner's words and interface text as written.";
+
+pub(crate) struct Audience {
+    pub(crate) language: AnswerLanguage,
+    owner_facing: bool,
+    team: bool,
+}
+
+impl Audience {
+    pub(crate) fn for_launch(
+        set: ControlSet,
+        managed: bool,
+        saved: Option<AnswerLanguage>,
+        interface: Language,
+    ) -> Self {
+        let owner_facing = managed || matches!(set, ControlSet::Pm | ControlSet::Agent);
+        let language = if owner_facing {
+            saved.unwrap_or(match interface {
+                Language::English => AnswerLanguage::En,
+                Language::Russian => AnswerLanguage::Ru,
+            })
+        } else {
+            AnswerLanguage::En
+        };
+        Self {
+            language,
+            owner_facing,
+            team: set != ControlSet::Agent,
+        }
+    }
+
+    pub(crate) fn instructions(&self) -> String {
+        let mut text = if self.owner_facing {
+            format!(
+                "Speak with the owner in {}, unless they write to you in another language.",
+                name(self.language)
+            )
+        } else {
+            "When the owner writes to you directly, reply in their language.".into()
+        };
+        if self.team {
+            text.push('\n');
+            text.push_str(TEAM_LANGUAGE);
+        }
+        text
+    }
+}
 
 fn name(language: AnswerLanguage) -> &'static str {
     match language {

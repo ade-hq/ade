@@ -22,11 +22,16 @@ use roles_approval::{LaunchApproval, resume_source};
 use crate::{
     accounts::gate::{self, Gates},
     agents::{
-        antigravity, codex::resume_rights::ResumeRights, continuation, opencode::server::Refusal,
-        refused::Refused, role_profile::check_permission, standing::Line,
+        antigravity,
+        codex::resume_rights::ResumeRights,
+        continuation,
+        opencode::server::Refusal,
+        refused::Refused,
+        role_profile::{Audience, check_permission},
+        standing::Line,
     },
     claude::{LaunchAccount, LaunchRequest, Transcript, managed_package},
-    notifications::client_name,
+    notifications::{Language, client_name},
     projects::sandbox,
     store::{EpisodeState, HistoryRow, ProjectRecord, tasks::NewMail},
     strictness,
@@ -1293,7 +1298,10 @@ impl Manager {
                         && past.is_none()
                         && args.prompt.is_none() =>
                 {
-                    store.first_prompt(&role.id).map_err(store_failure)?
+                    store
+                        .first_prompt(&role.id)
+                        .map_err(store_failure)?
+                        .map(|text| crate::agents::introductions::team(&text).into_owned())
                 }
                 _ => None,
             };
@@ -1985,12 +1993,7 @@ impl Manager {
         role.patch_profile(args.profile);
         let session = self.session(&row)?;
         super::moves::refuse_moving(&session)?;
-        let line = reset.map(|_| {
-            continuation::line(
-                RecoveryCause::Reset,
-                crate::notifications::Language::chosen(service),
-            )
-        });
+        let line = reset.map(|_| continuation::launch_line(RecoveryCause::Reset));
         let prompt = args.prompt.clone().or(line);
         // As on a first start: an agent's authority is checked before the chosen server is asked or
         // its key read.
@@ -3573,7 +3576,7 @@ pub(super) fn plan_start(
     let kept_wait = options
         .prompt
         .filter(|_| crate::agents::open_wait::keeps(&role, managed))
-        .map(continuation::with_open_wait);
+        .map(continuation::launch_with_wait);
     let prompt = kept_wait.as_deref().or(options.prompt);
     let forwarder = crate::agents::own_program::forwarder(service)?;
     let mut codex_hook_data = None;
@@ -3603,6 +3606,7 @@ pub(super) fn plan_start(
     if scenario.is_none() {
         check_permission(role.client, role.permission(), &home, cwd, &env)?;
     }
+    let generation_dir = generation_directory(service, &row);
     let request = LaunchRequest {
         terminal_id: &row.id,
         role_id: &role.id,
@@ -3616,7 +3620,7 @@ pub(super) fn plan_start(
         prompt,
         title: &role.title,
         forwarder: &forwarder,
-        generation_dir: &generation_directory(service, &row),
+        generation_dir: &generation_dir,
     };
     let mut plan = match &scenario {
         Some(scenario) => LaunchPlan::build_replay(request, env, row.updated_at, scenario),
@@ -3642,16 +3646,26 @@ pub(super) fn plan_start(
         };
         plan.resume_with(&rights);
     }
-    if let Some(profile) = role.profile {
-        apply_profile(
-            ade_platform::host_os(),
-            &service.platform,
-            &mut plan,
-            profile,
-            owner_home,
-        );
-        refuse_command_file(&service.platform, &plan, profile)?;
-    }
+    let set = role.control.as_ref().map_or_else(
+        || ControlSet::for_owner_key(&role.key),
+        |control| control.set,
+    );
+    let mut profile = role.profile.unwrap_or_default();
+    let audience = Audience::for_launch(
+        set,
+        managed,
+        profile.answer_language,
+        Language::chosen(service),
+    );
+    profile.answer_language = Some(audience.language);
+    apply_profile(
+        ade_platform::host_os(),
+        &service.platform,
+        &mut plan,
+        profile,
+        owner_home,
+    );
+    refuse_command_file(&service.platform, &plan, profile)?;
     if scenario.is_none() && role.client == AccountClient::OpenCode2 {
         // The role's own server, while it has one. Nothing of the role is stopped yet.
         let running = service
@@ -3722,7 +3736,26 @@ pub(super) fn plan_start(
             &account,
             &row,
         );
-        told = introduce(service, &mut plan, &role, owner_home, &row, starts)?;
+        told = introduce(
+            service,
+            &mut plan,
+            &role,
+            &row,
+            starts,
+            set,
+            &audience.instructions(),
+        )?;
+    } else if let Some(stage) = introduce_on(
+        ade_platform::host_os(),
+        &service.platform,
+        &mut plan,
+        &audience.instructions(),
+        owner_home,
+    )? {
+        service
+            .platform
+            .trace
+            .emit(&row.id, None, ade_platform::Stage::Core(stage));
     }
     row.shell.program = plan.spec.program.to_string_lossy().into_owned();
     // The original arguments are recorded with the generation, including prompt redaction.
@@ -3915,14 +3948,11 @@ fn introduce(
     service: &Service,
     plan: &mut LaunchPlan,
     role: &AdapterRole,
-    owner_home: &std::path::Path,
     row: &TerminalRecord,
     starts: Option<&crate::wire::tasks::TaskAssignArgs>,
+    set: ControlSet,
+    language_instructions: &str,
 ) -> Result<Option<NewMail>> {
-    let set = role.control.as_ref().map_or_else(
-        || ControlSet::for_owner_key(&role.key),
-        |control| control.set,
-    );
     let trace = |stage| {
         let stage = ade_platform::Stage::Core(stage);
         service.platform.trace.emit(&row.id, None, stage);
@@ -3941,8 +3971,14 @@ fn introduce(
         }
         store.introduction(&role.id).map_err(store_failure)?
     };
-    let text = own.map_or_else(|| lines.clone(), |own| format!("{own}\n\n{lines}"));
+    lines.push_str("\n\n");
+    lines.push_str(language_instructions);
+    let text = own.map_or_else(
+        || lines.clone(),
+        |own| format!("{}\n\n{lines}", crate::agents::introductions::single(&own)),
+    );
     let host = ade_platform::host_os();
+    let owner_home = service.platform.paths.home();
     let Some(left_out) = introduce_on(host, &service.platform, plan, &text, owner_home)? else {
         return Ok(None);
     };

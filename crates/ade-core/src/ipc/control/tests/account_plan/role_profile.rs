@@ -134,6 +134,59 @@ async fn every_launch_asks_for_the_saved_language() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_russian_interface_gives_the_pm_and_worker_their_audience_language() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let settings = core
+        .service()
+        .platform
+        .paths
+        .dirs()
+        .state
+        .join("ui-settings.json");
+    fs::write(settings, r#"{"language":"ru"}"#).unwrap();
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+
+    for (set, effective, instruction) in [
+        (
+            "pm",
+            "Russian",
+            "Speak with the owner in Russian, unless they write to you in another language.",
+        ),
+        (
+            "worker",
+            "English",
+            "When the owner writes to you directly, reply in their language.",
+        ),
+    ] {
+        let mut args = start_args(&pair, set);
+        args["control"]["set"] = json!(set);
+        if set == "worker" {
+            args["profile"] = json!({"answer_language":"ru"});
+        }
+        let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+        let started = ok(&response);
+        let launch = last_launch(&core);
+        assert_eq!(language(&launch), effective);
+        let text = launch
+            .args
+            .windows(2)
+            .find(|pair| pair[0] == "--append-system-prompt")
+            .unwrap()[1]
+            .as_str();
+        assert_eq!(text.matches(instruction).count(), 1);
+        assert_eq!(text.matches("Write to other agents in English").count(), 1);
+        assert!(!launch.args.iter().any(|arg| arg == "--"));
+        if set == "worker" {
+            assert_eq!(started["role"]["profile"]["answer_language"], "ru");
+            let same = relaunch(&mut owner, started, "new", json!({})).await;
+            assert_eq!(language(&last_launch(&core)), "English");
+            assert_eq!(same["role"]["profile"]["answer_language"], "ru");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reboot_recovery_asks_for_the_saved_language() {
     let mut core = Core::start_fixture(
         FakeContainment::Cgroup,

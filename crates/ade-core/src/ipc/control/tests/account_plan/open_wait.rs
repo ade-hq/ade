@@ -25,11 +25,8 @@ async fn start_role(
     (ok(&response).clone(), last_launch(core))
 }
 
-pub(super) fn addition(core: &Core) -> &'static str {
-    match Language::chosen(&core.service()) {
-        Language::Russian => RUSSIAN,
-        Language::English => ENGLISH,
-    }
+pub(super) fn addition(_core: &Core) -> &'static str {
+    ENGLISH
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

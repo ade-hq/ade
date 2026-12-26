@@ -20,6 +20,7 @@ import type {
 import { refusedCeiling } from "../accounts/unmeasured";
 import { describeError, reasonText } from "../core/errors";
 import { modelName } from "../clients/model-name";
+import { introductions } from "../i18n/introductions/en";
 import { strings } from "../strings";
 import { firstMessage } from "../team/first-message";
 import { roleAreas, type RoleArea } from "../team/team-source";
@@ -108,14 +109,14 @@ export function addedKeys(added: readonly AddedRole[]): string[] {
  * role control it leaves out the `ade` commands, which such a core refuses.
  */
 export function agentIntroduction(control: boolean): string {
-  const { agent, agentPlain } = strings.wizard.introductions;
+  const { agent, agentPlain } = introductions;
   return control ? agent : agentPlain;
 }
 
 /** The single agent's introduction; the core refuses a blank one. */
 function ownIntroduction(prompt: string | null, control: boolean) {
-  const own = (prompt ?? agentIntroduction(control)).trim();
-  return own ? { introduction: own } : {};
+  const own = prompt ?? agentIntroduction(control);
+  return own.trim() ? { introduction: own } : {};
 }
 
 /**

@@ -696,6 +696,14 @@ async fn launch_result(
     if !json {
         println!("{key}\t{id}\tgeneration {generation}\t{state}");
         if started {
+            let account = items(terminal, "accounts")
+                .find(|account| account["client"] == terminal["agent"]["client"])
+                .and_then(|account| account["account_id"].as_str())
+                .unwrap_or("not reported");
+            let model = terminal["agent"]["model"]
+                .as_str()
+                .unwrap_or("not reported");
+            println!("Account: {account}\nModel: {model}");
             print!("{}", start_rights(&result["role"]));
         }
         if let Some(agent) = tab["agent_state"].as_str() {
