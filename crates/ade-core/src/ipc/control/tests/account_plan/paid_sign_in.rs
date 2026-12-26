@@ -272,7 +272,7 @@ fn fake_claude(core: &mut Core, answer: Answer) {
             match words.as_slice() {
                 ["--version"] => ctx.write_out(b"2.1.341 (Claude Code)\n").unwrap(),
                 ["auth", "status"] => {
-                    let Some(method) = told else {
+                    let Some(method) = told.filter(|method| *method != "silent") else {
                         ctx.exit(2);
                         return;
                     };
