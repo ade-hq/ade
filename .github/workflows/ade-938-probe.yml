@@ -1,0 +1,45 @@
+name: ADE-938 red review regressions
+
+on:
+  push:
+    branches:
+      - "DXVSI/probe-ade-938-*"
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: >
+          bun run e2e:browser --project=chromium --retries=0
+          --reporter=list --grep='ADE-938 account plan link|ADE-938 paid work terms' ui/e2e/usage.spec.ts ui/e2e/approvals.spec.ts
+      - name: Red against the original paid work notification
+        if: always()
+        run: |
+          git restore --source=bbc552b4f69b7b1eeb821f4db5ce0d6794855822 crates/ade-core/src/notifications/mod.rs
+          cargo test --locked -p ade-core --lib a_paid_work_approval_notice_explains_the_charge_in_both_languages -- --nocapture
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-938-browser
+          path: artifacts/browser/
+          if-no-files-found: ignore
+          retention-days: 7

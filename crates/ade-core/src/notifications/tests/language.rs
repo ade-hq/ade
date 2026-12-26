@@ -802,3 +802,37 @@ async fn a_connected_chat_is_greeted_and_told_in_russian() {
     assert_eq!(sent["text"], "Project · Role\nЖдёт вашего сообщения");
     bot_reply(stream, &json!({"message_id": 2})).await;
 }
+
+#[test]
+fn a_paid_work_approval_notice_explains_the_charge_in_both_languages() {
+    use crate::wire::control::ControlApprovalReason;
+    let core = Core::start(|_| {});
+    let at = "2026-12-24T10:00:00.000Z";
+    let card = ControlApproval {
+        id: uuid::Uuid::now_v7().to_string(),
+        project_id: None,
+        requester: ControlRequester::Cli { session: None },
+        op: "role.start".into(),
+        reasons: vec![ControlApprovalReason::OverageAccount],
+        subject: Default::default(),
+        state: ControlApprovalState::Pending,
+        created_at: at.into(),
+        expires_at: at.into(),
+        decided_at: None,
+    };
+    core.says(
+        [
+            [
+                "adehq · CLI",
+                "Paid work after the limit. When the subscription limit runs out, the agent can keep working for an extra charge if the account has enabled it.",
+                "Open the request",
+            ],
+            [
+                "adehq · CLI",
+                "Платная работа после лимита. Когда лимит подписки кончается, агент может продолжить за отдельные деньги, если в аккаунте включена такая оплата.",
+                "Открыть запрос",
+            ],
+        ],
+        |service| service.notifications.control_approval(service, &core.store, &card),
+    );
+}

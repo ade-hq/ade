@@ -4327,3 +4327,38 @@ for (const preferred of [false, true]) {
     },
   );
 }
+
+test(
+  "ADE-938 account plan link targets one section with a legacy plan",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1200, height: 800 });
+    const fixture = overviewFixture();
+    await addCoreBridge(page, coreBridge, {
+      ...fixture,
+      features: [...fixture.features, "account_plan"],
+      accountPlan: {
+        revision: 0,
+        mode: "legacy",
+        plan: null,
+        roles: [],
+        limits: [],
+      },
+    });
+    await page.goto(`/?project=${projectId}`);
+    await page
+      .getByRole("region", { name: "Лимиты проекта" })
+      .getByRole("link", { name: "Аккаунты проекта" })
+      .click();
+    await expect(page).toHaveURL(/tab=settings#project-account-plan$/);
+    const legacy = page.locator(".project-accounts.settings-section");
+    await expect(legacy).toBeVisible();
+    const target = page.locator('[id="project-account-plan"]');
+    await expect(target, "the Overview link has a unique target").toHaveCount(
+      1,
+    );
+    await expect(
+      target.locator(".project-accounts.settings-section"),
+    ).toBeVisible();
+  },
+);
