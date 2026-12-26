@@ -1,7 +1,13 @@
 // ADE-749: «Проверить вход» while Claude Code gives no new answer. The core then keeps the stored
 // sign-in with its time (accounts.md 1.5), and by that time the page tells the person so. The core
 // is a bridge in the page: no real core, client or account.
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Page,
+  type Route,
+  type TestInfo,
+} from "@playwright/test";
 import { expectColumns } from "./support/columns";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import type {
@@ -568,41 +574,24 @@ async function openSignInForViewport(
   page: Page,
   width: number,
   height: number,
-  holdTerminal = true,
 ) {
-  let releaseTerminal!: () => void;
-  const keepLoading = new Promise<void>((resolve) => {
-    releaseTerminal = resolve;
-  });
-  if (holdTerminal) {
-    await page.route(/\/assets\/view-[^/]+\.js$/, async (route) => {
-      await keepLoading;
-      await route.continue();
+  let releaseFont: (() => void) | undefined;
+  const holdFont = async (route: Route) => {
+    await new Promise<void>((resolve) => {
+      const limit = setTimeout(() => releaseFont?.(), 10_000);
+      releaseFont = () => {
+        clearTimeout(limit);
+        releaseFont = undefined;
+        resolve();
+      };
     });
-  }
-  page.on("console", (message) => {
-    if (message.text().startsWith("ADE-885 heading"))
-      console.log(`${width}×${height} ${message.text()}`);
-  });
+    await route.continue();
+  };
+  await page.route("**/fonts/ade-terminal-symbols-regular.woff2", holdFont);
   await page.setViewportSize({ width, height });
   await page.addInitScript(() => {
     localStorage.setItem("ade.ui.language.v1", "ru");
     window.ADE_RENDERER = "dom";
-    document.addEventListener("focusin", (event) => {
-      const heading = event.target;
-      if (
-        !(heading instanceof HTMLElement) ||
-        !heading.matches(".account-sign-in > h5")
-      )
-        return;
-      const screen = heading.parentElement?.querySelector(".terminal-screen");
-      console.info(
-        "ADE-885 heading focused",
-        heading.getBoundingClientRect().top,
-        "screen top",
-        screen?.getBoundingClientRect().top ?? "not laid out",
-      );
-    });
   });
   await addCoreBridge(page, coreBridge, {
     account: {
@@ -620,66 +609,111 @@ async function openSignInForViewport(
   const panel = row.getByRole("region", { name: "Терминал входа: Рабочий" });
   const heading = panel.getByRole("heading");
   const screen = panel.locator(".terminal-screen");
+  await expect.poll(() => Boolean(releaseFont)).toBe(true);
   await expect(heading).toBeFocused();
-  if (holdTerminal) await expect(screen).toHaveCount(0);
-  return { heading, screen, more, releaseTerminal };
+  await expect(screen.locator(".xterm-screen")).toHaveCount(0);
+  const headingTop = () =>
+    heading.evaluate((element) => element.getBoundingClientRect().top);
+  const scrollPosition = () =>
+    heading.evaluate((element) => {
+      const positions: number[] = [];
+      for (
+        let parent = element.parentElement;
+        parent;
+        parent = parent.parentElement
+      )
+        positions.push(parent.scrollTop);
+      return positions;
+    });
+  const scrollPage = async (top: number) =>
+    heading.evaluate((element, next) => {
+      for (
+        let parent = element.parentElement;
+        parent;
+        parent = parent.parentElement
+      ) {
+        if (
+          parent === document.scrollingElement ||
+          (parent.scrollHeight > parent.clientHeight &&
+            /^(auto|scroll)$/.test(getComputedStyle(parent).overflowY))
+        ) {
+          const previous = parent.scrollTop;
+          parent.scrollTop = next;
+          return previous;
+        }
+      }
+      throw new Error("The sign-in page has no scroll container");
+    }, top);
+  return {
+    heading,
+    screen,
+    more,
+    headingTop,
+    scrollPosition,
+    scrollPage,
+    releaseTerminal() {
+      if (!releaseFont) throw new Error("The font hold expired before release");
+      releaseFont();
+    },
+  };
 }
 
 for (const [width, height] of [
   [390, 844],
   [800, 600],
 ] as const) {
-  test(`sign-in reveals a late terminal at ${width}×${height}`, async ({
-    page,
-  }, info) => {
-    const { heading, screen, releaseTerminal } = await openSignInForViewport(
-      page,
-      width,
-      height,
-    );
-    releaseTerminal();
-    await expect(screen).toHaveAttribute("data-attachment", "attached");
-    console.log(
-      `ADE-885 attached at ${width}×${height}`,
-      await screen.boundingBox(),
-    );
-    await expect(screen).toBeInViewport({ ratio: 0.99 });
-    await expect(heading).toBeInViewport({ ratio: 1 });
-    await expect(heading).toBeFocused();
-    const output = screen.locator(".xterm-rows");
-    await expect(output).toContainText("Sign-in output from the program");
-    if (info.project.name === "webkit")
-      await shot(page, { path: info.outputPath(`ade-885-${width}.png`) });
+  test(
+    `sign-in reveals a late terminal at ${width}×${height}`,
+    {
+      annotation: [
+        {
+          type: "why-widths",
+          description:
+            "The phone document and the minimum-height desktop pane scroll differently.",
+        },
+        {
+          type: "why-engines",
+          description:
+            "The Chromium and WebKit focus and scroll implementations lay out a late terminal differently.",
+        },
+      ],
+    },
+    async ({ page }, info) => {
+      const { heading, screen, releaseTerminal, headingTop, scrollPage } =
+        await openSignInForViewport(page, width, height);
+      releaseTerminal();
+      await expect(screen).toHaveAttribute("data-attachment", "attached");
+      await expect(screen).toBeInViewport({ ratio: 0.99 });
+      await expect(heading).toBeInViewport({ ratio: 1 });
+      await expect(heading).toBeFocused();
+      const output = screen.locator(".xterm-rows");
+      await expect(output).toContainText("Sign-in output from the program");
+      if (info.project.name === "webkit")
+        await shot(page, { path: info.outputPath(`ade-885-${width}.png`) });
 
-    await page.keyboard.press("PageUp");
-    await expect(screen).not.toBeInViewport();
-    await page.keyboard.press("PageDown");
-    await expect(output).toBeInViewport();
-    await expect(output).toContainText("Sign-in output from the program");
-  });
+      const inView = await headingTop();
+      const scrollTop = await scrollPage(0);
+      await expect.poll(headingTop).toBeGreaterThan(inView + 100);
+      await expect(screen).not.toBeInViewport();
+      await scrollPage(scrollTop);
+      await expect(output).toBeInViewport();
+      await expect(output).toContainText("Sign-in output from the program");
+    },
+  );
 }
 
 test(
   "a sign-in terminal already in view does not move the page",
   { tag: "@webkit" },
   async ({ page }) => {
-    const { heading, screen } = await openSignInForViewport(
-      page,
-      1440,
-      1200,
-      false,
-    );
-    const top = await heading.evaluate(
-      (element) => element.getBoundingClientRect().top,
-    );
+    const { screen, releaseTerminal, scrollPosition } =
+      await openSignInForViewport(page, 1440, 1200);
+    const position = await scrollPosition();
+    releaseTerminal();
+    // The screen reports its layout before the terminal starts attaching.
     await expect(screen).toHaveAttribute("data-attachment", "attached");
-    console.log("ADE-885 wide attached", await screen.boundingBox());
     await expect(screen).toBeInViewport({ ratio: 0.99 });
-    await expect
-      .poll(() =>
-        heading.evaluate((element) => element.getBoundingClientRect().top),
-      )
-      .toBeCloseTo(top, 0);
+    await expect.poll(scrollPosition).toEqual(position);
   },
 );
 
@@ -688,24 +722,30 @@ for (const action of ["scroll", "move focus"] as const) {
     `a late sign-in terminal does not move the page after the person chose to ${action}`,
     { tag: "@webkit" },
     async ({ page }) => {
-      const { heading, screen, more, releaseTerminal } =
-        await openSignInForViewport(page, 390, 844);
-      const headingTop = () =>
-        heading.evaluate((element) => element.getBoundingClientRect().top);
+      const {
+        heading,
+        screen,
+        more,
+        releaseTerminal,
+        headingTop,
+        scrollPosition,
+        scrollPage,
+      } = await openSignInForViewport(page, 390, 844);
       if (action === "scroll") {
         const before = await headingTop();
-        await page.keyboard.press("PageUp");
-        await expect.poll(headingTop).toBeGreaterThan(before + 100);
+        await scrollPage(220);
+        await expect.poll(headingTop).toBeLessThan(before - 100);
         await expect(heading).toBeFocused();
       } else {
         await more.focus();
         await expect(more).toBeFocused();
       }
-      const top = await headingTop();
+      const position = await scrollPosition();
       releaseTerminal();
+      // Wait past the screen's opportunity to reveal itself.
       await expect(screen).toHaveAttribute("data-attachment", "attached");
-      await expect.poll(headingTop).toBeCloseTo(top, 0);
-      await expect(screen).not.toBeInViewport();
+      await expect.poll(scrollPosition).toEqual(position);
+      await expect(screen).not.toBeInViewport({ ratio: 0.99 });
       if (action === "move focus") await expect(more).toBeFocused();
     },
   );

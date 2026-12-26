@@ -106,6 +106,8 @@ export function TerminalView(props: {
   /** Asked once the terminal can take the requested focus; false leaves it. */
   mayFocus?: () => boolean;
   onFocusHandled?: () => void;
+  /** The terminal screen is laid out and xterm has opened with its fonts. */
+  onScreenReady?: (screen: HTMLElement) => void;
   ended?: boolean;
   /** A sign-in panel supplies its own ended controls and keyboard focus. */
   signInResultFocus?: () => HTMLElement | undefined;
@@ -159,6 +161,7 @@ export function TerminalView(props: {
   let actionsButton: HTMLButtonElement | undefined;
   let actionsPanel: HTMLElement | undefined;
   let host!: HTMLDivElement;
+  let screen!: HTMLDivElement;
   let attachButton: HTMLButtonElement | undefined;
   let statusText!: HTMLParagraphElement;
   /** The toolbar's control for the keyboard: the button while it is offered. */
@@ -650,6 +653,8 @@ export function TerminalView(props: {
       if (event.fontfaces.some(isTerminalFace)) terminal.clearTextureAtlas();
     };
     document.fonts.addEventListener("loadingdone", onFontsLoaded);
+    // Accounts can reveal the screen before the attachment writes its first output.
+    props.onScreenReady?.(screen);
     setMounted({ terminal, scheduleFit });
     return () => {
       disposed = true;
@@ -1044,6 +1049,9 @@ export function TerminalView(props: {
         </Show>
         <div
           class="terminal-screen"
+          ref={(element) => {
+            screen = element;
+          }}
           data-renderer={renderer()}
           data-attachment={status()}
           data-size-owner={owner() ? "true" : "false"}

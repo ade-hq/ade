@@ -68,6 +68,54 @@ type Detected = Result<"account.detect">;
 // the core's 15-second vendor budget.
 const signInWaitMs = 45_000;
 
+function signInScrollports(heading: HTMLElement): HTMLElement[] {
+  const ports: HTMLElement[] = [];
+  for (
+    let parent = heading.parentElement;
+    parent;
+    parent = parent.parentElement
+  )
+    if (
+      parent === document.scrollingElement ||
+      /^(auto|scroll|hidden|clip)$/.test(getComputedStyle(parent).overflowY)
+    )
+      ports.push(parent);
+  return ports;
+}
+
+function revealSignInScreen(
+  heading: HTMLElement,
+  screen: HTMLElement,
+  ports: HTMLElement[],
+) {
+  let top = 0;
+  let bottom = document.documentElement.clientHeight;
+  for (const port of ports) {
+    const root = port === document.scrollingElement;
+    const start = root ? 0 : port.getBoundingClientRect().top + port.clientTop;
+    const height = root
+      ? document.documentElement.clientHeight
+      : port.clientHeight;
+    const style = getComputedStyle(port);
+    top = Math.max(
+      top,
+      start + (Number.parseFloat(style.scrollPaddingBlockStart) || 0),
+    );
+    bottom = Math.min(
+      bottom,
+      start + height - (Number.parseFloat(style.scrollPaddingBlockEnd) || 0),
+    );
+  }
+  const rect = screen.getBoundingClientRect();
+  if (rect.top >= top && rect.bottom <= bottom) return;
+
+  const available = bottom - top;
+  const headingFits =
+    rect.bottom - heading.getBoundingClientRect().top <= available;
+  const target = headingFits || rect.height > available ? heading : screen;
+  target.scrollIntoView({ block: "start", inline: "nearest" });
+}
+
 /** All clients in a detection have the same observation time. */
 export function newerAccountDetection(
   previous: Detected | null,
@@ -519,6 +567,8 @@ function AccountItem(props: {
   let heading: HTMLHeadingElement | undefined;
   let signInRetry: HTMLButtonElement | undefined;
   let signInSection: HTMLElement | undefined;
+  let readySignInScreen: HTMLElement | undefined;
+  let revealWhenReady: ((screen: HTMLElement) => void) | undefined;
   let accountRow: HTMLLIElement | undefined;
   let sameButton: HTMLButtonElement | undefined;
   const rowId = () => accountSettingsId(account().id);
@@ -690,10 +740,37 @@ function AccountItem(props: {
         account().sign_in.state !== "signed_in" &&
         account().sign_in.state !== "configured"));
 
-  // Focus after the terminal has rendered, including when the core returns
-  // the same tab on a second request.
+  // Keep the heading's focus even when the terminal's code or fonts are slow.
+  // A second press can also return the same terminal from the core.
   createEffect(tabToFocus, (tab) => {
-    if (tab) heading?.focus();
+    const title = heading;
+    if (!tab || !title) return;
+    title.focus();
+    const ports = signInScrollports(title);
+    const positions = ports.map((port) => port.scrollTop);
+    const moved = () =>
+      ports.some((port, index) => port.scrollTop !== positions[index]);
+    const listeners = new AbortController();
+    const stop = () => {
+      listeners.abort();
+      revealWhenReady = undefined;
+    };
+    document.addEventListener(
+      "scroll",
+      () => {
+        if (moved()) stop();
+      },
+      { capture: true, signal: listeners.signal },
+    );
+    title.addEventListener("blur", stop, { signal: listeners.signal });
+    revealWhenReady = (screen) => {
+      stop();
+      if (document.activeElement === title && !moved())
+        revealSignInScreen(title, screen, ports);
+    };
+    if (readySignInScreen && signInSection?.contains(readySignInScreen))
+      revealWhenReady(readySignInScreen);
+    return stop;
   });
 
   // The subscription's quota error the core recorded (accounts.md 4.1, 4.5).
@@ -1270,6 +1347,10 @@ function AccountItem(props: {
                   // The sign-in runs the client itself: Ctrl+V pastes a code.
                   agentRuns
                   label={strings.terminal.screen}
+                  onScreenReady={(screen) => {
+                    readySignInScreen = screen;
+                    revealWhenReady?.(screen);
+                  }}
                   ended={
                     terminalState() === "exited" || terminalState() === "lost"
                   }
