@@ -13,7 +13,10 @@ use super::{
     lifecycle::SharedStore, store_failure, terminal as terminal_row,
 };
 use crate::{
-    accounts::{gate, moves::metered_refusal},
+    accounts::{
+        gate,
+        moves::{metered_refusal, word_aged},
+    },
     agents::{
         codex_binding,
         continuation::{self, leaves_standing},
@@ -240,7 +243,9 @@ impl Manager {
                 // Asked under no lock. The line waits for the answer, and the agent runs on.
                 let pays = self.plan_pays_now(service, store, role)?;
                 if matches!(pays, Err((true, _))) {
-                    self.with_standing(role, |one| one.asks_payer_again(&role.account, now()));
+                    self.with_standing(role, |one| {
+                        one.asks_payer_again(&role.account, true, now())
+                    });
                     service.trace("recovery.standing_line_unanswered");
                 }
                 told = self.tell(service, store, role, reset, Some(pays))?;
@@ -350,7 +355,7 @@ impl Manager {
             (None, Err((passes, reason))) => {
                 service.trace("recovery.standing_restart_unpaid");
                 retry_at = self.with_standing(role, |one| {
-                    one.asks_payer_again(&role.account, at);
+                    one.asks_payer_again(&role.account, passes, at);
                     one.retry_at
                 });
                 match reason {
@@ -709,6 +714,15 @@ impl Manager {
             (None, Some(Err((passes, _)))) => Some(passes),
             (None, None) => return Ok(Told::AsksFirst),
         };
+        // The locks were taken long after the client's word: the next look asks again.
+        if kept.is_none() && unpaid.is_none() {
+            let account = guard.account(&role.account).map_err(store_failure)?;
+            let account = account.ok_or_else(|| not_found("account", &role.account))?;
+            let cwd = terminal_row(&guard, &role.terminal)?.cwd_canonical;
+            if service.plan_told_lately(&account, cwd.as_path()).is_err() {
+                return Ok(Told::Undecided);
+            }
+        }
         let kept = kept.or(unpaid.map(|_| "account"));
         let held = kept == Some("account")
             && (untold
@@ -854,6 +868,10 @@ impl Manager {
 /// Why a restart that was refused before its stop leaves the role standing. `None`: the next look
 /// decides again.
 fn refused_for(refusal: &Failure) -> Option<Obstacle> {
+    // The next look asks the client again.
+    if word_aged(refusal) {
+        return None;
+    }
     let named = refusal.details.get("obstacle").cloned();
     if let Some(obstacle) = named.and_then(|named| serde_json::from_value(named).ok()) {
         return Some(obstacle);

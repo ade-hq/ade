@@ -1587,11 +1587,44 @@ pub(crate) fn later(account: &str) -> i64 {
     found.map_or(0, |found| later.remove(found).1)
 }
 
-/// Test builds only. Each start that a recovery has admitted: the account, when, whether the
-/// announced reset of that account let it go on, and whether Claude Code was asked for a start by
-/// such a time.
+/// Test builds only. A start that nobody pressed, as it was admitted.
 #[cfg(test)]
-pub(crate) static ADMITTED: Mutex<Vec<(String, i64, bool, bool)>> = Mutex::new(Vec::new());
+#[derive(Clone, Debug)]
+pub(crate) struct Admitted {
+    pub(crate) account: String,
+    pub(crate) folder: std::path::PathBuf,
+    pub(crate) at: i64,
+    /// The announced reset of the account let it go on.
+    pub(crate) by_time: bool,
+    /// It was judged as a start by such a time. That is no word about a question.
+    pub(crate) judged_by_time: bool,
+    /// When the client was asked who is signed in and when it answered, for this account and folder.
+    pub(crate) word: Option<crate::accounts::Word>,
+}
+
+#[cfg(test)]
+pub(crate) static ADMITTED: Mutex<Vec<Admitted>> = Mutex::new(Vec::new());
+
+/// Test builds only. The same for a start that no recovery makes: a restart, a move, a handover.
+#[cfg(test)]
+pub(crate) fn note_admitted(
+    account: &str,
+    row: &crate::store::TerminalRecord,
+    word: Option<crate::accounts::Word>,
+) {
+    let started = Admitted {
+        account: account.to_owned(),
+        folder: row.cwd_canonical.as_path().to_owned(),
+        at: now(),
+        by_time: false,
+        judged_by_time: false,
+        word,
+    };
+    ADMITTED
+        .lock()
+        .expect("admitted starts poisoned")
+        .push(started);
+}
 
 /// Whether nobody can ask Claude Code for the limits of the account. What stands in its way, as the
 /// settings of an organisation or Windows, says nothing of another client's account.

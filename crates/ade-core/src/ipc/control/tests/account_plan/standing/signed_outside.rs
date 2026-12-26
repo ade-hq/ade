@@ -139,9 +139,10 @@ async fn a_restart_brings_no_agent_back_on_a_key_that_only_the_client_knows() {
     assert_eq!(questions(&pair.first), 1);
 }
 
-/// The same with the plan's own sign-in: every agent of the account comes back after one question.
+/// The same with the plan's own sign-in: every agent of the account comes back, each after a question
+/// of its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_restart_brings_every_agent_back_after_one_question_about_the_sign_in() {
+async fn a_restart_brings_every_agent_back_after_its_own_question_about_the_sign_in() {
     let (core, pair, roles) = a_new_core(&["one", "two", "three"], "claude.ai").await;
     let mut back = Vec::new();
     for _ in &roles {
@@ -149,7 +150,7 @@ async fn a_restart_brings_every_agent_back_after_one_question_about_the_sign_in(
     }
     back.sort_unstable();
     assert_eq!(back, [0, 1, 2]);
-    assert_eq!(questions(&pair.first), 1);
+    assert_eq!(questions(&pair.first), 3);
 }
 
 /// Event: the client gives no answer after the restart, and one later. The agent waits, and goes on
@@ -171,7 +172,8 @@ async fn a_restart_waits_for_a_client_that_does_not_say_who_is_signed_in() {
 }
 
 /// Event: the client gave no answer to two agents, and gives one when the first of them asks again.
-/// The second one goes by it at once: it does not sleep on, and asks nothing itself.
+/// The second one looks at once and does not sleep on. A key ends it without a question of its own;
+/// for a start by the plan it asks.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_answer_to_one_agent_wakes_every_other_that_waits_for_it() {
     for method in ["api_key", "claude.ai"] {
@@ -204,7 +206,8 @@ async fn an_answer_to_one_agent_wakes_every_other_that_waits_for_it() {
             back.sort_unstable();
             assert_eq!(back, [0, 1]);
         }
-        assert_eq!(questions(&pair.first), 2, "{method}");
+        let asked = if method == "api_key" { 2 } else { 3 };
+        assert_eq!(questions(&pair.first), asked, "{method}");
     }
 }
 
@@ -245,7 +248,8 @@ async fn an_answer_to_one_standing_agent_wakes_every_other_that_waits_for_it() {
             expected.sort();
             assert_eq!(sessions, expected);
         }
-        assert_eq!(questions(&pair.first), 2, "{method}");
+        let asked = if method == "api_key" { 2 } else { 3 };
+        assert_eq!(questions(&pair.first), asked, "{method}");
     }
 }
 
@@ -287,7 +291,7 @@ async fn a_restart_that_finds_nobody_signed_in_says_so_on_the_account() {
 
 /// Event: two agents still stand at their limit after its reset, and the person has signed the
 /// account in with a key outside adehq. Neither is restarted on the key nor without an answer, and
-/// both run on. By the plan's sign-in both are restarted. Each time the client is asked once.
+/// both run on, after one question. By the plan's sign-in both are restarted, each by its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reset_restarts_no_standing_agent_before_the_client_says_that_the_plan_pays() {
     let (core, mut owner, pair) = team().await;
@@ -324,7 +328,46 @@ async fn a_reset_restarts_no_standing_agent_before_the_client_says_that_the_plan
     sessions.sort();
     expected.sort();
     assert_eq!(sessions, expected);
-    assert_eq!(questions(&pair.first), 3);
+    assert_eq!(questions(&pair.first), 4);
+}
+
+/// Event: the restart of an agent that stands after its reset has stopped it, and the stop took ten
+/// seconds. The client's word for that start is too old by then, so it is asked once more, and names a
+/// key now or gives no answer. Nothing is started on it: the recovery takes the stopped agent over,
+/// ends at a key and asks a silent client again, and the person's own button starts it at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_whose_stop_took_long_asks_again_before_its_start() {
+    for (method, reason) in [("api_key", "metered"), ("silent", "sign_in_check")] {
+        let (core, mut owner, pair) = team().await;
+        let role = Role::limited(&core, &mut owner, &pair, "one").await;
+        allow(&mut owner, &role, "ade", &["reset"], 0).await;
+        client_says(&pair.first, &format!("claude.ai>{method}"));
+        let since = now();
+        // The look right before the stop is in time, and the one after it is not.
+        let later = [0, 10_000].map(|by| (pair.first.id.clone(), by));
+        crate::supervisor::duty::LATER.lock().unwrap().extend(later);
+        has_room(&core, &pair, &role, now() - 30 * MINUTE).await;
+        if method == "api_key" {
+            assert_eq!(end_of_the_recovery(&core, &role).await, reason);
+        } else {
+            waits_with(&core, &role, reason).await;
+        }
+        two_looks(&core).await;
+        let asked = asked_since(&pair.first.home, since);
+        eprintln!("ran: a long stop, the client says {method}: asked {asked:?}");
+        none_started(&core, "a restart whose stop took long", method);
+        assert_eq!(ended(&core, &role, 1).as_deref(), Some("core_stop"));
+        let methods: Vec<_> = asked.iter().map(|(_, method)| method.as_str()).collect();
+        assert_eq!(methods, ["claude.ai", method]);
+
+        let press = json!({"role_id": role.id, "expect_generation": 1, "session": "resume",
+                           "grace_ms": 0});
+        let pressed = owner
+            .mutation("agent.relaunch", press, Uuid::now_v7())
+            .await;
+        assert_eq!(ok(&pressed)["terminal"]["generation"], 2, "{method}");
+        assert_eq!(last_launch(&core).session, role.launch.session, "{method}");
+    }
 }
 
 /// The same in adehq's dialogue: the line waits for the answer, the agent runs on, and the history
