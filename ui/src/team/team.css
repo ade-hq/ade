@@ -3308,6 +3308,12 @@ button.quiet.row-fold-toggle:not(:disabled):hover {
     gap: 0 var(--space-3);
   }
 
+  /* Whole pixels: the page scrolls by them, and a row that ends between two
+     leaves what it scrolls to a part of one short. */
+  .roster-table[data-live] .agent-row-identity .agent-row-name {
+    line-height: 1.5rem;
+  }
+
   .roster-table[data-live] .agent-row-details > .agent-row-task {
     flex-basis: auto;
   }
