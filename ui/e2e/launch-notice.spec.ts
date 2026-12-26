@@ -41,7 +41,9 @@ async function open(page: Page, url: string, launch: Common_ControlLaunch) {
         : terminal,
     ),
   });
-  await page.addInitScript(() => localStorage.setItem("ade.ui.language.v1", "ru"));
+  await page.addInitScript(() =>
+    localStorage.setItem("ade.ui.language.v1", "ru"),
+  );
   await page.goto(url);
   await expect(page.locator("[data-ui-ready]")).toBeVisible();
 }
@@ -53,11 +55,15 @@ test(
   { tag: ["@chromium", "@nightly-webkit"] },
   async ({ page }) => {
     await open(page, teamRoster, { ...unverified, reason: "no_source" });
-    await expect(page.locator(".roster-item").filter({ hasText: "Разработчик 2" })).toBeVisible();
+    await expect(
+      page.locator(".roster-item").filter({ hasText: "Разработчик 2" }),
+    ).toBeVisible();
     await expect(page.locator(notice).filter({ visible: true })).toHaveCount(0);
     for (const url of [teamTab, singleTab]) {
       await page.goto(url);
-      await expect(page.locator(".role-tab-header").filter({ visible: true })).toBeVisible();
+      await expect(
+        page.locator(".role-tab-header").filter({ visible: true }),
+      ).toBeVisible();
       await expect(page.getByText(title, { exact: true })).toHaveCount(0);
     }
   },
@@ -68,13 +74,19 @@ test(
   { tag: ["@chromium", "@nightly-webkit"] },
   async ({ page }) => {
     await open(page, teamRoster, unverified);
-    const rosterNotice = page.locator(".roster-launch").filter({ visible: true });
+    const rosterNotice = page
+      .locator(".roster-launch")
+      .filter({ visible: true });
     await expect(rosterNotice).toContainText(title);
     await rosterNotice.getByRole("button", { name: openTab }).click();
     await expect(page).toHaveURL(/tab=terminals/);
-    const tabNotice = page.locator(`.role-launch${notice}`).filter({ visible: true });
+    const tabNotice = page
+      .locator(`.role-launch${notice}`)
+      .filter({ visible: true });
     await expect(tabNotice).toContainText(title);
-    await expect(tabNotice.getByRole("button", { name: openTab })).toHaveCount(0);
+    await expect(tabNotice.getByRole("button", { name: openTab })).toHaveCount(
+      0,
+    );
 
     const worker = roles.find((role) => role.id === workerRole)!;
     await publishRole(page, {
