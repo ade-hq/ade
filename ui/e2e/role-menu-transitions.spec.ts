@@ -232,6 +232,12 @@ test("@webkit closing permissions keeps the height of the scrolled role menu", a
   await expect(form).toHaveCount(0);
   await expect(permissions).toBeFocused();
   await expect.poll(height).toBe(before);
+  expect(await scrollToBottom()).toBeGreaterThan(0);
+  const afterPlacement = await menu.evaluate((panel) => {
+    window.dispatchEvent(new Event("resize"));
+    return panel.clientHeight;
+  });
+  expect(afterPlacement).toBe(before);
 });
 
 for (const state of ["working", "file-unavailable"] as const) {
