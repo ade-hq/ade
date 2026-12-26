@@ -4442,3 +4442,87 @@ for (const locale of ["ru", "en"] as const) {
     },
   );
 }
+
+test(
+  "ADE-938 a compact idle group shows the default and one history note",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const fixture = overviewFixture();
+    const [claude, codex] = fixture.limits.accounts;
+    if (!claude || !codex) throw new Error("Missing idle account fixture");
+    for (const row of [claude, codex]) {
+      row.place = "other";
+      row.projects = [];
+    }
+    const spare = {
+      ...codex,
+      account_id: "01a254bc-f780-7004-8004-133000002938",
+      label: "Codex spare",
+      is_default: false,
+    };
+    fixture.limits.accounts.push(spare);
+    fixture.accounts.push({
+      ...account(spare.account_id, spare.client, spare.label),
+      is_default: false,
+    });
+    await addCoreBridge(page, coreBridge, fixture);
+    await page.goto(`/?project=${projectId}`);
+    const card = page.getByRole("region", { name: "Лимиты проекта" });
+    const rows = card.locator("[data-account]:visible");
+    await expect(rows).toHaveCount(3);
+    await expect
+      .soft(
+        card.getByText("Новый агент берёт аккаунт по умолчанию.", {
+          exact: true,
+        }),
+        "one short sentence describes the default",
+      )
+      .toBeVisible();
+    await expect
+      .soft(
+        card.getByText("Другие аккаунты", { exact: true }),
+        "there is no second heading when nobody is working",
+      )
+      .toHaveCount(0);
+    await expect
+      .soft(
+        card.getByText(
+          "Проект не работал на этих аккаунтах за последние 30 дней",
+          {
+            exact: true,
+          },
+        ),
+        "the idle group has exactly one history note",
+      )
+      .toHaveCount(1);
+    await expect
+      .soft(
+        card.getByText("Проект не работал на нём за последние 30 дней", {
+          exact: true,
+        }),
+        "fully idle rows do not repeat the history note",
+      )
+      .toHaveCount(0);
+    await expect
+      .soft(
+        rows
+          .filter({ hasText: claude.label })
+          .getByText("По умолчанию", { exact: true }),
+        "the default badge belongs to the default account",
+      )
+      .toBeVisible();
+    await expect
+      .soft(
+        rows
+          .filter({ hasText: spare.label })
+          .getByText("По умолчанию", { exact: true }),
+      )
+      .toHaveCount(0);
+    await expect
+      .soft(
+        rows.filter({ hasText: claude.label }).locator(".ov-limit-window-name"),
+      )
+      .toHaveText("Неделя, осталось");
+  },
+);
