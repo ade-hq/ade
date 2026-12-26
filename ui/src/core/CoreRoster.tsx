@@ -125,12 +125,16 @@ export function createRoleAccount(
   return { bound, account };
 }
 
+function isStopped(terminal: Common_Terminal) {
+  return terminal.state === "exited" || terminal.state === "lost";
+}
+
 /** The row offers the tab's action only while the agent is down and needs a press. */
 function offersStart(
   terminal: Common_Terminal,
   recovery?: Common_RoleRecovery,
 ) {
-  if (terminal.state !== "exited" && terminal.state !== "lost") return false;
+  if (!isStopped(terminal)) return false;
   const back = comesBack(terminal, recovery);
   if (back?.kind === "held") {
     if (back.reason === "try_failed" && removes("failed-try")) return false;
@@ -218,6 +222,7 @@ function RoleRow(props: {
       class="agent-row"
       data-opener={`roster:${props.terminal.id}`}
       data-state={agent().state}
+      data-stopped={isStopped(props.terminal) ? "" : undefined}
       tabindex={showStart() && removes("keyboard-arrow") ? -1 : undefined}
       data-roster-start={showStart() || running() ? "" : undefined}
       aria-labelledby={showStart() ? undefined : nameId}

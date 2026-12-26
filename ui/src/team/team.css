@@ -2062,7 +2062,10 @@
   row-gap: var(--space-1);
 }
 
-.roster-table[data-live] .agent-row[data-roster-start] .agent-row-name-text {
+.roster-table[data-live] .agent-row[data-roster-start] .agent-row-name-text,
+.roster-table[data-live]:has(.roster-start)
+  .agent-row[data-stopped]
+  .agent-row-name-text {
   white-space: normal;
   overflow-wrap: break-word;
 }

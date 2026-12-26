@@ -664,6 +664,13 @@ test(
       start(page, tab),
       "a pending Start keeps its keyboard focus",
     ).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(opener(page, tab)).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(
+      start(page, tab),
+      "a pending Start stays in the row's keyboard order",
+    ).toBeFocused();
     await page.keyboard.press("Enter");
     await start(page, tab).dispatchEvent("click");
     expect(
@@ -1019,6 +1026,9 @@ for (const [width, height] of extraWidth
       await frame("sign-in-lost", row(page, signedOut));
       await expect(start(page, automatic)).toHaveCount(0);
       await automaticFrame("automatic-return");
+      await expectWholeRowWords(
+        row(page, automatic).locator(".agent-row-name-text"),
+      );
 
       await start(page, refused).click();
       const refusal = row(page, refused).getByRole("alert");
@@ -1026,6 +1036,7 @@ for (const [width, height] of extraWidth
         ru.core.launchAccount.reasons.ceiling,
       );
       await frame("refusal", row(page, refused));
+
       await start(page, long).click();
       await expect(start(page, long)).toBeDisabled();
       await expect(row(page, long).getByRole("status")).toBeVisible();
