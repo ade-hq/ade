@@ -1,0 +1,120 @@
+name: ADE probe 858 mend
+
+# On the probe branch only, never merged.
+on:
+  push:
+    branches: ["DXVSI/probe-ade-858-mend"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  mend:
+    name: ${{ matrix.part }} ${{ matrix.os }}
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [green, own]
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The commit under test
+        run: |
+          git log -1 --format=%H
+          PY=python3; if [ "$RUNNER_OS" = Windows ]; then PY=python; fi
+          if [ "${{ matrix.part }}" = own ]; then "$PY" -I .github/probe/f858.py; fi
+          git status --short
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Build
+        timeout-minutes: 30
+        run: cargo test --locked -p ade-core --features sandbox --lib --no-run
+      - name: The whole library
+        if: matrix.part == 'green'
+        timeout-minutes: 45
+        run: |
+          set +o pipefail
+          export CARGO_TERM_COLOR=never
+          cargo test --locked -p ade-core --features sandbox --lib --no-fail-fast > library.log 2>&1 && code=0 || code=$?
+          grep -a "^test .*FAILED\|^test result\|panicked at\|^assertion\|^  left\|^ right\|^waiting\|^error" -A2 library.log | cut -c1-600 | head -300
+          exit "$code"
+      - name: The finding cases
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: |
+          set +o pipefail
+          export CARGO_TERM_COLOR=never
+          own="a_move_that_is_switched_off_while_the_account_is_asked_stops_nobody
+          a_sign_in_that_changes_after_the_time_gets_no_try
+          the_task_is_sent_at_the_first_look_and_for_a_new_end_of_the_bound
+          a_line_that_went_to_the_other_account_leaves_the_kept_try"
+          more="a_bound_stops_the_agent_without_a_question_to_another_account
+          an_agent_that_no_time_could_start_is_not_stopped_at_the_vendors_window
+          another_cause_than_the_rows_is_not_said_to_hold
+          a_gave_up_that_is_not_true_is_not_told
+          one_announced_time_gives_one_try_and_a_later_one_its_own
+          with_the_recovery_on_the_agent_is_stopped_and_raised_after_the_reset
+          an_account_gone_at_the_choice_leaves_the_agent_stopped_with_no_time_promised
+          an_account_with_an_old_reading_is_asked_before_the_stop
+          a_try_is_not_made_again_after_the_core_started_again
+          a_key_on_both_accounts_leaves_the_kept_try_unmade"
+          case "${{ matrix.part }}" in
+            green) names="$own $more" ;;
+            own) names="$own" ;;
+          esac
+          cargo test --locked -p ade-core --features sandbox --lib --no-fail-fast -- --nocapture --test-threads=1 $names > cases.log 2>&1 && code=0 || code=$?
+          grep -a "^running \|^test \|^test result\|panicked at\|^assertion\|^  left\|^ right\|^waiting\|^error\|NOTHING RAN\|^ran:" -A1 cases.log | grep -a -v "request\.\|^--$" | cut -c1-500 | head -250
+          echo "cargo ended $code"
+          exit "$code"
+      - name: The two cases of main, three times
+        if: ${{ !cancelled() && matrix.part == 'green' }}
+        timeout-minutes: 15
+        run: |
+          set +o pipefail
+          export CARGO_TERM_COLOR=never
+          failed=0
+          for round in 1 2 3; do
+            cargo test --locked -p ade-core --features sandbox --lib --no-fail-fast -- --test-threads=1 \
+              a_limit_without_any_time_is_not_tried a_silent_left_account_is_passed_over_and_keeps_its_try \
+              > main-$round.log 2>&1 || failed=1
+            grep -a "^test \|^test result\|panicked at\|^waiting" main-$round.log | cut -c1-400
+          done
+          exit $failed
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mend-${{ matrix.part }}-${{ matrix.os }}
+          path: '*.log'

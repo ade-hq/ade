@@ -142,13 +142,14 @@ async fn another_cause_than_the_rows_is_not_said_to_hold() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_task_is_sent_at_the_first_look_and_for_a_new_end_of_the_bound() {
     let (core, pair, worker) = given_up().await;
+    // A share of nothing names no end, one that is used up names the window's.
     let ends_at = |end| {
         under_lock(&core, || {
-            pair.first.reading(&core, 20, end);
-            pair.second.reading(&core, 20, end);
+            pair.first.reading(&core, 60, end);
+            pair.second.reading(&core, 60, end);
         });
     };
-    shares(&core, &pair, Some(0));
+    shares(&core, &pair, Some(50));
     ends_at(now() + 60 * MINUTE);
     let mut events = listening(&core).await;
     // A watcher that has seen nothing yet.
@@ -162,6 +163,7 @@ async fn the_task_is_sent_at_the_first_look_and_for_a_new_end_of_the_bound() {
     sent_again(&mut events, &worker.work).await;
     let before = served(&core, &worker.work).await;
     assert_eq!(before["bound_holds"], true, "{before}");
+    assert_ne!(before["until"], Value::Null, "{before}");
     ends_at(now() + 90 * MINUTE);
     looks();
     sent_again(&mut events, &worker.work).await;
