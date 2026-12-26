@@ -18,6 +18,7 @@ mod lan;
 mod local_models;
 pub mod log;
 mod meetings;
+mod open_probe;
 pub mod pick;
 pub mod project_run;
 pub mod projects;

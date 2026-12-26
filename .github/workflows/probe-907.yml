@@ -1,0 +1,79 @@
+name: ADE-907 the opening of the store
+on:
+  push:
+    branches: [DXVSI/probe-ade-907-store-open]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  open:
+    name: ${{ matrix.scene }} on ${{ matrix.runner }}${{ matrix.memory && ' in memory' || '' }}${{ matrix.copy && format(' {0}', matrix.copy) || '' }}
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      # Only the build can fail; the measure itself ends green, so that no job takes the others down.
+      fail-fast: true
+      matrix:
+        include:
+          - { runner: windows-2025, scene: alone }
+          - { runner: windows-2025, scene: v27-v28 }
+          - { runner: windows-2025, scene: account-plan, copy: 1 }
+          - { runner: windows-2025, scene: account-plan, copy: 2 }
+          - { runner: windows-2025, scene: account-plan, copy: 3 }
+          - { runner: windows-2025, scene: release }
+          - { runner: ubuntu-24.04, scene: alone }
+          - { runner: ubuntu-24.04, scene: v27-v28 }
+          - { runner: ubuntu-24.04, scene: account-plan }
+          - { runner: ubuntu-24.04, scene: account-plan, memory: true }
+          - { runner: ubuntu-24.04, scene: release }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        run: |
+          if [[ $RUNNER_OS == Linux ]]; then
+            bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+          else
+            bash scripts/ci/hosted-setup.sh bun
+          fi
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build web assets
+        run: bun run build
+      - name: Check the code first
+        run: cargo check --locked -p ade-core --lib --profile test --features sandbox
+      - name: Keep the files of the tests in memory
+        if: matrix.memory
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Build and measure
+        env:
+          SCENE: ${{ matrix.scene }}
+        run: bash .github/probe-907/run.sh
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: open-${{ matrix.scene }}-${{ matrix.runner }}${{ matrix.memory && '-memory' || '' }}${{ matrix.copy && format('-{0}', matrix.copy) || '' }}
+          path: out/
+          retention-days: 7

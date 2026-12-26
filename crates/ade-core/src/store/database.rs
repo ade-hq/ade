@@ -33,6 +33,7 @@ impl Store {
     /// Inspect, initialize or migrate, then open the platform's state store
     /// under the instance guard (§1.7, §6.1, §6.2, §6.4).
     pub fn open(paths: &dyn Paths, _guard: &InstanceGuard) -> Result<Self, StoreError> {
+        let _probe = crate::open_probe::begin("store");
         let state_dir = &paths.dirs().state;
         let path = state_dir.join(DATABASE);
         let mut status = StoreInfo {
@@ -52,9 +53,13 @@ impl Store {
         )
         .and_then(|connection| {
             let installation_id = read_installation_id(&connection)?;
+            crate::open_probe::mark("installation id");
             connection.execute_batch(super::tasks::MAIL_WATCH)?;
+            crate::open_probe::mark("mail watch");
             super::owner_pages::clean_media(paths, &connection)?;
+            crate::open_probe::mark("clean media");
             super::control::prune_expired_sessions(&connection, crate::supervisor::now())?;
+            crate::open_probe::mark("first write");
             // The store is open and ready: from here a writer of the core waits.
             connection.busy_timeout(WRITE_LOCK_WAIT)?;
             Ok((connection, installation_id))
@@ -151,6 +156,7 @@ fn open(
         ));
     }
 
+    crate::open_probe::mark("folder");
     let version = match inspect(path) {
         Ok(None) => {
             // An orphaned WAL may contain committed data. Leave all files in
@@ -201,6 +207,8 @@ fn open(
         Err(error) => return Err(held(status, error)),
     };
     status.schema_version = version;
+    crate::open_probe::mark("inspect");
+    crate::open_probe::version(version);
 
     let backups = state_dir.join(BACKUPS);
     paths.ensure_private_dir(&backups)?;
@@ -210,13 +218,16 @@ fn open(
             restoration::repair_file_mode(paths, &path);
         }
     }
+    crate::open_probe::mark("list backups");
     let mut kept = Vec::new();
     let connection = match version {
         None => initialize(paths, path)?,
         Some(SCHEMA_VERSION) => {
             let (connection, recorded) = open_free(path)
                 .and_then(|connection| {
+                    crate::open_probe::mark("open and lock");
                     enable_wal(&connection)?;
+                    crate::open_probe::mark("wal");
                     let recorded = recorded_backups(&connection, &backups)?;
                     Ok((connection, recorded))
                 })
@@ -229,6 +240,7 @@ fn open(
             let mut connection = open_free(path).map_err(|error| held(status, error))?;
             // From the first copy on a lock ends this open. Repeated, it would find the version of a
             // finished update and let go of copies that stay until the core starts again.
+            crate::open_probe::mark("open and lock");
             let steps = version..SCHEMA_VERSION;
             let updated = update(paths, &mut connection, &backups, steps, status, unconfirmed);
             // Until the core starts on the new version, every copy a finished step recorded stays.
@@ -247,6 +259,8 @@ fn open(
             connection
         }
     };
+    crate::open_probe::version(None);
+    crate::open_probe::mark("backup rows");
     status.state = StoreState::Unavailable;
     let last_backup = latest_backup(&connection, &backups).map_err(|error| match version {
         // This open has changed nothing yet.
@@ -256,6 +270,7 @@ fn open(
     kept.extend(last_backup.clone());
     kept.extend_from_slice(unconfirmed);
     prune_backups(&backups, &kept, BACKUP_BYTES_TO_KEEP)?;
+    crate::open_probe::mark("prune backups");
     if let Some(last_backup) = last_backup {
         status.last_backup_missing = !file_exists(&last_backup)?;
         status.last_backup = Some(last_backup.to_string_lossy().into_owned());
@@ -304,6 +319,7 @@ fn update(
 ) -> Result<(), StoreError> {
     let started_at = Utc::now().timestamp_millis();
     for version in steps {
+        crate::open_probe::version(Some(version));
         status.state = StoreState::MigrationFailed;
         migrate(
             paths,
@@ -366,9 +382,12 @@ fn enable_wal(connection: &Connection) -> Result<(), StoreError> {
 fn initialize(paths: &dyn Paths, path: &Path) -> Result<Connection, StoreError> {
     // SQLite's Unix VFS uses the database mode to create WAL and SHM.
     paths.create_private_file(path)?;
+    crate::open_probe::mark("new file");
     let mut connection = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     configure_connection(&connection)?;
+    crate::open_probe::mark("open and pragmas");
     enable_wal(&connection)?;
+    crate::open_probe::mark("wal");
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
     transaction.execute_batch(SCHEMA_V1)?;
@@ -411,7 +430,9 @@ fn initialize(paths: &dyn Paths, path: &Path) -> Result<Connection, StoreError> 
     install_v38(&transaction)?;
     check_foreign_keys(&transaction)?;
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION as i64)?;
+    crate::open_probe::mark("schema");
     transaction.commit()?;
+    crate::open_probe::mark("commit");
     Ok(connection)
 }
 
@@ -439,6 +460,7 @@ fn migrate(
         paths,
         &final_path,
         &mut |temp| {
+            crate::open_probe::mark("step: before the copy");
             paths
                 .create_private_file(temp)
                 .map_err(|error| error.to_string())?;
@@ -448,12 +470,18 @@ fn migrate(
             connection
                 .execute("VACUUM INTO ?1", [temp])
                 .map_err(|error| error.to_string())?;
+            crate::open_probe::mark("step: copy");
             Ok(())
         },
         &mut |candidate| {
-            verify_backup(candidate, backup_version(candidate)).map_err(|error| error.to_string())
+            crate::open_probe::mark("step: flush the copy");
+            let checked = verify_backup(candidate, backup_version(candidate))
+                .map_err(|error| error.to_string());
+            crate::open_probe::mark("step: check the copy");
+            checked
         },
     );
+    crate::open_probe::mark("step: rename the copy");
     match published {
         Ok(published) => unconfirmed.extend(published.unconfirmed),
         Err(error) => {
@@ -466,11 +494,13 @@ fn migrate(
 
     status.last_backup = Some(final_path.to_string_lossy().into_owned());
     enable_wal(connection)?;
+    crate::open_probe::mark("step: wal");
     let rebuild = matches!(version, 3 | 17);
     if rebuild {
         connection.pragma_update(None, "foreign_keys", false)?;
     }
     let result = migrate_transaction(connection, version, &final_path, started_at);
+    crate::open_probe::mark("step: commit");
     if rebuild {
         connection.pragma_update(None, "foreign_keys", true)?;
     }
@@ -541,6 +571,7 @@ fn migrate_transaction(
     )?;
     check_foreign_keys(&transaction)?;
     transaction.pragma_update(None, "user_version", (version + 1) as i64)?;
+    crate::open_probe::mark("step: change");
     transaction.commit()?;
     Ok(())
 }
@@ -2028,6 +2059,103 @@ mod tests {
         );
         assert_second_live_account_refused(connection);
         check_foreign_keys(connection).unwrap();
+    }
+
+    /// Probe: each kind of opening once a round, so that a slow minute meets all of them.
+    #[test]
+    fn probe_openings() {
+        let Ok(rounds) = std::env::var("PROBE_ROUNDS") else {
+            return;
+        };
+        let open = |kind: &str, fill: &dyn Fn(&dyn Paths), before: bool| {
+            let root = tempfile::tempdir().unwrap();
+            let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+            let paths = platform.paths.as_ref();
+            fill(paths);
+            let guard = platform.lifetime.acquire_instance().unwrap();
+            if before {
+                crate::open_probe::label("set-up");
+                drop(Store::open(paths, &guard).unwrap());
+            }
+            crate::open_probe::label(kind);
+            if let Err(error) = Store::open(paths, &guard) {
+                println!("PROBE {kind} did not open: {error}");
+            }
+        };
+        // About what a store holds after some weeks of work.
+        let three_megabytes = |connection: Connection| {
+            connection
+                .execute_batch(
+                    "CREATE TABLE filler (id INTEGER PRIMARY KEY, data BLOB);
+                     WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
+                     INSERT INTO filler SELECT i, randomblob(1000) FROM n;",
+                )
+                .unwrap();
+        };
+        for _ in 0..rounds.parse::<u32>().unwrap() {
+            open("new", &|_| {}, false);
+            open("current, 38", &|_| {}, true);
+            open(
+                "one version, 37",
+                &|paths| drop(populated_profile_store(paths, 37)),
+                false,
+            );
+            open(
+                "eleven versions, 27",
+                &|paths| drop(populated_profile_store(paths, 27)),
+                false,
+            );
+            open(
+                "22 versions, 16",
+                &|paths| drop(empty_profile_store(paths, 16)),
+                false,
+            );
+            open(
+                "one version, 37, 3 MB",
+                &|paths| three_megabytes(populated_profile_store(paths, 37)),
+                false,
+            );
+            open(
+                "current, 38, 3 MB",
+                &|paths| three_megabytes(populated_profile_store(paths, 37)),
+                true,
+            );
+        }
+    }
+
+    /// Probe: what one small flush, one small write and one sleep of 100 ms cost beside the cases.
+    #[test]
+    fn probe_canary() {
+        use std::io::Write as _;
+
+        let Ok(stop) = std::env::var("PROBE_CANARY") else {
+            return;
+        };
+        let folders = std::env::var("PROBE_FOLDERS").unwrap();
+        let mut files: Vec<_> = folders
+            .split(';')
+            .map(|folder| {
+                let path = Path::new(folder).join("ade-907-canary");
+                (folder, fs::File::create(path).unwrap())
+            })
+            .collect();
+        while Path::new(&stop).exists() {
+            let from = std::time::Instant::now();
+            std::thread::sleep(Duration::from_millis(100));
+            let mut line = format!(
+                "{} sleep {}",
+                Utc::now().timestamp_millis(),
+                from.elapsed().as_millis()
+            );
+            for (folder, file) in &mut files {
+                let from = std::time::Instant::now();
+                file.write_all(&[7; 4096]).unwrap();
+                let wrote = from.elapsed().as_millis();
+                file.sync_all().unwrap();
+                line += &format!(" {folder} {wrote} {}", from.elapsed().as_millis());
+            }
+            println!("{line}");
+        }
     }
 
     #[test]

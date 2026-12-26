@@ -652,11 +652,15 @@ impl Service {
         if self.usage.rates_invalid {
             self.trace("usage.rates_invalid");
         }
+        let _probe = crate::open_probe::begin("core");
         let mut opened = Store::open(self.platform.paths.as_ref(), &self.guard);
+        crate::open_probe::mark("core: store opened");
         let _ = self.reload_environment(false);
+        crate::open_probe::mark("core: environment");
         if matches!(&opened, Err(StoreError::Open { status, .. }) if status.state == StoreState::Locked)
         {
             opened = self.wait_for_store()?;
+            crate::open_probe::mark("core: held store");
         }
         let opened = opened.and_then(|mut store| {
             store.hold_instance(self.guard.clone());
@@ -669,13 +673,17 @@ impl Service {
             // Store recovery observes the same opened connection later lent to the dispatcher.
             // Project terminal histories, before recovery restores a terminal (core-ipc 24.2).
             self.pty.set_histories(store.terminal_histories()?);
+            crate::open_probe::mark("core: settings of the store");
             // Recovery may start agents, so the accounts' folders are recognised before it.
             if self.renumber_homes(&mut store).is_err() {
                 self.trace("account.home_renumber_failed");
             }
             let store = Arc::new(Mutex::new(store));
+            crate::open_probe::mark("core: homes");
             recovery::recover(self, &store)?;
+            crate::open_probe::mark("core: recover");
             store.lock().expect("store poisoned").retain(now())?;
+            crate::open_probe::mark("core: retain");
             Ok((store, status, installation_id, backup))
         });
         match opened {
@@ -688,7 +696,9 @@ impl Service {
                 }
                 // The window-close result is settled; the recovery writer
                 // reconciles before Ready and launches only after it.
+                crate::open_probe::mark("core: window close");
                 let reconciled = duty::reconcile(self, &store);
+                crate::open_probe::mark("core: reconcile");
                 let mut held = store.lock().expect("store poisoned");
                 let told = crate::tasks::ended::untold(self, &mut held);
                 // Both have read the intents of the last orderly stop. A start that ends before
@@ -699,7 +709,9 @@ impl Service {
                 if consumed.is_err() {
                     self.trace("recovery.reconcile_failed");
                 }
+                crate::open_probe::mark("core: ended and drains");
                 if self.set_state(CoreState::Ready, Some(status), Some(installation_id)) {
+                    crate::open_probe::mark("core: ready");
                     self.trace("core.ready");
                     // A cancel of a new project that the last stop interrupted goes on (projects.md 7.4).
                     crate::projects::create::resume_cancels(self);
