@@ -118,3 +118,47 @@ async fn an_agent_whose_next_prompt_meets_the_limit_again_stays_down() {
     stands(&core, &role).await;
     assert!(recoveries(&mut core).await.is_empty());
 }
+
+/// Event: a tool that the cut turn left running ends after the person's next prompt, and adehq is
+/// updated before the client has said that this prompt met the limit too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_whose_old_turn_reports_after_the_next_prompt_stays_down() {
+    let (mut core, _vendor, _owner, mut role, _) = at_its_limit(3600).await;
+    prompted(&core, &mut role, "again").await;
+    let tool = json!({"tool_name": "Bash", "prompt_id": "limit"});
+    role.reports("PostToolUse", tool).await;
+    let stop = json!({"background_tasks": [], "prompt_id": "limit"});
+    role.reports("Stop", stop).await;
+    becomes(&core, &role, "waiting_input").await;
+    assert_eq!(limit(&core, &role)["kind"], "usage_limit");
+    assert!(recoveries(&mut core).await.is_empty());
+}
+
+/// Event: the vendor resets the account early and the agent goes on. A person then starts its role
+/// anew by the plan, whose first account has room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_start_keeps_the_account_whose_limit_is_over_before_its_reset() {
+    let (core, _vendor, _owner, mut role, _) = at_its_limit(3600).await;
+    let args = json!({"project_id": role.terminal["project_id"], "role_id": role.id,
+        "session": "new"});
+    let sql = "SELECT json_extract(launch, '$.account_id') FROM generations WHERE terminal_id = ?1";
+    let tab = role.terminal["id"].as_str().unwrap();
+    let first: String = core.db().query_row(sql, [tab], |row| row.get(0)).unwrap();
+    let mut picker = directory_test_picker(&core).await;
+    let shown = picker.req("account.plan.preview", args.clone()).await;
+    assert_ne!(ok(&shown)["next"]["account_id"], first, "{shown}");
+    goes_on(&core, &mut role, 0).await;
+    wait("the end of the limit", || {
+        limit(&core, &role).is_null().then_some(())
+    })
+    .await;
+    wait("the room of the account", || {
+        let sql = "SELECT reading FROM account_readings WHERE account_id = ?1";
+        let row = core.db().query_row(sql, [&first], |row| row.get(0));
+        let reading: Value = serde_json::from_str(&row.ok().unwrap_or(String::new())).ok()?;
+        (reading["windows"][0]["used_percent"] == 5).then_some(())
+    })
+    .await;
+    let shown = picker.req("account.plan.preview", args).await;
+    assert_eq!(ok(&shown)["next"]["account_id"], first, "{shown}");
+}

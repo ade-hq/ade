@@ -141,3 +141,78 @@ fn an_answer_too_long_for_the_forwarder_ends_the_limit_too() {
         assert!(!limited(&plan), "{event}");
     }
 }
+
+/// What the turn before the prompt left behind reports after it, and the new turn has no answer yet.
+#[test]
+fn a_late_report_of_the_turn_before_is_no_answer() {
+    let scratch = tempfile::tempdir().unwrap();
+    for event in ["PostToolUse", "PermissionRequest", "Stop"] {
+        for late in [
+            json!({"prompt_id": "old"}),
+            json!({"prompt_id": "new", "agent_id": "a1"}),
+        ] {
+            let mut plan = at_limit(scratch.path());
+            let next = json!({"prompt": "Go on", "prompt_id": "new"});
+            report(&mut plan, "UserPromptSubmit", next);
+            report(&mut plan, event, late.clone());
+            assert!(limited(&plan), "{event} {late}");
+            // It does not take the prompt back either: the answer of the new turn still counts.
+            report(&mut plan, "PostToolUse", json!({"prompt_id": "new"}));
+            assert!(!limited(&plan), "{event} {late}");
+        }
+    }
+    let mut plan = at_limit(scratch.path());
+    let next = json!({"prompt": "Go on", "prompt_id": "new"});
+    report(&mut plan, "UserPromptSubmit", next);
+    let failed = json!({"error": "server_error", "prompt_id": "old"});
+    report(&mut plan, "StopFailure", failed);
+    assert!(limited(&plan));
+    report(&mut plan, "PostToolUse", json!({"prompt_id": "new"}));
+    assert!(!limited(&plan));
+}
+
+/// A session tells the limit of the week, goes on before its reset and meets the limit of five hours.
+/// The account's reading keeps both windows, so what the session told stands until the later one.
+#[test]
+fn a_second_limit_that_resets_sooner_leaves_what_was_told_of_the_first() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (sooner, later) = (AT + 3_600_000, AT + 6 * 86_400_000);
+    for answered_at in [AT, sooner] {
+        let mut plan = plan(scratch.path(), Some("2.1.335"), None);
+        report(&mut plan, "SessionStart", json!({"source": "startup"}));
+        for resets_at in [later, sooner] {
+            prompt(&mut plan);
+            let failure = json!({"error": "rate_limit", "prompt_id": "turn"});
+            report(&mut plan, "StopFailure", failure);
+            plan.generation
+                .refused_at_limit(LimitRefusal { resets_at, at: AT }, AT);
+            assert_eq!(plan.generation.stands_until(AT), Some(resets_at));
+            if resets_at == later {
+                prompt(&mut plan);
+                report(&mut plan, "Stop", json!({}));
+            }
+        }
+        let told = |plan: &LaunchPlan, at| {
+            let agent = &plan.generation;
+            (agent.stands_until(at), agent.limit_reset(at))
+        };
+        assert_eq!(told(&plan, sooner - 1), (Some(sooner), Some(later)));
+        assert_eq!(told(&plan, sooner), (None, Some(later)));
+        // It goes on once more, before the sooner reset or after it.
+        prompt(&mut plan);
+        let stop = ReportArgs {
+            terminal_id: "01a254bc-f780-7006-8006-5eed00000006".into(),
+            generation: 1,
+            source: AdapterReportSource::ClaudeHook,
+            event: Some("Stop".into()),
+            payload_bytes: 1 << 20,
+            payload: object(json!({})),
+            truncated: true,
+            host: None,
+        };
+        plan.generation.report(&stop, answered_at);
+        assert!(!limited(&plan));
+        assert_eq!(told(&plan, sooner), (None, Some(later)));
+        assert_eq!(told(&plan, later), (None, None));
+    }
+}

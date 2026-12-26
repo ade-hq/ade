@@ -79,34 +79,57 @@ impl LimitStop {
     }
 }
 
+/// The turn that a prompt began while the limit stood.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct TurnAfterLimit {
+    prompt: Option<String>,
+}
+
+impl TurnAfterLimit {
+    /// Claude Code names the prompt in every hook of a turn since 2.1.196, and adehq hooks no older
+    /// one (`MIN_VERSION`). A report that was too long for the forwarder comes as its name alone, and
+    /// it counts for this turn.
+    fn may_be(&self, prompt: Option<&str>) -> bool {
+        let both = self.prompt.as_deref().zip(prompt);
+        both.is_none_or(|(own, other)| own == other)
+    }
+}
+
 impl Generation {
     /// The limit of the session is over once the model has answered a turn that began after it. The
-    /// prompt alone proves nothing, since it can meet the same limit again. Without a prompt nothing
-    /// counts: work in the background of the turn that the limit cut can still report a tool, and
-    /// its `Stop` can come late. A prompt whose report is lost so leaves the limit until the next
-    /// one, which is the lesser harm: the other way an agent at its limit would be brought back.
-    /// A long report comes as its name alone, which is enough here.
+    /// prompt alone proves nothing, since it can meet the same limit again. Work that the turn cut by
+    /// the limit left behind can still report a tool, and its `Stop` can come late, before the next
+    /// prompt or after it. So an answer counts only for the turn that this prompt began, and only from
+    /// the session's own agent: the client names the prompt it is processing, which may be the new one
+    /// for a tool of an agent that the old turn started. A lost prompt or a turn that opens with a long
+    /// subagent so keeps the limit for longer, which is the lesser harm: the other way an agent at its
+    /// limit would be brought back.
     pub(super) fn answered_after_limit(&mut self, report: &ReportArgs, at: i64) {
         use AdapterState::{Running, WaitingApproval};
-        let answered = match report.event.as_deref() {
-            Some("UserPromptSubmit") => {
-                // A notice that joins a running turn begins none.
-                let joins = crate::agents::client_began(report)
-                    && matches!(self.binding.state, Running | WaitingApproval);
-                self.prompted_at_limit |= self.binding.limit.is_some() && !joins;
-                false
+        let said = |name: &str| report.payload.get(name).and_then(Value::as_str);
+        let prompt = said("prompt_id");
+        let event = report.event.as_deref();
+        if event == Some("UserPromptSubmit") {
+            // A notice that joins a running turn begins none.
+            let joins = crate::agents::client_began(report)
+                && matches!(self.binding.state, Running | WaitingApproval);
+            if self.binding.limit.is_some() && !joins {
+                let prompt = prompt.map(str::to_owned);
+                self.turn_after_limit = Some(TurnAfterLimit { prompt });
             }
-            Some("StopFailure" | "Interrupt") => {
-                self.prompted_at_limit = false;
-                false
+            return;
+        }
+        if !(self.turn_after_limit.as_ref()).is_some_and(|turn| turn.may_be(prompt)) {
+            return;
+        }
+        match event {
+            Some("StopFailure" | "Interrupt") => self.turn_after_limit = None,
+            Some("PostToolUse" | "PermissionRequest" | "Stop") if said("agent_id").is_none() => {
+                self.turn_after_limit = None;
+                self.over_before = self.limit_reset(at);
+                self.binding.limit = None;
             }
-            Some("PostToolUse" | "PermissionRequest" | "Stop") => self.prompted_at_limit,
-            _ => false,
-        };
-        if answered {
-            self.prompted_at_limit = false;
-            self.over_before = self.stands_until(at);
-            self.binding.limit = None;
+            _ => {}
         }
     }
 
