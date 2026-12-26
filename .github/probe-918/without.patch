@@ -1,0 +1,99 @@
+diff --git a/crates/ade-core/src/ipc/dispatch.rs b/crates/ade-core/src/ipc/dispatch.rs
+index 98c4b81a2..b10da52cf 100644
+--- a/crates/ade-core/src/ipc/dispatch.rs
++++ b/crates/ade-core/src/ipc/dispatch.rs
+@@ -239,7 +239,7 @@ impl Call {
+     /// request that names nothing stands for its operation, and so does the choice of a default
+     /// account: it names the account chosen, and changes which one is the default.
+     pub(super) fn object(&self) -> String {
+-        if matches!(self.decoded, Ok(Request::AccountSetDefault(_))) {
++        if false && matches!(self.decoded, Ok(Request::AccountSetDefault(_))) {
+             return self.trace.op.clone();
+         }
+         self.named_object().unwrap_or_else(|| self.trace.op.clone())
+diff --git a/crates/ade-core/src/ipc/turns.rs b/crates/ade-core/src/ipc/turns.rs
+index 8bec416ec..5184cb234 100644
+--- a/crates/ade-core/src/ipc/turns.rs
++++ b/crates/ade-core/src/ipc/turns.rs
+@@ -315,7 +315,7 @@ fn wakes_at(row: &Row) -> Option<Instant> {
+ fn unheard(rows: &mut [Row]) -> Vec<Call> {
+     let now = Instant::now();
+     let mut words = Vec::new();
+-    for row in rows.iter_mut() {
++    for row in rows.iter_mut().filter(|row| row.next.is_none()) {
+         let late = |call: &Call| gives_up_at(call).is_some_and(|at| at <= now);
+         let (gone, kept): (VecDeque<_>, _) =
+             std::mem::take(&mut row.behind).into_iter().partition(late);
+@@ -337,7 +337,7 @@ fn step_up(rows: &mut Vec<Row>, open: &[Open]) -> Option<Call> {
+         rows.swap_remove(at);
+         return None;
+     };
+-    if call.is_a_word_to_an_agent()
++    if false
+         && let Some(press) = in_the_way(open, &row.names, &call)
+     {
+         row.first = Some(press.request);
+diff --git a/crates/ade-core/src/pty/lifecycle.rs b/crates/ade-core/src/pty/lifecycle.rs
+index 5ef880a1a..b6eb83b10 100644
+--- a/crates/ade-core/src/pty/lifecycle.rs
++++ b/crates/ade-core/src/pty/lifecycle.rs
+@@ -2879,7 +2879,7 @@ impl Ending {
+     fn refused(&mut self, held: bool) -> bool {
+         let last = self.pause.take();
+         if !held {
+-            let longer = last.map_or(REFUSED_PAUSE, |last| (last * 2).min(LONGEST_END_PAUSE));
++            let longer = last.map_or(REFUSED_PAUSE, |last| last.min(LONGEST_END_PAUSE));
+             self.pause = Some(longer);
+         }
+         self.again = Instant::now() + self.pause.unwrap_or(REFUSED_PAUSE);
+diff --git a/crates/ade-core/src/pty/mod.rs b/crates/ade-core/src/pty/mod.rs
+index 916eff2c0..8753ec1ba 100644
+--- a/crates/ade-core/src/pty/mod.rs
++++ b/crates/ade-core/src/pty/mod.rs
+@@ -505,7 +505,7 @@ impl Manager {
+         session: &Session,
+         process: &Running,
+     ) -> bool {
+-        let service = service.self_weak.get().and_then(std::sync::Weak::upgrade);
++        let service = service.self_weak.get().and_then(std::sync::Weak::upgrade).filter(|_| false);
+         service
+             .is_none_or(|service| self.write_owed_reports(&service, store, session, process, true))
+     }
+@@ -870,6 +870,18 @@ impl Manager {
+             line();
+             return Ok(ClaudeReport::DisplayOnly);
+         }
++        if state != before {
++            store.save_claude(&report.terminal_id, &state)?;
++            if state.binding != before.binding
++                || state.context_used_percent != before.context_used_percent
++                || state.turn.background() != before.turn.background()
++            {
++                process.adapter_dirty.store(true, Ordering::Release);
++            }
++        }
++        line();
++        #[cfg(test)]
++        tests_hook::between_writes(&report.terminal_id);
+         // What the report says of the account is written before the agent's state. Each of these
+         // writes can be repeated, and each is made for what the report changes in that state: a
+         // report that a held store has refused halfway is taken again whole, and has to find the
+@@ -917,18 +929,6 @@ impl Manager {
+         {
+             *gates = Some(GateScope::Account(account));
+         }
+-        #[cfg(test)]
+-        tests_hook::between_writes(&report.terminal_id);
+-        if state != before {
+-            store.save_claude(&report.terminal_id, &state)?;
+-            if state.binding != before.binding
+-                || state.context_used_percent != before.context_used_percent
+-                || state.turn.background() != before.turn.background()
+-            {
+-                process.adapter_dirty.store(true, Ordering::Release);
+-            }
+-        }
+-        line();
+         // Antigravity never confirms idle, so its `Stop` is the moment to look (accounts.md 4.4).
+         let ended = state.binding.client == AccountClient::Antigravity
+             && before.turn.reported_end().is_none()
