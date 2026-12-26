@@ -608,10 +608,36 @@ impl Client {
             request["op_id"] = json!(op_id);
         }
         self.send(&request).await;
-        let response = self.read().await;
+        let asked = std::time::Instant::now();
+        let quick = tokio::time::timeout(Duration::from_secs(4), self.stream.read_u32()).await;
+        let len = if let Ok(len) = quick {
+            len.unwrap()
+        } else {
+            eprintln!("PROBE silent for 4 s: op {op} id {}", self.id);
+            probe_threads(op);
+            let late = tokio::time::timeout(Duration::from_secs(30), self.stream.read_u32()).await;
+            let took = asked.elapsed().as_millis();
+            eprintln!("PROBE {op} answered={} after {took} ms, over ten seconds: {}", late.is_ok(), took > 10_000);
+            late.expect("PROBE no answer in 34 s").unwrap()
+        };
+        assert_eq!(self.stream.read_u8().await.unwrap(), 0);
+        let mut body = vec![0; usize::try_from(len - 1).unwrap()];
+        self.stream.read_exact(&mut body).await.unwrap();
+        let response: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(response["id"], self.id);
         response
     }
+}
+
+/// Every thread of this process with its stack: who holds the store and who waits for it.
+fn probe_threads(op: &str) {
+    let Ok(folder) = std::env::var("PROBE_OUT") else { return };
+    let pid = std::process::id().to_string();
+    let file = format!("{folder}/threads-{pid}-{}.txt", op.replace('.', "-"));
+    let done = std::process::Command::new("sudo")
+        .args(["-n", "/usr/bin/sample", &pid, "1", "5", "-mayDie", "-file", &file])
+        .output();
+    eprintln!("PROBE threads in {file}: {:?}", done.map(|out| out.status));
 }
 
 fn ok(response: &Value) -> &Value {
