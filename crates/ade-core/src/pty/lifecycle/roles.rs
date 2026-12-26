@@ -2967,9 +2967,7 @@ impl Manager {
                 .prepare_claude_launch(&row.id, &plan)
                 .map_err(store_failure)?;
             unread_dispatch_after_reset = if let Some(limit) = prepared
-                .state
-                .carried_limit
-                .as_ref()
+                .carried_limit()
                 .filter(|_| held_dispatch_for_reset)
             {
                 let by_itself = !limit.by_person

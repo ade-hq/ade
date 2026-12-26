@@ -676,7 +676,7 @@ fn unread_after_reset(args: &Args, role: &Value, delay: &Value) -> Option<String
         || (String::new(), "After the limit resets"),
         |at| (format!(" until {}", clock(at, now())), "After that"),
     );
-    let name = if key.starts_with('-') {
+    let name = if key.starts_with('-') || is_uuid(key) {
         field(role, "id")
     } else {
         key

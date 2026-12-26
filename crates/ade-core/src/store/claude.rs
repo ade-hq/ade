@@ -76,6 +76,10 @@ pub(crate) struct SessionLease {
 }
 
 impl PreparedLaunch {
+    pub(crate) fn carried_limit(&self) -> Option<&CarriedLimit> {
+        self.state.carried_limit.as_ref()
+    }
+
     /// Adds a note found after the launch was prepared and before it is written.
     pub(crate) fn add_note(&mut self, note: AdapterNote) -> Result<(), StoreError> {
         self.state.binding.notes.push(note);
