@@ -1,0 +1,48 @@
+name: ADE-927 model-source sentence
+on:
+  push:
+    branches: ["DXVSI/probe-ade-927-source-sentence"]
+permissions:
+  contents: read
+jobs:
+  source-sentence:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Capture both closed forms and check source association
+        run: |
+          bash scripts/ci/hosted-setup.sh bun
+          bash scripts/browser-e2e.sh --pull-image
+          git worktree add --detach "$RUNNER_TEMP/source-sentence" bdc63939517e04af896bedfc2153f5f4f23a767b
+          cd "$RUNNER_TEMP/source-sentence"
+          spec=ui/e2e/role-form-layout.spec.ts
+          cat "$GITHUB_WORKSPACE/scripts/ci/ade-927-source-sentence.ts.inc" >> "$spec"
+          bun install --frozen-lockfile
+          bun run build
+          mkdir -p artifacts
+          bun run e2e:browser --project=webkit --workers=2 --reporter=list "$spec" \
+            --grep "source sentence in the closed role form|default model's account and launch-order warning|a closed model field keeps its project default" 2>&1 |
+            tee artifacts/source-sentence.log
+          grep -F '4 passed' artifacts/source-sentence.log
+      - name: Upload source-sentence frames and exact results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-927-model-source-sentence
+          path: ${{ runner.temp }}/source-sentence/artifacts/
+          if-no-files-found: error
+          retention-days: 7
