@@ -33,7 +33,6 @@ export default defineConfig({
   projects: [
     {
       name: "chromium",
-      grepInvert: /@webkit\b/,
       use: { browserName: "chromium" },
     },
     {

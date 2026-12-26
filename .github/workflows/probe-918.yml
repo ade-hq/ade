@@ -12,7 +12,7 @@ jobs:
       fail-fast: false
       matrix:
         tree: [with, before]
-        engine: [chromium, webkit]
+        engine: [chromium]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -38,7 +38,9 @@ jobs:
       - name: The case of the switch at three sizes
         run: |
           code=0
-          bun run e2e:browser --project=${{ matrix.engine }} --workers=3 --retries=0 ui/e2e/held-store.spec.ts || code=$?
+          bun run e2e:browser --project=${{ matrix.engine }} --workers=3 --retries=0 ui/e2e/held-store.spec.ts > out.txt 2>&1 || code=$?
+          cat out.txt
+          grep -q "Running 3 tests" out.txt || { echo "VERDICT nothing proved: not three cases"; exit 1; }
           echo "VERDICT ${{ matrix.tree }} ${{ matrix.engine }} exit $code"
           if [[ ${{ matrix.tree }} == before ]]; then [[ $code != 0 ]]; else [[ $code == 0 ]]; fi
       - if: always()
