@@ -212,6 +212,14 @@ impl Episode {
             Some("project_paused" | "invalid_pick_policy" | "session_open" | "sign_in")
         )
     }
+
+    /// Its wait is said before the word of a failed try: a person has to act first, or a hold
+    /// lasts.
+    pub(crate) fn says_its_own_wait(&self) -> bool {
+        self.waits_for_a_person()
+            || self.state == EpisodeState::Waiting
+                && self.wait_reason.as_deref() == Some("account_held")
+    }
 }
 
 /// That the one try by time failed and a person has to start the agent.
@@ -561,9 +569,10 @@ impl Store {
         )
     }
 
-    /// What was last said of the one try by time at this generation, unless a wait with a time to
-    /// come has been stored since (recovery.md, "Limits and resets"). It stands in the history, so a
-    /// restart of the core and the end of the recovery keep it.
+    /// What was last said of the one try by time at this generation, unless a wait for a new reset
+    /// has been stored since (recovery.md, "Limits and resets"). The time of a hold, or of a model's
+    /// capacity, is not one. It stands in the history, so a restart of the core and the end of the
+    /// recovery keep it.
     pub(crate) fn try_failed(
         &self,
         role: &str,
@@ -574,7 +583,7 @@ impl Store {
             .query_row(
                 "SELECT reason, at FROM recovery_history WHERE role_id = ?1
                      AND (reason IN ('try_failed', 'try_failed_unheard') AND from_generation = ?2
-                         OR kind = 'waiting' AND due_at IS NOT NULL)
+                         OR kind = 'waiting' AND reason IN ('limit', 'gate') AND due_at IS NOT NULL)
                  ORDER BY seq DESC LIMIT 1",
                 params![role, sqlite_integer(generation)?],
                 |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, i64>(1)?)),
@@ -618,7 +627,7 @@ impl Store {
         else {
             return Ok(None);
         };
-        let failed = !episode.waits_for_a_person()
+        let failed = !episode.says_its_own_wait()
             && self
                 .try_failed(&episode.role_id, episode.current_generation)?
                 .is_some();

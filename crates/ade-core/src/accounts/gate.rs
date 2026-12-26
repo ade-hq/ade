@@ -546,9 +546,8 @@ pub(crate) fn is_waived(item: &AccountPlanGate) -> bool {
 
 /// The gates of a start that somebody asked for. Nobody can ask some accounts for their limits
 /// (`duty::cannot_be_asked`): there the vendor's unknown limit holds no such start, a window known
-/// as used up holds until its reset, and past a reset the record is judged as it stands after it
-/// (`duty::as_after_reset`). A share, a ceiling and a maximum hold as ever. Any other account is
-/// judged by `checks`.
+/// as used up holds until its reset, and the record is judged as `judged` gives it. A share, a
+/// ceiling and a maximum hold as ever. Any other account is judged by `checks`.
 pub(crate) fn asked_checks(
     limits: &super::limits::Policy,
     store: &Store,
@@ -576,17 +575,15 @@ pub(crate) fn asked_checks(
     Ok(found)
 }
 
-/// The record as a start that somebody asked for judges an account that nobody can ask.
+/// The record as a start that somebody asked for judges an account that nobody can ask: what was
+/// last known of it counts at any age, since no question would give a newer number, and a window
+/// that has ended is empty (`duty::as_after_reset`). Never stored.
 pub(crate) fn judged(
     limits: &super::limits::Policy,
     row: &AccountRecord,
     at: i64,
 ) -> AccountRecord {
-    if duty::reset_passed(row, at) {
-        duty::as_after_reset(limits, row, at)
-    } else {
-        row.clone()
-    }
+    duty::as_after_reset(limits, row, at)
 }
 
 /// The vendor gate of a record with a window that is known as used up and has not reset. It names

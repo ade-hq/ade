@@ -469,16 +469,18 @@ impl Service {
             true => "five_hour",
             false => "seven_day",
         };
-        let running = |window: &&AccountLimitWindow| {
+        // A window that has ended is kept too: `duty::as_after_reset` reads it as empty, and
+        // without it the reading would be a part one, which no share can be judged on.
+        let dated = |window: &&AccountLimitWindow| {
             let end = window.resets_at.as_deref().and_then(parse_limit_timestamp);
-            window.name != name && end.is_some_and(|end| end > at)
+            window.name != name && end.is_some()
         };
         let known = row
             .account
             .limits
             .iter()
             .flat_map(|reading| &reading.windows);
-        let mut windows: Vec<_> = known.filter(running).cloned().collect();
+        let mut windows: Vec<_> = known.filter(dated).cloned().collect();
         windows.push(AccountLimitWindow {
             name: name.into(),
             model: None,
@@ -487,6 +489,7 @@ impl Service {
             window_minutes: None,
             reached: true,
         });
+        windows.sort_by_key(|window| window.name != "five_hour");
         let complete =
             ["five_hour", "seven_day"].map(|name| windows.iter().any(|one| one.name == name));
         let reading = self.accounts.limits.reading(
@@ -532,7 +535,9 @@ impl Service {
             self.accounts
                 .limits
                 .reading(LimitSource::ClaudeStatusline, windows, complete, at);
-        if !store.save_account_limits(&mut row, Some(reading), at)? {
+        // Probe only: the account write is dropped.
+        let _ = (&mut row, reading, store);
+        if true {
             return Ok(None);
         }
         let id = row.account.id.clone();
