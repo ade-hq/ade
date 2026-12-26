@@ -4918,6 +4918,8 @@ export const en = {
       defaultAccount:
         "If no account is chosen for the role, adehq uses the default account of each program. You can choose another at the start.",
       outsidePlan: "Outside the plan",
+      workingNow: "Working now",
+      otherAccounts: "Other accounts",
       working: (names: string) => `Working: ${names}`,
       leftLabel: "left",
       left: (percent: string) => `${percent} left`,

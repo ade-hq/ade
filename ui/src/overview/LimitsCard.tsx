@@ -271,9 +271,12 @@ export function LimitsCard(props: {
       }
     },
   );
+  const activeCount = createMemo(
+    () =>
+      accounts().filter(({ account_id }) => running().has(account_id)).length,
+  );
   const visibleCount = () =>
-    accounts().filter(({ account_id }) => running().has(account_id)).length ||
-    Math.min(idlePreview, accounts().length);
+    activeCount() || Math.min(idlePreview, accounts().length);
   const settingsHref = () =>
     `/?project=${encodeURIComponent(props.projectId)}&tab=settings#project-account-plan`;
   const href = () => usageHref("limits", { scope: props.projectId });
@@ -334,21 +337,33 @@ export function LimitsCard(props: {
             fallback={<NoData title={text.none} text={text.noneText} />}
           >
             <ul class="ov-limit-list" id={listId}>
+              <Show when={activeCount() > 0}>
+                <li class="muted ov-limit-group">{text.workingNow}</li>
+              </Show>
               <For each={accounts()} keyed={(account) => account.account_id}>
                 {(account, index) => (
-                  <ProjectLimitRow
-                    account={account()}
-                    limits={account()}
-                    projectId={props.projectId}
-                    working={workingNames().get(account().account_id)}
-                    outsidePlan={Boolean(
-                      planAccounts() &&
-                      !planAccounts()?.has(account().account_id),
-                    )}
-                    hidden={!all() && index() >= visibleCount()}
-                    reading={watch.reading(account().account_id)}
-                    readFailed={watch.readFailed(account().account_id)}
-                  />
+                  <>
+                    <Show
+                      when={
+                        index() === activeCount() && (all() || !activeCount())
+                      }
+                    >
+                      <li class="muted ov-limit-group">{text.otherAccounts}</li>
+                    </Show>
+                    <ProjectLimitRow
+                      account={account()}
+                      limits={account()}
+                      projectId={props.projectId}
+                      working={workingNames().get(account().account_id)}
+                      outsidePlan={Boolean(
+                        planAccounts() &&
+                        !planAccounts()?.has(account().account_id),
+                      )}
+                      hidden={!all() && index() >= visibleCount()}
+                      reading={watch.reading(account().account_id)}
+                      readFailed={watch.readFailed(account().account_id)}
+                    />
+                  </>
                 )}
               </For>
             </ul>

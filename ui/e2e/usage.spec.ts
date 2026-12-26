@@ -724,15 +724,15 @@ for (const viewport of sizes) {
         await expect(hit).toHaveAttribute("aria-expanded", "true");
       };
       await overview();
-      await expect(limits.locator("[data-account]")).toHaveCount(2);
+      await expect(limits.locator("[data-account]:visible")).toHaveCount(3);
       await expect(
-        limits.getByRole("button", { name: "Показать все (5)" }),
+        limits.getByRole("button", { name: "Показать все (4)" }),
       ).toBeVisible();
       await expect(
         limits
           .locator('[data-account="demo-account-codex-1"] .ov-limit-window')
           .filter({ hasText: "Неделя" }),
-      ).toContainText(/70\s%/);
+      ).toContainText(/30\s%/);
       await expect(page.locator(".ov-spend")).toContainText(
         /7 д: .+ токенов · от .+ по ценам API/,
       );
@@ -1024,6 +1024,7 @@ const models: Omit<Common_usage_models_result, "period"> = {
 
 type Setup = {
   holdLimitRead?: boolean;
+  refuseLimitRead?: string;
   accountPlan?: Common_account_plan_result;
   project: Common_Project;
   roles?: Common_AdapterRole[];
@@ -1257,6 +1258,8 @@ function coreBridge(setup: Setup) {
           ? reply(id, setup.accountPlan)
           : refuse(id, "unsupported");
       case "account.read_limits": {
+        if (setup.refuseLimitRead === args.account_id)
+          return refuse(id, "internal");
         if (setup.holdLimitRead) {
           heldLimitRead = () =>
             reply(id, { account_id: args.account_id, limits: null });
@@ -3823,6 +3826,27 @@ test.describe("ADE-938 limits card", () => {
         card(page).locator(`[data-account="${codexId}"] .ov-limit-value`),
         "held read leaves the previous numbers on screen",
       ).toHaveText([/^58\s%$/, /^25\s%$/]);
+    },
+  );
+
+  test(
+    "a refused read explains the failure beside the last reported numbers",
+    tags,
+    async ({ page }) => {
+      await openCard(page, (fixture) => {
+        const codex = fixture.limits.accounts[1]!;
+        codex.reading = { ...fresh(codex), state: "stale" };
+        fixture.refuseLimitRead = codexId;
+      });
+      const row = card(page).locator(`[data-account="${codexId}"]`);
+      await expect(row.locator(".ov-limit-window")).toHaveCount(2);
+      await expect(row).toContainText(
+        "Не удалось прочитать лимиты этого аккаунта.",
+      );
+      await expect(row.locator(".ov-limit-value")).toHaveText([
+        /^58\s%$/,
+        /^25\s%$/,
+      ]);
     },
   );
 

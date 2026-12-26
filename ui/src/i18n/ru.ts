@@ -4960,6 +4960,8 @@ export const ru: typeof en = {
       defaultAccount:
         "Если для роли аккаунт не выбран, adehq берёт аккаунт по умолчанию для каждой программы. При запуске можно выбрать другой.",
       outsidePlan: "Вне плана",
+      workingNow: "Работают сейчас",
+      otherAccounts: "Другие аккаунты",
       working: (names: string) => `Работают: ${names}`,
       leftLabel: "осталось",
       left: (percent: string) => `осталось ${percent}`,
