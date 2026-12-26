@@ -41,6 +41,10 @@ build
 for round in 1 2 3; do
   run "head-$round" "$reset"
 done
+# The two cases that timed out now and then before their limit reached the tab.
+for round in $(seq 1 15); do
+  run "head-limit-$round" "${reset}a_task_reads_the_rows_reset"
+done
 
 if [[ $PART == linux ]]; then
   cargo clippy --locked -p ade-core --features sandbox --all-targets -- -D warnings > clippy.log 2>&1

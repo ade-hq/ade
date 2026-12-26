@@ -537,7 +537,6 @@ async fn a_task_reads_the_rows_reset_for_an_agent_that_stopped_at_its_own_limit(
     let on = (pair.project.as_str(), &pair.first);
     let mut agent = agent(&core, &mut owner, on, "worker").await;
     let task = gets_a_task_from_the_pm(&core, &mut owner, &pair, &agent).await;
-    later(&core, || pair.first.reading(&core, 100, own));
     let terminal = agent.started["terminal"].clone();
     let failure = json!({"hook_event_name":"StopFailure", "error":"rate_limit",
         "session_id":agent.launch.session});
@@ -555,6 +554,9 @@ async fn a_task_reads_the_rows_reset_for_an_agent_that_stopped_at_its_own_limit(
         (binding["state"] == "at_limit" && binding["limit"]["kind"] == "usage_limit").then_some(())
     })
     .await;
+    // Read as used up only now: before the limit is on the tab, a timed look at the gates would
+    // stop the agent first.
+    later(&core, || pair.first.reading(&core, 100, own));
     // Where adehq moves agents, the stop is told a minute after the limit: that minute has passed.
     later(&core, || {
         let since = "UPDATE generations
@@ -657,8 +659,10 @@ async fn a_task_reads_the_rows_reset_for_an_agent_that_is_on_record_as_ended() {
     let on = (pair.project.as_str(), &pair.first);
     let mut agent = agent(&core, &mut owner, on, "worker").await;
     let task = gets_a_task_from_the_pm(&core, &mut owner, &pair, &agent).await;
-    later(&core, || pair.first.reading(&core, 100, own));
     let terminal = meets_a_limit(&core, &mut agent).await;
+    // Read as used up only now: before the limit is on the tab, a timed look at the gates would
+    // stop the agent first.
+    later(&core, || pair.first.reading(&core, 100, own));
     ends(&core, terminal["id"].as_str().unwrap()).await;
     names(&mut owner, &pair.project, &agent, &pair.second, sooner).await;
     wait("the end on record", || {
