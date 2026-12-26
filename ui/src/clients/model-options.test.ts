@@ -587,6 +587,36 @@ test("a pressed refresh that fails after the menu closed is still said", async (
   }
 });
 
+test("a list that says there is no network says no refusal beside it", async () => {
+  const { picker, copy, answer, refuse, end } = await keptList();
+  try {
+    picker.refresh();
+    await answer(copy({ status: "offline", error: "offline" }));
+    picker.refresh();
+    await refuse();
+    expect(picker.unrefreshed()).toBe(false);
+    expect(picker.refreshNotice()).toBeUndefined();
+  } finally {
+    end();
+  }
+});
+
+test("a refusal gives way when a read of the same list says there is no network", async () => {
+  const { fake, picker, copy, refuse, end } = await keptList();
+  try {
+    picker.refresh();
+    await refuse();
+    expect(picker.unrefreshed()).toBe(true);
+    picker.open();
+    fake.reads.at(-1)!.resolve(copy({ status: "offline", error: "offline" }));
+    await settle();
+    expect(picker.unrefreshed()).toBe(false);
+    expect(picker.refreshNotice()).toBeUndefined();
+  } finally {
+    end();
+  }
+});
+
 test("with nothing kept a failed press is said until a list comes", async () => {
   const { fake, picker, copy, answer, end } = await keptList(null);
   const read = async (reply: Options) => {

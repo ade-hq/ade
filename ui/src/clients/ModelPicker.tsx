@@ -309,6 +309,8 @@ export function ModelPicker(props: {
           }
           id={modelId}
           label={text.model}
+          // A list cut after a whole row would not be seen to go on.
+          fade
           describedBy={
             [props.describedBy, props.plan?.line ? planId : undefined]
               .filter(Boolean)
