@@ -137,8 +137,7 @@ jobs:
             supervisor::dispatch_tests::pty_socket::native_terminal_credit_and_a_paused_reader \
             supervisor::dispatch_tests::pty_socket::native_terminal_create_uses_the_concurrent_repository_lane \
             supervisor::dispatch_tests::pty_socket::native_terminal_stops_before_a_blocked_repository_request_drains \
-            supervisor::dispatch_tests::pty_socket::native_restart_rechecks_the_recorded_tree_and_leaves_unrelated_processes_running
-         \
+            supervisor::dispatch_tests::pty_socket::native_restart_rechecks_the_recorded_tree_and_leaves_unrelated_processes_running \
             git::tests::cleanup::rows_1_to_11_each_keep_a_folder_that_nothing_else_keeps \
             git::tests::cleanup::rows_12_to_20_each_keep_a_folder_that_nothing_else_keeps \
             git::tests::cleanup::the_first_row_that_applies_is_the_one_reason \
