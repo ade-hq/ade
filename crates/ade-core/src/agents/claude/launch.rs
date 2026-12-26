@@ -578,6 +578,8 @@ impl LaunchPlan {
                 quota_mark: None,
                 limit_stop: None,
                 limit_refusal: None,
+                turn_after_limit: None,
+                over_before: None,
                 cut: Default::default(),
                 carried_limit: None,
                 ended_in: None,
