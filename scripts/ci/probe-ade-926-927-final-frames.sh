@@ -38,6 +38,9 @@ case "$phase" in
   default)
     git worktree add --detach "$checkout" "$DEFAULT_HEAD"
     git show "$default_capture:$default_spec" > "$checkout/$default_spec"
+    if [[ "$FRAME_BROWSER" == webkit ]]; then
+      cat "$GITHUB_WORKSPACE/scripts/ci/ade-927-throttle-frames.ts.inc" >> "$checkout/$layout_spec"
+    fi
     ;;
   *) printf 'Unknown frame phase %s\n' "$phase" >&2; exit 2 ;;
 esac
@@ -68,7 +71,7 @@ case "$phase/$FRAME_BROWSER" in
     ;;
   default/webkit)
     bun run test:ui "$refresh_spec" 2>&1 | tee "$evidence/unit.log"
-    browser "$default_spec" --grep '390x844' 2>&1 | tee "$evidence/frames.log"
-    grep -F '2 passed' "$evidence/frames.log"
+    browser "$default_spec" "$layout_spec" --grep '390x844|project default before and after throttle' 2>&1 | tee "$evidence/frames.log"
+    grep -F '4 passed' "$evidence/frames.log"
     ;;
 esac
