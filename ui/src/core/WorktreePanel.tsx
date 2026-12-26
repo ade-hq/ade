@@ -23,6 +23,7 @@ import { useControlActions } from "./ApprovalRows";
 import { rosterTone } from "./CoreRoster";
 import { roleStateLabel } from "./RoleTabHeader";
 import { TabPanel } from "../overview/TabPanel";
+import { holdPlace } from "../shell/hold-place";
 import { ChevronDown, PlusIcon } from "../shell/icons";
 import { createdStillListed } from "./created-worktree";
 import { keptBranch, type KeptBranch } from "./kept-branch";
@@ -53,7 +54,7 @@ import {
   type FolderPeople,
   type FolderTaskRead,
 } from "./WorktreePeople";
-import { firstLine } from "./worktree-cleanup";
+import { firstLine, notInGit } from "./worktree-cleanup";
 import {
   byMade,
   createUnsaved,
@@ -219,7 +220,14 @@ function WorktreeRow(
       ? lines
       : [text.cleanup.readyNote(row.folder.task_ids.length)];
   };
-  const unsaved = () => props.unsaved(props.worktree.id);
+  // The core judges a folder again after a removal that it refused: then the
+  // reason and the number beside it are of one answer.
+  const unsaved = () => {
+    const folder = kept()?.folder;
+    return folder?.reason === "uncommitted" && !folder.partly_removed
+      ? notInGit(folder)
+      : props.unsaved(props.worktree.id);
+  };
   const unsavedWords = () => {
     const count = unsaved();
     if (count === undefined) return "\u00a0";
@@ -398,6 +406,7 @@ function WorktreeRow(
           class="wt-row-unsaved"
           data-unsaved={unsaved() ? "" : undefined}
           data-clean={unsaved() === 0 ? "" : undefined}
+          data-unread={unsaved() === null ? "" : undefined}
         >
           {unsavedWords()}
         </span>
@@ -558,6 +567,16 @@ function WorktreeList(
     const list = known();
     return list && byMade(list);
   });
+  const [rows, setRows] = createSignal<HTMLUListElement>();
+  createEffect(rows, (list) =>
+    list
+      ? holdPlace(
+          list,
+          ".wt-item",
+          list.closest<HTMLElement>(".tab-panel") ?? undefined,
+        )
+      : undefined,
+  );
   return (
     <Show
       when={worktrees()}
@@ -577,6 +596,7 @@ function WorktreeList(
           </div>
           <ul
             class="core-worktree-list"
+            ref={(element) => setRows(element)}
             aria-busy={props.refreshing ? "true" : undefined}
           >
             {/* The same row keeps its confirmation across the core's state updates. */}

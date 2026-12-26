@@ -1357,6 +1357,50 @@ test.describe("A folder's own row", () => {
         await expect(why(page, "mail-receipts")).toHaveText(
           `${notRemoved.ru} ${say.newFile}`,
         );
+        // The number beside it is of the same answer.
+        await expect(
+          ownRow(page, "mail-receipts").locator(".wt-row-unsaved"),
+        ).toHaveText("1 изменение");
+      },
+    );
+
+    test(
+      "stays under the finger when the reasons come late (ADE-935)",
+      { tag: "@webkit" },
+      async ({ page }) => {
+        const say = words.ru;
+        await open(page, "ru", (setup) => {
+          setup.slow = true;
+        });
+        // Chromium would hide a page that keeps no place by itself.
+        await page.addStyleTag({
+          content: "* { overflow-anchor: none !important }",
+        });
+        const row = ownRow(page, "payment-date");
+        await row.evaluate((node) => node.scrollIntoView({ block: "center" }));
+        await toggle(row).tap();
+        await expect(toggle(row)).toHaveAttribute("aria-expanded", "true");
+        const place = () =>
+          row.evaluate(async (node) => {
+            for (let n = 0; n < 2; n += 1)
+              await new Promise((go) => requestAnimationFrame(go));
+            const { top } = node.getBoundingClientRect();
+            const tab = node.closest(".tab-panel")!.getBoundingClientRect();
+            return { top, above: top - tab.top };
+          });
+        const before = await place();
+        await expect(why(page, "payment-date")).not.toContainText(
+          say.reasons["payment-date"],
+        );
+        await page.evaluate(() => (window as unknown as Bridge).ADE_GO());
+        await expect(why(page, "payment-date")).toContainText(
+          say.reasons["payment-date"],
+        );
+        await expect(block(page)).toContainText(say.cutOffLine);
+        const after = await place();
+        // The rows above grew and a line came in on top of them.
+        expect(after.above - before.above).toBeGreaterThan(40);
+        expect(Math.abs(after.top - before.top)).toBeLessThanOrEqual(1);
       },
     );
   });

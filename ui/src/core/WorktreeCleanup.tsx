@@ -546,7 +546,9 @@ export function CleanupLine(props: {
   // Their rows can be far below the edge of the window. A folder stands in one
   // of the two lines: a removal that was cut off can be finished.
   const cutOff = createMemo(() =>
-    cleanup.rows().filter(({ folder }) => folder.partly_removed),
+    cleanup.plan()?.mode === "off"
+      ? []
+      : cleanup.rows().filter(({ folder }) => folder.partly_removed),
   );
   const left = createMemo(() =>
     cleanup

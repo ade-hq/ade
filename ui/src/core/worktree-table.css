@@ -101,7 +101,15 @@
   white-space: nowrap;
 }
 
-/* Who opens the row reads all of it. */
+/* Who opens the row reads all of it, a long name on lines of its own. */
+.wt-row[aria-expanded="true"] {
+  align-items: start;
+}
+
+.wt-row[aria-expanded="true"] > .wt-row-who {
+  flex-wrap: wrap;
+}
+
 .wt-row[aria-expanded="true"]
   :is(.wt-row-title, .wt-row-why, .wt-row-branch, .wt-row-name) {
   overflow-wrap: anywhere;
@@ -249,6 +257,12 @@
   .wt-row-branch,
   .wt-row[aria-expanded="false"] > .wt-row-unsaved[data-clean] {
     display: none;
+  }
+
+  /* Longer than a count: on two lines it leaves the task its name. */
+  .wt-row[aria-expanded="false"] > .wt-row-unsaved[data-unread] {
+    max-inline-size: 6.5rem;
+    white-space: normal;
   }
 
   .wt-row[aria-expanded="false"] .wt-row-why {
