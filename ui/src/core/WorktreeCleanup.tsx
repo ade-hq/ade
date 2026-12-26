@@ -65,6 +65,8 @@ export function WorktreePin(props: { core: CoreActions; worktree: Worktree }) {
   const action = createAction(props.core);
   const answer = createAnswerView(action.error, action.running);
   const offered = createOffer(props.core);
+  // Drawn while it is saved: Solid writes `checked` anew when another attribute of the box changes.
+  const [chosen, setChosen] = createSignal<boolean>();
   let sending = false;
   const pin = async (input: HTMLInputElement) => {
     const pinned = input.checked;
@@ -72,6 +74,7 @@ export function WorktreePin(props: { core: CoreActions; worktree: Worktree }) {
     let done = false;
     if (client && !sending) {
       sending = true;
+      setChosen(pinned);
       done = await action.run(
         () =>
           client.request("worktree.pin", {
@@ -80,6 +83,7 @@ export function WorktreePin(props: { core: CoreActions; worktree: Worktree }) {
           }),
         "shown",
       );
+      setChosen(undefined);
       sending = false;
     }
     // The core's own event changes the row; a refusal leaves it as it was.
@@ -91,10 +95,9 @@ export function WorktreePin(props: { core: CoreActions; worktree: Worktree }) {
         <label>
           <input
             type="checkbox"
-            checked={props.worktree.pinned === true}
+            checked={chosen() ?? props.worktree.pinned === true}
             disabled={!live(props.core)}
             aria-disabled={action.running() ? "true" : undefined}
-            // What was just chosen stays shown until the core has answered.
             onClick={(event) => {
               if (action.running()) event.preventDefault();
             }}

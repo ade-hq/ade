@@ -132,6 +132,11 @@ label.wt-cleanup-name,
   inset-block-start: calc(var(--touch-target) / 2);
 }
 
+/* On a phone the line would lie over the badge, which says what was saved before. */
+.wt-pin:has(> .saving-mark) > .badge {
+  visibility: hidden;
+}
+
 .wt-pin > label:has(> [aria-disabled="true"]) {
   opacity: 0.6;
 }
