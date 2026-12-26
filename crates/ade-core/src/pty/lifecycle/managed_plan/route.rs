@@ -245,6 +245,24 @@ pub(super) fn startable(
     Ok(())
 }
 
+/// The same for a form, by the plan that it shows and that nobody has saved yet.
+pub(super) fn startable_by_draft(
+    service: &Service,
+    db: &SharedStore,
+    (project, draft): (&str, &AccountPlan),
+    (client, account): (AccountClient, &str),
+) -> Result<()> {
+    gate::refuse_held(&db.lock().expect("store poisoned"), account)?;
+    let args = ResolveArgs {
+        client,
+        account_id: Some(account.into()),
+        role_id: None,
+        project_id: Some(project.into()),
+    };
+    service.resolve_account_gated(&args, Gates::Skipped, true)?;
+    service.draft_start_gates(account, (project, draft))
+}
+
 /// The checks of a start on the account the person chose earlier.
 pub(in crate::pty::lifecycle) fn check_choice(
     service: &Service,
