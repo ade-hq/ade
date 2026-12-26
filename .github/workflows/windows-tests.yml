@@ -52,5 +52,13 @@ jobs:
         run: bun run build
       - name: Run the actual written hook under all three Windows shells
         run: cargo test --locked -p ade-core --features sandbox --lib homes::codex_hooks::tests -- --nocapture
-      - name: Run the full Codex move selection with the executable spelling
-        run: cargo test --locked -p ade-core --features sandbox --test claude_adapter role_tabs::codex::moves -- --show-output
+      - name: Run the two launch-hook move cases in separate processes
+        env:
+          RUST_BACKTRACE: "1"
+        run: |
+          for case in             a_codex_target_is_admitted_after_the_approval_of_its_launch_hook             a_codex_target_with_a_disabled_session_start_hook_is_refused
+          do
+            log="out/$case.log"
+            cargo test --locked -p ade-core --features sandbox --test claude_adapter               "role_tabs::codex::moves::$case" -- --exact --show-output | tee "$log"
+            grep -F "test role_tabs::codex::moves::$case ... ok" "$log"
+          done
