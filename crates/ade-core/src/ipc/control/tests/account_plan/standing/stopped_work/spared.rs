@@ -144,9 +144,10 @@ fn gates_on_a_thread(rest: &Rested) -> impl FnOnce() {
     let (done, ended) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _inside = runtime.enter();
+        // Not `check_gates`, which hands the look to a thread of its own and returns at once.
         service
             .pty
-            .check_gates(&service, GateScope::Project(project));
+            .test_enforce_gate_scope(&service, GateScope::Project(project));
         let _ = done.send(());
     });
     move || {
@@ -450,6 +451,8 @@ async fn a_move_that_is_switched_off_while_the_account_is_asked_stops_nobody() {
     plan(&rest.core, &rest.pair.project, &accounts, &[], false);
     vendor.silent.store(false, Ordering::SeqCst);
     ends();
+    // The look that asked has decided by now, and it stopped nobody.
+    assert_eq!(traced(&rest.core, "account.gate_stop"), 0);
     rest.runs_on().await;
 }
 

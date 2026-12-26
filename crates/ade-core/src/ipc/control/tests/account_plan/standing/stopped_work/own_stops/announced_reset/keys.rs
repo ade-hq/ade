@@ -2,6 +2,11 @@
 //! that a move left: an account with a key, a token or an untold sign-in is never started by it, and
 //! the try goes where the move put the agent (docs/contracts/recovery.md, "Limits and resets").
 use super::*;
+use crate::{
+    store::{Change, HistoryRow, RecoveryWrite, Store},
+    supervisor::duty,
+    wire::agents::{RecoveryCause, RecoveryHistoryKind},
+};
 
 /// What Claude Code answers from here on when it is asked who is signed in to the account, and the
 /// check that hears it. `None`: a stored sign-in whose method nobody told.
@@ -146,4 +151,57 @@ async fn a_key_on_both_accounts_leaves_the_kept_try_unmade() {
         );
         assert_ne!(tab["state"], "running");
     }
+}
+
+/// Event: one try is kept for the account that was left, and the line of a try went to the other
+/// account since its time. That line spends nothing of the one that was left. A line that a standing
+/// agent got on the account itself does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_line_that_went_to_the_other_account_leaves_the_kept_try() {
+    let (core, pair, _, _, _) = tries_spent_on_the_second_account().await;
+    never_asked_by(&core, &pair.first, Unasked::Rule);
+    tries_are_over(&core).await;
+    let service = core.service();
+    let handle = service.store_handle().unwrap();
+    // A time that has passed, with no try and no reading of the account that was left since.
+    let since = now();
+    let asked = "SELECT role_id FROM recovery_episodes WHERE closed_at IS NULL";
+    let role: String = core.db().query_row(asked, [], |row| row.get(0)).unwrap();
+    let mut db = handle.lock().unwrap();
+    let episode = db.open_episode(&role).unwrap().expect("an episode");
+    let proof = |db: &Store| {
+        let proof = duty::reset_proof(&service, db, &episode, &pair.first.id, since);
+        match proof.unwrap() {
+            duty::ResetProof::Time { .. } => "time",
+            duty::ResetProof::Spent => "spent",
+            _ => "no proof",
+        }
+    };
+    let untouched = proof(&db);
+    let line = |episode_id: Option<String>, account: &Account| {
+        let mut row = HistoryRow::of(&episode, RecoveryHistoryKind::Continuation, now());
+        row.episode_id = episode_id;
+        row.cause = Some(RecoveryCause::Reset);
+        row.account_id = Some(account.id.clone());
+        row.reason = Some("sent".into());
+        row
+    };
+    let mut write = |row: HistoryRow| {
+        let history = [row];
+        let change = Change::PutRecovery(RecoveryWrite {
+            policy: None,
+            episode: None,
+            history: &history,
+            mail: None,
+        });
+        db.apply(&[change]).unwrap();
+        proof(&db)
+    };
+    // The line of the try on the other account, then one of a standing agent there, then here.
+    let tried_there = write(line(Some(episode.id.clone()), &pair.second));
+    let stood_there = write(line(None, &pair.second));
+    let stood_here = write(line(None, &pair.first));
+    drop(db);
+    let found = [untouched, tried_there, stood_there, stood_here];
+    assert_eq!(found, ["time", "time", "time", "spent"]);
 }

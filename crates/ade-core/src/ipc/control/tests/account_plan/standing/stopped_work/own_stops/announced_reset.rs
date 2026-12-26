@@ -699,10 +699,14 @@ async fn a_limit_without_any_time_is_not_tried() {
         let worker = Worker::idle(&core, &mut owner, &pair).await;
         recovers_after_a_reset(&mut owner, &worker.started["role"]["id"]).await;
         of_an_organisation(&pair.first, settings);
-        nowhere_to_go(&core, &pair, false, None);
+        // The person's share stops it: the vendor's window alone stops no agent that nothing starts
+        // again (ADE-858). A share of nothing names no end.
+        nowhere_to_go(&core, &pair, false, Some(0));
         under_lock(&core, || full_with_no_reset(&core, &pair.first));
         check_gates(&core, &pair.project);
         stopped(&core, &worker.terminal).await;
+        // The share is lifted again: what holds a try back is the window with no time.
+        nowhere_to_go(&core, &pair, false, None);
         two_looks(&core).await;
         under_lock(&core, || looks_again(&core));
         two_looks(&core).await;

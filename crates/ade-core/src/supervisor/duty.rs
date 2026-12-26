@@ -1551,7 +1551,7 @@ pub(crate) fn reset_proof(
     }
     // The line that a standing agent got is a try too, and no start of a generation records it.
     if tried_since(store, episode, account, since)?
-        || store.restarted_after(&episode.role_id, since)?
+        || store.told_standing_after(&episode.role_id, account, since)?
     {
         return Ok(ResetProof::Spent);
     }

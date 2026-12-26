@@ -287,17 +287,23 @@ async fn only_a_plans_own_sign_in_is_tried_by_the_time() {
 /// in differently when the hold ends. The time proves nothing of it any more.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_sign_in_that_changes_after_the_time_gets_no_try() {
-    let (core, vendor, mut owner, pair) = fixture().await;
+    let (core, _vendor, mut owner, pair) = fixture().await;
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     allow(&mut owner, &role, "ade", &["reset"], 0).await;
     account(&core, &pair.first, "overage", Some("none"));
     write_hold(&store(&core), &pair.first.id, now() + 60 * MINUTE);
     passed(&core, &pair, &role).await;
     held(&core, &mut owner, &pair, &role, "account_held").await;
-    signs_in(&vendor, &mut owner, &pair.first, "oauth_token").await;
+    under_lock(&core, || {
+        let untold = "UPDATE accounts SET sign_in = json_remove(sign_in, '$.method')
+                      WHERE id = ?1";
+        assert_eq!(core.db().execute(untold, [&pair.first.id]).unwrap(), 1);
+    });
     write_hold(&store(&core), &pair.first.id, now() - 1);
     two_looks(&core).await;
     two_looks(&core).await;
+    let wait = waits(&mut owner, &pair, &role).await;
+    assert_eq!(wait["obstacle"], Value::Null, "{wait}");
     assert!(!trying(&mut owner, &pair, &role).await);
     assert!(lines(&core, &role).is_empty());
     assert_eq!(role.state(&core), "at_limit");
