@@ -6764,6 +6764,7 @@ export const ru: typeof en = {
         checked: "Проверка слоя завершена.",
       },
       checkLayer: "Проверить папки программ",
+      layerNodeDownloadFailed: `${appName} не смог проверить папки клиентов, потому что не удалось скачать Node.`,
       itemState: {
         present: "На месте",
         owner: "Используется ваш файл",

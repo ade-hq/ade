@@ -347,7 +347,13 @@ export function GeneratorChoices(props: {
                     <Show when={layerResult()}>
                       {(result) => (
                         <>
-                          <p role="status">{text.layerState[result().state]}</p>
+                          <p role="status">
+                            {text.layerState[result().state]}
+                            <Show when={result().node_download_failed}>
+                              <br />
+                              {text.layerNodeDownloadFailed}
+                            </Show>
+                          </p>
                           <For each={result().items}>
                             {(item) => (
                               <p>

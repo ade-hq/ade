@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use ade_platform::{Environment, FileId};
+use ade_platform::{Environment, FileId, HostOs, host_os};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -29,6 +29,7 @@ use crate::{
         manifest::{Manifest, ManifestStore},
         project::{Approvals, Engine, OwnerRoot, ProjectRequest},
         projector::{Pending, ProjectionState, StateName, StateStore as ProjectionStates},
+        provision::{self, Failure, Step},
         rows::{HomeSpec, projection_features},
         rulesync::Runtime,
         service::Action,
@@ -359,10 +360,8 @@ impl Service {
             if record.local_file.as_deref().and_then(Path::parent) != Some(source.dir.as_path()) {
                 return Err(changed());
             }
-            let known = crate::homes::provision::find_runtime(&self.platform)
-                .ok()
-                .and_then(|runtime| self.check_layer(&context, source, &record, &runtime).ok())
-                .unwrap_or_default();
+            let (known, node_download_failed) =
+                self.check_layer_for_change(&context, source, &record);
             let disabled = state::disable(paths, &context.fs, &known).map_err(projection_error)?;
             let mut result = match disabled.local_file {
                 state::LocalFileOutcome::Changed(path) | state::LocalFileOutcome::Moved(path) => {
@@ -374,6 +373,7 @@ impl Service {
                 }
                 _ => layer_result("off", Vec::new()),
             };
+            result.node_download_failed = node_download_failed;
             result.items = disabled
                 .remnants
                 .into_iter()
@@ -453,13 +453,38 @@ impl Service {
         })?;
         drop(_source);
         if matches!(result.state.as_str(), "written" | "shown")
-            && let Ok(runtime) = crate::homes::provision::find_runtime(&self.platform)
             && let Ok(record) = state_store.read()
-            && let Ok(items) = self.check_layer(&context, source, &record, &runtime)
         {
+            let (items, node_download_failed) =
+                self.check_layer_for_change(&context, source, &record);
             result = result.with_items(items);
+            result.node_download_failed = node_download_failed;
         }
         Ok(result)
+    }
+
+    fn check_layer_for_change(
+        &self,
+        context: &Context,
+        source: &SourceHint,
+        record: &LayerState,
+    ) -> (Vec<ItemStatus>, bool) {
+        let runtime = if host_os() == HostOs::Windows {
+            self.accounts.projections.finder(&self.platform).find()
+        } else {
+            provision::find_runtime(&self.platform).map_err(ProjectionError::from)
+        };
+        match runtime {
+            Ok(runtime) => (
+                self.check_layer(context, source, record, &runtime)
+                    .unwrap_or_default(),
+                false,
+            ),
+            Err(error) => (
+                Vec::new(),
+                error.runtime_failure == Some((Step::Node, Failure::DownloadFailed)),
+            ),
+        }
     }
 
     fn check_layer(
@@ -751,6 +776,7 @@ fn layer_result(state: &'static str, paths: Vec<String>) -> GeneratorLayerResult
         state: state.into(),
         paths,
         items: Vec::new(),
+        node_download_failed: false,
     }
 }
 

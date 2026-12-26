@@ -863,7 +863,25 @@ fn the_node_pins_name_the_release_and_hold_sha256_values() {
             assert!(digest.bytes().all(|byte| byte.is_ascii_hexdigit()));
         }
     }
-    assert!(node_pin(HostOs::Windows, "x86_64").is_none());
+    for (arch, archive, archive_digest, binary_digest) in [
+        (
+            "x86_64",
+            "node-v24.24.0-win-x64.zip",
+            "97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc",
+            "48d1892809ac34d21aed7b21b3fbf6d6a4273b34a6637215e02f2d8fcefcb38e",
+        ),
+        (
+            "aarch64",
+            "node-v24.24.0-win-arm64.zip",
+            "e182bd1026a6811c5ef22d8380dcc0bbb78006f752ee911f830f9b418e0da22f",
+            "d195496fd982b3eb399836039a4e94a110c887aa500d33ac3e4c0a4f347de096",
+        ),
+    ] {
+        let pin = node_pin(HostOs::Windows, arch).unwrap();
+        assert_eq!(pin.archive, archive, "{arch}");
+        assert_eq!(pin.archive_sha256, archive_digest, "{arch}");
+        assert_eq!(pin.binary_sha256, binary_digest, "{arch}");
+    }
     assert_eq!(NODE_MODULES_DIGEST.len(), 64);
     assert!(
         NODE_MODULES_DIGEST

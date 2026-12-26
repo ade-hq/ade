@@ -20,10 +20,6 @@ pub const CLOSURE: &str = include_str!("../../../runtime/rulesync-46.0.0.lock");
 pub const NODE_MODULES_DIGEST: &str =
     "bce84c35f3502428147a6e8e0d3b4cde8a538e8dd59c277f5f749457329dc0c5";
 
-/// The files of the Node archive ADE keeps. Everything else in it (npm, headers, docs) is left
-/// in the archive: Rulesync needs only the binary, and the licence travels with it.
-pub const NODE_FILES: [&str; 2] = ["bin/node", "LICENSE"];
-
 /// One Node archive and the bytes it must have, before and after extraction.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodePin {
@@ -32,8 +28,19 @@ pub struct NodePin {
     pub archive: String,
     /// The SHA-256 of the archive, from the release's `SHASUMS256.txt`.
     pub archive_sha256: String,
-    /// The SHA-256 of `bin/node` inside it.
+    /// The SHA-256 of `bin/node` or `node.exe` inside it.
     pub binary_sha256: String,
+}
+
+impl NodePin {
+    /// The executable's path after removing the archive's top-level directory.
+    pub(super) fn binary_entry(&self) -> &'static str {
+        if self.archive.ends_with(".zip") {
+            "node.exe"
+        } else {
+            "bin/node"
+        }
+    }
 }
 
 /// A package of the closure.
@@ -100,12 +107,26 @@ pub fn node_pin(os: HostOs, arch: &str) -> Option<NodePin> {
             "a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14",
             "83f766c7d54f39f0f8f99bf6ae4364c1db505399c2fb270155d3d975d2789c37",
         ),
-        // Windows ships Node as a zip; the zip reader is not built yet.
+        (HostOs::Windows, "x86_64") => (
+            "win32-x64",
+            "97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc",
+            "48d1892809ac34d21aed7b21b3fbf6d6a4273b34a6637215e02f2d8fcefcb38e",
+        ),
+        (HostOs::Windows, "aarch64") => (
+            "win32-arm64",
+            "e182bd1026a6811c5ef22d8380dcc0bbb78006f752ee911f830f9b418e0da22f",
+            "d195496fd982b3eb399836039a4e94a110c887aa500d33ac3e4c0a4f347de096",
+        ),
         _ => return None,
+    };
+    let archive = if let Some(cpu) = platform.strip_prefix("win32-") {
+        format!("node-v{NODE_VERSION}-win-{cpu}.zip")
+    } else {
+        format!("node-v{NODE_VERSION}-{platform}.tar.gz")
     };
     Some(NodePin {
         version: NODE_VERSION.to_owned(),
-        archive: format!("node-v{NODE_VERSION}-{platform}.tar.gz"),
+        archive,
         archive_sha256: archive_sha256.to_owned(),
         binary_sha256: binary_sha256.to_owned(),
     })

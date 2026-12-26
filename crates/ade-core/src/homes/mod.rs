@@ -291,6 +291,7 @@ impl Reason {
 pub struct ProjectionError {
     pub reason: Reason,
     pub item: Option<String>,
+    pub(crate) runtime_failure: Option<(provision::Step, provision::Failure)>,
 }
 
 impl ProjectionError {
@@ -298,11 +299,16 @@ impl ProjectionError {
         ProjectionError {
             reason,
             item: Some(item.into()),
+            runtime_failure: None,
         }
     }
 
     pub fn bare(reason: Reason) -> Self {
-        ProjectionError { reason, item: None }
+        ProjectionError {
+            reason,
+            item: None,
+            runtime_failure: None,
+        }
     }
 }
 
