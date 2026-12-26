@@ -8,7 +8,7 @@ use tokio::sync::{OwnedMutexGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard};
 use crate::{
     events::ConnectionId,
     ipc::{Receipt, error, internal, object},
-    pty::window_close::{active_limit, capture, kept_by_the_payers},
+    pty::window_close::{Payers, active_limit, capture},
     store::{
         Change, Completion, OperationProgress, Store, StoreError,
         window_close::{RestoreRole, StopState},
@@ -315,37 +315,31 @@ impl Service {
         };
         let mut summary = Vec::new();
         if cancel || list.committed {
-            // After a close that the person took back nobody is asked: the agents ran a moment ago.
-            // A question that fails keeps every agent that it was for.
-            let kept = &if cancel {
-                vec![None; list.roles.len()]
-            } else {
-                kept_by_the_payers(self, store, &list.roles)
-                    .unwrap_or_else(|_| vec![Some(RestoreOutcome::Unavailable); list.roles.len()])
-            };
-            let mut projects: Vec<Vec<(usize, &RestoreRole)>> = Vec::new();
+            let payers = (!cancel).then(Payers::default);
+            let payers = payers.as_ref();
+            let mut groups: Vec<Vec<(usize, &RestoreRole)>> = Vec::new();
             for role in list.roles.iter().enumerate() {
-                match projects
-                    .iter_mut()
-                    .find(|roles| roles[0].1.project_id == role.1.project_id)
-                {
+                match groups.iter_mut().find(|roles| {
+                    roles[0].1.project_id == role.1.project_id
+                        && roles[0].1.account_id == role.1.account_id
+                }) {
                     Some(roles) => roles.push(role),
-                    None => projects.push(vec![role]),
+                    None => groups.push(vec![role]),
                 }
             }
             // A request that still waits for a client can hold its project's agents. The agents of
-            // the other projects do not wait for it.
+            // the other projects do not wait for it, nor those of an account whose client answers
+            // for one whose client does not.
             let runtime = &tokio::runtime::Handle::current();
             let mut restored = std::thread::scope(|scope| {
-                let projects: Vec<_> = projects
+                let groups: Vec<_> = groups
                     .iter()
                     .map(|roles| {
                         scope.spawn(move || {
                             let _entered = runtime.enter();
                             let mut restored = Vec::new();
                             for (place, entry) in roles {
-                                let kept = kept[*place].clone();
-                                let line = self.restore_from_close(store, entry, cancel, kept)?;
+                                let line = self.restore_from_close(store, entry, cancel, payers)?;
                                 if let Some(line) = line {
                                     restored.push((*place, line));
                                 }
@@ -355,8 +349,8 @@ impl Service {
                     })
                     .collect();
                 let mut restored = Vec::new();
-                for project in projects {
-                    restored.extend(project.join().expect("window restore panicked")?);
+                for group in groups {
+                    restored.extend(group.join().expect("window restore panicked")?);
                 }
                 Ok::<_, StoreError>(restored)
             })?;
@@ -389,7 +383,7 @@ impl Service {
         store: &std::sync::Arc<std::sync::Mutex<Store>>,
         entry: &RestoreRole,
         cancel: bool,
-        kept: Option<RestoreOutcome>,
+        payers: Option<&Payers>,
     ) -> std::result::Result<Option<RestoreEntry>, StoreError> {
         // The task queue owns the next launch for a returned generation.
         if store
@@ -428,7 +422,7 @@ impl Service {
         let outcome = if left_running {
             RestoreOutcome::Interrupted
         } else {
-            match self.pty.restore_role_from_close(self, store, entry, kept) {
+            match self.pty.restore_role_from_close(self, store, entry, payers) {
                 Ok(Some(outcome)) => outcome,
                 Ok(None) => return Ok(None),
                 Err(_) => RestoreOutcome::Unavailable,

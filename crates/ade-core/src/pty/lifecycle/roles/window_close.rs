@@ -3,17 +3,16 @@
 use std::{
     collections::HashMap,
     io::{Read, Seek, SeekFrom},
-    thread,
 };
 
 use crate::{
     accounts::moves::KeptBack,
     store::{
-        AccountRecord, StoreError,
+        StoreError,
         window_close::{RestoreList, RestoreRole, StopState},
     },
     wire::{
-        accounts::{LimitVerdict, Payer, parse_limit_timestamp},
+        accounts::{LimitVerdict, parse_limit_timestamp},
         agents::{AdapterBinding, AdapterLimit, AdapterState},
         session::RestoreOutcome,
     },
@@ -30,6 +29,69 @@ pub(crate) fn active_limit(binding: &AdapterBinding) -> Option<AdapterLimit> {
     (binding.state == AdapterState::AtLimit)
         .then(|| binding.limit.clone())
         .flatten()
+}
+
+/// Who pays on the accounts of the agents that come back with the window. A key can have been signed
+/// in outside adehq while it was closed, and only the client knows (accounts.md 5.3). Each account is
+/// asked once for a folder of work, when its first agent comes, and an account whose client gives no
+/// answer is not asked for its next folder. Only its own agents wait for it.
+#[derive(Default)]
+pub(crate) struct Payers {
+    accounts: Mutex<HashMap<String, Arc<Mutex<Payer>>>>,
+}
+
+#[derive(Default)]
+struct Payer {
+    folders: HashMap<PathBuf, Option<KeptBack>>,
+    silent: bool,
+}
+
+impl Payers {
+    /// Why the agent does not start by itself. Asked under no lock on the store or the project: a
+    /// client can take a quarter of a minute to answer.
+    fn keep(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        entry: &RestoreRole,
+    ) -> Result<Option<RestoreOutcome>> {
+        let (Some(id), AccountClient::ClaudeCode) = (&entry.account_id, entry.client) else {
+            return Ok(None);
+        };
+        let (row, terminal) = {
+            let store = store.lock().expect("store poisoned");
+            if waiting_limit(service, &store, entry)?.is_some() {
+                return Ok(None);
+            }
+            (
+                store.account(id).map_err(store_failure)?,
+                store.terminal(&entry.terminal_id).map_err(store_failure)?,
+            )
+        };
+        let (Some(row), Some(terminal)) = (row, terminal) else {
+            return Ok(None);
+        };
+        let payer = {
+            let mut accounts = self.accounts.lock().expect("payers poisoned");
+            accounts.entry(id.clone()).or_default().clone()
+        };
+        let mut payer = payer.lock().expect("payer poisoned");
+        let folder = terminal.cwd_canonical.as_path();
+        let kept = match payer.folders.get(folder) {
+            Some(kept) => *kept,
+            None if payer.silent => Some(KeptBack::SignInUnknown),
+            None => {
+                let kept = service.kept_from_return(&row, folder);
+                payer.silent = kept == Some(KeptBack::SignInUnknown);
+                payer.folders.insert(folder.to_path_buf(), kept);
+                kept
+            }
+        };
+        Ok(kept.map(|kept| match kept {
+            KeptBack::PaidKey => RestoreOutcome::PaidKey,
+            KeptBack::SignInUnknown => RestoreOutcome::SignInUnknown,
+        }))
+    }
 }
 
 struct CloseInterrupt {
@@ -384,15 +446,19 @@ impl Manager {
         }
     }
 
-    /// `None` when the successor for which the agent was stopped has come after all. `kept`: why the
-    /// agent does not start by itself (`kept_by_the_payers`).
+    /// `None` when the successor for which the agent was stopped has come after all. `payers`: who
+    /// is asked first. `None` after a close that the person took back: the agents ran a moment ago.
     pub(crate) fn restore_role_from_close(
         &self,
         service: &Arc<Service>,
         store: &SharedStore,
         entry: &RestoreRole,
-        kept: Option<RestoreOutcome>,
+        payers: Option<&Payers>,
     ) -> Result<Option<RestoreOutcome>> {
+        let kept = match payers {
+            Some(payers) => payers.keep(service, store, entry)?,
+            None => None,
+        };
         if entry.client == AccountClient::ClaudeCode {
             crate::pty::managed::prepare_inherited(
                 service,
@@ -542,80 +608,6 @@ pub(in crate::pty::lifecycle) fn check_resume_limit(
         false,
         json!({"reason": "restore_limit", "resets_at": reset}),
     ))
-}
-
-/// Which of these agents do not start by themselves when the window opens again, in their order. A
-/// key can have been signed in outside adehq while it was closed, and only the client knows
-/// (accounts.md 5.3). The accounts are asked beside each other, under no lock and once for each
-/// folder of work, and an account whose client gives no answer is not asked for its next folder: the
-/// core is not ready before that.
-pub(crate) fn kept_by_the_payers(
-    service: &Service,
-    store: &SharedStore,
-    roles: &[RestoreRole],
-) -> Result<Vec<Option<RestoreOutcome>>> {
-    let mut accounts: HashMap<&str, (AccountRecord, Vec<(usize, PathBuf)>)> = HashMap::new();
-    {
-        let store = store.lock().expect("store poisoned");
-        for (place, entry) in roles.iter().enumerate() {
-            let (Some(id), AccountClient::ClaudeCode) = (&entry.account_id, entry.client) else {
-                continue;
-            };
-            // The task queue owns the next launch of a returned generation, and it asks by itself.
-            let returned = store
-                .return_stop(&entry.terminal_id, entry.generation)
-                .map_err(store_failure)?;
-            if returned.is_some() || waiting_limit(service, &store, entry)?.is_some() {
-                continue;
-            }
-            let row = store.account(id).map_err(store_failure)?;
-            let terminal = store.terminal(&entry.terminal_id).map_err(store_failure)?;
-            if let (Some(row), Some(terminal)) = (row, terminal)
-                && row.account.payer() == Payer::Plan
-            {
-                let (_, folders) = accounts
-                    .entry(id.as_str())
-                    .or_insert_with(|| (row, Vec::new()));
-                folders.push((place, terminal.cwd_canonical.as_path().to_path_buf()));
-            }
-        }
-    }
-    let mut kept = vec![None; roles.len()];
-    let runtime = &tokio::runtime::Handle::current();
-    thread::scope(|scope| {
-        let accounts: Vec<_> = accounts
-            .values()
-            .map(|(row, folders)| {
-                scope.spawn(move || {
-                    let _entered = runtime.enter();
-                    let mut told: HashMap<&Path, Option<RestoreOutcome>> = HashMap::new();
-                    let mut silent = false;
-                    let mut answers = Vec::new();
-                    for (place, folder) in folders {
-                        let answer = told.entry(folder.as_path()).or_insert_with(|| {
-                            if silent {
-                                return Some(RestoreOutcome::SignInUnknown);
-                            }
-                            let kept = service.kept_from_return(row, folder)?;
-                            silent = kept == KeptBack::SignInUnknown;
-                            Some(match kept {
-                                KeptBack::PaidKey => RestoreOutcome::PaidKey,
-                                KeptBack::SignInUnknown => RestoreOutcome::SignInUnknown,
-                            })
-                        });
-                        answers.push((*place, answer.clone()));
-                    }
-                    answers
-                })
-            })
-            .collect();
-        for account in accounts {
-            for (place, answer) in account.join().expect("question about an account panicked") {
-                kept[place] = answer;
-            }
-        }
-    });
-    Ok(kept)
 }
 
 fn waiting_limit(
