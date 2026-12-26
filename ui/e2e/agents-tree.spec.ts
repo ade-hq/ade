@@ -18,6 +18,7 @@ import {
   changeTeam,
   mainAccount,
   planQuestions,
+  publishRole,
   publishTerminal,
   roles,
   teamId,
@@ -545,6 +546,32 @@ test(
       await expect(goal).toBeFocused();
     }
     await expect(fold(page)).toHaveAttribute("aria-expanded", "false");
+  },
+);
+
+test(
+  "a role before its first start keeps the focus when the core sends it anew",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const top = waiting(design);
+    const nested = waiting(maker(3));
+    await open(page, [pm, lead, nested, top], 1400, 1200, [], {
+      [top.role.id]: planned,
+      [nested.role.id]: planned,
+    });
+    await fold(page).click();
+    const start = (title: string) =>
+      page.getByRole("button", {
+        name: ru.team.roster.live.start(title),
+        exact: true,
+      });
+    for (const { role } of [top, nested]) {
+      await expect(start(role.title)).toBeEnabled();
+      await start(role.title).focus();
+      const title = `${role.title}, новое имя`;
+      await publishRole(page, { ...role, title });
+      await expect(start(title)).toBeFocused();
+    }
   },
 );
 
