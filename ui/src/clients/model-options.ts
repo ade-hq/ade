@@ -96,6 +96,13 @@ function saidOtherwise(options: Options): boolean {
   );
 }
 
+// The footer says then that there is no network, in the place of a refusal and
+// never beside it.
+function saysNoNetwork(options: Options | undefined): boolean {
+  const list = options?.catalog;
+  return list?.status === "offline" && list.source !== "ade_builtin";
+}
+
 function resolutionKey(actions: CatalogueActions, scope: Scope): string {
   const { client, account_id, project_id, role_id } = scope;
   const candidates = actions
@@ -451,8 +458,16 @@ export function createModelOptions(
     options: () => currentView()?.options,
     unavailable: () => currentView()?.failed ?? false,
     refreshing: () => currentView()?.refreshing ?? false,
-    refreshNotice: () => currentView()?.notice,
-    unrefreshed: () => currentView()?.unrefreshed ?? false,
+    refreshNotice: () => {
+      const view = currentView();
+      return view?.notice === "refreshFailed" && saysNoNetwork(view.options)
+        ? undefined
+        : view?.notice;
+    },
+    unrefreshed: () => {
+      const view = currentView();
+      return !!view?.unrefreshed && !saysNoNetwork(view.options);
+    },
     // Pick rules use a one-shot open read with their existing dropdown.
     open: () => picker?.open(),
     setOpen: (menu: Menu, open: boolean) => {
