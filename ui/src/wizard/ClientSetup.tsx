@@ -2,7 +2,10 @@
 // what it stops (ADE-664): the same install, adding and sign-in, so the person
 // never leaves the project they are making.
 import { Show, createSignal, onSettled } from "solid-js";
-import { ClientAccounts } from "../accounts/AccountsSettings";
+import {
+  ClientAccounts,
+  newerAccountDetection,
+} from "../accounts/AccountsSettings";
 import { userHome } from "../accounts/homePath";
 import { ErrorMessage, useCore } from "../core/parts";
 import type { AccountActions, CoreActions } from "../data/projects-source";
@@ -51,13 +54,16 @@ function Setup(
   );
   const [failure, setFailure] = createSignal<{ cause: unknown } | null>(null);
   let turn = 0;
+  function acceptDetection(found: Result<"account.detect">) {
+    setDetected((previous) => newerAccountDetection(previous, found));
+    setFailure(null);
+  }
   function detect() {
     const mine = ++turn;
     props.actions.detect().then(
       (found) => {
         if (mine !== turn) return;
-        setDetected(found);
-        setFailure(null);
+        acceptDetection(found);
       },
       (cause: unknown) => {
         if (mine === turn) setFailure({ cause });
@@ -127,6 +133,7 @@ function Setup(
             (candidate) => candidate.client === props.client,
           ) ?? []
         }
+        onDetected={acceptDetection}
         onChanged={detect}
       />
       <div class="core-form-actions">

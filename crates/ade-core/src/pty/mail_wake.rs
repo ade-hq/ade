@@ -36,7 +36,7 @@ use crate::{
 /// often type at once what to do instead, and that goes first.
 const QUIET_MS: i64 = 10_000;
 /// Until the next try at a server that had work or a question open.
-const LOOK_AGAIN_MS: i64 = 5_000;
+pub(super) const LOOK_AGAIN_MS: i64 = 5_000;
 /// Until the one repeat of a call that failed or got no answer.
 const REPEAT_MS: i64 = 60_000;
 /// What the person sees in the client.
@@ -44,8 +44,11 @@ const SHOWN: &str = "adehq: unread mail";
 
 #[derive(Default)]
 pub(super) struct MailWake {
-    /// When the person last answered a request of the agent.
+    /// When the person last answered a request of the agent on ADE's page, or refused one.
     answered: AtomicI64,
+    /// When the core last found the tab waiting for the person. That can be after their answer,
+    /// since the state follows the server's word of it.
+    waited: AtomicI64,
     state: Mutex<State>,
 }
 
@@ -55,6 +58,8 @@ struct State {
     worked: bool,
     /// When the person's "no" ended the last turn, if that is how it ended.
     refused: Option<i64>,
+    /// When the server last took an answer of the person's.
+    replied: Option<i64>,
     /// The letters that need no other line in this generation.
     told: Vec<String>,
     /// The line whose first call failed. It may have arrived, so it goes again as it was.
@@ -83,15 +88,22 @@ impl MailWake {
     }
 }
 
-/// The one clock of the person's last action: a key in the tab, or an answer.
-pub(super) fn person_acted(process: &Running) -> i64 {
+/// What the person did for this agent, each at the time it happened: a key in the tab, an answer on
+/// ADE's page, a refusal.
+pub(super) fn person_did(process: &Running) -> i64 {
     let answered = process.mail_wake.answered.load(Ordering::Acquire);
     answered.max(process.writer.typed().unwrap_or_default())
 }
 
+/// The one clock of the person's last action: what they did, or a request that still waited for
+/// them, so that an answer by a click in the client's window starts it too.
+pub(super) fn person_acted(process: &Running) -> i64 {
+    person_did(process).max(process.mail_wake.waited.load(Ordering::Acquire))
+}
+
 /// Whether the person leaves the agent alone now. An unsent line in the tab does not count: the
 /// notice leaves it as it is.
-fn person_is_quiet(process: &Running, at: i64) -> bool {
+pub(super) fn person_is_quiet(process: &Running, at: i64) -> bool {
     at.saturating_sub(person_acted(process)) >= QUIET_MS
 }
 
@@ -131,6 +143,47 @@ fn stands(adapter: &Generation, state: &State) -> bool {
     }
 }
 
+/// When the last turn ended, if the agent stands after it, for the stop after its hand-in. That
+/// goes by what the wake goes by (`stands`), and takes a failed turn too: the wake leaves one out
+/// because it would start a turn, maybe at a limit, and a stop starts none.
+pub(super) fn stood_since(process: &Running, adapter: &Generation) -> Option<i64> {
+    let end = adapter.turn.end.as_ref()?;
+    let state = process.mail_wake.state.lock().expect("mail wake poisoned");
+    let failed =
+        adapter.binding.state == AdapterState::WaitingInput && end.outcome == TurnOutcome::Failed;
+    (failed || stands(adapter, &state)).then_some(end.at)
+}
+
+/// Whether a request of the agent went without its answer at `since` or later: the person may have
+/// given it then.
+pub(super) fn answer_lost(process: &Running, since: i64) -> bool {
+    let monitor = process.opencode.lock().expect("OpenCode monitor poisoned");
+    let lost = monitor.as_ref().and_then(Monitor::lost_answer);
+    lost.is_some_and(|at| at >= since)
+}
+
+/// Asks the tab's server whether the agent's session only waits, as a line asks right before it
+/// goes. The answer comes later, since the server can take seconds and the caller holds the store.
+/// Without the thread the asking fails.
+pub(super) fn ask_stands(
+    process: &Running,
+    adapter: &Generation,
+) -> Option<mpsc::Receiver<io::Result<bool>>> {
+    let target = adapter.binding.session.id.clone()?;
+    let endpoint = {
+        let monitor = process.opencode.lock().expect("OpenCode monitor poisoned");
+        monitor.as_ref()?.endpoint.clone()
+    };
+    let (tell, answer) = mpsc::channel();
+    let _ = std::thread::Builder::new()
+        .name("opencode-stands".into())
+        .spawn(move || {
+            let answer = runtime().and_then(|runtime| runtime.block_on(endpoint.stands(&target)));
+            let _ = tell.send(answer);
+        });
+    Some(answer)
+}
+
 impl State {
     /// Takes in how the last call went. `false`: it still runs.
     fn settle(&mut self, service: &Service, at: i64) -> bool {
@@ -165,6 +218,13 @@ impl State {
     }
 }
 
+/// Whether the core's line reaches this agent: it runs a turn, or it only waits for its next
+/// message.
+pub(super) fn wakes_now(process: &Running, adapter: &Generation) -> bool {
+    let state = process.mail_wake.state.lock().expect("mail wake poisoned");
+    adapter.binding.state == AdapterState::Running || stands(adapter, &state)
+}
+
 /// The role's unread letters, when the agent was not told of all of them and nothing else is about
 /// to bring them.
 pub(super) fn letters(
@@ -180,6 +240,7 @@ pub(super) fn letters(
     // First, since an agent can leave a letter unread for hours.
     if queued.iter().all(|letter| told.contains(&letter.id))
         || service.pty.about_to_end(service, session, process)
+        || process.keeps_stop()
         || process.writer.handover_held()
         || !adapter.profile.current()
         || store.unfinished_handover(role)?.is_some()
@@ -218,10 +279,20 @@ pub(super) fn tick(
         current,
         AdapterState::Running | AdapterState::WaitingApproval
     );
-    let refused = {
+    let (refused, replied) = {
         let monitor = process.opencode.lock().expect("OpenCode monitor poisoned");
-        monitor.as_ref().and_then(Monitor::cut_by_a_refusal)
+        let monitor = monitor.as_ref();
+        (
+            monitor.and_then(Monitor::cut_by_a_refusal),
+            monitor.and_then(Monitor::replied),
+        )
     };
+    if state.replied != replied {
+        state.replied = replied;
+        if let Some(at) = replied {
+            process.mail_wake.person_answered(at);
+        }
+    }
     if state.refused != refused {
         state.refused = refused;
         if let Some(at) = refused {
@@ -231,7 +302,7 @@ pub(super) fn tick(
     if current == AdapterState::WaitingApproval {
         // It ends with the person's answer, so the clock starts there, also after an answer in the
         // client's own window.
-        process.mail_wake.person_answered(at);
+        process.mail_wake.waited.fetch_max(at, Ordering::AcqRel);
     }
     if !state.settle(service, at)
         || at < state.not_before
@@ -306,6 +377,7 @@ impl super::Manager {
         let process = self.get(terminal).unwrap().running().unwrap();
         process.writer.age_typing(by);
         process.mail_wake.answered.fetch_sub(by, Ordering::AcqRel);
+        process.mail_wake.waited.fetch_sub(by, Ordering::AcqRel);
         process.mail_wake.state.lock().unwrap().not_before -= by;
     }
 }

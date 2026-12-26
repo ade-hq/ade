@@ -12,7 +12,7 @@ pub(crate) mod codex;
 mod page;
 mod qwen;
 
-use std::{collections::BTreeMap, io, path::PathBuf, time::Instant};
+use std::{collections::BTreeMap, io, ops::Range, path::PathBuf, time::Instant};
 
 use serde_json::Value;
 
@@ -21,8 +21,8 @@ use crate::{
     supervisor::timestamp,
     wire::agents::{
         AccountClient, AdapterSessionMode, AdapterVerification, DialogueItem, DialogueNotice,
-        DialogueReadArgs, DialogueReadResult, DialogueRole, DialogueSender, DialogueState,
-        DialogueUnavailable,
+        DialoguePaste, DialogueReadArgs, DialogueReadResult, DialogueRole, DialogueSender,
+        DialogueState, DialogueUnavailable,
     },
 };
 
@@ -78,6 +78,9 @@ pub(crate) struct ReadOptions<'a> {
     pub message_chars: Option<usize>,
     pub deadline: Option<Instant>,
     pub nofollow: bool,
+    /// Read a paste without the client's wrapper, as the dialogue shows it. Every other reader
+    /// of the record keeps the text as written.
+    pub unwrap_pastes: bool,
 }
 
 impl ReadOptions<'_> {
@@ -501,6 +504,17 @@ impl<'a> Items<'a> {
         })
     }
 
+    /// Whether the person's pastes are read without their wrappers. A filtered text is not: it
+    /// is changed after the reader, and the places of the pastes would not hold.
+    pub(super) fn unwraps_pastes(&self) -> bool {
+        self.options.unwrap_pastes && self.options.filter.is_none()
+    }
+
+    /// The person's message, with the byte ranges of `text` that they pasted.
+    pub(super) fn pasted_message(&mut self, text: &str, pastes: &[Range<usize>]) {
+        self.push_message(DialogueRole::User, text, pastes, false);
+    }
+
     pub(super) fn message(&mut self, role: DialogueRole, text: &str) {
         self.message_with_truncation(role, text, false);
     }
@@ -511,6 +525,16 @@ impl<'a> Items<'a> {
         text: &str,
         source_truncated: bool,
     ) {
+        self.push_message(role, text, &[], source_truncated);
+    }
+
+    fn push_message(
+        &mut self,
+        role: DialogueRole,
+        text: &str,
+        pastes: &[Range<usize>],
+        source_truncated: bool,
+    ) {
         if text.trim().is_empty() {
             return;
         }
@@ -519,6 +543,16 @@ impl<'a> Items<'a> {
                 &self.options.text(text),
                 self.options.message_chars.unwrap_or(MESSAGE_CHARS),
             );
+            // The cut may fall inside a paste, whose range then ends with the text.
+            let units = |end: usize| u32::try_from(text[..end].encode_utf16().count()).unwrap_or(0);
+            let pastes = pastes
+                .iter()
+                .filter(|paste| paste.start < text.len())
+                .map(|paste| DialoguePaste {
+                    start: units(paste.start),
+                    end: units(paste.end.min(text.len())),
+                })
+                .collect();
             self.items.push(DialogueItem::Message {
                 offset,
                 n,
@@ -527,6 +561,7 @@ impl<'a> Items<'a> {
                 from: self.from.clone().filter(|_| role == DialogueRole::User),
                 text,
                 truncated: truncated || source_truncated,
+                pastes,
             });
         }
     }

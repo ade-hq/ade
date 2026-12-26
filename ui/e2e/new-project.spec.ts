@@ -39,6 +39,7 @@ import type {
   Common_ProjectCreatePlan,
   Common_ProjectCreation,
   Common_Terminal,
+  Common_Worktree,
 } from "../src/ipc/wire.generated";
 
 const at = "2026-12-11T09:00:00.000Z";
@@ -205,6 +206,27 @@ function coreBridge(setup: Setup) {
     projects_root: root,
   };
   const projects: Common_Project[] = [];
+  // A real core keeps a row of the main folder for every project (ADE-851). The snapshot,
+  // `worktree.list` and the events of a new project send this one.
+  const mainFolder = (project: Common_Project): Common_Worktree => ({
+    id: `01a254bc-f780-7851-8851-${project.id.slice(-12)}`,
+    project_id: project.id,
+    path: project.path,
+    canonical_path: project.canonical_path,
+    location: "main",
+    origin: "discovered",
+    task: null,
+    branch: project.default_branch,
+    head: "9a9b4721c3d5e7f9a1b3c5d7e9f1a3b5c7d9e1f3",
+    base_commit: null,
+    state: "ready",
+    locked: null,
+    prunable: null,
+    path_issue: null,
+    holders: [],
+    created_at: at,
+    updated_at: at,
+  });
   const creations = new Map<string, Common_ProjectCreation>();
   const plans = new Map<string, Common_ProjectCreatePlan>();
   const roles: Common_AdapterRole[] = [];
@@ -598,6 +620,7 @@ function coreBridge(setup: Setup) {
     projects.push(project);
     creation.project_id = project.id;
     emit("project.added", { project });
+    emit("worktree.added", { worktree: mainFolder(project) });
   }
 
   function writeRoles(
@@ -1004,6 +1027,7 @@ function coreBridge(setup: Setup) {
         const restored = { ...legacy, ...named, added_at: stamp() };
         projects.push(restored);
         emit("project.added", { project: restored });
+        emit("worktree.added", { worktree: mainFolder(restored) });
         return {
           ok: true,
           body: { project: restored, outcome: "restored" },
@@ -1212,7 +1236,7 @@ function coreBridge(setup: Setup) {
                     projects,
                     terminals,
                     operations: [],
-                    worktrees: [],
+                    worktrees: projects.map(mainFolder),
                     accounts,
                   },
                 });
@@ -1538,7 +1562,11 @@ function coreBridge(setup: Setup) {
                 reply({ terminals });
                 break;
               case "worktree.list":
-                reply({ worktrees: [] });
+                reply({
+                  worktrees: projects
+                    .filter((item) => item.id === frame.args.project_id)
+                    .map(mainFolder),
+                });
                 break;
               case "project.create":
               case "agent.start":

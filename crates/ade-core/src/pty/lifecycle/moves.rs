@@ -2218,6 +2218,24 @@ impl Run {
                 {
                     return Err(Exit::Failed(unsupported("not_idle")));
                 }
+                // An automatic move saves `cut` below, so it goes on with the record as it is under
+                // this hold: a writer that does not wait for the tab may have saved since the read.
+                let adapter = match &automatic_store {
+                    Some(store) => {
+                        let fresh = store
+                            .claude_generation(&self.record.terminal_id, self.record.generation)
+                            .map_err(|_| Exit::Failed(internal()))?
+                            .ok_or(Exit::Failed(internal()))?;
+                        if prompt_key(&fresh, &process, now()) != self.automatic
+                            || fresh.binding.session.id.as_deref()
+                                != Some(&self.record.vendor_session_id)
+                        {
+                            return Err(Exit::Failed(unsupported("not_idle")));
+                        }
+                        fresh
+                    }
+                    None => adapter,
+                };
                 if idle_at_limit(&adapter, true, last_write, now()).is_ok()
                     && process.writer.check_handover_idle(last_write, true)
                 {
@@ -2733,6 +2751,9 @@ impl Run {
         if self.record.state != MoveState::RollingBack {
             self.enter(MoveState::Verifying)?;
         }
+        #[cfg(test)]
+        self.manager()
+            .pass_gate(&format!("{}/check", self.record.terminal_id));
         let deadline = Instant::now() + self.service.accounts.moves.confirm;
         loop {
             self.begin_step()?;

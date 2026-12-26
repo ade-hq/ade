@@ -70,7 +70,8 @@ function AccountRow(props: { account: LimitsAccount; watch: LimitsWatch }) {
   const status = () =>
     props.watch.reading(props.account.account_id)
       ? usage.limits.reading
-      : (readingText(props.account.reading)?.text ?? usage.limits.noWindow);
+      : (readingText(props.account.reading, props.account.client)?.text ??
+        usage.limits.noWindow);
   return (
     <li class="ov-limit" data-account={props.account.account_id}>
       <span class="ov-limit-who">

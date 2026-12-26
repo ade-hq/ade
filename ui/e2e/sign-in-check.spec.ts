@@ -1,10 +1,14 @@
 // ADE-749: «Проверить вход» while Claude Code gives no new answer. The core then keeps the stored
 // sign-in with its time (accounts.md 1.5), and by that time the page tells the person so. The core
 // is a bridge in the page: no real core, client or account.
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { expectColumns } from "./support/columns";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
-import type { Common_Account } from "../src/ipc/wire.generated";
+import type {
+  Common_Account,
+  Common_ExitStatus,
+  Common_Terminal,
+} from "../src/ipc/wire.generated";
 
 const epoch = "01a254bc-f780-7000-8000-749000000000";
 const before = "2026-12-25T02:00:00.000Z";
@@ -56,8 +60,14 @@ const labels = {
 
 interface Bridge {
   checks: number;
+  detections: number;
+  installed: boolean;
   /** The time of Claude Code's new answer; without one the core keeps the stored sign-in. */
   answered: string | undefined;
+  finishSignIn(status: Common_ExitStatus): void;
+  reportSignIn(signIn: Partial<Common_Account["sign_in"]>): void;
+  refuseHome(): void;
+  reportVersion(version: string): void;
 }
 
 type Setup = FixtureBuild & { account: Common_Account; epoch: string };
@@ -117,7 +127,55 @@ function coreBridge(setup: Setup) {
     message.set(payload, 1);
     channel?.({ index: index++, message });
   };
-  const bridge: Bridge = { checks: 0, answered: undefined };
+  function emit(topic: "accounts" | "terminals", name: string, data: object) {
+    ev += 1;
+    for (const [sub, topics] of subscriptions)
+      if (topics.includes(topic)) send({ t: "evt", sub, ev, name, data });
+  }
+  let tab: Common_Terminal | undefined;
+  let signInCount = 0;
+  const bridge: Bridge = {
+    checks: 0,
+    detections: 0,
+    installed: true,
+    answered: undefined,
+    finishSignIn(status) {
+      if (!tab) throw new Error("No sign-in tab");
+      const exit = {
+        status,
+        reason: "exited" as const,
+        forced: false,
+        at: "2026-12-25T02:00:10.000Z",
+      };
+      tab = { ...tab, state: "exited", exit };
+      emit("terminals", "terminal.updated", { terminal: tab });
+      emit("terminals", "terminal.exited", {
+        terminal_id: tab.id,
+        generation: tab.generation,
+        exit,
+        final_seq: 0,
+      });
+    },
+    reportSignIn(signIn) {
+      account.sign_in = {
+        ...account.sign_in,
+        ...signIn,
+        checked_at: "2026-12-25T02:00:11.000Z",
+      };
+      emit("accounts", "account.updated", { account });
+    },
+    refuseHome() {
+      account.home = { ...account.home, state: "missing" };
+      emit("accounts", "account.updated", { account });
+    },
+    reportVersion(version) {
+      emit("accounts", "account.client_version.updated", {
+        client: account.client,
+        program: "/usr/local/bin/claude",
+        version,
+      });
+    },
+  };
   const check = () => {
     bridge.checks += 1;
     if (bridge.answered) {
@@ -160,13 +218,59 @@ function coreBridge(setup: Setup) {
       }
       case "account.list":
         return { accounts: [account] };
+      case "terminal.list":
+        return { terminals: tab ? [tab] : [] };
+      case "account.sign_in": {
+        tab = {
+          id: `01a254bc-f780-7007-8007-74900000000${++signInCount}`,
+          project_id: null,
+          worktree_id: null,
+          cwd: account.home.path,
+          shell: { program: "/fixture/sign-in", args: [] },
+          title: "Fixture sign-in",
+          title_user: null,
+          title_program: null,
+          size: { cols: 40, rows: 12 },
+          state: "running",
+          generation: 1,
+          process: null,
+          exit: null,
+          survivors: "none",
+          output_epoch: setup.epoch,
+          seq_head: 0,
+          attached: 0,
+          position: 0,
+          created_at: at,
+        };
+        emit("terminals", "terminal.added", { terminal: tab });
+        return { terminal_id: tab.id };
+      }
+      case "terminal.attach":
+        return {
+          stream: 1,
+          mode: "control",
+          mode_used: "snapshot",
+          output_epoch: setup.epoch,
+          size: { cols: 40, rows: 12 },
+          state: tab?.state ?? "running",
+          generation: 1,
+          seq_head: 0,
+          size_owner: false,
+        };
+      case "terminal.detach":
+        return { stream: 1 };
+      case "terminal.close":
+        if (tab) emit("terminals", "terminal.removed", { terminal_id: tab.id });
+        tab = undefined;
+        return {};
       case "account.detect":
+        bridge.detections += 1;
         return {
           clients: [
             {
               client: account.client,
-              installed: true,
-              program: "/usr/local/bin/claude",
+              installed: bridge.installed,
+              program: bridge.installed ? "/usr/local/bin/claude" : null,
               version: null,
               home_variable: null,
               default_home: account.home.path,
@@ -239,6 +343,33 @@ function coreBridge(setup: Setup) {
                     },
                   }),
             });
+            if (frame.op === "terminal.attach" && result) {
+              const bytes = encoder.encode(
+                "Sign-in output from the program\r\n",
+              );
+              send({
+                t: "evt",
+                stream: 1,
+                name: "stream.snapshot",
+                data: {
+                  snap: 1,
+                  seq: 0,
+                  generation: 1,
+                  cols: 40,
+                  rows: 12,
+                  encoding: "vt-replay-1",
+                  bytes: bytes.length,
+                },
+              });
+              const message = new Uint8Array(17 + bytes.length);
+              message[0] = 1;
+              const header = new DataView(message.buffer, 1);
+              header.setUint8(0, 2);
+              header.setUint8(1, 1);
+              header.setUint32(4, 1);
+              message.set(bytes, 17);
+              channel?.({ index: index++, message });
+            }
             return null;
           }
           default:
@@ -300,3 +431,570 @@ for (const language of ["ru", "en"] as const)
       await expect(row.locator(".account-chip")).toHaveText(text.chip);
     });
   }
+
+const clientChecks = [
+  {
+    client: "claude_code",
+    name: "Claude Code",
+    installed: false,
+    language: "ru",
+    line: "Claude Code не найден на этом компьютере.",
+  },
+  {
+    client: "codex",
+    name: "Codex",
+    installed: false,
+    language: "ru",
+    line: "Codex не найден на этом компьютере.",
+  },
+  {
+    client: "antigravity",
+    name: "Antigravity",
+    installed: false,
+    language: "en",
+    line: "Antigravity was not found on this computer.",
+  },
+  {
+    client: "codex",
+    name: "Codex",
+    installed: true,
+    language: "en",
+    line: "Codex has not given a new answer yet. Check again in a minute.",
+  },
+  {
+    client: "antigravity",
+    name: "Antigravity",
+    installed: true,
+    language: "ru",
+    line: "Antigravity пока не дал нового ответа. Проверьте ещё раз через минуту.",
+  },
+] as const;
+
+for (const { client, name, installed, language, line } of clientChecks) {
+  test(
+    `checking sign-in reports ${installed ? "no answer from" : "a missing"} ${name}`,
+    {
+      tag: "@nightly-webkit",
+      annotation: {
+        type: "why-engines",
+        description:
+          "Chromium checks the press in branch CI and WebKit checks it in the nightly window and phone engine.",
+      },
+    },
+    async ({ page }, info) => {
+      const text = labels[language];
+      const label = language === "ru" ? "Рабочий" : "Work";
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.addInitScript(
+        (value) => localStorage.setItem("ade.ui.language.v1", value),
+        language,
+      );
+      await addCoreBridge(page, coreBridge, {
+        account: { ...account, client, label },
+        epoch,
+      });
+      await page.goto("/?section=settings&settings=accounts");
+      const section = page.getByRole("region", { name, exact: true });
+      const row = section.locator(`li.account#account-${account.id}`);
+      const more = row.getByRole("button", {
+        name: language === "ru" ? `Действия: ${label}` : `Actions: ${label}`,
+        exact: true,
+      });
+      const check = row.getByRole("button", { name: text.check, exact: true });
+      const notice = row.getByText(line, { exact: true });
+
+      await expect(
+        section.getByText(language === "ru" ? "Установлен" : "Installed", {
+          exact: true,
+        }),
+      ).toBeVisible();
+      // The program can go away while this page is open.
+      const detections = await page.evaluate((value) => {
+        const bridge = (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE;
+        bridge.installed = value;
+        return bridge.detections;
+      }, installed);
+      await expect(notice).toHaveCount(0);
+      await more.click();
+      await check.click();
+      await expect(notice).toBeVisible();
+      await expect(row.locator(".account-chip")).toHaveText(text.chip);
+      expect(await checksOf(page)).toBe(1);
+      expect(
+        await page.evaluate(
+          () =>
+            (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE.detections,
+        ),
+      ).toBe(detections + 1);
+
+      const scenario = installed ? "no-answer" : "missing";
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      await shot(row, {
+        path: info.outputPath(
+          `ade-839-${client}-${scenario}-${language}-390.png`,
+        ),
+        animations: "disabled",
+      });
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await shot(row, {
+        path: info.outputPath(
+          `ade-839-${client}-${scenario}-${language}-1440.png`,
+        ),
+        animations: "disabled",
+      });
+
+      await page.evaluate(() => {
+        const bridge = (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE;
+        bridge.installed = true;
+        bridge.answered = "2026-12-25T02:01:00.000Z";
+      });
+      await more.click();
+      await check.click();
+      await expect.poll(() => checksOf(page)).toBe(2);
+      await more.click();
+      await expect(check).toBeEnabled();
+      await expect(notice).toHaveCount(0);
+      expect(
+        await page.evaluate(
+          () =>
+            (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE.detections,
+        ),
+      ).toBe(detections + 1);
+    },
+  );
+}
+
+const signedInResult = "Вход выполнен, можно запускать агентов.";
+const checkingResult = "Проверяем вход";
+const incompleteResult = "Вход не завершён";
+
+async function openSignIn(
+  page: Page,
+  client: Common_Account["client"],
+  signIn: Partial<Common_Account["sign_in"]>,
+) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => {
+    localStorage.setItem("ade.ui.language.v1", "ru");
+    localStorage.setItem("ade.ui.terminal-screen-reader.v1", "true");
+    window.ADE_RENDERER = "dom";
+  });
+  await addCoreBridge(page, coreBridge, {
+    account: {
+      ...account,
+      client,
+      label: "Рабочий",
+      sign_in: { ...account.sign_in, ...signIn },
+    },
+    epoch,
+  });
+  await page.goto("/?section=settings&settings=accounts");
+  const row = page.locator("#account-" + account.id);
+  if (client !== "open_code2")
+    await row.getByRole("button", { name: "Действия: Рабочий" }).click();
+  await row.getByRole("button", { name: "Войти", exact: true }).click();
+  const tab = row.getByRole("region", { name: "Терминал входа: Рабочий" });
+  await expect(tab).toBeVisible();
+  await expect(tab.locator(".xterm-accessibility-tree")).toContainText(
+    "Sign-in output from the program",
+  );
+  return { row, tab };
+}
+
+async function endSignIn(page: Page, status: Common_ExitStatus) {
+  await page.evaluate(
+    (status) =>
+      (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE.finishSignIn(
+        status,
+      ),
+    status,
+  );
+}
+
+async function reportSignIn(
+  page: Page,
+  signIn: Partial<Common_Account["sign_in"]>,
+) {
+  await page.evaluate(
+    (signIn) =>
+      (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE.reportSignIn(
+        signIn,
+      ),
+    signIn,
+  );
+}
+
+async function signInFrames(
+  page: Page,
+  row: ReturnType<Page["locator"]>,
+  info: TestInfo,
+  result: string,
+) {
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  for (const width of [390, 800, 1440]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    if (result === "incomplete") {
+      const screen = row.locator(".terminal-screen");
+      await screen.scrollIntoViewIfNeeded();
+      await expect(
+        screen.locator(".xterm-rows").getByText(/Sign-in output/),
+      ).toBeVisible();
+    }
+    await shot(row, {
+      path: info.outputPath("ade-847-" + result + "-" + width + ".png"),
+      animations: "disabled",
+    });
+  }
+}
+
+test(
+  "a previously signed-out account succeeds when its check confirms sign-in after a nonzero exit",
+  { tag: "@webkit" },
+  async ({ page }, info) => {
+    const { row, tab } = await openSignIn(page, "codex", {
+      state: "signed_out",
+    });
+    await endSignIn(page, { kind: "windows_code", code: 1 });
+    await expect(tab).toBeVisible();
+    await expect(row.getByText(checkingResult, { exact: true })).toBeVisible();
+    await expect(
+      row.getByText("Сессия завершена", { exact: true }),
+    ).toHaveCount(0);
+    await expect(tab.locator(".terminal-status")).toHaveCount(0);
+    await reportSignIn(page, {
+      state: "signed_in",
+      identity: "Fixture User",
+    });
+    await expect(tab).toHaveCount(0);
+    const result = row.getByText(signedInResult, { exact: true });
+    await expect(result).toHaveAttribute("role", "status");
+    await expect(row).toBeFocused();
+    await signInFrames(page, row, info, "confirmed");
+    await expect(result).toBeVisible();
+    await row.getByRole("button", { name: "Подробнее: Рабочий" }).click();
+    await expect(result).toHaveCount(0);
+  },
+);
+
+test(
+  "a zero exit without sign-in confirmation retains the output",
+  { tag: "@webkit" },
+  async ({ page }, info) => {
+    const { row, tab } = await openSignIn(page, "claude_code", {
+      state: "signed_out",
+    });
+    await endSignIn(page, { kind: "unix_code", code: 0 });
+    await reportSignIn(page, { state: "unknown" });
+    await expect(
+      row.getByText(incompleteResult, { exact: true }),
+    ).toBeVisible();
+    await expect(
+      row.getByText("Сессия завершена", { exact: true }),
+    ).toHaveCount(0);
+    await expect(tab.locator(".xterm-accessibility-tree")).toContainText(
+      "Sign-in output from the program",
+    );
+    const retry = row.getByRole("button", { name: "Войти ещё раз" });
+    await expect(retry).toBeVisible();
+    await signInFrames(page, row, info, "incomplete");
+    await expect(tab.locator(".terminal-status")).toHaveCount(0);
+    await tab.locator(".xterm-helper-textarea").press("Control+Shift+F6");
+    await expect(retry).toBeFocused();
+    await row.getByRole("button", { name: "Закрыть", exact: true }).click();
+    await expect(tab).toHaveCount(0);
+    await expect(row).toBeFocused();
+  },
+);
+
+for (const outcome of [
+  {
+    client: "codex",
+    state: "signed_in",
+    before: "First User",
+    after: "First User",
+    line: "Вход не завершён. Прежний вход остался.",
+  },
+  {
+    client: "codex",
+    state: "signed_in",
+    before: "First User",
+    after: "Second User",
+    line: signedInResult,
+  },
+  {
+    client: "qwen_code",
+    state: "configured",
+    before: null,
+    after: null,
+    line: "Вход не завершён. В аккаунте есть действующий вход.",
+  },
+] as const) {
+  test(
+    "an ended sign-in reports " +
+      (outcome.line === signedInResult
+        ? "a changed identity"
+        : "an active prior sign-in for " + outcome.client),
+    { tag: "@webkit" },
+    async ({ page }) => {
+      const { row, tab } = await openSignIn(page, outcome.client, {
+        state: outcome.state,
+        identity: outcome.before,
+      });
+      if (outcome.client === "qwen_code")
+        await tab
+          .getByRole("button", { name: "Отключить", exact: true })
+          .click();
+      await endSignIn(page, { kind: "unix_code", code: 1 });
+      await reportSignIn(page, {
+        state: outcome.state,
+        identity: outcome.after,
+      });
+      const result =
+        outcome.line === signedInResult
+          ? row.getByRole("status").filter({ hasText: signedInResult })
+          : row.getByText(outcome.line, { exact: true });
+      await expect(result).toBeVisible();
+      if (outcome.line === signedInResult) {
+        await expect(tab).toHaveCount(0);
+        await expect(result).toContainText("Second User");
+        await expect(row.locator(".account-chip")).toHaveAttribute(
+          "title",
+          /Second User/,
+        );
+      } else {
+        await expect(tab).toBeVisible();
+        await expect(tab.locator(".terminal-attach")).toHaveCount(0);
+        await tab.getByRole("button", { name: "Войти ещё раз" }).click();
+        await expect(tab).toBeVisible();
+        await expect(row.getByText(outcome.line, { exact: true })).toHaveCount(
+          0,
+        );
+      }
+    },
+  );
+}
+
+test(
+  "OpenCode accepts its own zero exit",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const { row, tab } = await openSignIn(page, "open_code2", {
+      state: "unknown",
+    });
+    await endSignIn(page, { kind: "windows_code", code: 0 });
+    await expect(row.getByText(signedInResult, { exact: true })).toBeVisible();
+    await expect(tab).toHaveCount(0);
+    await expect(row).toBeFocused();
+  },
+);
+
+test(
+  "the post-exit check has a bounded wait",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    await page.clock.install({ time: new Date("2026-12-25T02:00:10.000Z") });
+    const { row, tab } = await openSignIn(page, "claude_code", {
+      state: "signed_out",
+    });
+    await endSignIn(page, { kind: "unix_code", code: 0 });
+    await expect(row.getByText(checkingResult, { exact: true })).toBeVisible();
+    await page.clock.fastForward(45_001);
+    await expect(
+      row.getByText(incompleteResult, { exact: true }),
+    ).toBeVisible();
+    await expect(tab).toBeVisible();
+    await expect(
+      row.getByRole("button", { name: "Войти ещё раз" }),
+    ).toBeEnabled();
+  },
+);
+
+test(
+  "the post-exit check ends its wait when the home is refused",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const { tab } = await openSignIn(page, "claude_code", {
+      state: "signed_out",
+    });
+    await endSignIn(page, { kind: "unix_code", code: 0 });
+    await expect(tab.getByText(checkingResult, { exact: true })).toBeVisible();
+    await page.evaluate(() => {
+      (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE.refuseHome();
+    });
+    await expect(
+      tab.getByText(incompleteResult, { exact: true }),
+    ).toBeVisible();
+    await expect(
+      tab.getByRole("button", { name: "Войти ещё раз" }),
+    ).toBeVisible();
+  },
+);
+
+for (const elapsed of [1_000, 45_001]) {
+  test(
+    `the page returns after ${elapsed} ms of a post-exit check`,
+    { tag: "@webkit" },
+    async ({ page }) => {
+      await page.clock.install({ time: new Date("2026-12-25T03:00:00.000Z") });
+      const { row, tab } = await openSignIn(page, "claude_code", {
+        state: "signed_out",
+      });
+      await endSignIn(page, { kind: "unix_code", code: 0 });
+      const checking = tab.getByText(checkingResult, { exact: true });
+      const incomplete = tab.getByText(incompleteResult, { exact: true });
+      await expect(checking).toBeVisible();
+      const away = await page.evaluate(() => {
+        window.dispatchEvent(new Event("blur"));
+        return Date.now();
+      });
+      // A suspended page's wall clock advances before its waiting timer runs.
+      await page.clock.setSystemTime(away + elapsed);
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      if (elapsed === 1_000) {
+        await expect(checking).toBeVisible();
+        await expect(incomplete).toHaveCount(0);
+        await reportSignIn(page, { state: "signed_in" });
+        await expect(
+          row.getByText(signedInResult, { exact: true }),
+        ).toBeVisible();
+        await expect(tab).toHaveCount(0);
+      } else {
+        await expect(incomplete).toBeVisible();
+        await expect(checking).toHaveCount(0);
+        await expect(
+          tab.getByRole("button", { name: "Войти ещё раз" }),
+        ).toBeVisible();
+      }
+    },
+  );
+}
+
+test(
+  "a nonzero exit cannot confirm a sign-in when the preceding state was unknown",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const { row, tab } = await openSignIn(page, "claude_code", {
+      state: "unknown",
+      checked_at: null,
+    });
+    await endSignIn(page, { kind: "unix_code", code: 1 });
+    await reportSignIn(page, { state: "signed_in" });
+    await expect(
+      tab.getByText("Вход не завершён. В аккаунте есть действующий вход.", {
+        exact: true,
+      }),
+    ).toBeVisible();
+    await expect(row.getByText(signedInResult, { exact: true })).toHaveCount(0);
+  },
+);
+
+test(
+  "a positive check can confirm a sign-in after an expired one and a nonzero exit",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const { row, tab } = await openSignIn(page, "claude_code", {
+      state: "expired",
+    });
+    await endSignIn(page, { kind: "unix_code", code: 1 });
+    await reportSignIn(page, { state: "signed_in" });
+    await expect(row.getByText(signedInResult, { exact: true })).toBeVisible();
+    await expect(tab).toHaveCount(0);
+  },
+);
+
+test(
+  "a late sign-in result leaves focus and text in an open account form",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const { row, tab } = await openSignIn(page, "claude_code", {
+      state: "signed_out",
+    });
+    await endSignIn(page, { kind: "unix_code", code: 0 });
+    await expect(tab.getByText(checkingResult, { exact: true })).toBeVisible();
+    await row.getByRole("button", { name: "Действия: Рабочий" }).click();
+    await row.getByRole("button", { name: "Изменить: Рабочий" }).click();
+    const name = row.getByRole("textbox", { name: "Название", exact: true });
+    await name.fill("Рабочий аккаунт");
+    await expect(name).toBeFocused();
+    await reportSignIn(page, { state: "signed_in" });
+    await expect(tab).toHaveCount(0);
+    await expect(name).toBeFocused();
+    await expect(name).toHaveValue("Рабочий аккаунт");
+  },
+);
+
+test(
+  "a fresh sign-out clears the success line",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const { row, tab } = await openSignIn(page, "claude_code", {
+      state: "signed_out",
+    });
+    await endSignIn(page, { kind: "unix_code", code: 0 });
+    await reportSignIn(page, { state: "signed_in" });
+    await expect(tab).toHaveCount(0);
+    const result = row.getByText(signedInResult, { exact: true });
+    await expect(result).toBeVisible();
+    await reportSignIn(page, { state: "signed_out" });
+    await expect(row.locator(".account-chip")).toHaveText("Вход не выполнен");
+    await expect(result).toHaveCount(0);
+  },
+);
+
+test(
+  "an unanswered sign-in check updates the installation heading across version events",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.addInitScript(() =>
+      localStorage.setItem("ade.ui.language.v1", "ru"),
+    );
+    await addCoreBridge(page, coreBridge, { account, epoch });
+    await page.goto("/?section=settings&settings=accounts");
+    const section = page.getByRole("region", {
+      name: "Claude Code",
+      exact: true,
+    });
+    await expect(
+      section.getByText("Установлен", { exact: true }),
+    ).toBeVisible();
+    await page.evaluate(() => {
+      const bridge = (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE;
+      bridge.reportVersion("2.1.0");
+      bridge.installed = false;
+    });
+    await expect(
+      section.getByText("Установлен, версия 2.1.0", { exact: true }),
+    ).toBeVisible();
+    const row = section.locator("li.account");
+    await row
+      .getByRole("button", { name: labels.ru.more, exact: true })
+      .click();
+    await row
+      .getByRole("button", { name: labels.ru.check, exact: true })
+      .click();
+    await expect(
+      row.getByText("Claude Code не найден на этом компьютере.", {
+        exact: true,
+      }),
+    ).toBeVisible();
+    await expect(
+      section.getByText("Не установлен", { exact: true }),
+    ).toBeVisible();
+    await page.evaluate(() => {
+      (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE.reportVersion(
+        "2.1.1",
+      );
+    });
+    await expect(
+      section.getByText("Не установлен", { exact: true }),
+    ).toBeVisible();
+    await expect(section.getByText(/Установлен, версия/)).toHaveCount(0);
+    expect(
+      await page.evaluate(
+        () =>
+          (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE.detections,
+      ),
+    ).toBe(2);
+  },
+);

@@ -1154,7 +1154,8 @@ impl Service {
                         at,
                     )?;
                     effects.return_stop =
-                        self.pty.record_return_stop(&store, caller, &mut mutation)?;
+                        self.pty
+                            .record_return_stop(&store, caller, &task, &mut mutation)?;
                     (mutation, Some(id))
                 }
                 Request::TaskUpdate(call) => {
@@ -1467,7 +1468,9 @@ impl Service {
                         (files, covers),
                         now(),
                     )?;
-                    *return_stop = self.pty.record_return_stop(&store, caller, &mut mutation)?;
+                    *return_stop =
+                        self.pty
+                            .record_return_stop(&store, caller, &task, &mut mutation)?;
                     (mutation, result)
                 }
                 (_, ReviewObservation::Verification(verification)) => {

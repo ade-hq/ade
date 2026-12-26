@@ -76,6 +76,19 @@ async fn an_agent_whose_left_account_is_signed_out_has_no_try_kept_after_one_fai
     assert_eq!(tried[4], Some(pair.second.home.clone()));
 }
 
+/// Event: the account that was left is signed out, and the last try fails where the move put the
+/// agent. The record of the stop stands again, without the time of that account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_try_that_fails_while_the_left_account_is_signed_out_leaves_no_time_in_the_record() {
+    let (core, pair, worker, _, _) = tries_spent_on_the_second_account().await;
+    under_lock(&core, || says(&core, &pair.first, "signed_out"));
+    ends_for_its_tries(&core).await;
+    let (record, _) = recorded(&core, &worker.work);
+    assert_eq!(record["reason"], "gate_stop", "{record}");
+    assert!(record.get("until").is_none(), "{record}");
+    assert_eq!(record["goes_on"], Value::Null, "{record}");
+}
+
 /// A sign-in that is only unknown is not a sign-out: the reading is still waited for.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_whose_left_accounts_sign_in_is_unknown_still_waits_for_its_reading() {

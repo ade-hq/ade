@@ -1293,3 +1293,117 @@ fn the_commits_wait_for_the_folder_and_count_among_the_four_reads() {
         ["modified a.txt\n@@ -1 +1 @@\n-one\n+two"]
     );
 }
+
+impl Core {
+    /// A worktree row as a page that connects now reads it.
+    fn row(&self, id: &str) -> Value {
+        let args = json!({"topics": ["worktrees"], "snapshot": true});
+        let read = self.another().call("events.subscribe", args);
+        let rows = read["result"]["snapshot"]["worktrees"].as_array().unwrap();
+        rows.iter().find(|row| row["id"] == id).unwrap().clone()
+    }
+
+    /// Waits until a page that connects now reads this value in the main folder's row and this
+    /// state of the project. `events.subscribe` runs no Git, unlike `worktree.list`.
+    #[track_caller]
+    fn main_becomes(&self, field: &str, value: &Value, state: &str) {
+        let deadline = Instant::now() + BOUND;
+        loop {
+            let args = json!({"topics": ["projects", "worktrees"], "snapshot": true});
+            let read = self.another().call("events.subscribe", args);
+            let snapshot = &read["result"]["snapshot"];
+            let rows = snapshot["worktrees"].as_array().unwrap();
+            let main = rows.iter().find(|row| row["id"] == self.main).unwrap();
+            if main[field] == *value && snapshot["projects"][0]["state"] == state {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{read}");
+            thread::sleep(Duration::from_millis(200));
+        }
+    }
+}
+
+/// ADE-851: the main folder's branch follows a switch made outside ADE, and so does the folder's
+/// disappearance, without a `worktree.list` from anybody.
+#[test]
+fn the_main_folder_is_followed_without_a_listing() {
+    let Some(core) = Core::start(&[("a.txt", "one\n")]) else {
+        return;
+    };
+    core.git(&["switch", "-c", "feat/x"]);
+    core.main_becomes("branch", &json!("feat/x"), "ok");
+    core.git(&["switch", "--detach"]);
+    core.main_becomes("branch", &Value::Null, "ok");
+    // From one detached commit to another: only the commit in HEAD changes.
+    core.git(&["commit", "--allow-empty", "-m", "on no branch"]);
+    let head = core.git(&["rev-parse", "HEAD"]);
+    core.main_becomes("head", &json!(head.trim()), "ok");
+
+    let away = core.repo.with_file_name("away");
+    fs::rename(&core.repo, &away).unwrap();
+    core.main_becomes("branch", &Value::Null, "missing");
+    fs::rename(&away, &core.repo).unwrap();
+    core.git(&["switch", "main"]);
+    core.main_becomes("branch", &json!("main"), "ok");
+}
+
+/// ADE-851: a repository whose turn another operation holds keeps no other project from being
+/// followed.
+#[test]
+fn a_busy_repository_does_not_hold_up_the_other_projects() {
+    let Some(mut core) = Core::start(&[("a.txt", "one\n")]) else {
+        return;
+    };
+    // The look takes the projects in the order they were added: this one comes after.
+    let other = core.repo.with_file_name("other");
+    fs::create_dir(&other).unwrap();
+    git(&core.home, &other, &["init", "--initial-branch=main"]);
+    git(
+        &core.home,
+        &other,
+        &["commit", "--allow-empty", "-m", "files"],
+    );
+    let added = core
+        .client
+        .mutate("project.register", json!({"path": other}));
+    let listed = core.client.call(
+        "worktree.list",
+        json!({"project_id": added["project"]["id"]}),
+    );
+    let second = text(&listed["result"]["worktrees"][0]["id"]);
+
+    // A listing with the folders' states holds the first repository's turn through `git status`.
+    let held = core.home.join("held");
+    let let_go = core.home.join("let-go");
+    core.after(
+        "status",
+        &format!(
+            "touch '{}'\nwhile [ ! -e '{}' ]; do sleep 0.1; done\n",
+            held.display(),
+            let_go.display()
+        ),
+    );
+    let mut holder = core.another();
+    let args = json!({"project_id": core.project, "status": true});
+    thread::scope(|scope| {
+        let holding = scope.spawn(move || holder.call("worktree.list", args));
+        let deadline = Instant::now() + BOUND;
+        while !held.exists() {
+            assert!(Instant::now() < deadline, "Git did not start");
+            thread::sleep(Duration::from_millis(20));
+        }
+        core.git(&["switch", "-c", "feat/x"]);
+        git(&core.home, &other, &["switch", "-c", "fix/y"]);
+        let deadline = Instant::now() + BOUND;
+        while core.row(&second)["branch"] != "fix/y" {
+            assert!(Instant::now() < deadline, "{}", core.row(&second));
+            thread::sleep(Duration::from_millis(200));
+        }
+        // The first repository is still held, and its row waits for the turn.
+        assert_eq!(core.row(&core.main)["branch"], "main");
+        assert!(!holding.is_finished());
+        write(&let_go, "");
+        assert_eq!(holding.join().unwrap()["ok"], true);
+    });
+    core.main_becomes("branch", &json!("feat/x"), "ok");
+}

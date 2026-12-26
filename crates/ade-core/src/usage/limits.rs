@@ -228,6 +228,12 @@ fn none_why(store: &Store, row: &AccountRecord, live_claude: bool) -> Result<Usa
     }
     match account.client {
         AccountClient::QwenCode => return Ok(UsageNoneWhy::QuotaOnly),
+        // The only reason kept without a reading: the server answered with no limits.
+        AccountClient::OpenCode2 => {
+            if let Some((why, _)) = row.limit_failure {
+                return Ok(why);
+            }
+        }
         AccountClient::ClaudeCode if !live_claude => {
             let unavailable = account_limits::claude_probe_unavailable(row);
             if unavailable == Some(UsageNoneWhy::ClaudePlatformUnsupported) {

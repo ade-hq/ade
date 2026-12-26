@@ -1177,8 +1177,34 @@ for (const width of [320, 390, 768, 1440]) {
               ),
             };
           };
+          // ADE-851: what the card's line has left when the branch and the
+          // state stand on one; below zero, they do not both fit. Each is
+          // measured by what it holds, on one line: a stretched box would
+          // hide the room beside it. The joint is absolute, so it adds nothing.
+          const spare = () => {
+            const row = item.querySelector<HTMLElement>(".project-item-line")!;
+            const held = (selector: string) => {
+              const element = row.querySelector<HTMLElement>(selector)!;
+              const style = element.getAttribute("style");
+              element.style.flex = "none";
+              element.style.minWidth = "0";
+              element.style.maxWidth = "none";
+              element.style.width = "max-content";
+              const width = element.getBoundingClientRect().width;
+              if (style === null) element.removeAttribute("style");
+              else element.setAttribute("style", style);
+              return width;
+            };
+            return (
+              row.clientWidth -
+              held(".project-item-branch") -
+              Number.parseFloat(getComputedStyle(row).columnGap) -
+              held(".project-item-agent")
+            );
+          };
           return {
             name: item.querySelector(".project-item-name")?.textContent ?? "",
+            spare: spare(),
             height: Math.round(item.getBoundingClientRect().height * 2) / 2,
             nameLines: line(".project-item-name")?.lines,
             // ADE-73 (d): the branch and agent line took the path's place.
@@ -1187,31 +1213,33 @@ for (const width of [320, 390, 768, 1440]) {
           };
         }),
       );
-      // ADE-622: the narrowest column gives a long state more lines, and none of
-      // it is cut. Cards with as many lines keep one height.
-      const wraps = width === 768;
-      const heights = new Set(rows.map((row) => row.height));
+      // ADE-622: a long state takes more lines, and none of it is cut. Cards
+      // with as many lines keep one height (ADE-851: at every width).
       const lines = new Set(rows.map((row) => row.agentLines));
       const sizes = new Set(
         rows.map((row) => `${String(row.agentLines)}: ${String(row.height)}`),
       );
       expect(
-        [...(wraps ? sizes : heights)],
+        [...sizes],
         `card heights: ${rows.map((row) => `${row.name}=${row.height}`).join(", ")}`,
-      ).toHaveLength(wraps ? lines.size : 1);
-      if (wraps) {
-        const drawn = await drawnCards(list.locator(".project-item"));
-        expect(drawn.filter(({ cut }) => cut.length)).toEqual([]);
-      }
+      ).toHaveLength(lines.size);
+      const drawn = await drawnCards(list.locator(".project-item"));
+      expect(drawn.filter(({ cut }) => cut.length)).toEqual([]);
       expect(
-        rows.filter(
-          (row) =>
-            row.nameLines !== 1 ||
-            (!wraps && row.agentLines !== 1) ||
-            row.countLines !== 1,
-        ),
+        rows.filter((row) => row.nameLines !== 1 || row.countLines !== 1),
         "rows with a line that is not exactly one line",
       ).toEqual([]);
+      // ADE-851: no card takes a second line without need. A pixel is left
+      // for the rounding of the two widths.
+      expect(
+        rows.filter((row) => row.agentLines! > 1 && row.spare >= 1),
+        "cards with room for branch and state on one line, drawn on more",
+      ).toEqual([]);
+      if (width === 390)
+        expect(
+          rows.filter((row) => row.agentLines! > 2),
+          "cards of more than two lines",
+        ).toEqual([]);
 
       // ADE-73 (d): the card names the branch and the agent; the whole
       // path, however long, is in its tooltip.
@@ -1225,6 +1253,12 @@ for (const width of [320, 390, 768, 1440]) {
       await expect(northwind.locator(".project-item-line")).toHaveText(
         "main · агент не запущен",
       );
+      // ADE-851: where a card may now take a second line, one with room for
+      // its branch and state keeps one.
+      if (width === 320 || width === 1440)
+        expect(
+          rows.find((row) => row.name.startsWith("northwind"))?.agentLines,
+        ).toBe(1);
 
       // The counts read as words to a screen reader; the figures are hidden.
       const payments = list.locator(".project-item", {

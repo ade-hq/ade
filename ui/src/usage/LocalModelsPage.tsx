@@ -26,6 +26,7 @@ import { language, strings } from "../strings";
 import { installRunning } from "./engine-rows";
 import { EngineFacts, Engines, SimpleEngines } from "./Engines";
 import { formatDecimalSize, formatVramSize } from "./local-model-size";
+import { collapsedLength, orderModels } from "./model-order";
 import { LlamaModelActions, ManagedLlama } from "./ManagedLlama";
 import { installing, managedFailure, ManagedOllama } from "./ManagedOllama";
 import "./local-models.css";
@@ -89,6 +90,8 @@ function verdictLabel(fit: MemoryFit, needsVram: boolean) {
 function ReviewedModelItem(props: {
   model: ReviewedModel;
   result?: ReviewedFit;
+  /** Whether the catalogue order recommends this model for this computer. */
+  recommended?: boolean;
   actions?: JSX.Element;
 }) {
   const model = () => props.model;
@@ -99,6 +102,9 @@ function ReviewedModelItem(props: {
       <details class="local-models-review">
         <summary>
           <strong>{model().name}</strong>
+          <Show when={props.recommended}>
+            <span data-recommended>{text.recommended}</span>
+          </Show>
           <span class="local-models-metadata muted">
             <span>{model().variant}</span>
             <span>{model().model.licence}</span>
@@ -213,15 +219,22 @@ function ReviewedCatalogue(props: {
   additionalRows: JSX.Element;
 }) {
   const [expanded, setExpanded] = createSignal(false);
-  const featured = 3;
+  // Models that fit this computer come first (local-models.md, Catalogue and
+  // hardware fit), and the collapsed catalogue reaches the recommended one.
+  const order = createMemo(() => orderModels(props.models, props.fit));
   const shown = () =>
-    expanded() ? props.models : props.models.slice(0, featured);
+    expanded()
+      ? order().models
+      : order().models.slice(0, collapsedLength(order()));
   const count = () => props.models.length + props.additionalCount;
   return (
     <section class="card local-models-list" aria-labelledby="reviewed-models">
       <h3 id="reviewed-models">{text.catalogue}</h3>
       <Show when={count()}>
         <p class="muted">{text.fitEstimate}</p>
+        <Show when={order().fitting > 0}>
+          <p class="muted">{text.fitOrder}</p>
+        </Show>
         <Show
           when={props.gpus?.length || props.ram != null || props.disk != null}
         >
@@ -252,6 +265,7 @@ function ReviewedCatalogue(props: {
               <ReviewedModelItem
                 model={model}
                 result={props.fit?.[model.name]}
+                recommended={order().first === model}
                 actions={props.modelActions?.(model)}
               />
             )}
@@ -259,7 +273,12 @@ function ReviewedCatalogue(props: {
           <Show when={expanded()}>{props.additionalRows}</Show>
         </ul>
       </Show>
-      <Show when={props.models.length > featured || props.additionalCount}>
+      <Show
+        when={
+          props.models.length > collapsedLength(order()) ||
+          props.additionalCount
+        }
+      >
         <button
           type="button"
           aria-expanded={expanded() ? "true" : "false"}

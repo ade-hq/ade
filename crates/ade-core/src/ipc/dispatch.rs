@@ -581,6 +581,12 @@ impl Service {
             let listens = matches!(&executed, Ok(Execution::EventWait(wait)) if wait.listens());
             self.note_request((terminal_id, *generation), &call.trace, listens, answer);
         }
+        if let Err(error) = &executed
+            && error.code == ErrorCode::ApprovalRequired
+            && let Some(approval) = error.details.get("approval_id").and_then(Value::as_str)
+        {
+            self.approvals.listens(self, approval, connection);
+        }
         let result = match executed {
             Ok(Execution::Input(completion)) => {
                 // Enqueue in request order on the sequential lane. The PTY
@@ -1013,9 +1019,14 @@ impl Service {
         {
             return Err(unsupported(op));
         }
-        if let Some(approval_id) = request.approval_id() {
-            let approval = approvals::Request::by_value(principal, op, args, Some(approval_id))?;
-            self.approvals.validate_token(self, &approval)?;
+        let approval_id = request.approval_id();
+        // `strictness.set` takes no approval: the press itself sets the step.
+        if approval_id.is_some() || matches!(request, Request::StrictnessSet(_)) {
+            let approval = approvals::Request::by_value(principal, op, args, approval_id)?;
+            self.approvals.came_back(self, &approval, connection)?;
+            if approval_id.is_some() {
+                self.approvals.validate_token(self, &approval)?;
+            }
         }
         if let Request::EventWait(request) = request {
             return crate::tasks::wait::prepare(self, caller, &request.args)
@@ -1704,6 +1715,7 @@ impl Service {
             .dialogue_senders(self, &args.terminal_id, &generation)?;
         let options = crate::dialogue::ReadOptions {
             senders: Some(&senders),
+            unwrap_pastes: true,
             ..Default::default()
         };
         let mut result =

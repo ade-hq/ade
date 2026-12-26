@@ -40,6 +40,34 @@ struct Budget {
     shared: bool,
 }
 
+/// What one answer of the usage route holds.
+pub(crate) enum Answer {
+    Windows(AccountLimitReading),
+    /// `null` from a home with no Console workspace, or a workspace with neither a Go meter nor a
+    /// budget: OpenCode reports no limits.
+    NoWindows,
+    /// Another shape, or limits that it names and that cannot be shown.
+    Unread,
+}
+
+pub(crate) fn answer(data: Value, at: i64) -> Answer {
+    if names_no_limit(&data) {
+        Answer::NoWindows
+    } else {
+        read(data, at).map_or(Answer::Unread, Answer::Windows)
+    }
+}
+
+fn names_no_limit(data: &Value) -> bool {
+    data.is_null()
+        || ConsoleLimits::deserialize(data).is_ok_and(|limits| {
+            limits.budgets.is_empty()
+                && limits.go.is_none_or(|go| {
+                    matches!((go.rolling, go.weekly, go.monthly), (None, None, None))
+                })
+        })
+}
+
 pub(crate) fn read(data: Value, at: i64) -> Option<AccountLimitReading> {
     let data: ConsoleLimits = serde_json::from_value(data).ok()?;
     let mut windows = Vec::new();

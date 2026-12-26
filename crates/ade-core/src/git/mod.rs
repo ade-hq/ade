@@ -45,7 +45,7 @@ pub(crate) use operation::CREATE_PROJECT_OPERATION;
 pub use porcelain::read_git_worktrees;
 pub use queue::{RepositoryQueue, RepositoryTurn};
 pub use recovery::{recover_worktrees_at_startup, settle_git_step};
-pub(crate) use registry::{is_recorded_repository, listed_path};
+pub(crate) use registry::{follow_main_folders, is_recorded_repository, listed_path};
 pub use registry::{
     list_worktrees, probe_registration, read_worktrees, reconcile_project, verify_identity,
 };

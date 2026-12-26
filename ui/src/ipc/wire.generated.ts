@@ -3207,6 +3207,7 @@ export type Common_control_context_result = {
 export type Common_control_approval_wait_args = {
   approval_id: Common_Uuid7;
   wait_ms: number;
+  command?: string;
 };
 
 export type Common_control_approval_wait_result = {
@@ -3228,6 +3229,7 @@ export type Common_control_approval_decide_args = {
 
 export type Common_control_approval_decide_result = {
   approval: Common_ControlApproval;
+  letter?: Common_ControlApprovalLetter;
 };
 
 export type Common_control_overage_list_args = {
@@ -4869,6 +4871,7 @@ export type Common_DialogueItem =
       from?: Common_DialogueSender;
       text: string;
       truncated: boolean;
+      pastes?: Common_DialoguePaste[];
     }
   | {
       kind: "tool_call";
@@ -5909,6 +5912,9 @@ export type Common_ControlApproval = {
   expires_at: Common_Timestamp;
   decided_at: Common_Timestamp | null;
 };
+
+export type Common_ControlApprovalLetter =
+  "woken" | "stopped" | "unwoken" | "later";
 
 export type Common_ControlConsent = {
   account_id: Common_Uuid7;
@@ -7300,6 +7306,7 @@ export type Common_ControlRole = {
   corrections_path?: string;
   compaction?: Common_CompactionEvidence;
   chosen_client?: Common_AccountClient;
+  runs_after_hand_in?: boolean;
 };
 
 export type Common_RoleStanding = {
@@ -7447,6 +7454,11 @@ export type Common_DialogueSender =
   | {
       kind: "core";
     };
+
+export type Common_DialoguePaste = {
+  start: Common_U32;
+  end: Common_U32;
+};
 
 export type Common_AgentQuestionChoice = {
   id: Common_AgentChoiceId;
@@ -7738,7 +7750,8 @@ export type Common_UsageNoneWhy =
   | "qwen_console_closed"
   | "qwen_console_loading"
   | "qwen_console_sign_in"
-  | "qwen_console_unavailable";
+  | "qwen_console_unavailable"
+  | "opencode_no_windows";
 
 export type Common_UsageLimitShare = {
   limit_percent: number | null;

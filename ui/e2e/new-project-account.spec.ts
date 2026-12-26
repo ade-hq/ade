@@ -15,6 +15,7 @@ import type {
   Common_ProjectCreateDraftArgs,
   Common_ProjectCreatePlan,
   Common_ProjectCreation,
+  Common_Terminal,
 } from "../src/ipc/wire.generated";
 
 /** What the computer has when the page opens. */
@@ -25,6 +26,7 @@ interface Scenario {
   found?: "claude.ai" | "api_key";
   /** Its first two checks fail, or its check waits for `answered`. */
   checks?: "fail first" | "wait";
+  signInTab?: boolean;
 }
 
 type Setup = FixtureBuild & { scenario: Scenario };
@@ -33,6 +35,7 @@ interface Stand {
   calls: { op: string; args: Record<string, unknown> }[];
   /** The browser sign-in on the computer has ended well. */
   signedIn(): void;
+  endSignIn(): void;
   /** The vendor's installer has ended well. */
   installed(): void;
   /** A second folder of the client turns up. */
@@ -91,6 +94,7 @@ function coreBridge(setup: Setup) {
   const accounts: Common_Account[] = [];
   const projects: Common_Project[] = [];
   const calls: Stand["calls"] = [];
+  let terminal: Common_Terminal | undefined;
 
   const callbacks = new Map<number, (message: unknown) => void>();
   let channel: ((message: unknown) => void) | undefined;
@@ -300,6 +304,29 @@ function coreBridge(setup: Setup) {
       account.sign_in = { ...account.sign_in, state: "signed_in" };
       emit("account.updated", { account });
     },
+    endSignIn() {
+      if (!terminal) throw new Error("No sign-in tab");
+      const exit = {
+        at: "2026-12-24T09:00:10.000Z",
+        status: { kind: "unix_code", code: 1 } as const,
+        reason: "exited" as const,
+        forced: false,
+      };
+      terminal = { ...terminal, state: "exited", exit };
+      emit("terminal.updated", { terminal });
+      emit("terminal.exited", {
+        terminal_id: terminal.id,
+        generation: terminal.generation,
+        exit,
+        final_seq: 0,
+      });
+      const account = accounts[0]!;
+      account.sign_in = {
+        ...account.sign_in,
+        checked_at: "2026-12-24T09:00:11.000Z",
+      };
+      emit("account.updated", { account });
+    },
     installed() {
       installed = true;
       emit("account.install.updated", { install: install("succeeded") });
@@ -401,13 +428,52 @@ function coreBridge(setup: Setup) {
         return { account, outcome: "registered" };
       }
       case "account.sign_in":
+        if (setup.scenario.signInTab) {
+          terminal = {
+            id: id(7),
+            project_id: null,
+            worktree_id: null,
+            cwd: accounts[0]!.home.path,
+            shell: { program: "/fixture/sign-in", args: [] },
+            title: "Fixture sign-in",
+            title_user: null,
+            title_program: null,
+            size: { cols: 40, rows: 12 },
+            state: "running",
+            generation: 1,
+            process: null,
+            exit: null,
+            survivors: "none",
+            output_epoch: epoch,
+            seq_head: 0,
+            attached: 0,
+            position: 0,
+            created_at: at,
+          };
+          emit("terminal.added", { terminal });
+        }
         return { terminal_id: id(7) };
       case "account.install":
         return { install: install("running") };
       case "role.list":
         return { roles: [] };
       case "terminal.list":
-        return { terminals: [] };
+        return { terminals: terminal ? [terminal] : [] };
+      case "terminal.attach":
+        if (!terminal) return null;
+        return {
+          stream: 1,
+          mode: "control",
+          mode_used: "snapshot",
+          output_epoch: epoch,
+          size: terminal.size,
+          state: terminal.state,
+          generation: terminal.generation,
+          seq_head: terminal.seq_head,
+          size_owner: false,
+        };
+      case "terminal.detach":
+        return { stream: 1 };
       case "worktree.list":
         return { worktrees: [] };
       default:
@@ -484,6 +550,30 @@ function coreBridge(setup: Setup) {
         )
           waiting = reply;
         else reply();
+        if (frame.op === "terminal.attach" && answer && terminal) {
+          const output = encoder.encode("Sign-in cancelled\r\n");
+          send({
+            t: "evt",
+            stream: 1,
+            name: "stream.snapshot",
+            data: {
+              snap: 1,
+              seq: terminal.seq_head,
+              generation: terminal.generation,
+              ...terminal.size,
+              encoding: "vt-replay-1",
+              bytes: output.length,
+            },
+          });
+          const message = new Uint8Array(17 + output.length);
+          message[0] = 1;
+          const header = new DataView(message.buffer, 1);
+          header.setUint8(0, 2);
+          header.setUint8(1, 1);
+          header.setUint32(4, 1);
+          message.set(output, 17);
+          channel?.({ index: index++, message });
+        }
         return null;
       },
     },
@@ -536,6 +626,48 @@ async function frame(page: Page, info: TestInfo, name: string) {
     fullPage: true,
   });
 }
+
+test(
+  "an incomplete sign-in keeps its terminal in the wizard",
+  { tag: "@webkit" },
+  async ({ page }, info) => {
+    await page.addInitScript(() => {
+      localStorage.setItem("ade.ui.language.v1", "ru");
+      window.ADE_RENDERER = "dom";
+    });
+    const box = await openPlan(page, 390, {
+      installed: true,
+      account: true,
+      signInTab: true,
+    });
+    await box
+      .locator(".wizard-problems")
+      .getByRole("button", { name: "Войти", exact: true })
+      .click();
+    const accounts = box.getByRole("region", { name: "Аккаунты Claude Code" });
+    await accounts.getByRole("button", { name: "Войти", exact: true }).click();
+    const tab = accounts.getByRole("region", {
+      name: "Терминал входа: Рабочий",
+    });
+    await expect(tab).toBeVisible();
+    await act(page, "endSignIn");
+    await expect(
+      tab.getByText("Вход не завершён", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      tab.getByRole("button", { name: "Войти ещё раз" }),
+    ).toBeEnabled();
+    await expect(
+      tab.getByRole("button", { name: "Закрыть", exact: true }),
+    ).toBeEnabled();
+    const screen = tab.locator(".terminal-screen");
+    await screen.scrollIntoViewIfNeeded();
+    await expect(
+      screen.locator(".xterm-rows").getByText("Sign-in cancelled"),
+    ).toBeVisible();
+    await frame(page, info, "sign-in-incomplete");
+  },
+);
 
 test("a first project without an account: added, signed in to and made without leaving the wizard", async ({
   page,

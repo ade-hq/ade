@@ -25,6 +25,7 @@ import type {
   Common_AdapterState,
   Common_Background,
   Common_ControlApproval,
+  Common_ControlApprovalLetter,
   Common_ControlConsent,
   Common_ControlRole,
   Common_ControlSession,
@@ -124,6 +125,11 @@ export interface Project {
    * live terminals instead (`leadingAgent`).
    */
   agent?: ProjectAgent;
+  /**
+   * The demo's main folder. A core project's folder is the main row of its
+   * worktrees (`folderHead`).
+   */
+  folder?: Pick<Worktree, "branch" | "head" | "state">;
 }
 
 /**
@@ -219,6 +225,8 @@ export interface Worktree {
   task: string | null;
   /** Short branch name; null when detached. */
   branch: string | null;
+  /** The commit checked out, where Git names one. */
+  head?: string;
   state: WorktreeState;
   /** The person asked to keep it (core-ipc 4.4.9). */
   pinned?: boolean;
@@ -257,7 +265,10 @@ export interface ControlActions {
   decide(
     approvalId: string,
     decision: "approve" | "deny",
-  ): Promise<Common_ControlApproval>;
+  ): Promise<
+    // `letter`: no command waits, so the role reads the yes from its mail.
+    Common_ControlApproval & { letter?: Common_ControlApprovalLetter }
+  >;
   /** The approval as the core keeps it now; undefined once it keeps it no more. */
   readApproval(
     approvalId: string,

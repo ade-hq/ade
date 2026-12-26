@@ -1,8 +1,10 @@
 //! Managed account plans through the role dispatcher and fake vendor processes.
 
+mod answer_letters;
 mod choice;
 mod client_prompts;
 mod codex_rights;
+mod failed_answers;
 mod forbidden;
 mod history;
 mod holds;
@@ -25,6 +27,7 @@ mod permission;
 mod picked_client;
 mod private_server;
 mod role_profile;
+mod room_wakes;
 mod slowdown;
 mod standing;
 mod team_dialogue;

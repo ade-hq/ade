@@ -243,6 +243,42 @@
     ]
   },
   {
+    "name": "Gemma 4 12B",
+    "model": {
+      "repository": "google/gemma-4-12B-it",
+      "revision": "43c9d014b231474fa7212dbb48a762566c2b255d",
+      "licence": "Apache-2.0"
+    },
+    "variant": "GGUF Q4_0",
+    "engine": "llama.cpp",
+    "context_tokens": 262144,
+    "profiles": [
+      {
+        "kind": "gpu",
+        "vram_gib": 12,
+        "cards": 1
+      },
+      {
+        "kind": "unified",
+        "ram_gib": 16
+      }
+    ],
+    "packages": [
+      {
+        "repository": "ggml-org/gemma-4-12B-it-GGUF",
+        "revision": "501d13dba70e3c02b1b12c78fd9e6b08ad413960",
+        "licence": "Apache-2.0",
+        "files": [
+          {
+            "path": "gemma-4-12B-it-Q4_0.gguf",
+            "bytes": 7219673216,
+            "sha256": "3712b9bd32cae83a22f67ee7a4466d8d7a4f21646ac8a07d19bf9418e8767a70"
+          }
+        ]
+      }
+    ]
+  },
+  {
     "name": "Gemma 4 E4B",
     "model": {
       "repository": "google/gemma-4-E4B-it",
@@ -277,42 +313,6 @@
             "path": "gemma-4-E4B-it-Q4_0.gguf",
             "bytes": 4590807392,
             "sha256": "a555b900214b477d8880e7832e0b8925e139b0159640036b09fe472b6f2097f2"
-          }
-        ]
-      }
-    ]
-  },
-  {
-    "name": "Gemma 4 12B",
-    "model": {
-      "repository": "google/gemma-4-12B-it",
-      "revision": "43c9d014b231474fa7212dbb48a762566c2b255d",
-      "licence": "Apache-2.0"
-    },
-    "variant": "GGUF Q4_0",
-    "engine": "llama.cpp",
-    "context_tokens": 262144,
-    "profiles": [
-      {
-        "kind": "gpu",
-        "vram_gib": 12,
-        "cards": 1
-      },
-      {
-        "kind": "unified",
-        "ram_gib": 16
-      }
-    ],
-    "packages": [
-      {
-        "repository": "ggml-org/gemma-4-12B-it-GGUF",
-        "revision": "501d13dba70e3c02b1b12c78fd9e6b08ad413960",
-        "licence": "Apache-2.0",
-        "files": [
-          {
-            "path": "gemma-4-12B-it-Q4_0.gguf",
-            "bytes": 7219673216,
-            "sha256": "3712b9bd32cae83a22f67ee7a4466d8d7a4f21646ac8a07d19bf9418e8767a70"
           }
         ]
       }

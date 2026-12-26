@@ -4,8 +4,8 @@
 //! The command prints one JSON envelope on stdout. Its shape was recorded on this workstation
 //! (`tests/fixtures/antigravity/README.md`, ADE-106): `status`, `num_turns`, `usage`, and
 //! `command.data.groups[].buckets[]` with `window`, `remaining_fraction` and `reset_time`. No
-//! failure was recorded, so every failure is read as "unknown": a text such as `authentication
-//! required` never makes the account signed out (accounts.md 1.5, review B1).
+//! failure was recorded. The documented `authentication required` error leaves the sign-in
+//! unknown. Other failures give no answer (accounts.md 1.5).
 
 use std::{
     fs,
@@ -39,6 +39,7 @@ const FIVE_HOURS_MINUTES: u64 = 300;
 #[derive(Deserialize)]
 struct Envelope {
     status: String,
+    error: Option<String>,
     num_turns: Option<u64>,
     usage: Option<Tokens>,
     command: Option<Command>,
@@ -73,16 +74,17 @@ struct Bucket {
     reset_time: Option<String>,
 }
 
-/// The windows of one run of `agy usage --json`, or `None` when it could not be run (the client
-/// is missing or older than `MIN_VERSION`, the home is gone, the spawn failed) or its answer is
-/// not a complete report. One run gives the sign-in and the reading together (accounts.md 1.5). The command runs from an empty directory, in the base environment minus the variables
+pub(super) enum Answer {
+    Windows(Vec<AccountLimitWindow>),
+    AuthenticationRequired,
+}
+
+/// One run of `agy usage --json` gives the sign-in and the reading together (accounts.md 1.5).
+/// A missing or old client, a failed run or an incomplete report gives no answer.
+/// The command runs from an empty directory, in the base environment minus the variables
 /// that send the CLI to a key or to Cloud credentials (accounts.md 1.7): it is the Google
 /// sign-in that is being asked.
-pub(super) fn read(
-    platform: &Platform,
-    row: &AccountRecord,
-    timeout: Duration,
-) -> Option<Vec<AccountLimitWindow>> {
+pub(super) fn read(platform: &Platform, row: &AccountRecord, timeout: Duration) -> Option<Answer> {
     if !eligible(row) {
         return None;
     }
@@ -105,7 +107,7 @@ pub(super) fn read(
         until.checked_duration_since(Instant::now())?,
         OUTPUT_BYTES,
     )?;
-    parse(code, &bytes)
+    answer(code, &bytes)
 }
 
 fn launch_spec(
@@ -131,11 +133,21 @@ fn eligible(row: &AccountRecord) -> bool {
         && home_state(row.canonical.as_path()) == HomeState::Ok
 }
 
-pub(super) fn parse(code: u32, bytes: &[u8]) -> Option<Vec<AccountLimitWindow>> {
+fn answer(code: u32, bytes: &[u8]) -> Option<Answer> {
     let envelope = serde_json::from_slice::<Envelope>(bytes).ok()?;
-    (code == 0 && envelope.status == "SUCCESS")
-        .then(|| windows(&envelope))
-        .flatten()
+    match (code, envelope.status.as_str(), envelope.error.as_deref()) {
+        (0, "SUCCESS", _) => windows(&envelope).map(Answer::Windows),
+        (0 | 1, "ERROR", Some("authentication required")) => Some(Answer::AuthenticationRequired),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+fn parse(code: u32, bytes: &[u8]) -> Option<Vec<AccountLimitWindow>> {
+    match answer(code, bytes)? {
+        Answer::Windows(windows) => Some(windows),
+        Answer::AuthenticationRequired => None,
+    }
 }
 
 fn windows(envelope: &Envelope) -> Option<Vec<AccountLimitWindow>> {

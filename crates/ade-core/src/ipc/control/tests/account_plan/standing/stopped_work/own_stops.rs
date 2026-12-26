@@ -3,6 +3,7 @@
 //! account left the plan, and after a move of adehq's own that failed.
 use super::*;
 
+mod after_a_try;
 mod after_reset;
 mod command;
 mod signed_out;
@@ -500,6 +501,13 @@ pub(super) fn far_reset() -> i64 {
 /// The announced reset comes now. Every place where the product reads that time says so, and the
 /// wait for it is due. Returns the time.
 pub(super) fn reset_comes(core: &Core, reset: i64) -> i64 {
+    // A look can still be writing the old time after it lets the store go.
+    let service = core.service();
+    let mut turn = None;
+    wait_blocking("the recovery writer", || {
+        turn = service.recovery.try_writer();
+        turn.is_some()
+    });
     under_lock(core, || {
         let db = core.db();
         let at = now();
@@ -527,6 +535,9 @@ pub(super) fn reset_comes(core: &Core, reset: i64) -> i64 {
             );
             named += db.execute(&moved, [&was, &is]).unwrap();
         }
+        let copy = "UPDATE task_events SET data = replace(data, ?1, ?2)
+                    WHERE kind = 'session_changed' AND instr(data, ?1) > 0";
+        db.execute(copy, [&was, &is]).unwrap();
         assert!(named > 0, "no stored place names that reset");
         at
     })
@@ -780,6 +791,7 @@ async fn an_agent_whose_third_try_is_written_off_after_the_reset_still_comes_bac
         })
         .await;
     }
+    assert_eq!(starts.lock().unwrap().len(), 4);
     let written_off = "recovery_history WHERE kind = 'proof'";
     assert!(now() < reset, "the third try began before the reset");
     works_again(&core);
@@ -804,19 +816,20 @@ async fn an_agent_whose_third_try_is_written_off_after_the_reset_still_comes_bac
 
 /// The first account's reset has passed: `readings` says what has been read since, and the recovery
 /// looks again.
-async fn past_reset(core: &Core, reset: i64, readings: impl FnOnce()) {
-    reset_comes(core, reset);
+async fn past_reset(core: &Core, reset: i64, readings: impl FnOnce()) -> i64 {
+    let came = reset_comes(core, reset);
     tokio::time::sleep(Duration::from_millis(500)).await;
     under_lock(core, || {
         readings();
         looks_again(core);
     });
+    came
 }
 
 /// The recovery looks now. Call it under the store's lock.
 fn looks_again(core: &Core) {
-    let due = "UPDATE recovery_episodes SET due_at = 0 WHERE state = 'waiting'";
-    core.db().execute(due, []).unwrap();
+    let due = "UPDATE recovery_episodes SET due_at = ?1 WHERE state = 'waiting'";
+    core.db().execute(due, [now()]).unwrap();
 }
 
 /// The tries that the open episode has used up, why it waits and until when.
@@ -1220,31 +1233,28 @@ fn ends_at_its_start(core: &Core, silent: Option<usize>) -> Starts {
     starts
 }
 
-/// Takes the store as soon as generation 2 has ended and holds it until the core is stopping, so
-/// that the move does not get past that end. Says whether the stop came.
-fn holds_the_store_from_the_end(core: &Core, terminal: &Value) -> std::thread::JoinHandle<bool> {
+/// Opens the gate once the core is stopping, so that a move which waits there sees the stop before
+/// anything else. Whatever stops the core opens it, the drop of a case that failed too, and one
+/// bound, for the move's arrival and the stop together, opens it in any case. Says whether the stop
+/// came.
+fn opens_as_the_core_stops(
+    core: &Core,
+    gate: Arc<crate::pty::tests_hook::Gate>,
+) -> std::thread::JoinHandle<bool> {
     let service = core.service.clone();
-    let shared = core.service().store_handle().unwrap();
-    let terminal = terminal["id"].as_str().unwrap().to_owned();
     std::thread::spawn(move || {
         let until = Instant::now() + BOUND;
+        gate.parks_within(BOUND);
         let stops = || {
             let service = service.upgrade();
             service.is_none_or(|service| service.pty.check_stopping().is_err())
         };
-        while Instant::now() < until {
-            let store = shared.lock().unwrap();
-            let second = store.generation(&terminal, 2).unwrap();
-            if second.is_some_and(|one| one.ended_at.is_some()) {
-                while !stops() && Instant::now() < until {
-                    thread::sleep(Duration::from_millis(2));
-                }
-                return stops();
-            }
-            drop(store);
-            thread::sleep(Duration::from_millis(1));
+        while !stops() && Instant::now() < until {
+            thread::sleep(Duration::from_millis(2));
         }
-        false
+        let stopped = stops();
+        gate.open();
+        stopped
     })
 }
 
@@ -1259,18 +1269,23 @@ async fn a_move_cut_short_by_the_end_of_the_core_is_told_at_the_next_start() {
     let reset = now() + 60 * MINUTE;
     under_lock(&core, || pair.first.reading(&core, 60, reset));
     let share = [(&pair.first, Some(50)), (&pair.second, None)];
-    let mut holds = None;
+    // The move does not look at the new start before the core is stopping.
+    let terminal = worker.terminal["id"].as_str().unwrap();
+    let gate = core.service().pty.park_check_of(terminal);
+    let opens = opens_as_the_core_stops(&core, gate.clone());
     let ends = (NoStart::ClientEnds, reset);
-    let check = fails_the_start(&core, &pair, &worker.terminal, &share, ends, || {
-        holds = Some(holds_the_store_from_the_end(&core, &worker.terminal));
-    });
+    let check = fails_the_start(&core, &pair, &worker.terminal, &share, ends, || {});
+    assert!(
+        gate.parks_within(BOUND),
+        "the move has not come to its look"
+    );
     wait_blocking("the end of the client", || {
         second_end(&core, &worker.terminal) == Some(Some("exited".into()))
     });
     let moving = counted_rows(&core, "account_moves WHERE finished_at IS NULL");
     assert_eq!(moving, 1, "the move is not over");
     stop_core(&mut core);
-    assert!(holds.unwrap().join().unwrap(), "the core did not stop");
+    assert!(opens.join().unwrap(), "the core did not stop");
     check.join().unwrap();
     let (program, aside) = client(&core);
     core.machine.move_program(&aside, &program);

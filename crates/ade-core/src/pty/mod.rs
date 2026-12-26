@@ -880,6 +880,9 @@ impl Manager {
             .get(id)
             .and_then(|session| session.running())
             .filter(|process| row.state == State::Running && process.generation == row.generation);
+        control.runs_after_hand_in = process
+            .as_ref()
+            .is_some_and(|process| process.runs_after_hand_in());
         control.launch = if let Some(process) = process {
             process
                 .launch
@@ -1243,6 +1246,7 @@ impl Manager {
             args,
             crate::dialogue::ReadOptions {
                 nofollow: true,
+                unwrap_pastes: true,
                 ..Default::default()
             },
         );
