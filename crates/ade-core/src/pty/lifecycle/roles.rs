@@ -89,6 +89,9 @@ pub(super) struct RoleLaunch {
     pub(super) gated: bool,
     /// Somebody asked for it (`LaunchOptions::asked`).
     asked: bool,
+    /// The core's one try after an announced time that no reading can prove: the account is judged
+    /// as it stands after that time (`duty::as_after_reset`).
+    pub(super) after_reset: bool,
     /// A move's rollback resumes the binding the move began with, which the
     /// role's current one may no longer be.
     pub(super) rollback: bool,
@@ -2015,6 +2018,9 @@ impl Manager {
                 .approvals
                 .check(service, &db, &approval.request, terms)?;
         }
+        // The core's try by time: `check_go_on` judges its gates as they stand after the time.
+        let by_time =
+            args.go_on.is_some() && self.tries_by_time(&session.id, args.expect_generation);
         let mut launch = plan_role(
             service,
             role,
@@ -2028,7 +2034,7 @@ impl Manager {
                 prompt: prompt.as_deref(),
                 resume: resume.as_ref(),
                 gated: true,
-                gates_judged: false,
+                gates_judged: by_time,
                 asked: !core,
                 codex_rights: None,
             },
@@ -2036,6 +2042,10 @@ impl Manager {
         if resume.is_some() {
             launch.task_cause = crate::wire::tasks::TaskEventDataCause::Resume;
         }
+        // What lets the try by time through is that proof, for a subscription without paid extra
+        // use: an edit of the account since the check refuses it at the spawn.
+        launch.after_reset = by_time;
+        launch.non_metered |= by_time;
         route::shown(
             args.expect_account_id.as_deref(),
             launch.account.as_ref().map(|row| row.account_id.as_str()),
@@ -2210,6 +2220,7 @@ impl Manager {
             self.standing.follow(Line {
                 terminal: session.id.clone(),
                 turn: None,
+                by_time,
                 record: None,
                 until: sent.at.saturating_add(service.recovery.confirm_ms),
                 sent,
@@ -2628,6 +2639,7 @@ impl Manager {
             replaces_running,
             gated,
             asked,
+            after_reset,
             rollback,
             non_metered,
             mut handover,
@@ -2736,6 +2748,10 @@ impl Manager {
                             let fresh_ms = limits.fresh_ms;
                             if asked {
                                 gate::asked_refusal(limits, &store, &record, project, at, fresh_ms)
+                            } else if after_reset {
+                                let judged =
+                                    crate::supervisor::duty::as_after_reset(limits, &record, at);
+                                gate::start_refusal(&store, &judged, project, at, fresh_ms)
                             } else {
                                 gate::start_refusal(&store, &record, project, at, fresh_ms)
                             }
@@ -3767,6 +3783,7 @@ pub(super) fn plan_start(
         replaces_running: false,
         gated: options.gated,
         asked: options.asked,
+        after_reset: false,
         rollback: false,
         non_metered: false,
         handover: None,

@@ -29,7 +29,9 @@ use crate::{
         AccountRecord, AfterExit, Change, EndReason, Episode, EpisodeState, GenerationRecord,
         HistoryRow, RecoveryMail, RecoveryPolicy, RecoveryWrite, Store, StoreError,
     },
-    tasks::ended::{account_follows, failed_try, failed_try_waits, one_try_failed, reset_follows},
+    tasks::ended::{
+        account_follows, failed_try, failed_try_waits, gave_up, one_try_failed, reset_follows,
+    },
     wire::{
         JsonObject,
         accounts::{AccountLimitWindow, LimitVerdict, SignInState, parse_limit_timestamp},
@@ -1484,7 +1486,10 @@ pub(crate) fn reset_proof(
     {
         return Ok(ResetProof::Not);
     }
-    if tried_since(store, episode, account, since)? {
+    // The line that a standing agent got is a try too, and no start of a generation records it.
+    if tried_since(store, episode, account, since)?
+        || store.restarted_after(&episode.role_id, since)?
+    {
         return Ok(ResetProof::Spent);
     }
     let named = |at: Option<&str>| at.is_some_and(|at| parse_limit_timestamp(at) == Some(since));
@@ -2065,6 +2070,9 @@ fn finish_failed(
     leave_the_start_for_later(service, store, episode)?;
     // A hold that stands without the recovery still has its end.
     account_follows(service, store, &episode.terminal_id);
+    if reason == "attempts" {
+        gave_up(service, store, episode);
+    }
     if let Some((task, _)) = work {
         crate::tasks::ended::show(service, store, &task);
     }

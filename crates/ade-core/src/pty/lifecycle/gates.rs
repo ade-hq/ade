@@ -11,13 +11,14 @@ use crate::{
     accounts::{gate, moves::metered_refusal},
     agents::turn_end::holds_until,
     notifications::Stopped,
+    pick::Hold,
     pty::same_codex_binding,
-    store::AccountRecord,
+    store::{AccountRecord, account_plan::EffectiveAccountPlan},
     supervisor::duty,
     tasks::ended::{AfterStop, after_stop},
     wire::{
         accounts::LimitGateState,
-        agents::{AccountClient, AdapterSession},
+        agents::{AccountClient, AdapterSession, AdapterVerification, RecoveryCause},
     },
 };
 
@@ -32,6 +33,8 @@ const SLACK_MS: i64 = 100;
 const CHECKING: i64 = i64::MAX;
 /// The longest the clock sleeps before it looks whether the core still runs.
 const CLOCK_NAP: Duration = Duration::from_secs(60);
+/// How long a stop waits for a fresh reading of the account that the agent would move to.
+const ASK_WAIT: Duration = Duration::from_secs(10);
 
 /// One periodic gate check per account a running role uses (accounts.md 4.4).
 #[derive(Default)]
@@ -189,6 +192,126 @@ fn allows_a_turn(checks: &[gate::Check]) -> bool {
 /// with another turn, so only on an account where that costs no money.
 fn turn_is_free(account: Option<&AccountRecord>) -> bool {
     account.is_some_and(|account| metered_refusal(account).is_none())
+}
+
+/// Whether the account could spend past its plan and the plan does not say that it may.
+fn may_spend_unasked(account: &AccountRecord, plan: Option<&EffectiveAccountPlan>) -> bool {
+    let allowed = plan.is_some_and(|plan| {
+        let mut overflow = plan.plan.overflow.iter();
+        overflow.any(|one| one.account_id == account.account.id)
+    });
+    metered_refusal(account).is_some() && !allowed
+}
+
+/// Whether the agent's switch "After limit reset" brings it back to this account.
+fn reset_brings_back(store: &Store, role: &str, account: &str) -> Result<bool> {
+    let switch = store.recovery_policy(role).map_err(store_failure)?;
+    let on = switch.is_some_and(|own| own.writer().is_some() && own.switch(RecoveryCause::Reset));
+    Ok(on
+        && Hold::on(store, account, now())
+            .map_err(store_failure)?
+            .is_none())
+}
+
+/// Asks the account for a fresh reading the usual way and waits about ten seconds for the answer.
+/// The question goes on without this wait.
+fn ask_anew(service: &Arc<Service>, account: String) {
+    let (answered, answer) = std::sync::mpsc::channel();
+    let asking = service.clone();
+    let runtime = tokio::runtime::Handle::try_current().ok();
+    let spawned = std::thread::Builder::new()
+        .name("ade-limit-ask".into())
+        .spawn(move || {
+            let _context = runtime.as_ref().map(tokio::runtime::Handle::enter);
+            let _ = asking.read_limits_for_start(&account);
+            let _ = answered.send(());
+        });
+    if spawned.is_ok() {
+        let _ = answer.recv_timeout(ASK_WAIT);
+    }
+}
+
+/// Whether the project moves this agent once it is stopped at its full window, to an account that
+/// stands ready: the one that the move's own choice would take now (accounts.md 5.1). Where only
+/// an old reading makes it ready, the account is asked first and its answer decides; the old
+/// reading only says whom to ask, and without an answer it is not ready. No lock is held here.
+fn a_move_stands_ready(
+    service: &Arc<Service>,
+    shared: &SharedStore,
+    terminal: &str,
+    target: &GateTarget,
+) -> Result<bool> {
+    let (role, plan, cwd) = {
+        let store = shared.lock().expect("store poisoned");
+        let Some(row) = store.account(&target.account).map_err(store_failure)? else {
+            return Ok(false);
+        };
+        let fresh_ms = service.accounts.limits.fresh_ms;
+        let full = gate::checks(&store, &row, Some(&target.project), now(), fresh_ms)
+            .map_err(store_failure)?
+            .iter()
+            .any(|check| {
+                check.kind == gate::GateKind::VendorLimit && check.gate.state == LimitGateState::At
+            });
+        let Some(plan) = super::managed_plan::read(&store, &target.project)?
+            .filter(|plan| full && plan.plan.auto_move)
+        else {
+            return Ok(false);
+        };
+        let Some(role) = store.role_id(terminal).map_err(store_failure)? else {
+            return Ok(false);
+        };
+        // A move takes only a confirmed session, and nothing is asked for an agent that no move
+        // can concern.
+        let verified = store
+            .claude_generation(terminal, target.generation)
+            .map_err(store_failure)?
+            .is_some_and(|own| own.binding.session.verification == AdapterVerification::Verified);
+        if !verified
+            || may_spend_unasked(&row, Some(&plan))
+            || reset_brings_back(&store, &role, &target.account)?
+        {
+            return Ok(false);
+        }
+        let cwd = super::terminal(&store, terminal)?.cwd_canonical;
+        (super::roles::live_role(&store, &role)?, plan, cwd)
+    };
+    if super::managed_plan::paused(
+        service,
+        &shared.lock().expect("store poisoned"),
+        &target.project,
+    )? {
+        return Ok(false);
+    }
+    let look = |any_age: bool| {
+        let from = (target.account.as_str(), any_age);
+        super::managed_plan::ready_account(service, shared, &plan, &role, cwd.as_path(), from)
+    };
+    if look(false)?.is_some() {
+        return Ok(true);
+    }
+    let Some(account) = look(true)? else {
+        return Ok(false);
+    };
+    ask_anew(service, account);
+    // Fresh readings only: `look(true)` here would let the old one count without an answer.
+    Ok(look(false)?.is_some())
+}
+
+/// Whether an agent goes on again once it is stopped at the vendor's full window: its switch
+/// "After limit reset" brings it back, or a move stands `ready` for it. A paused project starts
+/// neither.
+fn goes_on_after_a_stop(
+    service: &Service,
+    store: &Store,
+    target: &GateTarget,
+    role: &str,
+    ready: bool,
+) -> Result<bool> {
+    if super::managed_plan::paused(service, store, &target.project)? {
+        return Ok(false);
+    }
+    Ok(ready || reset_brings_back(store, role, &target.account)?)
 }
 
 impl Manager {
@@ -484,6 +607,13 @@ impl Manager {
         let Some(target) = target.filter(|target| target.covered(&session.id, scope)) else {
             return Ok(());
         };
+        // Looked at before any lock: it may ask an account and wait for the answer. A look that
+        // fails finds nothing ready, and the bounds below hold as ever.
+        let ready =
+            a_move_stands_ready(service, store, &session.id, &target).unwrap_or_else(|_| {
+                service.trace("account.gate_check_failed");
+                false
+            });
         // The same order as a role stop: the project's role operations, then
         // the tab's lifecycle, then the store.
         let operations = self.project_role_operations(&target.project);
@@ -534,20 +664,6 @@ impl Manager {
             let removed = plan.as_ref().is_some_and(|plan| {
                 account.is_none() || gate::managed::entry(&plan.plan, &target.account).is_none()
             });
-            // A dialogue's limit is kept as its account's reading (recovery.md, "Limits and
-            // resets") for choices and starts. It does not stop the agent that stands at that
-            // limit: the stop would not ask whether anything raises it again.
-            if !removed
-                && process.in_dialogue()
-                && account.as_ref().is_some_and(duty::cannot_be_asked)
-                && store
-                    .claude_generation(&session.id, target.generation)
-                    .map_err(store_failure)?
-                    .is_some_and(|own| own.limit_reset(now()).is_some())
-            {
-                process.show_command_wait(None);
-                return Ok(());
-            }
             let checks = if let Some(row) = &account {
                 gate::checks(
                     &store,
@@ -564,6 +680,37 @@ impl Manager {
                 process.end_command_wait();
                 return Ok(());
             }
+            // The vendor's own full window alone does not stop an agent that the stop would only
+            // take away (accounts.md 5.1): one that nothing would bring back or move, and a
+            // dialogue that stands at its own limit where nobody can ask its account. The limit
+            // of that dialogue is kept as its account's reading (recovery.md, "Limits and
+            // resets") for choices and starts. A share and a ceiling that a person set stop as
+            // ever, and so does an account that could spend unasked.
+            let vendor = |check: &gate::Check| check.kind == gate::GateKind::VendorLimit;
+            let at = |check: &gate::Check| check.gate.state == LimitGateState::At;
+            let full = checks.iter().any(|check| at(check) && vendor(check));
+            let mut own_limit = false;
+            let mut left = false;
+            if !removed
+                && let Some(row) = &account
+                && !may_spend_unasked(row, plan.as_ref())
+            {
+                own_limit = process.in_dialogue()
+                    && duty::cannot_be_asked(row)
+                    && store
+                        .claude_generation(&session.id, target.generation)
+                        .map_err(store_failure)?
+                        .is_some_and(|own| own.limit_reset(now()).is_some());
+                left = full
+                    && !own_limit
+                    && !goes_on_after_a_stop(service, &store, &target, &role, ready)?;
+            }
+            let spared = own_limit || left;
+            let bound = checks.iter().any(|check| at(check) && !vendor(check));
+            if spared && !bound {
+                process.show_command_wait(None);
+                return Ok(());
+            }
             // An unknown gate never stops a running generation (accounts.md 4.4).
             let unknown = checks.iter().find_map(gate::Check::reason);
             let free = turn_is_free(account.as_ref());
@@ -571,7 +718,11 @@ impl Manager {
             // and where a turn is not free the command is asked after for the notice alone.
             let holds = !removed && free;
             let asks = !holds || allows_a_turn(&checks);
-            match (removed, gate::stopping(checks)) {
+            // Where the vendor's window spares the agent, the stop is named after the bound.
+            let checks = checks
+                .into_iter()
+                .filter(|check| !(spared && vendor(check)));
+            match (removed, gate::stopping(checks.collect())) {
                 (false, None) => unknown.map_or(Decision::Clear, Decision::Unknown),
                 (removed, check) => {
                     let reason = if removed {
