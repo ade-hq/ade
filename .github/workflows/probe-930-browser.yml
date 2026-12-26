@@ -1,0 +1,41 @@
+name: ADE-930 unread page review proof
+
+on:
+  push:
+    branches: ["DXVSI/probe-ade-930-review-browser"]
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    name: Unread badge cases and WebKit frames
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Check unread badges and capture frames
+        run: bash .github/probe-930-browser.sh
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-930-unread-browser-proof
+          path: artifacts/review/
+          if-no-files-found: error
+          retention-days: 7
