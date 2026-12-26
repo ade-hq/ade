@@ -897,13 +897,13 @@ test("single-agent project actions open the overview, start form and project mod
   });
   await expect(submit).toBeFocused();
   await submit.click();
-  await expect(row(page, "Агент", solo.name)).toBeVisible();
+  await expect(row(page, "Agent", solo.name)).toBeVisible();
   expect(await requests(page)).toContainEqual({
     op: "agent.start",
     args: expect.objectContaining({
       project_id: solo.id,
       client: "claude_code",
-      role: { key: "agent", title: "Агент" },
+      role: { key: "agent", title: "Agent" },
       cwd: { kind: "project" },
     }),
   });
@@ -954,7 +954,7 @@ test(
     });
     await form.getByRole("checkbox").check();
     await form.getByRole("button", { name: "Продолжить", exact: true }).click();
-    await expect(row(page, "Агент", handProject.name)).toBeVisible();
+    await expect(row(page, "Agent", handProject.name)).toBeVisible();
     await expect(entry).toHaveCount(0);
     await expect(page.locator(".global-roster-summary")).toHaveText(
       "2 роли в 2 проектах",
@@ -963,7 +963,7 @@ test(
     expect(sent.map(({ op }) => op)).toEqual(["terminal.list", "agent.start"]);
     expect(sent[1]?.args).toMatchObject({
       project_id: handProject.id,
-      role: { key: "agent", title: "Агент" },
+      role: { key: "agent", title: "Agent" },
       resume_from_session: {
         terminal_id: plainTab.id,
         expect_generation: plainTab.generation,

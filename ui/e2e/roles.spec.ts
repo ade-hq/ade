@@ -674,8 +674,8 @@ for (const { width, height } of [
         ).toBeFocused();
         const team = page.getByRole("list", { name: "Команда" });
         await expect(team.getByRole("listitem")).toHaveText([
-          /^ПМ.*всегда в команде/,
-          /^Разработка.*всегда в команде/,
+          /^PM.*всегда в команде/,
+          /^Development.*всегда в команде/,
         ]);
 
         await page

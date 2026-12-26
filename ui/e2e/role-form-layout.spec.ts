@@ -316,16 +316,27 @@ test("@webkit a closed model field keeps its project default during a catalogue 
   });
   await answerWith(page, "account.model_options", {
     ...projectOptions,
+    default_model: "claude-opus-5-6",
     catalog,
   });
   await holdAnswers(page, "account.model_options");
   await refresh.click();
 
-  await expect(status).not.toHaveText(oldTime);
-  await check();
   await answerIsLate(page);
-  await releaseAnswers(page);
+  await expect(status).toHaveText(oldTime);
+  await expect(
+    form.getByRole("button", {
+      name: words.modelPicker.refreshing,
+      exact: true,
+    }),
+  ).toBeDisabled();
   await check();
+  await releaseAnswers(page);
+  await expect(status).not.toHaveText(oldTime);
+  await expect(modelField).toHaveText(
+    words.modelPicker.namedDefault("Claude Opus 5.6"),
+  );
+  await expect(origin).toBeVisible();
   await shot(page, {
     path: info.outputPath("en-800-project-default-after-refresh.png"),
   });

@@ -515,13 +515,17 @@ test(
       localStorage.setItem("ade.ui.language.v1", "ru"),
     );
     await open(page, `/?project=${teamId}&tab=agents`, {
-      ...worker("claude_code", null),
+      ...worker("claude_code", null, undefined, "worker"),
       launches: ["started"],
     });
     const panel = page.getByRole("tabpanel", { name: text.agents });
     await panel.getByRole("button", { name: text.add, exact: true }).click();
     const form = panel.getByRole("form", { name: text.add });
     await form.getByRole("textbox", { name: text.name }).fill(text.role);
+    await choose(form.locator(".team-role-field"), text.pm);
+    await expect(
+      form.getByRole("combobox", { name: text.label, exact: true }),
+    ).toHaveText(text.client);
     await form.getByRole("button", { name: text.start, exact: true }).click();
     await expect(form).toBeHidden();
     const [start] = await sent(page, "agent.start");

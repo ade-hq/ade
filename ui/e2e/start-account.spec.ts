@@ -1851,12 +1851,20 @@ for (const width of [390, 1440])
       page,
       "ru",
       width,
-      { previews: paused, accounts: [own, planned, chosen, claude] },
+      {
+        previews: paused,
+        accounts: [own, planned, chosen, claude],
+        control: width === 1440 || undefined,
+      },
       "agents",
     );
     const { roleForm, roster } = catalogs.ru.team;
     await page.getByRole("button", { name: roster.add, exact: true }).click();
     const form = page.getByRole("form", { name: roleForm.title });
+    if (width === 1440) {
+      await form.locator(".team-role-field").getByRole("combobox").click();
+      await page.getByRole("option", { name: "PM", exact: true }).click();
+    }
     const field = form.getByRole("combobox", {
       name: catalogs.ru.terminal.single.account,
       exact: true,
@@ -4902,6 +4910,8 @@ test.describe("the client a person chose", () => {
       async ({ page }) => {
         const roles = setup.roles.map((role) => ({
           ...role,
+          key: "pm",
+          control: { ...role.control!, set: "pm" as const },
           profile: { answer_language: "en" as const },
         }));
         const view = await open(page, "ru", 1440, { ...setup, roles });
