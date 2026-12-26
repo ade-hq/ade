@@ -1,3 +1,4 @@
+import { flush } from "solid-js";
 import { expect, test } from "vitest";
 import { CoreHarness } from "../ipc/fake/harness";
 import { fixtureWelcome } from "../ipc/fake/core";
@@ -514,6 +515,7 @@ test("an accepted unread dispatch names the agent and points to its existing res
   };
   try {
     setLanguage("en");
+    flush();
     expect(dispatchUnread(unread)).toBe(
       "Task assigned, but Worker will not read it on its own. In the agent’s tab, press ‘Restart the same session’ to start the task.",
     );
@@ -524,10 +526,12 @@ test("an accepted unread dispatch names the agent and points to its existing res
       "Check the agent’s tab before restarting.",
     );
     setLanguage("ru");
+    flush();
     expect(dispatchUnread(unread)).toBe(
       "Задача назначена, но агент Worker сам её не прочитает. Во вкладке агента нажмите „Перезапустить ту же сессию“, чтобы он начал задачу.",
     );
   } finally {
     setLanguage(previous);
+    flush();
   }
 });

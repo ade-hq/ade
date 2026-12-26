@@ -5,6 +5,7 @@ import { createInterface } from "node:readline";
 
 const args = process.argv.slice(2);
 if (process.env.ADE_CT5_VENDOR === "codex") {
+  const scenario = join(process.env.ADE_CT5_FIXTURE, "dispatch-codex-session");
   if (args[0] === "--version") {
     console.log("codex-cli 0.175.0");
     process.exit(0);
@@ -17,11 +18,12 @@ if (process.env.ADE_CT5_VENDOR === "codex") {
         ? { requiresOpenaiAuth: true, account: { type: "chatgpt", planType: "pro" } }
         : method === "account/rateLimits/read"
           ? { rateLimits: { limitId: "codex" } }
-          : {};
+          : method === "config/read" && fs.existsSync(scenario)
+            ? { config: { approval_policy: "on-request", approvals_reviewer: "user" } }
+            : {};
       console.log(JSON.stringify({ id, result }));
     }
   } else {
-    const scenario = join(process.env.ADE_CT5_FIXTURE, "dispatch-codex-session");
     if (fs.existsSync(scenario)) runDispatchCodex(scenario);
     console.log("Codex fixture");
     setInterval(() => {}, 30_000);
@@ -48,11 +50,6 @@ function runDispatchCodex(scenario) {
       payload: { id: session, model_provider: "openai" },
     }) + "\n" + row("task_started") + row("task_complete"));
   }
-  const report = spawnSync(process.env.ADE_CLI, ["--ade-hook", "codex_hook", "SessionStart"], {
-    input: JSON.stringify({ session_id: session, source: resumed ? "resume" : "startup" }),
-    encoding: "utf8",
-  });
-  if (report.error || report.status) process.exit(2);
   if (resumed && args.includes("--")) {
     fs.appendFileSync(rollout, row("task_started"));
     fs.writeFileSync(join(dirname(scenario), "dispatch-codex.brief"), args[args.indexOf("--") + 1]);
@@ -97,12 +94,19 @@ function runClaude() {
   fs.closeSync(fs.openSync(transcript, "a"));
   if (name !== "silent") {
     report("SessionStart", { source: args.includes("--resume") ? "resume" : "startup" });
-    if (name === "dispatch-in-turn") {
+    if (name === "dispatch-in-turn" || (!args.includes("--resume") && fs.existsSync(join(dir, name + ".active")))) {
       report("UserPromptSubmit", { prompt: "Read the brief", permission_mode: "default" });
     }
-    if (name === "dispatch-claude" && !args.includes("--resume")) {
+    if (["dispatch-claude", "dispatch-queued"].includes(name) && !args.includes("--resume")) {
       report("UserPromptSubmit", { prompt: "The previous turn", permission_mode: "default" });
+      fs.appendFileSync(transcript, JSON.stringify({
+        type: "assistant", sessionId, timestamp: new Date().toISOString(),
+        message: { id: "previous", model: "claude-sonnet-4-6", role: "assistant",
+          content: [{ type: "text", text: "The previous turn ended." }],
+          usage: { input_tokens: 1, output_tokens: 1 } },
+      }) + "\n");
       report("Stop", { stop_hook_active: false });
+      if (name === "dispatch-queued") report("Notification", { notification_type: "idle_prompt" });
     }
     if (args.includes("--")) {
       fs.writeFileSync(join(dir, name + ".brief"), option("--"));
