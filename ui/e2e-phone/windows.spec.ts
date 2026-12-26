@@ -142,6 +142,9 @@ test("a key pressed in the terminal of the waiting window is not swallowed in si
   const keys = terminals.locator("textarea.xterm-helper-textarea");
   const refusal = terminals.getByRole("alert");
 
+  await expect(
+    terminals.getByRole("button", { name: "New terminal" }),
+  ).toBeEnabled();
   await another(context);
   await waits(first);
   // Longer than a page keeps its terminal after any other lost connection.
