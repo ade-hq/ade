@@ -453,7 +453,7 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
   await projectPanel(labels.terminals);
   const limit = await until("the sandbox worker with a limit", () =>
     all(".project-terminal-actions button").find(
-      (button) => shown(button) && text(button).startsWith("Разработчик 2"),
+      (button) => shown(button) && text(button).startsWith("Worker 2"),
     ),
   );
   limit.click();
