@@ -104,6 +104,42 @@ async fn a_word_given_for_an_earlier_start_restarts_no_standing_agent() {
     none_started(&core, "a standing agent after an earlier word", "api_key");
 }
 
+/// The same for a word that is not older than the look at the standing agent: it was given for
+/// another start. The agent runs on until the client has answered for its own restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_word_given_for_another_start_restarts_no_standing_agent() {
+    for method in ["api_key", "claude.ai"] {
+        let (core, mut owner, pair) = team().await;
+        let role = Role::limited(&core, &mut owner, &pair, "one").await;
+        allow(&mut owner, &role, "ade", &["reset"], 0).await;
+        client_says(&pair.first, &format!("claude.ai>{method}"));
+        let since = now();
+        let anew = &crate::supervisor::duty::DUE_ANEW;
+        anew.lock().unwrap().push(pair.first.id.clone());
+        has_room(&core, &pair, &role, now() - 30 * MINUTE).await;
+        let started = wait("the second question, or the restart", || {
+            if core.launches.try_recv().is_ok() {
+                return Some(1);
+            }
+            let asked = asked_since(&pair.first.home, since).len();
+            (method == "api_key" && asked > 1).then_some(0)
+        })
+        .await;
+        let asked = asked_since(&pair.first.home, since);
+        eprintln!(
+            "ran: a word for another start, restart, then {method}: {started} started, \
+             asked {asked:?}"
+        );
+        assert_eq!(started, usize::from(method == "claude.ai"), "{method}");
+        if method == "api_key" {
+            held_back(&core, &mut owner, &pair, &role, "metered").await;
+            assert_eq!(ended(&core, &role, 1), None, "the agent runs on");
+            none_started(&core, "a standing agent, a word for another start", method);
+        }
+        assert_eq!(asked.len(), 2, "{method}");
+    }
+}
+
 /// Idle agents of the first account, and adehq starts again while the client says `method`.
 async fn a_new_core(keys: &[&str], method: &str) -> (Core, Pair, Vec<Role>) {
     let (mut core, mut owner, pair) = team().await;

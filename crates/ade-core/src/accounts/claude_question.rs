@@ -832,7 +832,13 @@ impl Service {
         let Some(turn) = turn.or_else(|| self.turn_before_start(row)) else {
             return Ok(Live::NoAnswer);
         };
-        Ok(self.live_status(row, cwd, turn))
+        let asked = now();
+        let live = self.live_status(row, cwd, turn);
+        // The core moves an agent by this question too, and its start then asks no second time.
+        Ok(match live {
+            Live::SignIn(_) => self.accounts.signed_in.note(row, cwd, live, asked),
+            silent => silent,
+        })
     }
 
     /// The folder once a client that ends soon has left it.
@@ -900,12 +906,14 @@ impl Service {
     }
 
     /// The client's word that lets a start that nobody pressed be made now, right before the spawn:
-    /// its last one about this account and folder names the plan, and is a few seconds old at the
-    /// most. `None` for a client that has no such question. `Err`: the client is asked again first.
+    /// its last one about this account and folder names the plan, came after the start was `due` and
+    /// is a few seconds old at the most. What it said for an earlier start is no word for this one.
+    /// `None` for a client that has no such question. `Err`: the client is asked again first.
     pub(crate) fn plan_told_lately(
         &self,
         row: &AccountRecord,
         cwd: &Path,
+        due: i64,
     ) -> std::result::Result<Option<Word>, ()> {
         if !matches!(
             row.account.client,
@@ -918,8 +926,10 @@ impl Service {
         let at = at
             + crate::supervisor::duty::aged(&row.account.id)
             + crate::supervisor::duty::later(&row.account.id);
+        #[cfg(test)]
+        let due = crate::supervisor::duty::due_anew(&row.account.id).unwrap_or(due);
         let told = self.accounts.signed_in.last(row, cwd).ok_or(())?;
-        let fresh = (0..=WORD_MS).contains(&(at - told.word.at));
+        let fresh = told.word.at > due && (0..=WORD_MS).contains(&(at - told.word.at));
         (fresh && super::moves::of_the_plan(row, told.live).is_ok())
             .then_some(Some(told.word))
             .ok_or(())

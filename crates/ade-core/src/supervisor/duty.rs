@@ -79,6 +79,9 @@ pub(crate) struct Duty {
     running: Mutex<()>,
     #[cfg(test)]
     watch_pause: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// How many passes have begun.
+    #[cfg(test)]
+    passes: std::sync::atomic::AtomicU64,
     /// The proved generations whose line is still on its way (recovery.md, going on with the
     /// work). They end with this instance, so nothing of this is saved.
     pub(super) going_on: Mutex<Vec<GoingOn>>,
@@ -98,6 +101,8 @@ impl Default for Duty {
             running: Mutex::new(()),
             #[cfg(test)]
             watch_pause: Mutex::default(),
+            #[cfg(test)]
+            passes: std::sync::atomic::AtomicU64::default(),
             going_on: Mutex::default(),
         }
     }
@@ -112,6 +117,12 @@ impl Duty {
     #[cfg(test)]
     pub(crate) fn try_writer(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
         self.running.try_lock().ok()
+    }
+
+    /// One pass runs at a time, so all but the last of them are over.
+    #[cfg(test)]
+    pub(crate) fn passes_begun(&self) -> u64 {
+        self.passes.load(Ordering::Acquire)
     }
 
     #[cfg(test)]
@@ -183,6 +194,8 @@ pub(crate) fn tick(service: &Arc<Service>) {
     let Some(store) = service.store_handle() else {
         return;
     };
+    #[cfg(test)]
+    service.recovery.passes.fetch_add(1, Ordering::AcqRel);
     service
         .recovery
         .taken
@@ -1587,6 +1600,19 @@ pub(crate) fn later(account: &str) -> i64 {
     found.map_or(0, |found| later.remove(found).1)
 }
 
+/// Test builds only. The accounts whose next start is judged once as one that has become due only
+/// now, so that every word of the client so far was given for an earlier one.
+#[cfg(test)]
+pub(crate) static DUE_ANEW: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub(crate) fn due_anew(account: &str) -> Option<i64> {
+    let mut anew = DUE_ANEW.lock().expect("starts due anew poisoned");
+    let found = anew.iter().position(|one| one == account)?;
+    anew.remove(found);
+    Some(now())
+}
+
 /// Test builds only. A start that nobody pressed, as it was admitted.
 #[cfg(test)]
 #[derive(Clone, Debug)]
@@ -1598,6 +1624,8 @@ pub(crate) struct Admitted {
     pub(crate) by_time: bool,
     /// It was judged as a start by such a time. That is no word about a question.
     pub(crate) judged_by_time: bool,
+    /// When the start became due.
+    pub(crate) due: i64,
     /// When the client was asked who is signed in and when it answered, for this account and folder.
     pub(crate) word: Option<crate::accounts::Word>,
 }
@@ -1610,7 +1638,7 @@ pub(crate) static ADMITTED: Mutex<Vec<Admitted>> = Mutex::new(Vec::new());
 pub(crate) fn note_admitted(
     account: &str,
     row: &crate::store::TerminalRecord,
-    word: Option<crate::accounts::Word>,
+    (due, word): (i64, Option<crate::accounts::Word>),
 ) {
     let started = Admitted {
         account: account.to_owned(),
@@ -1618,6 +1646,7 @@ pub(crate) fn note_admitted(
         at: now(),
         by_time: false,
         judged_by_time: false,
+        due,
         word,
     };
     ADMITTED

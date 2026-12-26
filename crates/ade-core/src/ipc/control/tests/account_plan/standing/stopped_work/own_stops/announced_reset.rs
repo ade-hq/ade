@@ -1430,19 +1430,35 @@ async fn a_new_core_waits_for_the_answer_of_a_silent_client() {
 /// wake the recovery for one more try where the agent is, before the announced time: that one runs
 /// while the client still fails, and is over before the client works.
 async fn works_after_the_failed_tries(core: &Core) {
-    tries_are_over(core).await;
-    works_again(core);
+    once_the_tries_are_over(core, || works_again(core)).await;
 }
 
 /// The recovery has looked, and no try of it runs.
 async fn tries_are_over(core: &Core) {
-    two_looks(core).await;
+    once_the_tries_are_over(core, || {}).await;
+}
+
+/// The same, and `change` is made while no try can begin: a try that has asked the client already is
+/// not seen in the store before its start is admitted, and its process would come after the change.
+async fn once_the_tries_are_over(core: &Core, change: impl FnOnce()) {
+    let service = core.service();
+    let recovery = &service.recovery;
     let running = "recovery_episodes WHERE state IN ('starting', 'verifying', 'watching')";
-    wait("the end of the tries", || {
-        (counted_rows(core, running) == 0).then_some(())
+    for _ in 0..2 {
+        // The first of the two passes began after this moment, and it is over.
+        let begun = recovery.passes_begun();
+        wait("a whole pass of the recovery with no try left", || {
+            let passed = recovery.passes_begun() >= begun + 2;
+            (passed && counted_rows(core, running) == 0).then_some(())
+        })
+        .await;
+    }
+    let _writer = wait("a moment without a try", || {
+        let writer = recovery.try_writer()?;
+        (counted_rows(core, running) == 0).then_some(writer)
     })
     .await;
-    two_looks(core).await;
+    change();
 }
 
 /// The starts that nobody pressed on the accounts of this core.
@@ -1454,7 +1470,7 @@ fn admitted(core: &Core) -> Vec<crate::supervisor::duty::Admitted> {
 
 /// The starts admitted since there were `before` of them all rest on the announced time: each went
 /// on by the reset of its own account, or was judged as a try by the time. And each has the client's
-/// word, given for it a few seconds ago at the most.
+/// word, given after it became due and a few seconds ago at the most.
 #[track_caller]
 fn all_rest_on_the_time(core: &Core, before: usize) {
     let made = admitted(core).split_off(before);
@@ -1462,12 +1478,12 @@ fn all_rest_on_the_time(core: &Core, before: usize) {
         made.iter().all(|one| one.by_time || one.judged_by_time),
         "{made:?}"
     );
-    let told = |word: crate::accounts::Word, at| word.asked <= word.at && at - word.at <= 5_000;
-    assert!(
-        made.iter()
-            .all(|one| one.word.is_some_and(|word| told(word, one.at))),
-        "{made:?}"
-    );
+    let told = |one: &crate::supervisor::duty::Admitted| {
+        one.word.is_some_and(|word| {
+            word.asked <= word.at && word.at > one.due && one.at - word.at <= 5_000
+        })
+    };
+    assert!(made.iter().all(told), "{made:?}");
 }
 
 /// The tries on the second account are spent, and the first is never asked in this way.
@@ -1797,8 +1813,9 @@ fn tells(core: &Core, what: &str) {
                 )
             });
         eprintln!(
-            "ran: {what} start at {} on {} in {}, by its reset: {}, {word}",
+            "ran: {what} start at {}, due {} ms before it, on {} in {}, by its reset: {}, {word}",
             one.at,
+            one.at - one.due,
             one.account,
             one.folder.display(),
             one.by_time

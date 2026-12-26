@@ -143,6 +143,8 @@ pub(in crate::pty::lifecycle) struct Admission {
     /// The account that was left gave no answer who is signed in: this launch is not one that began
     /// after its reset was proven, so it does not use up that account's own try.
     left_silent: bool,
+    /// When this attempt began: only what the client said after it lets the agent start.
+    due: i64,
     /// The start was judged as one that rests on an announced time. That says nothing of a question.
     #[cfg(test)]
     judged_by_time: bool,
@@ -251,8 +253,9 @@ struct RouteAnswer {
 
 /// What Claude Code said in this attempt: the choice of another account is made again after every
 /// question, and one try asks each account once.
-#[derive(Default)]
 struct Timed {
+    /// When the attempt began, before each of its questions.
+    due: i64,
     answers: std::collections::BTreeMap<(String, bool), (i64, Told)>,
     /// The account that was left gave no answer, so it is left out of this look.
     left_silent: bool,
@@ -492,7 +495,7 @@ impl Admission {
         // A launch can wait long behind its locks, and the client's word holds for a few seconds.
         let account = store.account(&self.account_id).map_err(store_failure)?;
         let account = account.ok_or_else(|| refused("account"))?;
-        let word = service.require_plan_word(&account, row.cwd_canonical.as_path())?;
+        let word = service.require_plan_word(&account, row.cwd_canonical.as_path(), self.due)?;
         #[cfg(not(test))]
         let _ = word;
         store
@@ -551,6 +554,7 @@ impl Admission {
                 at,
                 by_time: self.by_time,
                 judged_by_time: self.judged_by_time,
+                due: self.due,
                 word,
             });
         episode.state = EpisodeState::Starting;
@@ -785,7 +789,11 @@ impl Manager {
         seen: &mut Option<i64>,
     ) -> Result<Attempt> {
         let mut heard = Heard::default();
-        let mut timed = Timed::default();
+        let mut timed = Timed {
+            due: now(),
+            answers: std::collections::BTreeMap::new(),
+            left_silent: false,
+        };
         loop {
             let attempt = self.recover_role_once(
                 service,
@@ -1261,6 +1269,7 @@ impl Manager {
             undated,
             by_time,
             left_silent,
+            due: timed.due,
             #[cfg(test)]
             judged_by_time: heard.route.as_ref().is_some_and(|answer| answer.on_time),
         });
@@ -1556,6 +1565,7 @@ impl Manager {
                 undated: false,
                 by_time: proven,
                 left_silent: timed.left_silent,
+                due: timed.due,
                 #[cfg(test)]
                 judged_by_time: on_time,
             };
@@ -1592,6 +1602,7 @@ impl Manager {
                             generation: exact.row.generation,
                             source: handovers::ManagedSource::Ended,
                             pick,
+                            due: timed.due,
                             recovery: Some(Admission {
                                 episode: episode.clone(),
                                 op_id: op_id.into(),
@@ -1604,6 +1615,7 @@ impl Manager {
                                 undated: false,
                                 by_time: proven,
                                 left_silent: timed.left_silent,
+                                due: timed.due,
                                 #[cfg(test)]
                                 judged_by_time: on_time,
                             }),

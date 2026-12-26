@@ -313,6 +313,8 @@ struct Flow<'a> {
     source_stop: Option<crate::wire::accounts::AccountGateStop>,
     _replacing: Option<crate::pty::Replacing>,
     row: HandoverRecord,
+    /// When it became due, for one that nobody pressed.
+    due: i64,
 }
 
 pub(super) struct ManagedHandover<'a> {
@@ -320,6 +322,8 @@ pub(super) struct ManagedHandover<'a> {
     pub generation: u64,
     pub source: ManagedSource,
     pub pick: Arc<managed_plan::Pick>,
+    /// When it became due: only what the client said after it lets the new agent start.
+    pub due: i64,
     pub recovery: Option<roles::recovery::Admission>,
     pub recovery_receipt: Option<&'a Receipt>,
     pub recovery_op_id: Option<&'a str>,
@@ -558,6 +562,7 @@ impl Manager {
                 source_stop,
                 _replacing: None,
                 row,
+                due: args.due,
             };
             let decision = (flow.pick.as_ref())
                 .and_then(|pick| pick.admitted(Some(&flow.row.id), args.generation + 1));
@@ -852,6 +857,7 @@ impl Manager {
                 source_stop: None,
                 _replacing: None,
                 row,
+                due: now(),
             };
             flow.publish(&db)?;
             if pack_paths
@@ -963,6 +969,7 @@ impl Manager {
                 source_stop: None,
                 _replacing: None,
                 row,
+                due: now(),
             };
             flow.publish(&db)?;
             flow
@@ -1495,7 +1502,7 @@ impl Flow<'_> {
                 let terminal = super::terminal(&db, &self.row.terminal_id)?;
                 (account.ok_or_else(stale)?, terminal.cwd_canonical)
             };
-            self.service.renew_plan_word(&account, cwd.as_path())?;
+            (self.service).renew_plan_word(&account, cwd.as_path(), self.due)?;
         }
         let project = self.project.clone();
         let operations = self.operations.clone();
@@ -1597,7 +1604,7 @@ impl Flow<'_> {
             launch.account_pick = Some(pick.clone());
         }
         launch.sandbox = sandbox;
-        launch.by_word = self.unattended();
+        launch.by_word = self.unattended().then_some(self.due);
         launch.handover = Some(self.row.clone());
         launch.recovery = self.recovery.take();
         launch.task_cause = crate::wire::tasks::TaskEventDataCause::Handover;

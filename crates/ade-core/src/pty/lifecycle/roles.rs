@@ -96,9 +96,10 @@ pub(super) struct RoleLaunch {
     /// the spawn is committed: an owner's edit during the launch planning
     /// refuses it (accounts.md 5.3).
     pub(super) non_metered: bool,
-    /// Nobody pressed for it: right before the spawn the client must just have said that the plan
-    /// pays (accounts.md 5.3). A recovery asks this in its admission.
-    pub(super) by_word: bool,
+    /// Nobody pressed for it, and it became due then: right before the spawn the client must just
+    /// have said, after that, that the plan pays (accounts.md 5.3). A recovery asks this in its
+    /// admission.
+    pub(super) by_word: Option<i64>,
     pub(super) handover: Option<crate::store::HandoverRecord>,
     /// Keep the saved model and effort until the moved session is verified.
     pub(super) move_preferences: Option<(Option<String>, Option<String>)>,
@@ -1743,6 +1744,19 @@ impl Manager {
         args: &RelaunchArgs,
         approval_id: Option<&str>,
     ) -> Result<JsonObject> {
+        self.relaunch_due(service, store, receipt, args, (approval_id, None))
+    }
+
+    /// `relaunch_role`, with the moment at which a restart that nobody pressed became due: only what
+    /// the client said after it lets the agent start (accounts.md 5.3).
+    pub(crate) fn relaunch_due(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        receipt: &Receipt,
+        args: &RelaunchArgs,
+        (approval_id, due): (Option<&str>, Option<i64>),
+    ) -> Result<JsonObject> {
         // recovery.md: an integrated duty's recovery request goes through the
         // recovery admission of the role's open episode, never this relaunch.
         if let Some(revision) = args.recovery_revision {
@@ -1770,6 +1784,7 @@ impl Manager {
         }
         // Nobody pressed: the core restarts a role that stands after its limit has reset.
         let core = by_core(&receipt.request.principal);
+        let due = due.unwrap_or_else(now);
         let (project, prepare) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
@@ -2169,7 +2184,7 @@ impl Manager {
                         let record = store.account(&account.account_id).map_err(store_failure)?;
                         let record = record.ok_or_else(|| not_resumable("missing_account"))?;
                         let cwd = launch.row.cwd_canonical.as_path();
-                        service.require_plan_word(&record, cwd)?;
+                        service.require_plan_word(&record, cwd, due)?;
                     }
                     if let Some(approval) = &launch.approval {
                         approval.recheck(service, store, &launch.role, &launch.row)?;
@@ -2191,14 +2206,14 @@ impl Manager {
             }
             #[cfg(test)]
             self.pass_gate(&session.id);
-            launch.by_word = core;
+            launch.by_word = core.then_some(due);
             if core && let Some(account) = &launch.account {
                 let record = {
                     let store = store.lock().expect("store poisoned");
                     store.account(&account.account_id).map_err(store_failure)?
                 };
                 let record = record.ok_or_else(|| not_resumable("missing_account"))?;
-                service.renew_plan_word(&record, launch.row.cwd_canonical.as_path())?;
+                service.renew_plan_word(&record, launch.row.cwd_canonical.as_path(), due)?;
             }
             let turn = repository_turn(service, store, &project)?;
             {
@@ -2730,10 +2745,11 @@ impl Manager {
                     return Err(not_found("account", &account.account_id));
                 };
                 service.require_account_home(&record)?;
-                if by_word && recovery.is_none() {
-                    let word = service.require_plan_word(&record, row.cwd_canonical.as_path())?;
+                if let Some(due) = by_word.filter(|_| recovery.is_none()) {
+                    let cwd = row.cwd_canonical.as_path();
+                    let word = service.require_plan_word(&record, cwd, due)?;
                     #[cfg(test)]
-                    crate::supervisor::duty::note_admitted(&record.account.id, &row, word);
+                    crate::supervisor::duty::note_admitted(&record.account.id, &row, (due, word));
                     #[cfg(not(test))]
                     let _ = word;
                 }
@@ -3796,7 +3812,7 @@ pub(super) fn plan_start(
         asked: options.asked,
         rollback: false,
         non_metered: false,
-        by_word: false,
+        by_word: None,
         handover: None,
         move_preferences: None,
         recovery: None,

@@ -8,6 +8,14 @@ use crate::ipc::control::tests::account_plan::standing::signed_outside::{
 /// A worker that comes to the project's share of the first account. The second has room, is never
 /// asked for its limits, and its client says `method` from the time that the plan has it.
 async fn at_its_bound(method: &str) -> (Core, Pair, Worker) {
+    at_its_bound_after(method, |_, _, _| {}).await
+}
+
+/// The same, and `before` it comes to the share.
+async fn at_its_bound_after(
+    method: &str,
+    before: impl FnOnce(&Core, &Pair, &Worker),
+) -> (Core, Pair, Worker) {
     let core = recovering();
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
@@ -23,6 +31,7 @@ async fn at_its_bound(method: &str) -> (Core, Pair, Worker) {
         pair.first.reading(&core, 60, far_reset());
         pair.second.reading(&core, 20, far_reset());
     });
+    before(&core, &pair, &worker);
     let share = [(&pair.first, Some(50)), (&pair.second, None)];
     plan(&core, &pair.project, &share, &[], true);
     check_gates(&core, &pair.project);
@@ -54,9 +63,12 @@ async fn no_word_about_the_plan_outlives_a_key_for_a_start_by_the_time() {
                 let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
                 never_asked_by(&core, &pair.first, way);
                 never_asked_by(&core, &pair.second, way);
-                works_after_the_failed_tries(&core).await;
-                named_the_plan_before(&core, &pair.second, &worker.terminal);
-                client_says(&pair.second, "api_key");
+                once_the_tries_are_over(&core, || {
+                    works_again(&core);
+                    named_the_plan_before(&core, &pair.second, &worker.terminal);
+                    client_says(&pair.second, "api_key");
+                })
+                .await;
                 (core, pair, worker, reset)
             } else {
                 waiting_in_a_new_core(way).await
@@ -100,8 +112,11 @@ async fn a_try_woken_before_the_announced_reset_starts_no_key_that_only_the_clie
         for method in ["api_key", "silent", "claude.ai"] {
             let (core, pair, _worker, reset, _) = tries_spent_on_the_second_account().await;
             never_asked_by(&core, &pair.second, way);
-            works_after_the_failed_tries(&core).await;
-            client_says(&pair.second, method);
+            once_the_tries_are_over(&core, || {
+                works_again(&core);
+                client_says(&pair.second, method);
+            })
+            .await;
             under_lock(&core, || looks_again(&core));
             let mut started = wait("the question of this try, or its start", || {
                 if let Ok(launch) = core.launches.try_recv() {
@@ -163,6 +178,51 @@ async fn a_move_starts_no_key_that_only_the_client_knows() {
     assert_eq!(all, [("api_key", 0), ("silent", 0)]);
 }
 
+/// Event: the client has named the plan for one start, and a second one becomes due a moment later,
+/// when a key pays. The word is still new, and it was given for another start: neither a move nor a
+/// handover goes by it. The client is asked for this start, and by the plan that it names now the
+/// agent goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_word_given_for_another_start_moves_no_agent() {
+    let mut all = Vec::new();
+    let mut expected = Vec::new();
+    // How often such a start asks for itself while it is judged.
+    for (road, own) in [("move", 1), ("handover", 2)] {
+        for method in ["api_key", "claude.ai"] {
+            let says = format!("{}{method}", "claude.ai>".repeat(own));
+            let (core, pair, worker) = at_its_bound_after(&says, |core, pair, worker| {
+                if road == "handover" {
+                    takes_the_session(core, pair, worker);
+                }
+                let anew = &crate::supervisor::duty::DUE_ANEW;
+                anew.lock().unwrap().push(pair.second.id.clone());
+            })
+            .await;
+            let started = wait("the end of the move, or its start", || {
+                if core.launches.try_recv().is_ok() {
+                    return Some(1);
+                }
+                (!worker.work.told(&core).is_empty()).then_some(0)
+            })
+            .await;
+            let asked = questions(&pair.second);
+            eprintln!(
+                "ran: a word for another start, {road}, then {method}: {started} started, \
+                 asked {asked}"
+            );
+            all.push((road, method, started));
+            expected.push((road, method, usize::from(method == "claude.ai")));
+            if started == 0 {
+                one_more_look(&core).await;
+                two_looks(&core).await;
+                none_started(&core, "after a word for another start", method);
+            }
+            assert!(asked > own, "{road}, {method}: asked {asked}");
+        }
+    }
+    assert_eq!(all, expected);
+}
+
 /// The same with the plan's own sign-in: the agent goes on there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_move_goes_by_the_plan_that_the_client_names_now() {
@@ -217,9 +277,12 @@ async fn a_judgement_made_again_asks_each_client_again() {
         let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
         never_asked_by(&core, &pair.first, way);
         never_asked_by(&core, &pair.second, way);
-        works_after_the_failed_tries(&core).await;
-        client_says(&pair.first, "api_key");
-        client_says(&pair.second, "api_key");
+        once_the_tries_are_over(&core, || {
+            works_again(&core);
+            client_says(&pair.first, "api_key");
+            client_says(&pair.second, "api_key");
+        })
+        .await;
         let role = worker.started["role"]["id"].as_str().unwrap();
         let gate = core.service().pty.park_attempt_of(role);
         reset_comes(&core, reset);

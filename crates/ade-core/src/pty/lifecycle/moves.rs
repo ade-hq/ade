@@ -577,6 +577,8 @@ impl Manager {
         generation: u64,
         boundary: ManagedBoundary,
     ) -> Result<bool> {
+        // Before every question of this move.
+        let due = now();
         let (row, role, adapter, source, plan, session) = {
             let db = store.lock().expect("store poisoned");
             let row = terminal(&db, terminal_id)?;
@@ -758,6 +760,7 @@ impl Manager {
                         generation,
                         source: handover_source,
                         pick: pick.clone(),
+                        due,
                         recovery: None,
                         recovery_receipt: None,
                         recovery_op_id: None,
@@ -899,6 +902,7 @@ impl Manager {
                 automatic: None,
                 plan_pick: Some(pick),
                 billing_shown: false,
+                due,
                 codex_rights: CodexRights::default(),
             };
             drop(db);
@@ -1136,6 +1140,8 @@ impl Manager {
         manual: Option<(&Receipt, &MoveArgs)>,
         automatic: Option<(PromptKey, Apart)>,
     ) -> Result<JsonObject> {
+        // Before every question of this move.
+        let due = now();
         let (automatic, apart) = automatic.unzip();
         // Without a checked account such an agent stays: it may go on by itself after the reset.
         let stays = automatic.is_some_and(|prompt| prompt.may_wait);
@@ -1442,6 +1448,7 @@ impl Manager {
                                         automatic.ok_or_else(internal)?,
                                     ),
                                     pick: Arc::new(pick),
+                                    due,
                                     recovery: None,
                                     recovery_receipt: None,
                                     recovery_op_id: None,
@@ -1887,6 +1894,7 @@ impl Manager {
             automatic,
             plan_pick,
             billing_shown,
+            due,
             codex_rights: CodexRights::default(),
         };
         // The generation's watcher is a task of the core's runtime, so the
@@ -2009,6 +2017,9 @@ struct Run {
     plan_pick: Option<Arc<managed_plan::Pick>>,
     /// The person was shown that the subscription pays, so the target starts only while it does.
     billing_shown: bool,
+    /// When the move, or its present try, became due: what the client of the target said before that
+    /// lets no move start that nobody pressed.
+    due: i64,
     codex_rights: CodexRights,
 }
 
@@ -2550,7 +2561,7 @@ impl Run {
         for _ in 1..WORD_TRIES {
             self.renew_word()?;
             match self.launch(&account, false) {
-                Err(Exit::Failed(refusal)) if word_aged(&refusal) => {}
+                Err(Exit::Failed(refusal)) if word_aged(&refusal) => self.due = now(),
                 other => return other,
             }
         }
@@ -2572,7 +2583,7 @@ impl Run {
             (row.ok_or(Exit::Failed(internal()))?, terminal.cwd_canonical)
         };
         (self.service)
-            .renew_plan_word(&row, cwd.as_path())
+            .renew_plan_word(&row, cwd.as_path(), self.due)
             .map_err(Exit::Failed)
     }
 
@@ -2715,7 +2726,7 @@ impl Run {
         launch.rollback = rollback;
         launch.gated = gated;
         launch.non_metered = !rollback;
-        launch.by_word = !rollback && !launch.by_person;
+        launch.by_word = (!rollback && !launch.by_person).then_some(self.due);
         launch.move_preferences = saved_preferences;
         launch.account_pick = plan_pick.cloned();
         launch.sandbox = source_sandbox;

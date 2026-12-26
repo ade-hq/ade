@@ -558,24 +558,26 @@ impl Service {
             .map_err(|why| not_of_the_plan(row, why))
     }
 
-    /// Before a start that nobody pressed takes its locks: a client whose word is too old for it by
-    /// now is asked again. Called with no store lock held.
-    pub(crate) fn renew_plan_word(&self, row: &AccountRecord, cwd: &Path) -> Result<()> {
-        if self.plan_told_lately(row, cwd).is_ok() {
+    /// Before a start that nobody pressed takes its locks: a client that has said nothing since the
+    /// start was `due`, or whose word is too old for it by now, is asked. Called with no store lock
+    /// held.
+    pub(crate) fn renew_plan_word(&self, row: &AccountRecord, cwd: &Path, due: i64) -> Result<()> {
+        if self.plan_told_lately(row, cwd, due).is_ok() {
             return Ok(());
         }
         self.plan_pays_now(row, cwd)
             .map_err(|why| not_of_the_plan(row, why))
     }
 
-    /// Right before the spawn, under its locks: the start is refused unless the client has just said
-    /// that the plan pays. The caller then asks again.
+    /// Right before the spawn, under its locks: the start is refused unless the client has just said,
+    /// after the start was `due`, that the plan pays. The caller then asks again.
     pub(crate) fn require_plan_word(
         &self,
         row: &AccountRecord,
         cwd: &Path,
+        due: i64,
     ) -> Result<Option<Word>> {
-        self.plan_told_lately(row, cwd).map_err(|()| {
+        self.plan_told_lately(row, cwd, due).map_err(|()| {
             error(
                 ErrorCode::Conflict,
                 "The client has to say again who is signed in",

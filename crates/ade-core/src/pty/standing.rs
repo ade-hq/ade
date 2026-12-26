@@ -241,6 +241,7 @@ impl Manager {
             let mut told = self.tell(service, store, role, reset, None)?;
             if matches!(told, Told::AsksFirst) {
                 // Asked under no lock. The line waits for the answer, and the agent runs on.
+                let due = now();
                 let pays = self.plan_pays_now(service, store, role)?;
                 if matches!(pays, Err((true, _))) {
                     self.with_standing(role, |one| {
@@ -248,7 +249,7 @@ impl Manager {
                     });
                     service.trace("recovery.standing_line_unanswered");
                 }
-                told = self.tell(service, store, role, reset, Some(pays))?;
+                told = self.tell(service, store, role, reset, Some((due, pays)))?;
             }
             let outcome = match told {
                 Told::Decided(outcome) => Some(outcome),
@@ -304,6 +305,7 @@ impl Manager {
         reading: Option<&AccountLimitReading>,
         untold: bool,
     ) -> Result<bool> {
+        // Before the question that belongs to this start.
         let at = now();
         let (stood, refused) = self.with_standing(role, |one| {
             let waits = one.retry_at.is_some_and(|retry_at| at < retry_at);
@@ -364,7 +366,7 @@ impl Manager {
                     _ => Obstacle::Refused,
                 }
             }
-            (None, Ok(())) => match self.press(service, store, role) {
+            (None, Ok(())) => match self.press(service, store, role, at) {
                 Ok(()) => {
                     service.trace("recovery.standing_restart");
                     return Ok(false);
@@ -421,8 +423,14 @@ impl Manager {
         Ok(service.plan_pays_now(&record, cwd.as_path()))
     }
 
-    /// The restart of `agent.relaunch` with `go_on`, asked for by the core.
-    fn press(&self, service: &Arc<Service>, store: &SharedStore, role: &AtLimit) -> Result<()> {
+    /// The restart of `agent.relaunch` with `go_on`, asked for by the core, which was `due` then.
+    fn press(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        role: &AtLimit,
+        due: i64,
+    ) -> Result<()> {
         let (role_id, project_id) = {
             let store = store.lock().expect("store poisoned");
             let adapter = store
@@ -485,7 +493,7 @@ impl Manager {
             },
         };
         self.with_standing(role, |one| one.restarting = true);
-        let restarted = self.relaunch_role(service, store, &receipt, &args, None);
+        let restarted = self.relaunch_due(service, store, &receipt, &args, (None, Some(due)));
         self.with_standing(role, |one| one.restarting = false);
         restarted.map(drop)
     }
@@ -649,7 +657,7 @@ impl Manager {
         store: &SharedStore,
         role: &AtLimit,
         (resets_at, stands_at): (i64, i64),
-        pays: Option<PlanPays>,
+        pays: Option<(i64, PlanPays)>,
     ) -> Result<Told> {
         let offline = || conflict("managed_dialogue_offline");
         let session = self.get(&role.terminal).ok_or_else(offline)?;
@@ -710,16 +718,19 @@ impl Manager {
         let kept = kept.or(untold.then_some("account"));
         // What the client says decides once nothing else keeps the line.
         let unpaid = match (kept, pays) {
-            (Some(_), _) | (None, Some(Ok(()))) => None,
-            (None, Some(Err((passes, _)))) => Some(passes),
+            (Some(_), _) | (None, Some((_, Ok(())))) => None,
+            (None, Some((_, Err((passes, _))))) => Some(passes),
             (None, None) => return Ok(Told::AsksFirst),
         };
         // The locks were taken long after the client's word: the next look asks again.
-        if kept.is_none() && unpaid.is_none() {
+        if let (None, None, Some((due, _))) = (kept, unpaid, pays) {
             let account = guard.account(&role.account).map_err(store_failure)?;
             let account = account.ok_or_else(|| not_found("account", &role.account))?;
             let cwd = terminal_row(&guard, &role.terminal)?.cwd_canonical;
-            if service.plan_told_lately(&account, cwd.as_path()).is_err() {
+            if service
+                .plan_told_lately(&account, cwd.as_path(), due)
+                .is_err()
+            {
                 return Ok(Told::Undecided);
             }
         }
