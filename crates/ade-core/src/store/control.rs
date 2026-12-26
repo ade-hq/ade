@@ -7,7 +7,7 @@ use super::{
 use crate::{
     supervisor::timestamp,
     wire::{
-        accounts::AccountKind,
+        accounts::{AccountKind, Payer},
         control::{
             ControlConsent, ControlOverage, ControlRole, ControlSession, ControlSet,
             SessionOpenArgs,
@@ -188,7 +188,7 @@ impl Store {
         &self,
         project: &str,
     ) -> Result<Vec<ControlConsent>, StoreError> {
-        read_many(
+        let mut consents = read_many(
             &self.connection,
             "SELECT c.account_id, c.overage, c.consented_at,
                     (a.kind = ?2 AND a.overage = c.overage AND a.removed_at IS NULL) AS in_force
@@ -203,7 +203,13 @@ impl Store {
                     in_force: row.get("in_force")?,
                 })
             },
-        )
+        )?;
+        // The overage of a plan says nothing of an account that its client pays for by a key.
+        for consent in consents.iter_mut().filter(|consent| consent.in_force) {
+            consent.in_force = (self.account(&consent.account_id)?)
+                .is_some_and(|row| row.account.payer() != Payer::Key);
+        }
+        Ok(consents)
     }
 
     pub(crate) fn set_control_consent(

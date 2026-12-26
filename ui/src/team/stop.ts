@@ -90,6 +90,7 @@ export function stopWords(
   const words = strings.team.stop;
   if (!why) return words.unknown;
   const until = why.until ? strings.team.at(why.until) : null;
+  if (why.try_failed) return words.tryFailed;
   switch (why.reason) {
     case "turn_ended": {
       if (!silent(why)) return words.turnEnded;

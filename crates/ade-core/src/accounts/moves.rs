@@ -12,6 +12,7 @@ use serde_json::json;
 use super::{
     Result,
     claude_question::{Live, Start},
+    gate::Gates,
     get, invalid,
     launch::plain_home,
 };
@@ -21,9 +22,8 @@ use crate::{
     supervisor::{Service, now},
     wire::{
         accounts::{
-            AccountClient, AccountKind, AccountLimitReading, AccountOverage, AccountSignIn,
-            HomeLocation, HomeState, LimitSource, LimitVerdict, MoveSkipReason, SignInState,
-            parse_limit_timestamp,
+            AccountClient, AccountLimitReading, AccountSignIn, HomeLocation, HomeState,
+            LimitSource, LimitVerdict, MoveSkipReason, SignInState, parse_limit_timestamp,
         },
         agents::RolePermission,
         common::ErrorCode,
@@ -145,14 +145,10 @@ fn metered(account: &str, confirm_spend: bool) -> crate::wire::common::Error<Err
     )
 }
 
-/// The owner's word on the account, and the client's: a sign-in with a key is paid by use whatever
-/// the owner said, and ADE does not know the cost of an account that the plan may not choose by
-/// itself or what is left, whatever kind it was stored with.
+/// The owner's word on the account, and the client's: ADE does not know the cost of one that the
+/// plan may not choose by itself or what is left, whatever kind the account was stored with.
 fn non_metered(row: &AccountRecord) -> bool {
-    row.account.kind == AccountKind::Subscription
-        && row.account.overage == AccountOverage::None
-        && !row.account.signed_in_by_key()
-        && row.account.client.definition().capabilities.plan_may_choose
+    !row.account.is_metered() && row.account.client.definition().capabilities.plan_may_choose
 }
 
 /// The refusal of a move's target that is not a subscription without
@@ -341,6 +337,10 @@ impl Service {
                 Live::SignIn(live)
                     if live.state == SignInState::SignedIn
                         && live.method.as_deref() == Some("claude.ai") => {}
+                // A plan pays, and adehq cannot tell whose.
+                Live::SignIn(live) if live.method.as_deref() == Some("oauth_token") => {
+                    return Err(skipped(id, MoveSkipReason::BillingRouteUnknown));
+                }
                 Live::SignIn(_) => return Err(metered(id, request.confirm_spend)),
                 Live::Nobody => return Err(skipped(id, MoveSkipReason::SignedOut)),
                 Live::NoAnswer => {
@@ -407,7 +407,7 @@ impl Service {
         if asks == Asks::Nothing {
             self.plan_start_gates(id, request.project)?;
         } else {
-            self.check_start_gates(id, request.project)?;
+            self.check_start_gates(id, request.project, Gates::Strict)?;
         }
         Ok(row)
     }
@@ -538,6 +538,17 @@ impl Service {
         self.route(row, cwd, billing, Start::Again)
     }
 
+    /// `recovery_route` for a start that rests on an announced time alone: the client is asked who
+    /// is signed in right before it.
+    pub(crate) fn time_route(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        billing: BillingCheck<'_>,
+    ) -> std::result::Result<(), (bool, &'static str)> {
+        self.route(row, cwd, billing, Start::ByTime)
+    }
+
     fn route(
         &self,
         row: &AccountRecord,
@@ -550,8 +561,16 @@ impl Service {
             AccountClient::ClaudeCode => match self.live_claude_sign_in(row, cwd, start) {
                 Ok(Live::SignIn(live)) => Some((live, "claude.ai")),
                 Ok(Live::Nobody) => return Err((false, "sign_in")),
-                // No answer from the client: ask again at the next check.
-                Ok(Live::NoAnswer) | Err(_) => return Err((true, "sign_in_check")),
+                Ok(Live::NoAnswer) | Err(_) => {
+                    // A program that is not there gives no answer either, and no later check
+                    // brings one: a launch would be refused for good, and so is this.
+                    return Err(if self.claude_missing() {
+                        (false, "client_not_installed")
+                    } else {
+                        // No answer from the client: ask again at the next check.
+                        (true, "sign_in_check")
+                    });
+                }
             },
             AccountClient::Codex => Some((
                 super::codex::sign_in_at(

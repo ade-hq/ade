@@ -42,6 +42,8 @@ use service_helpers::Core;
 mod accept;
 #[path = "pty_socket_tests.rs"]
 mod pty_socket;
+#[path = "timer_tests.rs"]
+mod timer;
 
 const BOUND: Duration = Duration::from_secs(5);
 

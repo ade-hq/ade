@@ -20,6 +20,7 @@ pub(super) mod roles_approval;
 use roles_approval::{LaunchApproval, resume_source};
 
 use crate::{
+    accounts::gate::{self, Gates},
     agents::{
         antigravity, codex::resume_rights::ResumeRights, continuation, opencode::server::Refusal,
         refused::Refused, role_profile::check_permission, standing::Line,
@@ -86,6 +87,8 @@ pub(super) struct RoleLaunch {
     replaces_running: bool,
     /// The start checks the ceiling and the share again before the spawn.
     pub(super) gated: bool,
+    /// Somebody asked for it (`LaunchOptions::asked`).
+    asked: bool,
     /// A move's rollback resumes the binding the move began with, which the
     /// role's current one may no longer be.
     pub(super) rollback: bool,
@@ -208,6 +211,12 @@ pub(super) struct LaunchOptions<'a> {
     /// A start passes the gates of accounts.md 4.4. The rollback of a move
     /// returns to the account it left, so it does not.
     pub(super) gated: bool,
+    /// The admission of a recovery has judged those gates on the account's record as it stands
+    /// after an announced reset, which the stored reading cannot show: planning does not ask them.
+    pub(super) gates_judged: bool,
+    /// Somebody asked for this start, so it passes the gates as `gate::asked_checks` judges them.
+    /// What adehq starts by itself passes them strictly.
+    pub(super) asked: bool,
     /// What Codex said a resume of this role goes on with, read before the source of a move was
     /// stopped. Without it the plan step asks.
     pub(super) codex_rights: Option<&'a ResumeRights>,
@@ -968,6 +977,11 @@ impl Manager {
         {
             return Err(invalid("/args/by_plan"));
         }
+        let gates = if by_core(&receipt.request.principal) {
+            Gates::Strict
+        } else {
+            Gates::Asked
+        };
         let mut held_client = None;
         let (managed_plan, chosen) = {
             let store = store.lock().expect("store poisoned");
@@ -1448,7 +1462,12 @@ impl Manager {
                 )?
                 .at(location.worktree.as_deref(), task)
             };
-            let pick = super::managed_plan::choose(
+            let choose = if gates == Gates::Asked {
+                super::managed_plan::choose_asked
+            } else {
+                super::managed_plan::choose
+            };
+            let pick = choose(
                 service,
                 store,
                 plan,
@@ -1601,7 +1620,7 @@ impl Manager {
         });
         if let Some((client, account)) = &chosen {
             let role = (project.id.as_str(), role.id.as_str());
-            route::check_choice(service, store, role, (*client, account))?;
+            route::check_choice(service, store, role, (*client, account), gates)?;
         }
         // Check an agent's authority before contacting the chosen server or reading its key.
         if role.local.is_some() && !is_person(&receipt.request.principal) {
@@ -1650,6 +1669,8 @@ impl Manager {
                     .and_then(|source| source.binding.as_ref())
                     .or_else(|| past.as_ref().map(|s| &s.binding)),
                 gated: true,
+                gates_judged: false,
+                asked: gates == Gates::Asked,
                 codex_rights: None,
             },
             past.as_ref(),
@@ -1812,7 +1833,8 @@ impl Manager {
                 let (_, row, _) = relaunchable(service, &store, receipt, args, approval_id)?;
                 let session = self.session(&row)?;
                 super::moves::refuse_moving(&session)?;
-                route::Press::relaunch(service, &store, receipt, args)?
+                let gates = if core { Gates::Strict } else { Gates::Asked };
+                route::Press::relaunch(service, &store, receipt, args, gates)?
             } else {
                 None
             }
@@ -2006,6 +2028,8 @@ impl Manager {
                 prompt: prompt.as_deref(),
                 resume: resume.as_ref(),
                 gated: true,
+                gates_judged: false,
+                asked: !core,
                 codex_rights: None,
             },
         )?;
@@ -2603,6 +2627,7 @@ impl Manager {
             by_person,
             replaces_running,
             gated,
+            asked,
             rollback,
             non_metered,
             mut handover,
@@ -2706,14 +2731,16 @@ impl Manager {
                         Some(admission) => {
                             admission.start_refusal(service, &store, &record, project)?
                         }
-                        None => crate::accounts::gate::start_refusal(
-                            &store,
-                            &record,
-                            project,
-                            now(),
-                            service.accounts.limits.fresh_ms,
-                        )
-                        .map_err(store_failure)?,
+                        None => {
+                            let (limits, at) = (&service.accounts.limits, now());
+                            let fresh_ms = limits.fresh_ms;
+                            if asked {
+                                gate::asked_refusal(limits, &store, &record, project, at, fresh_ms)
+                            } else {
+                                gate::start_refusal(&store, &record, project, at, fresh_ms)
+                            }
+                            .map_err(store_failure)?
+                        }
                     };
                     if let Some(refusal) = refusal {
                         return Err(refusal);
@@ -3496,7 +3523,12 @@ pub(super) fn plan_start(
         if options.gated {
             service.refresh_role_account(&resolve);
         }
-        let account = LaunchAccount::resolve(service, &resolve, cwd, &env, options.gated, managed)?;
+        let gates = match (options.gated && !options.gates_judged, options.asked) {
+            (false, _) => Gates::Skipped,
+            (true, false) => Gates::Strict,
+            (true, true) => Gates::Asked,
+        };
+        let account = LaunchAccount::resolve(service, &resolve, cwd, &env, gates, managed)?;
         if role.client == AccountClient::QwenCode {
             service.apply_qwen_runtime(&mut env, &account.account_id)?;
         }
@@ -3734,6 +3766,7 @@ pub(super) fn plan_start(
         by_person: false,
         replaces_running: false,
         gated: options.gated,
+        asked: options.asked,
         rollback: false,
         non_metered: false,
         handover: None,

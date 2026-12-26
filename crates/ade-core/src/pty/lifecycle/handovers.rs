@@ -3,7 +3,10 @@
 use std::io::Write;
 
 use crate::{
-    accounts::moves::{BillingCheck, skipped},
+    accounts::{
+        gate::Gates,
+        moves::{BillingCheck, skipped},
+    },
     handover::{self, NOTE_LIMIT, PackPaths, Snapshot},
     store::{
         HandoverAccount, HandoverRecord, HandoverRequestRecord, PreparedLaunch, ProjectRecord,
@@ -21,6 +24,7 @@ use crate::{
 
 use super::{roles::*, *};
 use crate::pty::input::handover_conflict;
+use crate::pty::standing::by_core;
 
 const GENERATION_NOTE: &str = "handover-note.md";
 const STATE_NOTE: &str = "note.md";
@@ -634,7 +638,8 @@ impl Manager {
             };
             service.check_new_session(&account()?, location.cwd.as_path(), billing)?;
         }
-        let mut launch = plan_successor(service, role, terminal, location, &record, &row)?;
+        let judged = by_time(args.recovery.as_ref());
+        let mut launch = plan_successor(service, role, terminal, location, &record, &row, judged)?;
         pick.pin(service, &account()?, &mut launch.plan)
     }
 
@@ -663,7 +668,12 @@ impl Manager {
                     refuse(&db, &role.id)?;
                     let terminal = role_terminal(&db, &role)?;
                     expect_generation(terminal.generation, Some(args.expect_generation))?;
-                    let press = managed_plan::route::Press::relaunch(service, &db, receipt, args)?;
+                    // A person's press by the plan is a start they asked for (accounts.md 4.4).
+                    // One that takes the role's earlier kept choice passes as for a move.
+                    let asked = args.by_plan && !by_core(&receipt.request.principal);
+                    let gates = if asked { Gates::Asked } else { Gates::Strict };
+                    let press =
+                        managed_plan::route::Press::relaunch(service, &db, receipt, args, gates)?;
                     let location = role_location(service, &db, &project, &role_cwd(&terminal))?;
                     let worktree = location.worktree.as_deref();
                     relaunch_sandbox(service, &db, receipt, &role, args, worktree)?;
@@ -800,7 +810,15 @@ impl Manager {
             let generation = terminal.generation;
             #[cfg(test)]
             self.pass_gate(&row.terminal_id);
-            plan_successor(service, role, terminal, location, &project_record, &row)?;
+            plan_successor(
+                service,
+                role,
+                terminal,
+                location,
+                &project_record,
+                &row,
+                false,
+            )?;
             let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
             phase(
                 &mut row,
@@ -1129,6 +1147,8 @@ impl Flow<'_> {
             &role,
             &self.row.request.to,
             cwd.as_path(),
+            // The confirmation looks as the press did.
+            matches!(from, Some(HandoverAccount::BackToPlan)),
         )?
         .map(|pick| match decision {
             Some(decision) => pick.continues(decision.decision_id),
@@ -1496,6 +1516,7 @@ impl Flow<'_> {
             location,
             &project_record,
             &self.row,
+            by_time(self.recovery.as_ref()),
         );
         if let Ok(launch) = &planned {
             let db = self.store.lock().expect("store poisoned");
@@ -1609,6 +1630,11 @@ fn relaunch_sandbox(
     Ok(sandbox)
 }
 
+/// Whether a recovery goes on by the announced reset of its account (`LaunchOptions::gates_judged`).
+fn by_time(recovery: Option<&roles::recovery::Admission>) -> bool {
+    recovery.is_some_and(roles::recovery::Admission::by_time)
+}
+
 /// The launch of the agent that takes the role over. It is planned before the agent stops, so that
 /// whatever refuses the start leaves it working, and again for the start itself.
 fn plan_successor(
@@ -1618,6 +1644,7 @@ fn plan_successor(
     location: Location,
     project: &ProjectRecord,
     row: &HandoverRecord,
+    gates_judged: bool,
 ) -> Result<RoleLaunch> {
     let request = &row.request;
     let to = &request.to;
@@ -1636,6 +1663,12 @@ fn plan_successor(
         .account_id
         .as_deref()
         .filter(|_| request.explicit_account);
+    // A person's press is a start somebody asked for (accounts.md 4.4): the account that it names,
+    // or the plan's for a press by the plan. What adehq chooses by itself is recorded as the plan's.
+    let asked = match request.account_from {
+        Some(from) => matches!(from, HandoverAccount::BackToPlan),
+        None => request.explicit_account,
+    };
     let launch = plan_role(
         service,
         role,
@@ -1649,6 +1682,8 @@ fn plan_successor(
             prompt: Some(&prompt),
             resume: None,
             gated: true,
+            gates_judged,
+            asked,
             codex_rights: None,
         },
     )?;

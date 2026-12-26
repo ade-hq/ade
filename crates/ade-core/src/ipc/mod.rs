@@ -29,6 +29,7 @@ use crate::{
         },
         control::{ControlAuthenticationReason, ControlUnavailableCause},
         session::{Bye, ByeTag, Hello, Limits, Welcome, WelcomeTag},
+        terminals::LateWaits,
     },
 };
 
@@ -334,6 +335,8 @@ pub(crate) const PHONE_OPS: &[&str] = &[
     "search.query",
     "project.list",
     "project.ci",
+    crate::wire::projects::BRANCHES_READ,
+    crate::wire::projects::BRANCH_PREPARE,
     "project.register",
     "project.remove",
     "project.run.show",
@@ -398,9 +401,10 @@ struct Features {
     worktree_cleanup: bool,
     worktree_changes: bool,
     worktree_commits: bool,
+    project_branches: bool,
     terminal_files: bool,
     agent_answer: bool,
-    unread_wait: bool,
+    late_waits: LateWaits,
 }
 
 impl Features {
@@ -430,9 +434,13 @@ impl Features {
             worktree_cleanup: has(crate::wire::worktrees::CLEANUP_FEATURE),
             worktree_changes: has(crate::wire::worktrees::CHANGES_FEATURE),
             worktree_commits: has(crate::wire::worktrees::COMMITS_FEATURE),
+            project_branches: has(crate::wire::projects::BRANCHES_FEATURE),
             terminal_files: has(crate::wire::terminals::FILE_FEATURE),
             agent_answer: has(crate::wire::agents::ANSWER_FEATURE),
-            unread_wait: has(crate::wire::terminals::UNREAD_WAIT_FEATURE),
+            late_waits: LateWaits {
+                unread: has(crate::wire::terminals::UNREAD_WAIT_FEATURE),
+                try_failed: has(crate::wire::terminals::TRY_FAILED_WAIT_FEATURE),
+            },
         }
     }
 }
@@ -460,9 +468,10 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
         worktree_cleanup,
         worktree_changes,
         worktree_commits,
+        project_branches,
         terminal_files: _,
         agent_answer,
-        unread_wait: _,
+        late_waits: _,
     } = features;
     let ops: &[&str] = match principal.kind {
         PrincipalKind::Owner => &["*"],
@@ -511,6 +520,11 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
             .filter(|op| worktree_cleanup || !crate::wire::worktrees::CLEANUP_OPS.contains(op))
             .filter(|op| worktree_changes || **op != crate::wire::worktrees::CHANGES_OP)
             .filter(|op| worktree_commits || **op != crate::wire::worktrees::COMMITS_OP)
+            .filter(|op| project_branches || **op != crate::wire::projects::BRANCHES_READ)
+            .filter(|op| {
+                (project_branches && tasks && granted(principal, "task.policy.set"))
+                    || **op != crate::wire::projects::BRANCH_PREPARE
+            })
             .chain(
                 (owner_pages && principal.kind == PrincipalKind::Phone)
                     .then_some(dispatch::owner_pages::PHONE_OPS)
@@ -598,11 +612,15 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
     let worktree_cleanup = requested.worktree_cleanup && extension_caller;
     let worktree_changes = requested.worktree_changes && extension_caller;
     let worktree_commits = requested.worktree_commits && extension_caller;
+    let project_branches = owner && requested.project_branches;
     // A file opens in an editor on this machine, so only the window here asks where it is.
     let terminal_files = requested.terminal_files && principal.kind == PrincipalKind::Owner;
     // An agent never answers for the person, so no role and no `ade` caller gets it.
     let agent_answer = requested.agent_answer && agents && owner;
-    let unread_wait = requested.unread_wait && agents && owner;
+    let late_waits = LateWaits {
+        unread: requested.late_waits.unread && agents && owner,
+        try_failed: requested.late_waits.try_failed && agents && owner,
+    };
     let control = requested.control
         && agents
         && accounts
@@ -649,9 +667,16 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             .chain(worktree_cleanup.then(|| crate::wire::worktrees::CLEANUP_FEATURE.to_owned()))
             .chain(worktree_changes.then(|| crate::wire::worktrees::CHANGES_FEATURE.to_owned()))
             .chain(worktree_commits.then(|| crate::wire::worktrees::COMMITS_FEATURE.to_owned()))
+            .chain(project_branches.then(|| crate::wire::projects::BRANCHES_FEATURE.to_owned()))
             .chain(terminal_files.then(|| crate::wire::terminals::FILE_FEATURE.to_owned()))
             .chain(agent_answer.then(|| crate::wire::agents::ANSWER_FEATURE.to_owned()))
-            .chain(unread_wait.then(|| crate::wire::terminals::UNREAD_WAIT_FEATURE.to_owned()))
+            .chain(
+                (late_waits.unread).then(|| crate::wire::terminals::UNREAD_WAIT_FEATURE.to_owned()),
+            )
+            .chain(
+                (late_waits.try_failed)
+                    .then(|| crate::wire::terminals::TRY_FAILED_WAIT_FEATURE.to_owned()),
+            )
             .chain(window_close.then(|| crate::wire::session::WINDOW_CLOSE_FEATURE.to_owned()))
             .collect(),
         limits: service.limits.clone(),
@@ -679,9 +704,10 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 worktree_cleanup,
                 worktree_changes,
                 worktree_commits,
+                project_branches,
                 terminal_files,
                 agent_answer,
-                unread_wait,
+                late_waits,
             },
         ),
         session: None,
@@ -928,9 +954,7 @@ pub(crate) async fn connection(
     if features.window_close {
         service.hub.enable_window_close(id);
     }
-    if features.unread_wait {
-        service.hub.enable_unread_wait(id);
-    }
+    service.hub.enable_late_waits(id, features.late_waits);
     if let Err(fault) = service.control_roles.connect(&binding, id) {
         service.hub.detach(id);
         let _ = timeout(HANDSHAKE_WRITE_BOUND, carrier.close(fault)).await;
@@ -950,6 +974,9 @@ pub(crate) async fn connection(
     }
     if features.worktree_cleanup {
         service.hub.enable_worktree_cleanup(id);
+    }
+    if features.project_branches {
+        service.hub.enable_project_branches(id);
     }
     if features.create_project {
         service.hub.enable_create_project(id);

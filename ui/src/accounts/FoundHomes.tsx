@@ -33,10 +33,10 @@ type Who = Common_AccountSignIn | "failed" | "asking" | null;
 const probed = (client: Common_AccountClient) =>
   client === "claude_code" || client === "codex";
 
-function whoText(who: Who): string {
+function whoText(who: Who, program: string): string {
   if (who === null) return text.found.notChecked;
   if (who === "asking") return text.found.checking;
-  if (who === "failed") return text.found.checkFailed;
+  if (who === "failed") return text.found.checkFailed(program);
   const state = text.signIn[who.state];
   const known = [who.identity, who.plan].filter((part): part is string =>
     Boolean(part),
@@ -105,7 +105,7 @@ function FoundHome(props: {
   const [who, setWho] = createSignal<Who>(null);
   const foundBy = () =>
     candidate.found_by === "client_default"
-      ? text.found.client_default
+      ? text.found.client_default(text.clients[candidate.client])
       : candidate.found_by === "scan"
         ? text.found.scan
         : text.found.environment(props.homeVariables.join(", "));
@@ -175,7 +175,7 @@ function FoundHome(props: {
           class="candidate-who"
           role="status"
           translate="no"
-          title={whoText(who())}
+          title={whoText(who(), text.clients[candidate.client])}
           data-state={typeof who() === "object" ? undefined : String(who())}
         >
           {whoChip(who())}

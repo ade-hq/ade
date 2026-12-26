@@ -174,7 +174,8 @@ impl Store {
     }
 
     /// The client gave no numbers. The last ones stay with their own time, also where it cannot be
-    /// asked, unless the reason is one that the page has to say instead of them.
+    /// asked, unless the reason is one that the page has to say instead of them. A plan that is not
+    /// answered for takes away only what the question gave: what a session told stays.
     pub(crate) fn save_claude_limit_failure(
         &mut self,
         row: &mut AccountRecord,
@@ -189,7 +190,11 @@ impl Store {
                 | UsageNoneWhy::ProbeNotEligible
                 | UsageNoneWhy::ClaudePlatformUnsupported
         );
-        let reading = row.account.limits.clone().filter(|_| passes);
+        let plan = failure == UsageNoneWhy::ClaudePlanUnsupported;
+        let reading =
+            row.account.limits.clone().filter(|reading| {
+                passes || plan && reading.source == LimitSource::ClaudeStatusline
+            });
         self.save_limit_state(row, reading, Some(failure), at)
     }
 

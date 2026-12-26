@@ -21,11 +21,14 @@ export function placeUnder(
     fixedWhileOpen = false,
     expanded,
     fromStart = false,
+    cutRow,
   }: {
     fixedWhileOpen?: boolean;
     expanded?: () => boolean;
     /** The left edges are in line, not the right ones. */
     fromStart?: boolean;
+    /** If the panel scrolls, let its lower edge show part of an action. */
+    cutRow?: string;
   } = {},
 ) {
   createEffect(
@@ -61,19 +64,38 @@ export function placeUnder(
         const roomAbove = above - margin;
         const whole = window.innerHeight - 2 * margin;
         // A form that fits above can grow into its inner scroll region.
-        const [top, cap] =
+        const [edge, cap, alignBottom]: [number, number, boolean?] =
           height <= roomBelow
             ? [below, roomBelow]
             : height <= roomAbove
-              ? [above - height, inner ? height : roomAbove]
+              ? [above, inner ? height : roomAbove, true]
               : state.expanded || Math.max(roomBelow, roomAbove) < 120
                 ? [margin, whole]
                 : roomBelow >= roomAbove
                   ? [below, roomBelow]
-                  : [margin, roomAbove];
+                  : [above, roomAbove, true];
+        let limit = Math.min(cap, whole);
+        if (cutRow && !state.expanded && height > limit) {
+          const boxTop = box.getBoundingClientRect().top;
+          const borderBottom =
+            box.offsetHeight - box.clientHeight - box.clientTop;
+          let middle = 0;
+          for (const row of box.querySelectorAll(cutRow)) {
+            const rect = row.getBoundingClientRect();
+            const midpoint =
+              rect.top -
+              boxTop +
+              box.scrollTop +
+              rect.height / 2 +
+              borderBottom;
+            if (midpoint > middle && midpoint <= limit) middle = midpoint;
+          }
+          if (middle > 0) limit = middle;
+        }
+        const top = alignBottom ? edge - Math.min(height, limit) : edge;
         box.style.left = `${Math.max(margin, left)}px`;
         box.style.top = `${top}px`;
-        box.style.maxBlockSize = `${Math.min(cap, whole)}px`;
+        box.style.maxBlockSize = `${limit}px`;
       };
       place();
       window.addEventListener("resize", place);

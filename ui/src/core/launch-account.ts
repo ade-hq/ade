@@ -3,7 +3,7 @@
 import { createEffect, createMemo, createSignal, type Signal } from "solid-js";
 import { modelName } from "../clients/model-name";
 import { clientFacts } from "../accounts/clients";
-import { unmeasuredName } from "../accounts/unmeasured";
+import { refusedUnasked, unmeasuredName } from "../accounts/unmeasured";
 import type { PlanAtLimit } from "../accounts/AccountPlanStatus";
 import type { AccountActions } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
@@ -555,6 +555,8 @@ export function launchErrorText(
   if (typeof account_id !== "string") return undefined;
   const account = name(account_id);
   if (chosen_by === "person") {
+    const unasked = refusedUnasked("account_unusable", details(error));
+    if (unasked && !running) return unasked;
     const why = choiceReason(
       reason,
       rest.until ?? rest.resets_at ?? rest.retry_at,

@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 use super::{Generation, status_line::first_choice};
 use crate::{
+    accounts::gate::Gates,
     agents::{checkout::main_checkout, refused::Refused},
     ipc::{error, internal},
     supervisor::{Service, timestamp},
@@ -75,12 +76,12 @@ impl LaunchAccount {
         args: &ResolveArgs,
         cwd: &Path,
         env: &Environment,
-        gated: bool,
+        gates: Gates,
         managed: bool,
     ) -> Result<Self, Error<ErrorCode>> {
         let client = args.client.definition();
         let resolution = service
-            .resolve_account_gated(args, gated, managed)
+            .resolve_account_gated(args, gates, managed)
             .map_err(|failure| {
                 if failure.code == ErrorCode::AccountUnusable
                     && failure.details.get("reason").and_then(Value::as_str)

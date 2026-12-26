@@ -9,11 +9,11 @@ type Sign = NonNullable<Found["signs"]>[number];
 const words = strings.accounts.generator.signs;
 
 /** Nothing for a kind this page does not know, or one without its name. */
-function said(sign: Sign): string | undefined {
+function said(sign: Sign, program?: string): string | undefined {
   const { kind, file, folder } = sign;
   switch (kind) {
     case "source":
-      return folder && words.source(folder);
+      return folder && words.source(folder, program);
     case "fence":
       return file && words.fence(file);
     case "hooks_lock":
@@ -28,10 +28,13 @@ function said(sign: Sign): string | undefined {
 }
 
 /** The core's own line stands where there are no words; no line stands twice. */
-export function signLines({ evidence, signs }: Found): string[] {
+export function signLines(
+  { evidence, signs }: Found,
+  program?: string,
+): string[] {
   const lines = evidence.map((line, index) => {
     const sign = signs?.[index];
-    return (sign && said(sign)) || line;
+    return (sign && said(sign, program)) || line;
   });
   return [...new Set(lines)];
 }

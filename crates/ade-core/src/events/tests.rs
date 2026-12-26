@@ -237,6 +237,7 @@ fn committed_subscription_examples_use_the_journal_encoder() {
     // The creation events reach only a connection that negotiated `create_project`.
     hub.enable_create_project(connection);
     hub.enable_worktree_cleanup(connection);
+    hub.enable_project_branches(connection);
     hub.subscribe(
         connection,
         1,
@@ -289,6 +290,47 @@ fn committed_subscription_examples_use_the_journal_encoder() {
         count += 1;
     }
     assert!(count >= 12);
+}
+
+#[test]
+fn branch_catalogue_events_require_the_negotiated_feature() {
+    let hub = Hub::new(EPOCH.into(), default_limits());
+    let (plain, _) = hub.attach();
+    let (branches, _) = hub.attach();
+    hub.enable_project_branches(branches);
+    for connection in [plain, branches] {
+        hub.subscribe(
+            connection,
+            1,
+            SubscribeArgs {
+                topics: vec![Topic::Projects],
+                cursor: None,
+                project_id: None,
+                snapshot: None,
+            },
+            None,
+        )
+        .unwrap();
+        next(&hub, connection);
+    }
+
+    let project_id = "01a254bc-f780-7001-8001-5eed00000001".to_owned();
+    hub.publish(
+        SubscriptionData::ProjectBranchesUpdated {
+            project_id: project_id.clone(),
+            revision: 7,
+        },
+        None,
+    );
+    let event = next(&hub, branches);
+    assert_eq!(event["name"], "project.branches.updated");
+    assert_eq!(event["data"]["revision"], 7);
+    assert!(hub.next(plain).is_none());
+
+    hub.publish(SubscriptionData::ProjectRemoved { project_id }, None);
+    for connection in [plain, branches] {
+        assert_eq!(next(&hub, connection)["name"], "project.removed");
+    }
 }
 
 #[test]

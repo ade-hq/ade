@@ -434,13 +434,13 @@ const languageLines = {
     "Язык ответов: Русский",
     "Язык ответов: Английский. Он уже задан у роли, импорт его не меняет.",
     "compact.json, sessions[].language, роль «Unknown role»: adehq не знает этот язык. Язык ответов роли не изменится.",
-    "Язык ответов: для этого клиента пока недоступно. Импорт его не сохранит.",
+    "Выбор языка ответов для программы агента пока недоступен. Импорт не сохранит этот язык.",
   ],
   en: [
     "Answer language: Russian",
     "Answer language: English. The role already has it, and the import keeps it.",
     "compact.json, sessions[].language, role “Unknown role”: adehq does not know this language. The role's answer language stays as it is.",
-    "Answer language: not available for this client yet. The import does not save it.",
+    "Reply language selection is currently unavailable for the agent program. The import will not save this language.",
   ],
 };
 for (const locale of ["en", "ru"] as const) {

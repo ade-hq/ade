@@ -238,6 +238,7 @@ function Blocks(props: {
       ),
     strictness: () => (
       <StrictnessCard
+        projectId={props.project.id}
         strictness={strictness}
         roles={props.coreTeam?.roster.roles() ?? []}
         alone={Boolean(props.teamless)}

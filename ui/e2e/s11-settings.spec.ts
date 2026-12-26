@@ -161,7 +161,7 @@ for (const size of widths) {
         "9b07d3e, есть новее 4c1e9a0",
       );
       await expect(fact("codex-1", 2)).toHaveText(
-        "ждёт, пока закроется клиент (агентов: 3)",
+        "ждёт завершения работы Codex (агентов: 3)",
       );
       await expect(fact("qwen-1", 2)).toContainText("пауза:");
       await expect(fact("own-claude", 0)).toHaveText("4c1e9a0, текущая");

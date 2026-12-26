@@ -2521,8 +2521,20 @@ fn update_adapter(
     }
     // A message that a person has sent since puts the agent back under the plan.
     let left = adapter.carried().is_some_and(|one| one.by_person) && !process.written_to();
+    // A limit told in the dialogue reaches the account that nobody can ask.
+    let refused = match adapter.binding.limit != before.binding.limit && adapter.profile.current() {
+        true => service
+            .record_claude_refusal(
+                &mut store,
+                &session.id,
+                process.generation,
+                adapter.limit_reset(now()),
+            )
+            .map_err(store_failure)?,
+        false => None,
+    };
     if adapter.binding.usage == before.binding.usage || !adapter.profile.current() {
-        return Ok((None, left));
+        return Ok((refused, left));
     }
     let account = store
         .claude_account(&session.id, process.generation)

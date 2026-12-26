@@ -10,7 +10,8 @@ import {
   untrack,
   useContext,
 } from "solid-js";
-import { ErrorMessage, createAnswerView } from "../core/parts";
+import { ErrorMessage, createAnswerView, useCore } from "../core/parts";
+import { BranchPicker, offersProjectBranches } from "../core/BranchPicker";
 import { Dropdown } from "../shell/Dropdown";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
@@ -51,6 +52,8 @@ export function MergePolicySettings(props: {
   open: boolean;
 }) {
   const source = useContext(TeamSourceContext);
+  const core = useCore();
+  const client = () => core?.terminalClient();
   const notice = useNotice();
   const titleId = createUniqueId();
   const reviewId = createUniqueId();
@@ -63,6 +66,8 @@ export function MergePolicySettings(props: {
     undefined,
   );
   const [busy, setBusy] = createSignal(false);
+  const [targetPreparing, setTargetPreparing] = createSignal(false);
+  const locked = () => busy() || targetPreparing();
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
   const answer = createAnswerView(error, busy);
 
@@ -93,7 +98,13 @@ export function MergePolicySettings(props: {
 
   const save = async (control: string, change: Partial<MergePolicy>) => {
     const current = policy();
-    if (!current || !source.setPolicy) return;
+    if (
+      !current ||
+      !source.setPolicy ||
+      busy() ||
+      (control !== "target" && targetPreparing())
+    )
+      return;
     answer.pressed(control);
     setBusy(true);
     setError(null);
@@ -123,7 +134,7 @@ export function MergePolicySettings(props: {
       <section
         class="settings-section merge-policy"
         aria-labelledby={titleId}
-        aria-busy={busy() ? "true" : undefined}
+        aria-busy={locked() ? "true" : undefined}
       >
         <h4 id={titleId}>{text.title}</h4>
         <p class="muted settings-intro">
@@ -143,7 +154,7 @@ export function MergePolicySettings(props: {
                   label={text.review}
                   labelledBy={reviewId}
                   value={current().independence}
-                  disabled={busy()}
+                  disabled={locked()}
                   options={independences.map((value) => ({
                     value,
                     label: text.independence[value],
@@ -164,7 +175,7 @@ export function MergePolicySettings(props: {
                   label={text.rounds}
                   labelledBy={roundsId}
                   value={String(current().maxRounds)}
-                  disabled={busy()}
+                  disabled={locked()}
                   options={[
                     ...new Set([...roundChoices, String(current().maxRounds)]),
                   ].map((value) => ({
@@ -186,7 +197,7 @@ export function MergePolicySettings(props: {
                   label={text.checks}
                   labelledBy={ciId}
                   value={current().ci.mode}
-                  disabled={busy()}
+                  disabled={locked()}
                   options={ciModes.map((value) => ({
                     value,
                     label: text.ci[value],
@@ -234,7 +245,11 @@ export function MergePolicySettings(props: {
                         aria-describedby={checksHintId}
                         value={checks().join(", ")}
                       />
-                      <button type="submit" class="ov-button" disabled={busy()}>
+                      <button
+                        type="submit"
+                        class="ov-button"
+                        disabled={locked()}
+                      >
                         {text.save}
                       </button>
                     </span>
@@ -242,35 +257,69 @@ export function MergePolicySettings(props: {
                 )}
               </Show>
               {refusal("checks")}
-              <form
-                class="settings-row settings-field"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  const field =
-                    event.currentTarget.elements.namedItem("target");
-                  const branch =
-                    field instanceof HTMLInputElement ? field.value.trim() : "";
-                  if (branch) void save("target", { target: branch });
-                }}
+              <Show
+                when={offersProjectBranches(client())}
+                fallback={
+                  <form
+                    class="settings-row settings-field"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      const field =
+                        event.currentTarget.elements.namedItem("target");
+                      const branch =
+                        field instanceof HTMLInputElement
+                          ? field.value.trim()
+                          : "";
+                      if (branch) void save("target", { target: branch });
+                    }}
+                  >
+                    <span class="settings-row-text">
+                      <label for={targetId}>{text.target}</label>
+                      <span class="muted">{text.targetHint}</span>
+                    </span>
+                    <span class="settings-field-control">
+                      <input
+                        id={targetId}
+                        name="target"
+                        translate="no"
+                        autocomplete="off"
+                        required
+                        value={current().target}
+                      />
+                      <button
+                        type="submit"
+                        class="ov-button"
+                        disabled={locked()}
+                      >
+                        {text.save}
+                      </button>
+                    </span>
+                  </form>
+                }
               >
-                <span class="settings-row-text">
-                  <label for={targetId}>{text.target}</label>
-                  <span class="muted">{text.targetHint}</span>
-                </span>
-                <span class="settings-field-control">
-                  <input
+                <div class="settings-row settings-field">
+                  <span class="settings-row-text">
+                    <label for={targetId}>{text.target}</label>
+                    <span class="muted">{text.targetHint}</span>
+                  </span>
+                  <BranchPicker
                     id={targetId}
-                    name="target"
-                    translate="no"
-                    autocomplete="off"
-                    required
-                    value={current().target}
+                    label={text.target}
+                    client={client()}
+                    projectId={props.projectId}
+                    disabled={busy()}
+                    local={!current().requiresPushedHandin}
+                    value={{
+                      name: current().target,
+                      remote: current().targetRemote ?? null,
+                    }}
+                    onPick={({ name, remote }) =>
+                      save("target", { target: name, targetRemote: remote })
+                    }
+                    onBusy={setTargetPreparing}
                   />
-                  <button type="submit" class="ov-button" disabled={busy()}>
-                    {text.save}
-                  </button>
-                </span>
-              </form>
+                </div>
+              </Show>
               {refusal("target")}
             </div>
           )}

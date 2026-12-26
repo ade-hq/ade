@@ -201,8 +201,8 @@
       "ru": "Пропускать вопрос о доверии к папкам проектов"
     },
     "description": {
-      "en": "Applies when adehq starts agents in projects and worktrees. Clients keep any trust they already saved.",
-      "ru": "Действует при запуске агентов из adehq в проектах и worktree. Уже сохранённое доверие остаётся у клиентов."
+      "en": "Applies when adehq starts agents in projects and worktrees. Agent programs keep the folder trust they have already saved.",
+      "ru": "Действует при запуске агентов из adehq в проектах и рабочих копиях. Программы агентов сохраняют уже выданное доверие."
     },
     "effect": {
       "en": "Changes the trust setup for the next agent launch.",
@@ -643,8 +643,8 @@
       "ru": "Аккаунты агентов"
     },
     "description": {
-      "en": "Manage the agent clients and accounts this installation can launch. A sign-in is completed in the client.",
-      "ru": "Управляйте клиентами и аккаунтами агентов, которых может запускать adehq. Вход выполняется в самом клиенте."
+      "en": "Manage the programs and accounts available for agent launches. Complete sign-in in the program itself.",
+      "ru": "Управляйте программами и аккаунтами, с которыми adehq запускает агентов. Вход выполняется в самой программе."
     },
     "effect": {
       "en": "Changes which accounts are available for agent launches.",
@@ -653,8 +653,8 @@
     "restart_required": false,
     "guard": "owner_only",
     "summary": {
-      "en": "Agent clients and their accounts",
-      "ru": "Клиенты агентов и их аккаунты"
+      "en": "Agent programs and their accounts",
+      "ru": "Программы агентов и их аккаунты"
     },
     "managed_in": "Settings > Accounts"
   },

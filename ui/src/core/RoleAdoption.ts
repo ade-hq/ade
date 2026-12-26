@@ -124,8 +124,8 @@ export function createRoleAdoption(
             : text.makeRoleReason);
         const next = freshAvailable()
           ? single()
-            ? strings.team.global.makeAgentAlternative
-            : text.makeRoleAlternative
+            ? strings.team.global.makeAgentAlternative(clientNames[client()])
+            : text.makeRoleAlternative(clientNames[client()])
           : text.launchUnavailable(clientNames[client()]);
         return `${reason} ${next}`;
       },

@@ -774,6 +774,8 @@ export function policyOf(policy: Common_TaskPolicy): MergePolicy {
           }
         : { mode: policy.ci.mode },
     target: policy.target.branch,
+    targetRemote: policy.target.remote,
+    requiresPushedHandin: policy.handin.pushed,
   };
 }
 
@@ -802,6 +804,12 @@ export function withChoices(
             ),
           }
         : { mode: choices.ci.mode },
-    target: { ...stored.target, branch: choices.target },
+    target: {
+      branch: choices.target,
+      remote:
+        choices.targetRemote === undefined
+          ? stored.target.remote
+          : choices.targetRemote,
+    },
   };
 }

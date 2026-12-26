@@ -7,7 +7,7 @@ run() {
   cargo test --locked -p ade-core "$@" > run.log 2>&1
   local status=$?
   echo "exit $status"
-  grep -aE "^test result|^test .*(FAILED|key_sign_in|signed_in_with_a_key)" run.log
+  grep -aE "^test result|^test .*(FAILED|paid_sign_in|a_key|key_pays)" run.log
   if ((status)); then
     if grep -q '^error' run.log; then grep -aA14 '^error' run.log | head -200; fi
     sed -n '/^failures:/,$p' run.log | grep -aE "^---- |panicked at|assertion |left|right|waiting for|error|^    |code" | cut -c1-600 | head -160
@@ -38,7 +38,7 @@ red)
   for file in $files; do
     if git cat-file -e "$BEFORE:$file" 2>/dev/null; then git checkout -q "$BEFORE" -- "$file" || exit 1; fi
   done
-  run --features sandbox --lib -- key_sign_in signed_in_with_a_key
+  run --features sandbox --lib -- paid_sign_in where_a_key_pays signed_in_with_a_key
   bun run test:ui billing-text 2>&1 | tail -60
   failed=0
   ;;

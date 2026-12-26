@@ -23,7 +23,7 @@ import type {
   Common_AccountInstallPlan,
 } from "../src/ipc/wire.generated";
 
-const sentence = "Ищем клиентов и их папки…";
+const sentence = "Ищем программы агентов и их папки…";
 const looking = "Ищем…";
 
 const clients = (
@@ -188,7 +188,7 @@ test("a search that fails leaves no client waiting at 390px", async ({
     refused: ["account.detect"],
   });
   await expect(
-    screen.getByText("Не удалось проверить клиентов и их папки.", {
+    screen.getByText("Не удалось проверить программы агентов и их папки.", {
       exact: true,
     }),
   ).toBeVisible();

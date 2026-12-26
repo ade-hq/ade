@@ -244,6 +244,10 @@ pub struct TaskWorkerEnded {
     /// `at_limit`: the reset was due, nothing proves it, and the agent did not go on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_over: Option<bool>,
+    /// The one try after an announced reset did not start, and nothing says when another can be made:
+    /// a person has to start the agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub try_failed: Option<bool>,
     /// `stopped_by_person`: the agent stood at its usage limit then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at_limit: Option<bool>,

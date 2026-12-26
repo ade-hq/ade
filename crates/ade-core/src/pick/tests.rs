@@ -639,46 +639,6 @@ fn add_account(fixture: &Fixture, id: &'static str, client: AccountClient, weekl
     fixture.account(spec);
 }
 
-/// Event: the person signs the client in with a key, and the account stays marked as a subscription
-/// without extra charges.
-#[test]
-fn an_account_signed_in_with_a_key_is_never_free_of_extra_charges() {
-    let fixture = Fixture::new();
-    for (id, client, plan, keys) in [
-        (
-            CLAUDE_1,
-            AccountClient::ClaudeCode,
-            "claude.ai",
-            &["api_key", "api_key_helper", "third_party"][..],
-        ),
-        (
-            CODEX_1,
-            AccountClient::Codex,
-            "chatgpt",
-            &["apiKey", "amazonBedrock"],
-        ),
-    ] {
-        add_account(&fixture, id, client, 10.0, 10.0);
-        let charges = |method: &str| {
-            execute(
-                &fixture,
-                &format!(
-                    "UPDATE accounts SET sign_in = json_set(sign_in, '$.method', '{method}')
-                     WHERE id = '{id}'"
-                ),
-            );
-            let row = fixture.with(|store| store.account(id)).unwrap().unwrap();
-            let refused = crate::accounts::moves::metered_refusal(&row).is_some();
-            assert_eq!(row.account.is_metered(), refused, "{method}");
-            refused
-        };
-        assert!(!charges(plan), "{plan}");
-        for key in keys {
-            assert!(charges(key), "{key}");
-        }
-    }
-}
-
 /// A rule of an account that went away stops the picks, and the pause stays on the screen.
 #[test]
 fn the_screens_read_a_pause_from_every_file_that_parses() {
@@ -1775,7 +1735,7 @@ fn a_snapshot_reads_billing_starts_and_model_groups() {
              WHERE id = '{CODEX_2}'"
         ),
     );
-    assert_eq!(reasons(&read(), SOL, CODEX_2), ["billing_unverified"]);
+    assert_eq!(reasons(&read(), SOL, CODEX_2), ["metered"]);
     assert_eq!(outcome(&read()), NEON);
     execute(&fixture, "UPDATE accounts SET overage = 'unknown'");
     assert_eq!(reasons(&read(), NEON_XHIGH, AGY_1), ["metered"]);

@@ -1052,7 +1052,7 @@ export function RoleTabHeader(props: {
     const reset = resetWait();
     if (reset) {
       const line = text.limitReset(currentAccountLabel(), canGoOn());
-      const why = restartObstacle(reset);
+      const why = restartObstacle(reset, agent().client);
       return {
         line: why ? `${line} ${text.notRestarted(why)}` : line,
         restore: false,
@@ -1486,7 +1486,11 @@ export function RoleTabHeader(props: {
     menuOpen,
     () => menuButton,
     () => menuPanel,
-    { fixedWhileOpen: true, expanded: setForm },
+    {
+      fixedWhileOpen: true,
+      expanded: setForm,
+      cutRow: ".role-tab-action > button",
+    },
   );
   placeUnder(
     optionsOpen,
@@ -1788,6 +1792,7 @@ export function RoleTabHeader(props: {
         {(current) => (
           <LaunchNotice
             launch={current()}
+            program={clientNames[agent().client]}
             title={title()}
             onOpen={props.onScreen && openScreen}
           />
@@ -2358,11 +2363,7 @@ export function RoleTabHeader(props: {
           <div
             id={menuId}
             ref={(element) => (menuPanel = element)}
-            class={
-              atMoveLimit(props.terminal)
-                ? "role-tab-menu role-tab-menu-at-limit"
-                : "role-tab-menu"
-            }
+            class="role-tab-menu"
             role="group"
             aria-label={text.more}
             hidden={!menuOpen()}

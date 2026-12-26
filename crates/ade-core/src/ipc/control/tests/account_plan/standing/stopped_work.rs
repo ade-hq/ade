@@ -29,8 +29,9 @@ fn person_hears_the_same(core: &Core, terminal: &Value, record: &Value) {
     let none_free = record["reason"] == "no_account";
     let id = terminal["id"].as_str().unwrap();
     let store = store(core);
-    let store = store.lock().unwrap();
-    let after = crate::tasks::ended::after_stop(&core.service(), &store, id, none_free).unwrap();
+    let after =
+        crate::tasks::ended::after_stop(&core.service(), &store.lock().unwrap(), id, none_free);
+    let after = after.unwrap();
     assert_eq!(after.no_account, none_free, "{record}");
     assert_eq!(after.goes_on, record["goes_on"] == true, "{record}");
     assert_eq!(json!(after.until), record["until"], "{record}");

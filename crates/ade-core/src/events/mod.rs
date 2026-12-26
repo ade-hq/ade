@@ -18,6 +18,7 @@ use crate::{
             Lagged, NoticeName, StreamData, StreamEvent, SubscriptionData, SubscriptionNotice,
         },
         session::{Limits, SubscribeArgs, SubscribeResult, SubscriptionSnapshot},
+        terminals::LateWaits,
     },
 };
 
@@ -51,12 +52,13 @@ struct Subscription {
     accounts: bool,
     account_profile_recovery: bool,
     window_close: bool,
-    unread_wait: bool,
+    late_waits: LateWaits,
     create_project: bool,
     control: bool,
     tasks: bool,
     owner_pages: bool,
     worktree_cleanup: bool,
+    project_branches: bool,
     topics: Vec<Topic>,
     project: Option<String>,
     written: Seq,
@@ -74,7 +76,11 @@ impl Subscription {
                 | Topic::Control
                 | Topic::Tasks
                 | Topic::OwnerPages
-        ) || matches!(&entry.data, SubscriptionData::ProjectCiUpdated { .. });
+        ) || matches!(
+            &entry.data,
+            SubscriptionData::ProjectCiUpdated { .. }
+                | SubscriptionData::ProjectBranchesUpdated { .. }
+        );
         self.topics.contains(&entry.topic)
             && (self.control || entry.topic != Topic::Control)
             && (self.tasks
@@ -106,6 +112,8 @@ impl Subscription {
                 )))
             && (self.worktree_cleanup
                 || !matches!(&entry.data, SubscriptionData::WorktreeCleanupPassed { .. }))
+            && (self.project_branches
+                || !matches!(&entry.data, SubscriptionData::ProjectBranchesUpdated { .. }))
             && (!project_scoped || self.project.is_none() || self.project == entry.project)
     }
 }
@@ -116,7 +124,7 @@ struct Outbox {
     accounts: bool,
     account_profile_recovery: bool,
     window_close: bool,
-    unread_wait: bool,
+    late_waits: LateWaits,
     /// The connection negotiated feature `create_project` (projects.md 2).
     create_project: bool,
     control: bool,
@@ -124,6 +132,7 @@ struct Outbox {
     tasks: bool,
     owner_pages: bool,
     worktree_cleanup: bool,
+    project_branches: bool,
     /// The connection negotiated feature `size-owner` (core-ipc 4.5.6).
     size_owner: bool,
     /// A later connection of the same phone took this one's place (core-ipc 4.8).
@@ -260,10 +269,10 @@ impl Hub {
         }
     }
 
-    /// Marks the connection as one that knows the wait `unread` (waiting.md 2).
-    pub(crate) fn enable_unread_wait(&self, id: ConnectionId) {
+    /// Which of the later reasons of a wait this connection knows (waiting.md 2).
+    pub(crate) fn enable_late_waits(&self, id: ConnectionId, known: LateWaits) {
         if let Some(outbox) = self.lock().connections.get_mut(&id) {
-            outbox.unread_wait = true;
+            outbox.late_waits = known;
         }
     }
 
@@ -301,6 +310,12 @@ impl Hub {
     pub(crate) fn enable_worktree_cleanup(&self, id: ConnectionId) {
         if let Some(outbox) = self.lock().connections.get_mut(&id) {
             outbox.worktree_cleanup = true;
+        }
+    }
+
+    pub(crate) fn enable_project_branches(&self, id: ConnectionId) {
+        if let Some(outbox) = self.lock().connections.get_mut(&id) {
+            outbox.project_branches = true;
         }
     }
 
@@ -528,6 +543,9 @@ impl Hub {
             | ProjectCreationUpdated { .. }
             | ProjectCreationRemoved { .. } => (Topic::Projects, None),
             ProjectCiUpdated { project_id, .. } => (Topic::Projects, Some(project_id.clone())),
+            ProjectBranchesUpdated { project_id, .. } => {
+                (Topic::Projects, Some(project_id.clone()))
+            }
             WorktreeAdded { worktree } | WorktreeUpdated { worktree } => {
                 (Topic::Worktrees, Some(worktree.project_id.clone()))
             }
@@ -651,12 +669,13 @@ impl Hub {
             accounts: outbox.accounts,
             account_profile_recovery: outbox.account_profile_recovery,
             window_close: outbox.window_close,
-            unread_wait: outbox.unread_wait,
+            late_waits: outbox.late_waits,
             create_project: outbox.create_project,
             control: outbox.control,
             tasks: outbox.tasks,
             owner_pages: outbox.owner_pages,
             worktree_cleanup: outbox.worktree_cleanup,
+            project_branches: outbox.project_branches,
             topics: args.topics,
             project: args.project_id,
             written: start,
@@ -740,7 +759,7 @@ impl Outbox {
             agents,
             accounts,
             window_close,
-            unread_wait,
+            late_waits,
             create_project,
             control,
             owner_pages,
@@ -771,17 +790,17 @@ impl Outbox {
                 Some(SubscriptionData::ProjectUpdated { project })
             }
             SubscriptionData::TerminalAdded { terminal }
-                if !agents || !accounts || !window_close || !unread_wait =>
+                if !agents || !accounts || !window_close || !late_waits.all() =>
             {
                 let mut terminal = terminal.clone();
-                terminal.filter_features((agents, accounts, window_close, unread_wait));
+                terminal.filter_features((agents, accounts, window_close, late_waits));
                 Some(SubscriptionData::TerminalAdded { terminal })
             }
             SubscriptionData::TerminalUpdated { terminal }
-                if !agents || !accounts || !window_close || !unread_wait =>
+                if !agents || !accounts || !window_close || !late_waits.all() =>
             {
                 let mut terminal = terminal.clone();
-                terminal.filter_features((agents, accounts, window_close, unread_wait));
+                terminal.filter_features((agents, accounts, window_close, late_waits));
                 Some(SubscriptionData::TerminalUpdated { terminal })
             }
             SubscriptionData::RoleAdded { role }

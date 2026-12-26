@@ -34,9 +34,11 @@ describe("first-run checks", () => {
     ]);
     expect(foundPrograms([{ ...broken, program: null }])).toEqual([]);
     for (const copy of Object.values(setupCopy)) {
-      expect(copy.clientCannotStart).toMatch(
-        /node\.exe --version.*Node\.js.*npm/,
-      );
+      const troubleshooting = /node\.exe --version.*Node\.js.*npm/;
+      const named = copy.clientCannotStart("Codex");
+      expect(named).toMatch(troubleshooting);
+      expect(copy.clientCannotStart(undefined)).toMatch(troubleshooting);
+      expect(named).toContain("Codex");
     }
   });
 

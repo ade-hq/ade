@@ -836,6 +836,7 @@ fn exited(at: Millis, goes_on: bool) -> TaskWorkerEnded {
         gate: None,
         goes_on: goes_on.then_some(true),
         wait_over: None,
+        try_failed: None,
         at_limit: None,
         error: None,
     }

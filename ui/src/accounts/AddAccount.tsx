@@ -76,7 +76,9 @@ export function createAddAccount(props: {
     }
     setPicking(true);
     try {
-      const path = await pickFolder(text.form.pickTitle);
+      const path = await pickFolder(
+        text.form.pickTitle(text.clients[props.client]),
+      );
       if (path !== null) open({ kind: "register", path, generator: null });
     } catch {
       // No dialog: the owner types the path instead.
@@ -224,7 +226,7 @@ export function createAddAccount(props: {
           <div>
             {folder(folderHint)}
             <p id={folderHint} class="muted">
-              {text.addHomeHint}
+              {text.addHomeHint(text.clients[props.client])}
             </p>
           </div>
         </div>

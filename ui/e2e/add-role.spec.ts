@@ -1240,8 +1240,8 @@ for (const width of [390, 1024, 1200, 1440, 3400]) {
       );
       await expect(row.getByRole("status")).toContainText(
         ru
-          ? "Можно запустить новую роль с тем же клиентом."
-          : "You can start a new role with the same client.",
+          ? "Можно запустить новую роль в Claude Code."
+          : "You can start a new role in Claude Code.",
       );
       await expect(row.locator(".agent-row-adopt button")).toHaveCount(1);
       await expect(
@@ -1589,12 +1589,12 @@ for (const width of [390, 1024, 1200, 1440, 2576]) {
 
 const missingConversation = {
   single: {
-    ru: "Не нашли диалог этого агента в обычном терминале. Продолжить его не получится. Можно начать новую сессию с этим клиентом.",
-    en: "We couldn’t find a conversation to continue from this plain terminal. You can start a new session with the same client.",
+    ru: "Не нашли диалог этого агента в обычном терминале. Продолжить его не получится. Можно начать новую сессию в Claude Code.",
+    en: "We couldn’t find a conversation to continue from this plain terminal. You can start a new session in Claude Code.",
   },
   team: {
-    ru: "Не нашли диалог этого агента в обычном терминале. Продолжить его в роли не получится. Можно запустить новую роль с тем же клиентом.",
-    en: "We couldn’t find a conversation to continue from this plain terminal. You can start a new role with the same client.",
+    ru: "Не нашли диалог этого агента в обычном терминале. Продолжить его в роли не получится. Можно запустить новую роль в Claude Code.",
+    en: "We couldn’t find a conversation to continue from this plain terminal. You can start a new role in Claude Code.",
   },
 };
 
@@ -1662,8 +1662,8 @@ for (const language of ["ru", "en"] as const) {
         .click();
       await expect(agent.getByRole("status")).toContainText(
         ru
-          ? "Можно начать новую сессию с этим клиентом."
-          : "You can start a new session with the same client.",
+          ? "Можно начать новую сессию в Claude Code."
+          : "You can start a new session in Claude Code.",
       );
     },
   );
@@ -1687,8 +1687,8 @@ for (const language of ["ru", "en"] as const) {
       await expect(
         agent.getByText(
           ru
-            ? "Терминал остановится, а агент проекта начнёт новую сессию с тем же клиентом, аккаунтом и в той же папке."
-            : "The terminal will stop, and the project agent will start a new session with the same client, account, and folder.",
+            ? "Терминал остановится, а агент проекта начнёт новую сессию в Claude Code с тем же аккаунтом и в той же папке."
+            : "The terminal will stop and the project agent will start a new Claude Code session with the same account and folder.",
           { exact: true },
         ),
       ).toBeVisible();

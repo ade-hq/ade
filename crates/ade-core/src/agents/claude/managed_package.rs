@@ -357,7 +357,15 @@ pub(crate) mod tests {
                 .starts_with("999.0.0 ")
         );
         let managed = tokio::task::block_in_place(|| {
-            LaunchAccount::resolve(&service, &resolve, &root, &env, false, true).unwrap()
+            LaunchAccount::resolve(
+                &service,
+                &resolve,
+                &root,
+                &env,
+                crate::accounts::gate::Gates::Skipped,
+                true,
+            )
+            .unwrap()
         });
         assert_eq!(user_calls.load(Ordering::Relaxed), 1);
         assert_eq!(Some(&managed.account_id), resolve.account_id.as_ref());

@@ -4,6 +4,109 @@
   "title": "ADE core IPC v1: projects family",
   "description": "project.list, project.register, project.remove, project.ci (section 4.3), project.create_sandbox and project.remove_sandbox, and the create_project feature: project.plan, project.create, project.create_choose_account, project.create_cancel, project.creation_dismiss (core-ipc 15, projects.md).",
   "$defs": {
+    "branches_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "project.branches" },
+        "args": {
+          "type": "object",
+          "required": ["project_id"],
+          "properties": {
+            "project_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+            "refresh": { "enum": ["none", "open", "force"] },
+            "search": { "type": "string", "maxLength": 4096 }
+          },
+          "additionalProperties": false
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "branches_result": {
+      "type": "object",
+      "required": ["revision", "branches", "remotes", "cut"],
+      "properties": {
+        "revision": { "type": "integer", "minimum": 0 },
+        "cut": { "type": "boolean" },
+        "branches": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "type": "object",
+            "required": ["name", "remote", "last_commit_at", "is_main", "on_disk", "gone"],
+            "properties": {
+              "name": { "type": "string" },
+              "remote": { "type": ["string", "null"] },
+              "last_commit_at": { "type": ["integer", "null"] },
+              "is_main": { "type": "boolean" },
+              "on_disk": { "type": "boolean" },
+              "gone": { "type": "boolean" }
+            },
+            "additionalProperties": false
+          }
+        },
+        "remotes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "asked_at", "answered", "checking", "cut"],
+            "properties": {
+              "name": { "type": "string" },
+              "asked_at": { "type": ["integer", "null"] },
+              "answered": { "type": ["boolean", "null"] },
+              "checking": { "type": "boolean" },
+              "cut": { "type": "boolean" }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "branches_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": { "result": { "$ref": "#/$defs/branches_result" } },
+      "unevaluatedProperties": false
+    },
+    "branch_prepare_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "project.branch.prepare" },
+        "args": {
+          "type": "object",
+          "required": ["project_id", "name", "remote"],
+          "properties": {
+            "project_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+            "name": { "type": "string", "minLength": 1, "maxLength": 4096 },
+            "remote": { "type": ["string", "null"], "minLength": 1, "maxLength": 4096 }
+          },
+          "additionalProperties": false
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "branch_prepare_result": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["ref"],
+          "properties": { "ref": { "type": "string" } },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["reason"],
+          "properties": { "reason": { "enum": ["timeout", "offline", "sign_in_required", "gone", "failed"] } },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "branch_prepare_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": { "result": { "$ref": "#/$defs/branch_prepare_result" } },
+      "unevaluatedProperties": false
+    },
     "run_terms": {
       "type": "object",
       "required": ["cwd", "shell"],

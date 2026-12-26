@@ -34,12 +34,24 @@ export const reportedKind = (
 ): Common_AccountKind =>
   keyMethods.includes(signIn?.method ?? "") ? "api_key" : "subscription";
 
-/** Whether a stored subscription is signed in with a key, so every use is paid. */
-export const paidByKey = ({
-  kind,
-  sign_in,
-}: Pick<Common_Account, "kind" | "sign_in">): boolean =>
-  kind === "subscription" && reportedKind(sign_in) === "api_key";
+/**
+ * Whether a stored subscription is signed in with a key, so every use is paid. The core's own rule
+ * (`Account::payer`): a way of signing in that adehq does not know counts as paid too.
+ */
+export function paidByKey(
+  account: Pick<Common_Account, "client" | "kind" | "sign_in">,
+): boolean {
+  const { client, kind, sign_in } = account;
+  const free =
+    client === "claude_code"
+      ? ["claude.ai", "oauth_token", "none"]
+      : client === "codex"
+        ? ["chatgpt", "none"]
+        : undefined;
+  if (!free || kind !== "subscription" || sign_in.state === "signed_out")
+    return false;
+  return sign_in.method != null && !free.includes(sign_in.method);
+}
 
 /**
  * Variables that outrank a Claude home's own sign-in; removed for a

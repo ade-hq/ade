@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use rusqlite::{Connection, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -197,6 +197,37 @@ impl HistoryRow {
             op_id: None,
         }
     }
+}
+
+impl Episode {
+    /// A person has to act before any start: its wait ends only then, or it gave up on that.
+    pub(crate) fn waits_for_a_person(&self) -> bool {
+        let reason = match self.state {
+            EpisodeState::Waiting => &self.wait_reason,
+            EpisodeState::Failed => &self.reason,
+            _ => return false,
+        };
+        matches!(
+            reason.as_deref(),
+            Some("project_paused" | "invalid_pick_policy" | "session_open" | "sign_in")
+        )
+    }
+
+    /// Its wait is said before the word of a failed try: a person has to act first, or a hold
+    /// lasts.
+    pub(crate) fn says_its_own_wait(&self) -> bool {
+        self.waits_for_a_person()
+            || self.state == EpisodeState::Waiting
+                && self.wait_reason.as_deref() == Some("account_held")
+    }
+}
+
+/// That the one try by time failed and a person has to start the agent.
+#[derive(Debug, Clone, Copy)]
+pub struct TryFailed {
+    /// No agent got the letter, so the person hears it from the list of what waits for them.
+    pub unheard: bool,
+    pub at: Millis,
 }
 
 /// A core-authored PM notice about an episode's outcome (tasks.md, recovery notices).
@@ -538,6 +569,36 @@ impl Store {
         )
     }
 
+    /// What was last said of the one try by time at this generation, unless a wait for a new reset
+    /// has been stored since (recovery.md, "Limits and resets"). The time of a hold, or of a model's
+    /// capacity, is not one. It stands in the history, so a restart of the core and the end of the
+    /// recovery keep it.
+    pub(crate) fn try_failed(
+        &self,
+        role: &str,
+        generation: u64,
+    ) -> Result<Option<TryFailed>, StoreError> {
+        let found = self
+            .connection
+            .query_row(
+                "SELECT reason, at FROM recovery_history WHERE role_id = ?1
+                     AND (reason IN ('try_failed', 'try_failed_unheard') AND from_generation = ?2
+                         OR kind = 'waiting' AND reason IN ('limit', 'gate') AND due_at IS NOT NULL)
+                 ORDER BY seq DESC LIMIT 1",
+                params![role, sqlite_integer(generation)?],
+                |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .optional()?;
+        Ok(found.and_then(|(reason, at)| {
+            let unheard = match reason.as_deref()? {
+                "try_failed" => false,
+                "try_failed_unheard" => true,
+                _ => return None,
+            };
+            Some(TryFailed { unheard, at })
+        }))
+    }
+
     pub(crate) fn recovery_history(
         &self,
         role: &str,
@@ -553,6 +614,24 @@ impl Store {
         let more = entries.len() > limit as usize;
         entries.truncate(limit as usize);
         Ok((entries, more))
+    }
+
+    /// Why a recovery waits, as it is said (recovery.md, "What the interface shows"). Once the one
+    /// try by time has failed, adehq promises no start: the reason is the mark's, unless a person
+    /// has to act before any start, which says more. The episode keeps its own reason.
+    fn shown_wait(&self, episode: &Episode) -> Result<Option<String>, StoreError> {
+        let Some(reason) = episode
+            .wait_reason
+            .as_deref()
+            .filter(|_| episode.state == EpisodeState::Waiting)
+        else {
+            return Ok(None);
+        };
+        let failed = !episode.says_its_own_wait()
+            && self
+                .try_failed(&episode.role_id, episode.current_generation)?
+                .is_some();
+        Ok(Some(if failed { "try_failed" } else { reason }.into()))
     }
 
     /// The owner-visible state of a role's recovery; `None` without a saved policy.
@@ -572,6 +651,13 @@ impl Store {
                 at: timestamp(episode.closed_at?),
             })
         });
+        let waiting = open
+            .as_ref()
+            .map(|episode| self.shown_wait(episode))
+            .transpose()?
+            .flatten();
+        // The look that follows a failed try brings no start by itself, so no time is shown for it.
+        let timeless = waiting.as_deref() == Some("try_failed");
         Ok(Some(RoleRecovery {
             on_reboot: policy.on_reboot,
             on_reset: policy.on_reset,
@@ -589,14 +675,11 @@ impl Store {
             },
             cause: open.as_ref().map(|episode| episode.cause),
             attempts: open.as_ref().map_or(0, |episode| episode.attempts),
-            waiting: open
-                .as_ref()
-                .filter(|episode| episode.state == EpisodeState::Waiting)
-                .and_then(|episode| episode.wait_reason.clone()),
+            waiting,
             // A wait for a sign-in has no time: only the person ends it.
             next_check_at: open
                 .as_ref()
-                .filter(|episode| !for_sign_in(episode))
+                .filter(|episode| !for_sign_in(episode) && !timeless)
                 .and_then(|episode| episode.due_at)
                 .map(timestamp),
             deadline_at: open.as_ref().map(|episode| timestamp(episode.deadline_at)),

@@ -242,15 +242,19 @@ export function startLine(client: Common_AccountClient, start: Start): string {
   }
 }
 
-/**
- * The start's line without the client's name, for a place that names the
- * client already (the launch dropdown's option): the whole line stays the
- * account list's, so a page holds it once.
- */
+/** The hint for a launch option that already shows the program name. */
 export function startHint(client: Common_AccountClient, start: Start): string {
-  const line = startLine(client, start);
-  const prefix = `${text.clients[client]}: `;
-  return line.startsWith(prefix) ? line.slice(prefix.length) : line;
+  const hint = text.start.hint;
+  switch (start.kind) {
+    case "account":
+      return hint.account(start.label, text.start.resolvedBy[start.by]);
+    case "unusable":
+      return hint.unusable(start.label, unusableReason(client, start.reason));
+    case "none":
+    case "notInstalled":
+    case "failed":
+      return hint[start.kind];
+  }
 }
 
 export function StartAccounts(props: {

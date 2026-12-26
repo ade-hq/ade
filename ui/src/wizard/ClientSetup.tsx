@@ -106,7 +106,7 @@ function Setup(
         </p>
       </Show>
       <Show when={byHand()}>
-        <p class="muted">{text.byHand}</p>
+        <p class="muted">{text.byHand(accountsText.clients[props.client])}</p>
       </Show>
       <Show when={!detected() && !failure()}>
         <p class="core-progress" role="status">

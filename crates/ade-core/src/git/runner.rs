@@ -1,5 +1,5 @@
 use std::collections::{HashMap, VecDeque};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, RwLock, mpsc};
@@ -43,9 +43,15 @@ enum GitMode<'a> {
     /// The files of a checkout against this copy of its index (§4.4.10).
     Checkout(&'a Path),
     Clone,
+    BranchLocal,
+    BranchNetwork {
+        ssh_command: Option<&'a str>,
+        listing: bool,
+    },
 }
 
 pub(super) const PATCH_BYTES: usize = 4 * 1024 * 1024;
+pub(super) const BRANCH_REMOTE_BYTES: usize = 4 * 1024 * 1024;
 
 /// Git executable resolution and supervised command state (§4.4.3).
 pub struct GitRunner {
@@ -146,6 +152,59 @@ impl GitRunner {
         self.execute(cwd, args, tag, WRITE_TIMEOUT, Some(record), GitMode::Normal)
     }
 
+    pub(super) fn branch_network(
+        &self,
+        cwd: &Path,
+        args: &[&str],
+        timeout: Duration,
+        listing: bool,
+    ) -> Result<GitOutput, Error> {
+        let deadline = Instant::now() + timeout;
+        let configured = run_git_read_bounded(
+            self,
+            cwd,
+            &["config".into(), "--get".into(), "core.sshCommand".into()],
+            timeout,
+        )?;
+        let configured = match configured.exit_code() {
+            Some(0) => Some(
+                std::str::from_utf8(&configured.stdout)
+                    .map_err(|_| git_failure("Git returned a non-UTF-8 SSH command"))?
+                    .trim_end_matches(['\r', '\n']),
+            ),
+            Some(1) => None,
+            _ => return Err(git_failure("Git could not read its SSH command")),
+        };
+        let left = remaining(deadline);
+        if left.is_zero() {
+            return Err(git_timeout(timeout));
+        }
+        self.execute::<fn(&dyn ProcessTree) -> Result<(), Error>>(
+            cwd,
+            &args.iter().map(OsString::from).collect::<Vec<_>>(),
+            format!("git:branches:{}", Uuid::now_v7()),
+            left,
+            None,
+            GitMode::BranchNetwork {
+                ssh_command: configured,
+                listing,
+            },
+        )
+        .result
+    }
+
+    pub(super) fn branch_local(&self, cwd: &Path, args: &[&str]) -> Result<GitOutput, Error> {
+        self.execute::<fn(&dyn ProcessTree) -> Result<(), Error>>(
+            cwd,
+            &args.iter().map(OsString::from).collect::<Vec<_>>(),
+            format!("git:branches-local:{}", Uuid::now_v7()),
+            self.read_timeout,
+            None,
+            GitMode::BranchLocal,
+        )
+        .result
+    }
+
     fn execute<F>(
         &self,
         cwd: &Path,
@@ -194,8 +253,9 @@ impl GitRunner {
                     STDOUT_BYTES,
                     false,
                     matches!(mode, GitMode::Patch | GitMode::Checkout(_)),
+                    matches!(mode, GitMode::BranchNetwork { listing: true, .. }),
                 )?;
-                let stderr = read_pipe(child.stderr.take(), STDERR_BYTES, true, false)?;
+                let stderr = read_pipe(child.stderr.take(), STDERR_BYTES, true, false, false)?;
                 let status = child
                     .tree
                     .wait(remaining(deadline))
@@ -275,7 +335,7 @@ impl GitRunner {
                 .flat_map(|setting| ["-c".into(), setting.into()]),
         )
         .chain(
-            (mode == GitMode::Clone)
+            matches!(mode, GitMode::Clone | GitMode::BranchNetwork { .. })
                 .then_some([
                     "-c".into(),
                     "core.askPass=".into(),
@@ -288,7 +348,13 @@ impl GitRunner {
         .chain(args.iter().cloned())
         .collect();
         let mut env = command.environment;
-        if !matches!(mode, GitMode::Normal | GitMode::Checkout(_)) {
+        if !matches!(
+            mode,
+            GitMode::Normal
+                | GitMode::Checkout(_)
+                | GitMode::BranchLocal
+                | GitMode::BranchNetwork { .. }
+        ) {
             let git_variables: Vec<_> = env
                 .names()
                 .filter(|name| {
@@ -304,6 +370,7 @@ impl GitRunner {
         }
         match mode {
             GitMode::Normal => {}
+            GitMode::BranchLocal => env.set("GIT_NO_LAZY_FETCH", "1"),
             GitMode::Checkout(index) => {
                 env.set("GIT_INDEX_FILE", index);
                 // A fetched object would be written into the repository.
@@ -351,6 +418,28 @@ impl GitRunner {
                     ),
                 );
             }
+            GitMode::BranchNetwork { ssh_command, .. } => {
+                env.remove(OsStr::new("GIT_ASKPASS"));
+                env.remove(OsStr::new("SSH_ASKPASS"));
+                env.set("SSH_ASKPASS_REQUIRE", "never");
+                env.set("GCM_INTERACTIVE", "never");
+                let command = env
+                    .get(OsStr::new("GIT_SSH_COMMAND"))
+                    .or(ssh_command.map(OsStr::new));
+                if let Some(command) = command {
+                    if let Some(command) = command.to_str().filter(|command| openssh(command)) {
+                        env.set("GIT_SSH_COMMAND", format!("{command} -o BatchMode=yes"));
+                    }
+                } else if let Some(program) = env.get(OsStr::new("GIT_SSH")) {
+                    if let Some(program) = program.to_str().filter(|program| openssh_name(program))
+                    {
+                        let quoted = program.replace('\'', "'\\''");
+                        env.set("GIT_SSH_COMMAND", format!("'{quoted}' -o BatchMode=yes"));
+                    }
+                } else {
+                    env.set("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
+                }
+            }
         }
         env.set("LC_ALL", "C.UTF-8");
         env.remove(std::ffi::OsStr::new("LANGUAGE"));
@@ -382,6 +471,26 @@ impl GitRunner {
                 _ => git_failure("Git could not be started"),
             })
     }
+}
+
+/// A custom transport or shell wrapper owns its arguments. Add an OpenSSH
+/// flag only when the command directly starts OpenSSH.
+fn openssh(command: &str) -> bool {
+    let command = command.trim_start();
+    if command.contains([';', '|', '&', '\n', '\r']) {
+        return false;
+    }
+    let program = match command.as_bytes().first() {
+        Some(b'\'' | b'"') => command[1..].split(char::from(command.as_bytes()[0])).next(),
+        _ => command.split_whitespace().next(),
+    };
+    program.is_some_and(openssh_name)
+}
+
+fn openssh_name(program: &str) -> bool {
+    program.rsplit(['/', '\\']).next().is_some_and(|name| {
+        name.eq_ignore_ascii_case("ssh") || name.eq_ignore_ascii_case("ssh.exe")
+    })
 }
 
 /// Whether Git's exit alone says that nothing it started still runs, whatever the system can prove
@@ -662,13 +771,20 @@ fn read_pipe(
     capacity: usize,
     tail: bool,
     patch: bool,
+    branch_listing: bool,
 ) -> Result<mpsc::Receiver<io::Result<Vec<u8>>>, Error> {
     let mut stream = stream.ok_or_else(|| git_failure("Git pipe is missing"))?;
     let (send, receive) = mpsc::sync_channel(1);
     std::thread::Builder::new()
         .name("ade-git-pipe".into())
         .spawn(move || {
-            let result = if patch {
+            let result = if branch_listing {
+                let mut bytes = Vec::new();
+                stream
+                    .take((BRANCH_REMOTE_BYTES + 1) as u64)
+                    .read_to_end(&mut bytes)
+                    .map(|_| bytes)
+            } else if patch {
                 // Retain one extra byte to distinguish an exact fit from a prefix.
                 // Drain the rest under the same process deadline, preserving Git failures.
                 let mut bytes = Vec::new();

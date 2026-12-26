@@ -113,6 +113,7 @@ const ACTS: ReadonlySet<Operation> = new Set<RequestOperation>([
   "notifications.connect_telegram",
   "notifications.disconnect_telegram",
   "owner_pages.import_cancel",
+  "project.branch.prepare",
   "project.creation_dismiss",
   "project.set_agent_mode",
   "remote.pair",
@@ -275,6 +276,7 @@ export class CoreClient {
         "task_diff",
         "worktree_changes",
         "worktree_commits",
+        "project_branches",
         "terminal_files",
         "project_run",
         "owner_pages",
@@ -286,6 +288,8 @@ export class CoreClient {
         "agent_answer",
         // waiting.md 2: an idle agent with a letter that nothing wakes it for.
         "unread_wait",
+        // waiting.md 2: the one try after a reset failed and nobody else heard.
+        "try_failed_wait",
       ],
       ...(auth ? { auth } : {}),
     };

@@ -97,6 +97,40 @@
   min-inline-size: 0;
 }
 
+/* ADE-835: under the «Терминал / Диалог» switch a stopped agent's panel stands at the top of the
+   pane, so that its start is in sight on a short screen. The switch is hidden from 70rem. */
+@media (width < 70rem) {
+  .role-views
+    ~ .role-view
+    > .role-view-terminal:has(> .stopped-role):not(:has(> .transcript-drawer)) {
+    align-content: start;
+  }
+
+  .role-views
+    ~ .role-view
+    > .role-view-terminal:not(:has(> .transcript-drawer))
+    > .stopped-role {
+    align-self: start;
+    margin-block: 0;
+  }
+
+  .role-views
+    ~ .role-view
+    > .role-view-terminal:has(> .stopped-answer):not(
+      :has(> .transcript-drawer)
+    )::before {
+    content: none;
+  }
+
+  .role-views
+    ~ .role-view
+    > .role-view-terminal:not(:has(> .transcript-drawer))
+    > .stopped-answer {
+    flex: none;
+    align-self: center;
+  }
+}
+
 /* ADE-515: the card keeps the middle of the pane, and the refusal takes the room below it. */
 .role-view-terminal:has(> .stopped-answer):not(:has(> .transcript-drawer)) {
   display: flex;

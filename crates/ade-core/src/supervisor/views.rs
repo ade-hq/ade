@@ -11,7 +11,7 @@ use crate::{
         common::{self, Topic},
         projects::{Project, ProjectSummary, TerminalCounts, WorktreeCounts},
         session::{SubscribeArgs, SubscriptionSnapshot},
-        terminals::{State, Survivors, Terminal},
+        terminals::{LateWaits, State, Survivors, Terminal},
         worktrees::{self, Holder, HolderState, Worktree},
     },
 };
@@ -20,13 +20,13 @@ pub(crate) fn snapshot(
     service: &Service,
     args: &SubscribeArgs,
     store: Option<&Store>,
-    (agents, accounts, create_project, window_close, profile_recovery, unread_wait): (
+    (agents, accounts, create_project, window_close, profile_recovery, late_waits): (
         bool,
         bool,
         bool,
         bool,
         bool,
-        bool,
+        LateWaits,
     ),
 ) -> Result<SubscriptionSnapshot, StoreError> {
     let includes = |topic| args.topics.contains(&topic);
@@ -81,7 +81,7 @@ pub(crate) fn snapshot(
             rows.into_iter()
                 .map(|row| {
                     let mut terminal = service.pty.view(service, store, row, &generations)?;
-                    terminal.filter_features((agents, accounts, window_close, unread_wait));
+                    terminal.filter_features((agents, accounts, window_close, late_waits));
                     Ok::<_, StoreError>(terminal)
                 })
                 .collect::<Result<_, _>>()?,

@@ -382,11 +382,101 @@ fn stands_again(service: &Service, store: &mut Store, episode: &Episode) -> Resu
         let record = TaskWorkerEnded {
             until: until.filter(|_| !waits && !signed_out),
             goes_on: (goes_on && !waits).then_some(true),
+            // A new try was made: what was said of the one before it does not stand.
+            try_failed: None,
             ..before
         };
         write(service, store, &task, assignment, Some(record))?;
     }
     Ok(())
+}
+
+/// The one try that an announced reset allowed did not start, and nothing says when another can be
+/// made: the record of the stop says so and promises nothing (recovery.md, "Limits and resets").
+/// `None` where the agent has no record that could say it; else whether it says so only now.
+pub(crate) fn one_try_failed(
+    service: &Service,
+    store: &mut Store,
+    episode: &Episode,
+) -> Option<bool> {
+    marks_failed(service, store, episode).unwrap_or_else(|_| {
+        service.trace("tasks.failed_try_record_failed");
+        Some(false)
+    })
+}
+
+/// A person has to act before any start: the record of the stop asks for none meanwhile. The mark
+/// of the failed try stays, and says it again once the recovery waits for a reading.
+pub(crate) fn failed_try_waits(service: &Service, store: &mut Store, episode: &Episode) {
+    if takes_back(service, store, episode).is_err() {
+        service.trace("tasks.failed_try_record_failed");
+    }
+}
+
+fn takes_back(service: &Service, store: &mut Store, episode: &Episode) -> Result<(), TaskFault> {
+    let (terminal, n) = (&episode.terminal_id, episode.current_generation);
+    for id in store
+        .task_open_for_role(&episode.role_id)
+        .map_err(|_| internal())?
+    {
+        let task = chain::find(store, &Caller::Owner, "worker_ended", &id)?;
+        let assignments = chain::assignments(store, &task)?;
+        let told = assignments
+            .iter()
+            .filter(|one| held_by(one, &episode.role_id, terminal, n))
+            .find_map(|one| Some((one, one.worker_ended.as_ref()?)));
+        let Some((assignment, previous)) = told.filter(|(_, ended)| ended.try_failed == Some(true))
+        else {
+            continue;
+        };
+        let ended = TaskWorkerEnded {
+            try_failed: None,
+            ..previous.clone()
+        };
+        write(service, store, &task, assignment, Some(ended))?;
+    }
+    Ok(())
+}
+
+fn marks_failed(
+    service: &Service,
+    store: &mut Store,
+    episode: &Episode,
+) -> Result<Option<bool>, TaskFault> {
+    use TaskWorkerEndedReason as Reason;
+    let (terminal, n) = (&episode.terminal_id, episode.current_generation);
+    let mut only_now = None;
+    for id in store
+        .task_open_for_role(&episode.role_id)
+        .map_err(|_| internal())?
+    {
+        let task = chain::find(store, &Caller::Owner, "worker_ended", &id)?;
+        let assignments = chain::assignments(store, &task)?;
+        let told = assignments
+            .iter()
+            .filter(|one| held_by(one, &episode.role_id, terminal, n))
+            .find_map(|one| Some((one, one.worker_ended.as_ref()?)));
+        let Some((assignment, ended)) = told.filter(|(_, ended)| {
+            matches!(
+                ended.reason,
+                Reason::GateStop | Reason::AtLimit | Reason::NoAccount | Reason::LimitReset
+            )
+        }) else {
+            continue;
+        };
+        let first = ended.try_failed != Some(true);
+        if first {
+            let failed = TaskWorkerEnded {
+                try_failed: Some(true),
+                until: None,
+                goes_on: None,
+                ..ended.clone()
+            };
+            write(service, store, &task, assignment, Some(failed))?;
+        }
+        only_now = Some(only_now == Some(true) || first);
+    }
+    Ok(only_now)
 }
 
 /// What stood on the assignment when its newest session was written into it.
@@ -395,19 +485,8 @@ fn cleared(
     task: &str,
     assignment: &str,
 ) -> Result<Option<TaskWorkerEnded>, StoreError> {
-    let newest = TaskEventsArgs {
-        task_id: task.into(),
-        before_n: None,
-        limit: None,
-    };
     Ok(store
-        .task_events(&newest)?
-        .events
-        .into_iter()
-        .find(|event| {
-            event.kind == TaskEventKind::SessionChanged
-                && event.data.assignment_id.as_deref() == Some(assignment)
-        })
+        .last_session_change(task, assignment)?
         .and_then(|event| event.data.worker_ended))
 }
 
@@ -457,7 +536,7 @@ fn follow_reset(service: &Service, store: &mut Store, terminal: &str) -> Result<
     ) else {
         return Ok(());
     };
-    // A wait for a sign-in has no time, so the record of the stop promises none.
+    // A wait for a sign-in has no time and promises no return, so the record of the stop has neither.
     let timeless = waits_for_sign_in(store, &role, row.generation).map_err(|_| internal())?;
     let until = next_reset(store, &role, row.generation).map_err(|_| internal())?;
     if until.is_none() && !timeless {
@@ -481,13 +560,14 @@ fn follow_reset(service: &Service, store: &mut Store, terminal: &str) -> Result<
             let ended = one.worker_ended.as_ref().filter(|_| mine)?;
             let passed = ended.until.as_deref().and_then(|until| millis(until).ok());
             let follows = match passed {
-                _ if timeless => passed.is_some(),
+                _ if timeless => passed.is_some() || promises(ended),
                 Some(passed) => ended.reason == TaskWorkerEndedReason::GateStop && passed <= now(),
                 // One without a time lost it to a try that failed or to a wait for a sign-in. A
                 // limit of the vendor's own takes it back after the latter: without a time its
                 // notice would never come.
                 None => {
                     ended.reason == TaskWorkerEndedReason::GateStop
+                        || ended.try_failed == Some(true)
                         || signed_in_again
                             && ended.wait_over != Some(true)
                             && ended.reason == TaskWorkerEndedReason::AtLimit
@@ -498,13 +578,50 @@ fn follow_reset(service: &Service, store: &mut Store, terminal: &str) -> Result<
         let Some((assignment, previous)) = told else {
             continue;
         };
+        // What the wait for a sign-in took comes back with the time.
+        let goes_on = match previous.reason {
+            TaskWorkerEndedReason::GateStop | TaskWorkerEndedReason::AtLimit if timeless => None,
+            TaskWorkerEndedReason::GateStop | TaskWorkerEndedReason::AtLimit if signed_in_again => {
+                let ended = store
+                    .generation(terminal, row.generation)
+                    .map_err(|_| internal())?;
+                match ended {
+                    Some(ended) => duty::brings_back(store, &role, &ended)
+                        .map_err(|_| internal())?
+                        .then_some(true),
+                    None => previous.goes_on,
+                }
+            }
+            _ if previous.try_failed == Some(true) => {
+                let ended = store
+                    .generation(terminal, row.generation)
+                    .map_err(|_| internal())?;
+                match ended {
+                    Some(ended) => duty::brings_back(store, &role, &ended)
+                        .map_err(|_| internal())?
+                        .then_some(true),
+                    None => previous.goes_on,
+                }
+            }
+            _ => previous.goes_on,
+        };
         let ended = TaskWorkerEnded {
             until: until.clone(),
+            goes_on,
             ..previous.clone()
         };
         write(service, store, &task, assignment, Some(ended))?;
     }
     Ok(())
+}
+
+/// Whether the record says that adehq brings the agent back from a bound or a limit.
+fn promises(ended: &TaskWorkerEnded) -> bool {
+    ended.goes_on == Some(true)
+        && matches!(
+            ended.reason,
+            TaskWorkerEndedReason::GateStop | TaskWorkerEndedReason::AtLimit
+        )
 }
 
 /// What follows a stop of the core's own, from the same sources as the record of that stop. An agent
@@ -557,8 +674,10 @@ pub(crate) fn after_stop(
             until: way.until,
         });
     }
+    // While the recovery waits for a sign-in no return is promised, as in the record.
+    let waits = waits_for_sign_in(store, &role, row.generation)?;
     let goes_on = match store.generation(terminal, row.generation)? {
-        Some(ended) if !own.as_ref().is_some_and(|own| own.no_client) => {
+        Some(ended) if !waits && !own.as_ref().is_some_and(|own| own.no_client) => {
             duty::brings_back(store, &role, &ended)?
         }
         _ => false,

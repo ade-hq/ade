@@ -3138,7 +3138,7 @@ test("a client installed after a failed start, then «Повторить»", asy
   const failure = box.locator(".wizard-failure");
   await expect(failure).toContainText("«ПМ» не запущен");
   await expect(failure).toContainText(
-    "Установите клиент в Настройках, затем повторите.",
+    "Установите программу агента в «Настройках» и повторите попытку.",
   );
   await expect(
     failure.getByRole("button", { name: "Выбрать аккаунт" }),
@@ -3340,7 +3340,7 @@ test("the keyboard alone creates a project", async ({ page }, info) => {
   await tabTo(page, model);
   await expect(model).toHaveText("По умолчанию · Claude Opus 5.5");
   await expect(
-    box.getByText("Из настроек клиента", { exact: true }),
+    box.getByText("Из настроек Claude Code", { exact: true }),
   ).toBeVisible();
   await expect(box.getByText(/Список adehq от|Список на/)).toHaveCount(0);
   await page.keyboard.press("Enter");
@@ -3983,7 +3983,9 @@ for (const language of ["ru", "en"] as const) {
       const pm = box.locator('[data-agent="pm"]');
       // The list's line under «Модель» comes with the account's models.
       await expect(pm.locator(".model-catalog-footer")).toContainText(
-        language === "ru" ? "Из настроек клиента" : "From client settings",
+        language === "ru"
+          ? "Из настроек Claude Code"
+          : "From Claude Code settings",
       );
       await frame("role", pm);
       await button(words.setUp(words.pm)).click();

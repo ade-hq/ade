@@ -14,7 +14,7 @@ use crate::{
     ipc::internal,
     pick::{Purpose, Room},
     store::{AccountRecord, Store, StoreError},
-    supervisor::{Service, now, timestamp},
+    supervisor::{Service, duty, now, timestamp},
     wire::accounts::{
         AccountClient, AccountLimitReading, AccountLimitWindow, AccountSignIn, LimitSource,
         LimitVerdict, ReadLimitsResult, SignInSource, SignInState, parse_limit_timestamp,
@@ -440,6 +440,72 @@ impl Service {
         }
     }
 
+    /// A limit that a client tells with its reset, on an account that nobody can ask: no question
+    /// will show it, so it is that account's reading (recovery.md, "Limits and resets"). One without
+    /// a reset says nothing of the account. The limit of one model is never told so
+    /// (`claude::used_up_until`).
+    pub(crate) fn record_claude_refusal(
+        &self,
+        store: &mut Store,
+        terminal: &str,
+        generation: u64,
+        reset: Option<i64>,
+    ) -> std::result::Result<Option<String>, StoreError> {
+        let at = now();
+        let (Some(reset), Some(binding)) = (reset, store.claude_account(terminal, generation)?)
+        else {
+            return Ok(None);
+        };
+        let unaskable = |row: &AccountRecord| {
+            row.account.client == AccountClient::ClaudeCode && duty::cannot_be_asked(row)
+        };
+        let Some(mut row) = store.account(&binding.account_id)?.filter(unaskable) else {
+            return Ok(None);
+        };
+        // The client names no window here: the distance of its reset tells which one. A weekly
+        // limit told less than five hours before its reset is so stored as five_hour: the end is
+        // right, only the name is not.
+        let name = match reset - at <= 5 * 60 * 60 * 1000 {
+            true => "five_hour",
+            false => "seven_day",
+        };
+        // A window that has ended is kept too: `duty::as_after_reset` reads it as empty, and
+        // without it the reading would be a part one, which no share can be judged on.
+        let dated = |window: &&AccountLimitWindow| {
+            let end = window.resets_at.as_deref().and_then(parse_limit_timestamp);
+            window.name != name && end.is_some()
+        };
+        let known = row
+            .account
+            .limits
+            .iter()
+            .flat_map(|reading| &reading.windows);
+        let mut windows: Vec<_> = known.filter(dated).cloned().collect();
+        windows.push(AccountLimitWindow {
+            name: name.into(),
+            model: None,
+            used_percent: Some(Number::from(100)),
+            resets_at: Some(timestamp(reset)),
+            window_minutes: None,
+            reached: true,
+        });
+        windows.sort_by_key(|window| window.name != "five_hour");
+        let complete =
+            ["five_hour", "seven_day"].map(|name| windows.iter().any(|one| one.name == name));
+        let reading = self.accounts.limits.reading(
+            LimitSource::ClaudeStatusline,
+            windows,
+            complete == [true; 2],
+            at,
+        );
+        if !save_told(store, &mut row, reading, at)? {
+            return Ok(None);
+        }
+        let id = row.account.id.clone();
+        self.publish_account(row, false);
+        Ok(Some(id))
+    }
+
     pub(crate) fn record_claude_limits(
         &self,
         store: &mut Store,
@@ -469,7 +535,7 @@ impl Service {
             self.accounts
                 .limits
                 .reading(LimitSource::ClaudeStatusline, windows, complete, at);
-        if !store.save_account_limits(&mut row, Some(reading), at)? {
+        if !save_told(store, &mut row, reading, at)? {
             return Ok(None);
         }
         let id = row.account.id.clone();
@@ -477,6 +543,19 @@ impl Service {
         // The caller checks the gates of 4.4 for the generations on this account.
         Ok(Some(id))
     }
+}
+
+/// Stores what a session of the account told. It says nothing of the account's plan, so the reason
+/// that such a plan is never asked stays beside the numbers.
+fn save_told(
+    store: &mut Store,
+    row: &mut AccountRecord,
+    reading: AccountLimitReading,
+    at: i64,
+) -> std::result::Result<bool, StoreError> {
+    let why = row.limit_failure.map(|(why, _)| why);
+    let plan = why.filter(|why| *why == UsageNoneWhy::ClaudePlanUnsupported);
+    store.save_claude_limits(row, Some(reading), plan, at)
 }
 
 impl Service {

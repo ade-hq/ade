@@ -44,7 +44,9 @@ function failureText(install: Common_AccountInstall): string {
     case "timed_out":
       return text.failed.timed_out;
     default:
-      return text.failed.not_found_after;
+      return text.failed.not_found_after(
+        strings.accounts.clients[install.client],
+      );
   }
 }
 
@@ -135,7 +137,7 @@ function Offer(props: {
       <Show when={props.error}>
         <ErrorMessage
           error={props.error}
-          texts={accountErrorText}
+          texts={(code, details) => accountErrorText(code, details, props.name)}
           place={answer.place}
         />
       </Show>
@@ -229,7 +231,7 @@ export function createInstallClient(props: {
           <div
             class="accounts-install-progress"
             role="group"
-            aria-label={text.steps}
+            aria-label={text.steps(props.name)}
           >
             <Show
               when={current().state === "succeeded"}
@@ -238,7 +240,12 @@ export function createInstallClient(props: {
                   when={current().state === "failed"}
                   fallback={
                     <p class="core-progress" role="status">
-                      {text.state[current().state]}
+                      {(() => {
+                        const state = current().state;
+                        return state === "detecting"
+                          ? text.state.detecting(props.name)
+                          : text.state[state];
+                      })()}
                     </p>
                   }
                 >
@@ -251,7 +258,7 @@ export function createInstallClient(props: {
               <p role="status">
                 {text.done(current().program ?? "", current().version)}
               </p>
-              <p class="muted">{text.doneNote}</p>
+              <p class="muted">{text.doneNote(props.name)}</p>
             </Show>
             <Show when={current().state !== "succeeded"}>
               <Output install={current()} />

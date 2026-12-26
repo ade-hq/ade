@@ -242,6 +242,8 @@ impl Manager {
                 prompt: Some(&prompt),
                 resume: Some(&binding),
                 gated: true,
+                gates_judged: false,
+                asked: false,
                 codex_rights: None,
             },
             None,

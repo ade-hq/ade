@@ -43,7 +43,7 @@ const labels = {
     reasons: {
       off: "перезапуск после сброса лимита выключен в настройках роли",
       other_authority: "роль возвращает не adehq",
-      unsupported: "этот клиент нельзя перезапустить с сообщением",
+      unsupported: "Claude Code нельзя перезапустить с сообщением",
       unverified: "сессия не подтверждена",
       metered: "аккаунт может тратить сверх плана",
       account_held: "аккаунт на паузе",
@@ -77,7 +77,7 @@ const labels = {
     reasons: {
       off: "restart after a limit reset is off in the role's settings",
       other_authority: "adehq is not the one who brings this role back",
-      unsupported: "this client cannot be restarted with a message",
+      unsupported: "Claude Code cannot be restarted with a message",
       unverified: "the session is not confirmed",
       metered: "the account can spend past its plan",
       account_held: "the account is on hold",

@@ -23,6 +23,11 @@ import { BranchIcon, FolderIcon, PlusIcon } from "../shell/icons";
 import { createdStillListed } from "./created-worktree";
 import { keptBranch, type KeptBranch } from "./kept-branch";
 import {
+  BranchPicker,
+  offersProjectBranches,
+  type BranchChoice,
+} from "./BranchPicker";
+import {
   ErrorMessage,
   Progress,
   createAction,
@@ -358,6 +363,13 @@ function CreateWorktree(props: {
   const [task, setTask] = createSignal("");
   const [branch, setBranch] = createSignal("");
   const [base, setBase] = createSignal("");
+  const [selected, setSelected] = createSignal<
+    BranchChoice & { ref: string }
+  >();
+  const [preparing, setPreparing] = createSignal(false);
+  const [missingBase, setMissingBase] = createSignal(false);
+  const client = () => props.core.terminalClient();
+  const picker = () => offersProjectBranches(client());
   const [created, setCreated] = createSignal<string | null>(null);
   const listed = () =>
     createdStillListed(created(), props.core.worktrees(props.project.id));
@@ -368,13 +380,21 @@ function CreateWorktree(props: {
     branch: createUniqueId(),
     branchHint: createUniqueId(),
     base: createUniqueId(),
+    baseError: createUniqueId(),
   };
-  const baseValue = () => base().trim() || (props.project.default_branch ?? "");
+  const baseValue = () =>
+    (picker() ? selected()?.ref : base().trim()) ||
+    (props.project.default_branch ?? "");
 
   const submit = async (event: SubmitEvent) => {
     event.preventDefault();
     const name = task().trim();
-    if (!name || !baseValue()) return;
+    if (!name || preparing()) return;
+    if (!baseValue()) {
+      setMissingBase(true);
+      document.getElementById(ids.base)?.focus();
+      return;
+    }
     setCreated(null);
     const done = await action.run((track) =>
       props.core.createWorktree(
@@ -443,18 +463,48 @@ function CreateWorktree(props: {
         {text.branchHint(task().trim())}
       </p>
       <label for={ids.base}>{text.base}</label>
-      <input
-        id={ids.base}
-        name="base"
-        type="text"
-        required={!props.project.default_branch}
-        autocomplete="off"
-        spellcheck={false}
-        translate="no"
-        placeholder={props.project.default_branch ?? ""}
-        value={base()}
-        onInput={(event) => setBase(event.currentTarget.value)}
-      />
+      <Show
+        when={picker()}
+        fallback={
+          <input
+            id={ids.base}
+            name="base"
+            type="text"
+            required={!props.project.default_branch}
+            autocomplete="off"
+            spellcheck={false}
+            translate="no"
+            placeholder={props.project.default_branch ?? ""}
+            value={base()}
+            onInput={(event) => setBase(event.currentTarget.value)}
+          />
+        }
+      >
+        <BranchPicker
+          id={ids.base}
+          label={text.base}
+          describedBy={missingBase() ? ids.baseError : undefined}
+          client={client()}
+          projectId={props.project.id}
+          value={
+            selected() ??
+            (props.project.default_branch
+              ? { name: props.project.default_branch, remote: null }
+              : undefined)
+          }
+          disabled={action.running() || !connected(props.core)}
+          onPick={(choice, ref) => {
+            setMissingBase(false);
+            setSelected({ ...choice, ref });
+          }}
+          onBusy={setPreparing}
+        />
+      </Show>
+      <Show when={picker() && missingBase() && !baseValue()}>
+        <p id={ids.baseError} class="failure" role="alert">
+          {strings.core.branches.chooseBranch}
+        </p>
+      </Show>
       <Progress action={action} what={text.creating} />
       <Show when={listed()}>
         {(name) => (
@@ -467,7 +517,7 @@ function CreateWorktree(props: {
         <button
           type="submit"
           class="primary"
-          disabled={action.running() || !connected(props.core)}
+          disabled={preparing() || action.running() || !connected(props.core)}
         >
           {text.create}
         </button>

@@ -32,7 +32,6 @@ const GIVE_UP_MS: i64 = 24 * 60 * 60 * 1000;
 pub(crate) struct Standings {
     pub roles: Mutex<HashMap<String, Standing>>,
     pub lines: Mutex<Vec<Line>>,
-    pub looking: Mutex<()>,
     /// No ended agent waits for the reset of its limit. Unknown at the start and after each end.
     pub none_ended: std::sync::atomic::AtomicBool,
     /// The finished passes, so that a test knows when what it wrote has been looked at.

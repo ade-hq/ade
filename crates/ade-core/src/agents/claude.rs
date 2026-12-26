@@ -856,6 +856,15 @@ impl Generation {
         }
     }
 
+    /// The reset of the usage limit that this generation stands at, while it lies ahead. A limit
+    /// told without one, and the limit of one model, name none.
+    pub(crate) fn limit_reset(&self, at: i64) -> Option<i64> {
+        let limit = self.binding.limit.as_ref();
+        let limit = limit.filter(|limit| limit.kind == AdapterLimitKind::UsageLimit)?;
+        let reset = crate::wire::accounts::parse_limit_timestamp(limit.resets_at.as_deref()?)?;
+        Some(reset).filter(|reset| *reset > at)
+    }
+
     fn at_usage_limit(&mut self, resets_at: i64, at: i64) {
         let resets_at = Some(timestamp(resets_at));
         // Only now is it known whether a turn of the client's own failed at another limit.

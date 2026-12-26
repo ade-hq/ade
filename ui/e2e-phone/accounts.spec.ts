@@ -176,7 +176,7 @@ test("lists each client with the folders found and the first Antigravity steps",
   // Review B1: the introduction says what a new tab gets (accounts.md 3.3).
   await expect(
     screen.getByText(
-      "У каждого аккаунта своя папка клиента: в ней настройки, история и вход. Новая вкладка adehq получает аккаунт каждого клиента: выбранный для проекта или аккаунт по умолчанию. Если аккаунта нет или им нельзя воспользоваться (папки нет, вход не выполнен или истёк), вкладка открывается без него, и клиент берёт папку из вашего окружения, как в обычном терминале.",
+      "Настройки, история и вход каждого аккаунта хранятся в его папке. Новая вкладка adehq получает для каждой программы аккаунт проекта или аккаунт по умолчанию. Если аккаунта нет, его папка недоступна или вход не выполнен либо истёк, вкладка откроется без этого аккаунта. Программа возьмёт папку из вашего окружения, как в обычном терминале.",
       { exact: true },
     ),
   ).toBeVisible();
@@ -552,7 +552,7 @@ test("moves the default to another account and shows it beside the start", async
   await page.getByRole("tab", { name: "Терминалы" }).click();
   const starts = page.getByRole("list", { name: "Аккаунты для запуска" });
   await expect(starts.getByRole("listitem")).toHaveText([
-    "Claude Code: аккаунта нет, клиент возьмёт папку из вашего окружения",
+    "Для Claude Code нет аккаунта. Программа возьмёт папку из вашего окружения.",
     "Codex: «Codex рабочий», по умолчанию",
   ]);
   await starts.scrollIntoViewIfNeeded();
@@ -580,7 +580,7 @@ test("warns that new tabs get no account once the default is removed", async ({
   // 1.6: removing the default leaves the client without one.
   await expect(
     codex.getByText(
-      "Аккаунта по умолчанию нет: если у проекта нет своего аккаунта, новые вкладки откроются без аккаунта этого клиента. Сделайте один из аккаунтов аккаунтом по умолчанию.",
+      "Аккаунта по умолчанию нет. Если для проекта аккаунт не выбран, новые вкладки откроются без аккаунта Codex. Сделайте один из аккаунтов аккаунтом по умолчанию.",
       { exact: true },
     ),
   ).toBeVisible();
@@ -616,7 +616,7 @@ test("removes an account from the list and keeps its folder", async ({
     .getByRole("button", { name: "Добавить папку", exact: true })
     .click();
   const form = codex.locator("form");
-  await form.getByLabel("Абсолютный путь к папке клиента").fill(home);
+  await form.getByLabel("Абсолютный путь к папке Codex").fill(home);
   await form.getByLabel("Название", { exact: true }).fill("Codex временный");
   await form.getByRole("button", { name: "Добавить", exact: true }).click();
   // Review B4: the core saves this form's answers, and the notice says which.
@@ -645,7 +645,7 @@ test("asks for the other-writer confirmation again when the folder changes", asy
     .getByRole("button", { name: "Добавить папку", exact: true })
     .click();
   const form = claude.locator("form");
-  const path = form.getByLabel("Абсолютный путь к папке клиента");
+  const path = form.getByLabel("Абсолютный путь к папке Claude Code");
   await path.fill(claudeHome);
   await form.getByRole("radio", { name: "adehq", exact: true }).check();
   await expect(
@@ -1029,7 +1029,7 @@ async function setClient(
 }
 
 const notInstalled =
-  "Claude Code: клиент не установлен, поэтому «Запустить Claude» не может его запустить";
+  "Claude Code не установлен. Кнопка «Запустить Claude» не сможет запустить программу.";
 
 test("disables a start button while its client's program is missing", async ({
   page,
@@ -1180,7 +1180,7 @@ test("opens the tab without a signed-out account it picked itself", async ({
     .getByRole("button", { name: "Добавить папку", exact: true })
     .click();
   const form = claude.locator("form");
-  await form.getByLabel("Абсолютный путь к папке клиента").fill(home);
+  await form.getByLabel("Абсолютный путь к папке Claude Code").fill(home);
   await form.getByLabel("Название", { exact: true }).fill("Claude без входа");
   await form.getByRole("button", { name: "Добавить", exact: true }).click();
   const item = account(claude, "Claude без входа");
@@ -1198,7 +1198,7 @@ test("opens the tab without a signed-out account it picked itself", async ({
       .getByRole("listitem")
       .first(),
   ).toHaveText(
-    "Claude Code: «Claude без входа» пропускается, вход не выполнен. Вкладка откроется без него, клиент возьмёт папку из вашего окружения",
+    "Вкладка откроется без аккаунта «Claude без входа» для Claude Code. Причина: вход не выполнен. Программа возьмёт папку из вашего окружения.",
   );
   // The launch itself: no account home for the program, no binding on the tab.
   await openLaunches(terminals);
@@ -1239,13 +1239,18 @@ const signInClients = [
   },
 ] as const;
 
-async function addSignedOutHome(section: Locator, home: string, label: string) {
+async function addSignedOutHome(
+  section: Locator,
+  home: string,
+  label: string,
+  name: string,
+) {
   await addMenu(section).click();
   await section
     .getByRole("button", { name: "Добавить папку", exact: true })
     .click();
   const form = section.locator("form");
-  await form.getByLabel("Абсолютный путь к папке клиента").fill(home);
+  await form.getByLabel(`Абсолютный путь к папке ${name}`).fill(home);
   await form.getByLabel("Название", { exact: true }).fill(label);
   await form.getByRole("button", { name: "Добавить", exact: true }).click();
   const item = account(section, label);
@@ -1270,7 +1275,12 @@ for (const { name, program, variable, command } of signInClients) {
     }
     const screen = await openAccounts(page, request);
     await readTerminals(page);
-    const item = await addSignedOutHome(client(screen, name), home, label);
+    const item = await addSignedOutHome(
+      client(screen, name),
+      home,
+      label,
+      name,
+    );
     await openDetails(item);
     await expect
       .soft(
@@ -1329,7 +1339,12 @@ for (const { name, program, variable, command } of signInClients) {
     request,
   }) => {
     const screen = await openAccounts(page, request);
-    const item = await addSignedOutHome(client(screen, name), home, label);
+    const item = await addSignedOutHome(
+      client(screen, name),
+      home,
+      label,
+      name,
+    );
     await setClient(request, program, false);
     await expect(
       item.getByText("Вход не выполнен", { exact: true }),
@@ -1489,7 +1504,7 @@ test("links a start with no account to the accounts, where the found folders are
   const terminals = await openProjectTerminals(page);
   await expect(
     terminals.getByText(
-      "Claude Code: аккаунта нет, клиент возьмёт папку из вашего окружения",
+      "Для Claude Code нет аккаунта. Программа возьмёт папку из вашего окружения.",
     ),
   ).toBeVisible({ timeout: 30_000 });
   // ADE-73: the agent's card on «Обзор» has one line and a link; the found
@@ -1570,7 +1585,7 @@ test("links to the accounts where the scan found nothing for a start", async ({
   const terminals = await openProjectTerminals(page);
   await expect(
     terminals.getByText(
-      "Claude Code: аккаунта нет, клиент возьмёт папку из вашего окружения",
+      "Для Claude Code нет аккаунта. Программа возьмёт папку из вашего окружения.",
     ),
   ).toBeVisible({ timeout: 30_000 });
   await page.getByRole("tab", { name: "Обзор", exact: true }).click();

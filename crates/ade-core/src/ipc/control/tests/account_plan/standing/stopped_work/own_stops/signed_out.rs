@@ -56,8 +56,15 @@ async fn an_agent_whose_left_account_signs_out_before_its_reset_goes_on_at_once(
 async fn an_agent_whose_left_account_is_signed_out_after_its_reset_goes_on_on_the_other() {
     let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
     works_again(&core);
+    // Where nobody can ask the account, the announced time alone would bring the try on it at once:
+    // there the sign-out is already known when that time comes.
+    if after_a_try::never_asked() {
+        under_lock(&core, || says(&core, &pair.first, "signed_out"));
+    }
     past_reset(&core, reset, || {
-        says(&core, &pair.first, "signed_out");
+        if !after_a_try::never_asked() {
+            says(&core, &pair.first, "signed_out");
+        }
         pair.second.reading(&core, 20, now() + 300 * MINUTE);
     })
     .await;
@@ -93,6 +100,7 @@ async fn a_try_that_fails_while_the_left_account_is_signed_out_leaves_no_time_in
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_whose_left_accounts_sign_in_is_unknown_still_waits_for_its_reading() {
     let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
+    can_be_asked(&pair.first);
     works_again(&core);
     past_reset(&core, reset, || says(&core, &pair.first, "unknown")).await;
     waits_because(&core, "reading").await;

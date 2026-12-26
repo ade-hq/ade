@@ -152,7 +152,7 @@ pub(super) fn managed(home: &Path) -> bool {
 }
 
 /// Why Claude Code is never asked in this folder, whoever is signed in there.
-pub(super) fn unaskable(row: &AccountRecord) -> Option<UsageNoneWhy> {
+pub(crate) fn unaskable(row: &AccountRecord) -> Option<UsageNoneWhy> {
     // Not built: the managed settings of the Windows registry are not read, and the probe's short
     // environment has no SystemRoot.
     if host_os() == HostOs::Windows {
@@ -167,6 +167,22 @@ pub(super) fn unaskable(row: &AccountRecord) -> Option<UsageNoneWhy> {
         // Safe mode and disableAllHooks can leave managed hooks active.
         && !managed(home);
     (!askable).then_some(UsageNoneWhy::ProbeNotEligible)
+}
+
+/// Whether nothing but its plan keeps Claude Code from being asked about the account, and a session
+/// has told its numbers since. Those numbers keep the reason beside them (accounts.md 4.1), which
+/// says that the service gives this question no numbers. Who is signed in can still be asked.
+pub(super) fn told_since_refused(row: &AccountRecord) -> bool {
+    let told = (row.account.limits.as_ref())
+        .is_some_and(|reading| reading.source == LimitSource::ClaudeStatusline);
+    told && matches!(
+        row.limit_failure,
+        Some((UsageNoneWhy::ClaudePlanUnsupported, _))
+    ) && {
+        let mut without = row.clone();
+        without.limit_failure = None;
+        unaskable(&without).is_none()
+    }
 }
 
 /// Whether Claude Code is not asked about the account, whatever its folder holds: on Windows, for a

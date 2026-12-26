@@ -225,7 +225,9 @@ async fn failed_agy_reads_for_start_wait_for_the_next_interval() {
     failed.store(1, Ordering::Release);
     let service = core.service();
     let check_start = || {
-        let refusal = service.check_start_gates(&account.id, None).unwrap_err();
+        let refusal = service
+            .check_start_gates(&account.id, None, crate::accounts::gate::Gates::Strict)
+            .unwrap_err();
         assert_eq!(refusal.details["reason"], "ceiling_unknown");
     };
     tokio::time::sleep(Duration::from_secs(2)).await;

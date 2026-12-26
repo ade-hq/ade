@@ -27,6 +27,7 @@ export function GeneratorChoices(props: {
   /** The handover is saved; the account's row says what is not written. */
   onHandedOver: () => void;
 }) {
+  const program = () => strings.accounts.clients[props.account.client];
   const action = createAction(props.core);
   const answer = createAnswerView(action.error, action.running);
   const group = createUniqueId();
@@ -228,7 +229,7 @@ export function GeneratorChoices(props: {
               {/* Why another tool counted as the writer: past once it is handed over. */}
               <Show when={!saved.line() && found().evidence.length}>
                 <ul class="accounts-hints accounts-sentences">
-                  <For each={signLines(found())}>
+                  <For each={signLines(found(), program())}>
                     {(line) => <li translate="no">{line}</li>}
                   </For>
                 </ul>
@@ -352,7 +353,9 @@ export function GeneratorChoices(props: {
                               <p>
                                 <span translate="no">{item.name}</span>
                                 {" · "}
-                                {text.itemState[item.state]}
+                                {item.state === "remnant"
+                                  ? text.itemState.remnant(program())
+                                  : text.itemState[item.state]}
                                 <span class="path" translate="no">
                                   {item.path}
                                 </span>
@@ -446,8 +449,13 @@ export function GeneratorChoices(props: {
                                     : ""}
                                 </span>
                                 <span class="muted">
-                                  {text.scope[target.scope]} ·{" "}
-                                  {text.kind[target.kind]}
+                                  {(() => {
+                                    const scope = text.scope[target.scope];
+                                    return typeof scope === "function"
+                                      ? scope(program())
+                                      : scope;
+                                  })()}{" "}
+                                  · {text.kind[target.kind]}
                                   {target.size === null
                                     ? ""
                                     : ` · ${text.bytes(target.size)}`}

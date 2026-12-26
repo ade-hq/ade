@@ -196,9 +196,14 @@ export function createPaletteContext(deps: {
       queueMicrotask(() => readLaunch(projectId));
     const known =
       fresh !== undefined && fresh !== "reading" ? fresh : (kept ?? fresh);
-    if (known === undefined || known === "reading")
-      return { kind: "busy", reason: strings.actions.reasons.checkingClient };
     const client = agents[program].client;
+    if (known === undefined || known === "reading")
+      return {
+        kind: "busy",
+        reason: strings.actions.reasons.checkingClient(
+          strings.accounts.clients[client],
+        ),
+      };
     const start = known.find((entry) => entry.client === client)?.start;
     if (!start) return { kind: "ready" };
     return start.kind === "notInstalled"

@@ -9,6 +9,7 @@ mod holders;
 mod merge;
 mod operation;
 mod porcelain;
+pub(crate) mod project_branches;
 mod queue;
 mod recovery;
 mod registry;

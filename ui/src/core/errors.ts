@@ -1,5 +1,6 @@
 // The owner reads the core's and the bridge's errors in Russian: one line by
 // the error's code, and the core's own words below it for the details.
+import { refusedUnasked } from "../accounts/unmeasured";
 import { BridgeEnded, BridgeError } from "../ipc/carriers";
 import { CoreBye, CoreError } from "../ipc/client";
 import { CoreNotReady, RestartIncomplete } from "../data/core-source";
@@ -194,6 +195,7 @@ export function reasonText(
     slowedText(code, details) ??
     chosenClientText(code, details) ??
     planRefusalText(code, details) ??
+    refusedUnasked(code, details) ??
     (code === "no_account" && details.reason === "no_default"
       ? text.noDefaultAccount
       : undefined) ??

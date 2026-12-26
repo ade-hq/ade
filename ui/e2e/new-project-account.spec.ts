@@ -723,7 +723,7 @@ test("a client that is not installed is offered its install first, its sign-in a
   test.skip(browserName !== "chromium", "one browser installs the client");
   const box = await openPlan(page, 390, { installed: false, account: true });
   const problems = box.locator(".wizard-problems");
-  await expect(problems).toContainText("Клиент агента не установлен");
+  await expect(problems).toContainText("Программа агента не установлена");
   await problems.getByRole("button", { name: "Установить" }).click();
   const accounts = box.getByRole("region", { name: "Аккаунты Claude Code" });
   await expect(
@@ -765,7 +765,9 @@ test("a client already set up in its usual folder is taken with one press", asyn
   ]);
   await expect(
     accounts.getByRole("button", { name: "Добавить папку", exact: true }),
-  ).toHaveAccessibleDescription("Если клиент уже настроен в другой папке.");
+  ).toHaveAccessibleDescription(
+    "Если настройки Claude Code уже находятся в другой папке.",
+  );
   await frame(page, info, "found");
 
   // Another one is found when the person comes back: both stand in the list,

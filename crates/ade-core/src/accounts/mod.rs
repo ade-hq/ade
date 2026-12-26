@@ -402,16 +402,16 @@ impl Service {
 
     /// The selection used by both account.resolve and the agent launch path.
     pub(crate) fn resolve_account(&self, args: &ResolveArgs) -> Result<ResolveResult> {
-        self.resolve_account_gated(args, true, false)
+        self.resolve_account_gated(args, gate::Gates::Strict, false)
     }
 
-    /// `gated: false` skips the ceiling and the share: a move's rollback goes
+    /// `Gates::Skipped` passes by the ceiling and the share: a move's rollback goes
     /// back to the account it left (accounts.md 5.4). A managed Claude launch
     /// resolves its executable separately from the account.
     pub(crate) fn resolve_account_gated(
         &self,
         args: &ResolveArgs,
-        gated: bool,
+        gates: gate::Gates,
         managed_claude: bool,
     ) -> Result<ResolveResult> {
         require_launch_available(args.client, "account.resolve")?;
@@ -453,8 +453,9 @@ impl Service {
         }
         // The owner's ceiling and the project's share come after the rule that
         // named the account, with no fall-through (accounts.md 4.4).
-        if gated {
-            self.check_start_gates(&account.binding.account_id, args.project_id.as_deref())?;
+        if gates != gate::Gates::Skipped {
+            let project = args.project_id.as_deref();
+            self.check_start_gates(&account.binding.account_id, project, gates)?;
         }
         Ok(account)
     }

@@ -13,6 +13,7 @@ use crate::{
     notifications::Stopped,
     pty::same_codex_binding,
     store::AccountRecord,
+    supervisor::duty,
     tasks::ended::{AfterStop, after_stop},
     wire::{
         accounts::LimitGateState,
@@ -533,6 +534,20 @@ impl Manager {
             let removed = plan.as_ref().is_some_and(|plan| {
                 account.is_none() || gate::managed::entry(&plan.plan, &target.account).is_none()
             });
+            // A dialogue's limit is kept as its account's reading (recovery.md, "Limits and
+            // resets") for choices and starts. It does not stop the agent that stands at that
+            // limit: the stop would not ask whether anything raises it again.
+            if !removed
+                && process.in_dialogue()
+                && account.as_ref().is_some_and(duty::cannot_be_asked)
+                && store
+                    .claude_generation(&session.id, target.generation)
+                    .map_err(store_failure)?
+                    .is_some_and(|own| own.limit_reset(now()).is_some())
+            {
+                process.show_command_wait(None);
+                return Ok(());
+            }
             let checks = if let Some(row) = &account {
                 gate::checks(
                     &store,

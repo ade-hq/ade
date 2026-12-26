@@ -716,7 +716,7 @@ test(
     const entry = page.getByRole("button", {
       name: "Start Claude Code as a separate agent",
     });
-    await expect(entry).toContainText(/Studio.*is skipped/);
+    await expect(entry).toContainText(/without the .Studio. account/);
     await entry.click();
     const dialog = page.getByRole("dialog", { name: "Claude Code" });
     const submit = dialog.getByRole("button", {
@@ -831,7 +831,7 @@ test(
     });
     await expect(entry).toBeDisabled();
     await expect(entry).toHaveAccessibleDescription(
-      /Claude Code: the client is not installed/,
+      /Claude Code is not installed/,
     );
     await expect(
       page.getByRole("button", { name: "Start Codex as a separate agent" }),

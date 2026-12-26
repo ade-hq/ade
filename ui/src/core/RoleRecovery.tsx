@@ -33,10 +33,9 @@ export function recoveryStatus(
   if (!recovery) return null;
   const t = text();
   if (recovery.state !== "idle") {
+    // A reason that has no words here is never shown: the state alone says it.
     const waiting =
-      recovery.state === "waiting" && recovery.waiting
-        ? (recoveryWaitsFor(recovery) ?? t.waitingFor(recovery.waiting))
-        : null;
+      recovery.state === "waiting" ? recoveryWaitsFor(recovery) : undefined;
     const parts = [
       waiting ?? t.states[recovery.state],
       recovery.next_check_at ? t.nextCheck(recovery.next_check_at) : null,
@@ -48,7 +47,7 @@ export function recoveryStatus(
   return t.last(
     t.outcomes[last.outcome],
     t.causes[last.cause],
-    last.reason ? (t.reasons[last.reason] ?? last.reason) : null,
+    last.reason ? (t.reasons[last.reason] ?? null) : null,
     last.at,
   );
 }
