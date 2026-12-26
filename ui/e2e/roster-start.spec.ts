@@ -329,7 +329,7 @@ test(
 
 test(
   "leaving Terminals closes the permission panel",
-  { tag: "@chromium" },
+  { tag: ["@chromium", "@nightly-webkit"] },
   async ({ page }) => {
     const tab = stopped(1, "Разработчик", true);
     await open(page, [tab]);
@@ -432,7 +432,7 @@ test(
 
 test(
   "a refused chosen account can retry by the plan and answers again at the row",
-  { tag: "@chromium" },
+  { tag: ["@chromium", "@nightly-webkit"] },
   async ({ page }) => {
     const tab = stopped(1, "Разработчик");
     const next = accounts.find((account) => account.id === nightAccount)!;
@@ -613,7 +613,10 @@ test(
     ).toBeFocused();
     await page.keyboard.press("Enter");
     await start(page, tab).dispatchEvent("click");
-    expect(await heldRelaunches(page, true)).toBe(1);
+    expect(
+      await heldRelaunches(page, true),
+      "a pending roster start sends exactly one request",
+    ).toBe(1);
     await expect(start(page, tab)).toHaveCount(0);
     await expect(
       opener(page, tab),
@@ -906,7 +909,14 @@ for (const [width, height] of [
 for (const width of [1024, 1200, 1440]) {
   test(
     `a hand-started agent leaves room for the stopped row and Start at ${width}px`,
-    { tag: "@webkit" },
+    {
+      tag: "@webkit",
+      annotation: {
+        type: "why-widths",
+        description:
+          "desktop cards with one and two rails, and the wide table with an adoption column",
+      },
+    },
     async ({ page }, info) => {
       await page.setViewportSize({ width, height: 900 });
       const long = {
