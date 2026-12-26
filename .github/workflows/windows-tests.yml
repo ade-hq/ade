@@ -52,3 +52,5 @@ jobs:
         run: bun run build
       - name: Run the actual written hook under all three Windows shells
         run: cargo test --locked -p ade-core --features sandbox --lib homes::codex_hooks::tests -- --nocapture
+      - name: Run the full Codex move selection with the executable spelling
+        run: cargo test --locked -p ade-core --features sandbox --test claude_adapter role_tabs::codex::moves -- --show-output

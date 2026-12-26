@@ -4,7 +4,6 @@
 //! decides whether ADE may start `codex app-server` in the home.
 
 use std::{
-    borrow::Cow,
     io::{self, ErrorKind},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -145,22 +144,26 @@ pub fn compose(data: &Path, reviewed: Option<&[u8]>) -> Result<Vec<u8>, Projecti
     Ok(bytes)
 }
 
-/// Use the existing projection spelling for file hooks. The command is part of Codex's hash.
-fn file_data(data: &Path) -> Cow<'_, Path> {
+/// Use the DOS spelling for executable file hooks, including data paths from projection.
+fn file_data(data: &Path) -> &Path {
     if host_os() == HostOs::Windows
-        && let Ok(path) = data.canonicalize()
+        && let Some(path) = data.to_str()
+        && let Ok(dos) = ade_platform::portable::paths::strip_final_path(path)
     {
-        return Cow::Owned(path);
+        return Path::new(dos);
     }
-    Cow::Borrowed(data)
+    data
 }
 
 fn file_definitions(data: &Path) -> Vec<Value> {
     let written = file_data(data);
-    let mut definitions = vec![ade_document(&written)];
-    if &*written != data {
-        // Older kept homes were written with the platform's non-verbatim path.
-        definitions.push(ade_document(data));
+    let mut definitions = vec![ade_document(written)];
+    if host_os() == HostOs::Windows
+        && let Ok(verbatim) = data.canonicalize()
+        && verbatim != written
+    {
+        // Recognize the definition in an existing file without rewriting its approved hash.
+        definitions.push(ade_document(&verbatim));
     }
     definitions
 }
@@ -213,7 +216,7 @@ pub fn extend(
         }
         None => None,
     };
-    let bytes = compose(&file_data(data), reviewed_bytes)?;
+    let bytes = compose(file_data(data), reviewed_bytes)?;
     projection.deletions.retain(|deletion| *deletion != id);
     projection.targets.push(Target {
         id: id.clone(),
@@ -257,6 +260,7 @@ pub struct HookRecord {
 /// The two records ADE's approval is bound to, for the canonical home, with `current_hash` and
 /// `trust_status` left to what Codex lists.
 pub fn expected(canonical_home: &Path, data: &Path) -> Vec<HookRecord> {
+    let data = file_data(data);
     let source_path = canonical_home
         .join("hooks.json")
         .to_string_lossy()
@@ -756,7 +760,7 @@ mod tests {
         let received_arg = "Unrecognized option: 'ade-hook'";
         assert!(String::from_utf8_lossy(&control.stderr).contains(received_arg));
 
-        // Codex 0.180.0 core/src/shell.rs derives -NoProfile -Command, and
+        // Codex 0.177.1 core/src/shell.rs derives -NoProfile -Command, and
         // hooks/src/engine/command_runner.rs appends the native exit status handling.
         let script = format!(
             "{text}\nif ($?) {{ exit 0 }}\nif ($LASTEXITCODE) {{ exit $LASTEXITCODE }}\nexit 1"
@@ -916,7 +920,8 @@ mod tests {
         for dir in [data, &home, &other] {
             std::fs::create_dir_all(dir).unwrap();
         }
-        let bytes = compose(&file_data(data), None).unwrap();
+        let legacy_data = data.canonicalize().unwrap();
+        let bytes = compose(&legacy_data, None).unwrap();
         std::fs::write(home.join("hooks.json"), &bytes).unwrap();
         let other_hooks = other.join("hooks.json");
         std::fs::write(&other_hooks, bytes).unwrap();
