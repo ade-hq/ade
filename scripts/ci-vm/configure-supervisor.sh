@@ -27,6 +27,10 @@ table inet ci_egress {
     flags interval
     elements = { $PRIVATE_IPV4 }
   }
+  chain prerouting {
+    type filter hook prerouting priority -300; policy accept;
+    iifname "ci-job" meta nfproto ipv6 counter drop
+  }
   chain input {
     type filter hook input priority filter; policy drop;
     iifname "ci-job" counter drop

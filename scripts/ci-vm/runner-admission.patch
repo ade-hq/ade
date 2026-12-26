@@ -30,3 +30,16 @@ diff --git a/src/Runner.Worker/JobExtension.cs b/src/Runner.Worker/JobExtension.
 +
                      context.Debug($"Starting: Set up job");
                      context.Output($"Current runner version: '{BuildConstants.RunnerPackage.Version}'");
+diff --git a/src/Runner.Worker/Program.cs b/src/Runner.Worker/Program.cs
+--- a/src/Runner.Worker/Program.cs
++++ b/src/Runner.Worker/Program.cs
+@@ -12,5 +12,9 @@ namespace GitHub.Runner.Worker
+         {
+             using (HostContext context = new("Worker"))
+             {
++                if (args.Length == 1 && args[0] == "--probe-admission")
++                {
++                    return AdmissionProbe.Run(context).GetAwaiter().GetResult();
++                }
+                 return MainAsync(context, args).GetAwaiter().GetResult();
+             }

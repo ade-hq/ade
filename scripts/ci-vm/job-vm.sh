@@ -5,6 +5,7 @@ set -euo pipefail
 mode=$1
 scripts=$(cd "$(dirname "$0")" && pwd)
 data=/var/lib/ci-vm
+# shellcheck source=/dev/null
 . "$data/config"
 umask 077
 cd "$data"
@@ -13,7 +14,10 @@ flock -n 9 || { echo 'The CI guest slot is occupied.' >&2; exit 1; }
 systemctl is-active -q nftables
 nft list chain inet ci_egress forward >/dev/null
 [[ -c /dev/kvm ]]
-! ip link show ci-job >/dev/null 2>&1
+if ip link show ci-job >/dev/null 2>&1; then
+  echo 'The CI guest interface is already present.' >&2
+  exit 1
+fi
 
 image=noble-20261215.qcow2
 golden=golden.qcow2
@@ -102,16 +106,24 @@ until "${agent[@]}" 2>/dev/null; do
   sleep 2
 done
 
+if [[ $mode == run || $mode == probe ]]; then
+  tar -c -C "$scripts" launch-runner.sh probe-runtime.sh |
+    "$scripts/guest-agent.py" --stdin "$work/agent.sock" /bin/tar \
+      --no-same-owner -x -C /usr/local/lib/ci-guest
+fi
+
 case $mode in
   prepare)
     "$scripts/guest-agent.py" --timeout 120 "$work/agent.sock" /usr/bin/cloud-init status --wait --long
-    tar -c -C "$scripts" install-runner.sh admit-push.sh launch-runner.sh runner-admission.patch |
+    # The quoted script is evaluated by Bash inside the image guest.
+    # shellcheck disable=SC2016
+    tar -c -C "$scripts" install-runner.sh admit-push.sh launch-runner.sh runner-admission.patch AdmissionProbe.cs |
       "$scripts/guest-agent.py" --stdin --timeout 1200 "$work/agent.sock" /bin/bash -c '
-        set -e
+        set -eo pipefail
         dir=$(mktemp -d)
         trap '\''rm -rf -- "$dir"'\'' EXIT
         tar -x -C "$dir"
-        bash "$dir/install-runner.sh"
+        bash "$dir/install-runner.sh" 2>&1 | tee /dev/ttyS0
         touch /etc/cloud/cloud-init.disabled
         sync
       '
@@ -126,17 +138,15 @@ case $mode in
     echo 'Prepared the Ubuntu CI guest image'
     ;;
   run)
-    tar -c -C "$scripts" launch-runner.sh probe-runtime.sh |
-      "$scripts/guest-agent.py" --stdin "$work/agent.sock" /bin/tar \
-        --no-same-owner -x -C /usr/local/lib/ci-guest
     printf '%s\n' "$LAN_PROBE_ADDRESS" |
       "$scripts/guest-agent.py" --stdin "$work/agent.sock" /bin/bash -c \
         'umask 077; cat >/run/ci-probe-lan'
-    "$scripts/guest-agent.py" --stdin --quiet --timeout 2700 \
+    "$scripts/guest-agent.py" --stdin --timeout 2700 \
       "$work/agent.sock" /usr/local/lib/ci-guest/launch-runner.sh
     ;;
   probe)
-    "$scripts/guest-agent.py" --stdin --timeout 120 \
-      "$work/agent.sock" /bin/bash -s
+    bash "$scripts/verify-isolation.sh" "$work/agent.sock"
+    "${agent[@]}" /opt/ci-runner/bin/Runner.Worker --probe-admission
+    "$scripts/guest-agent.py" --timeout 60 "$work/agent.sock" /usr/local/lib/ci-guest/probe-runtime.sh
     ;;
 esac
