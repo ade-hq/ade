@@ -31,7 +31,7 @@ parts = [
     ("a phone keeps the folder", "leaves the folder out", "webkit", "ui/src/team/team.css",
      "  .roster-table[data-live] .roster-branch .agent-row-more > .agent-row-task {\n    display: none;\n  }", ""),
     ("the arrow stands beside two lines of three", "leaves the folder out", "webkit", "ui/src/team/team.css",
-     '"mark more more open";', '"mark more more more";'),
+     '"mark more more open";\n  grid-template-rows: 1.5rem 1.5rem', '"mark more more more";\n  grid-template-rows: 1.5rem 1.5rem'),
     ("the folder follows the account in the table", "leaves the folder out", "webkit", "ui/src/team/team.css",
      "    grid-area: folder;\n  }\n\n  .roster-table[data-live]\n    .roster-branch\n    :is(", "    grid-area: more;\n  }\n\n  .roster-table[data-live]\n    .roster-branch\n    :is("),
     ("the title stands before the reason", "says why its agent stopped", "webkit", "ui/src/team/team.css",
