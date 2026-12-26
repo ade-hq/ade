@@ -9,6 +9,7 @@ import {
   byMade,
   createUnsaved,
   folderTitle,
+  namesakeMarks,
   type Unsaved,
 } from "./worktree-table";
 
@@ -171,3 +172,26 @@ test.each(["the page goes", "the connection is replaced"] as const)(
     }
   },
 );
+
+test("folders with one title are told apart by when they were made, else by the branch", () => {
+  const { madeAt } = strings.core.worktrees.cleanup;
+  const at = (minute: string) => `2026-01-02T10:${minute}Z`;
+  const all = [
+    folder("own", { created_at: at("00:00") }),
+    folder("a", { created_at: at("01:00") }),
+    folder("b", { created_at: at("02:00") }),
+    // One minute, other seconds.
+    folder("c", { created_at: at("03:10") }),
+    folder("d", { created_at: at("03:50") }),
+    folder("unknown"),
+    folder("nothing", { branch: null }),
+  ];
+  const marks = namesakeMarks(all, ({ id }) => (id === "own" ? id : "No task"));
+  expect([...marks]).toEqual([
+    ["a", madeAt(at("01:00"))],
+    ["b", madeAt(at("02:00"))],
+    ["c", "feature/c"],
+    ["d", "feature/d"],
+    ["unknown", "feature/unknown"],
+  ]);
+});

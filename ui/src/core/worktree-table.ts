@@ -48,6 +48,37 @@ export function folderTitle(
   return { words: readable ?? strings.core.worktrees.people.noTask, more: 0 };
 }
 
+/**
+ * What tells folders with one title apart, by their ids: when each was made, and
+ * the branch where that is the same to the minute or not known.
+ */
+export function namesakeMarks(
+  worktrees: readonly Worktree[],
+  title: (worktree: Worktree) => string,
+): ReadonlyMap<string, string> {
+  const alike = new Map<string, Worktree[]>();
+  for (const worktree of worktrees) {
+    const called = title(worktree);
+    alike.set(called, [...(alike.get(called) ?? []), worktree]);
+  }
+  const marks = new Map<string, string>();
+  for (const group of alike.values()) {
+    if (group.length < 2) continue;
+    const made = group.map(({ created_at: at }) =>
+      at ? strings.core.worktrees.cleanup.madeAt(at) : null,
+    );
+    group.forEach(({ id, branch }, index) => {
+      const own = made[index];
+      const mark =
+        own && made.filter((other) => other === own).length === 1
+          ? own
+          : branch;
+      if (mark) marks.set(id, mark);
+    });
+  }
+  return marks;
+}
+
 /** Changed files that Git does not have; null when it cannot be known. */
 export type Unsaved = number | null;
 

@@ -36,6 +36,7 @@ import {
   type CleanupNames,
   type CleanupPlan,
 } from "./worktree-cleanup";
+import { namesakeMarks } from "./worktree-table";
 import "./worktree-cleanup.css";
 
 const words = strings.core.worktrees;
@@ -145,6 +146,7 @@ export function createCleanup(props: CleanupProps) {
       (item) => item.location !== "main",
     ),
   );
+  const marks = createMemo(() => namesakeMarks(folders(), props.title));
   const taskKeys = createMemo(() => {
     const read = props.tasks;
     return new Map(
@@ -413,6 +415,8 @@ export function createCleanup(props: CleanupProps) {
     /** The last removal from this page left the folder. */
     refused: ({ worktree: { id } }: Row) => refused().has(id),
     title: (worktree: Worktree) => props.title(worktree),
+    /** Told after the title, where another folder has the same one. */
+    mark: ({ id }: Worktree) => marks().get(id),
     judge,
     remove,
     removing,
@@ -777,6 +781,17 @@ export function CleanupLine(props: {
   );
 }
 
+function FolderName(props: { cleanup: Cleanup; worktree: Worktree }) {
+  return (
+    <>
+      {props.cleanup.title(props.worktree)}
+      <Show when={props.cleanup.mark(props.worktree)}>
+        {(mark) => <span class="muted"> {mark()}</span>}
+      </Show>
+    </>
+  );
+}
+
 /** Folders by name, each a way to its own row. */
 function FolderLinksList(props: {
   cleanup: Cleanup;
@@ -796,7 +811,7 @@ function FolderLinksList(props: {
               class="team-link"
               onClick={() => props.onFolder(row().worktree)}
             >
-              {props.cleanup.title(row().worktree)}
+              <FolderName cleanup={props.cleanup} worktree={row().worktree} />
             </button>
           </li>
         )}
@@ -841,7 +856,9 @@ function ChoiceRow(props: {
           aria-describedby={whyId}
           onChange={(event) => props.onTick(event.currentTarget.checked)}
         />
-        <span translate="no">{props.cleanup.title(props.row.worktree)}</span>
+        <span translate="no">
+          <FolderName cleanup={props.cleanup} worktree={props.row.worktree} />
+        </span>
       </label>
       <div class="wt-cleanup-why" id={whyId}>
         <For

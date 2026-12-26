@@ -829,6 +829,8 @@ export const en = {
         historyEmpty: "Nothing was removed in 30 days",
         historyMore: "Show more",
         removedAt: (iso: string) => moment(iso),
+        /** After the title of a folder that has another one's. */
+        madeAt: (iso: string) => `created ${moment(iso)}`,
         sizeUnknown: "size unknown",
         by: {
           automatic: "automatically",
