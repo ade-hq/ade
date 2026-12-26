@@ -1718,6 +1718,7 @@ export const ru: typeof en = {
   },
   terminal: {
     changingRole: "Меняем сессию агента…",
+    startingRole: "Запускаем агента…",
     role: {
       title: "Агент",
       resume: "Продолжить",

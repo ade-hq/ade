@@ -267,7 +267,7 @@ export function createProjectTerminals(
     "terminal",
   );
   const [activity, setActivity] = createSignal<
-    "creating" | "launching" | "closing" | "changingRole"
+    "creating" | "launching" | "closing" | "changingRole" | "startingRole"
   >("creating");
   const [attemptedAgent, setAttemptedAgent] = createSignal<AgentProgram>();
   const [managedLaunch, setManagedLaunch] = createSignal<ManagedLaunch>();
@@ -468,8 +468,8 @@ export function createProjectTerminals(
     action.abandon();
     setManagedLaunch(undefined);
     setAttemptedAgent(undefined);
-    setActivity("changingRole");
     const args: Args<"agent.relaunch"> = { ...launch.args, managed: false };
+    setRelaunchActivity(args.role_id);
     if (roster) setAttemptedLaunch({ op: "agent.relaunch", args, roster });
     else
       setAttemptedLaunch((attempted) =>
@@ -565,6 +565,11 @@ export function createProjectTerminals(
     );
   }
 
+  function setRelaunchActivity(roleId: string) {
+    const target = terminals().find((tab) => tab.agent?.role_id === roleId);
+    setActivity(target && !runs(target) ? "startingRole" : "changingRole");
+  }
+
   function mutateRole<
     K extends "agent.start" | "agent.relaunch" | "agent.stop" | "role.remove",
   >(
@@ -602,7 +607,9 @@ export function createProjectTerminals(
     ) {
       setManagedLaunch({ op, args });
     }
-    setActivity("changingRole");
+    if (op === "agent.relaunch" && "role_id" in args)
+      setRelaunchActivity(args.role_id);
+    else setActivity("changingRole");
     const from = startPlace();
     // The role whose agent stood at the press. A replacement asks for another agent than the one
     // that runs, so its refusal is always said.
@@ -1738,6 +1745,7 @@ export function ProjectTerminals(props: {
             stoppedStartMount={
               stoppedRole() && terminalShown() ? stoppedStart() : undefined
             }
+            startRefused={Boolean(stoppedRefusal())}
             onScreen={managed() ? undefined : showScreen}
             task={props.taskOf?.(activeAtMount.agent!.role_id)}
             places={props.places}

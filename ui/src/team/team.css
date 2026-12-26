@@ -2665,7 +2665,9 @@ textarea.role-input {
 
     .roster-table[data-live]:not([data-standalone]):has(.roster-start)
       .roster-columns {
-      margin-inline-end: calc(var(--roster-start-column) + var(--space-2));
+      padding-inline-end: calc(
+        var(--space-3) + var(--roster-start-column) + var(--space-2)
+      );
     }
   }
 }

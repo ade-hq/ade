@@ -381,6 +381,8 @@ export function RoleTabHeader(props: {
   /** Single-agent mode: «Диалог» brings the agent's terminal into view. */
   onDialog?: () => void;
   stoppedStartMount?: HTMLDivElement;
+  /** A refusal already answers beneath the action on this screen. */
+  startRefused?: boolean;
   /** control.md 6.4: «Открыть вкладку» brings the tab's own screen into view. */
   onScreen?: () => void;
   /** The task the role holds, for the line that says why it stopped. */
@@ -1639,6 +1641,18 @@ export function RoleTabHeader(props: {
   /** Why «Запустить» cannot start now. */
   const startReason = () =>
     (startsResume() ? resumeReason() : busyReason()) ?? naming(startSession());
+  const startProgress = () => {
+    const launch = props.controls.attemptedLaunch();
+    return (
+      launch?.op === "agent.relaunch" &&
+      (!props.startOnly || (props.rosterStart && launch.roster)) &&
+      props.controls.action.running() &&
+      props.controls.activity() === "startingRole" &&
+      launch.args.role_id === agent().role_id
+    );
+  };
+  const startHint = () =>
+    props.startRefused || startProgress() ? undefined : startAccount();
   const startAccountId = createUniqueId();
   const startAction = () => (
     <RoleAction
@@ -1651,8 +1665,9 @@ export function RoleTabHeader(props: {
       }
       accessibleName={props.rosterStart}
       icon={<PlayIcon />}
-      hint={props.startOnly ? startAccount() : undefined}
+      hint={props.startOnly ? startHint() : undefined}
       reason={managedFallback() ? undefined : startReason()}
+      hideReason={Boolean(startProgress() && startReason() === text.busy)}
       keepFocus={Boolean(props.rosterStart) && busyWith() === "busy"}
       describedBy={
         props.startOnly
@@ -1660,7 +1675,7 @@ export function RoleTabHeader(props: {
           : [
               limitNote()?.describes ? limitNoteId : undefined,
               managedFallback() ? managedNoteId : undefined,
-              startAccount() ? startAccountId : undefined,
+              startHint() ? startAccountId : undefined,
             ]
               .filter(Boolean)
               .join(" ") || undefined
@@ -2610,7 +2625,7 @@ export function RoleTabHeader(props: {
         <Show when={!managedInForm()}>{versionNote()}</Show>
         <Show when={!props.compact}>{roleNotes()}</Show>
       </Show>
-      <Show when={startAccount()}>
+      <Show when={startHint()}>
         {(line) => (
           <p id={startAccountId} class="role-tab-notice" data-launch-account="">
             {line()}
@@ -3156,6 +3171,8 @@ export function RoleAction(props: {
   room?: string;
   /** Draws a compact action's reason under it, not in its tooltip. */
   showReason?: boolean;
+  /** Keeps the reason accessible while a visible progress message answers. */
+  hideReason?: boolean;
 }) {
   const reason = createUniqueId();
   const disabled = () => Boolean(props.reason) || props.unavailable;
@@ -3164,7 +3181,7 @@ export function RoleAction(props: {
     props.hintLead
       ? [props.hintLead, detail()].filter(Boolean).join("\n")
       : detail();
-  const drawn = () => !props.compact || props.showReason;
+  const drawn = () => !props.hideReason && (!props.compact || props.showReason);
   // The longest line of this opening keeps its room, so the rows below stay
   // put while a reason comes and goes (ADE-281 B9). A line the core still owes
   // has its room from the start (ADE-550).
@@ -3189,7 +3206,10 @@ export function RoleAction(props: {
         type="button"
         ref={(element) => props.buttonRef?.(element)}
         class={props.primary ? "primary" : props.danger ? "danger" : "quiet"}
-        title={(drawn() ? undefined : props.reason) ?? accessibleLabel()}
+        title={
+          (drawn() || props.hideReason ? undefined : props.reason) ??
+          accessibleLabel()
+        }
         aria-label={accessibleLabel()}
         disabled={!props.keepFocus && disabled()}
         aria-disabled={props.keepFocus && disabled() ? "true" : undefined}

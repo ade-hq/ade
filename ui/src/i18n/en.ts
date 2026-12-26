@@ -1720,6 +1720,7 @@ export const en = {
   },
   terminal: {
     changingRole: "Updating the agent session…",
+    startingRole: "Starting the agent…",
     role: {
       title: "Agent",
       resume: "Resume",
