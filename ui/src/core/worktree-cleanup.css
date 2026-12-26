@@ -127,6 +127,11 @@ label.wt-cleanup-name,
   gap: 0 var(--space-3);
 }
 
+/* On the line of the checkbox, also where the badge stands under it. */
+.wt-pin > .saving-mark {
+  inset-block-start: calc(var(--touch-target) / 2);
+}
+
 .wt-pin > label:has(> [aria-disabled="true"]) {
   opacity: 0.6;
 }

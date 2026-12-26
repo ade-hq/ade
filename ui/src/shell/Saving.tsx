@@ -1,5 +1,5 @@
-// «Сохраняем…» under a control whose choice is on its way to the core. It appears after a second,
-// since most saves are over by then, and lies over the control's lower edge, so nothing moves.
+// «Сохраняем…» in a control whose choice is on its way to the core. It appears after a second,
+// since most saves are over by then, and takes no room of its own, so nothing moves.
 import { Show, createEffect, createSignal } from "solid-js";
 import { strings } from "../strings";
 import "./saving.css";

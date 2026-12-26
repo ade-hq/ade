@@ -111,8 +111,22 @@ for (const [width, height] of [
         await expect(saving).toHaveText(text.saving);
         await expect(choice).toBeDisabled();
         await expect(choice).toHaveText(text.after);
-        const word = (await choice.locator(".dropdown-value").boundingBox())!;
-        const mark = (await saving.boundingBox())!;
+        // The line for saving stands inside the field, on its middle line, between word and arrow.
+        const [box, word, mark, arrow] = (await Promise.all(
+          [
+            choice,
+            choice.locator(".dropdown-value"),
+            saving,
+            choice.locator(".icon"),
+          ].map((part) => part.boundingBox()),
+        )) as { x: number; y: number; width: number; height: number }[];
+        expect(mark!.y).toBeGreaterThan(box!.y);
+        expect(mark!.y + mark!.height).toBeLessThan(box!.y + box!.height);
+        expect(
+          Math.abs(mark!.y + mark!.height / 2 - box!.y - box!.height / 2),
+        ).toBeLessThanOrEqual(1);
+        expect(mark!.x).toBeGreaterThan(word!.x + word!.width);
+        expect(mark!.x + mark!.width).toBeLessThan(arrow!.x);
         await frame("2-tried-again");
         expect(await field.boundingBox()).toEqual(before);
 
@@ -144,8 +158,6 @@ for (const [width, height] of [
         await frame("3-final-no");
         expect(await shown()).toEqual([text.before, text.after, text.before]);
         expect(await top()).toBe(before!.y);
-        // The line for saving stood beside the word, not over it.
-        expect(mark.x).toBeGreaterThan(word.x + word.width);
 
         await press();
         expect(await releaseLanguage(page, "read")).toBe(true);

@@ -1,16 +1,13 @@
-/* Saving.tsx: over the lower edge of its control and out of the flow. It reaches a few pixels under
-   the control, within the padding of a settings row and of a role's panel. */
+/* Saving.tsx: on the middle line of its control, at the end, and out of the flow, so nothing moves. */
 .saving-mark {
   position: absolute;
   z-index: 1;
-  inset-block-start: calc(100% - 0.75rem);
-  inset-inline-start: var(--space-3);
-  padding-inline: 0.25rem;
-  border-radius: 0.25rem;
-  background: var(--surface-raised);
+  inset-block-start: 50%;
+  inset-inline-end: 0;
   color: var(--text-muted);
   font-size: var(--text-xs);
   line-height: 1rem;
   white-space: nowrap;
   pointer-events: none;
+  translate: 0 -50%;
 }
