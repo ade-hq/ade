@@ -14,6 +14,7 @@ import {
   comesBackNote,
   comesBackShort,
   nameAccounts,
+  recoveryWaitsFor,
 } from "./comes-back";
 import { rosterTone } from "./CoreRoster";
 import { recoveryStatus } from "./RoleRecovery";
@@ -190,6 +191,37 @@ describe("a wait for a sign-in", () => {
       });
     },
   );
+});
+
+// ADE-835: after the one try by time the recovery goes on waiting, and only the person starts.
+describe("the one try by time failed", () => {
+  const failed = waits("try_failed", null);
+
+  test("the state is that, bare, with no line under it", () => {
+    expect(shown(failed)).toEqual({
+      state: words.tryFailed,
+      tone: "warn",
+      note: undefined,
+    });
+    expect(promises).not.toContain(words.tryFailed);
+  });
+
+  test.each(["try_failed", "sign_in"])(
+    "every reader says the same of %s",
+    (reason) => {
+      const own = waits(reason, null);
+      const said = recoveryWaitsFor(own);
+      expect(said).toBeTruthy();
+      expect([shown(own).state, recoveryStatus(own)]).toEqual([said, said]);
+      expect(comesBackShort(comesBack(stopped, own)!)).toBeUndefined();
+    },
+  );
+
+  test("«Восстановление» never shows a reason that has no words", () => {
+    const unknown = "not_a_known_reason";
+    expect(recoveryStatus(waits(unknown, null))).toBe(words.states.waiting);
+    expect(recoveryStatus(ended("failed", unknown))).not.toContain(unknown);
+  });
 });
 
 describe("nothing goes on without the person", () => {

@@ -152,7 +152,7 @@ pub(super) fn managed(home: &Path) -> bool {
 }
 
 /// Why Claude Code is never asked in this folder, whoever is signed in there.
-pub(super) fn unaskable(row: &AccountRecord) -> Option<UsageNoneWhy> {
+pub(crate) fn unaskable(row: &AccountRecord) -> Option<UsageNoneWhy> {
     // Not built: the managed settings of the Windows registry are not read, and the probe's short
     // environment has no SystemRoot.
     if host_os() == HostOs::Windows {
