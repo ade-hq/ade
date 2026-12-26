@@ -198,7 +198,9 @@ export function createCleanup(props: CleanupProps) {
         if (!ids) setChecked(count);
       });
       land(mine, ids, found.folders);
-      if ([...newest().values()].some((item) => item.reason === "will_resume")) {
+      if (
+        [...newest().values()].some((item) => item.reason === "will_resume")
+      ) {
         const { roles } = await client.request("role.list", {
           project_id: props.projectId,
         });
