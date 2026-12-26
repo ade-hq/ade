@@ -4970,6 +4970,8 @@ export const ru: typeof en = {
       title: "Лимиты проекта",
       periods: { fiveHour: "5 ч", week: "неделя", month: "месяц" },
       projectAccounts: "Аккаунты проекта",
+      readingPlan: "Читаем аккаунты проекта…",
+      planReadFailed: "Не удалось прочитать аккаунты проекта.",
       defaultAccount:
         "Если для роли аккаунт не выбран, adehq берёт аккаунт по умолчанию для каждой программы. При запуске можно выбрать другой.",
       outsidePlan: "Вне плана",
@@ -4980,7 +4982,7 @@ export const ru: typeof en = {
       left: (percent: string) => `осталось ${percent}`,
       projectUsed: (percent: string, window: string) =>
         `Проект потратил ${percent} лимита (${window}).`,
-      noProjectUsage: "Нет записей о работе проекта за 30 дней.",
+      noProjectUsage: "Проект не работал на нём за последние 30 дней",
       agentReports: "Новые числа появятся, когда агент сообщит лимиты.",
       none: "Аккаунтов нет",
       noneText: "Подключите аккаунт или добавьте его в настройках проекта.",

@@ -1025,6 +1025,7 @@ const models: Omit<Common_usage_models_result, "period"> = {
 type Setup = {
   holdLimitRead?: boolean;
   refuseLimitRead?: string;
+  holdPlanRead?: boolean;
   accountPlan?: Common_account_plan_result;
   project: Common_Project;
   roles?: Common_AdapterRole[];
@@ -1047,6 +1048,7 @@ type Bridge = {
   asked: Asked[];
   replaceLimits: (accounts: Common_usage_limits_result["accounts"]) => void;
   releaseLimitRead: () => void;
+  refusePlanRead: () => void;
   /** While true, the answers to `usage.*` wait for `release`. */
   holding: boolean;
   release: () => void;
@@ -1134,11 +1136,18 @@ function coreBridge(setup: Setup) {
     });
   let held: (() => void)[] = [];
   let heldLimitRead: (() => void) | undefined;
+  let heldPlanReads: (() => void)[] = [];
   const bridge: Bridge = {
     asked: [],
     releaseLimitRead() {
       heldLimitRead?.();
       heldLimitRead = undefined;
+    },
+    refusePlanRead() {
+      setup.holdPlanRead = false;
+      const pending = heldPlanReads;
+      heldPlanReads = [];
+      for (const refuse of pending) refuse();
     },
     replaceLimits(accounts) {
       setup.limits.accounts = accounts;
@@ -1199,7 +1208,11 @@ function coreBridge(setup: Setup) {
   type Frame = { t: string; id: number; op: string } & Pick<Asked, "args">;
   const receive = (frame: Frame) => {
     const { op, args } = frame;
-    if (op.startsWith("usage.") || op === "account.read_limits")
+    if (
+      op.startsWith("usage.") ||
+      op === "account.read_limits" ||
+      op === "account.plan.get"
+    )
       bridge.asked.push({ op, args });
     if (bridge.holding && op.startsWith("usage."))
       held.push(() => {
@@ -1254,6 +1267,10 @@ function coreBridge(setup: Setup) {
       case "account.client_icons":
         return reply(id, { icons: [] });
       case "account.plan.get":
+        if (setup.holdPlanRead) {
+          heldPlanReads.push(() => refuse(id, "internal"));
+          return;
+        }
         return setup.accountPlan
           ? reply(id, setup.accountPlan)
           : refuse(id, "unsupported");
@@ -4086,6 +4103,95 @@ test(
   },
 );
 
+test.describe("ADE-938 account plan reads", () => {
+  test.use({ viewport: { width: 1200, height: 800 } });
+  const tags = { tag: ["@chromium", "@nightly-webkit"] };
+  const card = (page: Page) =>
+    page.getByRole("region", { name: "Лимиты проекта" });
+
+  test(
+    "an unanswered plan only shows confirmed working accounts",
+    tags,
+    async ({ page }) => {
+      const fixture = overviewFixture();
+      const [working, idle] = fixture.limits.accounts;
+      if (!working || !idle) throw new Error("Missing plan fixture");
+      working.place = "bound";
+      working.projects = [
+        {
+          project_id: projectId,
+          name: fixture.project.name,
+          relations: ["bound"],
+        },
+      ];
+      idle.place = "other";
+      fixture.features.push("account_plan");
+      fixture.holdPlanRead = true;
+      await addCoreBridge(page, coreBridge, fixture);
+      await page.goto(`/?project=${projectId}`);
+      const names = card(page).locator("[data-account]:visible .ov-limit-name");
+      await expect
+        .soft(names, "pending read only shows known working accounts")
+        .toHaveText([working.label]);
+      await expect.soft(card(page)).toContainText("Читаем аккаунты проекта…");
+      await page.evaluate(() => {
+        (
+          window as unknown as { ADE_BRIDGE: Bridge }
+        ).ADE_BRIDGE.refusePlanRead();
+      });
+      await expect
+        .soft(names, "plan refusal cannot widen the list")
+        .toHaveText([working.label]);
+      await expect(card(page)).toContainText(
+        "Не удалось прочитать аккаунты проекта.",
+      );
+      await expect(
+        card(page).getByRole("link", { name: "Аккаунты проекта" }),
+      ).toBeVisible();
+    },
+  );
+
+  test(
+    "a managed plan with only a removed account explains what to do",
+    tags,
+    async ({ page }) => {
+      const fixture = overviewFixture();
+      fixture.features.push("account_plan");
+      fixture.accountPlan = {
+        revision: 1,
+        mode: "managed",
+        plan: {
+          auto_move: false,
+          allowed: [
+            {
+              account_id: "01a254bc-f780-7004-8004-133000099999",
+              client: "claude_code",
+              spend_cap: null,
+              limit_share_percent: null,
+              five_hour_share_percent: null,
+            },
+          ],
+          overflow: [],
+        },
+        roles: [],
+        limits: [],
+      };
+      await addCoreBridge(page, coreBridge, fixture);
+      await page.goto(`/?project=${projectId}`);
+      await expect(card(page)).toContainText(
+        "У агентов проекта нет доступного аккаунта. Добавьте аккаунт, на котором они будут работать.",
+      );
+      await expect(card(page).locator("[data-account]")).toHaveCount(0);
+      await expect(
+        card(page).getByRole("link", { name: "Аккаунты проекта" }),
+      ).toHaveAttribute(
+        "href",
+        `/?project=${projectId}&tab=settings#project-account-plan`,
+      );
+    },
+  );
+});
+
 test.describe("ADE-938 limit reads", () => {
   test.use({ viewport: { width: 390, height: 844 } });
   const tags = { tag: ["@chromium", "@nightly-webkit"] };
@@ -4157,7 +4263,7 @@ for (const preferred of [false, true]) {
           relations: ["saved"],
         },
       ];
-      const other = (
+      const other: typeof fixture.limits.accounts = (
         [
           "codex",
           "claude_code",
@@ -4175,6 +4281,14 @@ for (const preferred of [false, true]) {
         projects: [],
         sign_in: index === 5 ? ("signed_out" as const) : ("signed_in" as const),
       }));
+      other[0]!.place = "used";
+      other[0]!.projects = [
+        {
+          project_id: projectId,
+          name: fixture.project.name,
+          relations: ["used"],
+        },
+      ];
       fixture.accounts.push(
         ...other.map((row) => account(row.account_id, row.client, row.label)),
       );

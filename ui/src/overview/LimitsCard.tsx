@@ -5,21 +5,24 @@ import {
   createMemo,
   createSignal,
   createUniqueId,
+  onCleanup,
   untrack,
   useContext,
 } from "solid-js";
+import { usePlanRead } from "../accounts/AccountPlanStatus";
+import {
+  emptyProjectPlanText,
+  projectPlanHasNoAccounts,
+} from "../accounts/empty-project-plan";
 import { useControlActions } from "../core/ApprovalRows";
 import { rosterTitle } from "../core/RoleControl";
 import { ProjectsSourceContext, runsByHand } from "../data/projects-source";
-import type {
-  Common_account_plan_result,
-  Common_Terminal,
-} from "../ipc/wire.generated";
+import type { Common_Terminal } from "../ipc/wire.generated";
 import { ArrowRight } from "../shell/icons";
 import { followInApp } from "../shell/section-list";
 import { strings } from "../strings";
 import { usageHref } from "../usage/address";
-import { needsSignIn, readsOnOpen } from "../usage/refresh";
+import { LIMITS_MS, needsSignIn, readsOnOpen } from "../usage/refresh";
 import {
   UsageSourceContext,
   type LimitsAccount,
@@ -75,39 +78,26 @@ export function LimitsCard(props: {
   const running = createMemo(() =>
     runningAccounts(watch.result()?.accounts ?? [], agents()),
   );
-  const [plan, setPlan] = createSignal<{
-    projectId: string;
-    result: Common_account_plan_result;
-  }>();
+  const plan = usePlanRead({
+    actions: () => actions() ?? null,
+    projectId: () => (props.open ? props.projectId : undefined),
+    version: () => core?.terminalClient(),
+  });
+  const projectPlan = plan.result;
+  const [longPlanRead, setLongPlanRead] = createSignal(false);
   createEffect(
-    () => {
-      const projectId = props.projectId;
-      const accounts = actions();
-      return {
-        projectId,
-        accounts: props.open && accounts?.planAvailable() ? accounts : null,
-        from: accounts?.pageReads.from(),
-        revision: accounts?.projectRevision(projectId),
-      };
-    },
-    ({ accounts, projectId }) => {
-      if (!accounts) return;
-      let active = true;
-      void accounts.pageReads.getPlan(projectId).then(
-        (result) => {
-          if (active) setPlan({ projectId, result });
-        },
-        () => {},
-      );
-      return () => {
-        active = false;
-      };
+    () => [props.projectId, plan.mode()] as const,
+    ([, mode]) => {
+      setLongPlanRead(false);
+      if (mode !== "loading") return;
+      const timer = setTimeout(() => setLongPlanRead(true), LIMITS_MS);
+      onCleanup(() => clearTimeout(timer));
     },
   );
-  const projectPlan = () => {
-    const saved = plan();
-    return saved?.projectId === props.projectId ? saved.result : undefined;
-  };
+  const pendingPlan = () => !projectPlan() && plan.mode() === "loading";
+  const failedPlan = () => !projectPlan() && plan.mode() === "unknown";
+  const emptyPlan = () =>
+    projectPlanHasNoAccounts(projectPlan(), actions()?.list() ?? []);
   const planAccounts = createMemo(() => {
     const current = projectPlan();
     return current?.mode === "managed"
@@ -201,6 +191,7 @@ export function LimitsCard(props: {
       if (account.home === "missing" || account.home === "not_a_directory")
         return false;
       if (running().has(account.account_id)) return true;
+      if (pendingPlan() || failedPlan()) return false;
       if (managed) return managed.has(account.account_id);
       if (preferred())
         return (
@@ -309,6 +300,19 @@ export function LimitsCard(props: {
     >
       <Show when={actions()}>
         <div class="ov-limit-actions">
+          <Show when={pendingPlan() && longPlanRead()}>
+            <p class="muted" role="status">
+              {text.readingPlan}
+            </p>
+          </Show>
+          <Show when={failedPlan()}>
+            <p class="muted" role="status">
+              {text.planReadFailed}
+            </p>
+          </Show>
+          <Show when={emptyPlan()}>
+            <p class="muted">{emptyProjectPlanText()}</p>
+          </Show>
           <Show when={defaultAccount()}>
             <p class="muted">{text.defaultAccount}</p>
           </Show>
@@ -334,7 +338,11 @@ export function LimitsCard(props: {
         >
           <Show
             when={accounts().length > 0}
-            fallback={<NoData title={text.none} text={text.noneText} />}
+            fallback={
+              <Show when={!pendingPlan() && !failedPlan() && !emptyPlan()}>
+                <NoData title={text.none} text={text.noneText} />
+              </Show>
+            }
           >
             <ul class="ov-limit-list" id={listId}>
               <Show when={activeCount() > 0}>

@@ -4929,6 +4929,8 @@ export const en = {
       title: "Project limits",
       periods: { fiveHour: "5h", week: "week", month: "month" },
       projectAccounts: "Project accounts",
+      readingPlan: "Reading project accounts…",
+      planReadFailed: "Could not read the project accounts.",
       defaultAccount:
         "If no account is chosen for the role, adehq uses the default account of each program. You can choose another at the start.",
       outsidePlan: "Outside the plan",
@@ -4939,7 +4941,7 @@ export const en = {
       left: (percent: string) => `${percent} left`,
       projectUsed: (percent: string, window: string) =>
         `This project used ${percent} of the allowance (${window}).`,
-      noProjectUsage: "No project usage recorded in the last 30 days.",
+      noProjectUsage: "This project has not worked on it in the last 30 days",
       agentReports: "Fresh numbers appear when the agent reports new limits.",
       none: "No accounts",
       noneText: "Connect an account or add one in Project accounts.",
