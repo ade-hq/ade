@@ -2015,6 +2015,9 @@ impl Manager {
                 .approvals
                 .check(service, &db, &approval.request, terms)?;
         }
+        // The core's try by time: `check_go_on` judges its gates as they stand after the time.
+        let by_time =
+            args.go_on.is_some() && self.tries_by_time(&session.id, args.expect_generation);
         let mut launch = plan_role(
             service,
             role,
@@ -2028,7 +2031,7 @@ impl Manager {
                 prompt: prompt.as_deref(),
                 resume: resume.as_ref(),
                 gated: true,
-                gates_judged: false,
+                gates_judged: by_time,
                 asked: !core,
                 codex_rights: None,
             },
@@ -2210,6 +2213,7 @@ impl Manager {
             self.standing.follow(Line {
                 terminal: session.id.clone(),
                 turn: None,
+                by_time,
                 record: None,
                 until: sent.at.saturating_add(service.recovery.confirm_ms),
                 sent,

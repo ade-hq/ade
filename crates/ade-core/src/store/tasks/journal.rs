@@ -790,6 +790,7 @@ pub(in crate::store) fn end_generation(
                 ended: &ended,
                 since: at,
                 overloaded: false,
+                not_tried: None,
                 review,
             }
             .text();
