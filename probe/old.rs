@@ -1,0 +1,941 @@
+//! The limits of an account cannot be asked: the reset that was announced for it is the proof that
+//! it can be tried again (docs/contracts/recovery.md, "Limits and resets").
+use super::*;
+use crate::ipc::control::tests::account_plan::holds::{hold, lift};
+
+mod asked;
+
+/// The ways in which an account cannot be asked: an organisation's settings in its folder, on every
+/// system, and Windows itself.
+fn ways() -> &'static [bool] {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        &[true, false]
+    } else {
+        &[true]
+    }
+}
+
+/// What an organisation's server sent last, in the account's folder: Claude Code is never asked for
+/// its limits there.
+fn of_an_organisation(account: &Account, settings: bool) {
+    if settings {
+        fs::write(account.home.join("remote-settings.json"), "{}").unwrap();
+    }
+}
+
+/// A worker that adehq stopped at the project's share of the first account, with the recovery after
+/// a reset on. The second account stays full beyond that reset.
+async fn stopped_with_nowhere_to_go(settings: bool) -> (Core, Pair, Worker, i64) {
+    let core = recovering();
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let worker = Worker::idle(&core, &mut owner, &pair).await;
+    recovers_after_a_reset(&mut owner, &worker.started["role"]["id"]).await;
+    of_an_organisation(&pair.first, settings);
+    let reset = far_reset();
+    under_lock(&core, || {
+        pair.first.reading(&core, 60, reset);
+        pair.second.reading(&core, 100, now() + 300 * MINUTE);
+    });
+    let share = [(&pair.first, Some(50)), (&pair.second, None)];
+    plan(&core, &pair.project, &share, &[], true);
+    check_gates(&core, &pair.project);
+    stopped(&core, &worker.terminal).await;
+    wait("the notice", || {
+        (!worker.work.told(&core).is_empty()).then_some(())
+    })
+    .await;
+    two_looks(&core).await;
+    let record = worker.work.ended(&core);
+    assert_eq!(record["goes_on"], true, "{record}");
+    assert_eq!(record["until"], json!(timestamp(reset)), "{record}");
+    (core, pair, worker, reset)
+}
+
+/// The one start that the announced time brought, on this account, and none after it.
+async fn one_try(core: &Core, starts: &Starts, account: &Account) {
+    wait("the try after the announced time", || {
+        (written_off(core) == 1).then_some(())
+    })
+    .await;
+    two_looks(core).await;
+    assert_eq!(*starts.lock().unwrap(), [Some(account.home.clone())]);
+}
+
+/// Event: the announced reset passes and nobody can ask the account for its limits. The agent does
+/// not wait for a reading: it is tried on that account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_account_that_cannot_be_asked_takes_its_agent_back_after_the_announced_reset() {
+    for &settings in ways() {
+        let (core, pair, worker, reset) = stopped_with_nowhere_to_go(settings).await;
+        past_reset(&core, reset, || {}).await;
+        assert_resume(&last_launch(&core), &pair.first, &worker.launch);
+    }
+}
+
+/// Event: every try on the second account failed before the first one reset. The try that is left
+/// is made once the announced time has passed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_kept_try_is_made_after_the_announced_reset() {
+    for &settings in ways() {
+        let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
+        of_an_organisation(&pair.first, settings);
+        works_again(&core);
+        past_reset(&core, reset, || {}).await;
+        assert_resume(&last_launch(&core), &pair.first, &worker.launch);
+    }
+}
+
+/// Event: the same after a move whose client showed its session and ended before the move had
+/// looked at it, when the account that was left holds another history of the session: the try goes
+/// on there in a new session, with what the outgoing one has said.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_try_after_the_announced_reset_can_go_on_in_a_new_session() {
+    for &settings in ways() {
+        let core = recovering();
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let worker = Worker::idle(&core, &mut owner, &pair).await;
+        recovers_after_a_reset(&mut owner, &worker.started["role"]["id"]).await;
+        of_an_organisation(&pair.first, settings);
+        let reset = far_reset();
+        under_lock(&core, || {
+            pair.first.reading(&core, 60, reset);
+            pair.second.reading(&core, 10, now() + 300 * MINUTE);
+        });
+        let share = [(&pair.first, Some(50)), (&pair.second, Some(50))];
+        let terminal = worker.terminal["id"].as_str().unwrap();
+        let gate = core.service().pty.park_check_of(terminal);
+        plan(&core, &pair.project, &share, &[], true);
+        check_gates(&core, &pair.project);
+        // Each read takes one launch off the list, so the move's is read once.
+        let moved = last_launch(&core);
+        assert_resume(&moved, &pair.second, &worker.launch);
+        assert!(
+            gate.parks_within(BOUND),
+            "the move has not come to its look"
+        );
+        let current = json!({"id": worker.terminal["id"], "generation": 2});
+        let _peer = verified_claude(&core, &current, &moved, true).await;
+        under_lock(&core, || {
+            pair.second.reading(&core, 100, now() + 300 * MINUTE);
+        });
+        crate::pty::tests_hook::tree(&core.service().pty, terminal)
+            .signal(ade_platform::Signal::Terminate)
+            .unwrap();
+        wait("the end of the client", || {
+            (second_end(&core, &worker.terminal) == Some(Some("exited".into()))).then_some(())
+        })
+        .await;
+        pack_git(&core, true);
+        let session = format!("projects/team-fixture/{}.jsonl", worker.launch.session);
+        fs::write(pair.first.home.join(session), b"another history\n").unwrap();
+        gate.open();
+        wait("the end of the move", || {
+            (move_states(&core, &worker.terminal) == ["failed"]).then_some(())
+        })
+        .await;
+        two_looks(&core).await;
+        past_reset(&core, reset, || {}).await;
+        let next = last_launch(&core);
+        assert_home(&next, &pair.first);
+        assert_ne!(next.session, worker.launch.session);
+        assert!(!next.args.iter().any(|arg| arg == "--resume"));
+    }
+}
+
+/// Who heard that a role was not brought back, with the words.
+fn letters(core: &Core) -> Vec<String> {
+    let db = core.db();
+    let sql = "SELECT r.key || ': ' || m.text FROM messages m JOIN roles r ON r.id = m.to_role_id
+               WHERE json_extract(m.notice, '$.event') = 'recovery_failed' ORDER BY m.id";
+    let mut rows = db.prepare(sql).unwrap();
+    rows.query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+const FAILED: &str = "lead: worker was not started again after the limit reset: the one try \
+                      failed. A person has to start it.";
+
+/// Event: the try fails for a worker that the lead started. The notice names the command that goes
+/// on with it, and that command from the lead does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_notice_names_the_command_that_the_lead_may_send() {
+    const COMMAND: &str = "lead: worker was not started again after the limit reset: the one try \
+                           failed. To start it: `ade role relaunch worker --resume`.";
+    for &settings in ways() {
+        let core = recovering();
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let (seated, lead_launch) = core
+            .launch(&mut owner, &pair.project, &pair.second.id, "lead", "lead")
+            .await;
+        let mut lead = Lead::of(&core, &pair.project, &seated, &lead_launch).await;
+        let (mut hand, _) = core.capability(&lead_launch).await;
+        let first = json!({"project_id": pair.project,
+            "role": {"key": "worker", "title": "worker"}, "client": "claude_code",
+            "account_id": pair.first.id, "cwd": {"kind": "project"},
+            "control": {"set": "worker"}});
+        let answer = hand.mutation("agent.start", first, Uuid::now_v7()).await;
+        let started = ok(&answer).clone();
+        let launch = last_launch(&core);
+        let work = lead.gives(&started).await;
+        let terminal = started["terminal"].clone();
+        counted(&launch);
+        let mut peer = verified_claude(&core, &terminal, &launch, false).await;
+        idle(&core, &mut peer, &terminal, &launch).await;
+        recovers_after_a_reset(&mut owner, &started["role"]["id"]).await;
+        of_an_organisation(&pair.first, settings);
+        let reset = far_reset();
+        under_lock(&core, || {
+            pair.first.reading(&core, 60, reset);
+            pair.second.reading(&core, 100, now() + 300 * MINUTE);
+        });
+        let share = [(&pair.first, Some(50)), (&pair.second, None)];
+        plan(&core, &pair.project, &share, &[], true);
+        check_gates(&core, &pair.project);
+        stopped(&core, &terminal).await;
+        wait("the notice", || {
+            (!work.told(&core).is_empty()).then_some(())
+        })
+        .await;
+        let starts = ends_at_its_start(&core, Some(2));
+        past_reset(&core, reset, || {}).await;
+        one_try(&core, &starts, &pair.first).await;
+        wait("the word that the try failed", || {
+            (work.ended(&core)["try_failed"] == true).then_some(())
+        })
+        .await;
+        two_looks(&core).await;
+        assert_eq!(letters(&core), [COMMAND]);
+        let listed = owner
+            .req("terminal.list", json!({"project_id": pair.project}))
+            .await;
+        let tabs = ok(&listed)["terminals"].as_array().unwrap();
+        let tab = tabs.iter().find(|tab| tab["id"] == terminal["id"]).unwrap();
+        let again = json!({"role_id": started["role"]["id"],
+            "expect_generation": tab["generation"], "session": "resume"});
+        let answer = hand.mutation("agent.relaunch", again, Uuid::now_v7()).await;
+        assert_eq!(answer["ok"], true, "{answer}");
+        went_on(&mut owner, &pair, &terminal, &launch, &starts).await;
+    }
+}
+
+/// The second start went on with the agent's own session on the first account.
+async fn went_on(
+    client: &mut Client,
+    pair: &Pair,
+    terminal: &Value,
+    launch: &Launch,
+    starts: &Starts,
+) {
+    let home = Some(pair.first.home.clone());
+    assert_eq!(*starts.lock().unwrap(), [home.clone(), home]);
+    let listed = client
+        .req("terminal.list", json!({"project_id": pair.project}))
+        .await;
+    let tabs = ok(&listed)["terminals"].as_array().unwrap();
+    let tab = tabs.iter().find(|tab| tab["id"] == terminal["id"]);
+    let agent = &tab.unwrap()["agent"];
+    assert_eq!(agent["session_mode"], "resume", "{agent}");
+    assert_eq!(agent["session"]["id"], launch.session, "{agent}");
+}
+
+/// The one try did not start and nothing was read since: the record of the stop says so.
+async fn the_one_try_failed(settings: bool, silent: Option<usize>) -> (Core, Pair, Worker, Starts) {
+    let (core, pair, worker, reset) = stopped_with_nowhere_to_go(settings).await;
+    let starts = ends_at_its_start(&core, silent);
+    past_reset(&core, reset, || {}).await;
+    one_try(&core, &starts, &pair.first).await;
+    wait("the word that the try failed", || {
+        (worker.work.ended(&core)["try_failed"] == true).then_some(())
+    })
+    .await;
+    two_looks(&core).await;
+    let record = worker.work.ended(&core);
+    assert_eq!(record["reason"], "gate_stop", "{record}");
+    assert_eq!(record.get("goes_on"), None, "{record}");
+    assert_eq!(record.get("until"), None, "{record}");
+    assert_eq!(letters(&core), [FAILED]);
+    let mut window = window(&core).await;
+    let (waits, _) = tab_of(&mut window, &pair.project, &worker.terminal).await;
+    assert_eq!(waits, Value::Null);
+    (core, pair, worker, starts)
+}
+
+/// Event: the one try does not start. The task and the lead hear it once, also after the core has
+/// started again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_try_that_does_not_start_is_said_once() {
+    for &settings in ways() {
+        let (mut core, _, worker, starts) = the_one_try_failed(settings, None).await;
+        let record = worker.work.ended(&core);
+        under_lock(&core, || looks_again(&core));
+        two_looks(&core).await;
+        core.restart();
+        drop(core.owner().await);
+        under_lock(&core, || looks_again(&core));
+        two_looks(&core).await;
+        assert_eq!(worker.work.ended(&core), record);
+        assert_eq!(letters(&core), [FAILED]);
+        assert_eq!(starts.lock().unwrap().len(), 1);
+    }
+}
+
+/// Event: after that, a reading shows room on the account. The agent is started again, and the
+/// record no longer says that a try failed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_later_reading_with_room_starts_it_after_the_try_that_failed() {
+    for &settings in ways() {
+        let (core, pair, worker, starts) = the_one_try_failed(settings, Some(2)).await;
+        let mut owner = core.owner().await;
+        let (_, seen) = tab_of(&mut owner, &pair.project, &worker.terminal).await;
+        under_lock(&core, || {
+            pair.first.reading(&core, 20, far_reset());
+            looks_again(&core);
+        });
+        wait("the start after the reading", || {
+            (starts.lock().unwrap().len() == 2).then_some(())
+        })
+        .await;
+        two_looks(&core).await;
+        went_on(&mut owner, &pair, &worker.terminal, &worker.launch, &starts).await;
+        assert_eq!(worker.work.ended(&core)["try_failed"], Value::Null);
+        // The person presses on the stopped tab they still see: the second one starts nothing.
+        let relaunch = json!({"role_id": worker.started["role"]["id"],
+            "expect_generation": seen, "session": "resume"});
+        let late = owner
+            .mutation("agent.relaunch", relaunch, Uuid::now_v7())
+            .await;
+        assert_eq!(late["error"]["code"], "generation_mismatch", "{late}");
+        two_looks(&core).await;
+        assert_eq!(starts.lock().unwrap().len(), 2);
+    }
+}
+
+/// Event: after that, the person starts the agent. The record no longer says that a try failed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_person_starts_the_agent_whose_one_try_failed() {
+    for &settings in ways() {
+        let (core, pair, worker, starts) = the_one_try_failed(settings, Some(2)).await;
+        let mut owner = core.owner().await;
+        let listed = owner
+            .req("terminal.list", json!({"project_id": pair.project}))
+            .await;
+        let tabs = ok(&listed)["terminals"].as_array().unwrap();
+        let tab = tabs.iter().find(|tab| tab["id"] == worker.terminal["id"]);
+        let relaunch = json!({"role_id": worker.started["role"]["id"],
+            "expect_generation": tab.unwrap()["generation"], "session": "resume"});
+        ok(&owner
+            .mutation("agent.relaunch", relaunch, Uuid::now_v7())
+            .await);
+        assert_eq!(starts.lock().unwrap().len(), 2);
+        went_on(&mut owner, &pair, &worker.terminal, &worker.launch, &starts).await;
+        assert_eq!(worker.work.ended(&core)["try_failed"], Value::Null);
+        // A reading with room that comes after the press starts nothing more.
+        under_lock(&core, || {
+            pair.first.reading(&core, 20, far_reset());
+            looks_again(&core);
+        });
+        two_looks(&core).await;
+        assert_eq!(starts.lock().unwrap().len(), 2);
+    }
+}
+
+/// What the role's recovery says it waits for, as every place that names its state reads it.
+async fn said_wait(client: &mut Client, project: &str, role: &Value) -> Value {
+    let listed = client
+        .req("role.list", json!({"project_id": project}))
+        .await;
+    let roles = ok(&listed)["roles"].as_array().unwrap();
+    let role = roles.iter().find(|listed| listed["id"] == *role).unwrap();
+    role["recovery"]["waiting"].clone()
+}
+
+/// Event: after the failed try the recovery still waits, for a reading. What the role says it waits
+/// for is the try that failed, so that no place promises a start. The person's start drops it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_recovery_of_a_role_whose_one_try_failed_promises_no_start() {
+    for &settings in ways() {
+        let (core, pair, worker, _starts) = the_one_try_failed(settings, Some(2)).await;
+        let role = &worker.started["role"]["id"];
+        let mut owner = core.owner().await;
+        let (_, generation) = tab_of(&mut owner, &pair.project, &worker.terminal).await;
+        assert_eq!(waiting(&core).1.as_deref(), Some("reading"));
+        let said = said_wait(&mut owner, &pair.project, role).await;
+        assert_eq!(said, "try_failed");
+        let relaunch = json!({"role_id": role, "expect_generation": generation,
+            "session": "resume"});
+        ok(&owner
+            .mutation("agent.relaunch", relaunch, Uuid::now_v7())
+            .await);
+        let said = said_wait(&mut owner, &pair.project, role).await;
+        assert_eq!(said, Value::Null);
+    }
+}
+
+/// The window of this build, which has words for the wait of a tab whose one try failed.
+async fn window(core: &Core) -> Client {
+    drop(core.owner().await);
+    let features: Vec<_> = FEATURES
+        .iter()
+        .copied()
+        .chain(["try_failed_wait"])
+        .collect();
+    let (window, welcome) = core.hello(core.owner_pid, None, &features).await;
+    let agreed = welcome["features"].as_array().unwrap();
+    assert!(agreed.contains(&json!("try_failed_wait")), "{welcome}");
+    window
+}
+
+/// What the list of what waits reads of this tab, and its generation.
+async fn tab_of(client: &mut Client, project: &str, terminal: &Value) -> (Value, Value) {
+    let listed = client
+        .req("terminal.list", json!({"project_id": project}))
+        .await;
+    let tabs = ok(&listed)["terminals"].as_array().unwrap();
+    let tab = tabs.iter().find(|tab| tab["id"] == terminal["id"]).unwrap();
+    (tab["waits"].clone(), tab["generation"].clone())
+}
+
+/// One agent with nobody above it, whose one try did not start.
+struct Lone {
+    core: Core,
+    pair: Pair,
+    started: Value,
+    launch: Launch,
+    window: Client,
+    starts: Starts,
+}
+
+impl Lone {
+    async fn new(seat: &str, settings: bool) -> Self {
+        let core = recovering();
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let (started, launch) = core
+            .launch(&mut owner, &pair.project, &pair.first.id, seat, seat)
+            .await;
+        let terminal = started["terminal"].clone();
+        counted(&launch);
+        let mut peer = verified_claude(&core, &terminal, &launch, false).await;
+        idle(&core, &mut peer, &terminal, &launch).await;
+        recovers_after_a_reset(&mut owner, &started["role"]["id"]).await;
+        of_an_organisation(&pair.first, settings);
+        let reset = far_reset();
+        under_lock(&core, || {
+            pair.first.reading(&core, 60, reset);
+            pair.second.reading(&core, 100, now() + 300 * MINUTE);
+        });
+        let share = [(&pair.first, Some(50)), (&pair.second, None)];
+        plan(&core, &pair.project, &share, &[], true);
+        check_gates(&core, &pair.project);
+        stopped(&core, &terminal).await;
+        two_looks(&core).await;
+        let starts = ends_at_its_start(&core, Some(2));
+        past_reset(&core, reset, || {}).await;
+        one_try(&core, &starts, &pair.first).await;
+        let mut window = window(&core).await;
+        let until = Instant::now() + BOUND;
+        while tab_of(&mut window, &pair.project, &terminal).await.0["reason"] != "try_failed" {
+            assert!(Instant::now() < until, "waiting for the row");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Self {
+            core,
+            pair,
+            started,
+            launch,
+            window,
+            starts,
+        }
+    }
+
+    async fn row(&mut self) -> Value {
+        let terminal = &self.started["terminal"];
+        tab_of(&mut self.window, &self.pair.project, terminal)
+            .await
+            .0
+    }
+
+    async fn on_the_tab(&mut self, op: &str, mut args: Value) {
+        let terminal = &self.started["terminal"];
+        let (_, generation) = tab_of(&mut self.window, &self.pair.project, terminal).await;
+        args["role_id"] = self.started["role"]["id"].clone();
+        args["expect_generation"] = generation;
+        ok(&self.window.mutation(op, args, Uuid::now_v7()).await);
+    }
+}
+
+/// Writes what a check of the sign-in would have found, and lets the recovery look.
+fn sign_state(core: &Core, account: &Account, state: &str) {
+    under_lock(core, || {
+        let sql = "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', ?1), updated_at = ?2
+                   WHERE id = ?3";
+        let changed = core.db().execute(sql, params![state, now(), account.id]);
+        assert_eq!(changed.unwrap(), 1);
+        looks_again(core);
+    });
+}
+
+/// Event: after the failed try the account is signed out. The person has to sign in before any
+/// start, so the role asks for that and the tab asks for no start; after the sign-in both ask for
+/// the start again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sign_in_that_comes_first_is_asked_before_the_start() {
+    for &settings in ways() {
+        let mut lone = Lone::new("worker", settings).await;
+        let role = lone.started["role"]["id"].clone();
+        let project = lone.pair.project.clone();
+        let tries = waiting(&lone.core).0;
+        sign_state(&lone.core, &lone.pair.first, "signed_out");
+        wait("the wait for the sign-in", || {
+            (waiting(&lone.core).1.as_deref() == Some("sign_in")).then_some(())
+        })
+        .await;
+        two_looks(&lone.core).await;
+        let said = said_wait(&mut lone.window, &project, &role).await;
+        assert_eq!(said, "sign_in");
+        assert_eq!(lone.row().await, Value::Null);
+        sign_state(&lone.core, &lone.pair.first, "signed_in");
+        wait("the wait for a reading", || {
+            (waiting(&lone.core).1.as_deref() == Some("reading")).then_some(())
+        })
+        .await;
+        two_looks(&lone.core).await;
+        let said = said_wait(&mut lone.window, &project, &role).await;
+        assert_eq!(said, "try_failed");
+        assert_eq!(lone.row().await["reason"], "try_failed");
+        assert_eq!(waiting(&lone.core).0, tries);
+    }
+}
+
+/// Event: the person pauses the project after the failed try. A person may start an agent in a paused
+/// project and the recovery still waits for a reading, so the role and the tab go on asking for that
+/// start, also after it has given up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pause_after_the_failed_try_leaves_the_start_asked_for() {
+    for &settings in ways() {
+        let mut lone = Lone::new("worker", settings).await;
+        let role = lone.started["role"]["id"].clone();
+        let project = lone.pair.project.clone();
+        lone.core.pause_project(&project);
+        under_lock(&lone.core, || looks_again(&lone.core));
+        two_looks(&lone.core).await;
+        assert_eq!(waiting(&lone.core).1.as_deref(), Some("reading"));
+        let said = said_wait(&mut lone.window, &project, &role).await;
+        assert_eq!(said, "try_failed");
+        assert_eq!(lone.row().await["reason"], "try_failed");
+        under_lock(&lone.core, || {
+            let sql = "UPDATE recovery_episodes SET wait_started_at = wait_started_at - 86400000
+                       WHERE closed_at IS NULL";
+            assert_eq!(lone.core.db().execute(sql, []).unwrap(), 1);
+            looks_again(&lone.core);
+        });
+        wait("the recovery giving up", || {
+            let sql = "SELECT reason FROM recovery_episodes WHERE closed_at IS NOT NULL
+                       ORDER BY closed_at DESC LIMIT 1";
+            let reason = lone
+                .core
+                .db()
+                .query_row(sql, [], |row| row.get::<_, String>(0));
+            (reason.ok().as_deref() == Some("no_evidence")).then_some(())
+        })
+        .await;
+        two_looks(&lone.core).await;
+        assert_eq!(lone.row().await["reason"], "try_failed");
+    }
+}
+
+/// Event: a single agent, or a lead with nobody above it, whose one try did not start. Nobody gets
+/// a letter, so its tab waits for the person, once, also after the core has started again. A window
+/// of the version before is told of no wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_with_nobody_above_it_waits_for_the_person_after_the_failed_try() {
+    for seat in ["worker", "lead"] {
+        for &settings in ways() {
+            let mut lone = Lone::new(seat, settings).await;
+            let row = lone.row().await;
+            assert_eq!(letters(&lone.core), Vec::<String>::new());
+            let mut older = lone.core.owner().await;
+            let terminal = lone.started["terminal"].clone();
+            let (waits, _) = tab_of(&mut older, &lone.pair.project, &terminal).await;
+            assert_eq!(waits, Value::Null);
+            drop(older);
+            lone.core.restart();
+            drop(lone.core.owner().await);
+            under_lock(&lone.core, || looks_again(&lone.core));
+            two_looks(&lone.core).await;
+            lone.window = window(&lone.core).await;
+            assert_eq!(lone.row().await, row);
+            assert_eq!(lone.starts.lock().unwrap().len(), 1);
+        }
+    }
+}
+
+/// Event: the row goes when the agent starts again, when the person stops it, and when a reading
+/// brings a new time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_wait_of_the_failed_try_goes_with_a_start_a_stop_or_a_new_time() {
+    for &settings in ways() {
+        let mut lone = Lone::new("worker", settings).await;
+        lone.on_the_tab("agent.relaunch", json!({"session": "resume"}))
+            .await;
+        let terminal = lone.started["terminal"].clone();
+        went_on(
+            &mut lone.window,
+            &lone.pair,
+            &terminal,
+            &lone.launch,
+            &lone.starts,
+        )
+        .await;
+        assert_eq!(lone.row().await, Value::Null);
+
+        let mut lone = Lone::new("worker", settings).await;
+        lone.on_the_tab("agent.stop", json!({})).await;
+        assert_eq!(lone.row().await, Value::Null);
+
+        let mut lone = Lone::new("worker", settings).await;
+        under_lock(&lone.core, || {
+            lone.pair.first.reading(&lone.core, 100, far_reset());
+            looks_again(&lone.core);
+        });
+        let until = Instant::now() + BOUND;
+        while lone.row().await != Value::Null {
+            assert!(Instant::now() < until, "waiting for the row to go");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+/// Event: the client of that try meets the limit and names a new time. The agent waits for that
+/// one, and once it has passed there is one try again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_limit_that_the_try_meets_is_waited_for_until_its_new_time() {
+    for &settings in ways() {
+        let (core, pair, worker, reset) = stopped_with_nowhere_to_go(settings).await;
+        let starts = ends_at_its_start(&core, None);
+        past_reset(&core, reset, || {}).await;
+        one_try(&core, &starts, &pair.first).await;
+        // What the client said of its limit.
+        let next = far_reset();
+        under_lock(&core, || {
+            pair.first.reading(&core, 100, next);
+            looks_again(&core);
+        });
+        wait("the wait for the new time", || {
+            (waiting(&core).2 == Some(next)).then_some(())
+        })
+        .await;
+        // The record goes on by the new time, whatever was said of the try.
+        wait("the new time on the record", || {
+            let record = worker.work.ended(&core);
+            (record["goes_on"] == true
+                && record["until"] == json!(timestamp(next))
+                && record.get("try_failed").is_none())
+            .then_some(())
+        })
+        .await;
+        assert_eq!(starts.lock().unwrap().len(), 1);
+        past_reset(&core, next, || {}).await;
+        wait("the try after the new time", || {
+            (starts.lock().unwrap().len() == 2).then_some(())
+        })
+        .await;
+    }
+}
+
+/// Event: the client of that try meets the limit and names no time. Nothing more is promised.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_limit_without_a_new_time_gets_no_other_try() {
+    for &settings in ways() {
+        let (core, pair, _, reset) = stopped_with_nowhere_to_go(settings).await;
+        let starts = ends_at_its_start(&core, None);
+        past_reset(&core, reset, || {}).await;
+        one_try(&core, &starts, &pair.first).await;
+        under_lock(&core, || {
+            full_with_no_reset(&core, &pair.first);
+            looks_again(&core);
+        });
+        two_looks(&core).await;
+        under_lock(&core, || looks_again(&core));
+        two_looks(&core).await;
+        assert_eq!(starts.lock().unwrap().len(), 1);
+        assert_eq!(waiting(&core).2, None);
+    }
+}
+
+/// Event: nobody named a time for the limit at which the agent stands. Nothing is guessed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_limit_without_any_time_is_not_tried() {
+    for &settings in ways() {
+        let core = recovering();
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let worker = Worker::idle(&core, &mut owner, &pair).await;
+        recovers_after_a_reset(&mut owner, &worker.started["role"]["id"]).await;
+        of_an_organisation(&pair.first, settings);
+        nowhere_to_go(&core, &pair, false, None);
+        under_lock(&core, || full_with_no_reset(&core, &pair.first));
+        check_gates(&core, &pair.project);
+        stopped(&core, &worker.terminal).await;
+        two_looks(&core).await;
+        under_lock(&core, || looks_again(&core));
+        two_looks(&core).await;
+        assert_no_launch(&core);
+        assert_eq!(waiting(&core).2, None);
+    }
+}
+
+/// Event: the account is signed out when its reset passes. Whatever the time says, it takes no try.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_signed_out_account_is_not_tried_whatever_the_time_says() {
+    for &settings in ways() {
+        let (core, pair, _, reset) = stopped_with_nowhere_to_go(settings).await;
+        under_lock(&core, || {
+            let out = "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', 'signed_out'),
+                       updated_at = ?1 WHERE id = ?2";
+            let out = core.db().execute(out, params![now(), pair.first.id]);
+            assert_eq!(out.unwrap(), 1);
+        });
+        past_reset(&core, reset, || {}).await;
+        two_looks(&core).await;
+        under_lock(&core, || looks_again(&core));
+        two_looks(&core).await;
+        assert_no_launch(&core);
+    }
+}
+
+/// Event: another session of the account brings numbers before the recovery looks: they decide.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reading_of_another_session_decides_before_the_time_does() {
+    for &settings in ways() {
+        let (core, pair, _, reset) = stopped_with_nowhere_to_go(settings).await;
+        // The recovery does not look until the case says so: the numbers are there first.
+        under_lock(&core, || {
+            let later = "UPDATE recovery_episodes SET due_at = ?1, wait_due_at = NULL
+                         WHERE state = 'waiting'";
+            let held = core.db().execute(later, [now() + 60 * MINUTE]);
+            assert_eq!(held.unwrap(), 1);
+        });
+        reset_comes(&core, reset);
+        let next = now() + 30 * MINUTE;
+        under_lock(&core, || {
+            pair.first.reading(&core, 100, next);
+            looks_again(&core);
+        });
+        wait("the wait for that time", || {
+            (waiting(&core).2 == Some(next)).then_some(())
+        })
+        .await;
+        assert_no_launch(&core);
+    }
+}
+
+/// How many notices have gone to the person.
+fn person_notices(core: &Core) -> usize {
+    let trace = core.trace.0.lock().unwrap();
+    trace
+        .iter()
+        .filter(|event| {
+            matches!(event.stage, ade_platform::Stage::Core(name) if name.starts_with("notifications."))
+        })
+        .count()
+}
+
+/// Event: the move found no account, and both are full when the first one's reset has passed, on
+/// accounts that cannot be asked: how every Windows computer stands. A try by the time goes before
+/// the numbers are there and shows nothing. The record has the new time, and nobody hears of the
+/// stop again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_waiting_past_its_reset_on_accounts_that_cannot_be_asked_has_the_new_time() {
+    for &settings in ways() {
+        let core = recovering();
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let worker = Worker::idle(&core, &mut owner, &pair).await;
+        recovers_after_a_reset(&mut owner, &worker.started["role"]["id"]).await;
+        of_an_organisation(&pair.first, settings);
+        of_an_organisation(&pair.second, settings);
+        let reset = far_reset();
+        under_lock(&core, || pair.first.reading(&core, 60, reset));
+        let share = [(&pair.first, Some(50)), (&pair.second, None)];
+        let full = NoStart::AccountFull;
+        moved_without_a_start(&core, &pair, &worker.terminal, &share, full, reset);
+        wait("the notice", || {
+            (!worker.work.told(&core).is_empty()).then_some(())
+        })
+        .await;
+        two_looks(&core).await;
+        let (mut record, _) = recorded(&core, &worker.work);
+        assert_eq!(record["goes_on"], true, "{record}");
+        let told = worker.work.told(&core);
+        let noticed = person_notices(&core);
+
+        let later = now() + 300 * MINUTE;
+        past_reset(&core, reset, || {
+            pair.first.reading(&core, 100, later);
+            pair.second.reading(&core, 100, later);
+        })
+        .await;
+        record["until"] = json!(timestamp(later));
+        wait("the end of the try by the time", || {
+            (written_off(&core) == 1).then_some(())
+        })
+        .await;
+        wait("the new time", || {
+            (worker.work.ended(&core) == record).then_some(())
+        })
+        .await;
+        two_looks(&core).await;
+        assert_eq!(worker.work.ended(&core), record);
+        assert_eq!(worker.work.told(&core), told);
+        assert_eq!(person_notices(&core), noticed);
+    }
+}
+
+/// Event: the client of that try shows its session and then runs into its limit, with a new time.
+/// The old time gives no other try, and the agent stays as it stands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_try_that_runs_into_its_limit_gets_no_other_try_by_the_old_time() {
+    for &settings in ways() {
+        let (core, pair, worker, reset) = stopped_with_nowhere_to_go(settings).await;
+        past_reset(&core, reset, || {}).await;
+        let tried = last_launch(&core);
+        assert_resume(&tried, &pair.first, &worker.launch);
+        let terminal = json!({"id": worker.terminal["id"], "generation": 2});
+        let mut peer = verified_claude(&core, &terminal, &tried, true).await;
+
+        eprintln!("PROBE t settings={settings} limit_sent={}", now());
+        let failure = json!({"hook_event_name": "StopFailure", "error": "rate_limit",
+            "session_id": tried.session});
+        hook(&mut peer, &terminal, "StopFailure", failure).await;
+        wait("the rate-limit failure", || {
+            (adapter(&core, &terminal)?["binding"]["state"] == "at_limit").then_some(())
+        })
+        .await;
+        let next = far_reset() / 1000;
+        let window = json!({"used_percentage": 100, "resets_at": next});
+        // The prompt marks a new answer of the API: only such a line reaches the account.
+        let payload = json!({"session_id": tried.session, "prompt_id": "after-the-try",
+            "rate_limits": {"five_hour": window}});
+        let line = json!({"t": "ntf", "op": "adapter.report", "args": {
+            "terminal_id": terminal["id"], "generation": terminal["generation"],
+            "source": "claude_statusline", "event": null, "payload": payload,
+            "truncated": false, "payload_bytes": payload.to_string().len(),
+        }});
+        peer.send(&line).await;
+        wait("the full window", || {
+            (adapter(&core, &terminal)?["binding"]["limit"]["kind"] == "usage_limit").then_some(())
+        })
+        .await;
+        // The account's own record has the reset that the client named.
+        wait("the reset on the account", || {
+            let sql = "SELECT json_extract(reading, '$.windows[0].resets_at')
+                       FROM account_readings WHERE account_id = ?1";
+            let row = core
+                .db()
+                .query_row(sql, [&pair.first.id], |row| row.get::<_, Option<String>>(0));
+            (row.ok().flatten()? == timestamp(next * 1_000)).then_some(())
+        })
+        .await;
+        eprintln!("PROBE t settings={settings} idle_sent={}", now());
+        idle(&core, &mut peer, &terminal, &tried).await;
+        // The account is full by that number and so is the other one, so adehq stops the agent
+        // at the end of its turn and waits for the new reset.
+        wait("the stop at the limit", || {
+            (adapter(&core, &terminal)?["binding"]["state"] == "ended").then_some(())
+        })
+        .await;
+        under_lock(&core, || looks_again(&core));
+        two_looks(&core).await;
+        under_lock(&core, || looks_again(&core));
+        two_looks(&core).await;
+        assert_no_launch(&core);
+        probe_rows(&core);
+        let record = worker.work.ended(&core);
+        assert_eq!(record["reason"], "no_account", "{record}");
+        assert_eq!(record["until"], timestamp(next * 1_000), "{record}");
+        let limit = Some("limit".to_owned());
+        assert_eq!(waiting(&core), (1, limit, Some(next * 1_000)));
+    }
+}
+
+/// Event: after the failed try the account is put on hold for a while. The role says that it waits
+/// for the hold, and once that is lifted it asks for the start again, and nobody hears a second time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hold_after_the_failed_try_says_itself_and_takes_no_word_of_it() {
+    for &settings in ways() {
+        let (core, pair, worker, _starts) = the_one_try_failed(settings, Some(2)).await;
+        let role = &worker.started["role"]["id"];
+        let mut owner = core.owner().await;
+        let held = hold(&core, &pair.project, &pair.first).await;
+        under_lock(&core, || looks_again(&core));
+        waits_for(&core, "account_held").await;
+        let said = said_wait(&mut owner, &pair.project, role).await;
+        assert_eq!(said, "account_held");
+        lift(&core, &pair.project, &held).await;
+        under_lock(&core, || looks_again(&core));
+        waits_for(&core, "reading").await;
+        two_looks(&core).await;
+        let said = said_wait(&mut owner, &pair.project, role).await;
+        assert_eq!(said, "try_failed");
+        assert_eq!(worker.work.ended(&core)["try_failed"], true);
+        assert_eq!(letters(&core), [FAILED]);
+    }
+}
+
+/// Event: the same for an agent with nobody above it: while the hold lasts, the list of what waits
+/// shows the refused move that the hold causes, and afterwards the failed try again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hold_after_the_failed_try_stands_in_the_list_in_its_place() {
+    for &settings in ways() {
+        let mut lone = Lone::new("worker", settings).await;
+        let line = lone.row().await;
+        let held = hold(&lone.core, &lone.pair.project, &lone.pair.first).await;
+        under_lock(&lone.core, || looks_again(&lone.core));
+        waits_for(&lone.core, "account_held").await;
+        assert_eq!(lone.row().await["reason"], "move_blocked");
+        lift(&lone.core, &lone.pair.project, &held).await;
+        under_lock(&lone.core, || looks_again(&lone.core));
+        waits_for(&lone.core, "reading").await;
+        two_looks(&lone.core).await;
+        // The same line, with the time of the try that failed.
+        assert_eq!(lone.row().await, line);
+    }
+}
+
+/// Waits for this wait of the role's recovery.
+async fn waits_for(core: &Core, reason: &str) {
+    wait(reason, || {
+        (waiting(core).1.as_deref() == Some(reason)).then_some(())
+    })
+    .await;
+}
+
+/// Probe only: every episode and history row, by column.
+fn probe_rows(core: &Core) {
+    for table in ["recovery_episodes ORDER BY opened_at", "recovery_history ORDER BY seq"] {
+        let db = core.db();
+        let mut statement = db.prepare(&format!("SELECT * FROM {table}")).unwrap();
+        let names: Vec<String> = statement.column_names().iter().map(|n| n.to_string()).collect();
+        let mut rows = statement.query([]).unwrap();
+        while let Ok(Some(row)) = rows.next() {
+            let cells: Vec<String> = names
+                .iter()
+                .enumerate()
+                .filter(|(_, name)| !matches!(name.as_str(), "project_id" | "role_id" | "session_id"))
+                .filter_map(|(n, name)| match row.get::<_, rusqlite::types::Value>(n).unwrap() {
+                    rusqlite::types::Value::Null => None,
+                    rusqlite::types::Value::Integer(v) => Some(format!("{name}={v}")),
+                    rusqlite::types::Value::Text(v) => Some(format!("{name}={v}")),
+                    _ => None,
+                })
+                .collect();
+            eprintln!("PROBE {}: {}", &table[..16], cells.join(" "));
+        }
+    }
+}
