@@ -4796,3 +4796,270 @@ test.describe("ADE-938 review plan and limits timing", () => {
     },
   );
 });
+
+type PreviewScene = "short" | "worst" | "mixed" | "expanded" | "payments";
+
+function previewLayoutFixture(scene: PreviewScene) {
+  const fixture = overviewFixture();
+  if (scene === "short") return fixture;
+  const [initial] = fixture.limits.accounts;
+  if (!initial || initial.reading.state !== "fresh")
+    throw new Error("Missing account reading");
+  const reading = initial.reading;
+  fixture.roles = [];
+  fixture.terminals = [];
+  fixture.limits.accounts = [96, 86, 79, 63, 43, 32, 22, 12].map(
+    (used, index) => ({
+      ...initial,
+      account_id: `01a254bc-f780-7004-8004-13300000300${index + 1}`,
+      label: `Account ${index + 1}`,
+      place: "other",
+      projects: [],
+      is_default: index === 0,
+      sign_in: index === 7 ? "signed_out" : "configured",
+      reading: {
+        ...reading,
+        no_new_data: scene === "worst" || (scene === "mixed" && index < 2),
+        windows:
+          scene === "worst" || scene === "mixed"
+            ? [overviewWindow("five_hour", used), overviewWindow("week", used)]
+            : [overviewWindow("week", used)],
+      },
+    }),
+  );
+  fixture.accounts = fixture.limits.accounts.map((row) => ({
+    ...account(row.account_id, row.client, row.label),
+    is_default: row.is_default,
+  }));
+  return fixture;
+}
+
+for (const scene of [
+  "short",
+  "worst",
+  "mixed",
+  "expanded",
+  "payments",
+] as const) {
+  test(`ADE-938 preview layout: ${scene}`, async ({ context }, info) => {
+    for (const width of [1200, 1440]) {
+      const page = await context.newPage();
+      try {
+        await page.setViewportSize({ width, height: 900 });
+        await page.addInitScript(() => {
+          localStorage.setItem("ade.ui.language.v1", "ru");
+        });
+        if (scene === "payments") {
+          await page.goto("/?data=worst&project=worst-payments-gateway");
+        } else {
+          await addCoreBridge(page, coreBridge, previewLayoutFixture(scene));
+          await page.goto(`/?project=${projectId}`);
+        }
+        const limits = page.getByRole("region", { name: "Лимиты проекта" });
+        const rows = limits.locator("[data-account]:visible");
+        const models = page.locator('[data-block="models"] > .ov-card');
+        await expect(models).toBeVisible();
+        await expect(rows).toHaveCount(scene === "short" ? 2 : 3);
+        if (scene === "worst" || scene === "mixed") {
+          const notes = rows.getByText(/новых данных нет/);
+          await expect(notes).toHaveCount(scene === "worst" ? 3 : 2);
+          for (const note of await notes.all())
+            await expect(note).toBeVisible();
+        }
+        if (scene === "expanded") {
+          await limits
+            .getByRole("button", { name: "Показать все (8)" })
+            .click();
+          await expect(rows).toHaveCount(8);
+          await expect(rows.last()).toContainText(
+            "Аккаунт не вошёл: лимиты появятся после входа",
+          );
+        }
+        await page.evaluate(() => document.fonts.ready);
+        const layout = await models.evaluate((card) => {
+          const content = card.querySelector(".ov-row-head")!;
+          const title = content.querySelector("h3")!;
+          const style = getComputedStyle(card);
+          const natural =
+            content.getBoundingClientRect().height +
+            Number.parseFloat(style.paddingBlockStart) +
+            Number.parseFloat(style.paddingBlockEnd) +
+            Number.parseFloat(style.borderBlockStartWidth) +
+            Number.parseFloat(style.borderBlockEndWidth);
+          return {
+            height: card.getBoundingClientRect().height,
+            bottom: card.getBoundingClientRect().bottom,
+            natural,
+            line: title.getBoundingClientRect().height,
+          };
+        });
+        const limitsBottom = await limits.evaluate(
+          (card) => card.getBoundingClientRect().bottom,
+        );
+        const extra = layout.height - layout.natural;
+        console.log(
+          `ADE-938 preview ${info.project.name} ${scene} ${width}: ${await rows.count()} rows, Models ${layout.height} px, content ${layout.natural} px, extra ${extra} px, line ${layout.line} px, bottom gap ${limitsBottom - layout.bottom} px`,
+        );
+        if (scene === "short") {
+          expect
+            .soft(
+              Math.abs(limitsBottom - layout.bottom),
+              "Short folded preview ends level with the CI column",
+            )
+            .toBeLessThanOrEqual(1);
+          expect
+            .soft(extra, "Short folded preview adds at most a line to Models")
+            .toBeLessThanOrEqual(layout.line + 1);
+        } else if (scene !== "payments") {
+          expect
+            .soft(extra, `${scene} preview keeps Models at its content height`)
+            .toBeLessThanOrEqual(1);
+        } else {
+          const ci = await page
+            .locator('.ov-grid > [data-block="ci"]')
+            .evaluate((cell) => {
+              const origin = cell.getBoundingClientRect();
+              return Math.max(
+                ...Array.from(cell.parentElement!.children, (item) =>
+                  item.getBoundingClientRect(),
+                )
+                  .filter(
+                    (box) =>
+                      Math.abs(box.left - origin.left) <= 1 &&
+                      Math.abs(box.width - origin.width) <= 1 &&
+                      box.top >= origin.top,
+                  )
+                  .map((box) => box.bottom),
+              );
+            });
+          console.log(
+            `ADE-938 payments CI ${info.project.name} ${width}: bottom gap ${limitsBottom - ci} px`,
+          );
+          expect
+            .soft(
+              Math.abs(limitsBottom - ci),
+              "Payments preview ends level with the CI column",
+            )
+            .toBeLessThanOrEqual(1);
+        }
+        if (info.project.name === "webkit") {
+          await limits.evaluate(
+            (card, block: ScrollLogicalPosition) =>
+              card.scrollIntoView({ block, behavior: "instant" }),
+            scene === "expanded" ? "end" : "nearest",
+          );
+          if (scene === "payments") {
+            await models.evaluate((card) =>
+              card.scrollIntoView({ block: "nearest", behavior: "instant" }),
+            );
+          }
+          await expect(rows.first()).toBeInViewport({ ratio: 1 });
+          await expect(rows.last()).toBeInViewport({ ratio: 1 });
+          await shot(page, {
+            path: info.outputPath(
+              `ade-938-preview-ru-${width}x900-${scene}.png`,
+            ),
+            animations: "disabled",
+          });
+        }
+      } finally {
+        await page.close();
+      }
+    }
+  });
+}
+
+test("ADE-938 preview row counts for both original alignment scenes", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.addInitScript(() => {
+    localStorage.setItem("ade.ui.language.v1", "ru");
+  });
+  const limits = page.getByRole("region", { name: "Лимиты проекта" });
+  const rows = limits.locator("[data-account]:visible");
+  await page.goto("/?data=worst&project=worst-payments-gateway");
+  await expect(
+    limits.getByRole("button", { name: /^Показать все/ }),
+  ).toBeVisible();
+  console.log(
+    `ADE-938 rows ${info.project.name} payments: ${await rows.count()}`,
+  );
+  await addCoreBridge(page, coreBridge, overviewFixture());
+  await page.goto(`/?project=${projectId}`);
+  await expect(rows).toHaveCount(2);
+  console.log(
+    `ADE-938 rows ${info.project.name} original usage: ${await rows.count()}`,
+  );
+});
+
+test("ADE-938 preview changes once when a stale reading adds a note", async ({
+  context,
+}, info) => {
+  for (const width of [1200, 1440]) {
+    const page = await context.newPage();
+    try {
+      await page.setViewportSize({ width, height: 900 });
+      await page.addInitScript(() => {
+        localStorage.setItem("ade.ui.language.v1", "ru");
+      });
+      const fixture = previewLayoutFixture("mixed");
+      const accounts = fixture.limits.accounts;
+      for (const row of accounts) {
+        if (row.reading.state === "fresh") row.reading.no_new_data = false;
+      }
+      await addCoreBridge(page, coreBridge, fixture);
+      await page.goto(`/?project=${projectId}`);
+      const limits = page.getByRole("region", { name: "Лимиты проекта" });
+      const rows = limits.locator("[data-account]:visible");
+      const models = page.locator('[data-block="models"] > .ov-card');
+      await expect(rows).toHaveCount(3);
+      await expect(limits).toHaveAttribute("data-short-preview", "");
+      await page.evaluate(() => document.fonts.ready);
+      const height = () =>
+        models.evaluate((card) => card.getBoundingClientRect().height);
+      const before = await height();
+      await limits.evaluate((card) => {
+        let changes = 0;
+        card.setAttribute("data-preview-state-changes", "0");
+        const observer = new MutationObserver((entries) => {
+          changes += entries.length;
+          card.setAttribute("data-preview-state-changes", String(changes));
+        });
+        observer.observe(card, {
+          attributes: true,
+          attributeFilter: ["data-short-preview"],
+        });
+      });
+      const [first] = accounts;
+      if (!first || first.reading.state !== "fresh")
+        throw new Error("Missing fresh observed reading");
+      first.reading = { ...first.reading, state: "stale", no_new_data: true };
+      const send = () =>
+        page.evaluate((next) => {
+          (
+            window as unknown as { ADE_BRIDGE: Bridge }
+          ).ADE_BRIDGE.replaceLimits(next);
+        }, accounts);
+      await send();
+      await expect(rows.first().getByText(/новых данных нет/)).toBeVisible();
+      const after = await height();
+      console.log(
+        `ADE-938 stale note ${info.project.name} ${width}: ${await rows.count()} rows, Models ${before} -> ${after} px (difference ${after - before} px)`,
+      );
+      expect(
+        after,
+        "One stale row with windows and a note stops the track fill",
+      ).toBeLessThan(before);
+      await expect(limits).toHaveAttribute("data-preview-state-changes", "1");
+      const requests = (await asked(page, "usage.limits")).length;
+      await send();
+      await expect
+        .poll(async () => (await asked(page, "usage.limits")).length)
+        .toBeGreaterThan(requests);
+      await expect(limits).toHaveAttribute("data-preview-state-changes", "1");
+    } finally {
+      await page.close();
+    }
+  }
+});

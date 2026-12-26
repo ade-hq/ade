@@ -1,0 +1,55 @@
+name: ADE-938 shared preview details and frames
+
+on:
+  push:
+    branches:
+      - DXVSI/probe-ade-938-preview-shared
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus
+      - run: bun install --frozen-lockfile
+      - name: Prove the one-note behavior on the preceding candidate
+        run: |
+          git restore --source=7d66c915d9a55ad24009d5bd7604864646bd07c3 -- ui/src/overview
+          bun run build
+          status=0
+          bun run e2e:browser --project=webkit --retries=0 --reporter=list --grep='ADE-938 preview changes once' ui/e2e/usage.spec.ts > "$RUNNER_TEMP/preview-one-note.log" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/preview-one-note.log"
+          test "$status" -eq 1
+          grep -F '1 failed' "$RUNNER_TEMP/preview-one-note.log"
+          grep -F 'Error: One stale row with windows and a note stops the track fill' "$RUNNER_TEMP/preview-one-note.log"
+      - name: Measure the exact candidate in both engines
+        if: always()
+        run: |
+          git restore --source=HEAD -- ui/src/overview
+          bun run build
+          bun run e2e:browser --project=chromium --project=webkit --retries=0 --reporter=list             --grep='ADE-938 preview layout|ADE-938 preview row counts|ADE-938 preview changes once|heads with main.s latest run and opens in place|shows the PM.s week and both development windows on first open'             ui/e2e/usage.spec.ts ui/e2e/shell.spec.ts
+      - name: Count the requested Russian frames
+        if: always()
+        run: test "$(find artifacts/browser -name 'ade-938-preview-ru-*.png' | wc -l)" -eq 10
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-938-preview-frames
+          path: artifacts/browser/**/ade-938-preview-ru-*.png
+          if-no-files-found: error
+          retention-days: 7
