@@ -38,7 +38,7 @@ use crate::supervisor::Service;
 
 #[cfg(feature = "test-loopback")]
 pub(crate) struct Listener {
-    socket: StdListener,
+    socket: std::sync::Mutex<Option<StdListener>>,
     authority: String,
     origin: String,
     token: Arc<str>,
@@ -80,7 +80,7 @@ impl Listener {
             .create_new(true)
             .open(&options.port_file)?;
         let listener = Self {
-            socket,
+            socket: std::sync::Mutex::new(Some(socket)),
             authority: address.to_string(),
             origin: options.origin.clone(),
             token,
@@ -95,7 +95,13 @@ impl Listener {
     }
 
     pub(crate) fn socket(&self) -> io::Result<TcpListener> {
-        TcpListener::from_std(self.socket.try_clone()?)
+        let mut socket = self.socket.lock().unwrap();
+        let socket = if std::env::var_os("ADE_PROBE_OWN_LISTENER").is_some() {
+            socket.take().unwrap()
+        } else {
+            socket.as_ref().unwrap().try_clone()?
+        };
+        TcpListener::from_std(socket)
     }
 
     pub(crate) fn spawn(
@@ -110,6 +116,7 @@ impl Listener {
         let hello_time = Duration::from_millis(service.limits.hello_timeout_ms);
         let accepted = Instant::now();
         tasks.spawn(async move {
+            eprintln!("test loopback upgrade task started");
             let allowed = move |headers: &HeaderMap| {
                 exact_header(headers, header::HOST) == Some(authority.as_str())
                     && exact_header(headers, header::ORIGIN) == Some(origin.as_str())

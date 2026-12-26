@@ -1338,6 +1338,7 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
                         eprintln!("core accepted test loopback: {:?}", stream.local_addr());
                         io.loopback.as_ref().expect("bound loopback").0
                             .spawn(service.clone(), stream, &mut clients);
+                        eprintln!("core scheduled test loopback upgrade task");
                     }
                     Err(error) => break Err(StartError::endpoint(error)),
                 }
@@ -1517,7 +1518,15 @@ async fn accept_websocket(
     listener: Option<&tokio::net::TcpListener>,
 ) -> std::io::Result<tokio::net::TcpStream> {
     match listener {
-        Some(listener) => listener.accept().await.map(|(stream, _)| stream),
+        Some(listener) => {
+            std::future::poll_fn(|cx| {
+                eprintln!("enter test loopback accept poll");
+                let result = listener.poll_accept(cx);
+                eprintln!("return test loopback accept poll: {}", result.is_ready());
+                result.map(|result| result.map(|(stream, _)| stream))
+            })
+            .await
+        }
         None => std::future::pending().await,
     }
 }
