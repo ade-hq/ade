@@ -4327,3 +4327,266 @@ for (const preferred of [false, true]) {
     },
   );
 }
+
+function managedOverviewFixture() {
+  const fixture = overviewFixture();
+  const [terminal] = fixture.terminals ?? [];
+  const [role] = fixture.roles ?? [];
+  const [initial] = fixture.limits.accounts;
+  if (!terminal?.agent || !role || !initial)
+    throw new Error("Missing team fixture");
+  const candidates = [1, 2, 3, 4, 5].map(
+    (index) =>
+      ({
+        ...initial,
+        account_id: `01a254bc-f780-7004-8004-13300000090${String(index)}`,
+        label: `Account ${String(index)}`,
+        place: index === 4 ? "bound" : "allowed",
+        projects: [
+          {
+            project_id: projectId,
+            name: fixture.project.name,
+            relations:
+              index === 4
+                ? ["bound" as const]
+                : index === 5
+                  ? ["allowed" as const]
+                  : ["allowed" as const, "bound" as const],
+          },
+        ],
+      }) satisfies typeof initial,
+  );
+  const working = candidates.slice(0, 4);
+  const roles = working.map((account, index) => ({
+    ...role,
+    id: `01a254bc-f780-7003-8003-13300000090${String(index)}`,
+    title: `Agent ${account.label.slice(-1)}`,
+    key: `agent-${String(index)}`,
+    terminal_id: `01a254bc-f780-7002-8002-13300000090${String(index)}`,
+    state: "running" as const,
+  }));
+  const terminals = roles.map((role, index) => ({
+    ...terminal,
+    id: role.terminal_id,
+    state: "running" as const,
+    title: role.title,
+    title_user: role.title,
+    agent: {
+      ...terminal.agent!,
+      role_id: role.id,
+      state: "running" as const,
+    },
+    accounts: [
+      {
+        client: role.client,
+        account_id: working[index]!.account_id,
+        resolved_by: "role" as const,
+      },
+    ],
+  }));
+  const setup: Omit<Setup, keyof FixtureBuild> = {
+    ...fixture,
+    roles,
+    terminals,
+    accounts: candidates.map((row) =>
+      account(row.account_id, row.client, row.label),
+    ),
+    limits: { ...fixture.limits, accounts: candidates },
+    features: [...fixture.features, "account_plan"],
+    accountPlan: {
+      revision: 1,
+      mode: "managed",
+      plan: {
+        auto_move: false,
+        allowed: candidates.slice(0, 3).map(({ account_id, client }) => ({
+          account_id,
+          client,
+          spend_cap: null,
+          limit_share_percent: null,
+          five_hour_share_percent: null,
+        })),
+        overflow: [
+          {
+            account_id: candidates[4]!.account_id,
+            client: candidates[4]!.client,
+            maximum: null,
+          },
+        ],
+      },
+      roles: [],
+      limits: [],
+    },
+  };
+  return { setup };
+}
+
+test("ADE-938 frames for project limits", async ({ context }, info) => {
+  test.setTimeout(240_000);
+  const viewports = [
+    { width: 390, height: 844 },
+    { width: 800, height: 600 },
+    { width: 1024, height: 768 },
+    { width: 1200, height: 800 },
+    { width: 1440, height: 900 },
+  ];
+  for (const locale of ["ru", "en"] as const) {
+    const ru = locale === "ru";
+    for (const viewport of viewports) {
+      for (const mode of [
+        "managed",
+        "legacy",
+        "idle",
+        "failed",
+        "plan-read",
+        "empty-plan",
+      ] as const) {
+        await test.step(`${locale} ${viewport.width} ${mode}`, async () => {
+          const page = await context.newPage();
+          try {
+            await page.setViewportSize(viewport);
+            await page.addInitScript((value) => {
+              localStorage.setItem("ade.ui.language.v1", value);
+            }, locale);
+            const seed = managedOverviewFixture();
+            const fixture = seed.setup;
+            if (mode === "plan-read") fixture.holdPlanRead = true;
+            if (mode === "empty-plan") {
+              fixture.roles = [];
+              fixture.terminals = [];
+              for (const row of fixture.limits.accounts) row.projects = [];
+              const plan = fixture.accountPlan?.plan;
+              if (!plan) throw new Error("Missing plan fixture");
+              plan.allowed = [
+                {
+                  ...plan.allowed[0]!,
+                  account_id: "01a254bc-f780-7004-8004-133000099999",
+                },
+              ];
+              plan.overflow = [];
+            }
+            if (
+              mode !== "managed" &&
+              mode !== "plan-read" &&
+              mode !== "empty-plan"
+            ) {
+              fixture.features = fixture.features.filter(
+                (feature) => feature !== "account_plan",
+              );
+              delete fixture.accountPlan;
+              for (const row of fixture.limits.accounts) {
+                const bound = row.projects.some((candidate) =>
+                  candidate.relations.includes("bound"),
+                );
+                row.place = bound && mode !== "idle" ? "bound" : "other";
+                row.projects =
+                  bound && mode !== "idle"
+                    ? [
+                        {
+                          project_id: projectId,
+                          name: fixture.project.name,
+                          relations: ["bound"],
+                        },
+                      ]
+                    : [];
+              }
+              if (mode === "idle") {
+                fixture.roles = [];
+                fixture.terminals = [];
+                fixture.limits.accounts[4]!.sign_in = "signed_out";
+              }
+            }
+            const usageByAccount = [96, 86, 63, 43, 22];
+            fixture.limits.accounts.forEach((row, index) => {
+              if (row.reading.state === "fresh")
+                row.reading.windows = [
+                  overviewWindow("week", usageByAccount[index]!),
+                ];
+            });
+            if (mode === "failed") {
+              const target = fixture.limits.accounts[0]!;
+              if (target.reading.state !== "fresh")
+                throw new Error("Missing last reading");
+              target.reading = { ...target.reading, state: "stale" };
+              fixture.refuseLimitRead = target.account_id;
+            }
+            await addCoreBridge(page, coreBridge, fixture);
+            await page.goto(`/?project=${projectId}`);
+            const card = page.getByRole("region", {
+              name: ru ? "Лимиты проекта" : "Project limits",
+            });
+            const rows = card.locator("[data-account]:visible");
+            await expect(rows).toHaveCount(
+              mode === "empty-plan" ? 0 : mode === "idle" ? 3 : 4,
+            );
+            if (mode === "failed") {
+              await expect(rows.first()).toContainText(
+                ru
+                  ? "Не удалось прочитать лимиты этого аккаунта."
+                  : "Could not read this account's limits.",
+              );
+              await expect(
+                rows.first().locator(".ov-limit-window"),
+              ).toHaveCount(1);
+            }
+            const capture = async (state: string) => {
+              await page.evaluate(() => document.fonts.ready);
+              const prefix = `ade-938-${locale}-${viewport.width}x${viewport.height}-${mode}-${state}`;
+              await shot(card, {
+                path: info.outputPath(`${prefix}.png`),
+                animations: "disabled",
+              });
+              await shot(page, {
+                path: info.outputPath(`${prefix}-viewport.png`),
+                animations: "disabled",
+              });
+            };
+            if (mode === "plan-read") {
+              await expect(card).toContainText(
+                ru ? "Читаем аккаунты проекта…" : "Reading project accounts…",
+              );
+              await capture("pending");
+              await page.evaluate(() =>
+                (
+                  window as unknown as { ADE_BRIDGE: Bridge }
+                ).ADE_BRIDGE.refusePlanRead(),
+              );
+              await expect(card).toContainText(
+                ru
+                  ? "Не удалось прочитать аккаунты проекта."
+                  : "Could not read the project accounts.",
+              );
+              await capture("refused");
+              return;
+            }
+            if (mode === "empty-plan") {
+              await expect(card).toContainText(
+                ru
+                  ? "У агентов проекта нет доступного аккаунта."
+                  : "This project's agents have no available account.",
+              );
+              await capture("empty");
+              return;
+            }
+            await capture("folded");
+            if (mode !== "failed") {
+              await card
+                .getByRole("button", {
+                  name: ru ? "Показать все (5)" : "Show all (5)",
+                })
+                .click();
+              await expect(rows).toHaveCount(5);
+              if (mode === "idle") {
+                await expect(
+                  rows.last().locator(".ov-limit-window"),
+                ).toHaveCount(0);
+              }
+              await capture("unfolded");
+            }
+          } finally {
+            await page.close();
+          }
+        });
+      }
+    }
+  }
+});

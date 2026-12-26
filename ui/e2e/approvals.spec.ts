@@ -1931,3 +1931,98 @@ for (const language of ["ru", "en"] as const) {
     });
   }
 }
+
+test("ADE-938 frames for paid-work permission", async ({ context }, info) => {
+  test.setTimeout(150_000);
+  const viewports = [
+    { width: 390, height: 844 },
+    { width: 800, height: 600 },
+    { width: 1024, height: 768 },
+    { width: 1200, height: 800 },
+    { width: 1440, height: 900 },
+  ];
+  for (const locale of ["ru", "en"] as const) {
+    const ru = locale === "ru";
+    for (const viewport of viewports) {
+      await test.step(`${locale} ${viewport.width}`, async () => {
+        const page = await context.newPage();
+        try {
+          await page.setViewportSize(viewport);
+          await page.addInitScript((value) => {
+            localStorage.setItem("ade.ui.language.v1", value);
+          }, locale);
+          const request = eachReason().overage_account;
+          await addControlCore(page, {
+            available: true,
+            approvals: [request],
+            sessions: [],
+            consents,
+          });
+          await page.goto(`/?project=${teamId}`);
+          const card = page.getByRole("region", {
+            name: ru ? "Ждёт вас" : "Waiting for you",
+          });
+          await approvalRow(card, request.id).click();
+          const button = approvalItem(card, request.id).getByRole("button", {
+            name: ru
+              ? "Разрешить платную работу после лимита"
+              : "Allow paid work after the limit",
+          });
+          await expect(button).toHaveAccessibleDescription(
+            ru
+              ? /если в аккаунте включена такая оплата/
+              : /if the account has enabled it/,
+          );
+          const prefix = `ade-938-${locale}-${viewport.width}x${viewport.height}`;
+          await page.evaluate(() => document.fonts.ready);
+          await shot(card, {
+            path: info.outputPath(`${prefix}-approval-before.png`),
+            animations: "disabled",
+          });
+          await shot(page, {
+            path: info.outputPath(`${prefix}-approval-before-viewport.png`),
+            animations: "disabled",
+          });
+          await button.click();
+          const notice = page.locator(".notice").filter({
+            hasText: ru
+              ? /платная работа после лимита.*разрешена/i
+              : /paid work after the limit is allowed/i,
+          });
+          await expect(notice).toBeVisible();
+          await shot(page, {
+            path: info.outputPath(`${prefix}-approval-after-viewport.png`),
+            animations: "disabled",
+          });
+          await page.evaluate((href) => {
+            history.pushState(null, "", href);
+            window.dispatchEvent(new PopStateEvent("popstate"));
+          }, `/?project=${teamId}&tab=settings`);
+          const settings = page.getByRole("group", {
+            name: ru
+              ? "Платная работа после лимита"
+              : "Paid work after the limit",
+          });
+          await expect(settings.locator(".control-item")).toHaveCount(3);
+          await expect(
+            settings
+              .getByRole("link", {
+                name: ru ? "Настройки аккаунта" : "Account settings",
+              })
+              .first(),
+          ).toBeVisible();
+          await shot(settings, {
+            path: info.outputPath(`${prefix}-settings.png`),
+            animations: "disabled",
+          });
+          await shot(page, {
+            path: info.outputPath(`${prefix}-settings-viewport.png`),
+            animations: "disabled",
+          });
+        } finally {
+          await page.close();
+        }
+      });
+    }
+  }
+});

@@ -1,0 +1,52 @@
+name: ADE-938 focused green and bilingual frames
+
+on:
+  push:
+    branches:
+      - "DXVSI/probe-ade-938-*"
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 38
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus
+      - run: bun install --frozen-lockfile
+      - name: Inventory the new project browser cases
+        run: node scripts/check-browser-cases.mjs bbc552b4f69b7b1eeb821f4db5ce0d6794855822 HEAD^
+      - run: bun run build
+      - name: Verify the refused permission change in WebKit
+        if: always()
+        run: >
+          bun run e2e:browser --project=webkit --retries=0 --reporter=list
+          --grep='a consent that was not revoked says so itself' ui/e2e/refusal-in-view.spec.ts
+      - name: Capture and verify the project views in Chromium
+        if: always()
+        run: >
+          bun run e2e:browser --project=chromium --retries=0
+          --reporter=list --grep="ADE-938 limits card|ADE-938 keeps all four|ADE-938 legacy accounts|ADE-938 account plan reads|ADE-938 limit reads|ADE-938 single-agent|ADE-938 frames|overview's three cards|a spent window says|a full ring's|shows the PM's week|captures the demo forecast details|the accounts of running agents stand first|a session started by hand brings its account|approve one, deny another and allow in the project at 390px|a consent that fails approves nothing|a consent saved before its approval failed stays said|a consent whose approval reply was lost|a card gives no consent once its account's terms changed|overage consents and the project mode, full and empty, at 390px|a request with its terms keeps every answer, en at 390px" ui/e2e/usage.spec.ts ui/e2e/add-role.spec.ts ui/e2e/approvals.spec.ts ui/e2e/running-account.spec.ts
+      - name: Check attribution in the core response
+        if: always()
+        run: cargo test --locked -p ade-core --lib a_project_share_only_reports_attribution_for_measured_usage -- --nocapture
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-938-browser
+          path: artifacts/browser/
+          if-no-files-found: ignore
+          retention-days: 7
