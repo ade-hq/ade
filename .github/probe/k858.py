@@ -39,3 +39,21 @@ put(rec, '                asked_at = Some(at);\n', '''                eprintln!(
 ''')
 put(rec, '                Err(cause) if cause.code == ErrorCode::NoAccount => {\n', '''                    eprintln!("WAY {} no account: {:?}", now(), cause.details);
 ''')
+
+# What the attempt takes the left account to be, and when the reset came.
+put(rec, '        // The last try does not go to another account behind a reset that nothing has proven.\n', '''        {
+            let guard = store.lock().expect("store poisoned");
+            let found = duty::left_bound(&guard, episode).map_err(store_failure)?;
+            eprintln!("WAY {} left found {:?}, taken {}, plan {:?}, state {:?} wait {:?} due {:?} generation {} current {}", now(),
+                found.map(|l| (l.account, l.reset)), left.is_some(), exact.plan.as_ref().map(|p| p.plan.auto_move),
+                episode.state, episode.wait_reason, episode.wait_due_at, episode.generation, episode.current_generation);
+        }
+''', 'before')
+own = src + 'ipc/control/tests/account_plan/standing/stopped_work/own_stops.rs'
+put(own, '    let came = reset_comes(core, reset);\n', '''    eprintln!("WAY {came} reset came, was {reset}");
+''')
+keys = src + 'ipc/control/tests/account_plan/standing/stopped_work/own_stops/announced_reset/keys.rs'
+put(keys, '            signs_in(&core, &pair.first, method).await;\n', '''            eprintln!("WAY {} signed in", now());
+''')
+put(keys, '            works_again(&core);\n            signs_in', '''            eprintln!("WAY {} tries spent", now());
+''', 'before')

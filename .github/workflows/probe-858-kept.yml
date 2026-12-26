@@ -14,9 +14,13 @@ env:
 
 jobs:
   kept:
-    name: kept try windows-2025
+    name: kept try ${{ matrix.os }}
     if: github.repository == 'ade-hq/ade'
-    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults:
       run:
@@ -30,13 +34,17 @@ jobs:
       - name: The commit under test, with prints
         run: |
           git log -1 --format=%H
-          python -I .github/probe/k858.py
+          PY=python3; if [ "$RUNNER_OS" = Windows ]; then PY=python; fi
+          "$PY" -I .github/probe/k858.py
           git diff --stat
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
           package-manager-cache: false
-      - run: bash scripts/ci/hosted-setup.sh bun
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
       - run: bun install --frozen-lockfile
       - name: Restore the Cargo download cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -47,6 +55,8 @@ jobs:
             ~/.cargo/git/db
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
       - name: Build
         timeout-minutes: 30
         run: cargo test --locked -p ade-core --features sandbox --lib --no-run
@@ -59,13 +69,8 @@ jobs:
             the_kept_try_passes_by_an_account_that_no_plan_pays > kept.log 2>&1 && code=0 || code=$?
           grep -a "^test \|^test result\|panicked at\|^waiting\|^assertion\|^  left\|^ right\|^WAY \|^ran:\|^NOTHING" kept.log | cut -c1-500 | head -150
           exit "$code"
-      - name: The old case with the allowed set-up
-        if: ${{ !cancelled() }}
-        timeout-minutes: 15
-        run: |
-          cargo test --locked -p ade-core --features sandbox --lib -- --test-threads=1 a_limit_without_any_time_is_not_tried
       - if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: kept-windows-2025
+          name: kept-${{ matrix.os }}
           path: '*.log'
