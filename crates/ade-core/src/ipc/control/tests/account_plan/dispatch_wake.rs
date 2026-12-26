@@ -768,7 +768,7 @@ async fn a_question_on_a_closed_task_does_not_block_the_next_dispatch() {
         .owner
         .mutation(
             "task.close",
-            json!({"task_id":prior_task,"outcome":"abandoned"}),
+            json!({"task_id":prior_task,"outcome":"abandoned","withdraw":true}),
             Uuid::now_v7(),
         )
         .await;

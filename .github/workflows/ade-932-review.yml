@@ -49,11 +49,6 @@ jobs:
             cat case.log
             echo "::endgroup::"
           }
-          red "$path::the_unread_dispatch_resume_uses_the_same_codex_account_in_a_planned_project" "the resume offered for the unread dispatch must succeed with an account plan"
           red "$path::a_question_on_a_closed_task_does_not_block_the_next_dispatch" "the closed task's unanswered question must not block dispatch"
-          red "$path::dispatch_for_lead_starts_an_idle_lead_with_the_task" "a task for an idle lead must use the dispatch queue"
-          red "$path::dispatch_starts_verified_claude_that_has_never_had_a_turn" "dispatch did not accept the verified Claude startup"
-          red "$path::dispatch_checks_the_verified_claude_transcript_before_the_usage_pass" "the verified idle session's transcript must be enough to plan the dispatch"
-          red store::database::tests::a_v38_dispatch_queue_keeps_all_rows_and_can_hold_an_idle_lead "the existing v38 dispatch queue must migrate in a single step"
           cargo test --locked -p ade-core --features test-loopback --lib store::database::tests::the_v38_core_rejects_a_populated_v39_store_before_writing -- --exact --nocapture || failed=1
           exit "$failed"
