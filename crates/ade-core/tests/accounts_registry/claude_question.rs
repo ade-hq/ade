@@ -245,12 +245,8 @@ impl Claude {
     }
 }
 
-/// A core with one Claude Code account in a folder with a saved sign-in of `plan`. `None` on
-/// Windows, where the core never asks.
-fn account(plan: Option<&'static str>) -> Option<(Fixture, Arc<Claude>, String)> {
-    if ade_platform::host_os() == ade_platform::HostOs::Windows {
-        return None;
-    }
+/// A core with one Claude Code account in a folder with a saved sign-in of `plan`.
+fn account(plan: Option<&'static str>) -> (Fixture, Arc<Claude>, String) {
     let mut fx = Fixture::start("", true);
     fs::write(
         fx.core.client.paths.dirs().config.join("config.toml"),
@@ -260,7 +256,11 @@ fn account(plan: Option<&'static str>) -> Option<(Fixture, Arc<Claude>, String)>
         ),
     )
     .unwrap();
-    fx.restart();
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        fx.with_claude_usage_profile();
+    } else {
+        fx.restart();
+    }
     let claude = Arc::new(Claude {
         script: Mutex::new(Script {
             fault: None,
@@ -286,7 +286,7 @@ fn account(plan: Option<&'static str>) -> Option<(Fixture, Arc<Claude>, String)>
     );
     let home = fx.dir("asked");
     let id = account_id(&fx.register("claude_code", &home)).to_owned();
-    Some((fx, claude, id))
+    (fx, claude, id)
 }
 
 fn limits(fx: &mut Fixture, id: &str) -> Value {
@@ -340,9 +340,7 @@ fn millis(time: &Value) -> i64 {
 
 #[test]
 fn a_client_that_is_late_is_left_alone_and_its_answer_is_stored() {
-    let Some((mut fx, claude, id)) = account(Some("max")) else {
-        return;
-    };
+    let (mut fx, claude, id) = account(Some("max"));
     // The question comes first at a registration too.
     assert_eq!(stored_state(&mut fx, &id), "signed_in");
     assert_eq!(claude.log(), ["question", "ended", "status", "ended"]);
@@ -380,13 +378,14 @@ fn a_client_that_is_late_is_left_alone_and_its_answer_is_stored() {
     assert!(view["no_new_data"].is_null(), "{view}");
     assert_eq!(millis(&view["read_at"]), claude.given());
     assert_eq!(claude.count("cut"), 0, "{:?}", claude.log());
+    println!(
+        "ADE-473 finished assertions: a_client_that_is_late_is_left_alone_and_its_answer_is_stored"
+    );
 }
 
 #[test]
 fn numbers_carry_the_time_at_which_the_service_gave_them() {
-    let Some((mut fx, claude, id)) = account(Some("max")) else {
-        return;
-    };
+    let (mut fx, claude, id) = account(Some("max"));
     claude.change(|script| script.age_ms = OLD_MS);
     let old = limits(&mut fx, &id);
     assert_eq!(millis(&old["read_at"]), claude.given(), "{old}");
@@ -411,13 +410,12 @@ fn numbers_carry_the_time_at_which_the_service_gave_them() {
     });
     assert_eq!(limits(&mut fx, &id), new);
     assert_eq!(page(&fx, &id)["no_new_data"], true);
+    println!("ADE-473 finished assertions: numbers_carry_the_time_at_which_the_service_gave_them");
 }
 
 #[test]
 fn numbers_without_their_time_are_no_reading() {
-    let Some((mut fx, claude, id)) = account(Some("max")) else {
-        return;
-    };
+    let (mut fx, claude, id) = account(Some("max"));
     claude.change(|script| script.time_field = "fetchedAt");
     assert!(limits(&mut fx, &id).is_null());
     assert_eq!(
@@ -435,14 +433,13 @@ fn numbers_without_their_time_are_no_reading() {
     });
     assert_eq!(limits(&mut fx, &id), good);
     assert_eq!(page(&fx, &id)["no_new_data"], true);
+    println!("ADE-473 finished assertions: numbers_without_their_time_are_no_reading");
 }
 
 #[test]
 fn a_lost_sign_in_is_expired_and_never_signed_in() {
     for op in ["account.check_sign_in", "account.read_limits"] {
-        let Some((mut fx, claude, id)) = account(Some("max")) else {
-            return;
-        };
+        let (mut fx, claude, id) = account(Some("max"));
         assert_eq!(stored_state(&mut fx, &id), "signed_in");
         // `claude auth status` alone would still say "signed in".
         claude.change(|script| script.plan = None);
@@ -459,15 +456,14 @@ fn a_lost_sign_in_is_expired_and_never_signed_in() {
     }
     let (mut fx, _claude, id) = account(None).unwrap();
     assert_eq!(stored_state(&mut fx, &id), "signed_out");
+    println!("ADE-473 finished assertions: a_lost_sign_in_is_expired_and_never_signed_in");
 }
 
 /// `claude auth logout` in the folder leaves nothing saved, so the service refuses nothing.
 #[test]
 fn a_sign_in_that_a_person_ended_is_signed_out() {
     for op in ["account.check_sign_in", "account.read_limits"] {
-        let Some((mut fx, claude, id)) = account(Some("max")) else {
-            return;
-        };
+        let (mut fx, claude, id) = account(Some("max"));
         assert_eq!(stored_state(&mut fx, &id), "signed_in");
         claude.change(|script| {
             script.plan = None;
@@ -482,13 +478,12 @@ fn a_sign_in_that_a_person_ended_is_signed_out() {
         );
         assert_eq!(check(&mut fx, &id), "signed_out", "{op}");
     }
+    println!("ADE-473 finished assertions: a_sign_in_that_a_person_ended_is_signed_out");
 }
 
 #[test]
 fn a_check_runs_the_status_only_when_nothing_is_left_to_renew() {
-    let Some((mut fx, claude, id)) = account(Some("max")) else {
-        return;
-    };
+    let (mut fx, claude, id) = account(Some("max"));
     assert_eq!(claude.count("status"), 1);
     // The service refuses the numbers, or the client has only its copy.
     for (used, age_ms) in [(None, 0), (Some(25), OLD_MS)] {
@@ -502,13 +497,14 @@ fn a_check_runs_the_status_only_when_nothing_is_left_to_renew() {
     claude.change(|script| script.age_ms = 0);
     assert_eq!(check(&mut fx, &id), "signed_in");
     assert_eq!(claude.count("status"), 2);
+    println!(
+        "ADE-473 finished assertions: a_check_runs_the_status_only_when_nothing_is_left_to_renew"
+    );
 }
 
 #[test]
 fn a_reading_and_a_check_never_run_two_clients_in_one_folder() {
-    let Some((fx, claude, id)) = account(Some("max")) else {
-        return;
-    };
+    let (fx, claude, id) = account(Some("max"));
     claude.change(|script| script.takes = Duration::from_millis(200));
     let mut windows = [
         Fixture::connect_accounts(&fx.core),
@@ -529,13 +525,14 @@ fn a_reading_and_a_check_never_run_two_clients_in_one_folder() {
     }
     assert_eq!(claude.running.lock().unwrap().1, 1, "{:?}", claude.log());
     assert_eq!(claude.count("cut"), 0);
+    println!(
+        "ADE-473 finished assertions: a_reading_and_a_check_never_run_two_clients_in_one_folder"
+    );
 }
 
 #[test]
 fn an_orderly_stop_waits_until_the_client_has_ended() {
-    let Some((mut fx, claude, id)) = account(Some("max")) else {
-        return;
-    };
+    let (mut fx, claude, id) = account(Some("max"));
     claude.change(|script| script.held = true);
     assert!(limits(&mut fx, &id).is_null());
     assert_eq!(
@@ -554,13 +551,12 @@ fn an_orderly_stop_waits_until_the_client_has_ended() {
     assert_eq!(fx.core.stop(&mut *fx.control)["code"], "shutting_down");
     assert_eq!(claude.log().last(), Some(&"ended"), "{:?}", claude.log());
     answers.join().unwrap();
+    println!("ADE-473 finished assertions: an_orderly_stop_waits_until_the_client_has_ended");
 }
 
 #[test]
 fn an_unknown_plan_is_asked_once_by_each_build() {
-    let Some((mut fx, claude, id)) = account(Some("team")) else {
-        return;
-    };
+    let (mut fx, claude, id) = account(Some("team"));
     assert_eq!(stored_state(&mut fx, &id), "signed_in");
     assert_eq!(claude.log(), ["question", "ended"]);
     assert!(limits(&mut fx, &id).is_null());
@@ -586,15 +582,14 @@ fn an_unknown_plan_is_asked_once_by_each_build() {
     let reading = limits(&mut fx, &id);
     assert_eq!(reading["windows"][0]["used_percent"], 25, "{reading}");
     assert_eq!(claude.count("question"), 3);
+    println!("ADE-473 finished assertions: an_unknown_plan_is_asked_once_by_each_build");
 }
 
 /// Such a client could spend the person's plan at every reading.
 #[test]
 fn a_client_that_called_a_model_is_not_asked_again_by_its_version() {
     for fault in [Fault::ModelCall, Fault::Retry] {
-        let Some((mut fx, claude, id)) = account(Some("max")) else {
-            return;
-        };
+        let (mut fx, claude, id) = account(Some("max"));
         claude.change(|script| script.fault = Some(fault));
         let asked = claude.count("question") + 1;
         for _ in 0..2 {
@@ -610,14 +605,15 @@ fn a_client_that_called_a_model_is_not_asked_again_by_its_version() {
             fx.restart();
         }
     }
+    println!(
+        "ADE-473 finished assertions: a_client_that_called_a_model_is_not_asked_again_by_its_version"
+    );
 }
 
 /// It can go well the next time, but not every caller asks anew.
 #[test]
 fn a_client_without_a_usable_answer_is_asked_once_in_an_interval() {
-    let Some((mut fx, claude, id)) = account(Some("max")) else {
-        return;
-    };
+    let (mut fx, claude, id) = account(Some("max"));
     // The interval as it is without a setting: a minute.
     fs::write(
         fx.core.client.paths.dirs().config.join("config.toml"),
@@ -647,6 +643,9 @@ fn a_client_without_a_usable_answer_is_asked_once_in_an_interval() {
         let nothing = json!({"state": "none", "why": why});
         assert_eq!(page(&fx, &id), nothing, "{fault:?}");
     }
+    println!(
+        "ADE-473 finished assertions: a_client_without_a_usable_answer_is_asked_once_in_an_interval"
+    );
 }
 
 /// The client can be renewing the sign-in when it answers from its own copy, and loses it when it
@@ -666,9 +665,7 @@ fn a_client_whose_answer_can_be_its_copy_is_held_and_nobody_waits_for_it() {
         ("a time ahead", |script| script.age_ms = -60_000),
     ];
     for (what, change) in changes {
-        let Some((mut fx, claude, id)) = account(Some("max")) else {
-            return;
-        };
+        let (mut fx, claude, id) = account(Some("max"));
         claude.change(|script| {
             script.stays = true;
             change(script);
@@ -694,6 +691,9 @@ fn a_client_whose_answer_can_be_its_copy_is_held_and_nobody_waits_for_it() {
         }
         assert_eq!(claude.log()[log.len()..], ["ended"], "{what}");
     }
+    println!(
+        "ADE-473 finished assertions: a_client_whose_answer_can_be_its_copy_is_held_and_nobody_waits_for_it"
+    );
 }
 
 /// An answer of the service comes after the renewal, and so does an old copy when the service gives
@@ -706,9 +706,7 @@ fn a_client_with_nothing_left_to_renew_may_leave_at_once() {
         ("no numbers", |script| script.used = None),
     ];
     for (what, change) in changes {
-        let Some((mut fx, claude, id)) = account(Some("max")) else {
-            return;
-        };
+        let (mut fx, claude, id) = account(Some("max"));
         claude.change(|script| {
             script.stays = true;
             change(script);
@@ -717,6 +715,7 @@ fn a_client_with_nothing_left_to_renew_may_leave_at_once() {
         let log = claude.log();
         assert_eq!(log[4..], ["question", "closed", "ended"], "{what}");
     }
+    println!("ADE-473 finished assertions: a_client_with_nothing_left_to_renew_may_leave_at_once");
 }
 
 /// The client answers before it saves the time of the numbers, so the core looks for it until it is
@@ -724,9 +723,7 @@ fn a_client_with_nothing_left_to_renew_may_leave_at_once() {
 #[test]
 fn new_numbers_get_the_time_that_the_client_saves_after_its_answer() {
     for before_ms in [Some(OLD_MS), None] {
-        let Some((mut fx, claude, id)) = account(Some("max")) else {
-            return;
-        };
+        let (mut fx, claude, id) = account(Some("max"));
         claude.change(|script| {
             script.stays = true;
             script.late = Some(Late {
@@ -744,27 +741,27 @@ fn new_numbers_get_the_time_that_the_client_saves_after_its_answer() {
         let log = claude.log();
         assert_eq!(log[4..], ["question", "closed", "ended"], "{before_ms:?}");
     }
+    println!(
+        "ADE-473 finished assertions: new_numbers_get_the_time_that_the_client_saves_after_its_answer"
+    );
 }
 
 /// Numbers that the service gave before the question say nothing of the sign-in now, so
 /// `claude auth status` could still begin a renewal and lose it.
 #[test]
 fn a_copy_of_the_last_minute_is_no_proof_of_the_sign_in() {
-    let Some((mut fx, claude, id)) = account(Some("max")) else {
-        return;
-    };
+    let (mut fx, claude, id) = account(Some("max"));
     claude.change(|script| script.age_ms = 30_000);
     assert_eq!(check(&mut fx, &id), "signed_in");
     assert_eq!(claude.count("status"), 1, "{:?}", claude.log());
+    println!("ADE-473 finished assertions: a_copy_of_the_last_minute_is_no_proof_of_the_sign_in");
 }
 
 /// It can still lose the sign-in whose plan it has named.
 #[test]
 fn a_check_takes_nothing_from_a_client_that_is_held() {
     for state in ["signed_in", "expired"] {
-        let Some((mut fx, claude, id)) = account(Some("max")) else {
-            return;
-        };
+        let (mut fx, claude, id) = account(Some("max"));
         if state == "expired" {
             claude.change(|script| script.plan = None);
             check(&mut fx, &id);
@@ -781,14 +778,13 @@ fn a_check_takes_nothing_from_a_client_that_is_held() {
         assert_eq!(claude.log()[asked..], ["question"], "{state}");
         claude.change(|script| script.stays = false);
     }
+    println!("ADE-473 finished assertions: a_check_takes_nothing_from_a_client_that_is_held");
 }
 
 /// `claude auth login` has ended with 0, so nothing is left to renew or to lose.
 #[test]
 fn a_new_sign_in_counts_beside_a_client_that_is_held() {
-    let Some((mut fx, claude, id)) = account(Some("max")) else {
-        return;
-    };
+    let (mut fx, claude, id) = account(Some("max"));
     claude.change(|script| script.plan = None);
     assert_eq!(check(&mut fx, &id), "expired");
     claude.change(is_held);
@@ -797,14 +793,13 @@ fn a_new_sign_in_counts_beside_a_client_that_is_held() {
     home_moves::wait_until(|| stored_state(&mut fx, &id) == "signed_in");
     assert_eq!(claude.log().last(), Some(&"question"), "it is still held");
     claude.change(|script| script.stays = false);
+    println!("ADE-473 finished assertions: a_new_sign_in_counts_beside_a_client_that_is_held");
 }
 
 /// Otherwise the folder would stay unknown until somebody presses once more.
 #[test]
 fn a_folder_of_which_nothing_is_known_takes_the_word_of_a_held_client() {
-    let Some((mut fx, claude, _)) = account(Some("max")) else {
-        return;
-    };
+    let (mut fx, claude, _) = account(Some("max"));
     let replaced = fx.register("claude_code", &fx.dir("replaced"));
     assert_eq!(replaced["sign_in"]["state"], "signed_in");
     home_moves::restore_elsewhere(&fx, &replaced);
@@ -817,13 +812,14 @@ fn a_folder_of_which_nothing_is_known_takes_the_word_of_a_held_client() {
     assert_eq!(added["sign_in"]["state"], "signed_in", "{added}");
     assert_eq!(claude.log().last(), Some(&"question"), "it is held");
     claude.change(|script| script.stays = false);
+    println!(
+        "ADE-473 finished assertions: a_folder_of_which_nothing_is_known_takes_the_word_of_a_held_client"
+    );
 }
 
 #[test]
 fn an_orderly_stop_waits_for_a_client_that_is_held() {
-    let Some((mut fx, claude, id)) = account(Some("max")) else {
-        return;
-    };
+    let (mut fx, claude, id) = account(Some("max"));
     claude.change(|script| {
         script.stays = true;
         script.age_ms = 30_000;
@@ -839,6 +835,7 @@ fn an_orderly_stop_waits_for_a_client_that_is_held() {
     assert_eq!(fx.core.stop(&mut *fx.control)["code"], "shutting_down");
     assert_eq!(claude.log()[4..], ["question", "ended"]);
     ends.join().unwrap();
+    println!("ADE-473 finished assertions: an_orderly_stop_waits_for_a_client_that_is_held");
 }
 
 /// A version with no limits question exercises the status command on every platform.
@@ -1027,13 +1024,12 @@ fn a_new_method_or_an_expiry_still_clears_the_reading() {
 
 #[test]
 fn a_refused_sign_in_still_expires_and_loses_its_reading() {
-    let Some((mut fx, claude, id)) = account(Some("max")) else {
-        return;
-    };
+    let (mut fx, claude, id) = account(Some("max"));
     assert!(limits(&mut fx, &id).is_object());
     claude.change(|script| script.plan = None);
     assert_eq!(check(&mut fx, &id), "expired");
     assert!(listed(&mut fx)["limits"].is_null());
+    println!("ADE-473 finished assertions: a_refused_sign_in_still_expires_and_loses_its_reading");
 }
 
 /// Wait for the successful login tab's follow-up check, then try a bound shell.
@@ -1261,9 +1257,7 @@ fn a_closed_login_tab_with_only_status_discards_the_former_reading() {
 
 #[test]
 fn a_closed_login_tab_keeps_the_numbers_its_own_question_just_gave() {
-    let Some((mut fx, claude, id)) = account(Some("max")) else {
-        return;
-    };
+    let (mut fx, claude, id) = account(Some("max"));
     let old = limits(&mut fx, &id);
     assert_eq!(old["windows"][0]["used_percent"], 25);
     let checked_at = millis(&stored(&mut fx, &id)["checked_at"]);
@@ -1295,13 +1289,14 @@ fn a_closed_login_tab_keeps_the_numbers_its_own_question_just_gave() {
     assert_eq!(row["limits"]["windows"][0]["used_percent"], 40);
     assert_eq!(millis(&row["limits"]["read_at"]), claude.given());
     assert_ne!(row["limits"]["read_at"], old["read_at"]);
+    println!(
+        "ADE-473 finished assertions: a_closed_login_tab_keeps_the_numbers_its_own_question_just_gave"
+    );
 }
 
 #[test]
 fn a_successful_login_asks_for_new_numbers_without_a_manual_read() {
-    let Some((mut fx, claude, id)) = account(Some("max")) else {
-        return;
-    };
+    let (mut fx, claude, id) = account(Some("max"));
     let old = limits(&mut fx, &id);
     assert_eq!(old["windows"][0]["used_percent"], 25);
     let given = millis(&old["read_at"]);
@@ -1327,13 +1322,14 @@ fn a_successful_login_asks_for_new_numbers_without_a_manual_read() {
     assert!(claude.given() > given);
     assert_eq!(claude.count("status"), statuses + 1);
     assert_eq!(claude.count("question"), questions + 1);
+    println!(
+        "ADE-473 finished assertions: a_successful_login_asks_for_new_numbers_without_a_manual_read"
+    );
 }
 
 #[test]
 fn a_login_rejects_a_cached_reading_on_both_the_automatic_and_the_next_read() {
-    let Some((mut fx, claude, id)) = account(Some("max")) else {
-        return;
-    };
+    let (mut fx, claude, id) = account(Some("max"));
     let old = limits(&mut fx, &id);
     assert_eq!(old["windows"][0]["used_percent"], 25);
     let given = millis(&old["read_at"]);
@@ -1375,4 +1371,7 @@ fn a_login_rejects_a_cached_reading_on_both_the_automatic_and_the_next_read() {
     assert_eq!(millis(&fresh["read_at"]), claude.given());
     assert!(claude.given() > checked_at);
     assert_eq!(listed(&mut fx)["limits"], fresh);
+    println!(
+        "ADE-473 finished assertions: a_login_rejects_a_cached_reading_on_both_the_automatic_and_the_next_read"
+    );
 }

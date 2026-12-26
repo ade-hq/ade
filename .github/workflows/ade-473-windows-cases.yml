@@ -39,3 +39,14 @@ jobs:
           cargo test --locked -p ade-core --features test-loopback,sandbox --test conformance "accounts_registry::usage::$case_name" -- --exact --nocapture 2>&1 | tee claude-usage-direct.log
           grep -F "ADE-473 finished assertions: $case_name" claude-usage-direct.log
           grep -F "1 passed; 0 failed;" claude-usage-direct.log
+      - name: Run the 23 usage-question cases
+        run: |
+          count=0
+          while IFS= read -r case_name; do
+            cargo test --locked -p ade-core --features test-loopback,sandbox --test conformance "accounts_registry::claude_question::$case_name" -- --exact --nocapture 2>&1 | tee claude-usage-question.log
+            grep -F "ADE-473 finished assertions: $case_name" claude-usage-question.log
+            grep -F "1 passed; 0 failed;" claude-usage-question.log
+            count=$((count + 1))
+          done < scripts/ci/windows/ade-473-usage-questions.txt
+          test "$count" -eq 23
+          echo "ADE-473 usage-question cases ran=$count did_nothing=0"
