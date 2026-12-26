@@ -1,4 +1,4 @@
-name: ADE probe 858 kept try narrowed
+name: ADE probe 858 why
 
 # On the probe branch only, never merged.
 on:
@@ -14,7 +14,7 @@ env:
 
 jobs:
   kept:
-    name: narrowed wait, ubuntu-24.04
+    name: which step stops it
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -25,6 +25,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Prints
+        run: python3 .github/probe/why.py && git diff --stat
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -44,28 +46,19 @@ jobs:
       - name: Build
         timeout-minutes: 30
         run: cargo test --locked -p ade-core --features sandbox --lib --no-run
-      - name: The kept cases, then the new one without the narrowing
-        timeout-minutes: 20
+      - name: The room case, printed
+        timeout-minutes: 15
         run: |
-          set +o pipefail
+          set +e
           export CARGO_TERM_COLOR=never
-          run() { cargo test --locked -p ade-core --features sandbox --lib --no-fail-fast -- --test-threads=1 "$1" > "$2" 2>&1; }
-          show() { grep -a "^test result\|panicked at\|^  left\|^ right\|^error\| \.\.\. " "$1" | cut -c1-400; }
-          run own_stops::kept_try:: green.log; green=$?; echo "== with the narrowing"; show green.log
-          python3 - <<'PY'
-          p='crates/ade-core/src/supervisor/duty.rs'
-          s=open(p).read()
-          old='let kept = reason == "limit"\n'
-          assert s.count(old)==1
-          a=s.index(old); b=s.index('if kept {', a)
-          s=s[:a]+'let kept = only_the_kept_try_is_left(store, &episode)?;\n        '+s[b:]
-          open(p,'w').write(s)
-          PY
-          run a_wait_for_anything_else_is_still_looked_at_again red.log; red=$?; echo "== without it"; show red.log
-          echo "green=$green red=$red"
-          [ "$green" = 0 ] && [ "$red" != 0 ] && grep -a -q "panicked at .*kept_try.rs" red.log
+          run() { cargo test --locked -p ade-core --features sandbox --lib --no-fail-fast -- --nocapture --test-threads=1 "$1" > "$2" 2>&1; }
+          show() { grep -a "^test result\|panicked at\|^  left\|^ right\|^error\|^test \|WHY \|ran:" "$1" | cut -c1-900; }
+          run room_on_the_left_account_before_its_reset why.log; code=$?
+          grep -a "WHY " why.log | cut -c1-400 | uniq -c -f4 | tail -25
+          show why.log | grep -v "WHY " | tail -12
+          exit 0
       - if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: narrowed
+          name: why
           path: '*.log'
