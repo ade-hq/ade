@@ -707,10 +707,18 @@ fn works_again(core: &Core) {
 /// Waits for each of the three tries to fail, one after the other.
 async fn three_tries_fail(core: &Core) {
     for tried in 1..=3 {
-        wait("the next try that failed", || {
-            (written_off(core) >= tried).then_some(())
-        })
-        .await;
+        // The time of one try and then the usual bound. Every caller's scene gives a try 5000 ms to
+        // show its session (`recovery_confirm_ms`), and a loaded machine has less than that to
+        // spare under the usual bound alone.
+        let until = Instant::now() + Duration::from_millis(5000) + BOUND;
+        while written_off(core) < tried {
+            assert!(
+                Instant::now() < until,
+                "waiting for the next try that failed: {}",
+                whole_record(core)
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
     two_looks(core).await;
 }
