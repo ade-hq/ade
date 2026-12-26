@@ -3,7 +3,10 @@
 use std::io::Write;
 
 use crate::{
-    accounts::moves::{BillingCheck, skipped},
+    accounts::{
+        gate::Gates,
+        moves::{BillingCheck, skipped},
+    },
     handover::{self, NOTE_LIMIT, PackPaths, Snapshot},
     store::{
         HandoverAccount, HandoverRecord, HandoverRequestRecord, PreparedLaunch, ProjectRecord,
@@ -657,7 +660,8 @@ impl Manager {
                     refuse(&db, &role.id)?;
                     let terminal = role_terminal(&db, &role)?;
                     expect_generation(terminal.generation, Some(args.expect_generation))?;
-                    let press = managed_plan::route::Press::relaunch(service, &db, receipt, args)?;
+                    let press = // An account that the plan or an earlier choice gives to a handover passes as for a move.
+                    managed_plan::route::Press::relaunch(service, &db, receipt, args, Gates::Strict)?;
                     let location = role_location(service, &db, &project, &role_cwd(&terminal))?;
                     let worktree = location.worktree.as_deref();
                     relaunch_sandbox(service, &db, receipt, &role, args, worktree)?;
@@ -1638,6 +1642,9 @@ fn plan_successor(
         .account_id
         .as_deref()
         .filter(|_| request.explicit_account);
+    // An account that the request itself names is a start somebody asked for (accounts.md 4.4).
+    // What the plan or adehq chooses is recorded otherwise.
+    let asked = request.explicit_account && request.account_from.is_none();
     let launch = plan_role(
         service,
         role,
@@ -1652,6 +1659,7 @@ fn plan_successor(
             resume: None,
             gated: true,
             gates_judged,
+            asked,
             codex_rights: None,
         },
     )?;

@@ -12,6 +12,7 @@ use serde_json::json;
 use super::{
     Result,
     claude_question::{Live, Start},
+    gate::Gates,
     get, invalid,
     launch::plain_home,
 };
@@ -405,7 +406,7 @@ impl Service {
         if asks == Asks::Nothing {
             self.plan_start_gates(id, request.project)?;
         } else {
-            self.check_start_gates(id, request.project)?;
+            self.check_start_gates(id, request.project, Gates::Strict)?;
         }
         Ok(row)
     }

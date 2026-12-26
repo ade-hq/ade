@@ -1021,6 +1021,7 @@ impl Manager {
                 // look here could ask the client under the project's lock.
                 gated: false,
                 gates_judged: false,
+                asked: false,
                 codex_rights: None,
             },
         ) {
@@ -1411,6 +1412,7 @@ impl Manager {
                 resume: Some(&exact.binding),
                 gated: true,
                 gates_judged: admission.by_time,
+                asked: false,
                 codex_rights: None,
             },
         ) {

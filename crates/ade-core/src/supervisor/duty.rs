@@ -32,7 +32,7 @@ use crate::{
     tasks::ended::{account_follows, failed_try, failed_try_waits, one_try_failed, reset_follows},
     wire::{
         JsonObject,
-        accounts::{LimitVerdict, SignInState, parse_limit_timestamp},
+        accounts::{AccountLimitWindow, LimitVerdict, SignInState, parse_limit_timestamp},
         agents::{
             AccountClient, AdapterVerification, RecoveryAuthority, RecoveryCause,
             RecoveryHistoryArgs, RecoveryHistoryKind, RecoveryHistoryResult, RelaunchArgs,
@@ -1348,7 +1348,7 @@ pub(crate) fn reset_proof(
 #[cfg(test)]
 pub(crate) static ASKABLE: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-fn cannot_be_asked(row: &AccountRecord) -> bool {
+pub(crate) fn cannot_be_asked(row: &AccountRecord) -> bool {
     #[cfg(test)]
     if ASKABLE
         .lock()
@@ -1422,6 +1422,25 @@ pub(crate) fn left_proven_by_time(
     Ok(matches!(proof, ResetProof::Time { .. }).then_some(bound.account))
 }
 
+/// Whether some window of the stored reading has ended: what the record says of it is over.
+pub(crate) fn reset_passed(row: &AccountRecord, at: i64) -> bool {
+    let Some(reading) = &row.account.limits else {
+        return false;
+    };
+    let read = parse_limit_timestamp(&reading.read_at);
+    (reading.windows.iter()).any(|window| window_end(window, read).is_some_and(|end| end <= at))
+}
+
+/// When a window of a reading taken at `read` ends.
+fn window_end(window: &AccountLimitWindow, read: Option<i64>) -> Option<i64> {
+    match window.resets_at.as_deref() {
+        Some(reset) => parse_limit_timestamp(reset),
+        None => read
+            .zip(gate::length_ms(window).filter(|length| *length > 0))
+            .map(|(read, length)| read.saturating_add(length)),
+    }
+}
+
 /// The account's record as it stands after the announced time: a window whose end has passed is
 /// empty, and its next end is a whole length later. It serves one admission and the choice of it,
 /// and is never stored as a reading.
@@ -1440,13 +1459,7 @@ pub(crate) fn as_after_reset(
         .into_iter()
         .map(|mut window| {
             let length = gate::length_ms(&window).filter(|length| *length > 0);
-            let end = match window.resets_at.as_deref() {
-                Some(reset) => parse_limit_timestamp(reset),
-                None => read
-                    .zip(length)
-                    .map(|(read, length)| read.saturating_add(length)),
-            };
-            if let Some(end) = end.filter(|end| *end <= at) {
+            if let Some(end) = window_end(&window, read).filter(|end| *end <= at) {
                 window.used_percent = Some(serde_json::Number::from(0_u8));
                 window.reached = false;
                 window.resets_at =

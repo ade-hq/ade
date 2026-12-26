@@ -5987,13 +5987,14 @@ test("a press that comes after adehq's own start shows the running agent and no 
     .locator(".stopped-role")
     .getByRole("button", { name: "Запустить", exact: true });
   await expect(start).toBeEnabled();
-  // Every alert that stands for a moment is kept, not only one that stays.
+  // Every alert that is on screen for a moment is kept, not only one that stays.
   await page.evaluate(() => {
     const seen: string[] = [];
     Object.assign(window, { ADE_ALERTS: seen });
     new MutationObserver(() => {
       for (const alert of document.querySelectorAll('[role="alert"]'))
-        if (alert.textContent) seen.push(alert.textContent);
+        if (alert.textContent && alert.checkVisibility())
+          seen.push(alert.textContent);
     }).observe(document.body, {
       subtree: true,
       childList: true,
@@ -6012,3 +6013,63 @@ test("a press that comes after adehq's own start shows the running agent and no 
     await page.evaluate(() => Reflect.get(window, "ADE_ALERTS") as unknown),
   ).toEqual([]);
 });
+
+// A share or a ceiling on an account whose limits cannot be asked: the refusal
+// says what the person can do, the same on every system.
+for (const [reason, words] of [
+  [
+    "share_unknown",
+    "Для этого аккаунта задана доля, а его лимиты adehq узнать не может. Снимите долю в плане проекта или выберите другой аккаунт.",
+  ],
+  [
+    "ceiling_unknown",
+    "Для этого аккаунта задан предел, а его лимиты adehq узнать не может. Снимите предел в настройках аккаунта или выберите другой аккаунт.",
+  ],
+] as const)
+  for (const [width, height] of [
+    [390, 844],
+    [1440, 900],
+  ] as const)
+    test(`a start refused for ${reason} on an account that cannot be asked, ${width}px`, async ({
+      page,
+    }, info) => {
+      const now = new Date("2026-12-10T10:00:00.000Z");
+      const stopped: Common_Terminal = {
+        ...terminal,
+        agent: {
+          ...terminal.agent!,
+          session: { ...terminal.agent!.session, resumable: true },
+          notes: [],
+        },
+      };
+      await page.clock.setFixedTime(now);
+      await page.setViewportSize({ width, height });
+      await addCoreBridge(page, coreBridge, {
+        project,
+        terminal: stopped,
+        epoch,
+        at,
+        accounts: [subscription],
+        relaunchRefusal: {
+          account_id: accountId,
+          reason,
+          limit_percent: 50,
+          unaskable: true,
+        },
+      });
+      await page.goto(
+        `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+      );
+      await page
+        .locator(".stopped-role")
+        .getByRole("button", { name: "Запустить", exact: true })
+        .click();
+      const refusal = page.getByRole("alert").filter({ hasText: words });
+      await expect(refusal).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      await refusal.scrollIntoViewIfNeeded();
+      await shot(page, {
+        path: info.outputPath(`unaskable-${reason}-${width}.png`),
+        animations: "disabled",
+      });
+    });

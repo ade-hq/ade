@@ -541,6 +541,47 @@ pub struct Snapshot {
     pub fresh_ms: i64,
 }
 
+impl Snapshot {
+    /// The records of accounts that nobody can ask, as a start that somebody asked for sees them
+    /// (`gate::asked_checks`; a passed reset is already judged in the record): their unknown vendor
+    /// limit holds nothing unless a window is known as used up.
+    pub(crate) fn waive(
+        &mut self,
+        store: &Store,
+        (plan, project): (&EffectiveAccountPlan, &str),
+        rows: Vec<AccountRecord>,
+        draft: bool,
+    ) -> Result<(), StoreError> {
+        let (at, fresh_ms) = (self.at, self.fresh_ms);
+        for row in rows {
+            let Some(account) = self
+                .accounts
+                .iter_mut()
+                .find(|one| one.id == row.account.id)
+            else {
+                continue;
+            };
+            let mut found = gates(store, plan, &row, (project, at, fresh_ms), draft)?;
+            let vendor = |item: &AccountPlanGate| item.kind == LimitGateKind::VendorLimit;
+            if !(found.iter()).any(|item| vendor(item) && item.gate.state == LimitGateState::At) {
+                found.retain(|item| !vendor(item));
+                found.push(match gate::used_up(&row, at) {
+                    Some(held) => AccountPlanGate {
+                        kind: LimitGateKind::VendorLimit,
+                        limit_percent: Some(100),
+                        gate: held,
+                        vendor_percent: None,
+                    },
+                    None => gate::waived(),
+                });
+            }
+            account.gates = found;
+            account.reading = row.account.limits;
+        }
+        Ok(())
+    }
+}
+
 /// An active hold on an account, whatever the project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hold {
@@ -665,7 +706,8 @@ impl Snapshot {
                     .map(|(at, pending)| RecentStart { at, pending })
                     .collect();
                 account.history = store.account_limit_history(id)?;
-                account.gates = gates(store, effective, &row, &inputs, draft.is_some())?;
+                let now = (inputs.project_id.as_str(), inputs.at, inputs.fresh_ms);
+                account.gates = gates(store, effective, &row, now, draft.is_some())?;
                 account.reading = row.account.limits;
             }
             accounts.push(account);
@@ -768,10 +810,9 @@ fn gates(
     store: &Store,
     effective: &EffectiveAccountPlan,
     row: &AccountRecord,
-    inputs: &Inputs,
+    (project, at, fresh_ms): (&str, i64, i64),
     draft: bool,
 ) -> Result<Vec<AccountPlanGate>, StoreError> {
-    let (project, at, fresh_ms) = (&inputs.project_id, inputs.at, inputs.fresh_ms);
     let draft_entry = if draft && effective.source == AccountPlanSource::Project {
         gate::managed::entry(&effective.plan, &row.account.id)
     } else {
@@ -2134,7 +2175,7 @@ impl Pick<'_> {
                 // that where another window is above the move bound.
                 reading.verdict != LimitVerdict::Unknown && (full || !reading.incomplete)
             });
-        if !qualified {
+        if !qualified && !(account.gates.iter()).any(gate::is_waived) {
             blockers.push(Blocker::at("limits_unknown", None));
         }
         let margins = margins.iter();

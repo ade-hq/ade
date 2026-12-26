@@ -183,6 +183,8 @@ struct Criteria {
     models: Vec<AccountModels>,
     excluded: BTreeSet<String>,
     proven: Option<Proven>,
+    /// Accounts that nobody can ask and that this choice judges so (`Snapshot::waive`).
+    unasked: Vec<Proven>,
 }
 
 /// An account that nobody can ask and whose reset is proven by time, for the one choice that
@@ -193,6 +195,8 @@ struct Proven {
     read_at: Option<String>,
     /// That reading as it stands after the reset. It is never stored.
     reading: Option<AccountLimitReading>,
+    /// Whether it differs from the stored one by that reset.
+    past_reset: bool,
 }
 
 impl Proven {
@@ -205,7 +209,28 @@ impl Proven {
             account,
             read_at: row.account.limits.map(|reading| reading.read_at),
             reading: after.account.limits,
+            past_reset: true,
         }))
+    }
+
+    /// The record as a start that somebody asked for judges an account that nobody can ask.
+    fn unasked(service: &Service, row: AccountRecord) -> Self {
+        let at = now();
+        let judged = gate::judged(&service.accounts.limits, &row, at);
+        Self {
+            account: row.account.id.clone(),
+            past_reset: duty::reset_passed(&row, at),
+            read_at: row.account.limits.map(|reading| reading.read_at),
+            reading: judged.account.limits,
+        }
+    }
+
+    /// The stored record with that reading, unless a newer one came since.
+    fn over(&self, mut row: AccountRecord) -> AccountRecord {
+        if row.account.limits.as_ref().map(|reading| &reading.read_at) == self.read_at.as_ref() {
+            row.account.limits.clone_from(&self.reading);
+        }
+        row
     }
 
     /// Nobody has read the account since that reset: the choice history shows it without a number.
@@ -265,6 +290,56 @@ impl Criteria {
         })
     }
 
+    fn waive(&self, store: &Store, snapshot: &mut Snapshot, draft: bool) -> Result<()> {
+        let mut rows = Vec::new();
+        for one in &self.unasked {
+            if let Some(row) = store.account(&one.account).map_err(store_failure)? {
+                rows.push(one.over(row));
+            }
+        }
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let plan = (&self.plan, self.request.project_id.as_str());
+        snapshot
+            .waive(store, plan, rows, draft)
+            .map_err(store_failure)
+    }
+
+    /// A start that somebody asked for and that no account with known room takes goes to the first
+    /// account in the plan's order that nobody can ask and that passes its other gates
+    /// (accounts.md 4.4). When none does, the refusal is the one those accounts give so.
+    fn or_unasked(
+        &mut self,
+        service: &Service,
+        store: &Store,
+        refused: Decision,
+        mut evaluate: impl FnMut(&Self) -> Result<Decision>,
+    ) -> Result<Decision> {
+        let mut unasked = Vec::new();
+        for (id, _) in gate::managed::entries(&self.plan.plan) {
+            let row = store.account(id).map_err(store_failure)?;
+            if let Some(row) =
+                row.filter(|row| !self.excluded.contains(id) && duty::cannot_be_asked(row))
+            {
+                unasked.push(row);
+            }
+        }
+        if unasked.is_empty() {
+            return Ok(refused);
+        }
+        for row in &unasked {
+            self.unasked = vec![Proven::unasked(service, row.clone())];
+            let tried = evaluate(self)?;
+            if matches!(tried.outcome, pick::Outcome::Selected(_)) {
+                return Ok(tried);
+            }
+        }
+        let all = unasked.into_iter();
+        self.unasked = all.map(|row| Proven::unasked(service, row)).collect();
+        evaluate(self)
+    }
+
     fn evaluate(
         &self,
         store: &Store,
@@ -298,6 +373,7 @@ impl Criteria {
                 .collect();
             account.reading = row.account.limits;
         }
+        self.waive(store, &mut snapshot, false)?;
         if let Some(at) = admitted_at
             && let Some(account) = snapshot
                 .accounts
@@ -1120,6 +1196,26 @@ pub(super) fn choose(
     choose_after_reset(service, db, plan, request, review, cwd, choice)
 }
 
+/// `choose` for a start that somebody asked for (`Criteria::or_unasked`).
+pub(super) fn choose_asked(
+    service: &Service,
+    db: &SharedStore,
+    plan: EffectiveAccountPlan,
+    request: pick::Request,
+    review: Option<pick::ReviewInput>,
+    cwd: &Path,
+    (excluded, asked): (BTreeSet<String>, Option<Asked>),
+) -> Result<Pick> {
+    let scan = Scan {
+        excluded,
+        refresh: true,
+        own: None,
+        proven: None,
+        unasked: true,
+    };
+    choose_with(service, db, plan, request, review, cwd, (scan, asked))
+}
+
 /// The same, where `proven` is an account whose reset is proven by time: it is judged as it stands
 /// after that reset (`duty::as_after_reset`).
 pub(super) fn choose_after_reset(
@@ -1136,6 +1232,7 @@ pub(super) fn choose_after_reset(
         refresh: true,
         own: None,
         proven: proven.map(str::to_owned),
+        unasked: false,
     };
     choose_with(service, db, plan, request, review, cwd, (scan, asked))
 }
@@ -1151,6 +1248,7 @@ fn choose_with(
 ) -> Result<Pick> {
     let own = scan.own.take();
     let proven = scan.proven.take();
+    let falls_back = scan.unasked;
     let (policy, mut criteria) = prepare(service, db, plan, request, review, cwd, scan)?;
     let mut store = db.lock().expect("store poisoned");
     if let Some(account) = proven {
@@ -1161,10 +1259,21 @@ fn choose_with(
     }
     let inputs = criteria.inputs_now(&store)?;
     (criteria.inputs.capacity_blocks).clone_from(&inputs.capacity_blocks);
-    let decision = criteria.evaluate(&store, &policy, inputs, None, None)?;
+    let mut decision = criteria.evaluate(&store, &policy, inputs.clone(), None, None)?;
+    if falls_back && matches!(decision.outcome, pick::Outcome::Refused { .. }) {
+        decision = criteria.or_unasked(service, &store, decision, |criteria| {
+            criteria.evaluate(&store, &policy, inputs.clone(), None, None)
+        })?;
+    }
     let mut made = Made::now(&store, &criteria, decision, asked)?;
     if let Some(proven) = &criteria.proven {
         proven.unnumbered(&mut made.decision);
+    }
+    for one in criteria.unasked.iter().filter(|one| one.past_reset) {
+        one.unnumbered(&mut made.decision);
+    }
+    for row in &mut made.decision.candidates {
+        row.gates.retain(|item| !gate::is_waived(item));
     }
     let decision = &made.decision;
     match &decision.outcome {
@@ -1192,6 +1301,8 @@ struct Scan {
     refresh: bool,
     own: Option<OwnAccount>,
     proven: Option<String>,
+    /// Whether it may fall back to an account that nobody can ask.
+    unasked: bool,
 }
 
 /// The session's own account, which has no room. The choice of another one leaves it out, so a
@@ -1335,7 +1446,9 @@ fn prepare(
             continue;
         };
         keep_own_models(&request, client, &mut account_models);
-        let installed = service.resolve_account_gated(&args, false, false).is_ok();
+        let installed = service
+            .resolve_account_gated(&args, gate::Gates::Skipped, false)
+            .is_ok();
         for model in &account_models {
             let profile = profiles
                 .iter_mut()
@@ -1422,6 +1535,7 @@ fn prepare(
         models,
         excluded: scan.excluded,
         proven: None,
+        unasked: Vec::new(),
     };
     Ok((policy, criteria))
 }
@@ -1747,16 +1861,29 @@ pub(crate) fn preview(
         refresh: false,
         own: None,
         proven: None,
+        unasked: false,
     };
-    let (policy, criteria) = prepare(service, db, plan, request, review, cwd.as_path(), scan)?;
+    let (policy, mut criteria) = prepare(service, db, plan, request, review, cwd.as_path(), scan)?;
     let store = db.lock().expect("store poisoned");
     let limits = service.editor_plan_limits(&store, project_id, &criteria.plan.plan)?;
-    let snapshot = Snapshot::for_draft(&store, criteria.inputs_now(&store)?, &criteria.plan)
-        .map_err(store_failure)?;
-    let decision =
-        pick::evaluate_with_account_check(&policy, &criteria.request, &snapshot, &|row| {
-            criteria.account_blocker(row)
-        });
+    let inputs = criteria.inputs_now(&store)?;
+    let drafted = |criteria: &Criteria| -> Result<Decision> {
+        let mut snapshot =
+            Snapshot::for_draft(&store, inputs.clone(), &criteria.plan).map_err(store_failure)?;
+        criteria.waive(&store, &mut snapshot, true)?;
+        Ok(pick::evaluate_with_account_check(
+            &policy,
+            &criteria.request,
+            &snapshot,
+            &|row| criteria.account_blocker(row),
+        ))
+    };
+    let mut decision = drafted(&criteria)?;
+    // What the next press would take. A running agent's next account is a move, which looks
+    // strictly.
+    if active.is_none() && matches!(decision.outcome, pick::Outcome::Refused { .. }) {
+        decision = criteria.or_unasked(service, &store, decision, drafted)?;
+    }
     let (next, reason, retry_at) = match &decision.outcome {
         pick::Outcome::Selected(row) => {
             let transition = match (active.is_some(), row.session) {
@@ -2004,7 +2131,7 @@ pub(super) fn start_hint(
     );
     let unbound = role.as_ref().is_none_or(|r| r.session.is_none());
     let request = named_start(project, kind, unbound, Asks::within(chosen));
-    let (policy, criteria) = prepare(
+    let (policy, mut criteria) = prepare(
         service,
         db,
         plan,
@@ -2016,16 +2143,23 @@ pub(super) fn start_hint(
             refresh: false,
             own: None,
             proven: None,
+            unasked: true,
         },
     )?;
     let store = db.lock().expect("store poisoned");
     let inputs = criteria.inputs_now(&store)?;
-    Ok(
-        match (criteria.evaluate(&store, &policy, inputs, None, None)?).outcome {
-            pick::Outcome::Selected(selected) if selected.tuple.client == client => {
-                Some(selected.account_id)
-            }
-            _ => None,
-        },
-    )
+    let evaluate = |criteria: &Criteria| -> Result<Decision> {
+        criteria.evaluate(&store, &policy, inputs.clone(), None, None)
+    };
+    // The account a start by the person would take (`Criteria::or_unasked`).
+    let mut decision = evaluate(&criteria)?;
+    if matches!(decision.outcome, pick::Outcome::Refused { .. }) {
+        decision = criteria.or_unasked(service, &store, decision, evaluate)?;
+    }
+    Ok(match decision.outcome {
+        pick::Outcome::Selected(selected) if selected.tuple.client == client => {
+            Some(selected.account_id)
+        }
+        _ => None,
+    })
 }

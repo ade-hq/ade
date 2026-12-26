@@ -2,6 +2,8 @@
 //! it can be tried again (docs/contracts/recovery.md, "Limits and resets").
 use super::*;
 
+mod asked;
+
 /// The ways in which an account cannot be asked: an organisation's settings in its folder, on every
 /// system, and Windows itself.
 fn ways() -> &'static [bool] {

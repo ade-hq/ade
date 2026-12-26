@@ -2569,6 +2569,7 @@ impl Run {
                 // agent has been stopped, so only the look right before the spawn is left.
                 gated: false,
                 gates_judged: false,
+                asked: false,
                 codex_rights: if rollback {
                     self.codex_rights.source.as_ref()
                 } else {
