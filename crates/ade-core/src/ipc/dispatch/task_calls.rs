@@ -17,7 +17,7 @@ use crate::{
     wire::{
         JsonObject,
         agents::AdapterRole,
-        common::Principal,
+        common::{ErrorCode, Principal},
         control::{ControlApprovalReason, ControlApprovalSubject},
         events::SubscriptionData,
         requests::Request,
