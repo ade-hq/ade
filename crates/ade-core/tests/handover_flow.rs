@@ -2670,6 +2670,13 @@ mod stop_first {
 
     fn stop_during_wait(handover: bool, same_role: bool) {
         let mut fixture = Fixture::new();
+        if !same_role {
+            let team = fixture.read(
+                "project.set_agent_mode",
+                json!({"project_id":fixture.project, "mode":"team"}),
+            );
+            assert_eq!(ok(&team)["project"]["agent_mode"], "team");
+        }
         let (source, _launch, session) = outgoing_fixture(&mut fixture);
         fixture.report(
             &source["terminal"],
