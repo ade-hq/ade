@@ -541,9 +541,8 @@ fn core() -> Core {
     Core::start("claude", Path::new(&vendor))
 }
 
-/// An account that is signed in with `word`: its id and its home. The check has asked the client
-/// once, so the client keeps the limits of that answer.
-fn account(core: &mut Core, word: &str) -> (Value, PathBuf) {
+/// A new account in whose home `word` is signed in, not asked about yet: its id and its home.
+fn signs_in(core: &mut Core, word: &str) -> (Value, PathBuf) {
     let args = json!({"client": "claude_code", "label": word, "kind": "subscription",
         "overage": "none"});
     let account = core.write("account.create", args)["account"].clone();
@@ -559,7 +558,13 @@ fn account(core: &mut Core, word: &str) -> (Value, PathBuf) {
         "hasExtraUsageEnabled": false,
     }});
     fs::write(home.join(".claude.json"), state.to_string()).unwrap();
-    let id = account["id"].clone();
+    (account["id"].clone(), home)
+}
+
+/// An account that is signed in with `word`: its id and its home. The check has asked the client
+/// once, so the client keeps the limits of that answer.
+fn account(core: &mut Core, word: &str) -> (Value, PathBuf) {
+    let (id, home) = signs_in(core, word);
     assert_eq!(check(core, &id), "signed_in");
     // New numbers leave nothing to renew, so nothing holds the client.
     assert!(given(&home) > 0);
@@ -692,6 +697,36 @@ fn numbers_from_the_copy_come_at_once_and_the_renewal_ends_whole() {
     assert!(holds(&home, "copied"), "the sign-in is lost");
     assert_eq!(service.renewed("copied"), 1);
     assert_eq!(check(&mut core, &id), "signed_in");
+}
+
+/// The first check of an account asks for its models too. A client that is asked for them alone,
+/// and left once it has answered, loses the sign-in during a renewal, so they are asked of the
+/// client that has just brought the limits (accounts.md 1.5, rule 10).
+#[test]
+#[ignore = "needs the official Claude Code build; claude-real.yml runs it"]
+fn list_and_limits_in_one_run_keep_a_sign_in_under_a_slow_renewal() {
+    let service = stand_in();
+    let mut core = core();
+    let (id, home) = signs_in(&mut core, "listed");
+    runs_out(&home, "listed");
+    service.treat("listed", renews_after(8));
+    let file = format!("cache/model-lists/{}.json", id.as_str().unwrap());
+    let list = core.root.join(file);
+    assert!(!list.exists());
+
+    assert_eq!(check(&mut core, &id), "signed_in");
+    core.until("the client has left", |_| {
+        asked(&home).is_empty().then_some(())
+    });
+    // A renewal this slow has the check take its numbers before the list, which the core stores
+    // once the client has ended.
+    core.until("the list is stored", |_| list.exists().then_some(()));
+    let models = saved(&list)["models"].as_array().unwrap().len();
+    assert!(models > 0);
+    assert!(holds(&home, "listed"), "the sign-in is lost");
+    assert_eq!(service.renewed("listed"), 1);
+    assert_eq!(check(&mut core, &id), "signed_in");
+    assert!(!service.worked("listed"), "a question has started a turn");
 }
 
 #[test]

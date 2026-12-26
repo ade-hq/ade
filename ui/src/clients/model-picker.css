@@ -50,11 +50,40 @@
   border-block-start: 1px solid var(--glass-edge);
 }
 
+.model-catalog-tail {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.dropdown[data-open] .model-catalog-documented {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* With nothing to refresh, the sentence was all the footer showed. */
+.dropdown[data-open]
+  .model-catalog-footer:has(.model-catalog-documented):not(:has(button)) {
+  padding: 0;
+  border: 0;
+}
+
+/* The « · » sits in the gap before the button, so where the button starts a line
+   it falls outside and is clipped, as on the project card. The padding leaves
+   the button's focus ring whole. */
 .model-catalog-status {
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
-  gap: 0 var(--space-1);
+  gap: 0 1em;
+  overflow-x: clip;
+  margin-inline: calc(-1 * var(--space-1));
+  padding-inline: var(--space-1);
 }
 
 .model-catalog-status > [role="status"] {
@@ -62,13 +91,43 @@
   overflow-wrap: normal;
 }
 
+.model-catalog-status > .model-catalog-unrefreshed {
+  flex: 1 1 8em;
+  align-self: center;
+}
+
+.model-catalog-status > .model-catalog-unrefreshed:not([data-said]) {
+  position: absolute;
+}
+
+/* In the open menu the button has its own line under the time, so the sentence
+   beside it moves nothing and takes no row from the list. */
+.dropdown[data-open] .model-catalog-status > :first-child {
+  flex-basis: 100%;
+}
+
 .model-catalog-refresh {
+  position: relative;
   border: none;
   padding: 0;
   background: none;
   color: var(--accent-text);
   font: inherit;
   text-decoration: underline;
+}
+
+/* The documented names have a sentence, and no dot stands after one. */
+.model-catalog-status
+  > [role="status"]:not(.model-catalog-documented)
+  + .model-catalog-refresh::before {
+  content: "·" / "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 100%;
+  display: grid;
+  place-items: center;
+  inline-size: 1em;
+  color: var(--text-muted);
 }
 
 .model-catalog-refresh[aria-disabled="true"] {
@@ -82,4 +141,12 @@
   overflow: hidden;
   overflow-wrap: normal;
   text-overflow: ellipsis;
+}
+
+/* A named default is read whole, however narrow its field is, as the account is (ADE-853). */
+.model-default-named .dropdown-value {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }

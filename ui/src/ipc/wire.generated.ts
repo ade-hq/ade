@@ -5425,6 +5425,7 @@ export type Common_AccountInstall = {
 export type Common_AccountModelOption = {
   id: Common_AdapterModel;
   display_name?: string;
+  resolved_id?: Common_AdapterModel;
   output_micros_per_mtok: number | null;
   efforts: Common_AdapterEffort[] | null;
 };
@@ -5438,6 +5439,7 @@ export type Common_AccountModelCatalog = {
     | "vendor_cache"
     | "configured"
     | "ade_builtin"
+    | "documented"
     | null;
   fetched_at: Common_Timestamp | null;
   stale_at: Common_Timestamp | null;
@@ -5458,6 +5460,7 @@ export type Common_AccountModelCatalog = {
     | "profile_not_directory"
     | "profile_unreadable"
     | null;
+  set_by_organization?: true;
 };
 
 export type Common_AccountLimitReading = {

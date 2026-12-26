@@ -6,16 +6,26 @@ use serde_json::Value;
 use super::Result;
 use crate::{
     supervisor::Service,
-    wire::accounts::{ModelOptionsResult, ResolveArgs},
+    wire::accounts::{
+        AccountClient, ModelCatalogSource as Source, ModelOptionsResult, ResolveArgs,
+    },
 };
 
 impl Service {
     pub(crate) fn account_model_options(&self, args: &ResolveArgs) -> Result<ModelOptionsResult> {
         let mut options = self.read_model_catalog(args)?;
-        options.catalog = None;
+        // This client cannot be told whose names these are, so a Claude subscription gives it no
+        // list, as before there was one.
+        let listed = options.catalog.take().and_then(|catalog| catalog.source);
+        if args.client == AccountClient::ClaudeCode
+            && matches!(listed, Some(Source::VendorClient | Source::Documented))
+        {
+            options.models.clear();
+        }
         options.refresh_throttled = None;
         for row in &mut options.models {
             row.display_name = None;
+            row.resolved_id = None;
         }
         options.codex_hooks_question = None;
         Ok(options)

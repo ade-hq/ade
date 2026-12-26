@@ -1,11 +1,13 @@
 //! Account-scoped catalogue discovery and response-time rate annotations.
 
 mod anthropic;
+pub(super) mod claude_list;
 pub(crate) mod codex;
 mod qwen;
 
 use std::{
     collections::{HashMap, HashSet},
+    ffi::OsStr,
     fs::{self, Metadata},
     io::ErrorKind,
     path::{Path, PathBuf},
@@ -16,11 +18,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ade_platform::{CanonicalPath, FileId, Paths, same_file_revision};
+use ade_platform::{CanonicalPath, FileId, HostOs, Paths, host_os, same_file_revision};
 use serde_json::Value;
 
+use self::claude_list::Named;
 use super::{
-    Result, get, internal, invalid,
+    Result, claude_usage, get, internal, invalid,
     models::{json, model_id},
     select,
 };
@@ -83,6 +86,8 @@ impl From<&AccountRecord> for AccountBinding {
 #[derive(Default)]
 pub(super) struct Catalogs {
     scopes: Mutex<Scopes>,
+    /// The lists that Claude Code gave for subscription accounts.
+    pub(in crate::accounts) lists: claude_list::Lists,
 }
 
 #[derive(Default)]
@@ -425,6 +430,10 @@ struct Catalogue {
     error: Option<Why>,
     refreshable: bool,
     throttled: bool,
+    /// A policy of an organisation is seen for the account's folder.
+    set_by_organization: bool,
+    /// How long after its reading a list is ready, where that is not `STALE_MS`.
+    fresh_ms: Option<i64>,
 }
 
 impl Catalogue {
@@ -449,7 +458,13 @@ impl Catalogue {
             error: state.error,
             refreshable: true,
             throttled,
+            fresh_ms: None,
+            set_by_organization: false,
         }
+    }
+
+    fn fresh_ms(&self) -> i64 {
+        self.fresh_ms.unwrap_or(STALE_MS)
     }
 
     fn status(&self, at: i64) -> Status {
@@ -459,9 +474,11 @@ impl Catalogue {
             Some(_) if self.error.is_some() => Status::Stale,
             Some(snapshot) => match snapshot.source {
                 Source::Configured => Status::Ready,
+                // With nothing to ask, the documented names are all there will be.
+                Source::Documented if !self.refreshable => Status::Ready,
                 _ if snapshot
                     .fetched_at
-                    .is_some_and(|fetched| at < fetched + STALE_MS) =>
+                    .is_some_and(|fetched| at < fetched + self.fresh_ms()) =>
                 {
                     Status::Ready
                 }
@@ -755,6 +772,9 @@ impl Service {
             AccountClient::QwenCode => self.qwen_model_catalog(args, &row, cwd, None)?,
             _ => self.model_catalog_local(&row),
         };
+        if args.client == AccountClient::ClaudeCode && catalogue.error != Some(Why::AuthRequired) {
+            default = self.claude_default(args, &row, cwd)?;
+        }
         // It can wait for a version check, so the selection is checked after it.
         let mut asks = self.codex_question_ahead(&row, probe);
         if !self.catalogue_still_selected(args, &row)? {
@@ -790,6 +810,11 @@ impl Service {
         let row = self
             .model_catalog_account(&selection)?
             .ok_or_else(internal)?;
+        if row.account.client == AccountClient::ClaudeCode
+            && row.account.kind == AccountKind::Subscription
+        {
+            return self.refresh_claude_list(principal, &selection, &row, args.mode);
+        }
         if row.account.client != AccountClient::ClaudeCode
             || row.account.kind != AccountKind::ApiKey
             || self.catalogue_access(&row).is_err()
@@ -871,10 +896,11 @@ impl Service {
             }
         };
 
-        let default = self
-            .catalogue_still_selected(&selection, &row)?
-            .then(|| default_model(&row))
-            .flatten();
+        let default = if self.catalogue_still_selected(&selection, &row)? {
+            self.claude_default(&selection, &row, None)?
+        } else {
+            None
+        };
         let current = self.api_scope_is_current(&selection, &row, &scope)?;
         let _pass = self
             .lan
@@ -893,6 +919,91 @@ impl Service {
             ));
         }
         Ok(self.model_catalog_result(args.client, Some(&row), default, catalogue))
+    }
+
+    /// The list of a subscription account, asked of Claude Code with the limits when it is wanted
+    /// (core-ipc.md 14.3). The account keeps the list it has until a new one is proved.
+    fn refresh_claude_list(
+        &self,
+        principal: &Principal,
+        selection: &ResolveArgs,
+        row: &AccountRecord,
+        mode: ModelRefreshMode,
+    ) -> Result<ModelOptionsResult> {
+        let paths = self.platform.paths.as_ref();
+        let lists = &self.accounts.model_catalogs.lists;
+        let read = || lists.kept(paths, row).map(|kept| kept.read_at);
+        let before = read();
+        let fresh = before.is_some_and(|at| now() - at < claude_list::FRESH_MS);
+        if mode == ModelRefreshMode::IfStale && fresh
+            || claude_usage::unavailable(row).is_some()
+            || self.catalogue_access(row).is_err()
+        {
+            return self.read_model_catalog_passive(selection);
+        }
+        drop(
+            self.lan
+                .fence
+                .pass(principal)
+                .map_err(|_| Fault::CapabilityRevoked.into_error())?,
+        );
+        let id = &row.account.id;
+        let live = self
+            .store_handle()
+            .ok_or_else(internal)?
+            .lock()
+            .expect("store poisoned")
+            .has_live_claude_account(id)
+            .map_err(super::store_error)?;
+        let (_, asked) = self.claude_reading(id, live, true)?;
+        let after = read();
+        let mut result = self.read_model_catalog_passive(selection)?;
+        if after == before
+            && let Some(catalog) = &mut result.catalog
+            && catalog.status != Status::Unavailable
+        {
+            if asked {
+                catalog.status = Status::Stale;
+                catalog.error = Some(Why::SourceFailed);
+            } else {
+                result.refresh_throttled = Some(true);
+            }
+        }
+        Ok(result)
+    }
+
+    /// The model of the default row for Claude Code: what the settings and the environment of the
+    /// start name, the list's own default when nothing does, and nothing when adehq cannot tell.
+    fn claude_default(
+        &self,
+        args: &ResolveArgs,
+        row: &AccountRecord,
+        cwd: Option<&Path>,
+    ) -> Result<Option<String>> {
+        let home = row.canonical.as_path();
+        if claude_usage::managed(home) {
+            return Ok(None);
+        }
+        let project = self.catalogue_launch_directory(args, cwd)?;
+        let launch = self
+            .platform
+            .shells
+            .base_environment(false)
+            .ok()
+            .and_then(|base| {
+                let value = base.env.get(OsStr::new("ANTHROPIC_MODEL"))?;
+                value.to_str().map(str::to_owned)
+            });
+        let project = project.as_ref().map(|directory| directory.cwd.as_path());
+        Ok(match claude_list::named(home, project, launch.as_deref()) {
+            Named::Model(model) => Some(model),
+            Named::ListDefault if !claude_usage::not_asked(row) => {
+                let paths = self.platform.paths.as_ref();
+                let kept = self.accounts.model_catalogs.lists.kept(paths, row);
+                kept.and_then(|kept| kept.default)
+            }
+            Named::ListDefault | Named::Unknown => None,
+        })
     }
 
     fn api_scope_is_current(
@@ -950,6 +1061,11 @@ impl Service {
             .map_err(|_| Why::AuthRequired)?;
         if signed_out(row) {
             self.accounts.model_catalogs.unbind_home(row);
+            let paths = self.platform.paths.as_ref();
+            self.accounts
+                .model_catalogs
+                .lists
+                .remove(paths, &row.account.id);
             return Err(Why::AuthRequired);
         }
         Ok(())
@@ -990,12 +1106,65 @@ impl Service {
                     }
                 }
             }
+            (AccountClient::ClaudeCode, AccountKind::Subscription) => self.claude_listed(row),
             _ => Catalogue::local(Err(Why::Unsupported), false),
         };
         if let Err(reason) = self.catalogue_access(row) {
             return (None, Catalogue::local(Err(reason), false));
         }
         (default, catalogue)
+    }
+
+    /// The list that Claude Code gave for the account, or the names of its documentation.
+    fn claude_listed(&self, row: &AccountRecord) -> Catalogue {
+        // A policy may forbid a model, so nothing is offered where one is seen.
+        if self.claude_policy_seen(row) {
+            return Catalogue {
+                set_by_organization: true,
+                ..Catalogue::local(Err(Why::Unsupported), false)
+            };
+        }
+        let not_asked = claude_usage::not_asked(row);
+        let paths = self.platform.paths.as_ref();
+        let lists = &self.accounts.model_catalogs.lists;
+        let kept = (!not_asked).then(|| lists.kept(paths, row)).flatten();
+        let snapshot = match kept {
+            Some(kept) => Snapshot {
+                rows: kept.models,
+                source: Source::VendorClient,
+                fetched_at: Some(kept.read_at),
+            },
+            None => {
+                let mut rows = claude_list::documented();
+                // Which version that is, is not kept: it may not know the newest name.
+                if claude_usage::version_refused(row) {
+                    rows.retain(|model| model.id != claude_list::NEWEST);
+                }
+                Snapshot {
+                    rows,
+                    source: Source::Documented,
+                    fetched_at: None,
+                }
+            }
+        };
+        let askable = !not_asked && claude_usage::unavailable(row).is_none();
+        Catalogue {
+            fresh_ms: Some(claude_list::FRESH_MS),
+            ..Catalogue::local(Ok(snapshot), askable)
+        }
+    }
+
+    fn claude_policy_seen(&self, row: &AccountRecord) -> bool {
+        // Only Windows needs the variable, and elsewhere reading the environment costs a shell.
+        let program_files = (host_os() == HostOs::Windows)
+            .then(|| {
+                let base = self.platform.shells.base_environment(false).ok()?;
+                base.env
+                    .get(OsStr::new("ProgramFiles"))
+                    .map(ToOwned::to_owned)
+            })
+            .flatten();
+        claude_usage::policy_seen(row.canonical.as_path(), program_files.as_deref())
     }
 
     fn model_catalog_result(
@@ -1007,6 +1176,7 @@ impl Service {
     ) -> ModelOptionsResult {
         let at = now();
         let status = catalogue.status(at);
+        let fresh_ms = catalogue.fresh_ms();
         let source = catalogue.snapshot.as_ref().map(|s| s.source);
         let fetched_at = catalogue.snapshot.as_ref().and_then(|s| s.fetched_at);
         let mut models = catalogue.snapshot.map_or_else(Vec::new, |s| s.rows);
@@ -1020,7 +1190,11 @@ impl Service {
                 .map(|rate| (rate.model.as_str(), rate.micros_per_mtok.output))
                 .collect();
             for model in &mut models {
-                model.output_micros_per_mtok = prices.get(model.id.as_str()).copied();
+                let named = model.resolved_id.as_deref();
+                model.output_micros_per_mtok = prices
+                    .get(model.id.as_str())
+                    .or_else(|| prices.get(named?))
+                    .copied();
             }
         }
         ModelOptionsResult {
@@ -1042,11 +1216,12 @@ impl Service {
                 account_kind: row.map(|row| row.account.kind),
                 source,
                 fetched_at: fetched_at.map(timestamp),
-                stale_at: fetched_at.map(|at| timestamp(at + STALE_MS)),
+                stale_at: fetched_at.map(|at| timestamp(at + fresh_ms)),
                 published_on: None,
                 refreshable: catalogue.refreshable,
                 status,
                 error: catalogue.error,
+                set_by_organization: catalogue.set_by_organization,
             }),
             refresh_throttled: catalogue.throttled.then_some(true),
             codex_hooks_question: None,
@@ -1246,6 +1421,7 @@ fn model(
         display_name,
         efforts,
         output_micros_per_mtok: None,
+        resolved_id: None,
     }
 }
 

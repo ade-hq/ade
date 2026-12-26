@@ -27,6 +27,8 @@ const ENDLESS: Duration = Duration::from_secs(90);
 /// the client leaves 2 s after its answer. The renewal began before the answer, and the client gives
 /// it up after 30 s.
 const HOLD: Duration = Duration::from_secs(31);
+/// With a closed input the client leaves this long after its answer.
+const LEAVES: Duration = Duration::from_secs(2);
 /// A client that is held has left by then.
 pub(super) const HELD: Duration = Duration::from_secs(35);
 /// How soon an answer is seen while the input is open.
@@ -42,6 +44,10 @@ struct State {
     taken: HashMap<PathBuf, bool>,
     /// Those of them whose client has answered and ends after `HOLD`.
     held: HashSet<PathBuf>,
+    /// Those whose client has answered and only waits to be asked one more thing.
+    lingering: HashSet<PathBuf>,
+    /// Folders for whose client somebody waits who cannot use that last answer.
+    wanted: HashSet<PathBuf>,
     stopping: bool,
 }
 
@@ -63,14 +69,28 @@ impl Drop for Turn {
         let mut state = self.folders.state.lock().expect("folders poisoned");
         state.taken.remove(&self.folder);
         state.held.remove(&self.folder);
+        state.lingering.remove(&self.folder);
+        state.wanted.remove(&self.folder);
         self.folders.freed.notify_all();
     }
 }
 
 impl Folders {
     /// The turn in `folder`, once no other client of the core runs there. `None` when one still
-    /// does at `until`, when one was left alone there, or when the core is stopping.
+    /// does at `until`, when one was left alone there, or when the core is stopping. A client that
+    /// only waits to be asked one more thing gives way at once.
     pub(super) fn enter(self: &Arc<Self>, folder: &Path, until: Instant) -> Option<Turn> {
+        let mut state = self.state.lock().expect("folders poisoned");
+        if state.taken.contains_key(folder) {
+            state.wanted.insert(folder.to_owned());
+        }
+        drop(state);
+        self.enter_after(folder, until)
+    }
+
+    /// The turn in `folder` for one who wants what the client there is still to be asked, and so
+    /// lets it be asked first.
+    pub(super) fn enter_after(self: &Arc<Self>, folder: &Path, until: Instant) -> Option<Turn> {
         let state = self.state.lock().expect("folders poisoned");
         let left = until.saturating_duration_since(Instant::now());
         let (mut state, _) = self
@@ -87,6 +107,23 @@ impl Folders {
             folders: self.clone(),
             folder: folder.to_owned(),
         })
+    }
+
+    /// Whether the client in `folder` has given its answer and waits to be asked one more thing.
+    pub(super) fn lingers(&self, folder: &Path) -> bool {
+        let state = self.state.lock().expect("folders poisoned");
+        state.lingering.contains(folder)
+    }
+
+    fn linger(&self, folder: &Path) {
+        let mut state = self.state.lock().expect("folders poisoned");
+        state.lingering.insert(folder.to_owned());
+    }
+
+    /// Whether somebody waits for `folder` who cuts that last question short.
+    pub(super) fn gives_way(&self, folder: &Path) -> bool {
+        let state = self.state.lock().expect("folders poisoned");
+        state.stopping || state.wanted.contains(folder)
     }
 
     /// The client in `folder` was given up. Who waits for its end hears so at once.
@@ -140,9 +177,19 @@ pub(super) struct Output {
     pub(super) bytes: Vec<u8>,
 }
 
+/// The part of an output with which a client that was to be asked more proved the sign-in.
+/// Nothing the client says or does after it takes that back.
+#[derive(Clone, Copy)]
+pub(super) struct Proof {
+    /// How much of the output that was.
+    pub(super) length: usize,
+    /// The time of the numbers in it.
+    pub(super) given: i64,
+}
+
 pub(super) enum Run {
     /// The client has ended, or could not start. The turn goes on.
-    Ended(Option<Output>, Turn),
+    Ended(Option<Output>, Option<Proof>, Turn),
     /// The client has answered, with numbers of that time if it is known. It runs on with its input
     /// open and keeps the folder until it ends.
     Held(Output, Option<i64>),
@@ -156,25 +203,51 @@ pub(super) enum After {
     Leaves,
     /// One can be. The time is that of the numbers, if it is known.
     CanRenew(Option<i64>),
+    /// The service gave the numbers, of this time, to this very question: the sign-in is good, and
+    /// the client may be asked one more thing before it leaves.
+    Proved(i64),
 }
 
 /// Reads the output so far. `None`: another look can tell more, unless it is told that this is the
 /// last one, or there is no answer yet.
 pub(super) type Look = Box<dyn Fn(&[u8], bool) -> Option<After> + Send>;
 
+/// What a client is given on its input.
+pub(super) struct Input {
+    /// The first line, written at its start.
+    pub(super) frame: &'static [u8],
+    /// Reads the answer to it.
+    pub(super) look: Look,
+    /// One more line for a client whose answer is `After::Proved`.
+    pub(super) follow: Option<FollowUp>,
+}
+
+pub(super) struct FollowUp {
+    pub(super) frame: &'static [u8],
+    /// Whether the output holds the answer to `frame`.
+    pub(super) answered: fn(&[u8]) -> bool,
+    /// How long after the first answer the line is written.
+    pub(super) after: Duration,
+    /// How long its answer is waited for. After it the input is closed whatever came.
+    pub(super) bound: Duration,
+    /// Whether the caller gets the first answer at once, as `Run::Held`, and the rest only `late`.
+    /// One whose deadline is near gets it at once either way.
+    pub(super) early: bool,
+}
+
 /// Runs a client in the folder of `turn` and waits for it until `until`. What it says later goes
 /// to `late`, while the folder is still taken.
 pub(super) fn run(
     platform: &Platform,
     spec: &LaunchSpec,
-    input: Option<(&'static [u8], Look)>,
+    input: Option<Input>,
     max_bytes: usize,
     turn: Turn,
     until: Instant,
-    late: impl FnOnce(Output) + Send + 'static,
+    late: impl FnOnce((Output, Option<Proof>)) + Send + 'static,
 ) -> Run {
     let Ok(spec) = crate::clients::start::expand(platform, spec) else {
-        return Run::Ended(None, turn);
+        return Run::Ended(None, None, turn);
     };
     // The turn can be older than a stop, which starts no client.
     if turn.folders.stops() {
@@ -194,12 +267,35 @@ pub(super) fn run(
                 let code = Some(0);
                 let _ = tx.send(Run::Held(Output { code, bytes }, given));
             };
-            let stops = || turn.folders.stops();
-            let output = to_its_end(&*processes, &trace, &spec, input, max_bytes, held, stops);
-            let ended = tx.send(Run::Ended(output, turn));
-            if let Err(mpsc::SendError(Run::Ended(output, turn))) = ended {
+            let lingers = |bytes, more: &FollowUp, given| {
+                turn.folders.linger(&turn.folder);
+                // A caller whose deadline the second question would pass has the first
+                // answer now, so it cannot lose what it was told in time.
+                if more.early || Instant::now() + more.after + more.bound + LEAVES >= until {
+                    let code = Some(0);
+                    let _ = tx.send(Run::Held(Output { code, bytes }, Some(given)));
+                }
+            };
+            let heard = Heeds {
+                held,
+                lingers,
+                gives_way: || turn.folders.gives_way(&turn.folder),
+                stops: || turn.folders.stops(),
+            };
+            let mut proof = None;
+            let output = to_its_end(
+                &*processes,
+                &trace,
+                &spec,
+                input,
+                max_bytes,
+                heard,
+                &mut proof,
+            );
+            let ended = tx.send(Run::Ended(output, proof, turn));
+            if let Err(mpsc::SendError(Run::Ended(output, proof, turn))) = ended {
                 if let Some(output) = output {
-                    late(output);
+                    late((output, proof));
                 }
                 drop(turn);
             }
@@ -219,14 +315,27 @@ pub(super) fn run(
     }
 }
 
+/// What a running client tells the folders, and hears from them.
+struct Heeds<H, L, G, S> {
+    held: H,
+    lingers: L,
+    gives_way: G,
+    stops: S,
+}
+
 fn to_its_end(
     processes: &dyn ProcessSupervisor,
     trace: &Trace,
     spec: &LaunchSpec,
-    input: Option<(&[u8], Look)>,
+    input: Option<Input>,
     max_bytes: usize,
-    held: impl Fn(Vec<u8>, Option<i64>),
-    stops: impl Fn() -> bool,
+    heeds: Heeds<
+        impl Fn(Vec<u8>, Option<i64>),
+        impl Fn(Vec<u8>, &FollowUp, i64),
+        impl Fn() -> bool,
+        impl Fn() -> bool,
+    >,
+    proof: &mut Option<Proof>,
 ) -> Option<Output> {
     let mut child = processes
         .spawn_piped(
@@ -240,8 +349,8 @@ fn to_its_end(
         .ok()?;
     // One small frame.
     let mut open = input.and_then(|input| Some((child.stdin.take()?, input)));
-    let sent = open.as_mut().is_none_or(|(pipe, (frame, _))| {
-        Write::write_all(pipe, frame)
+    let sent = open.as_mut().is_none_or(|(pipe, input)| {
+        Write::write_all(pipe, input.frame)
             .and_then(|()| Write::flush(pipe))
             .is_ok()
     });
@@ -256,15 +365,28 @@ fn to_its_end(
     let mut told = false;
     let (mut said, mut answered, mut spoke) = (Vec::<u8>::new(), false, Instant::now());
     let mut closes = spoke + ENDLESS;
+    // When the follow-up is due, and whether it has been written.
+    let mut following = None::<(Instant, bool)>;
     let status = loop {
         // The closed input lets the client end by itself, also in the middle of a renewal. One that
         // has ended by itself a look after its answer is not held.
-        if let Some((_, (_, look))) = &open {
-            let last = spoke.elapsed() >= SAVES || stops();
-            match (!answered).then(|| look(&said, last)).flatten() {
+        if let Some((_, input)) = &open {
+            let last = spoke.elapsed() >= SAVES || (heeds.stops)();
+            match (!answered).then(|| (input.look)(&said, last)).flatten() {
                 Some(After::CanRenew(given)) => {
                     (answered, closes) = (true, spoke + HOLD);
-                    held(said.clone(), given);
+                    (heeds.held)(said.clone(), given);
+                }
+                Some(After::Proved(given)) if input.follow.is_some() && !(heeds.gives_way)() => {
+                    answered = true;
+                    if let Some(more) = &input.follow {
+                        let due = Instant::now() + more.after;
+                        (following, closes) = (Some((due, false)), due + more.bound);
+                        let length = said.iter().rposition(|byte| *byte == b'\n');
+                        let length = length.map_or(0, |end| end + 1);
+                        *proof = Some(Proof { length, given });
+                        (heeds.lingers)(said[..length].to_vec(), more, given);
+                    }
                 }
                 None if said.len() <= max_bytes && Instant::now() < closes => {}
                 _ => open = None,
@@ -273,6 +395,24 @@ fn to_its_end(
                 said.extend(more);
                 spoke = Instant::now();
             }
+        }
+        let mut done = false;
+        if let (Some((pipe, input)), Some((due, written))) = (&mut open, &mut following)
+            && let Some(more) = &input.follow
+        {
+            if (heeds.gives_way)() {
+                done = true;
+            } else if !*written && Instant::now() >= *due {
+                *written = true;
+                done = Write::write_all(pipe, more.frame)
+                    .and_then(|()| Write::flush(pipe))
+                    .is_err();
+            } else if *written {
+                done = (more.answered)(&said);
+            }
+        }
+        if done {
+            open = None;
         }
         match child.tree.wait(if open.is_some() { LOOK } else { ENDLESS }) {
             Ok(Some(status)) => break status,
@@ -300,6 +440,8 @@ fn to_its_end(
         ExitStatus::WindowsCode { code } => Some(code),
         _ => None,
     };
+    // A client that fails on the second question has still answered the first.
+    let code = if proof.is_some() { Some(0) } else { code };
     Some(Output {
         code: code.filter(|_| sent && complete),
         bytes,

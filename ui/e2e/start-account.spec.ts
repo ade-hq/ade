@@ -373,6 +373,8 @@ function bridge(setup: Setup) {
             : {},
         );
       }
+      // An open form refreshes a stale list by itself and gets the same list here.
+      case "account.model_options_refresh":
       case "account.model_options": {
         // Only the list of the account asked for, and only as its own client.
         const { account_id, client } = args as Args<"account.model_options">;
@@ -1904,7 +1906,7 @@ async function openPlanForm(
   kind: "new role" | "project agent",
   language: Language,
   scene: Pick<Setup, "previews" | "refusals" | "naming" | "secondPlanRead"> &
-    Pick<Setup, "byClient" | "past" | "planOf" | "planStays"> & {
+    Pick<Setup, "byClient" | "past" | "planOf" | "planStays" | "models"> & {
       /** An account beside the ones that every such form has. */
       also?: Common_Account;
     },
@@ -1919,8 +1921,8 @@ async function openPlanForm(
     language,
     width,
     {
-      ...setup,
       models,
+      ...setup,
       accounts: [own, planned, chosen, claude, ...(also ? [also] : [])],
       ...(single
         ? {
@@ -5393,3 +5395,199 @@ test.describe("another client in a replacement", () => {
     expect(await view.changed()).toEqual([]);
   });
 });
+
+/** The names of Claude Code's documentation, with something to refresh or nothing. */
+const documented = (refreshable: boolean): Result<"account.model_options"> => ({
+  default_model: null,
+  models: ["opus", "sonnet", "haiku", "fable"].map((id) => ({
+    id,
+    output_micros_per_mtok: null,
+    efforts: null,
+  })),
+  efforts: [],
+  catalog: {
+    account_id: claude.id,
+    account_kind: "subscription",
+    source: "documented",
+    fetched_at: null,
+    stale_at: null,
+    published_on: null,
+    refreshable,
+    status: refreshable ? "stale" : "ready",
+    error: null,
+  },
+});
+
+/** The options of an open list that stand whole on the screen. */
+function wholeRows(box: Element): number {
+  const shown = box.getBoundingClientRect();
+  const bottom = Math.min(shown.bottom, window.innerHeight);
+  return [...box.querySelectorAll('[role="option"]')].filter((row) => {
+    const place = row.getBoundingClientRect();
+    return place.top >= shown.top && place.bottom <= bottom;
+  }).length;
+}
+
+/** The model list of a new role's form, open in the smallest window or on a phone. */
+async function openSmallList(
+  page: Page,
+  language: Language,
+  options: Result<"account.model_options">,
+  width: 800 | 390 = 800,
+) {
+  const form = await openPlanForm(
+    page,
+    "new role",
+    language,
+    {
+      previews: { new: claudeByPlan, resume: claudeByPlan },
+      models: { ...models, [claude.id]: options },
+    },
+    width,
+  );
+  await page.setViewportSize({ width, height: width === 800 ? 600 : 844 });
+  // The plan's own item names the account too and stands above it.
+  await form.account.click();
+  await page.getByRole("option", { name: claude.label }).last().click();
+  await expect(form.model).toBeEnabled();
+  await form.model.click();
+  const list = page.getByRole("listbox", {
+    name: catalogs[language].modelPicker.model,
+    exact: true,
+  });
+  await expect(list).toBeVisible();
+  return list;
+}
+
+/**
+ * Presses «Обновить», which brings nothing, and says how far the button went
+ * when the sentence came. The sentence is whole and said once.
+ */
+async function refused(page: Page, language: Language) {
+  const words = catalogs[language].modelPicker;
+  const refresh = page.getByRole("button", {
+    name: words.refresh,
+    exact: true,
+  });
+  await expect(refresh).toBeInViewport({ ratio: 1 });
+  const failed = page.locator(".model-catalog-unrefreshed[data-said]");
+  // The refresh on opening says nothing on the screen.
+  await expect(failed).toHaveCount(0);
+  const before = (await refresh.boundingBox())!;
+  await refresh.click();
+  await expect(failed).toHaveText(words.refreshFailed);
+  await expect(failed).toBeInViewport({ ratio: 1 });
+  expect(
+    await failed.evaluate(
+      (line) =>
+        line.scrollWidth <= line.clientWidth &&
+        line.scrollHeight <= line.clientHeight,
+    ),
+    "the sentence is not cut",
+  ).toBe(true);
+  await expect(page.getByText(words.refreshFailed)).toHaveCount(1);
+  const after = (await refresh.boundingBox())!;
+  return Math.hypot(after.x - before.x, after.y - before.y);
+}
+
+for (const language of ["ru", "en"] as const)
+  for (const refreshable of [true, false])
+    test(`At the smallest window three models stand whole under the documented names, ${refreshable ? "with" : "without"} a refresh, ${language}`, async ({
+      page,
+    }) => {
+      const words = catalogs[language].modelPicker;
+      const list = await openSmallList(page, language, documented(refreshable));
+      await expect
+        .poll(() => list.evaluate(wholeRows))
+        .toBeGreaterThanOrEqual(3);
+      // The sentence scrolls with the list; the button stays under it.
+      await expect(list.getByText(words.documented)).toBeAttached();
+      const refresh = page.getByRole("button", {
+        name: words.refresh,
+        exact: true,
+      });
+      if (refreshable) await expect(refresh).toBeInViewport({ ratio: 1 });
+      else await expect(refresh).toHaveCount(0);
+      await list.evaluate((box) => (box.scrollTop = box.scrollHeight));
+      await expect(list.getByText(words.documented)).toBeInViewport({
+        ratio: 1,
+      });
+    });
+
+/** A list that Claude Code gave `age` milliseconds ago, whose default row takes two lines. */
+const kept = (age: number): Result<"account.model_options"> => ({
+  ...documented(true),
+  default_model: "claude-opus-5-6",
+  models: (
+    [
+      ["opus", "claude-opus-5-6"],
+      ["sonnet", "claude-sonnet-5-6"],
+      ["haiku", "claude-haiku-5-5"],
+      ["fable", "claude-fable-5-2"],
+    ] as const
+  ).map(([id, resolved_id]) => ({
+    id,
+    resolved_id,
+    output_micros_per_mtok: null,
+    efforts: null,
+  })),
+  catalog: {
+    ...documented(true).catalog!,
+    source: "vendor_client",
+    fetched_at: new Date(Date.now() - age).toISOString(),
+  },
+});
+
+const HELD = [
+  ["the documented names", () => documented(true)],
+  ["a list read today", () => kept(60_000)],
+  ["a list read on another day", () => kept(30 * 3_600_000)],
+] as const;
+
+for (const language of ["ru", "en"] as const)
+  for (const [held, options] of HELD)
+    for (const width of [800, 390] as const)
+      test(`A refused refresh is said beside the button, which stays, over ${held} at ${width}, ${language}`, async ({
+        page,
+      }) => {
+        const list = await openSmallList(page, language, options(), width);
+        await expect
+          .poll(() => list.evaluate(wholeRows))
+          .toBeGreaterThanOrEqual(3);
+        expect(await refused(page, language), "in the open menu").toBeLessThan(
+          1,
+        );
+        await expect
+          .poll(() => list.evaluate(wholeRows))
+          .toBeGreaterThanOrEqual(3);
+        await page.keyboard.press("Escape");
+        await expect(list).toBeHidden();
+        await expect(
+          page.locator(".model-catalog-unrefreshed[data-said]"),
+        ).toBeVisible();
+      });
+
+for (const language of ["ru", "en"] as const)
+  for (const [held, options] of HELD)
+    for (const width of [800, 390] as const)
+      test(`A refused refresh under the closed field leaves its button in place, over ${held} at ${width}, ${language}`, async ({
+        page,
+      }) => {
+        const list = await openSmallList(page, language, options(), width);
+        await expect(
+          page.getByRole("button", {
+            name: catalogs[language].modelPicker.refresh,
+            exact: true,
+          }),
+        ).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(list).toBeHidden();
+        // Room below the button for what comes under it.
+        await page
+          .getByRole("button", {
+            name: catalogs[language].modelPicker.refresh,
+            exact: true,
+          })
+          .evaluate((button) => button.scrollIntoView({ block: "center" }));
+        expect(await refused(page, language)).toBeLessThan(1);
+      });

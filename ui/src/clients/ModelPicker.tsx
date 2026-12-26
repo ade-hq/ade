@@ -9,6 +9,7 @@ import type { ClientId } from "../team/team-source";
 import type { Common_account_model_options_result } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
 import { strings } from "../strings";
+import { defaultName, entryName, modelEntry } from "./model-entry";
 import { modelName } from "./model-name";
 import type { Hold } from "../shell/press";
 import { createModelOptions, heldModelOptions } from "./model-options";
@@ -120,8 +121,10 @@ export function ModelPicker(props: {
   const catalogLabel = () => {
     const list = catalog();
     if (!list) return props.live?.unavailable() ? text.unavailable : "";
+    if (list.set_by_organization) return text.organization;
     const from = source();
     if (!from) return text.unavailable;
+    if (from === "documented") return text.documented;
     if (from === "configured") return text.configured;
     if (list.fetched_at) return text.listAsOf(catalogTime(list.fetched_at));
     if (from === "vendor_cache") return text.cached;
@@ -134,12 +137,20 @@ export function ModelPicker(props: {
   const footer = () => (
     <div class="model-catalog-footer">
       <div class="model-catalog-status">
-        <span role="status">
+        <span
+          role="status"
+          class={
+            source() === "documented" ? "model-catalog-documented" : undefined
+          }
+        >
           <span>{catalogLabel()}</span>
-          <Show when={!source() && catalogLabel()}>{`. ${text.fallback}`}</Show>
+          <Show
+            when={
+              !source() && catalogLabel() && !catalog()?.set_by_organization
+            }
+          >{`. ${text.fallback}`}</Show>
         </span>
         <Show when={canRefresh() || refreshKept()}>
-          <span aria-hidden="true">·</span>
           <button
             type="button"
             class="model-catalog-refresh"
@@ -157,6 +168,15 @@ export function ModelPicker(props: {
             {props.live?.refreshing() ? text.refreshing : text.refresh}
           </button>
         </Show>
+        {/* Beside the button, which is tall enough for its two lines, so a
+            low window loses no row of the list to it. */}
+        <span
+          role="status"
+          class="model-catalog-unrefreshed"
+          data-said={props.live?.unrefreshed() ? "" : undefined}
+        >
+          {props.live?.unrefreshed() ? text.refreshFailed : ""}
+        </span>
       </div>
       <div role="status">
         <Show when={source() && catalog()?.status === "offline"}>
@@ -170,14 +190,19 @@ export function ModelPicker(props: {
         >
           <div>{text.tryLater}</div>
         </Show>
-        <span class="visually-hidden">{refreshNotice()}</span>
+        {/* The sentence beside the button says it where it stands, so it is
+            said once. */}
+        <span class="visually-hidden">
+          {props.live?.unrefreshed() ? "" : refreshNotice()}
+        </span>
       </div>
     </div>
   );
+  const entryOf = (model: string | null | undefined) =>
+    modelEntry(models(), model);
+  const defaultEntry = () => entryOf(defaultModel());
   const defaultPrice = createMemo(
-    () =>
-      models().find((model) => model.id === defaultModel())
-        ?.output_micros_per_mtok ?? null,
+    () => defaultEntry()?.output_micros_per_mtok ?? null,
   );
   const priceHint = (id: string, price: number | null) => {
     const baseline = defaultPrice();
@@ -186,8 +211,8 @@ export function ModelPicker(props: {
     if (kind === "api_key" || kind === "prepaid") {
       return text.outputRate(price / 1_000_000);
     }
-    if (kind !== "subscription" || id === defaultModel() || baseline === null)
-      return;
+    if (kind !== "subscription" || baseline === null) return;
+    if (id === defaultModel() || id === defaultEntry()?.id) return;
     if (price === baseline) return text.samePrice;
     if (price === 0) return text.free;
     if (baseline === 0) return text.paid;
@@ -198,10 +223,9 @@ export function ModelPicker(props: {
   const selection = () =>
     editing() ? other : chosen() ? listed(chosen()) : "";
   const efforts = () => {
-    if (props.live && (chosen() || editing()) && !current()) return [];
-    const selected = chosen() || defaultModel();
+    if (props.live && (chosen() || editing()) && !entryOf(chosen())) return [];
     return (
-      models().find((item) => item.id === selected)?.efforts ??
+      entryOf(chosen() || defaultModel())?.efforts ??
       sourcedOptions()?.efforts ??
       []
     );
@@ -242,7 +266,9 @@ export function ModelPicker(props: {
     props.planned || props.plan ? undefined : defaultModel();
   const defaultLabel = () => {
     const model = namedDefault();
-    return model ? text.namedDefault(modelName(model)) : text.default;
+    return model
+      ? text.namedDefault(defaultName(models(), model))
+      : text.default;
   };
   const identifier = (describedBy?: string) => (
     <input
@@ -276,6 +302,11 @@ export function ModelPicker(props: {
       <div class="single-agent-field">
         <label for={modelId}>{text.model}</label>
         <Dropdown
+          class={
+            selection() === "" && namedDefault()
+              ? "model-default-named"
+              : undefined
+          }
           id={modelId}
           label={text.model}
           describedBy={
@@ -299,6 +330,16 @@ export function ModelPicker(props: {
                 )
               : undefined
           }
+          // Fixed under the open list, this long sentence leaves a low window
+          // one row of names. The footer keeps it for the closed field and
+          // for a screen reader.
+          tail={() => (
+            <Show when={source() === "documented" && !props.planned}>
+              <p class="model-catalog-tail" aria-hidden="true">
+                {text.documented}
+              </p>
+            </Show>
+          )}
           anchored={props.anchored}
           value={selection()}
           options={[
@@ -312,7 +353,7 @@ export function ModelPicker(props: {
             },
             ...models().map((model) => ({
               value: listed(model.id),
-              label: model.display_name ?? modelName(model.id),
+              label: entryName(model),
               hint: priceHint(model.id, model.output_micros_per_mtok),
               description: model.id,
             })),
@@ -321,10 +362,16 @@ export function ModelPicker(props: {
                   {
                     value: listed(chosen()),
                     label: modelName(chosen()),
-                    // Without a list there is nothing to miss it in.
-                    hint: source() ? text.notListed : undefined,
+                    // Without a list, or with names alone, there is nothing to
+                    // miss it in.
+                    hint:
+                      source() &&
+                      source() !== "documented" &&
+                      !entryOf(chosen())
+                        ? text.notListed
+                        : undefined,
                     description: chosen(),
-                    disabled: true,
+                    disabled: !entryOf(chosen()),
                   },
                 ]
               : []),

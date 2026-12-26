@@ -916,6 +916,8 @@ impl Service {
             ],
         )?;
         self.accounts.model_catalogs.remove(id);
+        let paths = self.platform.paths.as_ref();
+        self.accounts.model_catalogs.lists.remove(paths, id);
         self.accounts
             .observed
             .lock()

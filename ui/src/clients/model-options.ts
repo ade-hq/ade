@@ -31,6 +31,8 @@ type PickerView = {
   failed?: boolean;
   refreshing?: boolean;
   notice?: "tryLater" | "refreshed" | "refreshFailed";
+  /** A press on «Обновить» brought nothing, which the form says in words. */
+  unrefreshed?: boolean;
 };
 
 // Share only live work for identical requests on the same actions object
@@ -84,14 +86,21 @@ function catalogueSnapshot(options: Options): string {
   ]);
 }
 
-function transientRefreshFailure(error: unknown): boolean {
+// A sign-out and a policy of an organisation have words of their own.
+function saidOtherwise(options: Options): boolean {
+  const list = options.catalog;
   return (
-    notConnected(error) ||
-    (error instanceof CoreError &&
-      (error.code === "too_many_requests" ||
-        error.code === "not_ready" ||
-        error.code === "timeout"))
+    !!list?.set_by_organization ||
+    list?.error === "auth_required" ||
+    list?.error === "access_denied"
   );
+}
+
+// The footer says then that there is no network, in the place of a refusal and
+// never beside it.
+function saysNoNetwork(options: Options | undefined): boolean {
+  const list = options?.catalog;
+  return list?.status === "offline" && list.source !== "ade_builtin";
 }
 
 function resolutionKey(actions: CatalogueActions, scope: Scope): string {
@@ -206,10 +215,17 @@ export function createModelOptions(
     let lost = false;
     let state: PickerView = {};
 
+    // A failed press, by the time of the list that stayed. It is said until
+    // the next press, a refresh that succeeds or a list read after it.
+    let failedPress: { listAt: string | null | undefined } | undefined;
+
     // Request decisions must see transitions before Solid commits the view.
     const publish = (next: PickerView) => {
+      const listAt = next.options?.catalog?.fetched_at;
+      if (next.options && listAt !== failedPress?.listAt)
+        failedPress = undefined;
       state = next;
-      setView({ ...state, selection: selected });
+      setView({ ...state, unrefreshed: !!failedPress, selection: selected });
     };
     const current = () => mounted && untrack(selection) === selected;
     const visible = () => globalThis.document?.visibilityState !== "hidden";
@@ -225,7 +241,9 @@ export function createModelOptions(
         source === "vendor_cache" ||
         source === "vendor_api" ||
         source === "configured" ||
-        (codex && source === "vendor_client");
+        // A list can come a few seconds after the first answer.
+        source === "vendor_client" ||
+        source === "documented";
       const recoverable =
         source === null &&
         (refreshable ||
@@ -282,6 +300,7 @@ export function createModelOptions(
       autoRefresh = false;
       readQueued = false;
       const previous = state.options;
+      if (mode === "force") failedPress = undefined;
       publish({ options: previous, refreshing: true });
       try {
         pending = request(
@@ -306,10 +325,23 @@ export function createModelOptions(
               : result.catalog?.status === "offline"
                 ? undefined
                 : "refreshFailed";
+        if (notice === "refreshed") failedPress = undefined;
+        else if (
+          mode === "force" &&
+          notice === "refreshFailed" &&
+          !saidOtherwise(result)
+        )
+          failedPress = { listAt: result.catalog?.fetched_at };
         publish({ options: result, notice });
       } catch (error) {
         if (!current()) return;
-        const options = transientRefreshFailure(error) ? previous : undefined;
+        // A program that fails to answer changes nothing seen, so a refused
+        // refresh keeps the list. Revoked access does not.
+        const revoked =
+          error instanceof CoreError && error.code === "capability_revoked";
+        const options = revoked ? undefined : previous;
+        if (mode === "force" && !revoked)
+          failedPress = { listAt: previous?.catalog?.fetched_at };
         publish({
           options,
           failed: !options,
@@ -426,7 +458,16 @@ export function createModelOptions(
     options: () => currentView()?.options,
     unavailable: () => currentView()?.failed ?? false,
     refreshing: () => currentView()?.refreshing ?? false,
-    refreshNotice: () => currentView()?.notice,
+    refreshNotice: () => {
+      const view = currentView();
+      return view?.notice === "refreshFailed" && saysNoNetwork(view.options)
+        ? undefined
+        : view?.notice;
+    },
+    unrefreshed: () => {
+      const view = currentView();
+      return !!view?.unrefreshed && !saysNoNetwork(view.options);
+    },
     // Pick rules use a one-shot open read with their existing dropdown.
     open: () => picker?.open(),
     setOpen: (menu: Menu, open: boolean) => {
@@ -448,6 +489,9 @@ export function heldModelOptions(
     ...live,
     options: hold(live.options),
     unavailable: hold(live.unavailable),
+    // A line that appears must not move what is under a press.
+    refreshNotice: hold(live.refreshNotice),
+    unrefreshed: hold(live.unrefreshed),
     hold,
   };
 }

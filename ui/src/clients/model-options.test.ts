@@ -227,7 +227,13 @@ test("coalesces reads and refreshes within one subscription and request scope", 
   }
 });
 
-test.each(["configured", "vendor_api", "vendor_cache"] as const)(
+test.each([
+  "configured",
+  "vendor_api",
+  "vendor_cache",
+  "vendor_client",
+  "documented",
+] as const)(
   "only the visible Model menu polls %s and never refreshes from a tick",
   async (source) => {
     vi.useFakeTimers();
@@ -445,6 +451,210 @@ test("a transient refresh refusal leaves a retryable snapshot but revocation dro
     dispose();
   }
 });
+
+test.each([
+  ["claude_code", "documented"],
+  ["claude_code", "vendor_client"],
+  ["codex", "vendor_cache"],
+] as const)(
+  "a refused refresh of a %s list from %s leaves it standing, unless access is revoked",
+  async (client, source) => {
+    const fake = fixture();
+    const { picker, dispose } = fake.mount({ ...scope, client });
+    try {
+      flush();
+      const known = result("a", "same-model");
+      known.catalog.account_kind = "subscription";
+      known.catalog.source = source;
+      known.catalog.status = "stale";
+      fake.reads[0]!.resolve(known);
+      await settle();
+
+      const codes = ["timeout", "too_many_requests", "internal"] as const;
+      for (const [at, code] of codes.entries()) {
+        picker.refresh();
+        fake.refreshes[at]!.reject(refusal(code, false));
+        await settle();
+        expect(picker.options(), code).toBe(known);
+        expect(picker.unavailable(), code).toBe(false);
+        expect(picker.refreshNotice(), code).toBe("refreshFailed");
+      }
+
+      picker.refresh();
+      fake.refreshes[codes.length]!.reject(
+        refusal("capability_revoked", false),
+      );
+      await settle();
+      expect(picker.options()).toBeUndefined();
+      expect(picker.unavailable()).toBe(true);
+    } finally {
+      dispose();
+    }
+  },
+);
+
+/** A kept list of Claude Code that is old, on a picker whose first read it was. */
+async function keptList(fetched: string | null = time) {
+  vi.useFakeTimers();
+  const fake = fixture();
+  const { picker, dispose } = fake.mount();
+  flush();
+  const known = result("a", "opus");
+  known.catalog.account_kind = "subscription";
+  known.catalog.source = fetched ? "vendor_client" : "documented";
+  known.catalog.fetched_at = fetched;
+  known.catalog.status = "stale";
+  fake.reads[0]!.resolve(known);
+  await settle();
+  const copy = (patch: Partial<NonNullable<Refreshed["catalog"]>> = {}) => ({
+    ...known,
+    catalog: { ...known.catalog, ...patch },
+  });
+  const answer = async (reply: Refreshed) => {
+    fake.refreshes.at(-1)!.resolve(reply);
+    await settle();
+  };
+  const refuse = async () => {
+    fake.refreshes.at(-1)!.reject(refusal("internal", false));
+    await settle();
+  };
+  const end = () => {
+    dispose();
+    vi.useRealTimers();
+  };
+  return { fake, picker, copy, answer, refuse, end };
+}
+
+test("a pressed refresh that fails is said until the next press or a refresh that succeeds", async () => {
+  const { picker, copy, answer, refuse, end } = await keptList();
+  try {
+    expect(picker.unrefreshed()).toBe(false);
+    picker.refresh();
+    await refuse();
+    expect(picker.unrefreshed(), "refused").toBe(true);
+    picker.refresh();
+    flush();
+    expect(picker.unrefreshed(), "pressed again").toBe(false);
+    await answer(copy());
+    expect(picker.unrefreshed(), "an old list came back").toBe(true);
+    picker.refresh();
+    await answer(copy({ status: "ready" }));
+    expect(picker.unrefreshed()).toBe(false);
+  } finally {
+    end();
+  }
+});
+
+test("a refresh on opening that fails says nothing, and leaves what a press said", async () => {
+  const { fake, picker, copy, answer, refuse, end } = await keptList();
+  const reopen = async () => {
+    picker.setOpen("model", false);
+    picker.setOpen("model", true);
+    fake.reads.at(-1)!.resolve(copy());
+    await settle();
+  };
+  try {
+    await reopen();
+    await refuse();
+    expect(picker.unrefreshed()).toBe(false);
+    expect(picker.refreshNotice()).toBe("refreshFailed");
+    picker.refresh();
+    await refuse();
+    await reopen();
+    await refuse();
+    expect(picker.unrefreshed()).toBe(true);
+    await reopen();
+    await answer(copy({ status: "ready" }));
+    expect(picker.unrefreshed()).toBe(false);
+  } finally {
+    end();
+  }
+});
+
+test("a pressed refresh that fails after the menu closed is still said", async () => {
+  const { fake, picker, copy, answer, refuse, end } = await keptList();
+  try {
+    picker.setOpen("model", true);
+    fake.reads.at(-1)!.resolve(copy());
+    await settle();
+    await answer(copy());
+    picker.refresh();
+    picker.setOpen("model", false);
+    await refuse();
+    expect(picker.unrefreshed()).toBe(true);
+  } finally {
+    end();
+  }
+});
+
+test("a list that says there is no network says no refusal beside it", async () => {
+  const { picker, copy, answer, refuse, end } = await keptList();
+  try {
+    picker.refresh();
+    await answer(copy({ status: "offline", error: "offline" }));
+    picker.refresh();
+    await refuse();
+    expect(picker.unrefreshed()).toBe(false);
+    expect(picker.refreshNotice()).toBeUndefined();
+  } finally {
+    end();
+  }
+});
+
+test("a refusal gives way when a read of the same list says there is no network", async () => {
+  const { fake, picker, copy, refuse, end } = await keptList();
+  try {
+    picker.refresh();
+    await refuse();
+    expect(picker.unrefreshed()).toBe(true);
+    picker.open();
+    fake.reads.at(-1)!.resolve(copy({ status: "offline", error: "offline" }));
+    await settle();
+    expect(picker.unrefreshed()).toBe(false);
+    expect(picker.refreshNotice()).toBeUndefined();
+  } finally {
+    end();
+  }
+});
+
+test("with nothing kept a failed press is said until a list comes", async () => {
+  const { fake, picker, copy, answer, end } = await keptList(null);
+  const read = async (reply: Options) => {
+    picker.open();
+    fake.reads.at(-1)!.resolve(reply);
+    await settle();
+  };
+  try {
+    picker.refresh();
+    await answer(copy({ error: "source_failed" }));
+    expect(picker.unrefreshed()).toBe(true);
+    await read(copy({ status: "ready" }));
+    expect(picker.unrefreshed(), "the same names").toBe(true);
+    await read(
+      copy({ source: "vendor_client", fetched_at: time, status: "ready" }),
+    );
+    expect(picker.unrefreshed()).toBe(false);
+  } finally {
+    end();
+  }
+});
+
+test.each([
+  ["a sign-out", { error: "auth_required", status: "unavailable" }],
+  ["a policy", { set_by_organization: true, status: "unavailable" }],
+] as const)(
+  "%s in answer to a press has words of its own",
+  async (_, patch) => {
+    const { picker, copy, answer, end } = await keptList();
+    try {
+      picker.refresh();
+      await answer(copy(patch));
+      expect(picker.unrefreshed()).toBe(false);
+    } finally {
+      end();
+    }
+  },
+);
 
 test("opening Model during refresh cannot retry it and an unchanged poll keeps the throttle notice", async () => {
   vi.useFakeTimers();

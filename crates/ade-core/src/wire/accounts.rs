@@ -887,6 +887,9 @@ pub struct AccountModelOption {
     pub efforts: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+    /// The model behind `id`, where that is a name for the newest one of a family.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -908,7 +911,8 @@ wire_enum!(ModelCatalogSource {
     VendorClient,
     VendorCache,
     Configured,
-    AdeBuiltin
+    AdeBuiltin,
+    Documented
 });
 wire_enum!(ModelCatalogStatus {
     Ready,
@@ -943,6 +947,8 @@ pub struct ModelCatalog {
     pub refreshable: bool,
     pub status: ModelCatalogStatus,
     pub error: Option<ModelCatalogError>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub set_by_organization: bool,
 }
 
 args!(ModelOptionsArgs { client: AccountClient } optional {

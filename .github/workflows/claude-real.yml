@@ -18,6 +18,7 @@ on:
     branches: ["real/**"]
     paths:
       - crates/ade-core/src/accounts/claude_question.rs
+      - crates/ade-core/src/accounts/model_catalog/claude_list.rs
       - crates/ade-core/src/accounts/claude_usage.rs
       - crates/ade-core/src/accounts/sign_in.rs
       - crates/ade-core/src/accounts/whole_run.rs
@@ -53,11 +54,11 @@ jobs:
           - version: "2.1.357"
             sha256: 13a0a73b1ffac5dd027d6ae91715fe2d23f5c64d6a48ddf70b7012f9ece5dc62
             cases: --skip dialogue_
-            count: 8
+            count: 9
           - version: "2.1.358"
             sha256: b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5
             cases: --skip dialogue_
-            count: 8
+            count: 9
           # The build of the dialogue view, for its own case. It moves together with the pin in
           # crates/ade-core/runtime/claude-managed-version.txt.
           - version: "2.1.345"

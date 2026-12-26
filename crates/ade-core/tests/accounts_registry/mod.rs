@@ -29,6 +29,7 @@ use uuid::Uuid;
 use super::service_helpers::{Core, hello};
 
 mod catalogue_sources;
+mod claude_models;
 mod claude_question;
 mod failed_answers;
 mod home_moves;

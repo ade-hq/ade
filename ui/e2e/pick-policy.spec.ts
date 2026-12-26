@@ -139,7 +139,13 @@ type Setup = FixtureBuild & {
   /** Why the system does not give the file. */
   unreadable?: { path: string; reason: string };
   catalogMode?:
-    "legacy" | "bundled" | "unavailable" | "switch" | "fixed" | "passive";
+    | "legacy"
+    | "bundled"
+    | "unavailable"
+    | "organization"
+    | "switch"
+    | "fixed"
+    | "passive";
 };
 
 function bridge(setup: Setup) {
@@ -327,7 +333,9 @@ function bridge(setup: Setup) {
         const account =
           args.client === defaultAccount.client ? defaultAccount : undefined;
         const afterSwitch = account?.id === setup.accounts[1].id;
-        const unavailable = !account || setup.catalogMode === "unavailable";
+        const organization = !!account && setup.catalogMode === "organization";
+        const unavailable =
+          !account || organization || setup.catalogMode === "unavailable";
         const bundled = !!account && setup.catalogMode === "bundled";
         const result: Common_account_model_options_result = {
           default_model: null,
@@ -398,6 +406,7 @@ function bridge(setup: Setup) {
                 ? "stale"
                 : "ready",
             error: unavailable && account ? "unsupported" : null,
+            ...(organization ? { set_by_organization: true } : {}),
           };
         }
         if (setup.catalogMode === "switch" && account && ++modelReads === 2) {
@@ -1156,7 +1165,12 @@ for (const language of ["en", "ru"] as const) {
     ]);
   });
 
-  for (const catalogMode of ["legacy", "bundled", "unavailable"] as const) {
+  for (const catalogMode of [
+    "legacy",
+    "bundled",
+    "unavailable",
+    "organization",
+  ] as const) {
     test(`keeps manual rules when suggestions are ${catalogMode} in ${language}`, async ({
       page,
     }) => {
@@ -1173,8 +1187,15 @@ for (const language of ["en", "ru"] as const) {
         .locator('[data-pick-kind="standing"]')
         .getByRole("group", { name: `${text.row} 1`, exact: true });
       const model = row.getByRole("combobox", { name: text.model });
+      const organization =
+        language === "en"
+          ? "The organization sets the models for this account"
+          : "Модели этого аккаунта задаёт организация";
       await expect(
-        row.getByText(unavailableSource, { exact: true }),
+        row.getByText(
+          catalogMode === "organization" ? organization : unavailableSource,
+          { exact: true },
+        ),
       ).toBeVisible();
       const effort = row.getByRole("combobox", { name: text.effort });
       await expect(effort).toHaveText(

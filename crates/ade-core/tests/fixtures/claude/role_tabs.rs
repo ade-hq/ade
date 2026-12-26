@@ -679,14 +679,20 @@ fn model_options_follows_account_selection_without_starting_an_agent() {
     let catalog = &selected["catalog"];
     assert_eq!(catalog["account_id"], other);
     assert_eq!(catalog["account_kind"], "subscription");
-    assert_eq!(catalog["source"], Value::Null);
+    assert_eq!(catalog["source"], "documented");
     assert_eq!(catalog["published_on"], Value::Null);
-    assert_eq!(catalog["status"], "unavailable");
-    assert_eq!(catalog["error"], "unsupported");
+    assert_eq!(catalog["status"], "ready");
+    assert_eq!(catalog["error"], Value::Null);
     assert_eq!(catalog["refreshable"], false);
     assert_eq!(catalog["fetched_at"], Value::Null);
     assert_eq!(catalog["stale_at"], Value::Null);
-    assert_eq!(selected["models"], json!([]));
+    assert_eq!(
+        selected["models"],
+        json!(
+            ["opus", "sonnet", "haiku", "fable"]
+                .map(|id| json!({"id": id, "output_micros_per_mtok": null, "efforts": null}))
+        )
+    );
     assert_eq!(selected["efforts"], legacy["efforts"]);
     assert_eq!(
         ok(fixture
