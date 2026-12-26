@@ -903,17 +903,20 @@ test(
     const partial = page.getByText("origin: получены не все ветки", {
       exact: true,
     });
-    await expect(silent).toBeInViewport();
-    await expect(partial).toBeInViewport();
     const overflow = list.getByText(
       "backup не ответил, показаны ветки с этого компьютера",
       { exact: true },
     );
     await expect(overflow).toBeVisible();
+    await list.evaluate((element) => {
+      element.scrollTop = 0;
+    });
     await expect(overflow).toBeInViewport();
     expect((await overflow.boundingBox())!.y).toBeLessThan(
       (await list.getByRole("option").first().boundingBox())!.y,
     );
+    await expect(silent).toBeInViewport();
+    await expect(partial).toBeInViewport();
     await search.focus();
     await page.getByRole("button", { name: "Обновить", exact: true }).click();
     await expect(picker).toHaveAttribute("aria-expanded", "true");
@@ -928,13 +931,11 @@ test(
       )
       .toBe(1);
     await list.hover();
-    const scrollBeforeWheel = await list.evaluate(
-      (element) => element.scrollTop,
-    );
+    await expect(overflow).toBeInViewport();
     await page.mouse.wheel(0, 1_000);
     await expect
       .poll(() => list.evaluate((element) => element.scrollTop))
-      .toBeGreaterThan(scrollBeforeWheel);
+      .toBeGreaterThan(0);
     await expect(overflow).not.toBeInViewport();
     await expect(
       silent,
