@@ -248,6 +248,18 @@ export function planRefusal(
     : { cause: "other", ...until };
 }
 
+/**
+ * The account that a refused start names for the person to choose (accounts.md 3.4). Nothing is said
+ * of one that the window does not know.
+ */
+export function byHandText(
+  details: Record<string, unknown>,
+  accounts: readonly { id: string; label: string }[],
+): string | undefined {
+  const account = accounts.find(({ id }) => id === details.by_hand);
+  return account && strings.core.startByHand(account.label);
+}
+
 /** The line of a plan's refusal that no hold, overload, slowdown or chosen client explains. */
 export function planRefusalText(
   code: string,
