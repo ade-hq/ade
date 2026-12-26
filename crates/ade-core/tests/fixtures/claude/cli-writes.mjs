@@ -5,11 +5,14 @@ import { createInterface } from "node:readline";
 
 const args = process.argv.slice(2);
 if (process.env.ADE_CT5_VENDOR === "codex") {
-  if (args[0] === "--version") {
+  let commandIndex = 0;
+  while (args[commandIndex] === "-c") commandIndex += 2;
+  const command = args[commandIndex];
+  if (command === "--version") {
     console.log("codex-cli 0.175.0");
     process.exit(0);
   }
-  if (args[0] === "app-server") {
+  if (command === "app-server") {
     for await (const line of createInterface({ input: process.stdin })) {
       const { id, method } = JSON.parse(line);
       if (id === undefined) continue;
