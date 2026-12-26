@@ -499,6 +499,7 @@ impl Service {
             Some(Input {
                 frame: claude_usage::CONTROL_REQUEST,
                 look,
+                introduces: false,
                 follow: follows.then(|| claude_usage::list_follow_up(models == Models::Later)),
             }),
             claude_usage::OUTPUT_BYTES,
@@ -778,6 +779,8 @@ impl Service {
                     | UsageNoneWhy::ClaudeCaptureIncomplete
             )
         };
+        // The service has just taken the sign-in, so nothing is left to renew.
+        let proved = matches!(asked, Asked::Said(Some(Said::Fresh), _));
         let turn = match asked {
             Asked::Said(Some(Said::Nobody | Said::Refused), _) => return Ok(Live::Nobody),
             Asked::Said(Some(Said::Named | Said::Fresh), _) if start == Start::Again => {
@@ -807,6 +810,7 @@ impl Service {
             Asked::Said(..) | Asked::NoAnswer => return Ok(Live::NoAnswer),
         };
         let live = match turn.or_else(next_turn) {
+            Some(turn) if proved => live(self.claude_status_now(row, false, Some(cwd), turn)),
             Some(turn) => self.live_status(row, cwd, turn),
             None => Live::NoAnswer,
         };
@@ -817,11 +821,7 @@ impl Service {
     }
 
     fn live_status(&self, row: &AccountRecord, cwd: &Path, turn: Turn) -> Live {
-        let told = self.claude_status(row, false, Some(cwd), turn);
-        match told.filter(|answer| answer.state != SignInState::Unknown) {
-            Some(live) => Live::SignIn(live),
-            None => Live::NoAnswer,
-        }
+        live(self.claude_status(row, false, Some(cwd), turn))
     }
 
     /// Whether the stored reading shows room and is fresh enough for a move, by the time at which
@@ -849,8 +849,8 @@ impl Service {
             let named = counts && self.holds_claude(row, Duration::ZERO);
             return Ok(named.then(|| by_answer(at)));
         };
-        let turn = if signed_in {
-            turn
+        let (turn, renews) = if signed_in {
+            (turn, false)
         } else {
             let models = if self.claude_models_wanted(row) {
                 Models::Waited
@@ -859,8 +859,8 @@ impl Service {
             };
             match self.ask_claude(row, turn, Ask::Check, models)? {
                 // A person has asked, and a folder that is never asked has no other answer.
-                Asked::Unable(_, turn)
-                | Asked::Said(Some(Said::Fresh | Said::Nobody), Some(turn)) => turn,
+                Asked::Unable(_, turn) => (turn, true),
+                Asked::Said(Some(Said::Fresh | Said::Nobody), Some(turn)) => (turn, false),
                 Asked::Said(Some(Said::Refused), _) => {
                     return Ok(Some(ended(&row.account.sign_in, true, at)));
                 }
@@ -878,6 +878,17 @@ impl Service {
                 Asked::Said(..) | Asked::NoAnswer => return Ok(None),
             }
         };
-        Ok(self.claude_status(row, show_who, None, turn))
+        Ok(if renews {
+            self.claude_status(row, show_who, None, turn)
+        } else {
+            self.claude_status_now(row, show_who, None, turn)
+        })
+    }
+}
+
+fn live(told: Option<AccountSignIn>) -> Live {
+    match told.filter(|answer| answer.state != SignInState::Unknown) {
+        Some(live) => Live::SignIn(live),
+        None => Live::NoAnswer,
     }
 }
