@@ -231,14 +231,24 @@ async fn a_list_stops_an_agent_on_an_account_that_a_person_named_outside_it() {
         account.reading(&core, 20, now() + 3_600_000);
     }
     plan(&core, &project, &[(&listed, None)], &[], false);
-    let (started, launch) = core
-        .launch(&mut owner, &project, &other.id, "other", "worker")
+    let (by_person, launch) = core
+        .launch(&mut owner, &project, &other.id, "first", "worker")
         .await;
-    assert_eq!(person_choice(&core, &started), Some(other.id.clone()));
-    let mut peer = verified_claude(&core, &started["terminal"], &launch, false).await;
-    report_idle(&mut peer, &started["terminal"], &launch).await;
+    assert_eq!(person_choice(&core, &by_person), Some(other.id.clone()));
+    let mut peer = verified_claude(&core, &by_person["terminal"], &launch, false).await;
+    report_idle(&mut peer, &by_person["terminal"], &launch).await;
+    let (_, process) = core
+        .launch(&mut owner, &project, &listed.id, "pm", "pm")
+        .await;
+    let (mut pm, _) = core.capability(&process).await;
+    let (by_agent, launch) = core
+        .launch(&mut pm, &project, &other.id, "second", "worker")
+        .await;
+    let mut peer = verified_claude(&core, &by_agent["terminal"], &launch, false).await;
+    report_idle(&mut peer, &by_agent["terminal"], &launch).await;
     check_gates(&core, &project);
-    stops(&core, &started).await;
+    stops(&core, &by_person).await;
+    stops(&core, &by_agent).await;
 }
 
 /// Event: the person unticks the account that they once named for an agent.
