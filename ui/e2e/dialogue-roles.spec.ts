@@ -108,6 +108,7 @@ function team(
   worker: Partial<Common_Terminal>,
   notes: string[] = [],
   leadMail = false,
+  terminalSeat: "worker" | "lead" = "worker",
 ): Pick<ControlSetup, "roles" | "terminals"> {
   const text = labels[language];
   const source = terminals.find((item) => item.id === workerTerminal);
@@ -142,7 +143,7 @@ function team(
           ...item,
           title: text.worker,
           state: worker.state === "exited" ? "ended" : "waiting_input",
-          control: { ...item.control!, launch: null },
+          control: { ...item.control!, set: terminalSeat, launch: null },
         };
       return item;
     });
@@ -346,7 +347,13 @@ for (const language of ["ru", "en"] as const) {
           language,
           `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
           {
-            ...team(language, { unread_mail: true }, ["managed_dialogue"]),
+            ...team(
+              language,
+              { unread_mail: true },
+              ["managed_dialogue"],
+              false,
+              "lead",
+            ),
             dialogueTurn: {
               id: "01a254bc-f780-7010-8010-5eed00000001",
               state: "running",
@@ -433,7 +440,7 @@ for (const language of ["ru", "en"] as const) {
           page,
           language,
           `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
-          team(language, { ...stopped, unread_mail: true }, [], true),
+          team(language, { ...stopped, unread_mail: true }, [], true, "lead"),
         );
         await expect(
           page
@@ -484,12 +491,18 @@ for (const language of ["ru", "en"] as const) {
           page,
         }, info) => {
           const mail = { unread_mail: true, unread_mail_count: count };
-          const setup = team(language, {
-            ...stopped,
-            ...mail,
-            title: text.longWorker,
-            title_user: text.longWorker,
-          });
+          const setup = team(
+            language,
+            {
+              ...stopped,
+              ...mail,
+              title: text.longWorker,
+              title_user: text.longWorker,
+            },
+            [],
+            false,
+            "lead",
+          );
           const { agent: _agent, ...plain } = setup.terminals![0]!;
           const other: Common_Terminal = {
             ...plain,

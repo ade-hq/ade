@@ -10,16 +10,18 @@ use uuid::Uuid;
 
 use super::{TaskFault, caller_holder, chain, conflict, invalid, missing, record};
 use crate::{
+    claude::Generation,
     events::Written,
     handover::RoleMessages,
     ipc::{Caller, internal},
     notifications::Asks,
     store::{
         Millis, Store, StoreError,
-        tasks::{Inbox, NewMail, PlainNotice},
+        tasks::{Inbox, NewMail, Notice, PlainNotice},
     },
     supervisor::{Service, now, timestamp},
     wire::{
+        accounts::parse_limit_timestamp,
         agents::{AdapterHandoverUnavailable as Unavailable, AdapterRole},
         common::{AuthScheme, Principal, PrincipalKind},
         control::ControlSet,
@@ -754,6 +756,13 @@ fn dispatcher(store: &Store, caller: &Caller) -> Result<Option<(TaskHolder, Stri
     let Caller::Role { role_id, .. } = caller else {
         return Ok(None);
     };
+    Ok(work_dispatcher(store, role_id)?.map(|(holder, task, _)| (holder, task)))
+}
+
+fn work_dispatcher(
+    store: &Store,
+    role_id: &str,
+) -> Result<Option<(TaskHolder, String, String)>, TaskFault> {
     for id in store.task_open_for_role(role_id).map_err(|_| internal())? {
         let task = chain::find(store, &Caller::Owner, "mail.send", &id)?;
         let assignments = chain::assignments(store, &task)?;
@@ -762,10 +771,151 @@ fn dispatcher(store: &Store, caller: &Caller) -> Result<Option<(TaskHolder, Stri
                 && matches!(assignment.purpose, TaskPurpose::Work | TaskPurpose::Review)
                 && matches!(&assignment.holder, TaskHolder::Role { role_id: held } if held == role_id)
         }) {
-            return Ok(chain::dispatcher(&assignments, assignment).map(|holder| (holder, id)));
+            return Ok(chain::dispatcher(&assignments, assignment)
+                .map(|holder| (holder, id, assignment.id.clone())));
         }
     }
     Ok(None)
+}
+
+pub(crate) enum UnreadRecipient {
+    Owner,
+    RoleMail {
+        to: TaskHolder,
+        work: Option<(String, String)>,
+    },
+}
+
+pub(crate) fn unread_recipient(
+    store: &Store,
+    adapter: &Generation,
+    queued: &[TaskMail],
+    at: Millis,
+) -> Result<UnreadRecipient, TaskFault> {
+    // A person already told of this wait still sees it until the letter changes.
+    if let Some(told) = &adapter.turn.told_unread
+        && !told.role_mail
+        && queued
+            .first()
+            .is_some_and(|letter| letter.id == told.letter)
+    {
+        return Ok(UnreadRecipient::Owner);
+    }
+    let role_id = &adapter.binding.role_id;
+    let role = store.role(role_id).map_err(|_| internal())?;
+    let Some(role) = role.filter(|role| {
+        role.control
+            .as_ref()
+            .is_some_and(|control| matches!(control.set, ControlSet::Worker | ControlSet::Reviewer))
+    }) else {
+        return Ok(UnreadRecipient::Owner);
+    };
+
+    let reachable = |to: &TaskHolder| recipient_reachable(store, &role.project_id, to, at);
+    let (dispatcher, work) = work_dispatcher(store, role_id)?
+        .map_or((None, None), |(to, task, assignment)| {
+            (Some(to), Some((task, assignment)))
+        });
+    let to = if let Some(to) = dispatcher
+        && reachable(&to)?
+    {
+        to
+    } else {
+        let Some(pm) = crate::supervisor::duty::pm_of(store, &role.project_id, None)
+            .map_err(|_| internal())?
+        else {
+            return Ok(UnreadRecipient::Owner);
+        };
+        let to = TaskHolder::Role { role_id: pm };
+        if !reachable(&to)? {
+            return Ok(UnreadRecipient::Owner);
+        }
+        to
+    };
+    if told_unreachable(store, role_id, queued, reachable)? {
+        return Ok(UnreadRecipient::Owner);
+    }
+    Ok(UnreadRecipient::RoleMail { to, work })
+}
+
+fn recipient_reachable(
+    store: &Store,
+    project: &str,
+    holder: &TaskHolder,
+    at: Millis,
+) -> Result<bool, TaskFault> {
+    match holder {
+        TaskHolder::Role { role_id } => store.live_generation(role_id).map(|live| live.is_some()),
+        TaskHolder::Cli { session } => store.has_control_mailbox(project, session, at),
+    }
+    .map_err(|_| internal())
+}
+
+/// A notice that has already gone to a mailbox that is now unreachable falls to the person.
+fn told_unreachable(
+    store: &Store,
+    role: &str,
+    queued: &[TaskMail],
+    reachable: impl Fn(&TaskHolder) -> Result<bool, TaskFault>,
+) -> Result<bool, TaskFault> {
+    let Some(since) = queued
+        .iter()
+        .filter_map(|letter| parse_limit_timestamp(&letter.sent_at))
+        .min()
+    else {
+        return Ok(false);
+    };
+    for told in store
+        .unread_notice_recipients(role, since)
+        .map_err(|_| internal())?
+    {
+        for letter in queued {
+            if let Some(to) = told.get(&letter.id)
+                && !reachable(to)?
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// The idle agent's unread mail has a notice in its recipient's normal mailbox.
+pub(crate) fn unread_notice(
+    to: TaskHolder,
+    work: Option<(String, String)>,
+    title: &str,
+    oldest: &TaskMail,
+    count: usize,
+    at: Millis,
+) -> PlainNotice {
+    let (task_id, assignment_id) = work.map_or((None, None), |(task, assignment)| {
+        (Some(task), Some(assignment))
+    });
+    PlainNotice {
+        project_id: oldest.project_id.clone(),
+        task_id,
+        at,
+        notice: Notice {
+            to: Some(to),
+            text: format!(
+                "{title} has been idle and has not read its mail. Unread messages: {count}."
+            ),
+            data: TaskNotice {
+                queued_dispatch_id: None,
+                error: None,
+                subject: None,
+                message_id: Some(oldest.id.clone()),
+                event: TaskNoticeEvent::Unread,
+                n: None,
+                assignment_id,
+                receipt_id: None,
+                result: None,
+                run: None,
+            },
+            event_index: 0,
+        },
+    }
 }
 
 /// A message that the caller may reply to: its own, or a question that went up to it because nobody

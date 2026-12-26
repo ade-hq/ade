@@ -372,7 +372,7 @@ impl Manager {
                 })
                 .map(|notice| PlainNotice {
                     project_id: task.summary.project_id.clone(),
-                    task_id: task.summary.id.clone(),
+                    task_id: Some(task.summary.id.clone()),
                     at: 0,
                     notice: Notice {
                         to: notice.to.clone(),

@@ -14,6 +14,7 @@ import { Portal, type JSX } from "@solidjs/web";
 import { RestartIcon, SwapIcon } from "../team/icons";
 import { createMinuteClock, createStopClock, holderMark } from "../team/stop";
 import { backgroundWords } from "./background";
+import { useControlActions } from "./ApprovalRows";
 import {
   AccountPlanStatus,
   roleTitle,
@@ -82,7 +83,9 @@ import {
 } from "./HookStatusLine";
 import { strings } from "../strings";
 import { restartObstacle } from "../waiting/agent-wait";
+import { isWorkSeat } from "../waiting/unread";
 import { RestoreTabNote, restoreResetTime } from "./RestoreSummary";
+import { UnreadMail } from "./UnreadMail";
 import {
   atMoveLimit,
   blockedByHold,
@@ -449,6 +452,7 @@ export function RoleTabHeader(props: {
       : undefined;
   // control.md section 10: the set, the starter, a keep and the launch.
   const control = useRoleControl(() => props.terminal.agent?.role_id);
+  const controlActions = useControlActions();
   const recovery = useRoleRecovery(() => props.terminal.agent?.role_id);
   const back = () => comesBack(props.terminal, recovery());
   /** Why the agent is still down and what the person has to do. */
@@ -1914,8 +1918,18 @@ export function RoleTabHeader(props: {
   /** Why the role left its task, or what looks wrong while it works. */
   const taskMark = () =>
     holderMark(ownTask()?.ended, ownTask()?.warning, stopClock());
-  const deafAdvice = () =>
-    deaf() && agent().state !== "at_limit" ? text.deafAdvice : undefined;
+  const deafAdvice = () => {
+    const seat = control()?.set;
+    const seatPending =
+      props.controls.client()?.welcome.features.includes("control") &&
+      !controlActions()?.rolesReady();
+    return deaf() &&
+      agent().state !== "at_limit" &&
+      !seatPending &&
+      !isWorkSeat(seat)
+      ? text.deafAdvice
+      : undefined;
+  };
   // Follow roleNotes order within a tone. The launch already has its own chip.
   const warnings = createMemo(() => {
     const lines: { words: string; tone: "danger" | "warn" | "notice" }[] = [];
@@ -2370,6 +2384,8 @@ export function RoleTabHeader(props: {
         <UnreadMail
           shown={props.terminal.unread_mail}
           count={props.terminal.unread_mail_count}
+          roleId={agent().role_id}
+          terminalState={props.terminal.state}
         />
         <DeafMark shown={deaf()} />
         {/* The sandbox's stand-in shows the mark of the client it plays. */}
@@ -2521,6 +2537,8 @@ export function RoleTabHeader(props: {
             <UnreadMail
               shown={props.terminal.unread_mail}
               count={props.terminal.unread_mail_count}
+              roleId={agent().role_id}
+              terminalState={props.terminal.state}
             />
             <DeafMark shown={deaf()} />
             {stateChip(true)}
@@ -3304,24 +3322,6 @@ export function DeafMark(props: { shown?: boolean }) {
   return (
     <Show when={props.shown}>
       <span class="deaf-mark">{text.deaf}</span>
-    </Show>
-  );
-}
-
-/** «2 непрочитанных» by a role's name; an older core sends no number. */
-export function UnreadMail(props: { shown?: boolean; count?: number }) {
-  const label = () =>
-    props.count ? text.unreadMailLabel(props.count) : text.unreadMail;
-  return (
-    <Show when={props.shown}>
-      <span
-        class="unread-mail-mark"
-        title={label()}
-        role="img"
-        aria-label={label()}
-      >
-        {props.count ? text.unreadMailCount(props.count) : text.unreadMail}
-      </span>
     </Show>
   );
 }

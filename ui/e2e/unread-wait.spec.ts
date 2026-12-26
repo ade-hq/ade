@@ -73,6 +73,11 @@ for (const language of ["ru", "en"] as const)
         sessions: [],
         consents: [],
         ...setup,
+        roles: setup.roles.map((role) =>
+          role.id === workerRole
+            ? { ...role, control: { ...role.control!, set: "lead" } }
+            : role,
+        ),
       });
       // The frames the PM reads; nothing is asserted by width.
       const frames = async (name: string) => {

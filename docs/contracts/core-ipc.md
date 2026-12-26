@@ -238,6 +238,8 @@ Request schemas are the core's input contract and are strict. Response and event
 
 `unread_wait` adds the value `unread` to the closed list `Waits.reason` (waiting.md 2). Only the local owner and a paired phone can negotiate it. A connection without it gets such a tab without `waits`, in lists, snapshots, events and `terminal.read`. Event: adehq was updated, and a phone still has the page of the version before open.
 
+`unread_wait_routing` requires `unread_wait`. It tells the window that the core only projects that reason when the person is its recipient. A window connected to an earlier core hides worker and reviewer unread waits.
+
 `try_failed_wait` adds the value `try_failed` to the same list (waiting.md 2), for the same two kinds of connection and in the same way: without it such a tab comes without `waits`. Event: a page of the version before has no words for the reason.
 
 ### 2.8 Operation ids: admission, idempotency, expiry

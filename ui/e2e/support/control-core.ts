@@ -634,6 +634,7 @@ type TeamChange =
 type TeamProbe = (change: TeamChange) => void;
 
 export type ControlSetup = {
+  unreadWait?: "unread_wait" | "unread_wait_routing";
   branchPicker?: {
     offered?: boolean;
     manualRead?: boolean;
@@ -1101,6 +1102,8 @@ function controlBridge(setup: BridgeSetup) {
   const features = [
     "agents",
     "accounts",
+    ...(setup.unreadWait ? ["unread_wait"] : []),
+    ...(setup.unreadWait === "unread_wait_routing" ? [setup.unreadWait] : []),
     ...(setup.available ? ["control"] : []),
     ...(setup.ownerPages || waiting ? ["owner_pages"] : []),
     ...(waiting ? ["tasks"] : []),

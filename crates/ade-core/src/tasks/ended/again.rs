@@ -63,7 +63,7 @@ fn tell_start(
         let notice = match chain::dispatcher(&assignments, assignment) {
             Some(to) if by_person => Some(PlainNotice {
                 project_id: task.summary.project_id.clone(),
-                task_id: task.summary.id.clone(),
+                task_id: Some(task.summary.id.clone()),
                 at: now(),
                 notice: Notice {
                     to: Some(to),

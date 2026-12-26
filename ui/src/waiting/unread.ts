@@ -1,0 +1,58 @@
+import type {
+  Common_AdapterRole,
+  Common_ControlSet,
+  Common_Terminal,
+} from "../ipc/wire.generated";
+
+export const UNREAD_WAIT = "unread_wait";
+export const UNREAD_WAIT_ROUTING = "unread_wait_routing";
+
+export const isWorkSeat = (set: Common_ControlSet | undefined) =>
+  set === "worker" || set === "reviewer";
+
+export function usesUnreadWait(
+  features: readonly string[],
+  set: Common_ControlSet | undefined,
+  state?: Common_Terminal["state"],
+) {
+  const stopped = state === "exited" || state === "lost" || state === "closed";
+  return (
+    set !== "agent" &&
+    set !== "duty" &&
+    !(stopped && (set === "pm" || set === "lead")) &&
+    features.includes(UNREAD_WAIT)
+  );
+}
+
+/** Before routing was available, worker and reviewer waits could be addressed to their leads. */
+export function ownerTerminalMail(
+  terminal: Common_Terminal,
+  features: readonly string[],
+  set: Common_ControlSet | undefined,
+  seatPending = false,
+): Common_Terminal {
+  const legacyWorkSeat =
+    (isWorkSeat(set) || seatPending) && !features.includes(UNREAD_WAIT_ROUTING);
+  const unreadWait = terminal.waits?.reason === "unread";
+  const hideWait = legacyWorkSeat && unreadWait;
+  const hideMark =
+    legacyWorkSeat ||
+    (usesUnreadWait(features, set, terminal.state) && !unreadWait);
+  if (!hideWait && (!hideMark || !terminal.unread_mail)) return terminal;
+  return {
+    ...terminal,
+    waits: hideWait ? undefined : terminal.waits,
+    unread_mail: hideMark ? false : terminal.unread_mail,
+    unread_mail_count: hideMark ? undefined : terminal.unread_mail_count,
+  };
+}
+
+export function ownerStandingMail(
+  role: Common_AdapterRole,
+  features: readonly string[],
+): Common_AdapterRole {
+  const set = role.control?.set;
+  return role.unread_mail && (isWorkSeat(set) || usesUnreadWait(features, set))
+    ? { ...role, unread_mail: false, unread_mail_count: undefined }
+    : role;
+}
