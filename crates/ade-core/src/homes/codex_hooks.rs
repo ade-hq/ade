@@ -671,7 +671,7 @@ mod tests {
     fn assert_saved_file_approval(projected: bool, verbatim_key: bool) {
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path().canonicalize().unwrap();
-        let paths = ade_platform::fake::test_paths(&root, "file-approval").unwrap();
+        let paths = ade_platform::fake::test_paths(&root, "fileapproval").unwrap();
         let fs = StdFs::new(paths.clone());
         let home = root.join("account");
         let data = &paths.dirs().data;
