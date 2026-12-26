@@ -8,12 +8,8 @@ const MINUTE: i64 = 60_000;
 /// The age of the numbers that the client gives, `None` while the service refuses them.
 type Age = Arc<Mutex<Option<i64>>>;
 
-/// The core asks at every look. `None` on Windows, where it never asks Claude Code without a
-/// session (usage.md 2.2).
-fn with_numbers(age: Option<i64>) -> Option<(Core, Age)> {
-    if ade_platform::host_os() == ade_platform::HostOs::Windows {
-        return None;
-    }
+/// The core asks at every look.
+fn with_numbers(age: Option<i64>) -> (Core, Age) {
     let mut core =
         Core::start_with_config(FakeContainment::Cgroup, "reading_min_interval_ms = 1\n");
     let given = Arc::new(Mutex::new(age));
@@ -71,14 +67,15 @@ fn with_numbers(age: Option<i64>) -> Option<(Core, Age)> {
             }
         }),
     );
-    Some((core, given))
+    (core, given)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_copy_of_eight_minutes_is_no_free_room_for_the_automatic_choice() {
-    let Some((core, given)) = with_numbers(Some(8 * MINUTE)) else {
-        return;
-    };
+    println!(
+        "ADE-473 entered fixture: a_copy_of_eight_minutes_is_no_free_room_for_the_automatic_choice"
+    );
+    let (core, given) = with_numbers(Some(8 * MINUTE));
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     for account in [&pair.first, &pair.second] {
@@ -101,15 +98,19 @@ async fn a_copy_of_eight_minutes_is_no_free_room_for_the_automatic_choice() {
     let started = start(&mut owner, &pair.project, "new-numbers").await;
     assert_account(ok(&started), &pair.first);
     assert_home(&last_launch(&core), &pair.first);
+    println!(
+        "ADE-473 finished assertions: a_copy_of_eight_minutes_is_no_free_room_for_the_automatic_choice"
+    );
 }
 
 /// The service refuses the numbers for some minutes after several starts in a row. The client still
 /// names the plan, and the reading of three minutes ago shows room.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_move_of_the_core_goes_by_the_stored_reading_while_the_service_gives_no_numbers() {
-    let Some((core, given)) = with_numbers(Some(0)) else {
-        return;
-    };
+    println!(
+        "ADE-473 entered fixture: a_move_of_the_core_goes_by_the_stored_reading_while_the_service_gives_no_numbers"
+    );
+    let (core, given) = with_numbers(Some(0));
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     *given.lock().unwrap() = None;
@@ -118,6 +119,9 @@ async fn a_move_of_the_core_goes_by_the_stored_reading_while_the_service_gives_n
     let (_, launch, _peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
     assert_home(&launch, &pair.second);
     assert_no_launch(&core);
+    println!(
+        "ADE-473 finished assertions: a_move_of_the_core_goes_by_the_stored_reading_while_the_service_gives_no_numbers"
+    );
 }
 
 /// A client that has not answered says nothing of who pays for the account.

@@ -294,6 +294,18 @@ fn looks_often(config: &str) -> Core {
     )
 }
 
+fn usage_looks_often(config: &str) -> Core {
+    Core::start_usage_fixture(
+        FakeContainment::Cgroup,
+        &format!("recovery_tick_ms = 50\n{config}"),
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    )
+}
+
+async fn usage_fixture() -> (Core, Arc<Vendor>, Client, Pair) {
+    with_pair(usage_looks_often("")).await
+}
+
 async fn fixture() -> (Core, Arc<Vendor>, Client, Pair) {
     with_pair(looks_often("")).await
 }
@@ -369,10 +381,10 @@ async fn standing_roles_are_read_once_beside_their_sessions_with_the_switch_or_w
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn old_figures_and_a_failed_reading_prove_nothing_and_the_last_reading_stays() {
-    if !has_a_probe() {
-        return;
-    }
-    let (core, vendor, mut owner, pair) = fixture().await;
+    println!(
+        "ADE-473 entered fixture: old_figures_and_a_failed_reading_prove_nothing_and_the_last_reading_stays"
+    );
+    let (core, vendor, mut owner, pair) = usage_fixture().await;
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     let reset = now() - 30 * MINUTE;
     two_hours_ago(&core, &pair, &[&role], reset);
@@ -388,14 +400,15 @@ async fn old_figures_and_a_failed_reading_prove_nothing_and_the_last_reading_sta
         assert_eq!(awaited(&core, &role), Some((reset, false)), "{used}%");
         assert_eq!(traced(&core, PROVED), 0, "{used}%");
     }
+    println!(
+        "ADE-473 finished assertions: old_figures_and_a_failed_reading_prove_nothing_and_the_last_reading_stays"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_role_that_goes_on_within_the_minute_does_not_stand() {
-    if !has_a_probe() {
-        return;
-    }
-    let (core, vendor, mut owner, pair) = fixture().await;
+    println!("ADE-473 entered fixture: a_role_that_goes_on_within_the_minute_does_not_stand");
+    let (core, vendor, mut owner, pair) = usage_fixture().await;
     let mut goes_on = Role::limited(&core, &mut owner, &pair, "goes-on").await;
     let stays = Role::limited(&core, &mut owner, &pair, "stays").await;
     let reset = now() - 30 * MINUTE;
@@ -429,6 +442,7 @@ async fn a_role_that_goes_on_within_the_minute_does_not_stand() {
     assert_eq!(traced(&core, STANDS), 1);
     assert_eq!(awaited(&core, &stays), Some((reset, true)));
     assert_eq!(awaited(&core, &goes_on), None);
+    println!("ADE-473 finished assertions: a_role_that_goes_on_within_the_minute_does_not_stand");
 }
 
 /// Claude Code in adehq's dialogue: what it was told, and whether it answers.
@@ -790,10 +804,14 @@ async fn pressed(core: &Core, owner: &mut Client, role: Role, wait: &Value) -> (
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_terminal_without_the_switch_waits_once_and_goes_on_when_the_person_says_so() {
-    if !has_a_probe() {
-        return;
-    }
-    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    println!(
+        "ADE-473 entered fixture: a_terminal_without_the_switch_waits_once_and_goes_on_when_the_person_says_so"
+    );
+    let core = Core::start_usage_fixture(
+        FakeContainment::Cgroup,
+        "",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
     let (core, _vendor, mut owner, pair) = with_pair(core).await;
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
@@ -839,15 +857,18 @@ async fn a_terminal_without_the_switch_waits_once_and_goes_on_when_the_person_sa
     fs::write(&path, format!("{before}{said}\n")).unwrap();
     decided(&core, &role, &["sent", "delivered"]).await;
     assert!(waits(&mut owner, &pair, &role).await.is_null());
+    println!(
+        "ADE-473 finished assertions: a_terminal_without_the_switch_waits_once_and_goes_on_when_the_person_says_so"
+    );
 }
 
 /// The switch lets adehq restart the agent in a terminal, and never write into it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_terminal_with_the_switch_is_restarted_once_and_nothing_is_typed() {
-    if !has_a_probe() {
-        return;
-    }
-    let (core, _vendor, mut owner, pair) = fixture().await;
+    println!(
+        "ADE-473 entered fixture: a_terminal_with_the_switch_is_restarted_once_and_nothing_is_typed"
+    );
+    let (core, _vendor, mut owner, pair) = usage_fixture().await;
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     allow(&mut owner, &role, "ade", &["reset"], 0).await;
     let reset = now() - 30 * MINUTE;
@@ -860,14 +881,17 @@ async fn a_terminal_with_the_switch_is_restarted_once_and_nothing_is_typed() {
     // Nobody was asked for anything.
     assert!(waits(&mut owner, &pair, &role).await.is_null());
     assert_eq!(traced(&core, NOTICE), 0);
+    println!(
+        "ADE-473 finished assertions: a_terminal_with_the_switch_is_restarted_once_and_nothing_is_typed"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_closed_gate_refuses_the_restart_and_leaves_the_agent_as_it_is() {
-    if !has_a_probe() {
-        return;
-    }
-    let (core, _vendor, mut owner, pair) = fixture().await;
+    println!(
+        "ADE-473 entered fixture: a_closed_gate_refuses_the_restart_and_leaves_the_agent_as_it_is"
+    );
+    let (core, _vendor, mut owner, pair) = usage_fixture().await;
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
     let wait = waits_for(&mut owner, &pair, &role, "limit_reset").await;
@@ -889,14 +913,17 @@ async fn a_closed_gate_refuses_the_restart_and_leaves_the_agent_as_it_is() {
     untouched(&core, &mut owner, &pair, &role, &wait).await;
     ceiling(None);
     pressed(&core, &mut owner, role, &wait).await;
+    println!(
+        "ADE-473 finished assertions: a_closed_gate_refuses_the_restart_and_leaves_the_agent_as_it_is"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_role_the_plan_moved_off_the_chosen_account_goes_on_where_its_session_is() {
-    if !has_a_probe() {
-        return;
-    }
-    let (core, _vendor, mut owner, pair) = fixture().await;
+    println!(
+        "ADE-473 entered fixture: a_role_the_plan_moved_off_the_chosen_account_goes_on_where_its_session_is"
+    );
+    let (core, _vendor, mut owner, pair) = usage_fixture().await;
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     // The person chose the second account and the plan took the role off it. It has room again,
     // and the wait is of the session on the first one.
@@ -912,14 +939,17 @@ async fn a_role_the_plan_moved_off_the_chosen_account_goes_on_where_its_session_
         .role_choice(role.id.as_str().unwrap())
         .unwrap();
     assert_eq!(chosen.map(|(_, account)| account), Some(pair.second.id));
+    println!(
+        "ADE-473 finished assertions: a_role_the_plan_moved_off_the_chosen_account_goes_on_where_its_session_is"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_line_of_a_restart_that_shows_up_nowhere_becomes_a_wait_of_its_own() {
-    if !has_a_probe() {
-        return;
-    }
-    let core = Core::start_fixture(
+    println!(
+        "ADE-473 entered fixture: the_line_of_a_restart_that_shows_up_nowhere_becomes_a_wait_of_its_own"
+    );
+    let core = Core::start_usage_fixture(
         FakeContainment::Cgroup,
         "recovery_confirm_ms = 1000\n",
         Some(SAFE_CLAUDE_MANAGED_SETTINGS),
@@ -935,6 +965,9 @@ async fn the_line_of_a_restart_that_shows_up_nowhere_becomes_a_wait_of_its_own()
     role.peer = verified_claude(&core, &role.terminal, &role.launch, true).await;
     decided(&core, &role, &["sent", "unconfirmed"]).await;
     waits_for(&mut owner, &pair, &role, "resumed_idle").await;
+    println!(
+        "ADE-473 finished assertions: the_line_of_a_restart_that_shows_up_nowhere_becomes_a_wait_of_its_own"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1011,10 +1044,8 @@ async fn a_window_used_up_during_a_hold_is_awaited_when_the_hold_is_over() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hold_refuses_the_restart_until_it_is_lifted() {
-    if !has_a_probe() {
-        return;
-    }
-    let (core, _vendor, mut owner, pair) = fixture().await;
+    println!("ADE-473 entered fixture: a_hold_refuses_the_restart_until_it_is_lifted");
+    let (core, _vendor, mut owner, pair) = usage_fixture().await;
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
     let wait = waits_for(&mut owner, &pair, &role, "limit_reset").await;
@@ -1027,15 +1058,16 @@ async fn a_hold_refuses_the_restart_until_it_is_lifted() {
     untouched(&core, &mut owner, &pair, &role, &wait).await;
     lift(&core, &pair.project, &held).await;
     pressed(&core, &mut owner, role, &wait).await;
+    println!("ADE-473 finished assertions: a_hold_refuses_the_restart_until_it_is_lifted");
 }
 
 /// The restart was admitted and waits for the agent to be idle before it stops it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hold_set_between_the_check_and_the_stop_leaves_the_agent_running() {
-    if !has_a_probe() {
-        return;
-    }
-    let (core, _vendor, mut owner, pair) = fixture().await;
+    println!(
+        "ADE-473 entered fixture: a_hold_set_between_the_check_and_the_stop_leaves_the_agent_running"
+    );
+    let (core, _vendor, mut owner, pair) = usage_fixture().await;
     let mut role = Role::limited(&core, &mut owner, &pair, "worker").await;
     has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
     let wait = waits_for(&mut owner, &pair, &role, "limit_reset").await;
@@ -1059,4 +1091,7 @@ async fn a_hold_set_between_the_check_and_the_stop_leaves_the_agent_running() {
     idle(&core, &mut role.peer, &role.terminal, &role.launch).await;
     assert_held(&press.await.unwrap(), &pair.first, &held);
     untouched(&core, &mut owner, &pair, &role, &wait).await;
+    println!(
+        "ADE-473 finished assertions: a_hold_set_between_the_check_and_the_stop_leaves_the_agent_running"
+    );
 }

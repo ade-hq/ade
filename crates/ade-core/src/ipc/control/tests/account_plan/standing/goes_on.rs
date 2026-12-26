@@ -220,10 +220,8 @@ async fn restarts_after(core: &mut Core, change: impl FnOnce(&Connection)) -> Cl
 /// Event: an update of Claude Code has renamed the field with the time, and adehq is restarted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn agents_go_on_after_a_restart_by_numbers_without_a_time() {
-    if !has_a_probe() {
-        return;
-    }
-    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    println!("ADE-473 entered fixture: agents_go_on_after_a_restart_by_numbers_without_a_time");
+    let (mut core, _vendor, mut owner, pair) = usage_fixture().await;
     let reset = now() + 60 * MINUTE;
     let client = Stays::install(&mut core, (30, reset), Told::Undated);
     let on = (pair.project.as_str(), &pair.first);
@@ -255,16 +253,15 @@ async fn agents_go_on_after_a_restart_by_numbers_without_a_time() {
     assert_eq!(reason, "vendor_limit_unknown", "{refused}");
     assert_no_launch(&core);
     client.leaves(&core);
+    println!("ADE-473 finished assertions: agents_go_on_after_a_restart_by_numbers_without_a_time");
 }
 
 /// Event: one agent came to its limit and another one was stopped at the ceiling of its account
 /// while the recovery of the last restart still watched them, and adehq is restarted again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restart_brings_back_no_agent_that_waited_at_a_bound() {
-    if !has_a_probe() {
-        return;
-    }
-    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    println!("ADE-473 entered fixture: a_restart_brings_back_no_agent_that_waited_at_a_bound");
+    let (mut core, _vendor, mut owner, pair) = usage_fixture().await;
     let reset = now() + 60 * MINUTE;
     let client = Stays::install(&mut core, (30, reset), Told::Undated);
     let (first, second) = (
@@ -345,14 +342,15 @@ async fn a_restart_brings_back_no_agent_that_waited_at_a_bound() {
     }
     assert_no_launch(&core);
     client.leaves(&core);
+    println!("ADE-473 finished assertions: a_restart_brings_back_no_agent_that_waited_at_a_bound");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_full_window_without_a_time_makes_an_agent_wait_for_its_reset() {
-    if !has_a_probe() {
-        return;
-    }
-    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    println!(
+        "ADE-473 entered fixture: a_full_window_without_a_time_makes_an_agent_wait_for_its_reset"
+    );
+    let (mut core, _vendor, mut owner, pair) = usage_fixture().await;
     let reset = now() + 60 * MINUTE;
     let client = Stays::install(&mut core, (100, reset), Told::Undated);
     let on = (pair.project.as_str(), &pair.first);
@@ -363,16 +361,19 @@ async fn a_full_window_without_a_time_makes_an_agent_wait_for_its_reset() {
     assert_eq!(recovery(&core, &role, "wait_due_at"), Some(reset));
     assert_no_launch(&core);
     client.leaves(&core);
+    println!(
+        "ADE-473 finished assertions: a_full_window_without_a_time_makes_an_agent_wait_for_its_reset"
+    );
 }
 
 /// An agent in adehq's dialogue gets the line only once its session is proved, and the account is
 /// looked at again for it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_in_the_dialogue_that_goes_on_this_way_gets_its_line() {
-    if !has_a_probe() {
-        return;
-    }
-    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    println!(
+        "ADE-473 entered fixture: an_agent_in_the_dialogue_that_goes_on_this_way_gets_its_line"
+    );
+    let (mut core, _vendor, mut owner, pair) = usage_fixture().await;
     let Some(dialogue) = Dialogue::install(&core).await else {
         return;
     };
@@ -412,22 +413,23 @@ async fn an_agent_in_the_dialogue_that_goes_on_this_way_gets_its_line() {
     decided(&core, &role, &["delivered"]).await;
     assert_eq!(dialogue.told(), 1);
     client.leaves(&core);
+    println!(
+        "ADE-473 finished assertions: an_agent_in_the_dialogue_that_goes_on_this_way_gets_its_line"
+    );
 }
 
 /// Events: the service gives new numbers, or it gives none and the client repeats its copy. After a
 /// copy of a minute ago the client is held in the folder, after one of four minutes ago it leaves.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_answer_brings_every_agent_of_an_account_back() {
-    if !has_a_probe() {
-        return;
-    }
+    println!("ADE-473 entered fixture: one_answer_brings_every_agent_of_an_account_back");
     let events = [
         (10 * MINUTE, 0),
         (3 * MINUTE, MINUTE),
         (3 * MINUTE, 4 * MINUTE),
     ];
     for (stored_ago, told_ago) in events {
-        let (mut core, _vendor, mut owner, pair) = fixture().await;
+        let (mut core, _vendor, mut owner, pair) = usage_fixture().await;
         let reset = now() + 60 * MINUTE;
         let client = Stays::install(&mut core, (30, reset), Told::Ago(told_ago));
         let on = (pair.project.as_str(), &pair.first);
@@ -447,15 +449,14 @@ async fn one_answer_brings_every_agent_of_an_account_back() {
         assert_eq!(asked, [1, 0], "numbers of {told_ago} ms ago");
         client.leaves(&core);
     }
+    println!("ADE-473 finished assertions: one_answer_brings_every_agent_of_an_account_back");
 }
 
 /// Events: while adehq was down, the person has given the account a key of its own, another
 /// provider, or a sign-in without a plan. The numbers of the plan still show room.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_whose_account_would_now_pay_does_not_come_back() {
-    if !has_a_probe() {
-        return;
-    }
+    println!("ADE-473 entered fixture: an_agent_whose_account_would_now_pay_does_not_come_back");
     let key = r#"{"apiKeyHelper": "fixture-helper"}"#;
     let provider = r#"{"env": {"CLAUDE_CODE_USE_BEDROCK": "1"}}"#;
     let events = [
@@ -464,7 +465,7 @@ async fn an_agent_whose_account_would_now_pay_does_not_come_back() {
         (None, Told::Nobody, "sign_in"),
     ];
     for (settings, told, reason) in events {
-        let (mut core, _vendor, mut owner, pair) = fixture().await;
+        let (mut core, _vendor, mut owner, pair) = usage_fixture().await;
         let reset = now() + 60 * MINUTE;
         let client = Stays::install(&mut core, (30, reset), told);
         let on = (pair.project.as_str(), &pair.first);
@@ -490,16 +491,17 @@ async fn an_agent_whose_account_would_now_pay_does_not_come_back() {
         assert_no_launch(&core);
         client.leaves(&core);
     }
+    println!(
+        "ADE-473 finished assertions: an_agent_whose_account_would_now_pay_does_not_come_back"
+    );
 }
 
 /// Event: the client is slow, and meanwhile the person starts an agent on another account and stops
 /// the one that adehq is bringing back. The question holds up neither.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_person_starts_and_stops_agents_while_the_client_is_asked() {
-    if !has_a_probe() {
-        return;
-    }
-    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    println!("ADE-473 entered fixture: a_person_starts_and_stops_agents_while_the_client_is_asked");
+    let (mut core, _vendor, mut owner, pair) = usage_fixture().await;
     let reset = now() + 60 * MINUTE;
     let client = Stays::install(&mut core, (30, reset), Told::Ago(0));
     let on = (pair.project.as_str(), &pair.first);
@@ -539,16 +541,17 @@ async fn a_person_starts_and_stops_agents_while_the_client_is_asked() {
         .unwrap();
     assert_eq!(state, "cancelled");
     client.leaves(&core);
+    println!(
+        "ADE-473 finished assertions: a_person_starts_and_stops_agents_while_the_client_is_asked"
+    );
 }
 
 /// Event: the person moves an agent to another account whose client is slow, and meanwhile starts
 /// one agent and stops the one that moves. The question holds up neither, and the stop wins.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_person_starts_and_stops_agents_while_a_relaunch_asks() {
-    if !has_a_probe() {
-        return;
-    }
-    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    println!("ADE-473 entered fixture: a_person_starts_and_stops_agents_while_a_relaunch_asks");
+    let (mut core, _vendor, mut owner, pair) = usage_fixture().await;
     let reset = now() + 60 * MINUTE;
     let client = Stays::install(&mut core, (30, reset), Told::Ago(0));
     let project = core.project("without-a-plan");
@@ -580,16 +583,17 @@ async fn a_person_starts_and_stops_agents_while_a_relaunch_asks() {
     assert_eq!(response["error"]["code"], "interrupted", "{response}");
     assert_no_launch(&core);
     client.leaves(&core);
+    println!("ADE-473 finished assertions: a_person_starts_and_stops_agents_while_a_relaunch_asks");
 }
 
 /// Event: the process of one agent crashes while another one stands idle at its prompt on the same
 /// account, and nobody has given new numbers for ten minutes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_that_crashed_beside_an_idle_one_goes_on_after_one_question() {
-    if !has_a_probe() {
-        return;
-    }
-    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    println!(
+        "ADE-473 entered fixture: an_agent_that_crashed_beside_an_idle_one_goes_on_after_one_question"
+    );
+    let (mut core, _vendor, mut owner, pair) = usage_fixture().await;
     let reset = now() + 60 * MINUTE;
     let client = Stays::install(&mut core, (30, reset), Told::Ago(0));
     let on = (pair.project.as_str(), &pair.first);
@@ -602,4 +606,7 @@ async fn an_agent_that_crashed_beside_an_idle_one_goes_on_after_one_question() {
     comes_back(&core, &[crashed]).await;
     assert_eq!(client.asked.load(Ordering::SeqCst), 1);
     client.leaves(&core);
+    println!(
+        "ADE-473 finished assertions: an_agent_that_crashed_beside_an_idle_one_goes_on_after_one_question"
+    );
 }

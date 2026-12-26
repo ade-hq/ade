@@ -1212,12 +1212,15 @@ async fn a_limit_told_in_the_dialogue_leaves_a_plan_unasked() {
 /// with the reason; what a question gave goes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refused_plan_keeps_what_a_session_told_and_not_what_a_question_gave() {
-    // Windows never asks.
-    if super::super::after_a_try::never_asked() {
-        return;
-    }
+    println!(
+        "ADE-473 entered fixture: a_refused_plan_keeps_what_a_session_told_and_not_what_a_question_gave"
+    );
     for source in ["claude_statusline", "claude_usage_control"] {
-        let mut core = recovering();
+        let mut core = Core::start_usage_fixture(
+            FakeContainment::Cgroup,
+            &recovery_config(5000),
+            Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+        );
         let mut owner = core.owner().await;
         let pair = Pair::claude(&core, &mut owner, false).await;
         let asked = of_a_plan(&mut core, &pair.first);
@@ -1238,4 +1241,7 @@ async fn a_refused_plan_keeps_what_a_session_told_and_not_what_a_question_gave()
             assert_eq!(window, Value::Null, "{reading}");
         }
     }
+    println!(
+        "ADE-473 finished assertions: a_refused_plan_keeps_what_a_session_told_and_not_what_a_question_gave"
+    );
 }

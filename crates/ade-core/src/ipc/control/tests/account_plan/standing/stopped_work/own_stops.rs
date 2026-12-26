@@ -477,13 +477,16 @@ fn recovering() -> Core {
 }
 
 /// The same, where a start of the recovery has `confirm_ms` to show its session.
-fn recovering_with(confirm_ms: u32) -> Core {
+fn recovery_config(confirm_ms: u32) -> String {
     let confirm = format!("recovery_confirm_ms = {confirm_ms}");
     let config = RECOVERY.replace("recovery_confirm_ms = 5000", &confirm);
-    let config = format!("{config}move_confirm_ms = 5000\n");
+    format!("{config}move_confirm_ms = 5000\n")
+}
+
+fn recovering_with(confirm_ms: u32) -> Core {
     Core::start_fixture(
         FakeContainment::Cgroup,
-        &config,
+        &recovery_config(confirm_ms),
         Some(SAFE_CLAUDE_MANAGED_SETTINGS),
     )
 }

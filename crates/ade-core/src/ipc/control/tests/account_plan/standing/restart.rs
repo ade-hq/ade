@@ -319,11 +319,15 @@ impl Drop for Parked {
 /// Each step puts the next obstacle in place before it takes the last one away.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn whatever_stands_in_the_way_at_the_role_holds_the_restart_back_alone() {
-    if !has_a_probe() {
-        return;
-    }
+    println!(
+        "ADE-473 entered fixture: whatever_stands_in_the_way_at_the_role_holds_the_restart_back_alone"
+    );
     // At one look a second: at twenty the restart at the end did not come now and then.
-    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let core = Core::start_usage_fixture(
+        FakeContainment::Cgroup,
+        "",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
     let (core, _vendor, mut owner, pair) = with_pair(core).await;
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     core.launch(&mut owner, &pair.project, &pair.first.id, "duty", "duty")
@@ -347,14 +351,17 @@ async fn whatever_stands_in_the_way_at_the_role_holds_the_restart_back_alone() {
 
     bind(&core, &role, "session.verification", "verified");
     restarted(&core, role, reset).await;
+    println!(
+        "ADE-473 finished assertions: whatever_stands_in_the_way_at_the_role_holds_the_restart_back_alone"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn whatever_stands_in_the_way_at_the_account_holds_the_restart_back_alone() {
-    if !has_a_probe() {
-        return;
-    }
-    let (core, _vendor, mut owner, pair) = fixture().await;
+    println!(
+        "ADE-473 entered fixture: whatever_stands_in_the_way_at_the_account_holds_the_restart_back_alone"
+    );
+    let (core, _vendor, mut owner, pair) = usage_fixture().await;
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     allow(&mut owner, &role, "ade", &["reset"], 0).await;
     // The paid API and a plan that can be overrun.
@@ -393,14 +400,15 @@ async fn whatever_stands_in_the_way_at_the_account_holds_the_restart_back_alone(
 
     account(&core, &pair.first, "limit_ceiling_percent", None);
     restarted(&core, role, reset).await;
+    println!(
+        "ADE-473 finished assertions: whatever_stands_in_the_way_at_the_account_holds_the_restart_back_alone"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_wait_for_a_reading_leaves_the_one_restart_for_later() {
-    if !has_a_probe() {
-        return;
-    }
-    let (core, _vendor, mut owner, pair) = fixture().await;
+    println!("ADE-473 entered fixture: a_wait_for_a_reading_leaves_the_one_restart_for_later");
+    let (core, _vendor, mut owner, pair) = usage_fixture().await;
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     allow(&mut owner, &role, "ade", &["reset"], 0).await;
     write_hold(&store(&core), &pair.first.id, now() + 60 * MINUTE);
@@ -418,17 +426,18 @@ async fn a_wait_for_a_reading_leaves_the_one_restart_for_later() {
     two_looks(&core).await;
     assert_no_launch(&core);
     assert_eq!(reasons(&core, &role), ["sent"]);
+    println!("ADE-473 finished assertions: a_wait_for_a_reading_leaves_the_one_restart_for_later");
 }
 
 /// Nobody else reads the account of a live role, so the core does, and not before that reset.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_window_used_up_again_is_read_once_after_its_reset_and_the_agent_goes_on() {
-    if !has_a_probe() {
-        return;
-    }
+    println!(
+        "ADE-473 entered fixture: a_window_used_up_again_is_read_once_after_its_reset_and_the_agent_goes_on"
+    );
     // At the default interval: a gate check that the restart's stop overtakes finds no live
     // session, and takes the reading that is there instead of one of its own.
-    let (core, vendor, mut owner, pair) = fixture().await;
+    let (core, vendor, mut owner, pair) = usage_fixture().await;
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     allow(&mut owner, &role, "ade", &["reset"], 0).await;
     write_hold(&store(&core), &pair.first.id, now() + 60 * MINUTE);
@@ -452,14 +461,15 @@ async fn a_window_used_up_again_is_read_once_after_its_reset_and_the_agent_goes_
         .unwrap();
     assert!(sent >= next, "{} ms before the reset", next - sent);
     assert_eq!(vendor.asked(), asked + 1);
+    println!(
+        "ADE-473 finished assertions: a_window_used_up_again_is_read_once_after_its_reset_and_the_agent_goes_on"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn typing_after_the_stop_leaves_the_restart_to_the_person() {
-    if !has_a_probe() {
-        return;
-    }
-    let (core, _vendor, mut owner, pair) = fixture().await;
+    println!("ADE-473 entered fixture: typing_after_the_stop_leaves_the_restart_to_the_person");
+    let (core, _vendor, mut owner, pair) = usage_fixture().await;
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     allow(&mut owner, &role, "ade", &["reset"], 0).await;
     types(&core, &role, b"h");
@@ -470,14 +480,13 @@ async fn typing_after_the_stop_leaves_the_restart_to_the_person() {
     let answer = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
     ok(&answer);
     goes_on_as(&core, role, 2);
+    println!("ADE-473 finished assertions: typing_after_the_stop_leaves_the_restart_to_the_person");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unsent_line_from_before_the_stop_holds_the_restart_back() {
-    if !has_a_probe() {
-        return;
-    }
-    let (core, _vendor, mut owner, pair) = fixture().await;
+    println!("ADE-473 entered fixture: an_unsent_line_from_before_the_stop_holds_the_restart_back");
+    let (core, _vendor, mut owner, pair) = usage_fixture().await;
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     allow(&mut owner, &role, "ade", &["reset"], 0).await;
     types(&core, &role, b"and then");
@@ -486,14 +495,15 @@ async fn an_unsent_line_from_before_the_stop_holds_the_restart_back() {
     core.service().pty.age_typing(terminal, 180 * MINUTE);
     has_room(&core, &pair, &role, now() - 30 * MINUTE).await;
     held_back(&core, &mut owner, &pair, &role, "unsent").await;
+    println!(
+        "ADE-473 finished assertions: an_unsent_line_from_before_the_stop_holds_the_restart_back"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_message_sent_during_the_cut_turn_holds_the_restart_back() {
-    if !has_a_probe() {
-        return;
-    }
-    let (core, _vendor, mut owner, pair) = fixture().await;
+    println!("ADE-473 entered fixture: a_message_sent_during_the_cut_turn_holds_the_restart_back");
+    let (core, _vendor, mut owner, pair) = usage_fixture().await;
     let mut role = Role::limited(&core, &mut owner, &pair, "worker").await;
     allow(&mut owner, &role, "ade", &["reset"], 0).await;
     for prompt in ["Go on", "And run the tests"] {
@@ -512,14 +522,17 @@ async fn a_message_sent_during_the_cut_turn_holds_the_restart_back() {
     .await;
     has_room(&core, &pair, &role, now() - 30 * MINUTE).await;
     held_back(&core, &mut owner, &pair, &role, "unsent").await;
+    println!(
+        "ADE-473 finished assertions: a_message_sent_during_the_cut_turn_holds_the_restart_back"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_command_that_still_runs_holds_the_restart_back_until_it_is_done() {
-    if !has_a_probe() {
-        return;
-    }
-    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    println!(
+        "ADE-473 entered fixture: a_command_that_still_runs_holds_the_restart_back_until_it_is_done"
+    );
+    let (mut core, _vendor, mut owner, pair) = usage_fixture().await;
     let commands = Commands::install(&mut core);
     let (role, _) = commands
         .limited(&core, &mut owner, &pair, "worker", ["build"])
@@ -530,21 +543,27 @@ async fn a_command_that_still_runs_holds_the_restart_back_until_it_is_done() {
     held_back(&core, &mut owner, &pair, &role, "background").await;
     commands.built.store(true, Ordering::Release);
     restarted(&core, role, reset).await;
+    println!(
+        "ADE-473 finished assertions: a_command_that_still_runs_holds_the_restart_back_until_it_is_done"
+    );
 }
 
 /// As on macOS, where the list of a tab's processes is never whole.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_list_of_processes_that_is_not_whole_holds_the_restart_back() {
-    if !has_a_probe() {
-        return;
-    }
-    let (core, _vendor, mut owner, pair) = fixture().await;
+    println!(
+        "ADE-473 entered fixture: a_list_of_processes_that_is_not_whole_holds_the_restart_back"
+    );
+    let (core, _vendor, mut owner, pair) = usage_fixture().await;
     core.machine
         .set_faults(|faults| faults.members_check_hangs = true);
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     allow(&mut owner, &role, "ade", &["reset"], 0).await;
     has_room(&core, &pair, &role, now() - 30 * MINUTE).await;
     held_back(&core, &mut owner, &pair, &role, "background_unknown").await;
+    println!(
+        "ADE-473 finished assertions: a_list_of_processes_that_is_not_whole_holds_the_restart_back"
+    );
 }
 
 /// An open `event.wait` of the role, asked for by this process. It is the longest one there is.
@@ -574,10 +593,8 @@ async fn waits_for_mail(core: &Core, role: &Role, pid: u32) -> Client {
 /// restart brings tells it to open the wait again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_roles_own_open_wait_does_not_hold_the_restart_back() {
-    if !has_a_probe() {
-        return;
-    }
-    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    println!("ADE-473 entered fixture: the_roles_own_open_wait_does_not_hold_the_restart_back");
+    let (mut core, _vendor, mut owner, pair) = usage_fixture().await;
     let commands = Commands::install(&mut core);
     let (role, [waiting, _]) = commands
         .limited(&core, &mut owner, &pair, "worker", ["shell", "build"])
@@ -590,16 +607,15 @@ async fn the_roles_own_open_wait_does_not_hold_the_restart_back() {
     // Only the wait and the shell around it are left.
     commands.built.store(true, Ordering::Release);
     restarted(&core, role, reset).await;
+    println!("ADE-473 finished assertions: the_roles_own_open_wait_does_not_hold_the_restart_back");
 }
 
 /// A lead's wait went with its process. The line of the restart goes on with the words that tell it
 /// to open one again, and the core knows that whole message in the client's record.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restarted_lead_is_told_to_open_its_wait_again() {
-    if !has_a_probe() {
-        return;
-    }
-    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    println!("ADE-473 entered fixture: a_restarted_lead_is_told_to_open_its_wait_again");
+    let (mut core, _vendor, mut owner, pair) = usage_fixture().await;
     let commands = Commands::install(&mut core);
     let (role, [waiting]) = commands
         .limited(&core, &mut owner, &pair, "lead", ["shell"])
@@ -623,14 +639,15 @@ async fn a_restarted_lead_is_told_to_open_its_wait_again() {
     std::io::Write::write_all(&mut record, format!("{row}\n").as_bytes()).unwrap();
     role.peer = verified_claude(&core, &role.terminal, &role.launch, true).await;
     decided(&core, &role, &["sent", "delivered"]).await;
+    println!("ADE-473 finished assertions: a_restarted_lead_is_told_to_open_its_wait_again");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_wait_that_belongs_to_no_process_left_holds_the_restart_back() {
-    if !has_a_probe() {
-        return;
-    }
-    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    println!(
+        "ADE-473 entered fixture: a_wait_that_belongs_to_no_process_left_holds_the_restart_back"
+    );
+    let (mut core, _vendor, mut owner, pair) = usage_fixture().await;
     let commands = Commands::install(&mut core);
     let (role, [waiting]) = commands
         .limited(&core, &mut owner, &pair, "worker", ["shell"])
@@ -643,14 +660,17 @@ async fn a_wait_that_belongs_to_no_process_left_holds_the_restart_back() {
     held_back(&core, &mut owner, &pair, &role, "background").await;
     let _wait = waits_for_mail(&core, &role, waiting).await;
     restarted(&core, role, reset).await;
+    println!(
+        "ADE-473 finished assertions: a_wait_that_belongs_to_no_process_left_holds_the_restart_back"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_key_between_the_last_check_and_the_stop_leaves_the_agent_running() {
-    if !has_a_probe() {
-        return;
-    }
-    let (core, _vendor, mut owner, pair) = fixture().await;
+    println!(
+        "ADE-473 entered fixture: a_key_between_the_last_check_and_the_stop_leaves_the_agent_running"
+    );
+    let (core, _vendor, mut owner, pair) = usage_fixture().await;
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     allow(&mut owner, &role, "ade", &["reset"], 0).await;
     let stop = Parked::of(&core, &role);
@@ -661,14 +681,15 @@ async fn a_key_between_the_last_check_and_the_stop_leaves_the_agent_running() {
     held_back(&core, &mut owner, &pair, &role, "typed").await;
     assert!(lines(&core, &role).is_empty());
     assert_eq!(ended(&core, &role, 1), None);
+    println!(
+        "ADE-473 finished assertions: a_key_between_the_last_check_and_the_stop_leaves_the_agent_running"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restart_that_is_refused_is_tried_again_after_a_minute() {
-    if !has_a_probe() {
-        return;
-    }
-    let (core, _vendor, mut owner, pair) = fixture().await;
+    println!("ADE-473 entered fixture: a_restart_that_is_refused_is_tried_again_after_a_minute");
+    let (core, _vendor, mut owner, pair) = usage_fixture().await;
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     allow(&mut owner, &role, "ade", &["reset"], 0).await;
     let record = transcript(&role.launch);
@@ -681,18 +702,21 @@ async fn a_restart_that_is_refused_is_tried_again_after_a_minute() {
     held_back(&core, &mut owner, &pair, &role, "refused").await;
     core.service().pty.age_reset_proofs(MINUTE);
     restarted(&core, role, reset).await;
+    println!(
+        "ADE-473 finished assertions: a_restart_that_is_refused_is_tried_again_after_a_minute"
+    );
 }
 
 fn quick_recovery() -> Core {
-    looks_often("recovery_watch_ms = 200\nrecovery_retry_ms = 10\n")
+    usage_looks_often("recovery_watch_ms = 200\nrecovery_retry_ms = 10\n")
 }
 
 /// The agent is down by then, so the role's recovery brings it back with the line.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_start_that_is_refused_after_the_stop_is_left_to_the_recovery() {
-    if !has_a_probe() {
-        return;
-    }
+    println!(
+        "ADE-473 entered fixture: a_start_that_is_refused_after_the_stop_is_left_to_the_recovery"
+    );
     let (core, _vendor, mut owner, pair) = with_pair(quick_recovery()).await;
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     allow(&mut owner, &role, "ade", &["reset"], 0).await;
@@ -710,6 +734,9 @@ async fn a_start_that_is_refused_after_the_stop_is_left_to_the_recovery() {
     account(&core, &pair.first, "limit_ceiling_percent", None);
     room(&core, &pair, 0);
     goes_on_as(&core, role, 2);
+    println!(
+        "ADE-473 finished assertions: a_start_that_is_refused_after_the_stop_is_left_to_the_recovery"
+    );
 }
 
 /// A role whose recovery has just found the account's ceiling in its way, and is held there.
@@ -757,9 +784,7 @@ fn waited(core: &Core, role: &Role) -> Vec<String> {
 /// Event: the reader stores a reading between the attempt's look at the account and its wait.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reading_that_comes_during_an_attempt_wakes_its_wait() {
-    if !has_a_probe() {
-        return;
-    }
+    println!("ADE-473 entered fixture: a_reading_that_comes_during_an_attempt_wakes_its_wait");
     let (core, _vendor, mut owner, pair) = with_pair(quick_recovery()).await;
     let (role, attempt) = judged(&core, &mut owner, &pair).await;
     account(&core, &pair.first, "limit_ceiling_percent", None);
@@ -767,14 +792,13 @@ async fn a_reading_that_comes_during_an_attempt_wakes_its_wait() {
     drop(attempt);
     let role = goes_on_as(&core, role, 2);
     assert_eq!(waited(&core, &role), ["gate"]);
+    println!("ADE-473 finished assertions: a_reading_that_comes_during_an_attempt_wakes_its_wait");
 }
 
 /// The same for the owner's edit of the account, without a new reading.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_edit_that_comes_during_an_attempt_wakes_its_wait() {
-    if !has_a_probe() {
-        return;
-    }
+    println!("ADE-473 entered fixture: an_edit_that_comes_during_an_attempt_wakes_its_wait");
     let (core, _vendor, mut owner, pair) = with_pair(quick_recovery()).await;
     let (role, attempt) = judged(&core, &mut owner, &pair).await;
     let lifted = json!({"account_id": pair.first.id, "limit_ceiling_percent": null});
@@ -782,15 +806,16 @@ async fn an_edit_that_comes_during_an_attempt_wakes_its_wait() {
     drop(attempt);
     let role = goes_on_as(&core, role, 2);
     assert_eq!(waited(&core, &role), ["gate"]);
+    println!("ADE-473 finished assertions: an_edit_that_comes_during_an_attempt_wakes_its_wait");
 }
 
 /// An attempt that knows nothing current of the account reads it itself, so that reading is no
 /// news for the wait.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reading_that_an_attempt_took_itself_wakes_no_other_attempt() {
-    if !has_a_probe() {
-        return;
-    }
+    println!(
+        "ADE-473 entered fixture: a_reading_that_an_attempt_took_itself_wakes_no_other_attempt"
+    );
     let (core, vendor, mut owner, pair) = with_pair(quick_recovery()).await;
     let (role, attempt) = judged(&core, &mut owner, &pair).await;
     drop(attempt);
@@ -822,6 +847,9 @@ async fn a_reading_that_an_attempt_took_itself_wakes_no_other_attempt() {
     assert_eq!(next_look(&core, &role, "limit"), Some(due));
     assert_eq!(vendor.asked(), asked + 1);
     assert_no_launch(&core);
+    println!(
+        "ADE-473 finished assertions: a_reading_that_an_attempt_took_itself_wakes_no_other_attempt"
+    );
 }
 
 /// Event: the integrated duty asks, and the reading comes while its request looks at the account.
@@ -876,9 +904,7 @@ async fn a_reading_that_comes_during_a_request_of_the_duty_lets_its_next_one_thr
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_start_that_fails_after_the_stop_is_left_to_the_recovery() {
-    if !has_a_probe() {
-        return;
-    }
+    println!("ADE-473 entered fixture: a_start_that_fails_after_the_stop_is_left_to_the_recovery");
     let (core, _vendor, mut owner, pair) = with_pair(quick_recovery()).await;
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     allow(&mut owner, &role, "ade", &["reset"], 0).await;
@@ -894,6 +920,9 @@ async fn a_start_that_fails_after_the_stop_is_left_to_the_recovery() {
     assert_eq!(ended(&core, &role, 1).as_deref(), Some("core_stop"));
     assert_eq!(ended(&core, &role, 2).as_deref(), Some("spawn_failed"));
     assert_eq!(episodes(&core, &role), 1);
+    println!(
+        "ADE-473 finished assertions: a_start_that_fails_after_the_stop_is_left_to_the_recovery"
+    );
 }
 
 /// The restarted agent comes to its limit again.
@@ -913,10 +942,8 @@ async fn limited_again(core: &Core, role: Role) -> Role {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_reset_gives_one_restart() {
-    if !has_a_probe() {
-        return;
-    }
-    let (core, _vendor, mut owner, pair) = fixture().await;
+    println!("ADE-473 entered fixture: each_reset_gives_one_restart");
+    let (core, _vendor, mut owner, pair) = usage_fixture().await;
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     allow(&mut owner, &role, "ade", &["reset"], 0).await;
     let reset = now() - 30 * MINUTE;
@@ -939,14 +966,13 @@ async fn each_reset_gives_one_restart() {
     let next = later + 10 * MINUTE;
     has_room(&core, &pair, &role, next).await;
     restarted(&core, role, next).await;
+    println!("ADE-473 finished assertions: each_reset_gives_one_restart");
 }
 
 /// The core stops after the reset and before it acts: the agent comes back once, with one line.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reset_gives_one_restart_across_a_restart_of_the_core() {
-    if !has_a_probe() {
-        return;
-    }
+    println!("ADE-473 entered fixture: a_reset_gives_one_restart_across_a_restart_of_the_core");
     let (mut core, _vendor, mut owner, pair) = with_pair(quick_recovery()).await;
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     allow(&mut owner, &role, "ade", &["reset"], 0).await;
@@ -966,4 +992,5 @@ async fn a_reset_gives_one_restart_across_a_restart_of_the_core() {
     held_back(&core, &mut owner, &pair, &role, "already_restarted").await;
     let sent = reasons(&core, &role);
     assert_eq!(sent.iter().filter(|reason| *reason == "sent").count(), 1);
+    println!("ADE-473 finished assertions: a_reset_gives_one_restart_across_a_restart_of_the_core");
 }

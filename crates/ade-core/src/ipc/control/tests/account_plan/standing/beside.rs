@@ -125,10 +125,8 @@ async fn four_starts_by_the_plan_beside_an_idle_agent_all_go_after_one_question(
 /// The second press comes while the vendor still thinks about the first one's question.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn starts_pressed_together_wait_for_the_same_answer() {
-    if !has_a_probe() {
-        return;
-    }
-    let (core, vendor, mut owner, pair, _one) = alone(looks_often("")).await;
+    println!("ADE-473 entered fixture: starts_pressed_together_wait_for_the_same_answer");
+    let (core, vendor, mut owner, pair, _one) = alone(usage_looks_often("")).await;
     let mut phone = core.owner().await;
     six_minutes_ago(&core, &vendor, &pair.first);
     vendor.silent.store(true, Ordering::SeqCst);
@@ -147,17 +145,18 @@ async fn starts_pressed_together_wait_for_the_same_answer() {
         assert_home(&last_launch(&core), &pair.first);
     }
     assert_eq!(vendor.asked(), 1);
+    println!("ADE-473 finished assertions: starts_pressed_together_wait_for_the_same_answer");
 }
 
 /// Unknown is not free: the start is refused, the reading of the session stays, and the next press
 /// does not ask again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_start_beside_an_idle_agent_is_refused_without_an_answer_that_counts() {
-    if !has_a_probe() {
-        return;
-    }
+    println!(
+        "ADE-473 entered fixture: a_start_beside_an_idle_agent_is_refused_without_an_answer_that_counts"
+    );
     for fault in ["silent", "unreadable", "undated"] {
-        let core = looks_often("vendor_command_timeout_ms = 3000\n");
+        let core = usage_looks_often("vendor_command_timeout_ms = 3000\n");
         let (core, vendor, mut owner, pair, _one) = alone(core).await;
         let before = six_minutes_ago(&core, &vendor, &pair.first);
         match fault {
@@ -186,6 +185,9 @@ async fn a_start_beside_an_idle_agent_is_refused_without_an_answer_that_counts()
             assert_eq!(vendor.asked(), 1);
         }
     }
+    println!(
+        "ADE-473 finished assertions: a_start_beside_an_idle_agent_is_refused_without_an_answer_that_counts"
+    );
 }
 
 /// The plan gives the project a share of the account's week.
@@ -248,10 +250,10 @@ async fn a_start_by_the_plan_that_needs_the_week_asks_beside_such_a_session_too(
 /// The idle agent itself is started again: its session goes on where it is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_idle_agent_is_restarted_on_its_own_account_after_one_question() {
-    if !has_a_probe() {
-        return;
-    }
-    let (core, vendor, mut owner, pair, one) = alone(looks_often("")).await;
+    println!(
+        "ADE-473 entered fixture: an_idle_agent_is_restarted_on_its_own_account_after_one_question"
+    );
+    let (core, vendor, mut owner, pair, one) = alone(usage_looks_often("")).await;
     six_minutes_ago(&core, &vendor, &pair.first);
     let args = json!({"role_id": one.id, "expect_generation": 1, "session": "resume",
                       "grace_ms": 0});
@@ -259,31 +261,37 @@ async fn an_idle_agent_is_restarted_on_its_own_account_after_one_question() {
     assert_eq!(ok(&answer)["terminal"]["generation"], 2);
     assert_resume(&last_launch(&core), &pair.first, &one.launch);
     assert_eq!(vendor.asked(), 1);
+    println!(
+        "ADE-473 finished assertions: an_idle_agent_is_restarted_on_its_own_account_after_one_question"
+    );
 }
 
 /// The plan moves an agent from its full account to the one on which another agent stands idle.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_moves_to_the_account_of_an_idle_one_after_one_question() {
-    if !has_a_probe() {
-        return;
-    }
-    let (core, vendor, mut owner, pair) = fixture().await;
+    println!(
+        "ADE-473 entered fixture: an_agent_moves_to_the_account_of_an_idle_one_after_one_question"
+    );
+    let (core, vendor, mut owner, pair) = usage_fixture().await;
     let accounts = [(&pair.first, None), (&pair.second, None)];
     plan(&core, &pair.project, &accounts, &[], true);
     let _one = idle_one(&core, &mut owner, &pair.project, &pair.second, false).await;
     six_minutes_ago(&core, &vendor, &pair.second);
     let _moved = move_at_gate(&core, &mut owner, &pair, now() + 60 * MINUTE).await;
     assert_eq!(vendor.asked_of(&pair.second), 1);
+    println!(
+        "ADE-473 finished assertions: an_agent_moves_to_the_account_of_an_idle_one_after_one_question"
+    );
 }
 
 /// Two agents stand at their limit and ask in turn, without an answer. The first question counts
 /// for a start as well. The second one comes 40 seconds later and does not begin the minute anew.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn questions_of_standing_agents_hold_a_start_back_for_one_interval() {
-    if !has_a_probe() {
-        return;
-    }
-    let (core, vendor, mut owner, pair) = fixture().await;
+    println!(
+        "ADE-473 entered fixture: questions_of_standing_agents_hold_a_start_back_for_one_interval"
+    );
+    let (core, vendor, mut owner, pair) = usage_fixture().await;
     let first = Role::limited(&core, &mut owner, &pair, "first").await;
     let second = Role::limited(&core, &mut owner, &pair, "second").await;
     two_looks(&core).await;
@@ -308,15 +316,18 @@ async fn questions_of_standing_agents_hold_a_start_back_for_one_interval() {
     ok(&starts(&mut owner, &pair, "later", true).await);
     assert_home(&last_launch(&core), &pair.first);
     assert_eq!(vendor.asked(), 3);
+    println!(
+        "ADE-473 finished assertions: questions_of_standing_agents_hold_a_start_back_for_one_interval"
+    );
 }
 
 /// The failed question of a start does not put off the one of an agent at its limit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_standing_agent_asks_at_its_own_time_after_a_start_that_got_no_answer() {
-    if !has_a_probe() {
-        return;
-    }
-    let (core, vendor, mut owner, pair) = fixture().await;
+    println!(
+        "ADE-473 entered fixture: a_standing_agent_asks_at_its_own_time_after_a_start_that_got_no_answer"
+    );
+    let (core, vendor, mut owner, pair) = usage_fixture().await;
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     two_looks(&core).await;
     let reset = now() - 30 * MINUTE;
@@ -328,4 +339,7 @@ async fn a_standing_agent_asks_at_its_own_time_after_a_start_that_got_no_answer(
     two_hours_ago(&core, &pair, &[&role], reset);
     two_looks(&core).await;
     assert_eq!(vendor.asked(), 2);
+    println!(
+        "ADE-473 finished assertions: a_standing_agent_asks_at_its_own_time_after_a_start_that_got_no_answer"
+    );
 }

@@ -39,10 +39,10 @@ fn person_hears_the_same(core: &Core, terminal: &Value, record: &Value) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_that_stands_after_its_reset_or_after_its_restart_is_told_each_time_once() {
-    if !has_a_probe() {
-        return;
-    }
-    let core = Core::start_fixture(
+    println!(
+        "ADE-473 entered fixture: an_agent_that_stands_after_its_reset_or_after_its_restart_is_told_each_time_once"
+    );
+    let core = Core::start_usage_fixture(
         FakeContainment::Cgroup,
         "recovery_confirm_ms = 1000\n",
         Some(SAFE_CLAUDE_MANAGED_SETTINGS),
@@ -87,6 +87,9 @@ async fn an_agent_that_stands_after_its_reset_or_after_its_restart_is_told_each_
     let what = "Its session was resumed, but it did not go on.";
     let notice = work.notice("worker", what, millis(&shown["since"]), None, at);
     assert_eq!(told[1].1, notice);
+    println!(
+        "ADE-473 finished assertions: an_agent_that_stands_after_its_reset_or_after_its_restart_is_told_each_time_once"
+    );
 }
 
 /// The other account is on hold, and the hold says until when.

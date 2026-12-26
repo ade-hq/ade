@@ -149,6 +149,19 @@ impl Core {
         core
     }
 
+    fn start_usage_fixture(
+        containment: FakeContainment,
+        contents: &str,
+        claude_managed_settings: Option<&str>,
+    ) -> Self {
+        let settings = if ade_platform::host_os() == ade_platform::HostOs::Windows {
+            None
+        } else {
+            claude_managed_settings
+        };
+        Self::start_fixture(containment, contents, settings)
+    }
+
     fn start_fixture(
         containment: FakeContainment,
         contents: &str,

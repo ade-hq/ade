@@ -450,10 +450,10 @@ impl Away {
 /// and the project's other work does not wait for the client either.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_way_back_to_a_silent_client_does_not_stop_the_agent_and_is_tried_again() {
-    if !has_a_probe() {
-        return;
-    }
-    let mut core = looks_often("vendor_command_timeout_ms = 3000\n");
+    println!(
+        "ADE-473 entered fixture: a_way_back_to_a_silent_client_does_not_stop_the_agent_and_is_tried_again"
+    );
+    let mut core = usage_looks_often("vendor_command_timeout_ms = 3000\n");
     let client = Asked::install(&mut core);
     let mut owner = core.owner().await;
     let away = Away::start(&core, &mut owner, "worker").await;
@@ -488,6 +488,9 @@ async fn a_way_back_to_a_silent_client_does_not_stop_the_agent_and_is_tried_agai
     .await;
     assert_home(&back, &away.first);
     assert_ne!(back.session, away.launch.session);
+    println!(
+        "ADE-473 finished assertions: a_way_back_to_a_silent_client_does_not_stop_the_agent_and_is_tried_again"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

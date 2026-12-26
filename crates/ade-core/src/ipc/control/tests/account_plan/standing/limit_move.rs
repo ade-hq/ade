@@ -675,10 +675,8 @@ fn asked_long_ago(core: &Core, pair: &Pair, reset: i64) {
 /// folder for half a minute.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_next_agent_moves_by_the_proof_that_the_first_one_got() {
-    if !has_a_probe() {
-        return;
-    }
-    let mut core = looks_often("");
+    println!("ADE-473 entered fixture: the_next_agent_moves_by_the_proof_that_the_first_one_got");
+    let mut core = usage_looks_often("");
     let vendor = with_readings(&mut core);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
@@ -715,16 +713,17 @@ async fn the_next_agent_moves_by_the_proof_that_the_first_one_got() {
     assert_resume(&next, &pair.second, &second.launch);
     let _peer = arrives(&core, &second, &next).await;
     assert_eq!(vendor.asked_of(&pair.second), asked);
+    println!(
+        "ADE-473 finished assertions: the_next_agent_moves_by_the_proof_that_the_first_one_got"
+    );
 }
 
 /// The proof runs out between the stop and the start, and the client has no answer any more. The
 /// core goes by what it was told before the stop, so the agent neither waits nor goes back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stopped_agent_waits_for_no_client() {
-    if !has_a_probe() {
-        return;
-    }
-    let mut core = looks_often("");
+    println!("ADE-473 entered fixture: a_stopped_agent_waits_for_no_client");
+    let mut core = usage_looks_often("");
     let vendor = with_readings(&mut core);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
@@ -748,6 +747,7 @@ async fn a_stopped_agent_waits_for_no_client() {
     assert_resume(&next, &pair.second, &role.launch);
     let _peer = arrives(&core, &role, &next).await;
     assert_eq!(vendor.asked_of(&pair.second), asked);
+    println!("ADE-473 finished assertions: a_stopped_agent_waits_for_no_client");
 }
 
 /// The last worker has nothing against its move, and it reached its limit after all the others.
@@ -1079,12 +1079,12 @@ impl ClaudeCode {
 /// chosen account. A session of its own there would not bring the agent's conversation along.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_account_whose_client_was_silent_takes_the_agent_once_it_answers() {
-    if !has_a_probe() {
-        return;
-    }
+    println!(
+        "ADE-473 entered fixture: an_account_whose_client_was_silent_takes_the_agent_once_it_answers"
+    );
     for age in [3 * MINUTE, 10 * MINUTE] {
         let mut core =
-            looks_often("reading_min_interval_ms = 1\nvendor_command_timeout_ms = 3000\n");
+            usage_looks_often("reading_min_interval_ms = 1\nvendor_command_timeout_ms = 3000\n");
         let client = ClaudeCode::install(&mut core);
         let mut owner = core.owner().await;
         let pair = Pair::claude(&core, &mut owner, false).await;
@@ -1100,6 +1100,9 @@ async fn an_account_whose_client_was_silent_takes_the_agent_once_it_answers() {
         client.silent.store(false, Ordering::Release);
         assert_resume(&last_launch(&core), &pair.second, &role.launch);
     }
+    println!(
+        "ADE-473 finished assertions: an_account_whose_client_was_silent_takes_the_agent_once_it_answers"
+    );
 }
 
 /// The time of the account's stored numbers.
@@ -1131,10 +1134,11 @@ fn answers_behind_the_choice(core: &Core, client: &ClaudeCode, account: &Account
 /// account out. The answer ended the failure for which the account would have been asked again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_answer_that_comes_right_after_the_choice_takes_the_agent_at_once() {
-    if !has_a_probe() {
-        return;
-    }
-    let mut core = looks_often("reading_min_interval_ms = 1\nvendor_command_timeout_ms = 3000\n");
+    println!(
+        "ADE-473 entered fixture: an_answer_that_comes_right_after_the_choice_takes_the_agent_at_once"
+    );
+    let mut core =
+        usage_looks_often("reading_min_interval_ms = 1\nvendor_command_timeout_ms = 3000\n");
     let client = ClaudeCode::install(&mut core);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
@@ -1149,16 +1153,20 @@ async fn an_answer_that_comes_right_after_the_choice_takes_the_agent_at_once() {
     assert_resume(&last_launch(&core), &pair.second, &role.launch);
     let told = blocks(&core, &role);
     assert!(told.is_empty(), "told of a limit it has left: {told:?}");
+    println!(
+        "ADE-473 finished assertions: an_answer_that_comes_right_after_the_choice_takes_the_agent_at_once"
+    );
 }
 
 /// Event: one more account answers just after the second choice of the same try. The try ends there,
 /// and the account is asked again at the usual times.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn another_answer_right_after_the_second_choice_leaves_the_account_to_the_next_try() {
-    if !has_a_probe() {
-        return;
-    }
-    let mut core = looks_often("reading_min_interval_ms = 1\nvendor_command_timeout_ms = 3000\n");
+    println!(
+        "ADE-473 entered fixture: another_answer_right_after_the_second_choice_leaves_the_account_to_the_next_try"
+    );
+    let mut core =
+        usage_looks_often("reading_min_interval_ms = 1\nvendor_command_timeout_ms = 3000\n");
     let client = ClaudeCode::install(&mut core);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
@@ -1183,16 +1191,20 @@ async fn another_answer_right_after_the_second_choice_leaves_the_account_to_the_
     answers_behind_the_choice(&core, &client, &third, &second);
 
     assert_resume(&last_launch(&core), &third, &role.launch);
+    println!(
+        "ADE-473 finished assertions: another_answer_right_after_the_second_choice_leaves_the_account_to_the_next_try"
+    );
 }
 
 /// Event: one account answers just after the choice while the client of another one still says
 /// nothing. The agent does not wait for the silent one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_answer_right_after_the_choice_counts_beside_a_client_that_is_still_silent() {
-    if !has_a_probe() {
-        return;
-    }
-    let mut core = looks_often("reading_min_interval_ms = 1\nvendor_command_timeout_ms = 3000\n");
+    println!(
+        "ADE-473 entered fixture: an_answer_right_after_the_choice_counts_beside_a_client_that_is_still_silent"
+    );
+    let mut core =
+        usage_looks_often("reading_min_interval_ms = 1\nvendor_command_timeout_ms = 3000\n");
     let client = ClaudeCode::install(&mut core);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
@@ -1218,16 +1230,18 @@ async fn an_answer_right_after_the_choice_counts_beside_a_client_that_is_still_s
     assert_resume(&next, &pair.second, &role.launch);
     let told = blocks(&core, &role);
     assert!(told.is_empty(), "waited for the silent client: {told:?}");
+    println!(
+        "ADE-473 finished assertions: an_answer_right_after_the_choice_counts_beside_a_client_that_is_still_silent"
+    );
 }
 
 /// Event: the account's numbers lack the window that its share needs, and the service gives no
 /// others. Its client has answered, so nothing is chosen or asked again for this stop.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn numbers_without_the_window_of_a_share_are_no_late_answer() {
-    if !has_a_probe() {
-        return;
-    }
-    let mut core = looks_often("reading_min_interval_ms = 1\nvendor_command_timeout_ms = 3000\n");
+    println!("ADE-473 entered fixture: numbers_without_the_window_of_a_share_are_no_late_answer");
+    let mut core =
+        usage_looks_often("reading_min_interval_ms = 1\nvendor_command_timeout_ms = 3000\n");
     let client = ClaudeCode::install(&mut core);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
@@ -1257,6 +1271,9 @@ async fn numbers_without_the_window_of_a_share_are_no_late_answer() {
     assert_eq!(left_out(&core, &role).await, unknown);
     stays_where_it_is(&core, &role);
     assert_no_launch(&core);
+    println!(
+        "ADE-473 finished assertions: numbers_without_the_window_of_a_share_are_no_late_answer"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1394,11 +1411,11 @@ fn target_status(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unanswered_status_is_asked_again_before_an_automatic_move() {
+    println!(
+        "ADE-473 entered fixture: an_unanswered_status_is_asked_again_before_an_automatic_move"
+    );
     // Windows uses the stored sign-in for an automatic move and never asks the target's status.
-    if !has_a_probe() {
-        return;
-    }
-    let mut core = looks_often("reading_min_interval_ms = 1\n");
+    let mut core = usage_looks_often("reading_min_interval_ms = 1\n");
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let mut role = worker(&core, &mut owner, &pair, "worker").await;
@@ -1417,6 +1434,9 @@ async fn an_unanswered_status_is_asked_again_before_an_automatic_move() {
     assert_resume(&next, &pair.second, &role.launch);
     let _peer = arrives(&core, &role, &next).await;
     assert_no_launch(&core);
+    println!(
+        "ADE-473 finished assertions: an_unanswered_status_is_asked_again_before_an_automatic_move"
+    );
 }
 
 async fn move_by_hand_with_status(first: Option<&'static str>) -> Value {

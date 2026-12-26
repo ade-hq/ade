@@ -10,7 +10,7 @@ env:
 jobs:
   windows:
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 75
     defaults:
       run:
         shell: bash
@@ -45,3 +45,5 @@ jobs:
         run: bash scripts/ci/windows/ade-473-fixture-cases.sh conformance scripts/ci/windows/ade-473-catalogue.txt 15
       - name: Check that a standing role can start while the catalogue is awaited
         run: bash scripts/ci/windows/ade-473-fixture-cases.sh lib scripts/ci/windows/ade-473-standing-model.txt 1
+      - name: Run the 59 recovery cases
+        run: bash scripts/ci/windows/ade-473-fixture-cases.sh lib scripts/ci/windows/ade-473-recovery.txt 59

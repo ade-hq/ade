@@ -26,10 +26,10 @@ fn has_room_again(core: &Core, pair: &Pair, reset: i64) {
 /// behind for one answer that did not come.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_return_waits_for_a_silent_client_and_keeps_the_conversation() {
-    if !has_a_probe() {
-        return;
-    }
-    let mut core = looks_often("");
+    println!(
+        "ADE-473 entered fixture: a_return_waits_for_a_silent_client_and_keeps_the_conversation"
+    );
+    let mut core = usage_looks_often("");
     let vendor = with_readings(&mut core);
     // A new session could begin there: its pack has a place, as in a real project.
     let packs = pack_git(&core, true);
@@ -62,4 +62,7 @@ async fn a_return_waits_for_a_silent_client_and_keeps_the_conversation() {
 
     vendor.says(20, reset + FIVE_HOURS);
     assert_resume(&last_launch(&core), &pair.first, &second);
+    println!(
+        "ADE-473 finished assertions: a_return_waits_for_a_silent_client_and_keeps_the_conversation"
+    );
 }
