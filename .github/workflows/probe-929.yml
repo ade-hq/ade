@@ -1,4 +1,4 @@
-name: ADE-929 launch evidence red proof
+name: ADE-929 launch evidence proof
 
 on:
   push:
@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   browser:
-    name: Launch notice cases before the fix
+    name: Launch notice cases and WebKit frames
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -30,19 +30,22 @@ jobs:
       - run: bash scripts/ci/hosted-setup.sh bun
       - run: bun install --frozen-lockfile
       - run: bash scripts/browser-e2e.sh --pull-image
-      - name: Check the two notice cases fail for their expected reasons
+      - name: Check launch notices and capture frames
         run: bash .github/probe-929-red.sh browser
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ade-929-launch-browser-red
+          name: ade-929-launch-browser-proof
           path: artifacts/review/
           if-no-files-found: error
           retention-days: 7
 
   core:
-    name: Core launch cases before the fix
+    name: Core launch evidence and stale usage
     if: github.repository == 'ade-hq/ade'
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -55,13 +58,20 @@ jobs:
           package-manager-cache: false
       - run: bash scripts/ci/hosted-setup.sh bun build
       - run: bun install --frozen-lockfile
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - run: bun run build
-      - name: Check launch evidence is missing on the base
+      - name: Check launch evidence and reject historical usage
         run: bash .github/probe-929-red.sh core
       - if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0aff93d22962f4752f3646cd9
+        uses: actions/upload-artifact@cf430e030ddbb5b0af93d22962f4752f3646cd9
         with:
-          name: ade-929-launch-core-red
+          name: ade-929-launch-core-proof
           path: artifacts/review/
           if-no-files-found: error
           retention-days: 7

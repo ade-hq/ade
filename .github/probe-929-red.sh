@@ -2,20 +2,85 @@
 set -euo pipefail
 
 report=artifacts/review
-mkdir -p "$report"
-git rev-parse HEAD^ > "$report/candidate.txt"
+candidate=b6f2760e2269af0dbe50e5867c5e3a818d7ad1c4
+base=da6df61f6d8591cc6db7afcbded3d71a13398a94
+case_file=ui/e2e/launch-notice.spec.ts
+limit_file=ui/e2e/limit-reset.spec.ts
+mkdir -p "$report/frames"
+git diff --quiet "$candidate" HEAD -- ui/src ui/e2e crates docs/contracts
+printf '%s\n' "$candidate" > "$report/candidate.txt"
+
+core() {
+  local filter=$1 log=$2
+  cargo test --locked -p ade-core --features sandbox --lib "$filter" -- --nocapture 2>&1 |
+    tee "$report/$log.log"
+}
+
+browser_cases() {
+  local engine=$1 log=$2
+  shift 2
+  bun run e2e:browser --project="$engine" --workers=1 --retries=0 \
+    --reporter=list "$@" 2>&1 | tee "$report/$log.log"
+}
+
+checks=0
 if [[ $1 == core ]]; then
-  cargo test --locked -p ade-core --features sandbox --lib codex_launch_confirms_on -- --nocapture 2>&1 |
-    tee "$report/core-before.log" && exit 1
-  grep -F '2 failed' "$report/core-before.log"
-  grep -F 'codex_launch_confirms_on_its_own_turn_start_before_the_first_answer ... FAILED' "$report/core-before.log"
-  grep -F 'codex_launch_confirms_on_counted_usage_but_a_resume_cannot_use_old_tokens ... FAILED' "$report/core-before.log"
-  grep -F 'right: "brief_running"' "$report/core-before.log"
+  changed_core=(
+    crates/ade-core/src/agents/codex_binding.rs
+    crates/ade-core/src/pty/launch_state.rs
+    crates/ade-core/src/pty/lifecycle.rs
+    crates/ade-core/src/store/usage.rs
+  )
+  trap 'git restore --source=HEAD -- "${changed_core[@]}"' EXIT
+  core codex_launch_confirms_on core-after || checks=1
+  grep -Fq '2 passed; 0 failed' "$report/core-after.log" || checks=1
+  if (( checks == 0 )); then
+    # Deliberately let an earlier generation's tokens leak into the launch.
+    python3 - <<'PY'
+from pathlib import Path
+p = Path("crates/ade-core/src/store/usage.rs")
+s = p.read_text()
+before = "AND generation = coalesce(?2, (SELECT generation FROM terminals WHERE id = ?1))"
+assert s.count(before) == 1
+p.write_text(s.replace(before, before.replace(" = ", " <= ", 1)))
+PY
+    if core codex_launch_confirms_on_counted_usage core-stale-usage; then
+      checks=1
+    fi
+    grep -Fq '1 failed' "$report/core-stale-usage.log" || checks=1
+    grep -Fq 'right: Array []' "$report/core-stale-usage.log" || checks=1
+
+    git restore --source="$base" -- "${changed_core[@]}"
+    if core codex_launch_confirms_on core-before; then
+      checks=1
+    fi
+    grep -Fq '2 failed' "$report/core-before.log" || checks=1
+    grep -Fq 'right: "brief_running"' "$report/core-before.log" || checks=1
+  fi
 else
+  trap 'git restore --source=HEAD -- ui/src "$case_file"' EXIT
   bun run build
-  bun run e2e:browser --project=chromium --workers=1 --retries=0 \
-    --reporter=list ui/e2e/launch-notice.spec.ts 2>&1 |
-    tee "$report/browser-before.log" && exit 1
-  grep -Eq '^[[:space:]]+2 failed' "$report/browser-before.log"
+  browser_cases chromium chromium "$case_file" || checks=1
+  grep -Eq '^[[:space:]]+2 passed' "$report/chromium.log" || checks=1
+  browser_cases chromium limit-rechecks "$limit_file" --grep 'an agent at its limit has started|the restart is a button without the pointer on it' || checks=1
+  grep -Eq '^[[:space:]]+9 passed' "$report/limit-rechecks.log" || checks=1
+
+  cat .github/probe-929-frames.ts >> "$case_file"
+  browser_cases webkit webkit "$case_file" --grep 'ADE-929 Russian frames' || checks=1
+  find artifacts/browser -name 'ade-929-ru-*.png' -exec cp {} "$report/frames/" \;
+  for width in 390 800; do
+    for state in codex-first-turn no-report confirmed; do
+      test -s "$report/frames/ade-929-ru-$width-$state.png" || checks=1
+    done
+  done
+  git restore --source=HEAD -- "$case_file"
+
+  git restore --source="$base" -- ui/src
+  bun run build
+  if browser_cases chromium chromium-before "$case_file"; then
+    checks=1
+  fi
+  grep -Eq '^[[:space:]]+2 failed' "$report/chromium-before.log" || checks=1
   find artifacts/browser -name error-context.md -exec cp --parents {} "$report/" \;
 fi
+exit "$checks"
