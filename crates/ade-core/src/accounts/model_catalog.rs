@@ -1175,7 +1175,7 @@ impl Service {
             .filter(|_| row.account.client == AccountClient::ClaudeCode)
             .map(|model| gate::Model::new(Some(model), &self.claude_names(row)));
         told.filter(|model| model.placed(row.account.limits.as_ref()))
-            .unwrap_or_else(|| self.start_model(store, row, launch))
+            .unwrap_or_else(|| self.start_model(store, row, launch, None))
     }
 
     /// The single models whose windows count for the agent of a tab, for the page

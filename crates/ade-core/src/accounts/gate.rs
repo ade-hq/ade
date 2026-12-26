@@ -690,7 +690,7 @@ pub(crate) fn asked_refusal(
     let refusal = asked_checks(platform, limits, store, row, project, at, policy)?
         .into_iter()
         .find_map(|check| check.refusal_on(row))
-        .map(|refusal| says_unaskable(platform, limits, row, refusal));
+        .map(|refusal| says_unaskable(platform, limits, row, refusal, policy));
     refusal
         .map(|refusal| says_others(platform, limits, store, row, project, at, refusal))
         .transpose()
@@ -768,13 +768,14 @@ fn says_unaskable(
     limits: &super::limits::Policy,
     row: &AccountRecord,
     mut refusal: Error<ErrorCode>,
+    policy: Option<&ClaudeModelPolicy>,
 ) -> Error<ErrorCode> {
     let reason = refusal
         .details
         .get("reason")
         .and_then(|reason| reason.as_str());
     if matches!(reason, Some("share_unknown" | "ceiling_unknown"))
-        && duty::cannot_be_asked(platform, limits, row)
+        && duty::cannot_be_asked_with_policy(platform, limits, row, policy)
     {
         refusal.details.insert("unaskable".into(), json!(true));
     }
@@ -914,7 +915,9 @@ impl Service {
                     None
                 } else {
                     let refusal = check.refusal_on(&row).map(|refusal| match gates {
-                        Gates::Asked => says_unaskable(&self.platform, limits, &row, refusal),
+                        Gates::Asked => {
+                            says_unaskable(&self.platform, limits, &row, refusal, policy.as_ref())
+                        }
                         _ => refusal,
                     });
                     refusal
