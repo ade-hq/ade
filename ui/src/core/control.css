@@ -533,18 +533,6 @@
   }
 }
 
-/* The sandbox works only in a separate worktree, so its field and «Рабочая
-   папка агента» stay side by side, in the columns of the form around them.
-   They repeat the rule of .single-agent-fields: WebKit drops the columns of a
-   subgrid when a list in it opens or closes, and the fields stacked under each
-   other moved the form's button away from the pointer. */
-.worktree-sandbox-row {
-  display: grid;
-  grid-column: 1 / -1;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 11rem), 1fr));
-  gap: var(--space-2) var(--space-3);
-}
-
 /* Unavailable: muted, but still a field that opens and offers «Выключено». */
 .worktree-sandbox-field[data-unavailable] .dropdown-button {
   background: transparent;
@@ -589,13 +577,6 @@
   text-overflow: clip;
   white-space: normal;
   overflow-wrap: anywhere;
-}
-
-/* ADE-620: too long for one field's column, so it runs under the first row, where the client is.
-   In a single column that is right under the client. */
-.single-agent-fields > .client-stays {
-  grid-row: 2;
-  grid-column: 1 / -1;
 }
 
 /* On its own in the options the field stands outside a form. */

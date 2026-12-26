@@ -197,6 +197,8 @@ pub struct TerminalAgent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<super::agents::SandboxMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_change: Option<super::agents::AdapterModelChange>,
 }
 

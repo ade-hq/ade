@@ -23,6 +23,8 @@ Every vendor fact carries its source in brackets, by the short names of section 
 - Role. A named seat in a project that one agent CLI fills at a time: id (UUIDv7, issued by the core), `project_id`, `key` (the slug rule of core-ipc 4.1, unique among the project's roles), `title`, and its launch preferences: `client`, `model`, `effort`, and the worktree it works in. Its saved account per client is ADE-14's `role_accounts` (accounts.md 3.4), rule 2 of the launch order. In S2 the only role is the single agent of a project in single-agent mode (section 9), key `agent`. S3 adds team roles (PM, lead, worker, reviewer) under the same record; their meaning and their grants are S3's and S12's.
 - Role tab. The one terminal (core-ipc 4.5.1) bound to a role. It is created by the role's first start and closed only when the role is removed. A terminal is a role tab exactly when its `agent` field is present.
 - Generation. As in core-ipc 4.5: one process run inside the tab, numbered from 1. An agent generation records its launch: client, account, model, effort, session mode and the vendor session id (section 5).
+
+  `Terminal.agent.observed_model` optionally displays the model ID from a verified Claude Code status line in the current generation. A new generation, rebind or loss of verification clears the observation. Starts and transitions still use the saved model choice, including an empty choice.
 - Vendor session. The agent CLI's own conversation, owned by the agent CLI and stored in its home. ADE stores only the id and where it was bound. A resume is a new generation that continues the same vendor session.
 
 ### 1.2 Invariants: no dead tabs

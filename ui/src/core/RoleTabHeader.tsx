@@ -580,6 +580,10 @@ export function RoleTabHeader(props: {
     action.run(action.target);
   };
   const agent = () => props.terminal.agent!;
+  const tabModel = () =>
+    (props.terminal.state === "running" ? agent().observed_model : undefined) ??
+    agent().model;
+  const tabDefaults = () => !props.sandbox && !tabModel() && !agent().effort;
   const [accountsAsked, setAccountsAsked] = createSignal(0);
   const readAccounts = createPageRead<readonly Common_Account[]>();
   const accountsRead = createMemo(() => {
@@ -2425,16 +2429,24 @@ export function RoleTabHeader(props: {
       </Show>
       <dl class="role-tab-facts">
         <Show when={!props.compact || !limitNote()}>{account()}</Show>
-        <Show when={!local()}>
+        <Show when={!local() && tabDefaults()}>
+          <div>
+            <dt class="visually-hidden">
+              {text.model} / {text.effort}
+            </dt>
+            <dd>{strings.modelPicker.defaultModelAndEffort}</dd>
+          </div>
+        </Show>
+        <Show when={!local() && !tabDefaults()}>
           <div>
             <dt>{text.model}</dt>
-            <dd {...modelIdAttributes(agent().model)}>
-              {modelName(agent().model ?? "") || text.default}
+            <dd {...modelIdAttributes(tabModel())}>
+              {modelName(tabModel() ?? "") || text.default}
             </dd>
           </div>
         </Show>
         {/* ADE-23b N8: the stand-in has no effort to show. */}
-        <Show when={!props.sandbox && !local()}>
+        <Show when={!props.sandbox && !local() && !tabDefaults()}>
           <div>
             <dt>{text.effort}</dt>
             <dd>{effortLabel(agent().effort ?? "")}</dd>

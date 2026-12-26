@@ -75,11 +75,18 @@ function request(
 }
 
 function catalogueSnapshot(options: Options): string {
-  const { catalog, default_model, models, efforts, codex_hooks_question } =
-    options;
+  const {
+    catalog,
+    default_model,
+    default_model_source,
+    models,
+    efforts,
+    codex_hooks_question,
+  } = options;
   return JSON.stringify([
     catalog,
     default_model,
+    default_model_source,
     models,
     efforts,
     codex_hooks_question,
@@ -325,14 +332,40 @@ export function createModelOptions(
               : result.catalog?.status === "offline"
                 ? undefined
                 : "refreshFailed";
+        let options = result;
+        // An account refresh cannot read the project default. A throttle
+        // leaves the scoped view in place. Otherwise publish the scoped reply whole.
+        if (
+          previous?.default_model_source === "project_settings" &&
+          (args.project_id || args.role_id) &&
+          result.catalog?.account_id === accountId &&
+          (result.catalog.status !== "unavailable" ||
+            result.catalog.refreshable) &&
+          !saidOtherwise(result)
+        ) {
+          if (result.refresh_throttled) {
+            options = { ...previous, refresh_throttled: true };
+          } else {
+            release();
+            pending = request(
+              owner,
+              key,
+              JSON.stringify([key, accountId, mode, "scoped"]),
+              retired,
+              () => foreground(args),
+            );
+            options = verified(await pending.answer, accountId);
+            if (!current()) return;
+          }
+        }
         if (notice === "refreshed") failedPress = undefined;
         else if (
           mode === "force" &&
           notice === "refreshFailed" &&
-          !saidOtherwise(result)
+          !saidOtherwise(options)
         )
-          failedPress = { listAt: result.catalog?.fetched_at };
-        publish({ options: result, notice });
+          failedPress = { listAt: options.catalog?.fetched_at };
+        publish({ options, notice });
       } catch (error) {
         if (!current()) return;
         // A program that fails to answer changes nothing seen, so a refused
@@ -456,6 +489,10 @@ export function createModelOptions(
 
   return {
     client: () => scope()?.client,
+    accountLabel: (id: string) =>
+      actions()
+        ?.list()
+        .find((account) => account.id === id)?.label,
     options: () => currentView()?.options,
     unavailable: () => currentView()?.failed ?? false,
     refreshing: () => currentView()?.refreshing ?? false,

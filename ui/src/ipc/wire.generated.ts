@@ -2979,6 +2979,8 @@ export type Accounts_model_options_args = {
 
 export type Common_account_model_options_result = {
   default_model: Common_AdapterModel | null;
+  default_model_source?:
+    "account_settings" | "project_settings" | "launch_environment" | "program";
   models: Common_AccountModelOption[];
   efforts: Common_AdapterEffort[];
   catalog?: Common_AccountModelCatalog;
@@ -4440,6 +4442,7 @@ export type Common_AdapterBinding = {
   client: Common_AccountClient;
   session_mode: Common_AdapterSessionMode;
   model: Common_AdapterModel | null;
+  observed_model?: Common_AdapterModel;
   effort: Common_AdapterEffort | null;
   session: Common_AdapterSession;
   state: Common_AdapterState;

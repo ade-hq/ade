@@ -28,6 +28,7 @@ impl Service {
             row.resolved_id = None;
         }
         options.codex_hooks_question = None;
+        options.default_model_source = None;
         Ok(options)
     }
 }
