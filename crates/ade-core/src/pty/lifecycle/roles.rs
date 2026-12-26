@@ -1887,7 +1887,7 @@ impl Manager {
                     .or_else(|| past.as_ref().map(|s| &s.binding)),
                 gated: true,
                 gates_judged: false,
-                gates,
+                gates: (account_pick.as_ref()).map_or(gates, |pick| pick.gates(gates)),
                 codex_rights: None,
             },
             past.as_ref(),

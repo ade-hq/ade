@@ -224,6 +224,17 @@ impl Service {
         self.billing_verified(row, cwd, billing, Whose::Any)
     }
 
+    /// The same for the account that the agent works on already, where the token of a subscription
+    /// pays too.
+    pub(crate) fn own_billing_verified(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        billing: BillingCheck<'_>,
+    ) -> bool {
+        self.billing_verified(row, cwd, billing, Whose::AgentsOwn)
+    }
+
     fn billing_verified(
         &self,
         row: &AccountRecord,
