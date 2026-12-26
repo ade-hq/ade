@@ -23,6 +23,11 @@ jobs:
       matrix:
         include:
           - {part: cases, runner: ubuntu-24.04}
+          - {part: red, runner: ubuntu-24.04}
+          - {part: library, runner: ubuntu-24.04}
+          - {part: rest, runner: ubuntu-24.04}
+          - {part: files, runner: ubuntu-24.04}
+          - {part: clippy, runner: ubuntu-24.04}
     defaults:
       run:
         shell: bash

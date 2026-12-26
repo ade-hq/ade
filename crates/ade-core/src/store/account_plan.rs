@@ -142,8 +142,8 @@ impl Store {
         plan.map(|plan| self.with_accounts(plan)).transpose()
     }
 
-    /// Whether the plan keeps the role's agent off this account. An account outside the list stays
-    /// allowed for the one role that a person named it for (accounts.md 3.4).
+    /// Whether the plan keeps the role's agent off this account. In a project on all accounts one
+    /// outside them stays allowed for the one role that a person named it for (accounts.md 3.4).
     pub(crate) fn outside_plan(
         &self,
         plan: &AccountPlan,
@@ -152,6 +152,9 @@ impl Store {
     ) -> Result<bool, StoreError> {
         if crate::accounts::gate::managed::entry(plan, account).is_some() {
             return Ok(false);
+        }
+        if plan.accounts.is_none() {
+            return Ok(true);
         }
         Ok(self
             .role_choice(role)?

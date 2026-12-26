@@ -477,16 +477,8 @@ pub(crate) fn checks(
         // On all accounts, one that nobody has checked for extra charges starts as in a project
         // without a plan, where a limit that nobody has read refuses nothing (accounts.md 3.4).
         let open = saved.plan.accounts.is_some() && super::moves::metered_refusal(row).is_some();
-        return Ok(managed::project(store, row, project, entry, at, fresh_ms)?
-            .gates
+        return Ok(listed_checks(store, row, (project, entry), at, fresh_ms)?
             .into_iter()
-            .filter_map(|gate| {
-                Some(Check {
-                    kind: gate.kind,
-                    limit: gate.limit_percent?,
-                    gate: gate.gate,
-                })
-            })
             .filter(|check| !(open && check.reason() == Some(VENDOR_UNKNOWN)))
             .collect());
     }
@@ -510,6 +502,37 @@ pub(crate) fn checks(
         });
     }
     Ok(checks)
+}
+
+/// The gates of an account by its entry of a plan.
+fn listed_checks(
+    store: &Store,
+    row: &AccountRecord,
+    (project, entry): (&str, managed::Entry<'_>),
+    at: i64,
+    fresh_ms: i64,
+) -> std::result::Result<Vec<Check>, StoreError> {
+    let gates = managed::project(store, row, project, entry, at, fresh_ms)?.gates;
+    let checks = gates.into_iter().filter_map(|gate| {
+        Some(Check {
+            kind: gate.kind,
+            limit: gate.limit_percent?,
+            gate: gate.gate,
+        })
+    });
+    Ok(checks.collect())
+}
+
+/// The refusal of a start by a plan that no project has yet, for a gate known as reached.
+pub(crate) fn reached(
+    store: &Store,
+    row: &AccountRecord,
+    plan: (&str, managed::Entry<'_>),
+    at: i64,
+    fresh_ms: i64,
+) -> std::result::Result<Option<Error<ErrorCode>>, StoreError> {
+    let checks = listed_checks(store, row, plan, at, fresh_ms)?;
+    Ok(stopping(checks).and_then(|check| check.refusal(&row.account.id)))
 }
 
 /// The first gate that stops a running generation: only `at` stops one.

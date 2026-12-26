@@ -26,29 +26,23 @@ files)
     --test store_control --test store_creations --test store_database --test store_handovers \
     --test store_tasks --test handover_flow --test account_plan_editor
   ;;
-halves)
-  # The person's word is not looked at: the case has to be red on the person's agent.
-  perl -0pi -e 's/Ok\(self\s*\.role_choice\(role\)\?\s*\.is_none_or\(\|\(_, chosen\)\| chosen != account\)\)/let _ = role; Ok(true)/' "$store"
-  git diff --quiet -- "$store" && { echo "the half did not apply"; exit 1; }
-  run --features sandbox --lib -- all_accounts::only_an_account
-  red
-  failed=0
-  git checkout -q HEAD -- "$store"
-  # New projects as before: the wizard's case has to be red on the project's accounts.
-  perl -0pi -e 's/None if subscriptions\(connection\)\?\.is_empty\(\) =>/None if true =>/' "$store"
-  git diff --quiet -- "$store" && { echo "the half did not apply"; exit 1; }
-  run --features test-loopback,sandbox --test project_create the_wizards_first_agent
-  red
+red)
+  # The cases of the repair on the product as it was before it: each has to fail as a test.
+  before=$(git rev-parse 259db14a2)
+  files=$(git diff --name-only "$before" HEAD -- crates/ade-core/src | grep -v /tests/)
+  echo "$files"
+  git checkout -q "$before" -- $files || exit 1
+  for name in in_a_project_on_all_accounts a_list_stops_an_agent a_subscription_known_to_charge \
+    a_subscription_whose_client an_answer_about_extra a_used_up_unchecked an_older_window_does_not; do
+    run --features sandbox --lib -- "all_accounts::$name"
+  done
+  run --features sandbox --lib -- new_project::an_unchecked_account_that_cannot
+  run --features sandbox --lib -- an_account_named_by_a_person_that_can_charge
   failed=0
   ;;
-unread_red)
-  # The cases of a new person, whose limits nobody has read, on the limit check before the fix.
-  git checkout -q bd7abc54b2607dd832f200a5891a2461f0167c9c -- crates/ade-core/src/accounts/gate.rs || exit 1
-  run --features sandbox --lib -- all_accounts::the_first_agent_starts_by_hand all_accounts::a_pm_starts_a_worker
-  red
-  run --features test-loopback,sandbox --test project_create the_wizards_first_agent
-  red
-  failed=0
+clippy)
+  cargo clippy --locked --workspace --all-targets -- -D warnings || failed=1
+  cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings || failed=1
   ;;
 rest)
   run --features sandbox --lib -- --skip account_plan:: --skip store:: --skip usage:: --skip pick:: \

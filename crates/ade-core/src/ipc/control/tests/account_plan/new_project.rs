@@ -155,3 +155,35 @@ async fn a_template_of_all_accounts_gives_the_first_agent_a_subscription() {
     }
     assert_eq!(asked(&mut owner, None).await, (Some(checked.id), vec![]));
 }
+
+/// Event: the only subscription has used up its limit, or can charge extra. Nobody has checked it,
+/// and the wizard says so before the project is made, as it does of a list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unchecked_account_that_cannot_start_the_first_agent_is_said_before_the_project_is_made()
+{
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let only = unchecked(&core, &mut owner, "only").await;
+    let reset = now() + 3_600_000;
+    only.reading(&core, 100, reset);
+    let (account, problems) = asked(&mut owner, None).await;
+    assert_eq!(account, None, "{problems:?}");
+    assert_eq!(problems[0]["code"], "no_account", "{problems:?}");
+    let details = &problems[0]["details"];
+    assert_eq!(details["retry_at"], timestamp(reset), "{problems:?}");
+    let named = &details["candidates"][0];
+    assert_eq!(named["account_id"], only.id, "{problems:?}");
+    assert_eq!(named["reasons"], json!(["vendor_limit_reached"]));
+
+    only.reading(&core, 20, reset);
+    let paid = json!({"account_id":only.id, "overage":"possible"});
+    ok(&owner.req("account.update", paid).await);
+    let (account, problems) = asked(&mut owner, None).await;
+    assert_eq!(account, None, "{problems:?}");
+    assert_eq!(problems[0]["code"], "no_account", "{problems:?}");
+    assert_eq!(problems[0]["details"]["retry_at"], Value::Null);
+
+    // The person may still name it for this one agent.
+    let named = asked(&mut owner, Some(&only)).await;
+    assert_eq!(named, (Some(only.id), vec![]));
+}

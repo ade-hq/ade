@@ -335,6 +335,14 @@ wire_enum!(AccountPlanUnavailable {
 });
 
 impl Account {
+    /// The client says that it is signed in with a key or a cloud provider, which bill every use.
+    pub(crate) fn signed_in_by_key(&self) -> bool {
+        matches!(
+            self.sign_in.method.as_deref(),
+            Some("apiKey" | "api_key" | "api_key_helper" | "third_party")
+        )
+    }
+
     pub fn is_metered(&self) -> bool {
         self.kind != AccountKind::Subscription
             || self.overage != AccountOverage::None
