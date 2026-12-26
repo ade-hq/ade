@@ -491,7 +491,8 @@ async fn an_automatic_move_goes_to_no_account_without_a_number() {
         let terminal = "SELECT generation || ' ' || state FROM terminals WHERE id = ?1";
         let reading = "SELECT reading FROM account_readings WHERE account_id = ?1";
         while let Ok(launch) = case.core.launches.try_recv() {
-            launched.push(launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR")).cloned());
+            let home = launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR"));
+            launched.push(home.map(OsStr::to_owned));
         }
         let seen = format!(
             "blocks {blocks}, terminal {}, launched {launched:?}, own has read {}",

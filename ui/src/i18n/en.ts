@@ -1195,6 +1195,9 @@ export const en = {
       other: (running: boolean, until?: string, replacing?: boolean) =>
         `${refusedStart(running, replacing)}: the project plan could not choose an account.${startable(until)}`,
     },
+    /** ADE-946: after a refusal of the plan, the account that only the person starts on. */
+    startByHand: (account: string) =>
+      `The agent can start on “${account}” if you choose this account by hand.`,
     /** ADE-631: without a plan, the client has accounts and none is the default. */
     noDefaultAccount:
       "No default account is selected. Choose an account for this launch or set a default under Settings → Accounts.",
