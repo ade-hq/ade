@@ -77,6 +77,8 @@ pub(crate) struct Duty {
     taken: Mutex<HashSet<String>>,
     ready: AtomicBool,
     running: Mutex<()>,
+    #[cfg(test)]
+    watch_pause: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// The proved generations whose line is still on its way (recovery.md, going on with the
     /// work). They end with this instance, so nothing of this is saved.
     pub(super) going_on: Mutex<Vec<GoingOn>>,
@@ -94,6 +96,8 @@ impl Default for Duty {
             taken: Mutex::default(),
             ready: AtomicBool::new(false),
             running: Mutex::new(()),
+            #[cfg(test)]
+            watch_pause: Mutex::default(),
             going_on: Mutex::default(),
         }
     }
@@ -108,6 +112,11 @@ impl Duty {
     #[cfg(test)]
     pub(crate) fn try_writer(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
         self.running.try_lock().ok()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pause_next_watch(&self, pause: impl FnOnce() + Send + 'static) {
+        *self.watch_pause.lock().expect("watch pause poisoned") = Some(Box::new(pause));
     }
 
     /// A terminal ended: what its session held is free, and the waits that it concerns look
@@ -844,13 +853,20 @@ fn advance(
     by: &By<'_>,
 ) -> Result<Attempt> {
     let began = now();
-    if began >= episode.deadline_at {
-        fail(service, store, &episode.id, "deadline")?;
-        return Ok(Attempt::GiveUp("deadline".into()));
-    }
-    if episode.attempts >= MAX_ATTEMPTS {
-        fail(service, store, &episode.id, "attempts")?;
-        return Ok(Attempt::GiveUp("attempts".into()));
+    let exhausted = if began >= episode.deadline_at {
+        Some("deadline")
+    } else if episode.attempts >= MAX_ATTEMPTS {
+        Some("attempts")
+    } else {
+        None
+    };
+    if let Some(reason) = exhausted {
+        fail(service, store, &episode.id, reason)?;
+        return Ok(if service.pty.check_stopping().is_err() {
+            Attempt::Later
+        } else {
+            Attempt::GiveUp(reason.into())
+        });
     }
     let (op_id, duty) = match by {
         By::Core => (Uuid::now_v7().to_string(), None),
@@ -881,6 +897,13 @@ fn advance(
     else {
         return Ok(result);
     };
+    if matches!(
+        result,
+        Attempt::GiveUp(_) | Attempt::Cancel(_) | Attempt::Failed(_)
+    ) && service.pty.check_stopping().is_err()
+    {
+        return Ok(Attempt::Later);
+    }
     let at = now();
     match &result {
         // Returned above: nothing of it is written.
@@ -1049,7 +1072,10 @@ pub(crate) fn duty_relaunch(
             result: Some(result),
             ..
         } => Ok(result),
-        // A duty's request is never passed over.
+        Attempt::Later if service.pty.check_stopping().is_err() => {
+            Err(crate::ipc::Fault::ShuttingDown.into_error())
+        }
+        // A running core never passes over a duty's request.
         Attempt::Started { result: None, .. } | Attempt::Later => Err(crate::ipc::internal()),
         Attempt::Wait { reason, until, .. } => Err(conflict(
             "recovery_waiting",
@@ -1308,6 +1334,9 @@ fn attempt_failed(
     reason: &str,
     at: i64,
 ) -> Result<()> {
+    if service.pty.check_stopping().is_err() {
+        return Ok(());
+    }
     service.trace("recovery.attempt_failed");
     let mut row = HistoryRow::of(&episode, RecoveryHistoryKind::Proof, at);
     row.reason = Some(reason.into());
@@ -1332,10 +1361,17 @@ fn attempt_failed(
             kept = None;
         }
         let Some((bound, began)) = kept else {
-            if never_shown {
-                failed_try(service, store, &episode);
-            }
-            return finish_failed(service, store, &mut episode, "attempts", vec![row], at);
+            return finish_episode(
+                service,
+                store,
+                &mut episode,
+                Finish::Failed {
+                    reason: "attempts",
+                    history: vec![row],
+                    restore_stop: never_shown,
+                },
+                at,
+            );
         };
         // A try from before the reset waits for that one, due at once if it is over. A later one
         // waits for the next that the left account names.
@@ -1751,9 +1787,12 @@ fn proof(
     store: &Arc<Mutex<Store>>,
     episode: &Episode,
     target: u64,
-) -> Result<(bool, Proof)> {
+) -> Result<Option<(bool, Proof)>> {
     let (ended, session, fresh) = {
         let guard = store.lock().expect("store poisoned");
+        if service.pty.check_stopping().is_err() {
+            return Ok(None);
+        }
         let ended = guard
             .generation(&episode.terminal_id, target)?
             .is_none_or(|generation| generation.ended_at.is_some());
@@ -1803,7 +1842,7 @@ fn proof(
             _ => Proof::Pending,
         },
     };
-    Ok((ended, proof))
+    Ok(Some((ended, proof)))
 }
 
 /// A launched attempt: wait for the adapter's same-ID proof without input.
@@ -1812,10 +1851,12 @@ fn verify(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) -
         return Ok(());
     };
     let at = now();
-    let (ended, proof) = proof(service, store, &episode, target)?;
+    let Some((ended, proof)) = proof(service, store, &episode, target)? else {
+        return Ok(());
+    };
     if ended {
         let mut guard = store.lock().expect("store poisoned");
-        let Some(mut current) = reread(&guard, &episode)? else {
+        let Some(mut current) = reread(service, &guard, &episode)? else {
             return Ok(());
         };
         current.current_generation = target;
@@ -1828,7 +1869,7 @@ fn verify(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) -
         Proof::Pending if episode.due_at.is_none_or(|due| due > at) => Ok(()),
         Proof::Same => {
             let mut guard = store.lock().expect("store poisoned");
-            let Some(mut current) = reread(&guard, &episode)? else {
+            let Some(mut current) = reread(service, &guard, &episode)? else {
                 return Ok(());
             };
             current.state = EpisodeState::Watching;
@@ -1850,11 +1891,14 @@ fn verify(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) -
         // An identity failure needs the owner: stop the attempt and give up.
         Proof::Other => identity_failed(service, store, &episode, target, at),
         Proof::Pending => {
+            if service.pty.check_stopping().is_err() {
+                return Ok(());
+            }
             service
                 .pty
                 .stop_recovery_attempt(service, store, &episode, target);
             let mut guard = store.lock().expect("store poisoned");
-            let Some(mut current) = reread(&guard, &episode)? else {
+            let Some(mut current) = reread(service, &guard, &episode)? else {
                 return Ok(());
             };
             current.current_generation = target;
@@ -1873,11 +1917,14 @@ fn identity_failed(
     target: u64,
     at: i64,
 ) -> Result<()> {
+    if service.pty.check_stopping().is_err() {
+        return Ok(());
+    }
     service
         .pty
         .stop_recovery_attempt(service, store, episode, target);
     let mut guard = store.lock().expect("store poisoned");
-    if let Some(mut current) = reread(&guard, episode)? {
+    if let Some(mut current) = reread(service, &guard, episode)? {
         current.current_generation = target;
         finish_failed(
             service,
@@ -1901,8 +1948,20 @@ fn watch(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) ->
         return Ok(());
     };
     let at = now();
+    #[cfg(test)]
+    {
+        let pause = service
+            .recovery
+            .watch_pause
+            .lock()
+            .expect("watch pause poisoned")
+            .take();
+        if let Some(pause) = pause {
+            pause();
+        }
+    }
     let mut guard = store.lock().expect("store poisoned");
-    let Some(mut current) = reread(&guard, &episode)? else {
+    let Some(mut current) = reread(service, &guard, &episode)? else {
         return Ok(());
     };
     let row = guard.terminal(&episode.terminal_id)?;
@@ -1939,22 +1998,28 @@ fn watch(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) ->
         return Ok(());
     }
     drop(guard);
-    match proof(service, store, &episode, target)?.1 {
+    let Some((_, proof)) = proof(service, store, &episode, target)? else {
+        return Ok(());
+    };
+    match proof {
         Proof::Other => identity_failed(service, store, &episode, target, at),
         proof if episode.due_at.is_some_and(|due| due <= at) => {
             let mut guard = store.lock().expect("store poisoned");
-            let Some(mut current) = reread(&guard, &episode)? else {
+            let Some(mut current) = reread(service, &guard, &episode)? else {
                 return Ok(());
             };
             if matches!(proof, Proof::Same) {
-                finish_recovered(service, &mut guard, &mut current, at)?;
+                finish_episode(service, &mut guard, &mut current, Finish::Recovered, at)?;
             } else {
-                current.current_generation = target;
                 drop(guard);
                 service
                     .pty
                     .stop_recovery_attempt(service, store, &episode, target);
                 guard = store.lock().expect("store poisoned");
+                let Some(mut current) = reread(service, &guard, &episode)? else {
+                    return Ok(());
+                };
+                current.current_generation = target;
                 attempt_failed(service, &mut guard, current, "unconfirmed", at)?;
             }
             drop(guard);
@@ -1965,7 +2030,12 @@ fn watch(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) ->
     }
 }
 
-fn reread(store: &Store, episode: &Episode) -> Result<Option<Episode>> {
+fn reread(service: &Service, store: &Store, episode: &Episode) -> Result<Option<Episode>> {
+    // The old writer can already be past tick's admission check. Leave what it
+    // was watching to startup, which reads the orderly drain as well as the end.
+    if service.pty.check_stopping().is_err() {
+        return Ok(None);
+    }
     Ok(store
         .open_episode(&episode.role_id)?
         .filter(|current| current.id == episode.id && current.state == episode.state))
@@ -1996,8 +2066,49 @@ fn write(store: &mut Store, episode: &Episode, history: Vec<HistoryRow>) -> Resu
     })])
 }
 
+enum Finish<'a> {
+    Recovered,
+    Failed {
+        reason: &'a str,
+        history: Vec<HistoryRow>,
+        restore_stop: bool,
+    },
+    Cancelled(&'a str),
+    ExplicitStop(&'a str),
+}
+
+/// Judge automatic outcomes with the store held. An already admitted owner
+/// stop still closes the episode while the terminal drain is in progress.
+fn finish_episode(
+    service: &Service,
+    store: &mut Store,
+    episode: &mut Episode,
+    finish: Finish<'_>,
+    at: i64,
+) -> Result<()> {
+    if service.pty.check_stopping().is_err() && !matches!(finish, Finish::ExplicitStop(_)) {
+        return Ok(());
+    }
+    match finish {
+        Finish::Recovered => write_recovered(service, store, episode, at),
+        Finish::Failed {
+            reason,
+            history,
+            restore_stop,
+        } => {
+            if restore_stop {
+                failed_try(service, store, episode);
+            }
+            write_failed(service, store, episode, reason, history, at)
+        }
+        Finish::Cancelled(reason) | Finish::ExplicitStop(reason) => {
+            write_cancelled(service, store, episode, reason, at)
+        }
+    }
+}
+
 /// Close the episode as recovered and tell the PM in the same transaction.
-fn finish_recovered(
+fn write_recovered(
     service: &Service,
     store: &mut Store,
     episode: &mut Episode,
@@ -2017,9 +2128,30 @@ fn finish_recovered(
     })])
 }
 
+fn finish_failed(
+    service: &Service,
+    store: &mut Store,
+    episode: &mut Episode,
+    reason: &str,
+    history: Vec<HistoryRow>,
+    at: i64,
+) -> Result<()> {
+    finish_episode(
+        service,
+        store,
+        episode,
+        Finish::Failed {
+            reason,
+            history,
+            restore_stop: false,
+        },
+        at,
+    )
+}
+
 /// Close the episode as failed with the PM notice and the owner's outcome in
 /// one transaction; the owner's delivery follows the commit.
-fn finish_failed(
+fn write_failed(
     service: &Service,
     store: &mut Store,
     episode: &mut Episode,
@@ -2088,9 +2220,19 @@ fn open_work(store: &Store, role: &str) -> Result<Option<(String, Option<TaskHol
     Ok(None)
 }
 
+fn finish_cancelled(
+    service: &Service,
+    store: &mut Store,
+    episode: &mut Episode,
+    reason: &str,
+    at: i64,
+) -> Result<()> {
+    finish_episode(service, store, episode, Finish::Cancelled(reason), at)
+}
+
 /// Close the episode without a notice: an owner's stop, a superseding start,
 /// a policy or authority change.
-pub(crate) fn finish_cancelled(
+fn write_cancelled(
     service: &Service,
     store: &mut Store,
     episode: &mut Episode,
@@ -2389,7 +2531,13 @@ pub(crate) fn cancel_on_stop(
     let Some(mut episode) = store.open_episode(role)? else {
         return Ok(false);
     };
-    finish_cancelled(service, store, &mut episode, reason, at)?;
+    finish_episode(
+        service,
+        store,
+        &mut episode,
+        Finish::ExplicitStop(reason),
+        at,
+    )?;
     Ok(true)
 }
 
