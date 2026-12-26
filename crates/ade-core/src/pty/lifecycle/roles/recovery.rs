@@ -146,49 +146,9 @@ pub(in crate::pty::lifecycle) struct Admission {
 /// The refusal of a start whose answer about the sign-in has aged.
 const ANSWER_AGED: &str = "sign_in_aged";
 
-/// Admission refused the start: no launch was made and no try counted.
-fn not_admitted(cause: &Failure) -> bool {
-    cause.details.contains_key("recovery")
-}
-
-/// What a start that was refused with no try made does to the recovery. One table for both roads:
-/// the recovery ends only on what is final, each with its own word. `None`: nothing in the refusal
-/// says that it can pass.
-fn refused_start(failure: &Failure, account: Option<&str>) -> Option<Attempt> {
-    let detail = |name| failure.details.get(name).and_then(|value| value.as_str());
-    let policy = detail("reason");
-    let wait = |reason| Attempt::Wait {
-        reason,
-        until: None,
-        evidence: false,
-        account: account.map(str::to_owned),
-    };
-    Some(match detail("recovery") {
-        _ if policy == Some(PAUSED) => wait(PAUSED),
-        // Whether the project is paused is unknown until the file is repaired.
-        _ if policy == Some(PolicyError::CODE) => wait(PolicyError::CODE),
-        Some("changed") => Attempt::Cancel("superseded"),
-        Some("stopped") => Attempt::Cancel("stopped"),
-        Some("policy") => Attempt::Cancel("authority_changed"),
-        Some("reading" | "account") => wait("reading"),
-        Some("plan_changed") => wait("plan_changed"),
-        Some("account_policy") => Attempt::GiveUp("account_policy".into()),
-        Some("attempts") => Attempt::GiveUp("attempts".into()),
-        Some("deadline") => Attempt::GiveUp("deadline".into()),
-        Some("crash_budget") => Attempt::GiveUp("crash_budget".into()),
-        _ if super::super::past::is_session_open(failure) => wait(SESSION_OPEN),
-        // Somebody has started this agent since it was chosen, as the checks of a look see it.
-        _ if matches!(
-            failure.code,
-            ErrorCode::TerminalRunning | ErrorCode::GenerationMismatch
-        ) =>
-        {
-            Attempt::Cancel("superseded")
-        }
-        _ if failure.code == ErrorCode::AccountUnusable => wait("gate"),
-        _ if failure.retryable => wait("busy"),
-        _ => return None,
-    })
+fn answer_aged(cause: &Failure) -> bool {
+    let why = cause.details.get("recovery");
+    why.and_then(serde_json::Value::as_str) == Some(ANSWER_AGED)
 }
 
 struct ExactResume {
@@ -750,22 +710,20 @@ impl Manager {
                 account: episode.account_id.clone(),
             },
             Err(failure) => {
-                refused_start(&failure, episode.account_id.as_deref()).unwrap_or_else(|| {
-                    let reason = failure
-                        .details
-                        .get("reason")
-                        .and_then(|reason| reason.as_str())
-                        .map_or_else(
-                            || {
-                                serde_json::to_value(failure.code)
-                                    .ok()
-                                    .and_then(|code| code.as_str().map(str::to_owned))
-                                    .unwrap_or_else(|| "internal".into())
-                            },
-                            str::to_owned,
-                        );
-                    Attempt::GiveUp(reason)
-                })
+                let reason = failure
+                    .details
+                    .get("reason")
+                    .and_then(|reason| reason.as_str())
+                    .map_or_else(
+                        || {
+                            serde_json::to_value(failure.code)
+                                .ok()
+                                .and_then(|code| code.as_str().map(str::to_owned))
+                                .unwrap_or_else(|| "internal".into())
+                        },
+                        str::to_owned,
+                    );
+                Attempt::GiveUp(reason)
             }
         };
         let attempt = or_sign_in(store, episode, attempt, &mut seen);
@@ -1121,11 +1079,9 @@ impl Manager {
             return replace(wait("sign_in_check", None, false));
         }
         // The try that was kept for an account that was left goes here only because the announced
-        // time of that account has passed: it rests on the time too. Nor does the stored sign-in of
-        // an account that nobody can ask say who pays for a try: a key can have been signed in since.
+        // time of that account has passed: it rests on the time too.
         let on_time = by_time
             || left_silent
-            || duty::cannot_be_asked(&account)
             || spare.is_some() && {
                 let db = store.lock().expect("store poisoned");
                 duty::left_proven_by_time(service, &db, episode)
@@ -1289,8 +1245,29 @@ impl Manager {
                 if admitted {
                     return Ok(Attempt::Failed(reason.map_or(code, str::to_owned)));
                 }
-                let refused = refused_start(&failure, Some(source));
-                Ok(refused.unwrap_or(Attempt::GiveUp(code)))
+                let policy = failure
+                    .details
+                    .get("reason")
+                    .and_then(|value| value.as_str());
+                Ok(match reason {
+                    _ if policy == Some(PAUSED) => wait(PAUSED, None, false),
+                    // Whether the project is paused is unknown until the file is repaired.
+                    _ if policy == Some(PolicyError::CODE) => wait(PolicyError::CODE, None, false),
+                    Some("changed") => Attempt::Cancel("superseded"),
+                    Some("stopped") => Attempt::Cancel("stopped"),
+                    Some("policy") => Attempt::Cancel("authority_changed"),
+                    Some("reading" | "account") => wait("reading", None, false),
+                    Some("plan_changed") => wait("plan_changed", None, false),
+                    Some("account_policy") => Attempt::GiveUp("account_policy".into()),
+                    Some("attempts") => Attempt::GiveUp("attempts".into()),
+                    Some("crash_budget") => Attempt::GiveUp("crash_budget".into()),
+                    _ if super::super::past::is_session_open(&failure) => {
+                        wait(SESSION_OPEN, None, false)
+                    }
+                    _ if failure.code == ErrorCode::AccountUnusable => wait("gate", None, false),
+                    _ if failure.retryable => wait("busy", None, false),
+                    _ => Attempt::GiveUp(code),
+                })
             }
         }
     }
@@ -1422,9 +1399,7 @@ impl Manager {
             // Asked under no lock, right before the start. The choice itself has just asked Codex.
             let mut asked_at = None;
             if client == AccountClient::ClaudeCode
-                && (proven
-                    || spare.is_some() && by_time.is_some()
-                    || duty::cannot_be_asked(&account))
+                && (proven || spare.is_some() && by_time.is_some())
             {
                 let key = route_key(&account);
                 let kept = timed
@@ -1587,12 +1562,9 @@ impl Manager {
             if terminal(&db, &exact.row.id)?.generation != exact.row.generation {
                 return Ok(Some(Attempt::Cancel("superseded")));
             }
-            // Admission refused it with no try made: the account is not to blame, and the next look
-            // chooses anew.
-            if not_admitted(&cause)
-                && let Some(refused) = refused_start(&cause, Some(&exact.source))
-            {
-                return Ok(Some(refused));
+            // The next look asks again, and the account stays in the choice.
+            if answer_aged(&cause) {
+                return Ok(Some(Attempt::busy(&exact.source)));
             }
             unanswered |= codex_rights::unanswered(&cause);
             // One held since the choice stays in the plan, so the next choice names its hold.
@@ -1636,7 +1608,7 @@ impl Manager {
             next.generation += 1;
             match admission.admit(service, &db, &next) {
                 // Judged where the attempt is made, as a launch that was refused.
-                Err(cause) if not_admitted(&cause) => return Ok(Err(cause)),
+                Err(cause) if answer_aged(&cause) => return Ok(Err(cause)),
                 admitted => admitted?,
             };
             let target = match pick.recheck(service, &db, None) {
