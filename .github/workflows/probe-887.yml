@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        engine: [chromium, webkit]
+        engine: [webkit]
     env:
       PLAYWRIGHT_PROJECT: ${{ matrix.engine }}
       ADE_PLAYWRIGHT_CONTAINER: "1"

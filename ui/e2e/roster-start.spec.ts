@@ -1026,8 +1026,18 @@ for (const [width, height] of extraWidth
       await frame("sign-in-lost", row(page, signedOut));
       await expect(start(page, automatic)).toHaveCount(0);
       await automaticFrame("automatic-return");
-      await expectWholeRowWords(
-        row(page, automatic).locator(".agent-row-name-text"),
+      const automaticName = row(page, automatic).locator(
+        ".agent-row-name-text",
+      );
+      await expectWholeRowWords(automaticName);
+      // WebKit's Range rectangles can fit even while an ellipsis hides letters.
+      const clipped = await automaticName.evaluate(
+        (name) =>
+          getComputedStyle(name).overflowX !== "visible" &&
+          name.scrollWidth > name.clientWidth,
+      );
+      expect(clipped, "the automatic-return name fits without ellipsis").toBe(
+        false,
       );
 
       await start(page, refused).click();
