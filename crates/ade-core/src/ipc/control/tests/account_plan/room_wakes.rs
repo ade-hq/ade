@@ -259,7 +259,9 @@ async fn ade_945_global_removal_keeps_the_managed_plan_and_its_removed_row() {
             "account.plan.set",
             json!({"project_id":pair.project,
             "revision":ok(&old)["revision"], "plan":{"auto_move":false,
-              "allowed":[{"account_id":pair.second.id,"client":"claude_code"}], "overflow":[]}}),
+              "allowed":[{"account_id":pair.second.id,"client":pair.second.client,
+                "spend_cap":null,"limit_share_percent":null,"five_hour_share_percent":null}],
+              "overflow":[]}}),
         )
         .await;
     assert_eq!(
