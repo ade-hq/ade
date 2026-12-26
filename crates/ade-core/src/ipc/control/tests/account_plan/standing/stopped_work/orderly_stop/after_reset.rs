@@ -320,10 +320,8 @@ async fn resume_at_limit(by_itself: bool) {
     let (role, _, limit) = at_its_limit(&mut team, "worker").await;
     if by_itself {
         allow(&mut team.owner, &role, "ade", &["reset"], 0).await;
-        team.restarts().await;
-    } else {
-        stopped(&mut team.owner, &role).await;
     }
+    team.restarts().await;
     five_hour(&team.core, &team.pair.first, (2, far_reset()), now());
     let answer = team
         .owner
@@ -433,6 +431,102 @@ async fn going_on_by_core_after_reset_starts_once_and_tells_the_agent_to_read_it
     })
     .await;
     assert_one_dispatch_turn(&mut team, role, work, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resumed_dialogue_cannot_wake_on_dispatch_mail_at_its_limit() {
+    let mut team = team().await;
+    let Some(dialogue) = Dialogue::install(&team.core).await else {
+        return;
+    };
+    let mut role = dialogue
+        .limited(&team.core, &mut team.owner, &team.pair)
+        .await;
+    let reset = far_reset();
+    used_up(&team.core, &mut role, reset).await;
+    let worker = json!({"role":{"id":role.id}});
+    let work = team.lead.gives(&worker).await;
+    five_hour(&team.core, &team.pair.first, (2, reset), now());
+    let resumed = team
+        .owner
+        .mutation(
+            "agent.relaunch",
+            json!({"role_id":role.id,"expect_generation":1,"session":"resume","grace_ms":0}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let result = ok(&resumed);
+    let launch = dialogue.launch();
+    assert_eq!(launch.session, role.launch.session);
+    let _peer = verified_claude(&team.core, &result["terminal"], &launch, true).await;
+    assert_eq!(
+        result["unread_dispatch_after_reset"],
+        json!({"by_itself":false,"at":timestamp(reset)})
+    );
+    // Several passes of the managed transport have an idle session and the unread letter.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(
+        dialogue.told(),
+        0,
+        "a letter must not start a turn at the carried limit"
+    );
+    assert_eq!(
+        adapter(&team.core, &result["terminal"]).unwrap()["binding"]["state"],
+        "at_limit"
+    );
+    read_dispatch_once(&team.core, &launch, work).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dialogue_after_reset_gets_one_line_to_continue_and_read_the_task() {
+    let mut team = team().await;
+    let Some(dialogue) = Dialogue::install(&team.core).await else {
+        return;
+    };
+    let mut role = dialogue
+        .limited(&team.core, &mut team.owner, &team.pair)
+        .await;
+    let worker = json!({"role":{"id":role.id}});
+    let work = team.lead.gives(&worker).await;
+    allow(&mut team.owner, &role, "ade", &["reset"], 0).await;
+    has_room_after(&team.core, &team.pair, &role, now() - 30 * MINUTE).await;
+    wait("one line after the reset", || {
+        (dialogue.told() > 0).then_some(())
+    })
+    .await;
+    let told = dialogue.told.lock().unwrap()[0].clone();
+    let text = told["message"]["content"].as_str().unwrap();
+    assert!(
+        text.starts_with("adehq: ") && text.contains("ade mail inbox"),
+        "the reset continuation must also tell the agent to read the task: {text}"
+    );
+    role.reports("UserPromptSubmit", json!({"prompt":text}))
+        .await;
+    read_dispatch_once(&team.core, &role.launch, work).await;
+    role.reports("Stop", json!({"background_tasks":[]})).await;
+    two_looks(&team.core).await;
+    assert_eq!(dialogue.told(), 1);
+    assert!(dialogue.launches.lock().unwrap().try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unattended_recovery_at_reset_starts_once_and_tells_the_agent_to_read_its_task() {
+    let mut team = team().await;
+    let (role, work, ended) = at_its_limit(&mut team, "worker").await;
+    allow(&mut team.owner, &role, "ade", &["reset"], 0).await;
+    let reset =
+        crate::wire::accounts::parse_limit_timestamp(ended["until"].as_str().unwrap()).unwrap();
+    team.restarts().await;
+    wait("the ended worker's reset episode", || {
+        let episodes: i64 = team.core.db().query_row(
+            "SELECT count(*) FROM recovery_episodes WHERE cause = 'reset' AND wait_due_at = ?1 AND closed_at IS NULL",
+            [reset], |row| row.get(0),
+        ).unwrap();
+        (episodes == 1).then_some(())
+    }).await;
+    reset_comes(&team.core, reset);
+    five_hour(&team.core, &team.pair.first, (2, far_reset()), now());
+    assert_one_dispatch_turn(&mut team, role, work, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -337,6 +337,13 @@ impl Store {
         state.profile.require_current()?;
         let account = plan.recorded["account_id"].as_str();
         state.carried_limit = self.limit_still_stood_at(terminal, &state, account)?;
+        if matches!(
+            state.binding.client,
+            AccountClient::Codex | AccountClient::Antigravity
+        ) {
+            // These clients first report their session when a turn starts.
+            state.takes_up_limit(now());
+        }
         state.turn.told_unread = self.unread_told_before(terminal, &state)?;
         let mut recorded = plan.recorded.clone();
         recorded["adapter"] = serde_json::to_value(&state)?;
@@ -408,9 +415,20 @@ impl Store {
         binding: &AdapterSession,
         account: Option<&str>,
     ) -> Result<Option<CarriedLimit>, StoreError> {
-        if binding.client != AccountClient::ClaudeCode {
-            return Ok(None);
-        }
+        let reading = if binding.client == AccountClient::ClaudeCode {
+            None
+        } else {
+            account
+                .map(|id| self.account(id))
+                .transpose()?
+                .flatten()
+                .and_then(|row| row.account.limits)
+        };
+        let read_reset = |since| {
+            reading
+                .as_ref()
+                .and_then(|reading| crate::agents::standing::read_reset(reading, since))
+        };
         let mut by_person = false;
         let mut resets_at = None;
         for n in (1..generation).rev() {
@@ -440,15 +458,17 @@ impl Store {
                     return Ok(Some(carried.clone()));
                 }
                 let since = crate::wire::accounts::parse_limit_timestamp(&past.binding.state_since);
-                return Ok(past
-                    .limit_reset(i64::MIN)
-                    .zip(since)
-                    .map(|(resets_at, since)| CarriedLimit {
+                return Ok(since.and_then(|since| {
+                    let resets_at = past.limit_reset(i64::MIN).or_else(|| {
+                        read_reset(past.turn.end.as_ref().map_or(since, |end| end.at))
+                    })?;
+                    Some(CarriedLimit {
                         generation: n,
                         since,
                         resets_at,
                         by_person,
-                    }));
+                    })
+                }));
             }
             if same {
                 resets_at = resets_at.or(mark.resets_at);
@@ -461,11 +481,14 @@ impl Store {
                 return Ok(None);
             }
             let since = past.turn.end.as_ref().map(|end| end.at).or(row.ended_at);
-            return Ok(resets_at.zip(since).map(|(resets_at, since)| CarriedLimit {
-                generation: n,
-                since,
-                resets_at,
-                by_person,
+            return Ok(since.and_then(|since| {
+                let resets_at = resets_at.or_else(|| read_reset(since))?;
+                Some(CarriedLimit {
+                    generation: n,
+                    since,
+                    resets_at,
+                    by_person,
+                })
             }));
         }
         Ok(None)

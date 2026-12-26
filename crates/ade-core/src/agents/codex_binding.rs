@@ -367,10 +367,13 @@ pub(crate) fn follow_hook_review(state: &mut Generation, open: Option<bool>, at:
         return;
     }
     match (open, state.binding.state) {
-        (Some(true), AdapterState::Starting | AdapterState::Unknown) => {
+        (Some(true), AdapterState::Starting | AdapterState::Unknown | AdapterState::AtLimit) => {
             state.state(AdapterState::WaitingApproval, at);
         }
-        (Some(false), AdapterState::WaitingApproval) => state.state(AdapterState::Unknown, at),
+        (Some(false), AdapterState::WaitingApproval) => {
+            state.state(AdapterState::Unknown, at);
+            state.takes_up_limit(at);
+        }
         _ => {}
     }
 }
@@ -384,8 +387,18 @@ pub(crate) fn follow_rollout(state: &mut Generation, at: i64) {
     let Some(rollout) = later_rollout(state) else {
         return;
     };
+    let carried = state.carried().is_some();
+    if carried {
+        let recorded = parse_limit_timestamp(&rollout.recorded);
+        if bound_at(state).is_none_or(|bound| recorded.is_none_or(|at| at < bound)) {
+            return;
+        }
+        state.binding.limit = None;
+        state.carried_limit = None;
+        state.binding.state_since = crate::supervisor::timestamp(at);
+    }
     follow_turn(state, &rollout);
-    if rollout.shown != state.binding.state {
+    if carried || rollout.shown != state.binding.state {
         state.state(rollout.shown, at);
     }
 }

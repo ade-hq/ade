@@ -5941,7 +5941,7 @@
         "task_id": { "$ref": "#/$defs/Uuid7" },
         "dispatcher": { "$ref": "#/$defs/TaskActor" },
         "target_role_id": { "$ref": "#/$defs/Uuid7" },
-        "purpose": { "enum": ["work", "review"] },
+        "purpose": { "enum": ["work", "review", "lead"] },
         "attempt": { "type": "integer", "minimum": 1 },
         "created_at": { "$ref": "#/$defs/Timestamp" },
         "superseded_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
