@@ -537,6 +537,17 @@ impl Service {
         self.route(row, cwd, billing, Start::Again)
     }
 
+    /// `recovery_route` for a start that rests on an announced time alone: the client is asked who
+    /// is signed in right before it.
+    pub(crate) fn time_route(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        billing: BillingCheck<'_>,
+    ) -> std::result::Result<(), (bool, &'static str)> {
+        self.route(row, cwd, billing, Start::ByTime)
+    }
+
     fn route(
         &self,
         row: &AccountRecord,

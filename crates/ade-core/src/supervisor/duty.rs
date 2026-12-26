@@ -1539,6 +1539,40 @@ pub(crate) fn reset_proof(
 #[cfg(test)]
 pub(crate) static ASKABLE: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// Test builds only. The accounts whose next admission is judged by a clock put forward past what an
+/// answer about their sign-in proves.
+#[cfg(test)]
+pub(crate) static AGED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub(crate) fn aged(account: &str) -> i64 {
+    let mut aged = AGED.lock().expect("aged accounts poisoned");
+    let found = aged.iter().position(|one| one == account);
+    found.map_or(0, |found| {
+        aged.remove(found);
+        claude_usage::PROOF_MS + 1
+    })
+}
+
+/// Test builds only. What the next admissions on these accounts are refused with, as when something
+/// has changed since the choice.
+#[cfg(test)]
+pub(crate) static REFUSED: Mutex<Vec<(String, &'static str)>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub(crate) fn refusal(account: &str) -> Option<&'static str> {
+    let mut refused = REFUSED.lock().expect("refused admissions poisoned");
+    let found = refused.iter().position(|one| one.0 == account)?;
+    Some(refused.remove(found).1)
+}
+
+/// Test builds only. Each start that a recovery has admitted: the account, when, whether the
+/// announced reset of that account let it go on, and whether Claude Code was asked for it first.
+#[cfg(test)]
+pub(crate) static ADMITTED: Mutex<Vec<(String, i64, bool, bool)>> = Mutex::new(Vec::new());
+
+/// Whether nobody can ask Claude Code for the limits of the account. What stands in its way, as the
+/// settings of an organisation or Windows, says nothing of another client's account.
 pub(crate) fn cannot_be_asked(row: &AccountRecord) -> bool {
     #[cfg(test)]
     if ASKABLE
@@ -1548,7 +1582,7 @@ pub(crate) fn cannot_be_asked(row: &AccountRecord) -> bool {
     {
         return false;
     }
-    claude_usage::unaskable(row).is_some()
+    row.account.client == AccountClient::ClaudeCode && claude_usage::unaskable(row).is_some()
 }
 
 /// Whether a start of this agent on the account has begun since `since`.

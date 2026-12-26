@@ -467,8 +467,8 @@ async fn a_recovery_that_waits_on_a_paused_project_keeps_the_record() {
     let mut at = stopped_at(Bound::Share, 5000, false).await;
     at.core.pause_project(&at.pair.project);
     at.reset_passes().await;
-    wait("the wait for the pause", || {
-        (waiting(&at.core).1.as_deref() == Some("project_paused")).then_some(())
+    waits_as(&at.core, "the wait for the pause", |found| {
+        found.1.as_deref() == Some("project_paused")
     })
     .await;
     two_looks(&at.core).await;
@@ -575,8 +575,8 @@ async fn a_recovery_that_waits_for_a_sign_in_after_a_failed_try_promises_nothing
         pair.second.reading(&core, 100, now() + 300 * MINUTE);
         looks_again(&core);
     });
-    wait("the wait for the sign-in", || {
-        (waiting(&core).1.as_deref() == Some("sign_in")).then_some(())
+    waits_as(&core, "the wait for the sign-in", |found| {
+        found.1.as_deref() == Some("sign_in")
     })
     .await;
     two_looks(&core).await;

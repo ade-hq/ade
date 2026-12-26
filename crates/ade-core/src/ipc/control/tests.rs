@@ -211,7 +211,27 @@ impl Core {
                         .environment()
                         .get(OsStr::new("CLAUDE_CONFIG_DIR"))
                         .map(PathBuf::from);
-                    let status = json!({"authMethod": "claude.ai", "configDirectory": home});
+                    // A case that names a method also counts the questions, a byte for each.
+                    let named = home.as_ref().map(|home| home.join("auth-method"));
+                    let method = named.and_then(|named| fs::read_to_string(named).ok());
+                    if method.is_some() {
+                        let asked = home.as_ref().unwrap().join("asked");
+                        let mut file = fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(asked)
+                            .unwrap();
+                        std::io::Write::write_all(&mut file, b".").unwrap();
+                    }
+                    let method = method.as_deref().unwrap_or("claude.ai");
+                    if method == "silent" {
+                        return;
+                    }
+                    let status = if method == "untold" {
+                        json!({"configDirectory": home})
+                    } else {
+                        json!({"authMethod": method, "configDirectory": home})
+                    };
                     ctx.write_out(status.to_string().as_bytes()).unwrap();
                     return;
                 }
