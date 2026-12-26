@@ -7,8 +7,6 @@ const fixture =
   /\b(?:PlanCore :: start\w*|SocketGit :: (?:new|with_trace_sinks)|RealCore :: start|Dialogue :: install|where_programs_are_told|dialogue_package|dialogue_core|down_at_its_limit)\b/;
 const checkedFixture =
   /\b(?:SocketGit|RealCore|PlanCore) :: |\b(?:in_delegated_scope|posix|require_probe|where_programs_are_told|native_hook_endpoint|linux_platform|dialogue_core|dialogue_package|down_at_its_limit|orchard_hosted_linux)\b|\bDialogue :: install/;
-const projectCreation = /\/(?:project_create|create_strictness)\.rs$/;
-const creationFixture = /\bCore :: start\w* \(|\bstart_pausing \(/;
 
 // Keeping offsets lets the check report the guard, even across comments and multiline branches.
 function rustTokens(source) {
@@ -140,7 +138,6 @@ export function rustTestSkips(file, source) {
       platform.test(condition) ||
       capability.test(condition) ||
       fixture.test(condition) ||
-      (projectCreation.test(file) && creationFixture.test(condition)) ||
       hasName(condition, derived) ||
       calls(condition, predicates);
     function check(guard, condition, block) {

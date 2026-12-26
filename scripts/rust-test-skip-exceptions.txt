@@ -33,12 +33,6 @@ an_archive_for_another_platform_is_refused	Store :: qualification ( ) = = Qualif
 stop_ends_a_hanging_start_a_switch_and_its_way_back	Store :: qualification ( ) = = Qualification :: Unqualified
 stop_pressed_after_the_model_has_answered_still_stops_it	Store :: qualification ( ) = = Qualification :: Unqualified
 
-# Deferred with project_create until ADE-901 hands in.
-[crates/ade-core/tests/fixtures/create_strictness.rs]
-a_new_project_starts_with_usual_where_the_client_knows_the_steps	Some ( core ) = Core :: start ( ) else
-the_first_step_is_the_cores_until_the_person_chooses	Some ( core ) = Core :: start ( ) else
-a_live_project_that_is_added_again_keeps_what_it_had	Some ( core ) = Core :: start ( ) else
-
 # Deferred while the home engine cases are being changed.
 [crates/ade-core/tests/homes_engine.rs]
 a_change_of_permission_bits_alone_changes_the_hash_and_pauses_the_target	std :: env :: consts :: OS ! = "linux"
@@ -46,39 +40,3 @@ a_change_of_permission_bits_alone_changes_the_hash_and_pauses_the_target	std :: 
 # The earlier approval and review assertions still run.
 [crates/ade-core/tests/homes_generation.rs]
 generator_handover_only_activates_selected_targets_after_review	std :: env :: consts :: OS ! = "linux"
-
-# Deferred to ADE-901. Keep the shared guard and exact callers visible.
-[crates/ade-core/tests/project_create.rs]
-start_with	std :: env :: consts :: OS ! = "linux"
-clone_plan_accepts_ssh_and_refuses_credentials_without_a_receipt_or_folder	Some ( mut core ) = Core :: start ( ) else
-clone_over_https_keeps_the_remote_branch_and_commit	std :: env :: consts :: OS ! = "linux"
-clone_authentication_fails_without_running_askpass_and_stderr_keeps_only_the_host	std :: env :: consts :: OS ! = "linux"
-clone_timeouts_offer_terminal_and_folder_recovery	std :: env :: consts :: OS ! = "linux"
-a_clone_interrupted_after_checkout_is_adopted_without_another_fetch	std :: env :: consts :: OS ! = "linux"
-a_new_project_is_created_in_a_missing_root_with_one_commit_and_one_launch	Some ( mut core ) = Core :: start_with ( & setup , None ) else
-a_waiting_role_keeps_the_wizards_server_without_an_account	Some ( mut core ) = Core :: start ( ) else
-a_created_project_gives_its_roles_the_permission_of_the_setting	Some ( mut core ) = Core :: start ( ) else
-a_plan_that_changed_or_a_folder_with_a_file_writes_nothing	Some ( mut core ) = Core :: start ( ) else
-a_crash_at_each_git_and_register_point_continues_to_one_of_everything	Some ( mut core ) = Core :: start_with ( & Setup :: default ( ) , Some ( & format ! ( "{point}=crash" ) ) ) else
-a_crash_after_the_starts_admission_leaves_no_launch_and_a_lost_tab	Some ( mut core ) = Core :: start_with ( & Setup :: default ( ) , Some ( "start_admitted=crash" ) ) else
-a_crash_after_the_fixture_counted_its_launch_continues_to_exactly_one_launch	Some ( mut core ) = Core :: start_with ( & Setup :: default ( ) , Some ( & fault ) ) else
-a_repeated_creation_sends_each_first_message_once	Some ( mut core ) = Core :: start ( ) else
-a_creation_with_one_agent_gives_the_client_its_introduction	Some ( mut core ) = Core :: start ( ) else
-an_owners_git_settings_never_reach_the_first_commit	Some ( mut core ) = Core :: start_with ( & setup , None ) else
-a_cancel_after_done_is_refused	Some ( mut core ) = Core :: start ( ) else
-a_cancel_during_the_last_start_wins_and_removes_the_pm	Some ( mut core ) = Core :: start_with ( & Setup :: default ( ) , Some ( & fault ) ) else
-a_restarted_cancel_does_not_remove_the_pm_again	Some ( mut core ) = Core :: start_with ( & Setup :: default ( ) , Some ( & fault ) ) else
-a_folder_whose_head_moved_after_the_approval_registers_nothing	Some ( mut core ) = Core :: start_with ( & Setup :: default ( ) , Some ( & fault ) ) else
-a_folder_whose_head_moves_inside_the_registration_turn_registers_nothing	Some ( mut core ) = Core :: start_with ( & Setup :: default ( ) , Some ( & fault ) ) else
-a_folder_is_registered_in_place_and_left_byte_identical	Some ( mut core ) = Core :: start ( ) else
-a_racy_index_is_left_byte_identical_by_the_plan_the_registration_and_a_status_listing	Some ( mut core ) = Core :: start ( ) else
-a_continue_under_the_owners_git_environment_makes_no_second_commit	Some ( mut core ) = Core :: start_with ( & owner . setup , Some ( & format ! ( "{point}=crash" ) ) ) else
-the_fence_of_a_git_launch_in_flight_follows_its_flag	Some ( mut core ) = Core :: start_with ( & Setup :: default ( ) , Some ( "git_intent=crash" ) ) else
-a_crash_while_a_running_pm_is_being_removed_resumes_the_cancel	Some ( mut core ) = Core :: start_with ( & Setup :: default ( ) , Some ( & fault ) ) else
-a_cancel_that_commits_while_a_choice_waits_to_be_admitted_is_not_overwritten	Some ( ( mut core , pause ) ) = start_pausing ( & [ "before_admit" ] ) else
-a_failed_spawn_keeps_its_error_and_the_restart_path_and_is_never_sent_again	Some ( mut core ) = Core :: start_with ( & Setup :: default ( ) , Some ( "spawn=fail" ) ) else
-removing_a_project_fails_its_unfinished_creation_with_removed_set	Some ( ( mut core , pause ) ) = start_pausing ( & [ ] ) else
-a_cancel_that_commits_while_the_fence_is_being_cleared_wins	Some ( mut core ) = Core :: start_with ( & Setup :: default ( ) , Some ( "git_intent=crash" ) ) else
-a_restart_in_flight_that_fails_never_turns_the_creation_done	Some ( mut core ) = Core :: start_with ( & Setup :: default ( ) , Some ( "spawn=fail" ) ) else
-a_removal_between_the_plan_and_the_retry_or_before_the_end_is_never_overwritten	Some ( mut core ) = Core :: start_with ( & Setup :: default ( ) , Some ( & fault ) ) else
-a_removal_before_the_final_write_leaves_the_creation_failed	Some ( mut core ) = Core :: start_with ( & Setup :: default ( ) , Some ( & fault ) ) else
