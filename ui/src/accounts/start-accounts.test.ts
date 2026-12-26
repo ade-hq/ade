@@ -1,3 +1,4 @@
+import { flush } from "solid-js";
 import { expect, test } from "vitest";
 import { language, setLanguage } from "../strings";
 import { startHint, startLine, type Start } from "./StartAccounts";
@@ -35,6 +36,7 @@ test.each(["en", "ru"] as const)(
   (locale) => {
     const previous = language();
     setLanguage(locale);
+    flush();
     try {
       for (const row of cases) {
         const hint = startHint("claude_code", row.start);
@@ -44,6 +46,7 @@ test.each(["en", "ru"] as const)(
       }
     } finally {
       setLanguage(previous);
+      flush();
     }
   },
 );
