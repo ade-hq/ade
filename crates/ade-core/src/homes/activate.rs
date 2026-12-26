@@ -709,6 +709,9 @@ mod tests {
     #[test]
     fn a_live_folder_is_replaced_whole_and_nothing_is_left_beside_it() {
         if !ade_platform::has_atomic_exchange() {
+            ade_platform::fixture_fs::left_out(
+                "the product has no native atomic directory exchange on Windows",
+            );
             return;
         }
         let dir = tempfile::tempdir().unwrap();

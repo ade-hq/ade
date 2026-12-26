@@ -675,7 +675,7 @@ fn asked_long_ago(core: &Core, pair: &Pair, reset: i64) {
 /// folder for half a minute.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_next_agent_moves_by_the_proof_that_the_first_one_got() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let mut core = looks_often("");
@@ -721,7 +721,7 @@ async fn the_next_agent_moves_by_the_proof_that_the_first_one_got() {
 /// core goes by what it was told before the stop, so the agent neither waits nor goes back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stopped_agent_waits_for_no_client() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let mut core = looks_often("");
@@ -1079,7 +1079,7 @@ impl ClaudeCode {
 /// chosen account. A session of its own there would not bring the agent's conversation along.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_account_whose_client_was_silent_takes_the_agent_once_it_answers() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     for age in [3 * MINUTE, 10 * MINUTE] {
@@ -1131,7 +1131,7 @@ fn answers_behind_the_choice(core: &Core, client: &ClaudeCode, account: &Account
 /// account out. The answer ended the failure for which the account would have been asked again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_answer_that_comes_right_after_the_choice_takes_the_agent_at_once() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let mut core = looks_often("reading_min_interval_ms = 1\nvendor_command_timeout_ms = 3000\n");
@@ -1155,7 +1155,7 @@ async fn an_answer_that_comes_right_after_the_choice_takes_the_agent_at_once() {
 /// and the account is asked again at the usual times.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn another_answer_right_after_the_second_choice_leaves_the_account_to_the_next_try() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let mut core = looks_often("reading_min_interval_ms = 1\nvendor_command_timeout_ms = 3000\n");
@@ -1189,7 +1189,7 @@ async fn another_answer_right_after_the_second_choice_leaves_the_account_to_the_
 /// nothing. The agent does not wait for the silent one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_answer_right_after_the_choice_counts_beside_a_client_that_is_still_silent() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let mut core = looks_often("reading_min_interval_ms = 1\nvendor_command_timeout_ms = 3000\n");
@@ -1224,7 +1224,7 @@ async fn an_answer_right_after_the_choice_counts_beside_a_client_that_is_still_s
 /// others. Its client has answered, so nothing is chosen or asked again for this stop.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn numbers_without_the_window_of_a_share_are_no_late_answer() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let mut core = looks_often("reading_min_interval_ms = 1\nvendor_command_timeout_ms = 3000\n");
@@ -1395,7 +1395,7 @@ fn target_status(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unanswered_status_is_asked_again_before_an_automatic_move() {
     // Windows uses the stored sign-in for an automatic move and never asks the target's status.
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let mut core = looks_often("reading_min_interval_ms = 1\n");

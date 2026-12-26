@@ -52,6 +52,9 @@ impl Fixture {
     fn new() -> Option<Self> {
         // These fixtures exercise native Git and process supervision, with shell scripts.
         if !["linux", "macos"].contains(&std::env::consts::OS) {
+            ade_platform::fixture_fs::left_out(
+                "the Git fixture needs a native Git executable and substitutes for POSIX scripts",
+            );
             return None;
         }
         // macOS reaches its temporary folder through a link.

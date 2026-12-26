@@ -212,6 +212,7 @@ fn on_windows() -> Fixture {
 #[test]
 fn line_ends_a_junction_and_a_file_in_use_are_read_on_windows() {
     if ade_platform::host_os() != ade_platform::HostOs::Windows {
+        ade_platform::fixture_fs::left_out("the test checks native Windows behavior");
         return;
     }
     let case = Case::new(on_windows());

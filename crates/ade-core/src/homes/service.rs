@@ -625,6 +625,9 @@ mod tests {
     fn created_home_sources_and_rollback_are_guarded() {
         // Replacing a live skill directory requires the platform's atomic exchange.
         if std::env::consts::OS != "linux" {
+            ade_platform::fixture_fs::left_out(
+                "the directory exchange fixture is qualified only on Linux",
+            );
             return;
         }
         let dir = tempfile::tempdir().unwrap();

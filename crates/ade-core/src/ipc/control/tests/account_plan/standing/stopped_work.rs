@@ -39,7 +39,7 @@ fn person_hears_the_same(core: &Core, terminal: &Value, record: &Value) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_that_stands_after_its_reset_or_after_its_restart_is_told_each_time_once() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let core = Core::start_fixture(

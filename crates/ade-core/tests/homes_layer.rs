@@ -238,6 +238,9 @@ fn absolute_roots(dir: &Path) -> String {
 #[test]
 fn a_base_file_with_absolute_roots_gives_the_layer_then_his_roots_created_exclusively() {
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     let written = case(absolute_roots, &[], Some("43.20.0"), Consent::Shown);
@@ -346,6 +349,9 @@ type Row<'a> = (
 #[test]
 fn every_failed_condition_writes_nothing_and_shows_the_line_with_its_reason() {
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     let relative =
@@ -511,6 +517,9 @@ fn rulesync_version_of(text: &str) -> RulesyncVersion {
 #[test]
 fn the_owner_must_choose_and_see_the_content_before_anything_is_written() {
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     let unchosen = case(absolute_roots, &[], Some("43.20.0"), Consent::None);
@@ -537,6 +546,9 @@ fn the_owner_must_choose_and_see_the_content_before_anything_is_written() {
 #[test]
 fn the_version_row_reads_package_metadata_and_runs_nothing() {
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     for (version, known) in [("43.20.0", true), ("46.0.0", true), ("43.18.1", true)] {
@@ -597,6 +609,9 @@ fn the_version_row_reads_package_metadata_and_runs_nothing() {
 #[test]
 fn the_local_file_row_reads_keys_and_the_second_base_file_by_name() {
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     let machine = Machine::new();
@@ -633,6 +648,9 @@ fn the_local_file_row_reads_keys_and_the_second_base_file_by_name() {
 #[test]
 fn turning_the_layer_off_empties_the_folder_and_removes_the_file_only_while_unchanged() {
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     for tampered in [false, true] {
@@ -781,6 +799,9 @@ fn states(statuses: &[ade_core::homes::layer::check::ItemStatus]) -> States {
 #[test]
 fn the_layer_is_built_checked_updated_and_its_removed_items_listed() {
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     let machine = Machine::new();
@@ -1091,6 +1112,9 @@ fn the_layer_is_built_checked_updated_and_its_removed_items_listed() {
 #[test]
 fn a_layer_never_follows_a_link_and_the_live_folder_is_never_a_link() {
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     let machine = Machine::new();
@@ -1128,6 +1152,9 @@ fn leftover_names(dir: &Path) -> Vec<String> {
 #[test]
 fn approval_binds_the_destination_and_a_written_file_blocks_another_source() {
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     let machine = Machine::new();
@@ -1196,6 +1223,9 @@ fn approval_binds_the_destination_and_a_written_file_blocks_another_source() {
 #[test]
 fn creating_and_removing_the_file_leave_no_temporary_names_and_keep_an_edited_file() {
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     let result = case(absolute_roots, &[], Some("43.20.0"), Consent::Shown);
@@ -1226,6 +1256,9 @@ fn creating_and_removing_the_file_leave_no_temporary_names_and_keep_an_edited_fi
 #[test]
 fn an_exchange_swaps_two_folders_and_a_missing_one_is_an_error() {
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "the directory exchange fixture is qualified only on Linux",
+        );
         return;
     }
     let machine = Machine::new();
@@ -1241,6 +1274,9 @@ fn an_exchange_swaps_two_folders_and_a_missing_one_is_an_error() {
 #[test]
 fn his_own_run_reads_the_base_and_the_local_file_and_the_check_agrees() {
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     let machine = Machine::new();
@@ -1335,6 +1371,9 @@ fn his_own_run_reads_the_base_and_the_local_file_and_the_check_agrees() {
 #[test]
 fn generator_layer_leaves_rulesync_as_the_only_writer_of_live_targets() {
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     let machine = Machine::new();

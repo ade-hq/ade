@@ -3239,6 +3239,9 @@ mod tests {
     #[test]
     fn opens_store_through_a_linked_ancestor() {
         if !matches!(host_os(), HostOs::Linux | HostOs::Macos) {
+            ade_platform::fixture_fs::left_out(
+                "the test needs POSIX fixture semantics, a launcher, or file permissions",
+            );
             return;
         }
         let root = tempfile::tempdir().unwrap();
@@ -3259,6 +3262,9 @@ mod tests {
     #[test]
     fn sqlite_refuses_a_linked_database_file() {
         if !matches!(host_os(), HostOs::Linux | HostOs::Macos) {
+            ade_platform::fixture_fs::left_out(
+                "the test needs POSIX fixture semantics, a launcher, or file permissions",
+            );
             return;
         }
         let root = tempfile::tempdir().unwrap();
@@ -3281,6 +3287,9 @@ mod tests {
         if std::env::var_os(CHILD).is_none() {
             let module = module_path!().split_once("::").unwrap().1;
             let Some(mut command) = command_with_umask_022() else {
+                ade_platform::fixture_fs::left_out(
+                    "the fixture needs the Linux helper that starts a child under umask 022",
+                );
                 return;
             };
             let output = command

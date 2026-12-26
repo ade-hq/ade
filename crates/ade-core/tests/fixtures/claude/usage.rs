@@ -84,6 +84,9 @@ impl Fixture {
 
     fn with_symlinked_projects() -> Option<Self> {
         if std::env::consts::OS != "linux" {
+            ade_platform::fixture_fs::left_out(
+                "the Claude usage fixture needs native symlink setup",
+            );
             return None;
         }
         let fixture = Self::new();

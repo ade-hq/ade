@@ -172,6 +172,9 @@ fn set(items: &[&str]) -> BTreeSet<String> {
 #[test]
 fn the_pinned_rulesync_gives_byte_identical_scratch_output_and_the_rows_of_section_2() {
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     let tools = Tools::new();
@@ -351,6 +354,9 @@ fn the_pinned_rulesync_gives_byte_identical_scratch_output_and_the_rows_of_secti
 #[test]
 fn a_revision_that_asks_for_an_unsupported_output_is_refused_and_nothing_is_committed() {
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     let tools = Tools::new();
@@ -415,6 +421,9 @@ fn a_revision_that_asks_for_an_unsupported_output_is_refused_and_nothing_is_comm
 #[test]
 fn revisions_check_out_with_ades_own_configuration_and_the_same_content_is_no_new_revision() {
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     let tools = Tools::new();
@@ -457,6 +466,9 @@ fn revisions_check_out_with_ades_own_configuration_and_the_same_content_is_no_ne
 #[test]
 fn a_package_that_is_not_the_pinned_one_is_never_run() {
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     let tools = Tools::new();
@@ -566,6 +578,9 @@ fn owner_tree(tree: &Path, body: &str) -> PathBuf {
 #[test]
 fn the_owners_trees_are_input_roots_in_order_and_join_the_revision() {
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     let tools = Tools::new();
@@ -816,6 +831,9 @@ fn the_catalogue_file_is_checked_like_mcp_and_kept_out_of_every_input_root() {
 #[test]
 fn only_an_account_id_as_ade_makes_it_names_a_scratch_folder() {
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     let tools = Tools::new();

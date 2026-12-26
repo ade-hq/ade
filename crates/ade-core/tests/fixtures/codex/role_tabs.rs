@@ -580,6 +580,7 @@ fn codex_rollout_preserves_the_pinned_serialized_event_and_usage_records() {
 #[test]
 fn codex_notify_chains_with_missing_generation_and_invalid_payload() {
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out("the existing fixture is qualified only on Linux");
         return;
     }
     let root = tempfile::tempdir().unwrap();

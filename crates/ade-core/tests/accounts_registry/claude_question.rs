@@ -249,6 +249,9 @@ impl Claude {
 /// Windows, where the core never asks.
 fn account(plan: Option<&'static str>) -> Option<(Fixture, Arc<Claude>, String)> {
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return None;
     }
     let mut fx = Fixture::start("", true);

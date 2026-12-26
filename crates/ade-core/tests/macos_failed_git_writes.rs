@@ -87,6 +87,7 @@ fn create_without_the_filter_program(
 fn failed_worktree_creations_hold_no_descriptor_and_no_thread() {
     // The counts and the unit that is never proved empty are those of macOS.
     if std::env::consts::OS != "macos" {
+        ade_platform::fixture_fs::left_out("the test needs Darwin process or filesystem behavior");
         return;
     }
     // macOS reaches its temporary folder through a link.

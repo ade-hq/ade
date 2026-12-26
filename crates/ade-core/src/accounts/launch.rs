@@ -564,6 +564,9 @@ impl AccountRecord {
 fn sandbox_storage_checks_canonical_managed_history_and_runtime() {
     use std::fs;
     if ade_platform::host_os() != ade_platform::HostOs::Linux {
+        ade_platform::fixture_fs::left_out(
+            "the test requires Linux worktree sandbox storage policies",
+        );
         return;
     }
     let temp = tempfile::tempdir().unwrap();

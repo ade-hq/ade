@@ -1020,6 +1020,9 @@ fn limit_recovery_launches_generation_two_in_the_worktree_sandbox() {
 #[test]
 fn an_account_move_from_worktree_to_off_restores_worktree_after_rollback() {
     if ade_platform::host_os() != ade_platform::HostOs::Linux {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no Claude probe, and the native fixture is qualified only on Linux",
+        );
         return; // This flow exercises the native Linux Claude usage reader.
     }
     let mut fixture = sandbox_fixture();

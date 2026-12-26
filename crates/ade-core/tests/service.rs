@@ -275,6 +275,9 @@ fn projects_root_refuses_a_missing_folder() {
 fn projects_root_refuses_a_non_writable_folder() {
     // Directory permissions on Windows are ACLs, rather than the Unix write bit.
     if std::env::consts::FAMILY != "unix" {
+        ade_platform::fixture_fs::left_out(
+            "the read-only directory fixture needs a native Windows ACL setup",
+        );
         return;
     }
     let scratch = tempfile::tempdir().unwrap();

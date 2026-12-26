@@ -460,6 +460,9 @@ fn confirmed_idle_uses_activity_and_ignores_timer_refreshes() {
 fn statusline_fallback_keeps_its_exact_stdin_without_a_core() {
     use std::io::Write;
     if std::env::consts::OS == "windows" {
+        ade_platform::fixture_fs::left_out(
+            "the test needs POSIX fixture semantics, a launcher, or file permissions",
+        );
         return;
     }
     let mut child = Command::new(env!("CARGO_BIN_EXE_ade-core"))
@@ -516,6 +519,9 @@ mod local_forwarder {
     #[test]
     fn fake_cli_reports_reach_the_live_role_and_the_statusline_chain() {
         if std::env::consts::OS != "linux" {
+            ade_platform::fixture_fs::left_out(
+                "the hook fixture needs a qualified native IPC endpoint",
+            );
             return;
         }
         let root = tempfile::tempdir().unwrap();
@@ -1178,6 +1184,9 @@ mod compaction {
         root: &Path,
     ) -> Option<std::path::PathBuf> {
         if std::env::consts::OS != "linux" {
+            ade_platform::fixture_fs::left_out(
+                "the Claude hook fixture needs a qualified native IPC endpoint",
+            );
             return None;
         }
         let suffix = Uuid::now_v7().simple().to_string();

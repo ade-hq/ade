@@ -16,6 +16,9 @@ fn project(owner: &mut Owner, root: &Root) -> String {
 
 pub(super) fn in_delegated_scope(test: &str) -> bool {
     if host_os() != HostOs::Linux {
+        ade_platform::fixture_fs::left_out(
+            "the CLI fixture delegates a cgroup to the test child through Linux systemd",
+        );
         return false;
     }
     const IN_SCOPE: &str = "ADE_CLI_WAIT_TEST_SCOPE";

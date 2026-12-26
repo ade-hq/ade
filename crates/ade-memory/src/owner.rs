@@ -423,6 +423,9 @@ mod tests {
     #[test]
     fn the_command_line_is_shown_quoted() {
         if ade_platform::host_os() == ade_platform::HostOs::Windows {
+            ade_platform::fixture_fs::left_out(
+                "the test needs POSIX fixture semantics, a launcher, or file permissions",
+            );
             return;
         }
         let plan = plan(

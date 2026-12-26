@@ -319,6 +319,9 @@ fn mutate(
 fn forwarder_records_the_live_generation_and_routes_the_episode() {
     // The Linux row connects the real CLI binary to the real Unix socket.
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "the native replay fixture needs a qualified socket, child process, and PTY",
+        );
         return;
     }
     let root = tempfile::tempdir().unwrap();

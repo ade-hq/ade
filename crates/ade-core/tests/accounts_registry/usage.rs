@@ -179,6 +179,9 @@ fn a_failed_codex_read_and_a_reply_of_thirty_three_windows_each_give_empty() {
 #[test]
 fn idle_claude_reports_control_fallback_and_unavailable_reasons() {
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     let mut fx = Fixture::start("", true);
