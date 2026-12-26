@@ -161,7 +161,7 @@ async fn unread_free_reviewer_started_by_a_lead_tells_the_live_pm() {
     let pm = team.starts(&core, "pm", "pm").await;
     let mut pm = pm.leads(&core, &team).await;
     let lead = team.lead(&core).await;
-    let reviewer = starts_without_work(&core, &team, lead, "reviewer").await;
+    let reviewer = starts_without_work(&core, &mut team, lead, "reviewer").await;
     let (at, wait) = leave_and_wait(&core, &mut team, &reviewer).await;
     assert!(owner_tab(&core, &reviewer).await["waits"].is_null());
     assert!(!tells_person(&core, &reviewer, &wait, at + 5 * MINUTE));
@@ -173,7 +173,7 @@ async fn unread_free_worker_started_by_a_lead_tells_the_person_without_a_pm() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut team = Team::of(&core).await;
     let lead = team.lead(&core).await;
-    let worker = starts_without_work(&core, &team, lead, "worker").await;
+    let worker = starts_without_work(&core, &mut team, lead, "worker").await;
     let (at, wait) = leave_and_wait(&core, &mut team, &worker).await;
     assert_eq!(owner_tab(&core, &worker).await["waits"]["reason"], "unread");
     assert!(tells_person(&core, &worker, &wait, at + 5 * MINUTE));
@@ -277,7 +277,14 @@ async fn telling_a_dispatcher_does_not_tell_the_person_if_it_stops() {
     assert_eq!(work.notices(&core, "unread").len(), 1);
 }
 
-async fn starts_without_work(core: &Core, team: &Team, mut lead: Lead, seat: &str) -> Agent {
+async fn starts_without_work(core: &Core, team: &mut Team, mut lead: Lead, seat: &str) -> Agent {
+    ok(&team
+        .owner
+        .req(
+            "account.update",
+            json!({"account_id": team.account, "overage": "none"}),
+        )
+        .await);
     let (started, launch) = core
         .launch(&mut lead.client, &team.project, &team.account, seat, seat)
         .await;

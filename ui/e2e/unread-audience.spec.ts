@@ -273,8 +273,8 @@ test.describe("compact unread header", () => {
       await expect(
         summary.getByRole("img", { name: mark, exact: true }),
       ).toBeVisible();
-      await expect(summary.locator(".deaf-mark")).toBeVisible();
-      const state = summary.locator(".role-tab-state");
+      await expect(summary.locator(":scope > .deaf-mark")).toBeVisible();
+      const state = summary.locator(":scope > .role-tab-state");
       await expect(state).toHaveText("Свободен");
       await expect
         .poll(() =>
