@@ -4096,10 +4096,22 @@ test(
     await expect.soft(names).toHaveText(working.map(({ label }) => label));
     await expect.soft(rows.last()).toContainText("Вне плана");
     await expect.soft(rows.last()).toContainText("Работают: Agent 4");
+    await expect
+      .soft(card.getByText("Работают сейчас", { exact: true }))
+      .toBeVisible();
+    await expect
+      .soft(rows.first().getByText("осталось", { exact: true }))
+      .toBeVisible();
+    await expect
+      .soft(card.getByText("Другие аккаунты", { exact: true }))
+      .toBeHidden();
     const toggle = card.getByRole("button", { name: "Показать все (5)" });
     await expect(toggle).toBeVisible();
     await toggle.click();
     await expect(names).toHaveText(candidates.map(({ label }) => label));
+    await expect(
+      card.getByText("Другие аккаунты", { exact: true }),
+    ).toBeVisible();
   },
 );
 
@@ -4233,6 +4245,7 @@ test.describe("ADE-938 limit reads", () => {
       const button = await openDetail(page, false);
       await expect(button).toHaveAccessibleName("Обновить лимиты: Codex 2");
       const width = (await button.boundingBox())?.width;
+      expect(width).toBeGreaterThan(0);
       await button.click();
       await expect
         .poll(async () => (await asked(page, "account.read_limits")).length)
@@ -4279,7 +4292,7 @@ for (const preferred of [false, true]) {
         label: `Account ${String(index + 3)}`,
         place: "other" as const,
         projects: [],
-        sign_in: index === 5 ? ("signed_out" as const) : ("signed_in" as const),
+        sign_in: index === 1 ? ("signed_out" as const) : ("signed_in" as const),
       }));
       other[0]!.place = "used";
       other[0]!.projects = [
@@ -4317,7 +4330,10 @@ for (const preferred of [false, true]) {
       await expect(names).toHaveText([
         claude.label,
         codex.label,
-        ...other.map(({ label }) => label),
+        ...other
+          .filter((row) => row.sign_in === "signed_in")
+          .map(({ label }) => label),
+        other[1]!.label,
       ]);
       const last = card.locator("[data-account]:visible").last();
       await expect(last).toContainText(
@@ -4327,3 +4343,475 @@ for (const preferred of [false, true]) {
     },
   );
 }
+
+test(
+  "ADE-938 account plan link targets one section with a legacy plan",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1200, height: 800 });
+    const fixture = overviewFixture();
+    await addCoreBridge(page, coreBridge, {
+      ...fixture,
+      features: [...fixture.features, "account_plan"],
+      accountPlan: {
+        revision: 0,
+        mode: "legacy",
+        plan: null,
+        roles: [],
+        limits: [],
+      },
+    });
+    await page.goto(`/?project=${projectId}`);
+    await page
+      .getByRole("region", { name: "Лимиты проекта" })
+      .getByRole("link", { name: "Аккаунты проекта" })
+      .click();
+    await expect(page).toHaveURL(/tab=settings#project-account-plan$/);
+    const legacy = page.locator(".project-accounts.settings-section");
+    await expect(legacy).toBeVisible();
+    const target = page.locator('[id="project-account-plan"]');
+    await expect(target, "the Overview link has a unique target").toHaveCount(
+      1,
+    );
+    await expect(target).toHaveClass(/\baccount-plan\b/);
+  },
+);
+
+for (const locale of ["ru", "en"] as const) {
+  test(
+    `ADE-938 an active account with no usage yet has no historical note in ${locale}`,
+    {
+      tag: ["@chromium", "@nightly-webkit"],
+      annotation: {
+        type: "why-languages",
+        description:
+          "Both localized usage notes must agree with the working status.",
+      },
+    },
+    async ({ page }) => {
+      const ru = locale === "ru";
+      await page.setViewportSize({ width: 1200, height: 800 });
+      await page.addInitScript(
+        (value) => localStorage.setItem("ade.ui.language.v1", value),
+        locale,
+      );
+      const fixture = overviewFixture();
+      const [role] = fixture.roles ?? [];
+      const [terminal] = fixture.terminals ?? [];
+      const [active, idle] = fixture.limits.accounts;
+      if (!role || !terminal?.agent || !active || !idle)
+        throw new Error("Missing working account fixture");
+      terminal.state = "running";
+      terminal.agent.state = "running";
+      terminal.title = "PM";
+      terminal.title_user = "PM";
+      role.state = "running";
+      role.title = "PM";
+      active.place = "bound";
+      active.projects = [
+        {
+          project_id: projectId,
+          name: fixture.project.name,
+          relations: ["bound"],
+        },
+      ];
+
+      await addCoreBridge(page, coreBridge, fixture);
+      await page.goto(`/?project=${projectId}`);
+      const card = page.getByRole("region", {
+        name: ru ? "Лимиты проекта" : "Project limits",
+      });
+      await card
+        .getByRole("button", {
+          name: ru ? "Показать все (2)" : "Show all (2)",
+        })
+        .click();
+
+      const noUsage = ru
+        ? "Проект не работал на нём за последние 30 дней"
+        : "This project has not worked on it in the last 30 days";
+      await expect(
+        card.locator(`[data-account="${idle.account_id}"]`),
+      ).toContainText(noUsage);
+      const working = card.locator(`[data-account="${active.account_id}"]`);
+      await expect(working).toContainText(ru ? "Работают: PM" : "Working: PM");
+      await expect(
+        working,
+        "the live account only says the agent is working",
+      ).not.toContainText(noUsage);
+    },
+  );
+}
+
+/** Record native scroll slices without changing the viewport or the layout. */
+async function captureScrollSlices(
+  target: Locator,
+  info: TestInfo,
+  prefix: string,
+) {
+  const page = target.page();
+  await page.evaluate(() => document.fonts.ready);
+  await target.evaluate((element) =>
+    element.scrollIntoView({ block: "start", behavior: "instant" }),
+  );
+
+  let offset = 0;
+  for (let part = 0; part < 12; part++) {
+    const step = await target.evaluate(async (element, offset) => {
+      let scroll = element.parentElement;
+      while (
+        scroll &&
+        !/^(auto|scroll)$/.test(getComputedStyle(scroll).overflowY)
+      )
+        scroll = scroll.parentElement;
+
+      const top = () => {
+        const scrollTop = scroll?.getBoundingClientRect().top ?? 0;
+        const stickyBars =
+          window.innerWidth >= 1024
+            ? []
+            : [
+                ...document.querySelectorAll(
+                  ".app-header.topbar, .project-head-main",
+                ),
+              ]
+                .filter((bar) => getComputedStyle(bar).position === "sticky")
+                .map((bar) => bar.getBoundingClientRect().bottom);
+        return Math.ceil(Math.max(0, scrollTop, ...stickyBars));
+      };
+      const scroller = scroll ?? document.scrollingElement;
+      const pos = element.getBoundingClientRect();
+      scroller?.scrollBy({
+        top: Math.ceil(pos.top) + offset - top(),
+        behavior: "instant",
+      });
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => resolve()),
+      );
+
+      const box = element.getBoundingClientRect();
+      const origin = Math.ceil(box.top);
+      const x = Math.ceil(box.left);
+      const y = origin + offset;
+      const bottom = Math.floor(
+        Math.min(
+          box.bottom,
+          innerHeight,
+          scroll?.getBoundingClientRect().bottom ?? innerHeight,
+        ),
+      );
+      return {
+        clip: { x, y, width: Math.floor(box.right) - x, height: bottom - y },
+        visibleTop: top(),
+        done: bottom >= Math.floor(box.bottom),
+      };
+    }, offset);
+    expect(
+      step.clip.y,
+      "the next slice is below the sticky header",
+    ).toBeGreaterThanOrEqual(step.visibleTop - 1);
+    expect(
+      step.clip.height,
+      "the next slice contains card pixels",
+    ).toBeGreaterThan(0);
+    await shot(page, {
+      path: info.outputPath(
+        `${prefix}-slice-${String(part).padStart(2, "0")}.png`,
+      ),
+      clip: step.clip,
+      animations: "disabled",
+    });
+    if (part === 0 || step.done)
+      await shot(page, {
+        path: info.outputPath(
+          `${prefix}-${part === 0 ? "top" : "bottom"}-viewport.png`,
+        ),
+        animations: "disabled",
+      });
+    if (step.done) return;
+    offset += step.clip.height;
+  }
+  throw new Error(`Could not capture all of ${prefix}`);
+}
+
+function managedOverviewFixture() {
+  const fixture = overviewFixture();
+  const [terminal] = fixture.terminals ?? [];
+  const [role] = fixture.roles ?? [];
+  const [initial] = fixture.limits.accounts;
+  if (!terminal?.agent || !role || !initial)
+    throw new Error("Missing team fixture");
+  const candidates = [1, 2, 3, 4, 5].map(
+    (index) =>
+      ({
+        ...initial,
+        account_id: `01a254bc-f780-7004-8004-13300000090${String(index)}`,
+        label: `Account ${String(index)}`,
+        place: index === 4 ? "bound" : "allowed",
+        projects: [
+          {
+            project_id: projectId,
+            name: fixture.project.name,
+            relations:
+              index === 4
+                ? ["bound" as const]
+                : index === 5
+                  ? ["allowed" as const]
+                  : ["allowed" as const, "bound" as const],
+          },
+        ],
+      }) satisfies typeof initial,
+  );
+  const working = candidates.slice(0, 4);
+  const roles = working.map((account, index) => ({
+    ...role,
+    id: `01a254bc-f780-7003-8003-13300000090${String(index)}`,
+    title: `Agent ${account.label.slice(-1)}`,
+    key: `agent-${String(index)}`,
+    terminal_id: `01a254bc-f780-7002-8002-13300000090${String(index)}`,
+    state: "running" as const,
+  }));
+  const terminals = roles.map((role, index) => ({
+    ...terminal,
+    id: role.terminal_id,
+    state: "running" as const,
+    title: role.title,
+    title_user: role.title,
+    agent: {
+      ...terminal.agent!,
+      role_id: role.id,
+      state: "running" as const,
+    },
+    accounts: [
+      {
+        client: role.client,
+        account_id: working[index]!.account_id,
+        resolved_by: "role" as const,
+      },
+    ],
+  }));
+  const setup: Omit<Setup, keyof FixtureBuild> = {
+    ...fixture,
+    roles,
+    terminals,
+    accounts: candidates.map((row) =>
+      account(row.account_id, row.client, row.label),
+    ),
+    limits: { ...fixture.limits, accounts: candidates },
+    features: [...fixture.features, "account_plan"],
+    accountPlan: {
+      revision: 1,
+      mode: "managed",
+      plan: {
+        auto_move: false,
+        allowed: candidates.slice(0, 3).map(({ account_id, client }) => ({
+          account_id,
+          client,
+          spend_cap: null,
+          limit_share_percent: null,
+          five_hour_share_percent: null,
+        })),
+        overflow: [
+          {
+            account_id: candidates[4]!.account_id,
+            client: candidates[4]!.client,
+            maximum: null,
+          },
+        ],
+      },
+      roles: [],
+      limits: [],
+    },
+  };
+  return { setup };
+}
+
+test("ADE-938 frames for project limits", async ({ context }, info) => {
+  test.setTimeout(240_000);
+  const viewports = [
+    { width: 390, height: 844 },
+    { width: 800, height: 600 },
+    { width: 1024, height: 768 },
+    { width: 1200, height: 800 },
+    { width: 1440, height: 900 },
+  ];
+  for (const locale of ["ru", "en"] as const) {
+    const ru = locale === "ru";
+    for (const viewport of viewports) {
+      for (const mode of [
+        "managed",
+        "legacy",
+        "idle",
+        "eight",
+        "failed",
+        "plan-read",
+        "empty-plan",
+      ] as const) {
+        await test.step(`${locale} ${viewport.width} ${mode}`, async () => {
+          const page = await context.newPage();
+          try {
+            await page.setViewportSize(viewport);
+            await page.addInitScript((value) => {
+              localStorage.setItem("ade.ui.language.v1", value);
+            }, locale);
+            const seed = managedOverviewFixture();
+            const fixture = seed.setup;
+            if (mode === "plan-read") fixture.holdPlanRead = true;
+            if (mode === "empty-plan") {
+              fixture.roles = [];
+              fixture.terminals = [];
+              for (const row of fixture.limits.accounts) row.projects = [];
+              const plan = fixture.accountPlan?.plan;
+              if (!plan) throw new Error("Missing plan fixture");
+              plan.allowed = [
+                {
+                  ...plan.allowed[0]!,
+                  account_id: "01a254bc-f780-7004-8004-133000099999",
+                },
+              ];
+              plan.overflow = [];
+            }
+            if (
+              mode !== "managed" &&
+              mode !== "plan-read" &&
+              mode !== "empty-plan"
+            ) {
+              fixture.features = fixture.features.filter(
+                (feature) => feature !== "account_plan",
+              );
+              delete fixture.accountPlan;
+              for (const row of fixture.limits.accounts) {
+                const bound = row.projects.some((candidate) =>
+                  candidate.relations.includes("bound"),
+                );
+                row.place =
+                  bound && mode !== "idle" && mode !== "eight"
+                    ? "bound"
+                    : "other";
+                row.projects =
+                  bound && mode !== "idle" && mode !== "eight"
+                    ? [
+                        {
+                          project_id: projectId,
+                          name: fixture.project.name,
+                          relations: ["bound"],
+                        },
+                      ]
+                    : [];
+              }
+              if (mode === "idle" || mode === "eight") {
+                fixture.roles = [];
+                fixture.terminals = [];
+                if (mode === "eight") {
+                  const first = fixture.limits.accounts[0]!;
+                  for (let index = 6; index <= 8; index++) {
+                    const id = `01a254bc-f780-7004-8004-13300000300${index}`;
+                    fixture.limits.accounts.push({
+                      ...first,
+                      account_id: id,
+                      label: `Account ${index}`,
+                    });
+                    fixture.accounts.push(
+                      account(id, first.client, `Account ${index}`),
+                    );
+                  }
+                }
+                const signIn = mode === "eight" ? 5 : 4;
+                fixture.limits.accounts[signIn]!.sign_in = "signed_out";
+              }
+            }
+            const usageByAccount = [96, 86, 63, 43, 22, 80, 72, 57];
+            fixture.limits.accounts.forEach((row, index) => {
+              if (row.reading.state === "fresh")
+                row.reading = {
+                  ...row.reading,
+                  windows: [overviewWindow("week", usageByAccount[index]!)],
+                };
+            });
+            if (mode === "failed") {
+              const target = fixture.limits.accounts[0]!;
+              if (target.reading.state !== "fresh")
+                throw new Error("Missing last reading");
+              target.reading = { ...target.reading, state: "stale" };
+              fixture.refuseLimitRead = target.account_id;
+            }
+            await addCoreBridge(page, coreBridge, fixture);
+            await page.goto(`/?project=${projectId}`);
+            const card = page.getByRole("region", {
+              name: ru ? "Лимиты проекта" : "Project limits",
+            });
+            const rows = card.locator("[data-account]:visible");
+            await expect(rows).toHaveCount(
+              mode === "empty-plan"
+                ? 0
+                : mode === "idle" || mode === "eight"
+                  ? 3
+                  : 4,
+            );
+            if (mode === "failed") {
+              await expect(rows.first()).toContainText(
+                ru
+                  ? "Не удалось прочитать лимиты этого аккаунта."
+                  : "Could not read this account's limits.",
+              );
+              await expect(
+                rows.first().locator(".ov-limit-window"),
+              ).toHaveCount(1);
+            }
+            const capture = async (state: string) => {
+              await page.evaluate(() => document.fonts.ready);
+              const prefix = `ade-938-${locale}-${viewport.width}x${viewport.height}-${mode}-${state}`;
+              await captureScrollSlices(card, info, prefix);
+            };
+            if (mode === "plan-read") {
+              await expect(card).toContainText(
+                ru ? "Читаем аккаунты проекта…" : "Reading project accounts…",
+              );
+              await capture("pending");
+              await page.evaluate(() =>
+                (
+                  window as unknown as { ADE_BRIDGE: Bridge }
+                ).ADE_BRIDGE.refusePlanRead(),
+              );
+              await expect(card).toContainText(
+                ru
+                  ? "Не удалось прочитать аккаунты проекта."
+                  : "Could not read the project accounts.",
+              );
+              await capture("refused");
+              return;
+            }
+            if (mode === "empty-plan") {
+              await expect(card).toContainText(
+                ru
+                  ? "У агентов проекта нет доступного аккаунта."
+                  : "This project's agents have no available account.",
+              );
+              await capture("empty");
+              return;
+            }
+            await capture("folded");
+            if (mode !== "failed") {
+              await card
+                .getByRole("button", {
+                  name:
+                    (ru ? "Показать все" : "Show all") +
+                    (mode === "eight" ? " (8)" : " (5)"),
+                })
+                .click();
+              await expect(rows).toHaveCount(mode === "eight" ? 8 : 5);
+              if (mode === "idle" || mode === "eight") {
+                await expect(
+                  rows.last().locator(".ov-limit-window"),
+                ).toHaveCount(0);
+              }
+              await capture("unfolded");
+            }
+          } finally {
+            await page.close();
+          }
+        });
+      }
+    }
+  }
+});

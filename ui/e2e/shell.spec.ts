@@ -969,15 +969,15 @@ for (const { width, height } of [
       }
 
       const limits = grid.locator(".ov-limits");
-      const accounts = limits.locator("[data-account]");
-      await expect(accounts).toHaveCount(2);
-      await limits.getByRole("button", { name: "Показать все (5)" }).click();
-      await expect(accounts).toHaveCount(5);
+      const accounts = limits.locator("[data-account]:visible");
+      await expect(accounts).toHaveCount(3);
+      await limits.getByRole("button", { name: "Показать все (4)" }).click();
+      await expect(accounts).toHaveCount(4);
       await expectOverviewCardToFit(limits);
       await limits
         .getByRole("button", { name: "Свернуть", exact: true })
         .click();
-      await expect(accounts).toHaveCount(2);
+      await expect(accounts).toHaveCount(3);
 
       await openOverview(page, payments);
       const messages = limits.locator(".ov-limit-text");

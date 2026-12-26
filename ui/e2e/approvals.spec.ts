@@ -1931,3 +1931,198 @@ for (const language of ["ru", "en"] as const) {
     });
   }
 }
+
+test(
+  "ADE-938 paid work terms also appear on another subscription approval",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    const approval = eachReason().standing_role;
+    approval.subject.terms.overage = "possible";
+    await open(page, 390, `/?project=${teamId}`, { approvals: [approval] });
+    const card = waitingCard(page);
+    await approvalRow(card, approval.id).click();
+    const item = approvalItem(card, approval.id);
+    const fact = item.locator("dt").filter({
+      hasText: /^Платная работа после лимита$/,
+    });
+    await expect(
+      fact,
+      "subscription uses the same paid-work label",
+    ).toBeVisible();
+    await expect(fact.locator("..").locator("dd")).toContainText(
+      "Возможна доплата после лимита",
+    );
+  },
+);
+
+/** Record native scroll slices without changing the viewport or the layout. */
+async function captureScrollSlices(
+  target: Locator,
+  info: TestInfo,
+  prefix: string,
+) {
+  const page = target.page();
+  await page.evaluate(() => document.fonts.ready);
+  await target.evaluate((element) =>
+    element.scrollIntoView({ block: "start", behavior: "instant" }),
+  );
+
+  let offset = 0;
+  for (let part = 0; part < 12; part++) {
+    const step = await target.evaluate(async (element, offset) => {
+      let scroll = element.parentElement;
+      while (
+        scroll &&
+        !/^(auto|scroll)$/.test(getComputedStyle(scroll).overflowY)
+      )
+        scroll = scroll.parentElement;
+
+      const top = () => {
+        const scrollTop = scroll?.getBoundingClientRect().top ?? 0;
+        const stickyBars =
+          window.innerWidth >= 1024
+            ? []
+            : [
+                ...document.querySelectorAll(
+                  ".app-header.topbar, .project-head-main",
+                ),
+              ]
+                .filter((bar) => getComputedStyle(bar).position === "sticky")
+                .map((bar) => bar.getBoundingClientRect().bottom);
+        return Math.ceil(Math.max(0, scrollTop, ...stickyBars));
+      };
+      const scroller = scroll ?? document.scrollingElement;
+      const pos = element.getBoundingClientRect();
+      scroller?.scrollBy({
+        top: Math.ceil(pos.top) + offset - top(),
+        behavior: "instant",
+      });
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => resolve()),
+      );
+
+      const box = element.getBoundingClientRect();
+      const origin = Math.ceil(box.top);
+      const x = Math.ceil(box.left);
+      const y = origin + offset;
+      const bottom = Math.floor(
+        Math.min(
+          box.bottom,
+          innerHeight,
+          scroll?.getBoundingClientRect().bottom ?? innerHeight,
+        ),
+      );
+      return {
+        clip: { x, y, width: Math.floor(box.right) - x, height: bottom - y },
+        visibleTop: top(),
+        done: bottom >= Math.floor(box.bottom),
+      };
+    }, offset);
+    expect(
+      step.clip.y,
+      "the next slice is below the sticky header",
+    ).toBeGreaterThanOrEqual(step.visibleTop - 1);
+    expect(
+      step.clip.height,
+      "the next slice contains card pixels",
+    ).toBeGreaterThan(0);
+    await shot(page, {
+      path: info.outputPath(
+        `${prefix}-slice-${String(part).padStart(2, "0")}.png`,
+      ),
+      clip: step.clip,
+      animations: "disabled",
+    });
+    if (part === 0 || step.done)
+      await shot(page, {
+        path: info.outputPath(
+          `${prefix}-${part === 0 ? "top" : "bottom"}-viewport.png`,
+        ),
+        animations: "disabled",
+      });
+    if (step.done) return;
+    offset += step.clip.height;
+  }
+  throw new Error(`Could not capture all of ${prefix}`);
+}
+
+test("ADE-938 frames for paid-work permission", async ({ context }, info) => {
+  test.setTimeout(150_000);
+  const viewports = [
+    { width: 390, height: 844 },
+    { width: 800, height: 600 },
+    { width: 1024, height: 768 },
+    { width: 1200, height: 800 },
+    { width: 1440, height: 900 },
+  ];
+  for (const locale of ["ru", "en"] as const) {
+    const ru = locale === "ru";
+    for (const viewport of viewports) {
+      await test.step(`${locale} ${viewport.width}`, async () => {
+        const page = await context.newPage();
+        try {
+          await page.setViewportSize(viewport);
+          await page.addInitScript((value) => {
+            localStorage.setItem("ade.ui.language.v1", value);
+          }, locale);
+          const request = eachReason().overage_account;
+          await addControlCore(page, {
+            available: true,
+            approvals: [request],
+            sessions: [],
+            consents,
+          });
+          await page.goto(`/?project=${teamId}`);
+          const card = page.getByRole("region", {
+            name: ru ? "Ждёт вас" : "Waiting for you",
+          });
+          await approvalRow(card, request.id).click();
+          const button = approvalItem(card, request.id).getByRole("button", {
+            name: ru
+              ? "Разрешить платную работу после лимита"
+              : "Allow paid work after the limit",
+          });
+          await expect(button).toHaveAccessibleDescription(
+            ru
+              ? /если в аккаунте включена такая оплата/
+              : /if the account has enabled it/,
+          );
+          const prefix = `ade-938-${locale}-${viewport.width}x${viewport.height}`;
+          await page.evaluate(() => document.fonts.ready);
+          await captureScrollSlices(card, info, `${prefix}-approval-before`);
+          await button.click();
+          const notice = page.locator(".notice").filter({
+            hasText: ru
+              ? /платная работа после лимита.*разрешена/i
+              : /paid work after the limit is allowed/i,
+          });
+          await expect(notice).toBeVisible();
+          await shot(page, {
+            path: info.outputPath(`${prefix}-approval-after-viewport.png`),
+            animations: "disabled",
+          });
+          await page.evaluate((href) => {
+            history.pushState(null, "", href);
+            window.dispatchEvent(new PopStateEvent("popstate"));
+          }, `/?project=${teamId}&tab=settings`);
+          const settings = page.getByRole("group", {
+            name: ru
+              ? "Платная работа после лимита"
+              : "Paid work after the limit",
+          });
+          await expect(settings.locator(".control-item")).toHaveCount(3);
+          await expect(
+            settings
+              .getByRole("link", {
+                name: ru ? "Настройки аккаунта" : "Account settings",
+              })
+              .first(),
+          ).toBeVisible();
+          await captureScrollSlices(settings, info, `${prefix}-settings`);
+        } finally {
+          await page.close();
+        }
+      });
+    }
+  }
+});

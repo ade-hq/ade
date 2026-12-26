@@ -137,7 +137,10 @@ export function ProjectAccounts(props: {
 }) {
   const heading = createUniqueId();
   onSettled(() => {
-    if (location.hash === "#project-account-plan")
+    if (
+      !props.actions.planAvailable() &&
+      location.hash === "#project-account-plan"
+    )
       document.getElementById("project-account-plan")?.scrollIntoView();
   });
   const moveLabelId = createUniqueId();
@@ -450,7 +453,7 @@ export function ProjectAccounts(props: {
 
   return (
     <section
-      id="project-account-plan"
+      id={props.actions.planAvailable() ? undefined : "project-account-plan"}
       class="project-accounts settings-section"
       aria-labelledby={heading}
     >
