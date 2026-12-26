@@ -44,7 +44,9 @@ Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
   terminal wait TAB... [--until CONDITION[,CONDITION...]] [--after TIME] [--timeout SECONDS]
   dialogue ROLE [--limit N]
   worktree list
-  worktree create TASK [--branch NAME | --existing-branch NAME] [--base REF]
+  worktree create KEY [--branch NAME | --existing-branch NAME] [--base REF]
+    Uses the lowercase key as the folder name and adds a number if it is taken.
+    With --op-id, it tries only the original name.
   worktree remove WORKTREE [--delete-branch] [--accept-ignored DIGEST] [--external]
   worktree cleanup [--remove WORKTREE...] | log [--limit N]
     Cleanup lists the task folders that can go and why the others stay. It removes only the

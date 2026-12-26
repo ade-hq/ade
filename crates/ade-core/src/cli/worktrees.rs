@@ -1,5 +1,9 @@
 use std::{collections::BTreeMap, process::ExitCode, time::Duration};
 
+use ade_platform::{
+    NameProblem,
+    portable::names::{SLUG_MAX, check_slug},
+};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -23,7 +27,7 @@ const NAMED: usize = 20;
 pub(super) enum Write {
     Create {
         task: String,
-        branch: String,
+        branch: Option<String>,
         existing: bool,
         base: Option<String>,
     },
@@ -57,7 +61,7 @@ impl Write {
             "create" => {
                 let options =
                     Options::parse(words, &["--branch", "--existing-branch", "--base"], &[])?;
-                let task = options.one_name()?;
+                let task = options.one_name()?.to_ascii_lowercase();
                 let existing = options.value("--existing-branch");
                 let branch = options.value("--branch");
                 let base = options.value("--base");
@@ -66,8 +70,17 @@ impl Write {
                         "--existing-branch cannot be used with --branch or --base",
                     ));
                 }
+                check_slug(&task).map_err(|problem| match problem {
+                    NameProblem::ReservedName => Failure::usage(format!(
+                        "{} is a reserved Windows device name.",
+                        task.to_ascii_uppercase()
+                    )),
+                    _ => Failure::usage(
+                        "A folder name has 1 to 64 letters A-Z, digits or hyphens, and no hyphen at either end. Example: DEMO-2.",
+                    ),
+                })?;
                 Ok(Self::Create {
-                    branch: existing.or(branch).unwrap_or(&task).to_owned(),
+                    branch: existing.or(branch).map(str::to_owned),
                     task,
                     existing: existing.is_some(),
                     base: base.map(str::to_owned),
@@ -118,8 +131,6 @@ pub(super) async fn execute(
             base,
         } => {
             let mode = if *existing { "existing" } else { "new" };
-            let mut input =
-                json!({"project_id":project,"task":task,"branch":{"name":branch,"mode":mode}});
             let base = if *existing {
                 None
             } else if base.is_some() {
@@ -127,12 +138,40 @@ pub(super) async fn execute(
             } else {
                 Some(default_base(client, project).await?)
             };
-            if let Some(base) = &base {
-                input["base"] = json!({"ref":base});
-            }
-            let mut result = client
-                .write("worktree.create", input, args.op_id, None)
-                .await?;
+            let mut name = task.clone();
+            let mut next = 2_u64;
+            let mut result = loop {
+                let branch_name = branch.as_deref().unwrap_or(&name);
+                let mut input = json!({"project_id":project,"task":name,
+                    "branch":{"name":branch_name,"mode":mode}});
+                if let Some(base) = &base {
+                    input["base"] = json!({"ref":base});
+                }
+                match client
+                    .write("worktree.create", input, args.op_id, None)
+                    .await
+                {
+                    Ok(result) => break result,
+                    Err(mut failure)
+                        if failure.error.code == "worktree_path_taken"
+                            && !failure.error.admitted =>
+                    {
+                        // A receipt belongs to one exact request. Only an unadmitted collision
+                        // allows a new request with a different name.
+                        if args.op_id.is_some() {
+                            failure.error.message = format!(
+                                "{name} was taken. Choose another task key or folder name."
+                            );
+                            return Err(failure);
+                        }
+                        let suffix = format!("-{next}");
+                        let end = task.len().min(SLUG_MAX - suffix.len());
+                        name = format!("{}{suffix}", task[..end].trim_end_matches('-'));
+                        next += 1;
+                    }
+                    Err(failure) => return Err(failure),
+                }
+            };
             if let Some(base) = base {
                 if !args.json {
                     println!(
@@ -142,8 +181,17 @@ pub(super) async fn execute(
                 }
                 result["base_ref"] = json!(base);
             }
+            if name != *task {
+                result["name_taken"] = json!(task);
+            }
             if !args.json {
                 let worktree = &result["worktree"];
+                let actual = field(worktree, "task");
+                if name == *task {
+                    println!("Folder {actual}");
+                } else {
+                    println!("Folder {actual} ({task} was taken)");
+                }
                 println!("{}\t{}", field(worktree, "id"), field(worktree, "path"));
             }
             result
