@@ -315,7 +315,7 @@ impl Service {
         };
         let mut summary = Vec::new();
         if cancel || list.committed {
-            let payers = (!cancel).then(Payers::default);
+            let payers = (!cancel).then(Payers::at_the_opening);
             let payers = payers.as_ref();
             let mut groups: Vec<Vec<(usize, &RestoreRole)>> = Vec::new();
             for role in list.roles.iter().enumerate() {

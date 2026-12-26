@@ -274,13 +274,21 @@ async fn an_agent_back_on_an_account_shows_no_decision_and_no_switch_of_its_earl
 
 /// Event: a move fails, and somebody has signed the account that the agent left in with a key
 /// outside adehq since. The agent does not return on that key, nor while the client does not say
-/// who is signed in: it stays stopped, and the move says why. With the plan it returns.
+/// who is signed in: it stays stopped, and the move says why. With the plan it returns, but not on a
+/// key put in while that start waited behind its locks.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_move_returns_no_agent_on_a_key_that_only_the_client_knows() {
-    for (method, reason) in [
-        ("api_key", Some("paid_key")),
-        ("silent", Some("sign_in_unknown")),
-        ("claude.ai", None),
+    for (method, reason, waits, asks) in [
+        ("api_key", Some("paid_key"), vec![], 1),
+        ("silent", Some("sign_in_unknown"), vec![], 1),
+        ("claude.ai", None, vec![], 1),
+        // At the question, at the spawn, and at the question of the second try.
+        (
+            "claude.ai>api_key",
+            Some("paid_key"),
+            vec![0, 10_000, 10_000],
+            2,
+        ),
     ] {
         let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
         let mut owner = core.owner().await;
@@ -294,6 +302,8 @@ async fn a_failed_move_returns_no_agent_on_a_key_that_only_the_client_knows() {
         fs::write(pair.first.home.join("auth-method"), method).unwrap();
         let asked = pair.first.home.join("asked");
         fs::write(&asked, "").unwrap();
+        let later = waits.into_iter().map(|ms| (pair.first.id.clone(), ms));
+        crate::supervisor::duty::LATER.lock().unwrap().extend(later);
         // The client goes on in the file of the account it left, so the move is not proven.
         let current = json!({"terminal":{"id":role.terminal()["id"], "generation":2}});
         let mut proof = report(&current, &target.session, &transcript(&role.launch));
@@ -338,7 +348,7 @@ async fn a_failed_move_returns_no_agent_on_a_key_that_only_the_client_knows() {
             json!(reason),
             "{failure}"
         );
-        assert_eq!(questions, 1, "{method}");
+        assert_eq!(questions, asks, "{method}");
         assert_no_launch(&core);
     }
 }

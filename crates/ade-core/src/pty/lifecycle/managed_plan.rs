@@ -1,6 +1,9 @@
 //! Prepare the native picker's inputs for an account-plan launch.
 
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
 use crate::accounts::moves::BillingCheck;
 use crate::{
@@ -20,7 +23,7 @@ use crate::{
             AccountMoveEvidence, AccountMoveSkip, AccountPlanGate, LimitVerdict, MoveSignal,
             MoveSkipReason, ResolveArgs, parse_limit_timestamp,
         },
-        agents::AdapterRole,
+        agents::{AdapterCwd, AdapterRole},
         common::{Principal, PrincipalKind},
         control::ControlSet,
         terminals::Cwd,
@@ -1574,21 +1577,23 @@ impl PayerQuestions {
     pub(super) fn admit(
         &mut self,
         service: &Service,
-        account: &str,
+        (account, cwd): (&str, &Path),
         excluded: &mut BTreeSet<String>,
     ) -> Result<bool> {
-        if !service.silent_lately(account)? {
+        if !service.silent_lately(account, cwd)? {
             if self.asked == PAYERS_ASKED {
                 let given_up = self.unanswered.take();
                 return Err(given_up.unwrap_or_else(|| billing_unverified(account)));
             }
             self.asked += 1;
         }
-        service.plan_pays_before_start(account).or_else(|cause| {
-            excluded.insert(account.into());
-            self.unanswered.get_or_insert(cause);
-            Ok(false)
-        })
+        service
+            .plan_pays_before_start(account, cwd)
+            .or_else(|cause| {
+                excluded.insert(account.into());
+                self.unanswered.get_or_insert(cause);
+                Ok(false)
+            })
     }
 
     /// Why the pick found no account: a client that gave no answer comes first, since the start can
@@ -2010,6 +2015,32 @@ fn stored_role_terminal(
     role.filter(|role| role.terminal_id.is_some())
         .map(|role| super::roles::role_terminal(store, role))
         .transpose()
+}
+
+/// The folder in which a start of this role would work, for the question that comes before it.
+pub(crate) fn start_folder(
+    service: &Service,
+    store: &Store,
+    project: &str,
+    role: Option<&str>,
+    cwd: Option<&AdapterCwd>,
+) -> Result<PathBuf> {
+    let named = cwd.map(|cwd| match cwd {
+        AdapterCwd::Worktree { worktree_id } => Cwd::Worktree {
+            worktree_id: worktree_id.clone(),
+        },
+        AdapterCwd::Project => super::roles::project_cwd(project),
+    });
+    let folder = if let Some(cwd) = named {
+        super::roles::role_location(service, store, project, &cwd)?.cwd
+    } else {
+        let role = (role.map(|id| store.role(id)).transpose())
+            .map_err(store_failure)?
+            .flatten();
+        let terminal = stored_role_terminal(store, role.as_ref())?;
+        stored_launch_cwd(service, store, project, role.as_ref(), terminal.as_ref())?
+    };
+    Ok(folder.as_path().to_owned())
 }
 
 fn stored_launch_cwd(

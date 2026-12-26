@@ -520,7 +520,7 @@ impl Press {
         if preview || !self.asks_payer {
             return Ok(());
         }
-        service.ask_before_start(account)
+        service.ask_before_start(account, &self.cwd)
     }
 
     fn own_account_by_plan(
@@ -707,7 +707,10 @@ impl Press {
                     excluded.insert(id);
                     continue;
                 }
-            } else if self.asks_payer && !preview && !payers.admit(service, &id, &mut excluded)? {
+            } else if self.asks_payer
+                && !preview
+                && !payers.admit(service, (id.as_str(), self.cwd.as_path()), &mut excluded)?
+            {
                 continue;
             }
             return Ok(Route {

@@ -5,11 +5,12 @@ use serde_json::json;
 use crate::ipc::{Fault, error, internal, not_found};
 use crate::{
     accounts::gate,
+    pty::lifecycle::managed_plan::start_folder,
     store::Store,
     supervisor::{Service, now},
     wire::{
         accounts::{AccountKind, Payer, ResolveArgs},
-        agents::AccountClient,
+        agents::{AccountClient, AdapterCwd},
         common::{Error, ErrorCode, Principal, PrincipalKind},
         control::{ControlOverage, OverageListArgs, OverageResult, OverageSetArgs},
     },
@@ -94,13 +95,21 @@ pub(crate) fn ask_who_pays(
     store: &Mutex<Store>,
     principal: &Principal,
     selection: &ResolveArgs,
+    cwd: Option<&AdapterCwd>,
 ) -> Result<(), Error<ErrorCode>> {
     if matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone) {
         return Ok(());
     }
-    // A selection that fails is the launch's to refuse.
-    let selected = crate::accounts::select(&store.lock().expect("store poisoned"), selection);
-    selected.map_or(Ok(()), |(id, _)| service.ask_before_start(&id))
+    let found = {
+        let store = store.lock().expect("store poisoned");
+        let selected = crate::accounts::select(&store, selection);
+        let folder = (selection.project_id.as_deref()).map(|project| {
+            start_folder(service, &store, project, selection.role_id.as_deref(), cwd)
+        });
+        selected.ok().zip(folder.and_then(Result::ok))
+    };
+    // A selection or a folder that fails is the launch's to refuse.
+    found.map_or(Ok(()), |((id, _), cwd)| service.ask_before_start(&id, &cwd))
 }
 
 /// The same for the account of a role that exists.
@@ -119,7 +128,7 @@ pub(crate) fn ask_who_pays_for(
             role_id: Some(role.id),
             project_id: Some(role.project_id),
         };
-        return ask_who_pays(service, store, principal, &selection);
+        return ask_who_pays(service, store, principal, &selection, None);
     }
     Ok(())
 }

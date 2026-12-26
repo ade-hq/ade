@@ -52,7 +52,7 @@ use crate::wire::{
 };
 
 /// How often one start is tried while the word about who pays gets too old behind its locks.
-const WORD_TRIES: usize = 3;
+pub(super) const WORD_TRIES: usize = 3;
 
 /// Why the steps stopped before `done`.
 enum Exit {
@@ -1895,6 +1895,7 @@ impl Manager {
             plan_pick,
             billing_shown,
             due,
+            back_by_word: None,
             codex_rights: CodexRights::default(),
         };
         // The generation's watcher is a task of the core's runtime, so the
@@ -2020,6 +2021,8 @@ struct Run {
     /// When the move, or its present try, became due: what the client of the target said before that
     /// lets no move start that nobody pressed.
     due: i64,
+    /// The return to the old account goes by the word of its client, given after this.
+    back_by_word: Option<i64>,
     codex_rights: CodexRights,
 }
 
@@ -2726,7 +2729,12 @@ impl Run {
         launch.rollback = rollback;
         launch.gated = gated;
         launch.non_metered = !rollback;
-        launch.by_word = (!rollback && !launch.by_person).then_some(self.due);
+        // Nobody presses for the way back, whoever asked for the move.
+        launch.by_word = if rollback {
+            self.back_by_word
+        } else {
+            (!launch.by_person).then_some(self.due)
+        };
         launch.move_preferences = saved_preferences;
         launch.account_pick = plan_pick.cloned();
         launch.sandbox = source_sandbox;
@@ -3200,16 +3208,26 @@ impl Run {
                 sha256,
             })
         };
-        self.ask_who_pays_the_old_account()?;
         let account = self.record.from_account_id.clone();
-        let generation = self.launch(&account, true)?;
+        let mut tries = 1;
+        let generation = loop {
+            self.back_by_word = self.ask_who_pays_the_old_account()?;
+            match self.launch(&account, true) {
+                // Another project's work can hold the locks for longer than the word counts.
+                Err(Exit::Failed(refusal)) if word_aged(&refusal) && tries < WORD_TRIES => {
+                    tries += 1;
+                }
+                launched => break launched?,
+            }
+        };
         self.verify(generation, &expected)
     }
 
     /// A key can have been signed in to the old account outside adehq while the agent ran. The one
     /// question of a move that is put after the stop, since a move that succeeds does not need it.
     /// On a key, or without an answer, the agent stays stopped, and the move's failure says why.
-    fn ask_who_pays_the_old_account(&mut self) -> Step {
+    /// Else: since when the client's word counts, if the return goes by one (`word_for_return`).
+    fn ask_who_pays_the_old_account(&mut self) -> Step<Option<i64>> {
         let (row, cwd) = {
             let store = self.store.lock().expect("store poisoned");
             let row = store.account(&self.record.from_account_id);
@@ -3217,9 +3235,13 @@ impl Run {
             let terminal = terminal(&store, &self.record.terminal_id).map_err(Exit::Failed)?;
             (row, terminal.cwd_canonical)
         };
-        let kept = row.and_then(|row| self.service.kept_from_return(&row, cwd.as_path()));
-        let Some(kept) = kept else {
-            return Ok(());
+        let due = now();
+        let word = row.map_or(Ok(None), |row| {
+            self.service.word_for_return(&row, cwd.as_path(), due)
+        });
+        let kept = match word {
+            Ok(by_word) => return Ok(by_word),
+            Err(kept) => kept,
         };
         let why = match kept {
             KeptBack::PaidKey => "paid_key",

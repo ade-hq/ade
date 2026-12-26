@@ -6,7 +6,7 @@ use std::{
 };
 
 use crate::{
-    accounts::moves::KeptBack,
+    accounts::moves::{KeptBack, word_aged},
     store::{
         StoreError,
         window_close::{RestoreList, RestoreRole, StopState},
@@ -35,8 +35,9 @@ pub(crate) fn active_limit(binding: &AdapterBinding) -> Option<AdapterLimit> {
 /// in outside adehq while it was closed, and only the client knows (accounts.md 5.3). Each account is
 /// asked once for a folder of work, when its first agent comes, and an account whose client gives no
 /// answer is not asked for its next folder. Only its own agents wait for it.
-#[derive(Default)]
 pub(crate) struct Payers {
+    /// When the window was opened: what a client said before that brings nobody back.
+    since: i64,
     accounts: Mutex<HashMap<String, Arc<Mutex<Payer>>>>,
 }
 
@@ -47,6 +48,13 @@ struct Payer {
 }
 
 impl Payers {
+    pub(crate) fn at_the_opening() -> Self {
+        Self {
+            since: now(),
+            accounts: Mutex::default(),
+        }
+    }
+
     /// Why the agent does not start by itself. Asked under no lock on the store or the project: a
     /// client can take a quarter of a minute to answer.
     fn keep(
@@ -55,7 +63,7 @@ impl Payers {
         store: &SharedStore,
         entry: &RestoreRole,
     ) -> Result<Option<RestoreOutcome>> {
-        let (Some(id), AccountClient::ClaudeCode) = (&entry.account_id, entry.client) else {
+        let Some(id) = &entry.account_id else {
             return Ok(None);
         };
         let (row, terminal) = {
@@ -81,16 +89,20 @@ impl Payers {
             Some(kept) => *kept,
             None if payer.silent => Some(KeptBack::SignInUnknown),
             None => {
-                let kept = service.kept_from_return(&row, folder);
+                let kept = service.word_for_return(&row, folder, self.since).err();
                 payer.silent = kept == Some(KeptBack::SignInUnknown);
                 payer.folders.insert(folder.to_path_buf(), kept);
                 kept
             }
         };
-        Ok(kept.map(|kept| match kept {
-            KeptBack::PaidKey => RestoreOutcome::PaidKey,
-            KeptBack::SignInUnknown => RestoreOutcome::SignInUnknown,
-        }))
+        Ok(kept.map(kept_back))
+    }
+}
+
+fn kept_back(kept: KeptBack) -> RestoreOutcome {
+    match kept {
+        KeptBack::PaidKey => RestoreOutcome::PaidKey,
+        KeptBack::SignInUnknown => RestoreOutcome::SignInUnknown,
     }
 }
 
@@ -558,7 +570,25 @@ impl Manager {
         launch.saves_account = false;
         // The person closed the window with this agent in it and has opened it again.
         launch.by_person = true;
-        self.launch_role(service, store, None, &session, (launch, turn), false)?;
+        // But nobody chose a key for it. The word of its client can be from before a long queue.
+        let record = (entry.account_id.as_deref())
+            .map(|id| store.lock().expect("store poisoned").account(id))
+            .transpose()
+            .map_err(store_failure)?
+            .flatten();
+        if let Some(record) = record {
+            let due = payers.map_or_else(now, |payers| payers.since);
+            match service.word_for_return(&record, launch.row.cwd_canonical.as_path(), due) {
+                Ok(by_word) => launch.by_word = by_word,
+                Err(kept) => return Ok(Some(kept_back(kept))),
+            }
+        }
+        match self.launch_role(service, store, None, &session, (launch, turn), false) {
+            Err(refusal) if word_aged(&refusal) => {
+                return Ok(Some(RestoreOutcome::SignInUnknown));
+            }
+            launched => drop(launched?),
+        }
         Ok(Some(if resume.is_none() {
             RestoreOutcome::StartedNew
         } else if entry.stopped == Some(StopState::AtRest) {

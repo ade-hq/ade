@@ -639,33 +639,58 @@ impl Service {
         row: &AccountRecord,
         cwd: &Path,
     ) -> std::result::Result<(), (bool, &'static str)> {
+        if !matches!(
+            row.account.client,
+            AccountClient::ClaudeCode | AccountClient::Codex
+        ) {
+            return Ok(());
+        }
+        of_the_plan(row, self.sign_in_now(row, cwd))
+    }
+
+    /// What the client of Claude Code or Codex says now of who is signed in, for a start in `cwd`.
+    pub(super) fn sign_in_now(&self, row: &AccountRecord, cwd: &Path) -> Live {
         if row.account.client != AccountClient::Codex {
-            return self.plan_signed_in(row, cwd, Start::Again);
+            let live = self.live_claude_sign_in(row, cwd, Start::Again);
+            return live.unwrap_or(Live::NoAnswer);
         }
         let interval = self.accounts.limits.min_interval_ms;
         if let Some(live) = self.accounts.signed_in.against(row, cwd, interval) {
-            return of_the_plan(row, live);
+            return live;
         }
         let asked = now();
         let live = self.codex_sign_in(row, cwd);
-        of_the_plan(row, self.note_sign_in(row, cwd, live, asked))
+        self.note_sign_in(row, cwd, live, asked)
     }
 
-    /// Why an agent of Claude Code does not come back by itself on `row`: a key can have been signed
-    /// in outside adehq since it ran there (accounts.md 5.3). An account that the core knows as paid
-    /// was the person's choice. With nobody signed in the client says so itself, and a token is of a
-    /// plan.
-    pub(crate) fn kept_from_return(&self, row: &AccountRecord, cwd: &Path) -> Option<KeptBack> {
-        if row.account.client != AccountClient::ClaudeCode
-            || row.account.kind != AccountKind::Subscription
+    /// Whether an agent that comes back by itself on `row` goes by the word that its client has just
+    /// given for `cwd`, which the spawn then requires: a key can have been signed in outside adehq
+    /// since it ran there (accounts.md 5.3), and which has to come after the start became `due`.
+    /// `Ok(None)`: an account that the core knows as paid was
+    /// the person's choice, with nobody signed in the client says so itself, and a token is of a
+    /// plan. `Err`: why it does not come back. A word of the last seconds is not asked for again.
+    pub(crate) fn word_for_return(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        due: i64,
+    ) -> std::result::Result<Option<i64>, KeptBack> {
+        if !matches!(
+            row.account.client,
+            AccountClient::ClaudeCode | AccountClient::Codex
+        ) || row.account.kind != AccountKind::Subscription
             || row.account.payer() != Payer::Plan
         {
-            return None;
+            return Ok(None);
+        }
+        if self.plan_told_lately(row, cwd, due).is_ok() {
+            return Ok(Some(due));
         }
         match self.plan_pays_now(row, cwd) {
-            Err((true, _)) => Some(KeptBack::SignInUnknown),
-            Err((false, "metered")) => Some(KeptBack::PaidKey),
-            Ok(()) | Err(_) => None,
+            Ok(()) => Ok(Some(due)),
+            Err((true, _)) => Err(KeptBack::SignInUnknown),
+            Err((false, "metered")) => Err(KeptBack::PaidKey),
+            Err(_) => Ok(None),
         }
     }
 

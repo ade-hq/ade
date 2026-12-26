@@ -461,13 +461,16 @@ async fn the_request_right_after_a_cancelled_close_is_admitted() {
 
 /// Event: adehq was closed with its agents, and somebody has signed the account in with a key
 /// outside it since. With its window open again no agent comes back on that key, nor while the
-/// client does not say who is signed in. With the plan every agent does, after one question.
+/// client does not say who is signed in. With the plan every agent does, after one question. Nor on a
+/// key put in while the start waited after the client's word: there it is asked again, or not made.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reopened_window_starts_no_key_that_only_the_client_knows() {
-    for (method, state) in [
-        ("api_key", "paid_key"),
-        ("silent", "sign_in_unknown"),
-        ("claude.ai", "continued"),
+    for (method, states, waits, asks) in [
+        ("api_key", ["paid_key"; 2], vec![], 1),
+        ("silent", ["sign_in_unknown"; 2], vec![], 1),
+        ("claude.ai", ["continued"; 2], vec![], 1),
+        // The second agent looks at what the first one has heard.
+        ("claude.ai>api_key", ["paid_key"; 2], vec![0, 10_000], 2),
     ] {
         let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
         let mut owner = core.owner().await;
@@ -484,6 +487,8 @@ async fn a_reopened_window_starts_no_key_that_only_the_client_knows() {
         fs::write(pair.first.home.join("auth-method"), method).unwrap();
         let asked = pair.first.home.join("asked");
         fs::write(&asked, "").unwrap();
+        let later = waits.into_iter().map(|ms| (pair.first.id.clone(), ms));
+        crate::supervisor::duty::LATER.lock().unwrap().extend(later);
 
         core.restart();
         let mut owner = core.owner().await;
@@ -502,10 +507,11 @@ async fn a_reopened_window_starts_no_key_that_only_the_client_knows() {
             "{method}"
         );
         assert_eq!(summary.as_array().unwrap().len(), 2, "{summary}");
-        for one in summary.as_array().unwrap() {
-            assert_eq!(one["state"], state, "{summary}");
-        }
-        assert_eq!(questions, 1, "{method}");
+        let found: Vec<_> = (summary.as_array().unwrap().iter())
+            .map(|one| one["state"].as_str().unwrap())
+            .collect();
+        assert_eq!(found, states, "{summary}");
+        assert_eq!(questions, asks, "{method}");
     }
 }
 

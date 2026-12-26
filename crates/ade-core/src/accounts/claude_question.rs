@@ -950,40 +950,75 @@ impl Service {
             .ok_or(())
     }
 
-    /// Before a start that no person pressed, by an agent or by the plan, outside every lock on the
-    /// store: a client that never said who pays is asked, and so is Claude Code in a folder that is
-    /// never asked for its limits, where a key can have been signed in outside adehq. Its answer is
-    /// stored, and the rules of a start go by it. `Err`: it gave none, and nothing starts.
-    pub(crate) fn ask_before_start(&self, id: &str) -> Result<()> {
+    /// Before a start in `cwd` that no person pressed, by an agent or by the plan, outside every lock
+    /// on the store: a client that never said who pays is asked, and so is one whose account is stored
+    /// as a plan's, since a key can have been signed in outside adehq. Another way of paying is
+    /// stored, and the rules of a start go by it. `Err`: no answer, and nothing starts.
+    pub(crate) fn ask_before_start(&self, id: &str, cwd: &Path) -> Result<()> {
         self.ask_who_pays(id);
         let Some(row) = self.by_a_stored_plan(id)? else {
             return Ok(());
         };
-        match self.status_before_start(&row, row.canonical.as_path(), None, Start::Again) {
-            Live::SignIn(told) => self.store_other_payer(&row, told),
-            Live::Nobody => Ok(()),
-            Live::NoAnswer => Err(error(
+        let silent = || {
+            error(
                 ErrorCode::AccountUnusable,
-                "Claude Code did not say who is signed in to the account, so nothing was started \
+                "The client did not say who is signed in to the account, so nothing was started \
                  there. Try again in a minute.",
                 true,
                 serde_json::json!({"reason": "billing_unverified", "account_id": id}),
-            )),
+            )
+        };
+        match self.plan_pays_now(&row, cwd) {
+            // With nobody signed in the client says so itself.
+            Ok(()) | Err((false, "sign_in")) => return Ok(()),
+            Err((true, _)) => return Err(silent()),
+            Err((false, _)) => {}
         }
+        // A settings file of the folder can name a key of its own, and the account keeps its plan.
+        match self.sign_in_now(&row, row.canonical.as_path()) {
+            Live::SignIn(told) => self.store_other_payer(&row, told)?,
+            Live::Nobody => return Ok(()),
+            Live::NoAnswer => return Err(silent()),
+        }
+        if self.by_a_stored_plan(id)?.is_none() {
+            return Ok(());
+        }
+        Err(error(
+            ErrorCode::AccountUnusable,
+            "Another sign-in than the plan's pays for work in this folder",
+            false,
+            serde_json::json!({"reason": "billing_route", "account_id": id}),
+        ))
+    }
+
+    /// The same right before such a start takes its last locks, for a word that is too old by then.
+    /// When the start became `due`, if it goes by the client's word: an account that is known as
+    /// paid goes by the person's own. `Err` also where it has become known as paid only now.
+    pub(crate) fn word_before_start(&self, id: &str, cwd: &Path, due: i64) -> Result<Option<i64>> {
+        let Some(row) = self.by_a_stored_plan(id)? else {
+            return Ok(None);
+        };
+        if self.plan_told_lately(&row, cwd, due).is_ok() {
+            return Ok(Some(due));
+        }
+        self.ask_before_start(id, cwd)?;
+        let handle = self.store_handle().ok_or_else(internal)?;
+        let row = get(&handle.lock().expect("store poisoned"), id)?;
+        super::moves::metered_refusal(&row).map_or(Ok(Some(due)), Err)
     }
 
     /// Whether the client of this account gave no answer to that question a moment ago.
-    pub(crate) fn silent_lately(&self, id: &str) -> Result<bool> {
+    pub(crate) fn silent_lately(&self, id: &str, cwd: &Path) -> Result<bool> {
         let interval = self.accounts.limits.min_interval_ms;
         Ok(self.by_a_stored_plan(id)?.is_some_and(|row| {
-            let told = (self.accounts.signed_in).against(&row, row.canonical.as_path(), interval);
+            let told = (self.accounts.signed_in).against(&row, cwd, interval);
             matches!(told, Some(Live::NoAnswer))
         }))
     }
 
     /// Whether a start that no person pressed can go by the plan of this account now.
-    pub(crate) fn plan_pays_before_start(&self, id: &str) -> Result<bool> {
-        self.ask_before_start(id)?;
+    pub(crate) fn plan_pays_before_start(&self, id: &str, cwd: &Path) -> Result<bool> {
+        self.ask_before_start(id, cwd)?;
         let handle = self.store_handle().ok_or_else(internal)?;
         let row = get(&handle.lock().expect("store poisoned"), id)?;
         Ok(!row.account.is_metered()
@@ -998,11 +1033,12 @@ impl Service {
     fn by_a_stored_plan(&self, id: &str) -> Result<Option<AccountRecord>> {
         let handle = self.store_handle().ok_or_else(internal)?;
         let row = get(&handle.lock().expect("store poisoned"), id)?;
-        let goes_by_it = row.account.client == AccountClient::ClaudeCode
-            && !row.account.is_metered()
+        let goes_by_it = matches!(
+            row.account.client,
+            AccountClient::ClaudeCode | AccountClient::Codex
+        ) && !row.account.is_metered()
             && row.account.payer() == Payer::Plan
-            && row.account.sign_in.state == SignInState::SignedIn
-            && claude_usage::unaskable(&row).is_some();
+            && row.account.sign_in.state == SignInState::SignedIn;
         Ok(goes_by_it.then_some(row))
     }
 

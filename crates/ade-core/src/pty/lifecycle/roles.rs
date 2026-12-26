@@ -54,8 +54,8 @@ use super::managed_plan::{
     is_person, paused, refuse_paused,
     route::{self, Choice},
 };
-use super::*;
-use crate::pty::standing::by_core;
+use super::{moves::WORD_TRIES, *};
+use crate::{accounts::moves::word_aged, pty::standing::by_core};
 
 pub(super) struct RoleLaunch {
     pub(super) role: AdapterRole,
@@ -117,6 +117,17 @@ pub(super) struct RoleLaunch {
 }
 
 impl RoleLaunch {
+    /// A start that no person pressed, right before its last locks: on an account that only the
+    /// store calls a plan's it goes by the client's word for this folder, which `launch_role` then
+    /// requires. No lock on the store is held.
+    pub(super) fn goes_by_word(&mut self, service: &Service, due: i64) -> Result<()> {
+        if let Some(account) = &self.account {
+            let cwd = self.row.cwd_canonical.as_path();
+            self.by_word = service.word_before_start(&account.account_id, cwd, due)?;
+        }
+        Ok(())
+    }
+
     /// The owner's rules about models for a request, beside `check_pause`. The person may start
     /// past them, and the picker has asked them of the account it chose.
     fn check_model(&self, service: &Service, store: &Store, asks: &Principal) -> Result<()> {
@@ -920,6 +931,8 @@ impl Manager {
         approval_id: Option<&str>,
         choice: Choice,
     ) -> Result<JsonObject> {
+        // When this start became due.
+        let due = now();
         // A saved wizard role can be started by key, including on a project with a plan. A role that
         // has run already, or a start that names a client, a model or an account, is taken as asked.
         let saved;
@@ -1144,7 +1157,8 @@ impl Manager {
                 role_id,
                 project_id: Some(args.project_id.clone()),
             };
-            consent::ask_who_pays(service, store, &receipt.request.principal, &selection)?;
+            let principal = &receipt.request.principal;
+            consent::ask_who_pays(service, store, principal, &selection, args.cwd.as_ref())?;
         }
         let operations = self.project_role_operations(&args.project_id);
         let _order = operations.lock().expect("role operations poisoned");
@@ -1501,7 +1515,11 @@ impl Manager {
                 )
                 .map_err(|cause| payers.refusal(cause))?;
                 if is_person(&receipt.request.principal)
-                    || payers.admit(service, &pick.selected.account_id, &mut excluded)?
+                    || payers.admit(
+                        service,
+                        (pick.selected.account_id.as_str(), location.cwd.as_path()),
+                        &mut excluded,
+                    )?
                 {
                     break pick;
                 }
@@ -1744,6 +1762,9 @@ impl Manager {
                     .or(stored_prompt),
             ),
         );
+        if !is_person(&receipt.request.principal) {
+            launch.goes_by_word(service, due)?;
+        }
         let session = self.session(&launch.row)?;
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
         let result = if let Some(source) = adoption {
@@ -2202,45 +2223,62 @@ impl Manager {
         // What the person had typed when the last check began.
         let position = std::cell::Cell::new(None);
         let result = (|| {
-            let _fence = self.wait_and_fence(
-                service,
-                store,
-                &session,
-                args.wait_ms.unwrap_or(0),
-                |store| {
-                    if core {
-                        let process = session.running();
-                        position.set(process.map(|one| one.writer.owner_input().position));
-                    }
-                    check_waiting_resume(
-                        service,
-                        store,
-                        resume.as_ref().map(|expected| (&launch, expected)),
-                    )?;
-                    check_pause(service, store, &receipt.request.principal, &project)?;
-                    launch.check_model(service, store, &receipt.request.principal)?;
-                    if let Some(pick) = &launch.account_pick {
-                        pick.recheck_admitted(service, store, None)?;
-                    }
-                    check_go_on(store, &launch)?;
-                    // The agent runs on while the client has to be asked again.
-                    if core && let Some(account) = &launch.account {
-                        let record = store.account(&account.account_id).map_err(store_failure)?;
-                        let record = record.ok_or_else(|| not_resumable("missing_account"))?;
-                        let cwd = launch.row.cwd_canonical.as_path();
-                        service.require_plan_word(&record, cwd, due)?;
-                    }
-                    if let Some(approval) = &launch.approval {
-                        approval.recheck(service, store, &launch.role, &launch.row)?;
-                        launch.preflight_replacement(
+            let agent = !core && !is_person(&receipt.request.principal);
+            let mut tries = 1;
+            let _fence = loop {
+                if agent {
+                    launch.goes_by_word(service, due)?;
+                }
+                let fence = self.wait_and_fence(
+                    service,
+                    store,
+                    &session,
+                    args.wait_ms.unwrap_or(0),
+                    |store| {
+                        if core {
+                            let process = session.running();
+                            position.set(process.map(|one| one.writer.owner_input().position));
+                        }
+                        check_waiting_resume(
                             service,
                             store,
-                            approval.sandbox(store, &launch.role)?.mode,
+                            resume.as_ref().map(|expected| (&launch, expected)),
                         )?;
+                        check_pause(service, store, &receipt.request.principal, &project)?;
+                        launch.check_model(service, store, &receipt.request.principal)?;
+                        if let Some(pick) = &launch.account_pick {
+                            pick.recheck_admitted(service, store, None)?;
+                        }
+                        check_go_on(store, &launch)?;
+                        // The agent runs on while the client has to be asked again.
+                        if (core || launch.by_word.is_some())
+                            && let Some(account) = &launch.account
+                        {
+                            let record =
+                                store.account(&account.account_id).map_err(store_failure)?;
+                            let record = record.ok_or_else(|| not_resumable("missing_account"))?;
+                            let cwd = launch.row.cwd_canonical.as_path();
+                            service.require_plan_word(&record, cwd, due)?;
+                        }
+                        if let Some(approval) = &launch.approval {
+                            approval.recheck(service, store, &launch.role, &launch.row)?;
+                            launch.preflight_replacement(
+                                service,
+                                store,
+                                approval.sandbox(store, &launch.role)?.mode,
+                            )?;
+                        }
+                        Ok(())
+                    },
+                );
+                match fence {
+                    // The wait for its end was longer than the word counts.
+                    Err(refusal) if agent && word_aged(&refusal) && tries < WORD_TRIES => {
+                        tries += 1
                     }
-                    Ok(())
-                },
-            )?;
+                    fence => break fence?,
+                }
+            };
             let replacing = session.replace_running(store);
             launch.replaces_running = replacing.is_some();
             if let Some(position) = position.get() {
@@ -2250,7 +2288,12 @@ impl Manager {
             }
             #[cfg(test)]
             self.pass_gate(&session.id);
-            launch.by_word = core.then_some(due);
+            if agent {
+                launch.goes_by_word(service, due)?;
+            }
+            if core {
+                launch.by_word = Some(due);
+            }
             if core && let Some(account) = &launch.account {
                 let record = {
                     let store = store.lock().expect("store poisoned");

@@ -113,7 +113,36 @@ async fn an_agent_that_names_an_account_starts_no_key_that_only_the_client_knows
     let started = team.starts("free", Some(1)).await;
     assert_account(ok(&started), &team.accounts[1]);
     assert_home(&last_launch(&team.core), &team.accounts[1]);
-    assert_eq!(team.asked(), [1, 1]);
+    // A key is asked for again in the account's own folder, to know that no settings of the project
+    // brought it.
+    assert_eq!(team.asked(), [2, 1]);
+}
+
+/// Event: the client named the plan for an agent's start, and that start then waited ten seconds
+/// before its last locks, or behind them. The person has put in a key outside adehq meanwhile. Nothing
+/// is started on it, by name or by the plan.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_word_about_the_plan_outlives_a_key_for_an_agents_start() {
+    let mut all = Vec::new();
+    for named in [Some(0), None] {
+        for waits in [vec![10_000], vec![0, 10_000]] {
+            let mut team = Team::new(&["claude.ai>api_key"]).await;
+            let id = &team.accounts[0].id;
+            let later = waits.iter().map(|ms| (id.clone(), *ms));
+            crate::supervisor::duty::LATER.lock().unwrap().extend(later);
+            let refused = team.starts("worker", named).await;
+            let started = team.core.launches.try_iter().count();
+            let asked = team.asked();
+            eprintln!(
+                "ran: an agent's start that waited, named {named:?}, {waits:?}: {started} started, \
+                 asked {asked:?}, {}",
+                refused["error"]
+            );
+            assert!(refused["error"].is_object(), "{refused}");
+            all.push(started);
+        }
+    }
+    assert_eq!(all, [0; 4]);
 }
 
 /// Event: the same, and the client gives no answer. Nothing starts and the agent hears why. A later
@@ -144,7 +173,7 @@ async fn the_plan_passes_over_a_key_and_a_silent_client_and_asks_nobody_else() {
     let started = team.starts("one", None).await;
     assert_account(ok(&started), &team.accounts[2]);
     assert_home(&last_launch(&team.core), &team.accounts[2]);
-    assert_eq!(team.asked(), [1, 1, 1, 0]);
+    assert_eq!(team.asked(), [2, 1, 1, 0]);
     let known = [0, 1].map(|at| stored(&team.core, &team.accounts[at]));
     assert_eq!(
         known.each_ref().map(Option::as_deref),
@@ -154,7 +183,7 @@ async fn the_plan_passes_over_a_key_and_a_silent_client_and_asks_nobody_else() {
     team.later();
     let started = team.starts("two", None).await;
     assert_account(ok(&started), &team.accounts[1]);
-    assert_eq!(team.asked(), [1, 2, 1, 0]);
+    assert_eq!(team.asked(), [2, 2, 1, 0]);
 }
 
 /// Event: no client of the plan gives an answer. One press asks three of them and starts nothing,
@@ -192,15 +221,15 @@ async fn an_agents_restart_of_another_goes_by_what_the_client_says_now() {
     assert_account(ok(&again), &team.accounts[1]);
     assert_home(&last_launch(&team.core), &team.accounts[1]);
     assert_no_launch(&team.core);
-    assert_eq!(team.asked(), [2, 1]);
+    assert_eq!(team.asked(), [3, 1]);
 }
 
 /// Event: a worker's next task waits for the end of its turn, and by then the client gives no
 /// answer. The task stays in the queue, and starts by the plan's own sign-in once that is told. A key
-/// gives it back without a start.
+/// gives it back without a start, also when the person gave the task: nobody presses at its start.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_queued_task_waits_for_the_word_of_a_silent_client_and_starts_no_key() {
-    for method in ["claude.ai", "api_key"] {
+    for (method, by_person) in [("claude.ai", false), ("api_key", false), ("api_key", true)] {
         let mut team = Team::new(&["claude.ai"]).await;
         let started = team.starts("worker", Some(0)).await;
         let started = ok(&started).clone();
@@ -225,7 +254,13 @@ async fn a_queued_task_waits_for_the_word_of_a_silent_client_and_starts_no_key()
         ok(&worker
             .mutation("task.return", hand_in, Uuid::now_v7())
             .await);
-        let queued = (team.lead)
+        let mut owner = team.core.owner().await;
+        let gives_it = if by_person {
+            &mut owner
+        } else {
+            &mut team.lead
+        };
+        let queued = gives_it
             .mutation("task.dispatch", gives, Uuid::now_v7())
             .await;
         let state = &ok(&queued)["queued_dispatch"]["state"];
@@ -259,5 +294,6 @@ async fn a_queued_task_waits_for_the_word_of_a_silent_client_and_starts_no_key()
             .await;
             assert_no_launch(&team.core);
         }
+        eprintln!("ran: a queued task, by the person {by_person}, then {method}");
     }
 }

@@ -38,6 +38,7 @@ const ASK_AGAIN_AFTER: i64 = 6;
 fn unverified(error: &super::Failure) -> bool {
     error.retryable
         && (error.details.get("reason")).is_some_and(|reason| reason == "billing_unverified")
+        || crate::accounts::moves::word_aged(error)
 }
 
 /// A queued task whose client gave no answer.
@@ -139,6 +140,9 @@ impl Manager {
             role,
             (None, None),
         )?;
+        // Nobody presses now, whoever gave the task.
+        let due = now();
+        self.ask_for_queued_start(service, shared, role, due)?;
         let operations = self.project_role_operations(&project_id);
         let _order = operations.lock().expect("role operations poisoned");
         let turn = roles::repository_turn(service, shared, &project_id)?;
@@ -275,6 +279,7 @@ impl Manager {
         });
         launch.approval =
             Some(launch.approval_check(&receipt, proof.as_deref(), account, true, Some(prompt)));
+        launch.goes_by_word(service, due)?;
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
         self.launch_role(
             service,
@@ -284,6 +289,27 @@ impl Manager {
             (launch, turn),
             false,
         )?;
+        Ok(())
+    }
+
+    /// The word of the client for the start of a queued task, before any lock of the project.
+    fn ask_for_queued_start(
+        &self,
+        service: &Service,
+        shared: &SharedStore,
+        role: &str,
+        due: i64,
+    ) -> Result<()> {
+        let found = {
+            let store = shared.lock().expect("store poisoned");
+            let role = roles::live_role(&store, role)?;
+            let row = roles::role_terminal(&store, &role)?;
+            let binding = roles::verified_binding(&role)?;
+            resume_source(&store, &row, binding)?.map(|account| (account, row.cwd_canonical))
+        };
+        if let Some((account, cwd)) = found {
+            service.word_before_start(&account, cwd.as_path(), due)?;
+        }
         Ok(())
     }
 }
