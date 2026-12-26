@@ -69,6 +69,11 @@ type Setup = FixtureBuild & {
   terminals: Common_Terminal[];
   usage: Result<"usage.limits">;
   read: Read;
+  /** What both reads answer once a limit was reset. Until then the rings are read by the clock. */
+  afterReset: {
+    usage: Result<"usage.limits">;
+    limits: Read["limits"];
+  } | null;
   oldLimit: number | null;
   /** The accounts that a project without a plan had listed. */
   oldList: Common_Account[];
@@ -115,6 +120,8 @@ function bridge(setup: Setup) {
   let read = setup.read;
   let lose = setup.loseReply;
   let accounts = setup.accounts;
+  let usage = setup.usage;
+  let reads = 0;
   const saves: unknown[] = [];
   Object.assign(window, { ADE_SAVED_CHOICES: saves });
   const callbacks = new Map<number, (message: unknown) => void>();
@@ -141,6 +148,11 @@ function bridge(setup: Setup) {
     channel?.({ index: index++, message });
     channel = undefined;
   }
+  // A reset is no event: the core says only when the numbers change by the clock.
+  document.addEventListener("limit-resets", () => {
+    usage = setup.afterReset!.usage;
+    read = { ...read, limits: setup.afterReset!.limits };
+  });
   document.addEventListener("other-window-saves", () => {
     read = {
       ...read,
@@ -188,7 +200,10 @@ function bridge(setup: Setup) {
       case "account.detect":
         return result({ clients: [], candidates: [] });
       case "usage.limits":
-        return result(setup.usage);
+        return result({
+          ...usage,
+          as_of: new Date(Date.parse(usage.as_of) + reads++).toISOString(),
+        });
       case "account.project.get":
         return result({
           settings: {
@@ -387,6 +402,10 @@ interface Scene {
   byPerson?: boolean;
   loseReply?: boolean;
   limits?: Read["limits"];
+  /** What the accounts used of their week, by id; the others have a number of their own. */
+  used?: Record<string, number>;
+  /** The same after a reset that no event tells of. */
+  afterReset?: { used: Record<string, number>; limits: Read["limits"] };
   unread?: Setup["unread"];
   size?: { width: number; height: number };
 }
@@ -401,37 +420,14 @@ async function prepare(page: Page, scene: Scene) {
   const accounts = scene.accounts ?? few;
   const working = scene.working ?? [work, studio];
   const source = terminals.find((one) => one.project_id === teamProject.id)!;
-  await page.setViewportSize(scene.size ?? { width: 1200, height: 900 });
-  await addCoreBridge<Setup>(page, bridge, {
-    now,
-    project: teamProject,
-    accounts,
-    roles: team,
-    terminals: team.map((role, index) => ({
-      ...source,
-      id: `01a254bc-f780-7002-8002-94600000000${index}`,
-      title: role.title,
-      title_user: role.title,
-      state: "running",
-      generation: 1,
-      accounts: [
-        {
-          client: working[index]!.client,
-          account_id: working[index]!.id,
-          resolved_by: "role",
-        },
-      ],
-      agent: {
-        ...source.agent!,
-        role_id: role.id,
-        client: working[index]!.client,
-        state: "running",
-      },
-    })),
-    usage: {
+  const usage = (
+    used: Record<string, number> = {},
+    next_change_at: string | null = null,
+  ) =>
+    ({
       as_of: now,
       fresh_ms: 600_000,
-      next_change_at: null,
+      next_change_at,
       accounts: accounts.map(({ id, client, label, kind }, index) => ({
         account_id: id,
         client,
@@ -472,7 +468,7 @@ async function prepare(page: Page, scene: Scene) {
                   {
                     name: "seven_day",
                     class: "week",
-                    used_percent: 10 + index * 7,
+                    used_percent: used[id] ?? 10 + index * 7,
                     reached: false,
                     resets_at: later(90),
                     window_minutes: 10_080,
@@ -483,7 +479,44 @@ async function prepare(page: Page, scene: Scene) {
                 ],
               },
       })),
-    } as Result<"usage.limits">,
+    }) as Result<"usage.limits">;
+  await page.setViewportSize(scene.size ?? { width: 1200, height: 900 });
+  await addCoreBridge<Setup>(page, bridge, {
+    now,
+    project: teamProject,
+    accounts,
+    roles: team,
+    terminals: team.map((role, index) => ({
+      ...source,
+      id: `01a254bc-f780-7002-8002-94600000000${index}`,
+      title: role.title,
+      title_user: role.title,
+      state: "running",
+      generation: 1,
+      accounts: [
+        {
+          client: working[index]!.client,
+          account_id: working[index]!.id,
+          resolved_by: "role",
+        },
+      ],
+      agent: {
+        ...source.agent!,
+        role_id: role.id,
+        client: working[index]!.client,
+        state: "running",
+      },
+    })),
+    usage: usage(
+      scene.used,
+      scene.afterReset ? new Date(Date.parse(now) + 500).toISOString() : null,
+    ),
+    afterReset: scene.afterReset
+      ? {
+          usage: usage(scene.afterReset.used),
+          limits: scene.afterReset.limits,
+        }
+      : null,
     read: {
       revision: scene.plan ? 3 : 0,
       mode: scene.plan ? "managed" : "legacy",
@@ -784,43 +817,74 @@ test("@chromium a spare account that adehq does not take by itself says only why
   await expect(charged).not.toContainText("Берётся");
 });
 
-test("@chromium a spare account past its limit says why it is not used now", async ({
+const spareOf = (percent: number): Partial<Plan> => ({
+  overflow: [
+    {
+      account_id: home.id,
+      client: home.client,
+      maximum: { window: "seven_day", max_percent: percent },
+    },
+  ],
+});
+const spareGate = (
+  limit: number,
+  state: "at" | "under",
+  percent: number,
+): Read["limits"] => [
+  {
+    account_id: home.id,
+    gates: [
+      {
+        kind: "overflow_maximum",
+        limit_percent: limit,
+        gate: {
+          state,
+          percent,
+          window: "seven_day",
+          resets_at: later(90),
+        },
+        vendor_percent: null,
+      },
+    ],
+  },
+];
+
+test("@chromium a spare account past its limit says why it is not used now, and of which window", async ({
   page,
 }) => {
   const checked: Common_Account = { ...home, overage: "none" };
   const block = await open(page, {
     accounts: [work, studio, checked],
-    plan: list([row(work), row(studio)], {
-      overflow: [
-        {
-          account_id: home.id,
-          client: home.client,
-          maximum: { window: "seven_day", max_percent: 10 },
-        },
-      ],
-    }),
-    limits: [
-      {
-        account_id: home.id,
-        gates: [
-          {
-            kind: "overflow_maximum",
-            limit_percent: 10,
-            gate: {
-              state: "at",
-              percent: 24,
-              window: "seven_day",
-              resets_at: later(90),
-            },
-            vendor_percent: 24,
-          },
-        ],
-      },
-    ],
+    plan: list([row(work), row(studio)], spareOf(10)),
+    limits: spareGate(10, "at", 24),
   });
-  await expect(block.locator(`li[data-account="${home.id}"]`)).toContainText(
-    words.spareOver(10, later(90)),
-  );
+  const spare = block.locator(`li[data-account="${home.id}"]`);
+  await expect(spare).toContainText(words.spareOver(10, "неделя", later(90)));
+  await expect(spare).toContainText("76\u00a0%");
+});
+
+test("@chromium after a reset that no event tells of, the lines of a row agree with its ring", async ({
+  page,
+}) => {
+  const checked: Common_Account = { ...home, overage: "none" };
+  const block = await open(page, {
+    accounts: [work, studio, checked],
+    plan: list([row(work), row(studio)], spareOf(60)),
+    limits: spareGate(60, "at", 84),
+    used: { [home.id]: 84 },
+    afterReset: {
+      used: { [home.id]: 3 },
+      limits: spareGate(60, "under", 3),
+    },
+  });
+  const spare = block.locator(`li[data-account="${home.id}"]`);
+  await expect(spare).toContainText("16\u00a0%");
+  await expect(spare).toContainText(words.spareOver(60, "неделя", later(90)));
+
+  await page.evaluate(() => document.dispatchEvent(new Event("limit-resets")));
+  await expect(spare).toContainText("97\u00a0%");
+  await expect(spare).toContainText(words.spareIs(60, "неделя"));
+  await expect(spare).not.toContainText("израсходовано больше");
 });
 
 test("@chromium the list for new projects that cannot be read speaks of new projects", async ({

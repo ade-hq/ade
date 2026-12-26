@@ -21,15 +21,11 @@ usage-*) browser --fully-parallel --shard="${PART#usage-}/3" ui/e2e/usage.spec.t
 edited) browser --repeat-each=6 --grep "An edited share keeps" ui/e2e/account-plan.spec.ts ;;
 frames) browser --workers=2 --grep "frames946" ui/e2e/account-choice-frames.spec.ts ;;
 red)
-  # The page before this commit, its words too. The three cases have to be red, each at its own line.
-  git checkout -q 2eff2bc5b3d6da42ee16da319429b458cf6de627 -- ui/src && bun run build || exit 1
-  bad=0
-  for name in "says only why, until it is checked" "reads again by itself shows no error" "shows the new block alone"; do
-    browser --grep "$name" ui/e2e/account-choice.spec.ts > red.log 2>&1
-    cat red.log
-    if grep -qE "^ +1 failed" red.log; then echo "HALF red   $name: $(grep -oE "ui/e2e/account-choice.spec.ts:[0-9]+:[0-9]+$|at .*account-choice.spec.ts:[0-9]+:[0-9]+" red.log | tail -1)"; else echo "HALF NOT RED $name"; bad=1; fi
-  done
-  exit "$bad"
+  # Everything of this commit but the second reading of the plan: red at the line after the reset.
+  git checkout -q 3c287d60607c411163907a8f4ab38adb069a89c2 -- ui/src/accounts/AccountPlanEditor.tsx && bun run build || exit 1
+  browser --repeat-each=3 --grep "after a reset that no event tells of" ui/e2e/account-choice.spec.ts > red.log 2>&1
+  cat red.log
+  if grep -qE "^ +3 failed" red.log; then echo "HALF red: $(grep -oE "account-choice.spec.ts:[0-9]+:[0-9]+$" red.log | sort | uniq -c | tr '\n' ' ')"; else echo "HALF NOT RED"; exit 1; fi
   ;;
 row) browser --repeat-each=4 --workers=2 --grep "row946" ui/e2e/account-plan-row.spec.ts ;;
 esac

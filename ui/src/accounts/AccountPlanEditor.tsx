@@ -385,6 +385,15 @@ export function AccountPlanEditor(props: {
       pacer.poke();
     }
   });
+  // A reset changes the rings by the clock alone, with no event: the lines under them, which the
+  // core answers with the plan, are read again with them. Else a row says that a limit is used up
+  // beside a ring that has room.
+  createEffect(
+    () => watch.result()?.as_of,
+    (readAt, before) => {
+      if (before && readAt && before !== readAt) pacer.poke();
+    },
+  );
   onCleanup(() => {
     active = false;
     clearTimeout(retry);
