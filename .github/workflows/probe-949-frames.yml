@@ -32,7 +32,7 @@ jobs:
           ADE_PLAYWRIGHT_CONTAINER: "1"
           ADE_CONTAINER_ENGINE: docker
         run: |
-          bash scripts/browser-e2e.sh --project webkit ui/e2e/handover.spec.ts --grep "ADE-949 frames"
+          bash scripts/browser-e2e.sh ui/e2e/handover.spec.ts --project=webkit --grep "ADE-949 frames"
           for size in 390x844 800x600; do
             find artifacts/browser -name "ADE-949-waiting-$size.png" | grep -q .
           done
