@@ -112,6 +112,63 @@ const terminal: Common_Terminal = {
   },
 };
 
+test("the stopped tab offers Start after a dispatch spawn failure @webkit", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 800, height: 600 });
+  const running: Common_Terminal = {
+    ...terminal,
+    state: "running",
+    generation: 2,
+    exit: null,
+    survivors: "none",
+    agent: {
+      ...terminal.agent!,
+      state: "waiting_input",
+      session: { ...terminal.agent!.session, resumable: true },
+      notes: [],
+    },
+  };
+  await addCoreBridge(page, coreBridge, {
+    project,
+    terminal: running,
+    epoch,
+    at,
+    accounts: [subscription],
+  });
+  await page.goto(
+    `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+  );
+  const stopped = page.locator(".stopped-role");
+  await expect(
+    page.getByRole("button", { name: "Остановить", exact: true }),
+  ).toBeVisible();
+  await expect(stopped).toHaveCount(0);
+  const failed: Common_Terminal = {
+    ...running,
+    state: "exited",
+    generation: 3,
+    exit: {
+      reason: "spawn_failed",
+      at,
+      status: { kind: "unknown" },
+      forced: false,
+    },
+    agent: { ...running.agent!, state: "ended" },
+  };
+  await page.evaluate((next) => {
+    const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
+      terminal: Common_Terminal,
+    ) => void;
+    update(next);
+  }, failed);
+  await expect(stopped.getByText("Агент завершился с ошибкой")).toBeVisible();
+  await expect(
+    stopped.getByRole("button", { name: "Запустить", exact: true }),
+  ).toBeEnabled();
+  await shot(page, { path: info.outputPath("dispatch-spawn-failed-800.png") });
+});
+
 function coreBridge({
   project,
   terminal,
