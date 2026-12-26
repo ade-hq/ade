@@ -714,11 +714,16 @@ fn list_and_limits_in_one_run_keep_a_sign_in_under_a_slow_renewal() {
     let list = core.root.join(file);
     assert!(!list.exists());
 
+    let since = Instant::now();
     assert_eq!(check(&mut core, &id), "signed_in");
+    println!("PROBE the check answered at {:?}, list file there: {}", since.elapsed(), list.exists());
     core.until("the client has left", |_| {
         asked(&home).is_empty().then_some(())
     });
+    println!("PROBE the client had left at {:?}, list file there: {}", since.elapsed(), list.exists());
+    core.until("the list is stored", |_| list.exists().then_some(()));
     let models = saved(&list)["models"].as_array().unwrap().len();
+    println!("PROBE the list file was there at {:?} with {models} models", since.elapsed());
     assert!(models > 0);
     assert!(holds(&home, "listed"), "the sign-in is lost");
     assert_eq!(service.renewed("listed"), 1);
