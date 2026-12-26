@@ -353,6 +353,12 @@ impl Notifications {
         shown.iter().map(|(_, text, _)| text.clone()).collect()
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_shown_with_titles(&self) -> Vec<(String, String)> {
+        self.running_capture.get().unwrap().lock().unwrap().iter()
+            .map(|(title, text, _)| (title.clone(), text.clone())).collect()
+    }
+
     /// `address` is what a press on the desktop's notice opens in ADE's window.
     fn deliver_labelled(
         &self,
