@@ -501,10 +501,26 @@ for (const [width, height] of [
       const refused = stopped(2, "Проверяющий");
       const failed = stopped(3, "Автор документации");
       const signedOut = stopped(4, "Дежурный разработчик");
-      const automatic = stopped(5, "Разработчик личного кабинета");
+      const automatic = stopped(5, "Разработчик интеграций");
       await open(page, [long, refused, failed, signedOut, automatic], {
         accounts: signedOutAccounts(nightAccount),
-        launches: ["started", "no_account"],
+        launches: ["started"],
+        planPreviews: {
+          [long.agent.role_id]: planned,
+          [refused.agent.role_id]: {
+            ...planned,
+            next: null,
+            choice: {
+              account_id: mainAccount,
+              client: "claude_code",
+              applies: true,
+              reason: "ceiling_reached",
+              retry_at: null,
+            },
+          },
+          [failed.agent.role_id]: planned,
+          [signedOut.agent.role_id]: planned,
+        },
         recovery: {
           [failed.agent.role_id]: recovery("try_failed"),
           [signedOut.agent.role_id]: {
@@ -515,7 +531,9 @@ for (const [width, height] of [
         },
       });
       const frame = async (name: string, of: Locator) => {
-        await of.scrollIntoViewIfNeeded();
+        await of.evaluate((element) =>
+          element.scrollIntoView({ block: "center" }),
+        );
         await shot(page, {
           path: info.outputPath(`ade-887-ru-${width}-${name}.png`),
           animations: "disabled",
@@ -555,7 +573,9 @@ for (const [width, height] of [
 
       await start(page, refused).click();
       const refusal = row(page, refused).getByRole("alert");
-      await expect(refusal).toContainText("нет зарегистрированного аккаунта");
-      await frame("refusal", refusal);
+      await expect(refusal).toContainText(
+        ru.core.launchAccount.reasons.ceiling,
+      );
+      await frame("refusal", row(page, refused));
     },
   );
