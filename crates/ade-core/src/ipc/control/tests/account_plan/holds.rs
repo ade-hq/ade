@@ -294,6 +294,9 @@ async fn a_limit_with_the_other_account_on_hold_leaves_the_role_waiting_with_the
     let terminal = &started["terminal"];
     let mut peer = verified_claude(&core, terminal, &launch, false).await;
     idle(&core, &mut peer, terminal, &launch).await;
+    // The person's ceiling stops the agent here: the full window alone would not.
+    let bound = "UPDATE accounts SET limit_ceiling_percent = 100 WHERE id = ?1";
+    assert_eq!(core.db().execute(bound, [&pair.first.id]).unwrap(), 1);
     let held = hold(&core, &pair.project, &pair.second).await;
     pair.first.reading(&core, 100, now() + HOUR);
     check_gates(&core, &pair.project);
@@ -357,6 +360,9 @@ async fn a_limit_with_the_other_account_near_its_own_leaves_the_role_waiting_wit
     let terminal = &started["terminal"];
     let mut peer = verified_claude(&core, terminal, &launch, false).await;
     idle(&core, &mut peer, terminal, &launch).await;
+    // The person's ceiling stops the agent here: the full window alone would not.
+    let bound = "UPDATE accounts SET limit_ceiling_percent = 100 WHERE id = ?1";
+    assert_eq!(core.db().execute(bound, [&pair.first.id]).unwrap(), 1);
     let held = hold(&core, &pair.project, &third).await;
     let until = now() + 2 * HOUR;
     super::choice::nearly_used(&core, &pair.second, 94, until);
@@ -508,6 +514,9 @@ async fn waiting_role(core: &Core, owner: &mut Client) -> Waiting {
     let terminal = started["terminal"].clone();
     let mut peer = verified_claude(core, &terminal, &launch, false).await;
     idle(core, &mut peer, &terminal, &launch).await;
+    // The person's ceiling stops the agent here: the full window alone would not.
+    let bound = "UPDATE accounts SET limit_ceiling_percent = 100 WHERE id = ?1";
+    assert_eq!(core.db().execute(bound, [&pair.first.id]).unwrap(), 1);
     let holds = [
         hold(core, &pair.project, &pair.second).await,
         hold(core, &pair.project, &third).await,
