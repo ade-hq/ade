@@ -285,12 +285,16 @@ export function ModelPicker(props: {
       ? text.namedDefault(defaultName(models(), model))
       : text.default;
   };
+  const defaultAccountLabel = () => {
+    const id = catalog()?.account_id;
+    if (id && options()?.default_model_source === "account_settings")
+      return props.live?.accountLabel(id);
+  };
   const defaultOrigin = () => {
     if (!namedDefault()) return;
     switch (options()?.default_model_source) {
       case "account_settings": {
-        const id = catalog()?.account_id;
-        const label = id && props.live?.accountLabel(id);
+        const label = defaultAccountLabel();
         return label ? text.defaultFromAccount(label) : undefined;
       }
       case "project_settings":
@@ -298,6 +302,19 @@ export function ModelPicker(props: {
       case "launch_environment":
         return text.defaultFromEnvironment;
     }
+  };
+  const originLabel = (origin: string) => {
+    const account = defaultAccountLabel();
+    if (!account) return origin;
+    const slot = "\uFFFC";
+    const [before, after] = text.defaultFromAccount(slot).split(slot);
+    return (
+      <>
+        {before}
+        <span translate="no">{account}</span>
+        {after}
+      </>
+    );
   };
   const defaultHint = () => (selection() === "" ? defaultOrigin() : undefined);
   const detailedDefaultLabel = () => {
@@ -394,11 +411,19 @@ export function ModelPicker(props: {
           )}
           anchored={props.anchored}
           value={selection()}
-          renderLabel={(option, place) =>
-            place === "field" && option.value === ""
-              ? defaultLabel()
-              : option.label
-          }
+          renderLabel={(option, place) => {
+            if (option.value !== "") return option.label;
+            if (place === "field") return defaultLabel();
+            const origin = defaultOrigin();
+            return origin ? (
+              <>
+                {`${defaultLabel()}, `}
+                {originLabel(origin)}
+              </>
+            ) : (
+              option.label
+            );
+          }}
           options={[
             {
               value: "",
@@ -440,7 +465,7 @@ export function ModelPicker(props: {
         <Show when={defaultHint()}>
           {(origin) => (
             <small id={defaultHintId} class="muted">
-              {origin()}
+              {originLabel(origin())}
             </small>
           )}
         </Show>

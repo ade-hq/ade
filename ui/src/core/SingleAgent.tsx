@@ -115,6 +115,7 @@ import {
   planPick,
   type LaunchPair,
   unnamedReason,
+  usesAccountLaunchOrder,
 } from "./launch-account";
 import { createClientPrompts } from "./client-prompts";
 import { StartError } from "./StartError";
@@ -1626,7 +1627,13 @@ export function StartForm(props: {
                   <RoleFieldRow>
                     <ModelPicker
                       roleLayout
-                      launchOrder={!planned() && !account() && !past.selected()}
+                      launchOrder={
+                        !past.selected() &&
+                        usesAccountLaunchOrder(accounts(), {
+                          mode: planMode(),
+                          account: unoffered()?.id ?? account(),
+                        })
+                      }
                       live={options}
                       model={named.model()}
                       effort={named.effort()}

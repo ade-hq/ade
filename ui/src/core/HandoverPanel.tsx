@@ -56,6 +56,7 @@ import {
   shownArgs,
   startsNobody,
   unnamedReason,
+  usesAccountLaunchOrder,
   type LaunchPreview,
 } from "./launch-account";
 import {
@@ -1066,7 +1067,11 @@ export function HandoverPanel(props: {
               <RoleFieldRow class="handover-model">
                 <ModelPicker
                   roleLayout
-                  launchOrder={!planned() && !account()}
+                  launchOrder={usesAccountLaunchOrder(accounts(), {
+                    mode: planMode(),
+                    account: account(),
+                    requiresChoice: Boolean(toName()),
+                  })}
                   live={modelOptions}
                   model={model()}
                   effort={effort()}

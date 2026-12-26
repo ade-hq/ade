@@ -23,6 +23,7 @@ import {
 } from "../clients/ModelPicker";
 import { SettingsSwitch } from "../components/SettingsSwitch";
 import { RoleFieldRow } from "../core/RoleFieldRow";
+import { usesAccountLaunchOrder } from "../core/launch-account";
 import { LocalServerField } from "../core/LocalServerField";
 import { createClientChoice, type ClientChoice } from "../clients/ClientChoice";
 import { ClientName } from "../clients/ClientMark";
@@ -422,7 +423,9 @@ function AgentRow(props: {
               <RoleFieldRow class="wizard-role-fields">
                 <ModelPicker
                   roleLayout
-                  launchOrder={!props.pick.account}
+                  launchOrder={usesAccountLaunchOrder(own(), {
+                    account: props.pick.account,
+                  })}
                   live={options}
                   model={props.pick.model}
                   effort={props.pick.effort}

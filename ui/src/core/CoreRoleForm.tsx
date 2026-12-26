@@ -70,6 +70,7 @@ import {
   planPick,
   shownAccount,
   unnamedReason,
+  usesAccountLaunchOrder,
 } from "./launch-account";
 import { createClientPrompts } from "./client-prompts";
 import type { ErrorTexts } from "./errors";
@@ -784,7 +785,10 @@ export function CoreRoleForm(props: {
             <RoleFieldRow>
               <ModelPicker
                 roleLayout
-                launchOrder={!planned() && !selectedAccount()}
+                launchOrder={usesAccountLaunchOrder(accounts(), {
+                  mode: planMode(),
+                  account: unoffered()?.id ?? selectedAccount(),
+                })}
                 live={options}
                 model={named.model()}
                 effort={named.effort()}
