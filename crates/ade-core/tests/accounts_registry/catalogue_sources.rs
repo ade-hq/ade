@@ -115,6 +115,11 @@ fn an_unlisted_codex_default_leaves_both_catalogue_views_intact() {
 #[test]
 fn an_unusable_claude_home_supplies_neither_default_nor_catalogue() {
     let mut fixture = Fixture::start("", true);
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        let program_files = fixture.dir("ProgramFiles");
+        fixture.environment.set("ProgramFiles", program_files.as_os_str());
+        fixture.restart();
+    }
     let home = fixture.dir(".claude");
     fs::write(home.join("settings.json"), r#"{"model":"fixture-default"}"#).unwrap();
     let account = fixture.register("claude_code", &home);

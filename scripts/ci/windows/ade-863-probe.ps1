@@ -20,8 +20,8 @@ foreach ($state in @('set', 'absent', 'unreadable')) {
     $prepared = $false
     try {
         $policyPath = 'SOFTWARE\Policies\ClaudeCode'
-        $key = $owned.CreateSubKey($policyPath)
         if ($state -ne 'absent') {
+            $key = $owned.CreateSubKey($policyPath)
             $key.SetValue('Settings', '{"availableModels":["opus"]}', [Microsoft.Win32.RegistryValueKind]::String)
         }
         if ($state -eq 'unreadable') {
