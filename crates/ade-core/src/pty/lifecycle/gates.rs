@@ -539,7 +539,9 @@ impl Manager {
             // limit: the stop would not ask whether anything raises it again.
             if !removed
                 && process.in_dialogue()
-                && account.as_ref().is_some_and(duty::cannot_be_asked)
+                && account
+                    .as_ref()
+                    .is_some_and(|row| duty::cannot_be_asked(&service.platform, row))
                 && store
                     .claude_generation(&session.id, target.generation)
                     .map_err(store_failure)?
