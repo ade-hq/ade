@@ -60,6 +60,8 @@ macro_rules! requests {
 }
 
 requests! {
+    ProjectBranches(Call<projects::BranchesArgs>) => "project.branches", "projects", "branches_request";
+    ProjectBranchPrepare(Call<projects::PrepareBranchArgs>) => "project.branch.prepare", "projects", "branch_prepare_request";
     ProposalSubmit(IdempotentCall<owner_pages::Submit>) => "proposal.submit", "owner-pages", "submit_request";
     ProposalList(Call<owner_pages::ProposalList>) => "proposal.list", "owner-pages", "proposal_list_request";
     ProposalGet(Call<owner_pages::ProposalGet>) => "proposal.get", "owner-pages", "proposal_get_request";

@@ -89,6 +89,13 @@ pub(super) fn recognised(
     if !turn.matches(context.queue, &project.common_dir) {
         return Err(internal());
     }
+    recognise_for_read(context, project)
+}
+
+pub(super) fn recognise_for_read(
+    context: &GitContext<'_>,
+    project: ProjectRecord,
+) -> Result<ProjectRecord, Error> {
     let identity = read_identity(context, &project).map_err(|unfit| unfit.error)?;
     if let RepositoryIdentity::ChangedFileIds {
         worktree,

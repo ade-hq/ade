@@ -57,6 +57,7 @@ struct Subscription {
     tasks: bool,
     owner_pages: bool,
     worktree_cleanup: bool,
+    project_branches: bool,
     topics: Vec<Topic>,
     project: Option<String>,
     written: Seq,
@@ -74,7 +75,11 @@ impl Subscription {
                 | Topic::Control
                 | Topic::Tasks
                 | Topic::OwnerPages
-        ) || matches!(&entry.data, SubscriptionData::ProjectCiUpdated { .. });
+        ) || matches!(
+            &entry.data,
+            SubscriptionData::ProjectCiUpdated { .. }
+                | SubscriptionData::ProjectBranchesUpdated { .. }
+        );
         self.topics.contains(&entry.topic)
             && (self.control || entry.topic != Topic::Control)
             && (self.tasks
@@ -106,6 +111,8 @@ impl Subscription {
                 )))
             && (self.worktree_cleanup
                 || !matches!(&entry.data, SubscriptionData::WorktreeCleanupPassed { .. }))
+            && (self.project_branches
+                || !matches!(&entry.data, SubscriptionData::ProjectBranchesUpdated { .. }))
             && (!project_scoped || self.project.is_none() || self.project == entry.project)
     }
 }
@@ -124,6 +131,7 @@ struct Outbox {
     tasks: bool,
     owner_pages: bool,
     worktree_cleanup: bool,
+    project_branches: bool,
     /// The connection negotiated feature `size-owner` (core-ipc 4.5.6).
     size_owner: bool,
     /// A later connection of the same phone took this one's place (core-ipc 4.8).
@@ -301,6 +309,12 @@ impl Hub {
     pub(crate) fn enable_worktree_cleanup(&self, id: ConnectionId) {
         if let Some(outbox) = self.lock().connections.get_mut(&id) {
             outbox.worktree_cleanup = true;
+        }
+    }
+
+    pub(crate) fn enable_project_branches(&self, id: ConnectionId) {
+        if let Some(outbox) = self.lock().connections.get_mut(&id) {
+            outbox.project_branches = true;
         }
     }
 
@@ -528,6 +542,9 @@ impl Hub {
             | ProjectCreationUpdated { .. }
             | ProjectCreationRemoved { .. } => (Topic::Projects, None),
             ProjectCiUpdated { project_id, .. } => (Topic::Projects, Some(project_id.clone())),
+            ProjectBranchesUpdated { project_id, .. } => {
+                (Topic::Projects, Some(project_id.clone()))
+            }
             WorktreeAdded { worktree } | WorktreeUpdated { worktree } => {
                 (Topic::Worktrees, Some(worktree.project_id.clone()))
             }
@@ -657,6 +674,7 @@ impl Hub {
             tasks: outbox.tasks,
             owner_pages: outbox.owner_pages,
             worktree_cleanup: outbox.worktree_cleanup,
+            project_branches: outbox.project_branches,
             topics: args.topics,
             project: args.project_id,
             written: start,

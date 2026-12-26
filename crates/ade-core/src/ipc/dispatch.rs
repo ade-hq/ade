@@ -197,6 +197,8 @@ impl Call {
                 | Request::WorktreeCleanupLog(_)
                 | Request::WorktreeChanges(_)
                 | Request::WorktreeCommits(_)
+                | Request::ProjectBranches(_)
+                | Request::ProjectBranchPrepare(_)
                 | Request::TerminalFile(_)
                 | Request::EventWait(_)
                 | Request::TaskList(_)
@@ -313,6 +315,10 @@ impl Service {
                 && !features.worktree_cleanup)
             || (op == crate::wire::worktrees::CHANGES_OP && !features.worktree_changes)
             || (op == crate::wire::worktrees::COMMITS_OP && !features.worktree_commits)
+            || (matches!(
+                op.as_str(),
+                crate::wire::projects::BRANCHES_READ | crate::wire::projects::BRANCH_PREPARE
+            ) && !features.project_branches)
             || (op == crate::wire::terminals::FILE_OP && !features.terminal_files)
             || (crate::wire::agents::ANSWER_OPS.contains(&op.as_str()) && !features.agent_answer)
         {
@@ -2102,6 +2108,27 @@ fn dispatch_module(
             let _permit = task_calls::reading_permit()?;
             service.with_git_context(store, |context| {
                 git_response(git::worktree_commits(context, &call.args))
+            })
+        }
+        Request::ProjectBranches(call) => {
+            let _permit = task_calls::reading_permit()?;
+            git_response(git::project_branches::list(service, store, &call.args))
+        }
+        Request::ProjectBranchPrepare(call) => {
+            if !features.tasks || !super::granted(principal, "task.policy.set") {
+                return Err(grants::denied(
+                    None,
+                    crate::wire::projects::BRANCH_PREPARE,
+                    "owner_only",
+                ));
+            }
+            service.with_git_context(store, |context| {
+                git_response(git::project_branches::prepare(
+                    service,
+                    context,
+                    &call.args,
+                    || service.lan.fence.pass(principal).is_ok(),
+                ))
             })
         }
         Request::TerminalFile(call) => {
