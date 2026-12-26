@@ -537,7 +537,6 @@ async fn a_task_reads_the_rows_reset_for_an_agent_that_stopped_at_its_own_limit(
     let on = (pair.project.as_str(), &pair.first);
     let mut agent = agent(&core, &mut owner, on, "worker").await;
     let task = gets_a_task_from_the_pm(&core, &mut owner, &pair, &agent).await;
-    later(&core, || pair.first.reading(&core, 100, own));
     let terminal = agent.started["terminal"].clone();
     let failure = json!({"hook_event_name":"StopFailure", "error":"rate_limit",
         "session_id":agent.launch.session});
@@ -555,6 +554,9 @@ async fn a_task_reads_the_rows_reset_for_an_agent_that_stopped_at_its_own_limit(
         (binding["state"] == "at_limit" && binding["limit"]["kind"] == "usage_limit").then_some(())
     })
     .await;
+    // Read as used up only now: before the limit is on the tab, a timed look at the gates would
+    // stop the agent first.
+    later(&core, || pair.first.reading(&core, 100, own));
     // Where adehq moves agents, the stop is told a minute after the limit: that minute has passed.
     later(&core, || {
         let since = "UPDATE generations
@@ -657,8 +659,10 @@ async fn a_task_reads_the_rows_reset_for_an_agent_that_is_on_record_as_ended() {
     let on = (pair.project.as_str(), &pair.first);
     let mut agent = agent(&core, &mut owner, on, "worker").await;
     let task = gets_a_task_from_the_pm(&core, &mut owner, &pair, &agent).await;
-    later(&core, || pair.first.reading(&core, 100, own));
     let terminal = meets_a_limit(&core, &mut agent).await;
+    // Read as used up only now: before the limit is on the tab, a timed look at the gates would
+    // stop the agent first.
+    later(&core, || pair.first.reading(&core, 100, own));
     ends(&core, terminal["id"].as_str().unwrap()).await;
     names(&mut owner, &pair.project, &agent, &pair.second, sooner).await;
     wait("the end on record", || {
@@ -723,59 +727,35 @@ async fn no_wait_is_left(core: &Core) {
     .await;
 }
 
-/// Events: the agent with a task meets a limit, and no account of the plan names a reset. While it
-/// stands there, its task says no more than that the limit is used up. The app is then updated: with
-/// the recovery of resets the row says that adehq starts the agent again, and the task says it too,
-/// to the window and in `ade task show`; without that recovery neither promises anything. The
-/// promise ends when the recovery is switched off, when the tries are used up, and once the agent
-/// runs again.
+/// Events: the account of the agent with a task is used up and names no reset, and the project moves
+/// nobody, so adehq stops the agent there. With the recovery of resets the row says that adehq starts
+/// the agent again, and the task says it too, to the window and in `ade task show`; without that
+/// recovery neither promises anything. The promise ends when the recovery is switched off, when the
+/// tries are used up, and once the agent runs again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_task_says_that_the_agent_starts_again_only_where_its_row_does() {
     for ending in ["never", "switched off", "tries used up", "runs again"] {
         let recovers = ending != "never";
-        let mut core = core(50);
+        let core = core(50);
         let mut owner = core.owner().await;
         let pair = Pair::claude(&core, &mut owner, false).await;
-        let soon = now() + RESET;
-        later(&core, || pair.second.reading(&core, 100, soon));
+        let all = [(&pair.first, None), (&pair.second, None)];
+        save_plan(&core, &pair.project, false, &all).await;
         let on = (pair.project.as_str(), &pair.first);
-        let mut agent = agent(&core, &mut owner, on, "worker").await;
+        let agent = agent(&core, &mut owner, on, "worker").await;
         let task = gets_a_task_from_the_pm(&core, &mut owner, &pair, &agent).await;
         let off = json!({"role_id":agent.started["role"]["id"], "on_reboot":false,
             "on_crash":false, "on_reset":false, "authority":"ade", "expect_revision":1});
         if !recovers {
             ok(&owner.req("role.recovery.set", off.clone()).await);
         }
-        cannot_be_asked(&[&pair.first, &pair.second]);
-        later(&core, || pair.first.reading(&core, 100, soon));
-        date_goes(&core, &pair.first, soon);
-        date_goes(&core, &pair.second, soon);
-        let terminal = meets_a_limit(&core, &mut agent).await;
-        // Where adehq moves agents, the stop is told a minute after the limit: that minute has
-        // passed.
-        later(&core, || {
-            let since = "UPDATE generations
-                         SET launch = json_set(launch, '$.adapter.binding.state_since', ?2)
-                         WHERE terminal_id = ?1";
-            let at = timestamp(now() - 2 * 60 * 1000);
-            let moved = core
-                .db()
-                .execute(since, params![terminal["id"].as_str(), at]);
-            assert_eq!(moved.unwrap(), 1);
-        });
+        cannot_be_asked(&[&pair.first]);
+        date_goes(&core, &pair.first, now() + RESET);
+        check_gates(&core, &pair.project);
         wait("the stop on the task", || {
             (stored_end(&core, &task)["reason"] == "at_limit").then_some(())
         })
         .await;
-        // It stands there, and Claude Code may go on by itself: nothing says that adehq starts it.
-        let ended = read_end(&mut owner, &task).await;
-        assert_eq!(ended.get("until"), None, "{ending} {ended}");
-        assert_eq!(ended.get("starts_again"), None, "{ending} {ended}");
-        assert_eq!(shown_line(&mut owner, &task).await, None, "{ending}");
-
-        drop(owner);
-        core.restart();
-        let mut owner = core.owner().await;
         if recovers {
             wait("the wait for the limit", || {
                 wait_of(&core, &agent).map(|_| ())
@@ -793,8 +773,9 @@ async fn a_task_says_that_the_agent_starts_again_only_where_its_row_does() {
         assert_eq!(ended.get("until"), None, "{ending} {ended}");
         let starts = recovers.then(|| json!(true));
         assert_eq!(ended.get("starts_again"), starts.as_ref(), "{ended}");
-        let line =
-            recovers.then(|| String::from("limit used up, adehq will start the agent again"));
+        let line = recovers
+            .then_some("limit used up, adehq will start the agent again")
+            .map(String::from);
         assert_eq!(shown_line(&mut owner, &task).await, line, "{ending}");
         assert_eq!(stored_end(&core, &task).get("starts_again"), None);
         assert_no_launch(&core);
