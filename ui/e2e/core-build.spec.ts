@@ -6,7 +6,7 @@
 import {
   expect,
   test,
-  type Browser,
+  type Locator,
   type Page,
   type TestInfo,
 } from "@playwright/test";
@@ -1039,93 +1039,107 @@ test(
   },
 );
 
-async function shutdownFrames(
-  browser: Browser,
-  baseURL: string,
-  verify: (page: Page, language: "ru" | "en", width: number) => Promise<void>,
+async function expectWaitBelowHeaderControls(
+  status: Locator,
+  hasBell: boolean,
 ) {
-  if (process.env.ADE_971_CAPTURE_FRAMES !== "1") return;
-  test.setTimeout(90_000);
-  for (const language of ["ru", "en"] as const) {
-    const context = await browser.newContext({
-      locale: language === "ru" ? "ru-RU" : "en-US",
-      baseURL,
-      colorScheme: "dark",
-    });
-    try {
-      for (const width of [390, 800, 1024, 1200, 1440]) {
-        if (language === "ru" && width === 1200) continue;
-        const page = await context.newPage();
-        await verify(page, language, width);
-        await page.close();
+  const { withWait, withoutWait, messageTop } = await status.evaluate(
+    async (message, hasBell) => {
+      await document.fonts.ready;
+      const notice = message.closest<HTMLElement>(".topbar-demo");
+      const header = message.closest(".topbar");
+      const search = header?.querySelector(".topbar-search-field");
+      const action = header?.querySelector(
+        hasBell ? ".topbar-bell" : ".topbar-actions > button",
+      );
+      if (!notice || !search || !action)
+        throw new Error("Missing header controls");
+      const measure = () => {
+        const field = search.getBoundingClientRect();
+        const button = action.getBoundingClientRect();
+        return {
+          searchWidth: field.width,
+          searchTop: field.top,
+          searchBottom: field.bottom,
+          buttonTop: button.top,
+        };
+      };
+      const withWait = measure();
+      const messageTop = message.getBoundingClientRect().top;
+      // Measure the same header with just its status row absent.
+      const display = notice.style.display;
+      try {
+        notice.style.display = "none";
+        return { withWait, withoutWait: measure(), messageTop };
+      } finally {
+        notice.style.display = display;
       }
-    } finally {
-      await context.close();
-    }
-  }
+    },
+    hasBell,
+  );
+  expect(withWait.searchWidth).toBeGreaterThan(0);
+  expect(withWait).toEqual(withoutWait);
+  expect(withWait.buttonTop).toBe(withWait.searchTop);
+  expect(messageTop).toBeGreaterThanOrEqual(withWait.searchBottom);
 }
 
 test("ADE-971 startup explains the previous adehq wait @webkit", async ({
-  browser,
   page,
 }, info) => {
-  const verify = async (page: Page, language: "ru" | "en", width: number) => {
-    await page.addInitScript(fakeDesktop, {
-      own,
-      old,
-      running: 0,
-      folders,
-      holdOpen: true,
-    });
-    await page.setViewportSize({ width, height: width === 800 ? 600 : 800 });
-    await page.goto("./");
-    const waiting = page.getByText(
-      language === "ru"
-        ? "Ждём, пока закроется прежний adehq…"
-        : "Waiting for the previous adehq to close…",
-    );
-    await expect(waiting).toBeVisible();
-    await capture(page, info, `ade-971-waiting-start-${language}-${width}`);
-    await page.evaluate(() => {
-      const ended = Reflect.get(
-        window,
-        "ADE_FAKE_PREVIOUS_CORE_ENDED",
-      ) as () => void;
-      ended();
-    });
-    await expect(waiting).toBeHidden();
-    await expect(page.locator('[data-core="other-build"]')).toBeVisible();
-  };
-  await verify(page, "ru", 1200);
-  await shutdownFrames(browser, page.url(), verify);
+  await page.addInitScript(fakeDesktop, {
+    own,
+    old,
+    running: 0,
+    folders,
+    holdOpen: true,
+  });
+  await page.setViewportSize({ width: 800, height: 600 });
+  await page.goto("./");
+  const waiting = page.getByText("Ждём, пока закроется прежний adehq…");
+  await expect(waiting).toBeVisible();
+  await expectWaitBelowHeaderControls(waiting, false);
+  await capture(page, info, "ade-971-waiting-start-ru-800");
+  await page.evaluate(() => {
+    const ended = Reflect.get(
+      window,
+      "ADE_FAKE_PREVIOUS_CORE_ENDED",
+    ) as () => void;
+    ended();
+  });
+  await expect(waiting).toBeHidden();
+  await expect(page.locator('[data-core="other-build"]')).toBeVisible();
 });
 
-test("ADE-971 update names the held client while it waits @webkit", async ({
-  browser,
-  page,
-}, info) => {
-  const verify = async (window: Page, language: "ru" | "en", width: number) => {
-    const ru = language === "ru";
-    await window.setViewportSize({ width, height: width === 800 ? 600 : 800 });
+test.describe("ADE-971 update", () => {
+  test.use({ locale: "en-US", viewport: { width: 1200, height: 800 } });
+
+  test("names the held client while the window waits @webkit", async ({
+    page: window,
+  }, info) => {
     await window.addInitScript(fakeDesktop, {
       own,
       old,
       running: 0,
       folders,
       shutdownProgress: true,
-    });
+      restoreSummary: [
+        {
+          role_id: "01a254bc-f780-7001-8001-5eed00000001",
+          project_id: "01a254bc-f780-7002-8002-5eed00000002",
+          terminal_id: "01a254bc-f780-7003-8003-5eed00000003",
+          title: "Development",
+          generation: 1,
+          client: "codex",
+          account_label: null,
+          state: "interrupted",
+        },
+      ],
+    } satisfies FakeDesktop);
     await window.goto("./");
+    await expect(window.locator(".topbar-bell")).toBeVisible();
     const notice = window.locator('[data-core="other-build"]');
-    await notice
-      .getByRole("button", {
-        name: ru ? "Перезапустить ядро" : "Restart core",
-      })
-      .click();
-    await notice
-      .getByRole("button", {
-        name: ru ? "Да, перезапустить" : "Yes, restart",
-      })
-      .click();
+    await notice.getByRole("button", { name: "Restart core" }).click();
+    await notice.getByRole("button", { name: "Yes, restart" }).click();
     const restarts = () =>
       window.evaluate(() =>
         Reflect.get(globalThis.window, "ADE_FAKE_RESTARTS"),
@@ -1143,20 +1157,15 @@ test("ADE-971 update names the held client while it waits @webkit", async ({
     const waiting = window.locator('[data-core="restarting"]');
     await progress({ held_client: "claude_code" });
     await expect(waiting).toHaveText(
-      ru
-        ? "Агенты остановлены. Ждём, пока Claude Code закончит проверку входа, это до 35 секунд."
-        : "The agents have stopped. Waiting for Claude Code to finish checking sign-in. This can take up to 35 seconds.",
+      "The agents have stopped. Waiting for Claude Code to finish checking sign-in. This can take up to 35 seconds.",
     );
-    await capture(window, info, `ade-971-update-${language}-${width}`);
+    await expectWaitBelowHeaderControls(waiting, true);
+    await capture(window, info, "ade-971-update-en-1200");
     await progress({ held_client: "codex" });
     await expect(waiting).toContainText("Codex");
     await progress({ held_client: "unknown" });
     await expect(waiting).toHaveText(
-      ru
-        ? "Агенты остановлены. Ждём, пока закроется ядро…"
-        : "The agents have stopped. Waiting for the core to close…",
+      "The agents have stopped. Waiting for the core to close…",
     );
-  };
-  await verify(page, "ru", 1200);
-  await shutdownFrames(browser, page.url(), verify);
+  });
 });
