@@ -1,0 +1,77 @@
+name: ADE-902 macOS project creation skip records
+on:
+  push:
+    branches: [DXVSI/probe-ade-902-mac-creation-joined]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  macos:
+    name: Project creation cases
+    if: github.repository == 'ade-hq/ade'
+    runs-on: macos-15
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: bun run build
+      - name: Verify the native case and the three named skip records
+        run: |
+          export CARGO_TERM_COLOR=never LC_ALL=C
+          cargo test --locked -p ade-core --features test-loopback,sandbox --test project_create \
+            -- --exact plain_git_honours_the_windows_owner_fixture \
+            a_windows_askpass_marks_when_git_invokes_it \
+            a_waiting_role_keeps_the_wizards_server_without_an_account 2>&1 | tee creation.log
+          cargo test --locked -p ade-core --features test-loopback,sandbox --test project_create_native \
+            -- --exact an_unreadable_owner_git_config_names_the_file_before_creation 2>&1 | tee native.log
+          node --input-type=module <<'PROBE'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          import { linesOf, outcomesOf, programsOf } from './scripts/ci/windows-report.mjs';
+          function read(file) {
+            const programs = programsOf(linesOf(readFileSync(file, 'utf8')));
+            assert.equal(programs.length, 1);
+            const result = outcomesOf(programs[0]);
+            assert.equal(result.complete, true);
+            assert.equal(result.failed, 0);
+            assert.equal(result.ignored, 0);
+            return result;
+          }
+          const skipped = [
+            'a_waiting_role_keeps_the_wizards_server_without_an_account',
+            'a_windows_askpass_marks_when_git_invokes_it',
+            'plain_git_honours_the_windows_owner_fixture',
+          ];
+          const creation = read('creation.log');
+          assert.equal(creation.ran, 0);
+          assert.deepEqual([...creation.left.keys()].sort(), skipped);
+          for (const [name, reason] of creation.left) console.log(`Did nothing: ${name}: ${reason}`);
+          const native = read('native.log');
+          const name = 'an_unreadable_owner_git_config_names_the_file_before_creation';
+          assert.equal(native.ran, 1);
+          assert.equal(native.left.size, 0);
+          assert.equal(native.results.get(name), 'ok');
+          console.log(`Ran and passed: ${name}`);
+          PROBE
