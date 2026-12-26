@@ -1755,7 +1755,7 @@ async fn asked_again_before_the_start(core: &Core, pair: &Pair, worker: &Worker,
     let aged = &crate::supervisor::duty::AGED;
     client_says(&pair.first, "claude.ai");
     aged.lock().unwrap().push(pair.first.id.clone());
-    let tried = waiting(core).0;
+    let tried = waiting_now(core).unwrap_or_else(|| panic!("FIRST look: no episode waits: {}", whole_record(core))).0;
     let since = now();
     reset_comes(core, reset);
     let refused =
@@ -1773,7 +1773,8 @@ async fn asked_again_before_the_start(core: &Core, pair: &Pair, worker: &Worker,
     assert!(!aged.lock().unwrap().contains(&pair.first.id));
     shows(core, pair, worker, "an aged answer").await;
     // The start that is not made uses up no try.
-    assert_eq!(waiting(core).0, tried);
+    let second = waiting_now(core).unwrap_or_else(|| panic!("SECOND look, after the busy row: no episode waits: {}", whole_record(core))).0;
+    assert_eq!(second, tried);
     assert!(core.launches.try_recv().is_err());
     assert_eq!(questions(&pair.first), 1);
     under_lock(core, || looks_again(core));
