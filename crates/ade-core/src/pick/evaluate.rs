@@ -2006,21 +2006,18 @@ impl Pick<'_> {
             item.blockers.push(Blocker::never("fable_not_allowed"));
         }
         let windows = account.windows(model);
-        item.blockers.extend(
-            self.account_blockers(account)
-                .into_iter()
-                .filter(|blocker| Some(blocker.reason) != first),
-        );
+        item.blockers.extend(self.account_blockers(account));
         // The account could not provide a catalogue. The folder or sign-in explains why.
         let unread = ["signed_out", "expired", "vendor_limit_unknown"];
         if first.is_some() || account.unavailable.is_some_and(|why| unread.contains(&why)) {
             let of_model = ["model_unsupported", "account_model_unavailable"];
             (item.blockers).retain(|blocker| !of_model.contains(&blocker.reason));
         }
+        (item.blockers).extend(self.quota_blockers(account, &windows, new));
         if let Some(reason) = first {
+            item.blockers.retain(|blocker| blocker.reason != reason);
             item.blockers.insert(0, Blocker::never(reason));
         }
-        (item.blockers).extend(self.quota_blockers(account, &windows, new));
         item.gates.clone_from(&account.gates);
         if let Some(rule) = maximum {
             // The policy's own maximum, on top of the plan's.
