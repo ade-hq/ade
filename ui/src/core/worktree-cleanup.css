@@ -23,7 +23,7 @@
   outline: none;
 }
 
-.wt-cleanup .wt-cleanup-unfinished > ul {
+.wt-cleanup .wt-cleanup-links {
   display: flex;
   flex-wrap: wrap;
   gap: 0 var(--space-4);

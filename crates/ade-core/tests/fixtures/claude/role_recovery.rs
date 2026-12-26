@@ -1382,7 +1382,7 @@ impl GoingOn {
     /// The resumed session gets exactly this line, and never a second one.
     fn goes_on(mut self, cause: &str) {
         let line = format!(
-            "adehq: сессия прервалась и теперь возобновлена. Причина: {cause}. Перечитай свои правила и продолжай начатую задачу. Если незаконченного не было, скажи об этом и остановись."
+            "adehq: the session was interrupted and is now resumed. Cause: {cause}. Read your rules again and go on with the task you had begun. If nothing was unfinished, say so and stop."
         );
         self.fixture.tab_at(2);
         assert_eq!(self.told(1), [Some(line.clone())]);
@@ -1411,7 +1411,7 @@ fn a_role_brought_back_after_a_reboot_is_told_once_to_go_on() {
     case.submits(1, "Fix the build");
     let first = case.first.clone();
     case.fixture.recover(&first, true, || {});
-    case.goes_on("перезапуск компьютера или adehq");
+    case.goes_on("a restart of the computer or adehq");
 }
 
 #[test]
@@ -1419,7 +1419,7 @@ fn a_role_brought_back_after_a_crash_is_told_once_to_go_on() {
     let mut case = GoingOn::new();
     case.submits(1, "Fix the build");
     case.crash.store(true, Ordering::Release);
-    case.goes_on("сбой");
+    case.goes_on("a crash");
 }
 
 #[test]
@@ -1429,7 +1429,7 @@ fn a_role_brought_back_after_a_limit_is_told_once_to_go_on() {
     let limit = case.fixture.at_limit(&first);
     case.fixture.room(&case.account);
     case.fixture.power_loss_at_limit(&first, &limit);
-    case.goes_on("лимит");
+    case.goes_on("a limit");
 }
 
 #[test]

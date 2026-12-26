@@ -17,6 +17,7 @@ import {
   type ControlActions,
   type Project,
 } from "../data/projects-source";
+import { en } from "../i18n/en";
 import type { Common_ControlSession } from "../ipc/wire.generated";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
@@ -78,7 +79,7 @@ function SessionItem(props: {
         <span class="muted">
           {props.project}
           {" · "}
-          {strings.control.sets[props.session.set]}
+          {en.control.sets[props.session.set]}
           {" · "}
           {text.ends(props.session.expires_at)}
         </span>

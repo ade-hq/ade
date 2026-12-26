@@ -207,6 +207,24 @@ function reasonLine(
   }
 }
 
+/** What a person does before the removal; null when the page knows of nothing. */
+export function firstLine(
+  { reason, details, partly_removed }: CleanupFolder,
+  names: CleanupNames,
+): string | null {
+  const { first } = strings.core.worktrees;
+  // One that was cut off says what to do in its own words.
+  if (partly_removed) return null;
+  switch (reason) {
+    case "in_use":
+      return first.terminals(known(details.terminal_ids, names.terminal));
+    case "uncommitted":
+      return first.files;
+    default:
+      return null;
+  }
+}
+
 /** Why the folder stays and what to do, one sentence group in a line. */
 export function reasonLines(
   folder: CleanupFolder,

@@ -28,6 +28,7 @@ import {
   type ControlActions,
   type ControlState,
 } from "../data/projects-source";
+import { en } from "../i18n/en";
 import { CoreError } from "../ipc/client";
 import type {
   Common_ControlApproval,
@@ -365,7 +366,7 @@ function ApprovalFacts(props: {
         </Fact>
       </Show>
       <Show when={terms().set}>
-        {(set) => <Fact label={facts.set}>{strings.control.sets[set()]}</Fact>}
+        {(set) => <Fact label={facts.set}>{en.control.sets[set()]}</Fact>}
       </Show>
       <Show when={terms().sandbox}>
         {(mode) => (

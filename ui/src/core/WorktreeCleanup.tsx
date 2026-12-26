@@ -43,7 +43,7 @@ const text = words.cleanup;
 /** The most that `worktree.cleanup.log` answers at once. */
 const LOG_LIMIT = 100;
 
-/** Folders that the line on top names before «Ещё N». */
+/** Folders that the line on top names before «и ещё N». */
 const LINKED = 3;
 
 const live = (core: CoreActions) => core.terminalClient() !== undefined;
@@ -115,7 +115,6 @@ export interface Row {
 interface Outcome {
   removed: number;
   size: number | null;
-  kept: number;
 }
 
 /** What the page has read of the project's folders, and the removals. */
@@ -318,9 +317,13 @@ export function createCleanup(props: CleanupProps) {
       done += 1;
     }
     const size = await freed(operations);
+    // Which of them were cut off is known only from a new judgement.
+    const client = props.core.terminalClient();
+    if (client && left.size > 0)
+      await read(client, [...left.keys()]).catch(() => undefined);
     setRefused(left);
     if (operations.length > 0 || left.size > 0)
-      setOutcome({ removed: operations.length, size, kept: left.size });
+      setOutcome({ removed: operations.length, size });
     setRemoving(null);
     setRuns((count) => count + 1);
     running = false;
@@ -372,13 +375,23 @@ export function createCleanup(props: CleanupProps) {
         ]),
       ];
     },
-    /**
-     * Its removal did not succeed: the last one from this page, or one that
-     * was cut off, of which the page may have had no answer.
-     */
-    unfinished: ({ worktree: { id }, folder }: Row) =>
-      refused().has(id) || folder.partly_removed,
+    /** The last removal from this page left the folder. */
+    refused: ({ worktree: { id } }: Row) => refused().has(id),
     title: (worktree: Worktree) => props.title(worktree),
+    /** Judges one folder again, so nothing that has ended holds a person. */
+    async judge(id: string): Promise<CleanupFolder | null> {
+      const client = props.core.terminalClient();
+      if (!client || !plan()) return null;
+      const found = await readPlan(client, props.projectId, [id]);
+      setPlan(
+        (shown) =>
+          shown && {
+            ...shown,
+            folders: new Map([...shown.folders, ...found.folders]),
+          },
+      );
+      return found.folders.get(id) ?? null;
+    },
     remove,
     removing,
     outcome,
@@ -461,7 +474,9 @@ function History(props: {
       <summary>{text.history}</summary>
       <p class="muted">
         {text.byItself}{" "}
-        <Show when={props.lastCheck}>{(time) => text.lastCheck(time())}</Show>
+        <Show when={props.lastCheck}>
+          {(time) => <span>{text.lastCheck(time())}</span>}
+        </Show>
       </p>
       <Show when={live(props.core) && reading.error()}>
         {(error) => <ErrorMessage error={error()} plain />}
@@ -528,12 +543,16 @@ export function CleanupLine(props: {
     cleanup.rows().filter((row) => groupOf(row.folder) !== "stays"),
   );
   const chosen = () => removable().filter(cleanup.ticked);
-  // Its row can be far below the edge of the window.
-  const unfinished = createMemo(() =>
-    cleanup.removing() ? [] : cleanup.rows().filter(cleanup.unfinished),
+  // Their rows can be far below the edge of the window. A folder stands in one
+  // of the two lines: a removal that was cut off can be finished.
+  const cutOff = createMemo(() =>
+    cleanup.rows().filter(({ folder }) => folder.partly_removed),
   );
-  const [all, setAll] = createSignal(false);
-  const linked = () => (all() ? unfinished() : unfinished().slice(0, LINKED));
+  const left = createMemo(() =>
+    cleanup
+      .rows()
+      .filter((row) => cleanup.refused(row) && !row.folder.partly_removed),
+  );
   const line = () => {
     const plan = cleanup.plan();
     if (plan?.mode === "off") return text.off;
@@ -607,44 +626,25 @@ export function CleanupLine(props: {
                 )}
               </p>
             </Show>
-            <Show when={outcome().kept > 0}>
-              <p>{text.kept(outcome().kept)}</p>
+            <Show when={left().length > 0}>
+              <p>{text.kept(left().length)}</p>
+              <FolderLinksList
+                cleanup={cleanup}
+                rows={left()}
+                onFolder={props.onFolder}
+              />
             </Show>
           </div>
         )}
       </Show>
-      <Show when={unfinished().length > 0}>
-        <div class="wt-cleanup-unfinished">
-          {/* One that was cut off before says so without a removal here. */}
-          <Show when={!cleanup.outcome()?.kept}>
-            <p>{text.kept(unfinished().length)}</p>
-          </Show>
-          <ul>
-            <For each={linked()} keyed={(row) => row.worktree.id}>
-              {(row) => (
-                <li>
-                  <button
-                    type="button"
-                    class="team-link"
-                    onClick={() => props.onFolder(row().worktree)}
-                  >
-                    {cleanup.title(row().worktree)}
-                  </button>
-                </li>
-              )}
-            </For>
-            <Show when={unfinished().length > linked().length}>
-              <li>
-                <button
-                  type="button"
-                  class="team-link"
-                  onClick={() => setAll(true)}
-                >
-                  {words.people.more(unfinished().length - LINKED)}
-                </button>
-              </li>
-            </Show>
-          </ul>
+      <Show when={cutOff().length > 0}>
+        <div class="wt-cleanup-cut-off">
+          <p>{text.cutOffLine}</p>
+          <FolderLinksList
+            cleanup={cleanup}
+            rows={cutOff()}
+            onFolder={props.onFolder}
+          />
         </div>
       </Show>
       <Show when={asking()}>
@@ -657,7 +657,9 @@ export function CleanupLine(props: {
           </p>
           <ul class="wt-cleanup-asked">
             <For each={removable()} keyed={(row) => row.worktree.id}>
-              {(row) => <ChoiceRow cleanup={cleanup} row={row()} />}
+              {(row) => (
+                <ChoiceRow core={props.core} cleanup={cleanup} row={row()} />
+              )}
             </For>
           </ul>
           <button
@@ -687,7 +689,41 @@ export function CleanupLine(props: {
   );
 }
 
-function ChoiceRow(props: { cleanup: Cleanup; row: Row }) {
+/** Folders by name, each a way to its own row. */
+function FolderLinksList(props: {
+  cleanup: Cleanup;
+  rows: readonly Row[];
+  onFolder: (worktree: Worktree) => void;
+}) {
+  const [all, setAll] = createSignal(false);
+  const shown = () => (all() ? props.rows : props.rows.slice(0, LINKED));
+  return (
+    <ul class="wt-cleanup-links">
+      <For each={shown()} keyed={(row) => row.worktree.id}>
+        {(row) => (
+          <li>
+            <button
+              type="button"
+              class="team-link"
+              onClick={() => props.onFolder(row().worktree)}
+            >
+              {props.cleanup.title(row().worktree)}
+            </button>
+          </li>
+        )}
+      </For>
+      <Show when={props.rows.length > shown().length}>
+        <li>
+          <button type="button" class="team-link" onClick={() => setAll(true)}>
+            {words.table.more(props.rows.length - LINKED)}
+          </button>
+        </li>
+      </Show>
+    </ul>
+  );
+}
+
+function ChoiceRow(props: { core: CoreActions; cleanup: Cleanup; row: Row }) {
   const whyId = createUniqueId();
   const why = () => props.cleanup.why(props.row);
   return (
@@ -696,6 +732,7 @@ function ChoiceRow(props: { cleanup: Cleanup; row: Row }) {
         <input
           type="checkbox"
           checked={props.cleanup.ticked(props.row)}
+          disabled={!live(props.core)}
           aria-describedby={whyId}
           onChange={(event) =>
             props.cleanup.tick(props.row, event.currentTarget.checked)
@@ -704,7 +741,13 @@ function ChoiceRow(props: { cleanup: Cleanup; row: Row }) {
         <span translate="no">{props.cleanup.title(props.row.worktree)}</span>
       </label>
       <div class="wt-cleanup-why" id={whyId}>
-        <For each={why().length > 0 ? why() : [text.readyNote]}>
+        <For
+          each={
+            why().length > 0
+              ? why()
+              : [text.readyNote(props.row.folder.task_ids.length)]
+          }
+        >
           {(line) => <p>{line}</p>}
         </For>
       </div>
