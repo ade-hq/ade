@@ -212,6 +212,12 @@ type Setup = {
   listDelayMs: number;
   /** The reason `account.sign_in` refuses with, when it does. */
   signInRefusal: string | null;
+  startRefusals?: Partial<
+    Record<
+      Common_Account["client"],
+      "no_account" | "client_not_installed" | "signed_out" | "unavailable"
+    >
+  >;
   ciRuns?: Projects_ci_run[];
   epoch: string;
   at: string;
@@ -440,10 +446,28 @@ function coreBridge(setup: Setup) {
                 reply(frame.id, { icons: [] });
                 break;
               case "account.resolve": {
+                const reason =
+                  setup.startRefusals?.[
+                    frame.args.client as Common_Account["client"]
+                  ];
                 const found = setup.accounts.find(
                   (item) => item.client === frame.args.client,
                 );
                 setTimeout(() => {
+                  if (
+                    reason === "client_not_installed" ||
+                    reason === "signed_out"
+                  ) {
+                    refuse(frame.id, "account_unusable", {
+                      account_id: found?.id,
+                      reason,
+                    });
+                    return;
+                  }
+                  if (reason) {
+                    refuse(frame.id, reason, { client: frame.args.client });
+                    return;
+                  }
                   if (found)
                     reply(frame.id, {
                       account: found,
@@ -1192,6 +1216,109 @@ test(
     });
   },
 );
+
+for (const [width, height] of [
+  [390, 844],
+  [800, 600],
+] as const) {
+  test(
+    `@webkit launch options and palette show distinct account hints at ${width}px`,
+    {
+      annotation: {
+        type: "why-widths",
+        description:
+          "The phone and compact desktop have different space for the open launch menu and its wrapped hints.",
+      },
+    },
+    async ({ browser, baseURL }, info) => {
+      const scenarios = [
+        {
+          name: "no-account-and-not-installed",
+          startRefusals: {
+            claude_code: "no_account",
+            codex: "client_not_installed",
+          },
+          hints: [
+            [
+              "Запустить Claude",
+              "Аккаунта нет. Программа возьмёт папку из вашего окружения.",
+            ],
+            ["Запустить Codex", "Программа не установлена."],
+          ],
+          capture: true,
+        },
+        {
+          name: "skipped-and-selected",
+          startRefusals: { claude_code: "signed_out" },
+          hints: [
+            [
+              "Запустить Claude",
+              "Вкладка откроется без аккаунта «Claude рабочий». Причина: вход не выполнен. Программа возьмёт папку из вашего окружения.",
+            ],
+            ["Запустить Codex", "«Codex рабочий», по умолчанию"],
+          ],
+          capture: true,
+        },
+        {
+          name: "check-failed",
+          startRefusals: { claude_code: "unavailable" },
+          hints: [["Запустить Claude", "Не удалось узнать аккаунт."]],
+          capture: false,
+        },
+      ] as const;
+
+      for (const scenario of scenarios) {
+        await test.step(scenario.name, async () => {
+          const page = await browser.newPage({ baseURL, locale: "ru-RU" });
+          try {
+            await page.addInitScript(() =>
+              localStorage.setItem("ade.ui.language.v1", "ru"),
+            );
+            await open(page, width, `/?project=${projectId}&tab=terminals`, {
+              startRefusals: scenario.startRefusals,
+            });
+            await page.setViewportSize({ width, height });
+            const panel = page.getByRole("tabpanel", { name: "Терминалы" });
+            const menu = panel.getByRole("button", {
+              name: "Терминал с агентом",
+            });
+            await menu.click();
+            for (const [name, hint] of scenario.hints) {
+              const button = panel.getByRole("button", { name, exact: true });
+              await expect(button.locator(".terminal-launch-hint")).toHaveText(
+                hint,
+              );
+            }
+            if (scenario.capture) {
+              await shot(page, {
+                path: info.outputPath(
+                  `start-menu-${scenario.name}-ru-${width}.png`,
+                ),
+                animations: "disabled",
+              });
+            }
+            await menu.click();
+            await page
+              .getByRole("button", { name: "Палитра команд", exact: true })
+              .click();
+            const palette = page.getByRole("dialog", {
+              name: "Палитра команд",
+            });
+            for (const [name, hint] of scenario.hints) {
+              await palette.getByRole("combobox").fill(name);
+              const option = palette.getByRole("option", { name, exact: true });
+              await expect(
+                option.locator(".palette-detail, .palette-reason"),
+              ).toHaveText(hint);
+            }
+          } finally {
+            await page.close();
+          }
+        });
+      }
+    },
+  );
+}
 
 test(
   "«Агенты» keeps a role's account label when the core is lost",

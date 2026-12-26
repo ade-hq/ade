@@ -7275,6 +7275,14 @@ export const ru: typeof en = {
         `${client} не установлен. Кнопка «${button}» не сможет запустить программу.`,
       unusable: (client: string, label: string, reason: string) =>
         `Вкладка откроется без аккаунта «${label}» для ${client}. Причина: ${reason}. Программа возьмёт папку из вашего окружения.`,
+      hint: {
+        account: (label: string, by: string) => `«${label}», ${by}`,
+        none: "Аккаунта нет. Программа возьмёт папку из вашего окружения.",
+        notInstalled: "Программа не установлена.",
+        unusable: (label: string, reason: string) =>
+          `Вкладка откроется без аккаунта «${label}». Причина: ${reason}. Программа возьмёт папку из вашего окружения.`,
+        failed: "Не удалось узнать аккаунт.",
+      },
       resolvedBy: {
         explicit: "выбран для запуска",
         role: "аккаунт роли",
