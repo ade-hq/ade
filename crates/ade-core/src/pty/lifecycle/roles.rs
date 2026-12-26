@@ -2748,7 +2748,9 @@ impl Manager {
                             let fresh_ms = limits.fresh_ms;
                             if asked {
                                 gate::asked_refusal(limits, &store, &record, project, at, fresh_ms)
-                            } else if after_reset {
+                            } else if after_reset
+                                && crate::supervisor::duty::may_start_by_time(&record)
+                            {
                                 let judged =
                                     crate::supervisor::duty::as_after_reset(limits, &record, at);
                                 gate::start_refusal(&store, &judged, project, at, fresh_ms)

@@ -219,6 +219,9 @@ impl Manager {
             let hold = Hold::on(&store, &role.account, now()).map_err(store_failure)?;
             (reading, hold.is_some(), unaskable)
         };
+        if !unaskable && self.with_standing(role, Standing::revoke_time) {
+            self.wait_changed(&role.terminal, role.generation);
+        }
         let (mut read, proved, stands, undecided) = self.with_standing(role, |one| {
             let at = now();
             let before = one.proved_by_reading();
@@ -534,6 +537,9 @@ impl Manager {
         if metered_refusal(&record).is_some() {
             return Ok(Some(Obstacle::Metered));
         }
+        // Read again here, which is also right before the spawn: a time starts only the account that
+        // may be started by one now.
+        let by_time = by_time && duty::may_start_by_time(&record);
         if Hold::on(store, account, now())
             .map_err(store_failure)?
             .is_some()
@@ -651,6 +657,16 @@ impl Manager {
             || parse_limit_timestamp(&binding.state_since) != Some(role.since)
         {
             // A turn began after this pass had read the state.
+            return Ok(None);
+        }
+        // Asked again right before the line: the account can have changed since the look, and the
+        // next look takes the time back.
+        if by_time
+            && !guard
+                .account(&role.account)
+                .map_err(store_failure)?
+                .is_some_and(|account| duty::may_start_by_time(&account))
+        {
             return Ok(None);
         }
         let project = guard
@@ -1028,7 +1044,8 @@ impl Manager {
             let project = terminal_row(store, terminal)?.project_id;
             let (project, limits) = (project.as_deref(), &service.accounts.limits);
             let fresh_ms = limits.fresh_ms;
-            let by_time = self.tries_by_time(terminal, generation);
+            let by_time =
+                self.tries_by_time(terminal, generation) && duty::may_start_by_time(&record);
             let refused = if core && by_time {
                 let judged = duty::as_after_reset(limits, &record, now());
                 gate::start_refusal(store, &judged, project, now(), fresh_ms)

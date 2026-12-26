@@ -32,7 +32,7 @@ mod way_on;
 pub(crate) use again::started_again;
 pub(crate) use down::resets_due;
 pub(crate) use own::{
-    AfterStop, after_stop, failed_try, failed_try_waits, follow_bounds, gave_up, judge_bounds,
+    AfterStop, Bounds, after_stop, failed_try, failed_try_waits, follow_bounds, gave_up, judge_bounds,
     one_try_failed, own_stop, reset_follows, untold,
 };
 use way_on::WayOn;

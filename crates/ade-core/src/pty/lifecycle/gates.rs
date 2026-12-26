@@ -200,14 +200,36 @@ fn may_spend(account: &AccountRecord) -> bool {
     metered_refusal(account).is_some()
 }
 
-/// Whether the agent's switch "After limit reset" brings it back to this account.
-fn reset_brings_back(store: &Store, role: &str, account: &str) -> Result<bool> {
+/// Whether the agent's switch "After limit reset" brings it back to its account: the account can be
+/// asked for a reading, or it may be started by the time and the client named when this limit
+/// resets. Anything else would stop an agent that nothing starts again.
+fn reset_brings_back(
+    store: &Store,
+    role: &str,
+    (terminal, generation): (&str, u64),
+    account: &AccountRecord,
+) -> Result<bool> {
     let switch = store.recovery_policy(role).map_err(store_failure)?;
     let on = switch.is_some_and(|own| own.writer().is_some() && own.switch(RecoveryCause::Reset));
-    Ok(on
-        && Hold::on(store, account, now())
+    if !on
+        || Hold::on(store, &account.account.id, now())
             .map_err(store_failure)?
-            .is_none())
+            .is_some()
+    {
+        return Ok(false);
+    }
+    if !duty::cannot_be_asked(account) {
+        return Ok(true);
+    }
+    if !duty::may_start_by_time(account) {
+        return Ok(false);
+    }
+    let named = gate::used_up(account, now()).is_some_and(|full| full.resets_at.is_some());
+    let told = store
+        .recovery_mark(terminal, generation)
+        .map_err(store_failure)?
+        .resets_at;
+    Ok(named || told.is_some_and(|at| at > now()))
 }
 
 /// Asks the account for a fresh reading the usual way and waits about ten seconds for the answer.
@@ -228,35 +250,40 @@ fn ask_anew(service: &Arc<Service>, account: String) {
     }
 }
 
-/// Whether the project moves this agent once it is stopped at its full window, to an account that
-/// stands ready: the one that the move's own choice would take now (accounts.md 5.1). Where only
-/// an old reading makes it ready, the account is asked first and its answer decides; the old
-/// reading only says whom to ask, and without an answer it is not ready. No lock is held here.
+/// The account that the project moves this agent to once it is stopped at its full window: the one
+/// that the move's own choice would take now (accounts.md 5.1). Where only an old reading makes it
+/// ready, the account is asked first and its answer decides; the old reading only says whom to ask,
+/// and without an answer it is not ready. Nothing is looked for where the agent is stopped all the
+/// same. No lock is held here, so the decision reads again what it rests on (`still_ready`).
 fn a_move_stands_ready(
     service: &Arc<Service>,
     shared: &SharedStore,
     terminal: &str,
     target: &GateTarget,
-) -> Result<bool> {
+) -> Result<Option<String>> {
     let (role, plan, cwd) = {
         let store = shared.lock().expect("store poisoned");
         let Some(row) = store.account(&target.account).map_err(store_failure)? else {
-            return Ok(false);
+            return Ok(None);
         };
         let fresh_ms = service.accounts.limits.fresh_ms;
-        let full = gate::checks(&store, &row, Some(&target.project), now(), fresh_ms)
-            .map_err(store_failure)?
+        let checks = gate::checks(&store, &row, Some(&target.project), now(), fresh_ms)
+            .map_err(store_failure)?;
+        let at = |check: &&gate::Check| check.gate.state == LimitGateState::At;
+        let (vendor, bound): (Vec<_>, Vec<_>) = checks
             .iter()
-            .any(|check| {
-                check.kind == gate::GateKind::VendorLimit && check.gate.state == LimitGateState::At
-            });
-        let Some(plan) = super::managed_plan::read(&store, &target.project)?
-            .filter(|plan| full && plan.plan.auto_move)
-        else {
-            return Ok(false);
+            .filter(at)
+            .partition(|check| check.kind == gate::GateKind::VendorLimit);
+        let Some(plan) = super::managed_plan::read(&store, &target.project)?.filter(|plan| {
+            plan.plan.auto_move && gate::managed::entry(&plan.plan, &target.account).is_some()
+        }) else {
+            return Ok(None);
         };
+        if vendor.is_empty() || !bound.is_empty() {
+            return Ok(None);
+        }
         let Some(role) = store.role_id(terminal).map_err(store_failure)? else {
-            return Ok(false);
+            return Ok(None);
         };
         // A move takes only a confirmed session, and nothing is asked for an agent that no move
         // can concern.
@@ -264,8 +291,9 @@ fn a_move_stands_ready(
             .claude_generation(terminal, target.generation)
             .map_err(store_failure)?
             .is_some_and(|own| own.binding.session.verification == AdapterVerification::Verified);
-        if !verified || may_spend(&row) || reset_brings_back(&store, &role, &target.account)? {
-            return Ok(false);
+        let back = (terminal, target.generation);
+        if !verified || may_spend(&row) || reset_brings_back(&store, &role, back, &row)? {
+            return Ok(None);
         }
         let cwd = super::terminal(&store, terminal)?.cwd_canonical;
         (super::roles::live_role(&store, &role)?, plan, cwd)
@@ -275,21 +303,33 @@ fn a_move_stands_ready(
         &shared.lock().expect("store poisoned"),
         &target.project,
     )? {
-        return Ok(false);
+        return Ok(None);
     }
     let look = |any_age: bool| {
         let from = (target.account.as_str(), any_age);
         super::managed_plan::ready_account(service, shared, &plan, &role, cwd.as_path(), from)
     };
-    if look(false)?.is_some() {
-        return Ok(true);
+    if let Some(found) = look(false)? {
+        return Ok(Some(found));
     }
     let Some(account) = look(true)? else {
-        return Ok(false);
+        return Ok(None);
     };
     ask_anew(service, account);
     // Fresh readings only: `look(true)` here would let the old one count without an answer.
-    Ok(look(false)?.is_some())
+    look(false)
+}
+
+/// Whether the account that was found ready is one still, read under the decision's lock: the plan
+/// moves by itself, has the account, and nothing holds it. Nobody is asked again.
+fn still_ready(store: &Store, project: &str, found: &str) -> Result<bool> {
+    let stands = super::managed_plan::read(store, project)?.is_some_and(|plan| {
+        plan.plan.auto_move && gate::managed::entry(&plan.plan, found).is_some()
+    });
+    Ok(stands
+        && Hold::on(store, found, now())
+            .map_err(store_failure)?
+            .is_none())
 }
 
 /// Whether an agent goes on again once it is stopped at the vendor's full window: its switch
@@ -299,13 +339,19 @@ fn goes_on_after_a_stop(
     service: &Service,
     store: &Store,
     target: &GateTarget,
-    role: &str,
-    ready: bool,
+    (role, terminal): (&str, &str),
+    account: &AccountRecord,
+    ready: Option<&str>,
 ) -> Result<bool> {
     if super::managed_plan::paused(service, store, &target.project)? {
         return Ok(false);
     }
-    Ok(ready || reset_brings_back(store, role, &target.account)?)
+    if let Some(found) = ready
+        && still_ready(store, &target.project, found)?
+    {
+        return Ok(true);
+    }
+    reset_brings_back(store, role, (terminal, target.generation), account)
 }
 
 impl Manager {
@@ -606,7 +652,7 @@ impl Manager {
         let ready =
             a_move_stands_ready(service, store, &session.id, &target).unwrap_or_else(|_| {
                 service.trace("account.gate_check_failed");
-                false
+                None
             });
         // The same order as a role stop: the project's role operations, then
         // the tab's lifecycle, then the store.
@@ -695,9 +741,10 @@ impl Manager {
                         .claude_generation(&session.id, target.generation)
                         .map_err(store_failure)?
                         .is_some_and(|own| own.limit_reset(now()).is_some());
-                left = full
-                    && !own_limit
-                    && !goes_on_after_a_stop(service, &store, &target, &role, ready)?;
+                left = full && !own_limit && {
+                    let who = (role.as_str(), session.id.as_str());
+                    !goes_on_after_a_stop(service, &store, &target, who, row, ready.as_deref())?
+                };
             }
             let spared = own_limit || left;
             let bound = checks.iter().any(|check| at(check) && !vendor(check));

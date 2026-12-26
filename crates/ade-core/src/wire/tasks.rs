@@ -251,8 +251,8 @@ pub struct TaskWorkerEnded {
     /// The recovery gave up after its three tries: only a person starts the agent now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gave_up: Option<bool>,
-    /// With `gave_up`, judged when the task is served and never stored: a limit would refuse a
-    /// person's start now.
+    /// With `gave_up`, judged when the task is served and never stored: the limit that the stop
+    /// names holds still and would refuse a person's start now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bound_holds: Option<bool>,
     /// `stopped_by_person`: the agent stood at its usage limit then.

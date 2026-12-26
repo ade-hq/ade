@@ -6,7 +6,6 @@ use std::collections::HashMap;
 
 use crate::{
     accounts::gate::{self, managed},
-    pick::Hold,
     store::{EndReason, Episode, GenerationRecord, account_plan::AccountPlanMode},
     supervisor::{duty, now},
     wire::{
@@ -454,31 +453,46 @@ fn marks_given_up(
     Ok(())
 }
 
-/// Whether a share, a ceiling, the client's own limit or a hold would refuse a person's start of
-/// this agent now, on the role's account.
-fn bound_holds(
+/// The check that the row's second line names, while it holds for a person's start of this agent
+/// now, on the role's account: the bound that adehq stopped it at, or the client's own limit. Any
+/// other cause of a stop cannot be judged again on that account, so it is not named.
+fn named_bound(
     service: &Service,
     store: &Store,
     project: &str,
     assignment: &TaskAssignment,
-) -> Result<bool, StoreError> {
-    let (TaskHolder::Role { role_id }, Some(last)) =
-        (&assignment.holder, assignment.generations.last())
-    else {
-        return Ok(false);
+) -> Result<Option<gate::Check>, StoreError> {
+    let (TaskHolder::Role { role_id }, Some(last), Some(ended)) = (
+        &assignment.holder,
+        assignment.generations.last(),
+        &assignment.worker_ended,
+    ) else {
+        return Ok(None);
+    };
+    let cause = match (ended.reason, ended.gate) {
+        (TaskWorkerEndedReason::AtLimit, _) => LimitGateKind::VendorLimit,
+        (TaskWorkerEndedReason::GateStop, Some(gate)) => gate,
+        _ => return Ok(None),
     };
     let Some(account) = store.role_account(role_id, last.client)? else {
-        return Ok(false);
+        return Ok(None);
     };
     let Some(row) = store.account(&account)? else {
-        return Ok(false);
+        return Ok(None);
     };
     let (limits, at) = (&service.accounts.limits, now());
     let checks = gate::asked_checks(limits, store, &row, Some(project), at, limits.fresh_ms)?;
-    Ok(Hold::on(store, &account, at)?.is_some()
-        || checks
-            .iter()
-            .any(|check| check.gate.state == LimitGateState::At))
+    // Both shares of a project are told in the same words.
+    let share = |kind| {
+        matches!(
+            kind,
+            LimitGateKind::ProjectShare | LimitGateKind::FiveHourShare
+        )
+    };
+    Ok(checks.into_iter().find(|check| {
+        check.gate.state == LimitGateState::At
+            && (check.kind == cause || share(check.kind) && share(cause))
+    }))
 }
 
 /// Fills in what is judged anew at every serving of a task whose recovery gave up, so that a limit
@@ -495,40 +509,51 @@ pub(crate) fn judge_bounds(
         if !given_up {
             continue;
         }
-        let holds = bound_holds(service, store, project, one).unwrap_or_else(|_| {
+        let bound = named_bound(service, store, project, one).unwrap_or_else(|_| {
             service.trace("tasks.bound_judgement_failed");
-            false
+            None
         });
         if let Some(ended) = &mut one.worker_ended {
             // A return that is promised again means that nothing was given up.
             if ended.goes_on == Some(true) {
                 ended.gave_up = None;
-            } else {
-                ended.bound_holds = holds.then_some(true);
+            } else if let Some(bound) = bound {
+                ended.bound_holds = Some(true);
+                // The time that the row names is that of the limit as it holds now.
+                ended.until = bound.gate.resets_at;
             }
         }
     }
 }
 
-/// Sends a task again once that answer has flipped. `seen` keeps what was answered last: a task is
-/// sent when its recovery gives up, so the first look only remembers.
+/// What was said of each given up assignment of a task: whether its limit holds, and until when.
+pub(crate) type Bounds = Vec<(String, Option<bool>, Option<Timestamp>)>;
+
+/// Sends a task again once that answer has changed for one of its assignments. `seen` keeps what
+/// was answered last. The first look sends too: a limit can have changed between the serving that a
+/// window read and this look.
 pub(crate) fn follow_bounds(
     service: &Service,
     store: &Store,
-    seen: &mut HashMap<String, bool>,
+    seen: &mut HashMap<String, Bounds>,
 ) -> Result<(), TaskFault> {
     let mut found = HashMap::new();
     for id in store.tasks_given_up().map_err(|_| internal())? {
         let task = chain::find(store, &Caller::Owner, "worker_ended", &id)?;
         let mut assignments = chain::assignments(store, &task)?;
         judge_bounds(service, store, &task.summary.project_id, &mut assignments);
-        let holds = assignments.iter().any(|one| {
-            (one.worker_ended.as_ref()).is_some_and(|ended| ended.bound_holds == Some(true))
-        });
-        if seen.get(&id).is_some_and(|was| *was != holds) {
+        let said: Bounds = assignments
+            .iter()
+            .filter_map(|one| {
+                let ended = one.worker_ended.as_ref()?;
+                (ended.gave_up == Some(true))
+                    .then(|| (one.id.clone(), ended.bound_holds, ended.until.clone()))
+            })
+            .collect();
+        if seen.get(&id) != Some(&said) {
             show(service, store, &id);
         }
-        found.insert(id, holds);
+        found.insert(id, said);
     }
     *seen = found;
     Ok(())

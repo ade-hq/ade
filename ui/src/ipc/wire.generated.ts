@@ -8425,7 +8425,7 @@ export type Common_TaskWorkerEnded = {
   goes_on?: boolean;
   wait_over?: boolean;
   try_failed?: boolean;
-  gave_up?: boolean;
+  gave_up?: true;
   bound_holds?: boolean;
   at_limit?: boolean;
   error?: string;

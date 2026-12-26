@@ -35,7 +35,7 @@ pub(crate) struct Standings {
     /// The terminals whose one try by time is on its way, with the generation that carries it.
     pub trying: Mutex<HashMap<String, u64>>,
     /// By task whose recovery gave up: whether a limit refused a start when it was last judged.
-    pub bounds: Mutex<HashMap<String, bool>>,
+    pub bounds: Mutex<HashMap<String, crate::tasks::ended::Bounds>>,
     /// No ended agent waits for the reset of its limit. Unknown at the start and after each end.
     pub none_ended: std::sync::atomic::AtomicBool,
     /// The finished passes, so that a test knows when what it wrote has been looked at.
@@ -330,6 +330,21 @@ impl Standing {
             self.by_time = true;
         }
         due
+    }
+
+    /// The account may not be started by a time any more, as when its sign-in has changed: what the
+    /// time had proved is unproven again, and a reading is awaited. A line that was written stays
+    /// written. Says whether anything was taken back.
+    pub(crate) fn revoke_time(&mut self) -> bool {
+        if !std::mem::take(&mut self.by_time) {
+            return false;
+        }
+        self.proved_at = None;
+        self.stands_at = None;
+        self.obstacle = None;
+        self.retry_at = None;
+        self.outcome = self.outcome.filter(|outcome| *outcome == Outcome::Told);
+        true
     }
 
     /// Takes in the account's stored reading. Says whether the account has to be read now.
