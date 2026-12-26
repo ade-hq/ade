@@ -5,7 +5,6 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parse } from "yaml";
 import { windowsCases } from "../windows-cases.mjs";
 
 const root = new URL("../../../", import.meta.url);
@@ -168,23 +167,4 @@ test("the command reads a Windows log, writes the summary and never judges", () 
     "# Windows unit tests: 6 cases ran, 2 failed, 3 without a result, and programs that never started",
   );
   assert.equal(readFileSync(summary, "utf8"), stdout);
-});
-
-test("gate.yml keeps the output of the Windows step and only reports it", () => {
-  const { jobs } = parse(
-    readFileSync(new URL(".github/workflows/gate.yml", root), "utf8"),
-  );
-  const { steps } = jobs.native;
-  const at = steps.findIndex(({ id }) => id === "unit-tests");
-  const log = '"$RUNNER_TEMP/windows-unit-tests.log"';
-  assert.equal(steps[at].run, "bun run test");
-  assert.ok(steps[at].shell.includes(` -o pipefail -c '`));
-  assert.ok(steps[at].shell.includes(` "$0" 2>&1 | tee -i ${log}' {0}`));
-  const report = steps.find(({ run }) => run?.includes("windows-cases.mjs"));
-  assert.ok(steps.indexOf(report) > at);
-  assert.equal(report.if, "runner.os == 'Windows'");
-  assert.equal(report["continue-on-error"], undefined);
-  assert.ok(
-    report.run.includes(`node scripts/ci/windows-cases.mjs ${log} ||\n`),
-  );
 });

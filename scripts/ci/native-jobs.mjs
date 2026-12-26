@@ -2,7 +2,8 @@
 // GitHub and its machine. macOS has two, side by side: `workspace` runs the workspace and desktop
 // tests, which share a build, and `loopback` the loopback tests and Clippy on their build. The two
 // share the libraries' tests; scripts/ci/rust-tests.mjs says which runs what. Each has an id of its
-// own, so that `gate` sees when one is gone. scripts/check-policy.mjs holds gate.yml to this.
+// own, so that `gate` sees when one is gone. Windows splits the workspace and
+// the loopback build too. scripts/check-policy.mjs holds gate.yml to this.
 export const nativeJobs = {
   native: { name: "Windows check and unit tests", machine: "windows-2025" },
   "native-macos": {
@@ -14,6 +15,10 @@ export const nativeJobs = {
     name: "macOS Clippy and loopback tests",
     machine: "macos-15",
     part: "loopback",
+  },
+  "native-windows-loopback": {
+    name: "Windows loopback and desktop unit tests",
+    machine: "windows-2025",
   },
 };
 
