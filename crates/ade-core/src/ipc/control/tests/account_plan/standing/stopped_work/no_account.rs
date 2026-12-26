@@ -154,6 +154,9 @@ async fn a_recovery_that_waits_for_its_own_reset_leaves_nothing_behind_at_its_en
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn without_a_recovery_the_work_names_a_hold_only_while_it_stands() {
     let (core, mut owner, pair, worker) = team().await;
+    // The project's share stops the agent here: the full window alone would not.
+    let accounts = [(&pair.first, Some(50)), (&pair.second, None)];
+    plan(&core, &pair.project, &accounts, &[], true);
     let held = hold(&core, &pair.project, &pair.second).await;
     let free = millis(&held["until"]);
     pair.first.reading(&core, 100, now() + 3 * HOUR);
@@ -192,7 +195,11 @@ async fn a_wait_is_over_only_when_no_other_account_is_on_hold() {
     let third =
         Account::register(&core, &mut owner, "third", AccountClient::ClaudeCode, false).await;
     third.reading(&core, 20, now() + HOUR);
-    let accounts = [(&pair.first, None), (&pair.second, None), (&third, None)];
+    let accounts = [
+        (&pair.first, Some(50)),
+        (&pair.second, None),
+        (&third, None),
+    ];
     plan(&core, &pair.project, &accounts, &[], true);
     let sooner = hold(&core, &pair.project, &pair.second).await;
     let later = hold(&core, &pair.project, &third).await;
@@ -228,7 +235,17 @@ async fn whoever_gave_out_the_work_hears_that_the_core_tries_again_when_a_reserv
         nearly_used(&core, &pair.second, 94, free);
         let mut accounts = vec![(&pair.first, None), (&pair.second, None)];
         match stop {
-            "vendor_limit" => pair.first.reading(&core, 100, reset),
+            "vendor_limit" => {
+                // Without the recovery the full window stops only an agent whose account can
+                // charge past its plan.
+                if !recovers_after {
+                    under_lock(&core, || {
+                        let paid = "UPDATE accounts SET overage = 'possible' WHERE id = ?1";
+                        assert_eq!(core.db().execute(paid, [&pair.first.id]).unwrap(), 1);
+                    });
+                }
+                pair.first.reading(&core, 100, reset)
+            }
             "ceiling" => {
                 let set = "UPDATE accounts SET limit_ceiling_percent = 50 WHERE id = ?1";
                 assert_eq!(core.db().execute(set, [&pair.first.id]).unwrap(), 1);
@@ -279,4 +296,16 @@ async fn whoever_gave_out_the_work_hears_that_the_core_tries_again_when_a_reserv
         assert_eq!(worker.work.told(&core).len(), 1);
         assert_no_launch(&core);
     }
+}
+
+/// The same wait for a reserve without the recovery, on an account that cannot charge: nothing would
+/// bring the agent back by itself, so the full window does not stop it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_the_recovery_an_agent_at_a_full_account_works_on_until_a_reserve_ends() {
+    let (core, mut owner, pair, worker) = team().await;
+    recovers(&core, &mut owner, &worker, false).await;
+    nearly_used(&core, &pair.second, 94, now() + 2 * HOUR);
+    pair.first.reading(&core, 100, now() + 3 * HOUR);
+    let terminal = &worker.started["terminal"];
+    works_on(&core, &pair, terminal, &worker.work).await;
 }
