@@ -115,6 +115,20 @@ const again = (until?: string) => (until ? ` Try again ${at(until)}.` : "");
 const skillsAndRules = (skills: number, rules: number) =>
   `${counted(skills, { one: "skill", few: "skills", many: "skills", other: "skills" })}, ${counted(rules, { one: "rule", few: "rules", many: "rules", other: "rules" })}`;
 
+/** “A”, “B” and “C”; of four and more the first three. */
+const namedAccounts = (accounts: readonly string[]) => {
+  const quoted = accounts.map((name) => `“${name}”`);
+  if (quoted.length > 3)
+    return `${quoted.slice(0, 3).join(", ")} and ${numbers.format(quoted.length - 3)} more`;
+  return [quoted.slice(0, -1).join(", "), ...quoted.slice(-1)]
+    .filter(Boolean)
+    .join(" and ");
+};
+
+/** ADE-946: only the person starts an agent on an account that can charge extra. */
+const leftToPerson = (accounts: readonly string[]) =>
+  `Extra charges are possible on ${namedAccounts(accounts)}, so adehq does not choose ${accounts.length === 1 ? "it" : "them"} by itself`;
+
 /** ADE-519: when a start is possible after a slowdown near a limit. */
 const startable = (until?: string) =>
   until ? ` You can start it after ${moment(until)}.` : "";
@@ -4332,9 +4346,11 @@ export const en = {
       deferStart: {
         button: "Create without starting the agent",
         hint: "Start the agent later, once you have added an account.",
-        hintFull: (title: string, until?: string) =>
-          `Start ${title} on the project's page${until ? ` after ${moment(until)}` : " once the limit resets"}.`,
-        hintCharged: (title: string) => `Start ${title} on the project's page.`,
+        /** Without a title it is the project's one agent. */
+        hintFull: (title?: string, until?: string) =>
+          `Start ${title ?? "the agent"} on the project's page${until ? ` after ${moment(until)}` : " once the limit resets"}.`,
+        hintCharged: (title?: string) =>
+          `Start ${title ?? "the agent"} on the project's page.`,
       },
       clone: "Clone from a URL",
       cloneHint: "Git repository over HTTPS or SSH",
@@ -6119,11 +6135,13 @@ export const en = {
   accounts: {
     /** ADE-946: whether a subscription can charge extra after its limit, asked for all at once. */
     extraCharges: {
+      /** The whole sentence of a form with a list of accounts; `charged` stands beside buttons. */
+      leftToPerson,
       charged: (accounts: readonly string[]) =>
-        accounts.length === 1
-          ? `Extra charges are possible on “${accounts[0]}”, so adehq does not choose it by itself. You can start on it or check the charges first.`
-          : `Extra charges are possible on ${accounts.map((name) => `“${name}”`).join(", ")}, so adehq does not choose them by itself. You can start on one of them or check the charges first.`,
+        `${leftToPerson(accounts)}. ${accounts.length === 1 ? "You can start on it" : "You can start on one of them"} or check the charges first.`,
       mark: "extra charges are possible",
+      unchecked:
+        "Nobody has checked whether this account can charge extra after the limit.",
       startOn: (account: string) => `Start on “${account}”`,
       check: "Check",
       title: "Can it charge extra after the limit?",

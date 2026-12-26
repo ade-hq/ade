@@ -536,7 +536,8 @@ export function canDeferStarts(
 
 /** A role that needs no new account: the accounts are full until then, or one is the person's. */
 export interface FullList {
-  title: string;
+  /** Absent for the project's one agent. */
+  title?: string;
   until?: string;
   charged?: true;
 }
@@ -545,14 +546,16 @@ export function fullList(
   plan: Pick<Common_ProjectCreatePlan, "problems" | "roles">,
   accounts: readonly Common_Account[] = [],
 ): FullList | null {
+  const named = ({ key, title }: { key: string; title: string }) =>
+    key === "agent" ? {} : { title };
   for (const problem of plan.problems) {
     const role = problemRole(problem, plan.roles);
     const refusal = listRefusal(problem);
     if (role && chargedProblem(problem, role.client, accounts).length > 0)
-      return { title: role.title, charged: true };
+      return { ...named(role), charged: true };
     if (role && refusal?.cause === "limits")
       return {
-        title: role.title,
+        ...named(role),
         ...(refusal.until ? { until: refusal.until } : {}),
       };
   }

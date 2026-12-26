@@ -395,7 +395,7 @@ export function SavedRoleStart(props: {
           label={strings.wizard.core.pickAccount}
           value={accountChoice()}
           options={[
-            charged()
+            charged() || plansNobody(launch.preview())
               ? {
                   value: "",
                   label: strings.wizard.core.pickAccount,

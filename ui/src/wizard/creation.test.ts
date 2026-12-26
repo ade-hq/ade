@@ -361,6 +361,11 @@ test("an account that can charge extra is named, and nobody says that none is av
     expect(
       deferHint(fullList({ problems: [charged], roles: [pm] }, [listed])),
     ).toBe(wizard.core.deferStart.hintCharged("PM"));
+    // A project with one agent does not call it by the title in its tab.
+    const agent = { ...pm, key: "agent", title: "Agent" };
+    expect(
+      deferHint(fullList({ problems: [charged], roles: [agent] }, [listed])),
+    ).toBe(wizard.core.deferStart.hintCharged());
     expect(accountsToName(charged, "claude_code", [listed])).toEqual([
       {
         value: "listed",

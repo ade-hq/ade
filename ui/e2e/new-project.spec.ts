@@ -2120,7 +2120,7 @@ test("@chromium a waiting PM starts on the account that can charge extra only by
     is_default: false,
   });
   await expect(row).toContainText(
-    "На аккаунтах «Claude 1», «Claude 2» возможна доплата",
+    "На аккаунтах «Claude 1» и «Claude 2» возможна доплата",
   );
   const startOn = row.getByRole("button", { name: /^Запустить на/ });
   await expect(startOn).toHaveCount(0);
@@ -2133,6 +2133,31 @@ test("@chromium a waiting PM starts on the account that can charge extra only by
   await expect
     .poll(async () => (await sent(page, "agent.start"))[0]?.args)
     .toMatchObject({ role: { key: "pm" }, account_id: spare });
+});
+
+test("@chromium a start form says whose account it is to start, not that none has room", async ({
+  page,
+}) => {
+  await openCore(page, 1440, {
+    noAccounts: true,
+    waitingPlan: true,
+    charges: true,
+  });
+  await addFixtureAccount(page, charging);
+  await start(page);
+  await answer(page, { title: "Склад" });
+  await deferCreation(wizard(page));
+  await expect(page.locator("#project-title")).toHaveText("Склад");
+  await agentsPanel(page)
+    .getByRole("button", { name: "Добавить роль", exact: true })
+    .click();
+  const field = page.locator(".core-role-form .start-account").first();
+  await expect(field).toContainText(
+    "На аккаунте «Claude 1» возможна доплата сверх подписки, поэтому adehq не выбирает его сам",
+  );
+  await expect(page.locator(".core-role-form")).not.toContainText(
+    "нет аккаунта с запасом",
+  );
 });
 
 test("@chromium the check of extra charges answers for the account and frees the start", async ({
