@@ -7057,6 +7057,13 @@ export const ru: typeof en = {
     /** ADE-749: the check came back with the time of the one before. */
     noNewAnswer: (client: string) =>
       `${client} пока не дал нового ответа. Проверьте ещё раз через минуту.`,
+    /** ADE-967: nobody was asked who is signed in, because of this settings file. */
+    settingsInTheWay: {
+      unreadable: (path: string) =>
+        `Не проверено: adehq не может прочитать файл настроек ${path}. Исправьте или уберите его и проверьте ещё раз.`,
+      names_key: (path: string) =>
+        `Не проверено: в файле настроек ${path} задан ключ API, и работу на этом аккаунте оплачивает он.`,
+    },
     checkClientMissing: (client: string) =>
       `${client} не найден на этом компьютере.`,
     openingSignIn: "Открываем терминал для входа",

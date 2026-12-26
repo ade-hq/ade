@@ -533,10 +533,21 @@ function AccountItem(props: {
   const [unanswered, setUnanswered] = createSignal<{
     at: string | null;
     missing: boolean;
+    settings?: Result<"account.check_sign_in">["settings"];
   }>();
   const noNewAnswer = () => {
     const check = unanswered();
     return check?.at === account().sign_in.checked_at ? check : undefined;
+  };
+  const unansweredText = (
+    check: NonNullable<ReturnType<typeof unanswered>>,
+  ) => {
+    if (check.settings)
+      return text.settingsInTheWay[check.settings.reason](check.settings.path);
+    const client = text.clients[account().client];
+    return check.missing
+      ? text.checkClientMissing(client)
+      : text.noNewAnswer(client);
   };
   const answer = createAnswerView(
     () => action.error() ?? noNewAnswer(),
@@ -861,7 +872,13 @@ function AccountItem(props: {
     const { id, client, sign_in } = account();
     const at = sign_in.checked_at;
     void action.run(async () => {
-      const checked = await props.actions.checkSignIn(id);
+      const { account: checked, settings } =
+        await props.actions.checkSignIn(id);
+      if (settings) {
+        const { checked_at } = checked.sign_in;
+        setUnanswered({ at: checked_at, missing: false, settings });
+        return;
+      }
       if (checked.sign_in.checked_at !== at) return;
       const detected = await props.actions.detect().catch(() => undefined);
       const info = detected?.clients.find((entry) => entry.client === client);
@@ -1092,9 +1109,7 @@ function AccountItem(props: {
             role="status"
             ref={answer.place}
           >
-            {check().missing
-              ? text.checkClientMissing(text.clients[account().client])
-              : text.noNewAnswer(text.clients[account().client])}
+            {unansweredText(check())}
           </p>
         )}
       </Show>

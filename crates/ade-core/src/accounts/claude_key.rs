@@ -16,14 +16,14 @@ use super::billing_route::project_ancestors;
 
 const LIMIT: u64 = 1024 * 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Settings {
     /// None of them names a key.
     NoKey,
-    /// The method by which `claude auth status` names such a sign-in.
-    Key(&'static str),
-    /// Some are there and cannot be read, so nobody knows what they name.
-    Unreadable,
+    /// The method by which `claude auth status` names such a sign-in, and the file that names the key.
+    Key(&'static str, PathBuf),
+    /// This file is there and cannot be read, so nobody knows what it names.
+    Unreadable(PathBuf),
 }
 
 /// The settings that Claude Code takes for the account in `home`, and for a start in `cwd`.
@@ -34,7 +34,7 @@ pub(super) fn settings(home: &Path, cwd: Option<&Path>, env: &Environment) -> Se
         // A property list. When it is there, it cannot be read here.
         let policy = "/Library/Managed Preferences/com.anthropic.claudecode.plist";
         if !matches!(Path::new(policy).try_exists(), Ok(false)) {
-            files.push(Err(()));
+            files.push(Err(policy.into()));
         }
     }
     files.push(Ok(home.join("remote-settings.json")));
@@ -43,20 +43,28 @@ pub(super) fn settings(home: &Path, cwd: Option<&Path>, env: &Environment) -> Se
         files.push(Ok(folder.join(".claude").join("settings.json")));
         files.push(Ok(folder.join(".claude").join("settings.local.json")));
     }
-    judge(files.into_iter().map(|file| read(&file?)))
+    judge(files)
 }
 
-/// A key settles it, whatever the others say.
-fn judge(files: impl Iterator<Item = Result<Option<Value>, ()>>) -> Settings {
+/// A key settles it, whatever the others say. `Err`: this one cannot be read. Of several such files
+/// the first is named.
+fn judge(files: Vec<Result<PathBuf, PathBuf>>) -> Settings {
     let mut told = Settings::NoKey;
     for file in files {
-        match file {
-            Ok(settings) => {
-                if let Some(method) = settings.as_ref().and_then(key) {
-                    return Settings::Key(method);
+        let file = match file {
+            Ok(file) => match read(&file) {
+                Ok(settings) => {
+                    if let Some(method) = settings.as_ref().and_then(key) {
+                        return Settings::Key(method, file);
+                    }
+                    continue;
                 }
-            }
-            Err(()) => told = Settings::Unreadable,
+                Err(()) => file,
+            },
+            Err(file) => file,
+        };
+        if told == Settings::NoKey {
+            told = Settings::Unreadable(file);
         }
     }
     told
@@ -84,19 +92,20 @@ fn machine(env: &Environment) -> PathBuf {
     }
 }
 
-fn organisation(machine: &Path) -> Vec<Result<PathBuf, ()>> {
+fn organisation(machine: &Path) -> Vec<Result<PathBuf, PathBuf>> {
     let mut files = vec![Ok(machine.join("managed-settings.json"))];
-    match fs::read_dir(machine.join("managed-settings.d")) {
+    let folder = machine.join("managed-settings.d");
+    match fs::read_dir(&folder) {
         Ok(entries) => files.extend(entries.filter_map(|entry| {
             let Ok(entry) = entry else {
-                return Some(Err(()));
+                return Some(Err(folder.clone()));
             };
             let name = entry.file_name();
             let name = name.to_string_lossy();
             (name.ends_with(".json") && !name.starts_with('.')).then(|| Ok(entry.path()))
         })),
         Err(error) if absent(error.kind()) => {}
-        Err(_) => files.push(Err(())),
+        Err(_) => files.push(Err(folder)),
     }
     files
 }
@@ -148,7 +157,7 @@ mod tests {
             let mut files = organisation(&machine);
             files.push(Ok(home.join("settings.json")));
             files.push(Ok(work.join(".claude").join("settings.local.json")));
-            judge(files.into_iter().map(|file| read(&file?)))
+            judge(files)
         };
         assert_eq!(told(), Settings::NoKey);
 
@@ -161,11 +170,14 @@ mod tests {
             work.join(".claude/settings.local.json"),
         ] {
             for (settings, expected) in [
-                (helper.as_str(), Settings::Key("api_key_helper")),
-                (&variable, Settings::Key("api_key")),
+                (
+                    helper.as_str(),
+                    Settings::Key("api_key_helper", file.clone()),
+                ),
+                (&variable, Settings::Key("api_key", file.clone())),
                 (
                     &format!("\u{feff}{helper}"),
-                    Settings::Key("api_key_helper"),
+                    Settings::Key("api_key_helper", file.clone()),
                 ),
                 (
                     r#"{"apiKeyHelper": "", "env": {"ANTHROPIC_API_KEY": ""}}"#,
@@ -177,8 +189,8 @@ mod tests {
                 ),
                 ("{}", Settings::NoKey),
                 ("", Settings::NoKey),
-                ("{", Settings::Unreadable),
-                ("[]", Settings::Unreadable),
+                ("{", Settings::Unreadable(file.clone())),
+                ("[]", Settings::Unreadable(file.clone())),
             ] {
                 fs::write(&file, settings).unwrap();
                 assert_eq!(told(), expected, "{}: {settings}", file.display());
@@ -187,7 +199,7 @@ mod tests {
             fs::create_dir(&file).unwrap();
             assert_eq!(
                 told(),
-                Settings::Unreadable,
+                Settings::Unreadable(file.clone()),
                 "a folder at {}",
                 file.display()
             );
@@ -197,7 +209,8 @@ mod tests {
         // What cannot be read elsewhere changes nothing about a key that is named.
         fs::write(machine.join("managed-settings.json"), "{").unwrap();
         fs::write(home.join("settings.json"), &helper).unwrap();
-        assert_eq!(told(), Settings::Key("api_key_helper"));
+        let own = home.join("settings.json");
+        assert_eq!(told(), Settings::Key("api_key_helper", own));
     }
 
     #[test]

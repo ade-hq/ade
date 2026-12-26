@@ -818,12 +818,8 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       );
       return terminal_id;
     },
-    async checkSignIn(accountId) {
-      const { account } = await live().request("account.check_sign_in", {
-        account_id: accountId,
-      });
-      return account;
-    },
+    checkSignIn: (accountId) =>
+      live().request("account.check_sign_in", { account_id: accountId }),
     async sameAccount(accountId) {
       const { account } = await live().request("account.check_sign_in", {
         account_id: accountId,

@@ -980,6 +980,27 @@ pub struct AccountResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckSignInResult {
+    pub account: Account,
+    /// The settings file because of which no client was asked (accounts.md 1.5, rule 11).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<CheckedSettings>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckedSettings {
+    pub path: String,
+    pub reason: SettingsReason,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingsReason {
+    Unreadable,
+    NamesKey,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadLimitsResult {
     pub account_id: Uuid7,
     pub reading: Option<AccountLimitReading>,
