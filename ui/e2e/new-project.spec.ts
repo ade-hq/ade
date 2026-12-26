@@ -28,6 +28,13 @@ import {
   type TestInfo,
 } from "@playwright/test";
 import { expectColumns } from "./support/columns";
+import {
+  addControlCore,
+  roles as controlRoles,
+  terminals as controlTerminals,
+  teamId,
+  workerRole,
+} from "./support/control-core";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import { introductions as english } from "../src/i18n/introductions/en";
 import type {
@@ -4817,5 +4824,105 @@ test(
       sign_in: { ...account.sign_in, state: "signed_out" },
     });
     await expect(signIn).toBeFocused();
+  },
+);
+
+test(
+  "ADE-928 frames of old and new titles, role form, lead hint and wizard",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "The PM needs rendered frames from both engines at phone, compact desktop and wide desktop widths.",
+    },
+  },
+  async ({ context }, info) => {
+    test.setTimeout(120_000);
+    for (const language of ["ru", "en"] as const) {
+      for (const [width, height] of [
+        [390, 844],
+        [800, 600],
+        [1200, 900],
+      ] as const) {
+        const page = await context.newPage();
+        await page.setViewportSize({ width, height });
+        await page.addInitScript(
+          (value) => localStorage.setItem("ade.ui.language.v1", value),
+          language,
+        );
+        await addControlCore(page, {
+          available: true,
+          approvals: [],
+          sessions: [],
+          consents: [],
+          roles: controlRoles.map((role) =>
+            role.id === workerRole ? { ...role, title: "Design" } : role,
+          ),
+          terminals: controlTerminals.map((terminal) =>
+            terminal.agent?.role_id === workerRole
+              ? { ...terminal, title: "Design", title_user: "Design" }
+              : terminal,
+          ),
+        });
+        const frame = (name: string) =>
+          capture(page, info, `ade-928-${language}-${width}-${name}`);
+        await page.goto(`/?project=${teamId}&tab=agents`);
+        const roster = page.locator(".project-body");
+        await expect(
+          roster
+            .locator(".agent-row-name")
+            .getByText("Design", { exact: true }),
+        ).toBeVisible();
+        const hint = roster
+          .locator('.role-control[data-set="lead"] .role-set')
+          .first();
+        await expect(hint).toHaveAttribute(
+          "title",
+          language === "ru"
+            ? "Раздаёт работу исполнителям и проверяет её"
+            : "Gives tasks to workers and checks their work",
+        );
+        await frame("roster");
+        await hint.hover();
+        await frame("lead-hover");
+        const words = roleWords[language];
+        await page
+          .getByRole("button", {
+            name: language === "ru" ? "Добавить ПМ" : "Add a PM",
+            exact: true,
+          })
+          .click();
+        const form = page.getByRole("form", { name: words.add, exact: true });
+        await expect(form.getByLabel(words.task, { exact: true })).toHaveValue(
+          /^You are this project's PM in adehq/,
+        );
+        await frame("form");
+        await page.close();
+
+        const wizardPage = await context.newPage();
+        const { button, form: wizardForm } = await openAgentsStep(
+          wizardPage,
+          language,
+          width,
+        );
+        await wizardPage.setViewportSize({ width, height });
+        await expect(wizardPage.locator('[data-agent="lead"]')).toContainText(
+          language === "ru"
+            ? "раздаёт работу исполнителям и проверяет её"
+            : "gives tasks to workers and checks their work",
+        );
+        await capture(wizardPage, info, `ade-928-${language}-${width}-wizard`);
+        await button(words.add).click();
+        await expect(
+          wizardForm.getByLabel(words.roleName, { exact: true }),
+        ).toBeEditable();
+        await capture(
+          wizardPage,
+          info,
+          `ade-928-${language}-${width}-wizard-add`,
+        );
+        await wizardPage.close();
+      }
+    }
   },
 );
