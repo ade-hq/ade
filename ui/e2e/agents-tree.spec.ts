@@ -435,7 +435,13 @@ test(
 
 test(
   "a folded branch says that a launch is not confirmed",
-  { tag: "@chromium" },
+  {
+    tag: "@nightly-webkit",
+    annotation: {
+      type: "why-engines",
+      description: "a person reads it: WebKit only in the night run",
+    },
+  },
   async ({ page }) => {
     const silent = maker(5);
     silent.role.control!.launch = unverified;
@@ -452,7 +458,13 @@ test(
 
 test(
   "a folded branch says that a start failed",
-  { tag: "@chromium" },
+  {
+    tag: "@nightly-webkit",
+    annotation: {
+      type: "why-engines",
+      description: "a person reads it: WebKit only in the night run",
+    },
+  },
   async ({ page }) => {
     const failed = maker(5);
     const terminal = ended(failed, "exited");
@@ -651,7 +663,13 @@ test(
 
 test(
   "a row names the folder only of an agent that works in another one",
-  { tag: "@chromium" },
+  {
+    tag: "@nightly-webkit",
+    annotation: {
+      type: "why-engines",
+      description: "a person reads it: WebKit only in the night run",
+    },
+  },
   async ({ page }) => {
     const elsewhere = (member: Member): Member => ({
       ...member,
