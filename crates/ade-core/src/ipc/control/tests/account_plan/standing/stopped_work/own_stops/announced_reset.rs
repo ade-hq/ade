@@ -1346,7 +1346,9 @@ async fn a_new_core_starts_no_key_signed_in_outside_adehq() {
         eprintln!("ran: body of the new core, signed in outside, {way:?}");
         let (core, pair, worker, reset) = waiting_in_a_new_core(way).await;
         client_says(&pair.first, "api_key");
-        past_reset(&core, reset, || {}).await;
+        // Woken in the middle of its look, the recovery would look once more and ask again.
+        reset_comes(&core, reset);
+        a_whole_pass(&core).await;
         let started = judged(&core, &pair.first).await;
         let home = started
             .as_ref()
