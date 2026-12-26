@@ -523,7 +523,11 @@ function coreBridge(setup: Setup) {
       found: kind === "folder" ? "repository" : found,
       branch: kind === "clone" ? null : "main",
       ...(kind === "new"
-        ? { identity: { name: "ADE", email: "ade@example.invalid" } }
+        ? {
+            identity: scenario.gitConfigProblem
+              ? undefined
+              : { name: "ADE", email: "ade@example.invalid" },
+          }
         : args.code.kind === "clone"
           ? { clone_url: args.code.url }
           : {
@@ -4709,13 +4713,22 @@ for (const language of ["en", "ru"] as const) {
         const typed = "Keep this introduction for the second try.";
         await field.fill(typed);
         await button(words.next).click();
-        await expect(
-          box.getByText(unreadableGitWords[language][shape], { exact: true }),
-        ).toBeVisible();
+        const warning = box.getByText(unreadableGitWords[language][shape], {
+          exact: true,
+        });
+        await expect(warning).toBeInViewport({ ratio: 1 });
         await expect(button(words.create)).toBeDisabled();
         expect(await sent(page, "project.create")).toHaveLength(0);
+        const commit =
+          language === "en" ? "Make an empty first commit" : "Сделает пустой первый коммит";
+        await expect(box.getByText(commit, { exact: true })).toBeVisible();
         if (shape !== "fileOnly") {
-          await capture(page, info, `git-config-${language}-${shape}`);
+          await page.evaluate(() => document.fonts.ready.then(() => undefined));
+          expect(await horizontalOverflow(page)).toEqual([]);
+          await shot(page, {
+            path: info.outputPath(`chromium-${width}-git-config-${language}-${shape}.png`),
+            animations: "disabled",
+          });
         }
 
         await button(words.back).click();
