@@ -44,6 +44,10 @@ impl Shells for FakeShells {
         Ok(vec![self.default_shell()?])
     }
 
+    fn claude_registry_policy_seen(&self) -> bool {
+        self.inst.faults().claude_registry_policy_seen
+    }
+
     fn base_environment(&self, _refresh: bool) -> Result<BaseEnvironment, PlatformError> {
         let mut env = Environment::new();
         if let Some(path) = std::env::var_os("PATH") {

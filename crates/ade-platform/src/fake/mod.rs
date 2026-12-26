@@ -86,6 +86,8 @@ pub struct FakeFaults {
     /// The system cannot tell which programs work in a folder (1.5.4), as on macOS. Otherwise the
     /// fakes answer as the system they run on, since their folders are real.
     pub programs_untold: bool,
+    /// The registry query reports Claude Code managed settings.
+    pub claude_registry_policy_seen: bool,
     pub paths: PathsFaults,
     pub secrets: SecretsFaults,
     /// Turning autostart off while a core runs is refused, as macOS's `unregister()` would end it

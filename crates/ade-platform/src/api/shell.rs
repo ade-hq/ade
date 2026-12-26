@@ -115,6 +115,10 @@ pub fn hook_shell_command(command: OsString) -> Command {
 pub trait Shells: Send + Sync {
     fn default_shell(&self) -> Result<ShellInfo, PlatformError>;
     fn available(&self) -> Result<Vec<ShellInfo>, PlatformError>;
+    /// Whether the registry holds Claude Code managed settings or cannot be read.
+    fn claude_registry_policy_seen(&self) -> bool {
+        false
+    }
     /// The environment a new terminal or agent starts from (5.3). Linux and macOS: the probe's result,
     /// cached; `refresh` probes again. Windows: rebuilt from the registry on every call, `refresh` or
     /// not, because that costs no process start. Blocking, bounded by 10 s. Never fails for a probe
