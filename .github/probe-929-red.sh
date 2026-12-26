@@ -2,7 +2,7 @@
 set -euo pipefail
 
 report=artifacts/review
-candidate=b6f2760e2269af0dbe50e5867c5e3a818d7ad1c4
+candidate=c721fc963e9b1e5c6a131345864744aae858f5ac
 base=da6df61f6d8591cc6db7afcbded3d71a13398a94
 case_file=ui/e2e/launch-notice.spec.ts
 limit_file=ui/e2e/limit-reset.spec.ts
@@ -58,13 +58,69 @@ PY
     grep -Fq 'right: "brief_running"' "$report/core-before.log" || checks=1
   fi
 else
-  trap 'git restore --source=HEAD -- ui/src "$case_file"' EXIT
+  fixture=ui/e2e/support/control-core.ts
+  trap 'git restore --source=HEAD -- ui/src "$case_file" "$fixture"' EXIT
   bun run build
   browser_cases chromium chromium "$case_file" || checks=1
   grep -Eq '^[[:space:]]+2 passed' "$report/chromium.log" || checks=1
   browser_cases chromium limit-rechecks "$limit_file" --grep 'an agent at its limit has started|the restart is a button without the pointer on it' || checks=1
   grep -Eq '^[[:space:]]+9 passed' "$report/limit-rechecks.log" || checks=1
 
+  python3 - <<'PY'
+from pathlib import Path
+
+path = Path("ui/e2e/support/control-core.ts")
+code = path.read_text()
+before = '      case "terminal.list":\n'
+assert code.count(before) == 1
+stand = r'''
+      case "terminal.attach": {
+        const terminal = setup.terminals.find((tab) => tab.id === args.terminal_id);
+        if (!terminal) break;
+        const stream = 11;
+        const codex = terminal.agent?.client === "codex";
+        const bytes = encoder.encode(codex ? "$ codex\r\n\r\nРаботаю над задачей.\r\n" : "$ claude\r\n");
+        reply(id, {
+          stream,
+          mode: args.mode ?? "control",
+          mode_used: "snapshot",
+          generation: terminal.generation,
+          state: terminal.state,
+          size: terminal.size,
+          output_epoch: setup.epoch,
+          seq_head: bytes.length,
+        });
+        send({
+          t: "evt",
+          stream,
+          name: "stream.snapshot",
+          data: {
+            snap: 1,
+            seq: bytes.length,
+            generation: terminal.generation,
+            ...terminal.size,
+            encoding: "vt-replay-1",
+            bytes: bytes.length,
+          },
+        });
+        const message = new Uint8Array(17 + bytes.length);
+        message[0] = 1;
+        const header = new DataView(message.buffer, 1);
+        header.setUint8(0, 2);
+        header.setUint8(1, 1);
+        header.setUint32(4, stream);
+        header.setBigUint64(8, BigInt(bytes.length));
+        message.set(bytes, 17);
+        channel?.({ index: index++, message });
+        return;
+      }
+      case "terminal.detach":
+      case "terminal.resize":
+      case "stream.ack":
+        return reply(id, {});
+'''
+path.write_text(code.replace(before, stand + before))
+PY
   cat .github/probe-929-frames.ts >> "$case_file"
   browser_cases webkit webkit "$case_file" --grep 'ADE-929 Russian frames' || checks=1
   find artifacts/browser -name 'ade-929-ru-*.png' -exec cp {} "$report/frames/" \;
@@ -73,7 +129,7 @@ else
       test -s "$report/frames/ade-929-ru-$width-$state.png" || checks=1
     done
   done
-  git restore --source=HEAD -- "$case_file"
+  git restore --source=HEAD -- "$case_file" "$fixture"
 
   git restore --source="$base" -- ui/src
   bun run build
