@@ -1,4 +1,4 @@
-name: ADE-887 Russian frames and main comparison
+name: ADE-887 stopped roster proof
 
 on:
   push:
@@ -9,18 +9,16 @@ permissions:
 
 jobs:
   browser:
-    name: Stopped roster frames (${{ matrix.source }})
+    name: Stopped roster proof (${{ matrix.engine }})
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        source: [candidate, main]
+        engine: [chromium, webkit]
     env:
-      PLAYWRIGHT_PROJECT: webkit
-      FRAME_SOURCE: ${{ matrix.source }}
-      MAIN_FRAME_SHA: 8fd0b0bb3471a4d2c62f48ae277442f0ccb96b71
+      PLAYWRIGHT_PROJECT: ${{ matrix.engine }}
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
       LIBGL_ALWAYS_SOFTWARE: "1"
@@ -34,24 +32,16 @@ jobs:
         with:
           node-version: "24.23.0"
           package-manager-cache: false
-      - name: Use the pinned main tree with the same capture fixture
-        if: matrix.source == 'main'
-        run: |
-          frame_source=$(git rev-parse HEAD)
-          git switch --detach "$MAIN_FRAME_SHA"
-          git restore --source "$frame_source" -- ui/e2e/roster-start.spec.ts ui/e2e/support/control-core.ts
-          git show "$frame_source:.github/probe-887-cases.sh" > .github/probe-887-cases.sh
-          git rev-parse HEAD
       - run: bash scripts/ci/hosted-setup.sh bun
       - run: bun install --frozen-lockfile
       - run: bash scripts/browser-e2e.sh --pull-image
       - run: bun run build
-      - name: Capture Russian roster frames
+      - name: Run the intact roster cases and remove each rule in turn
         run: bash .github/probe-887-cases.sh
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ade-887-roster-frames-${{ matrix.source }}
+          name: ade-887-roster-proof-${{ matrix.engine }}
           path: artifacts/review/
           if-no-files-found: warn
           retention-days: 7

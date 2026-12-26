@@ -161,6 +161,11 @@ async function open(
   await page.goto(
     tab === "agents" ? rosterUrl : `/?project=${teamId}&tab=${tab}`,
   );
+  if (removal === "automatic-name")
+    await page.addStyleTag({
+      content:
+        ".roster-table[data-live]:has(.roster-start) .agent-row[data-stopped]:not([data-roster-start]) .agent-row-name-text { white-space: nowrap; }",
+    });
   if (removal === "mixed-name-room")
     await page.addStyleTag({
       content: [
@@ -905,12 +910,24 @@ for (const [width, height] of extraWidth
           .evaluate((name) => {
             const { overflowX, textOverflow, whiteSpace } =
               getComputedStyle(name);
+            const row = name.closest(".agent-row")!;
+            const neighbor = row
+              .closest(".roster-item")
+              ?.previousElementSibling?.querySelector(".agent-row");
+            const ownLayout = getComputedStyle(row).display;
+            const neighborLayout = neighbor
+              ? getComputedStyle(neighbor).display
+              : undefined;
             return {
               overflowX,
               textOverflow,
               whiteSpace,
               client: name.clientWidth,
               scroll: name.scrollWidth,
+              ownLayout,
+              neighborLayout,
+              rowHeight: row.getBoundingClientRect().height,
+              neighborHeight: neighbor?.getBoundingClientRect().height,
             };
           });
         console.log(
