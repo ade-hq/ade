@@ -1,0 +1,160 @@
+name: probe ADE-934 second half a
+on:
+  push:
+    branches: ["DXVSI/probe-ade-934-own-a"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  cases:
+    name: ${{ matrix.part }} on ${{ matrix.os }}
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            part: "window without"
+            ref: 7fa371eb81ec658b8c55a234612ea6a7022a03ec
+            old: ""
+            target: "--lib"
+            cases: "a_reopened_window_starts_no_key"
+          - os: windows-2025
+            part: "return without"
+            ref: 3a685ed4936875b04e218ae10acebaa73bc38852
+            old: ""
+            target: "--lib"
+            cases: "a_failed_move_returns_no_agent"
+          - os: windows-2025
+            part: "both with"
+            ref: 70c1c05e58c9bd8706e49b3283de83234fba5c8f
+            old: ""
+            target: "--lib"
+            cases: "window_close who_chose notifications::"
+          - os: ubuntu-24.04
+            part: "window without"
+            ref: 7fa371eb81ec658b8c55a234612ea6a7022a03ec
+            old: ""
+            target: "--lib"
+            cases: "a_reopened_window_starts_no_key"
+          - os: ubuntu-24.04
+            part: "return without"
+            ref: 3a685ed4936875b04e218ae10acebaa73bc38852
+            old: ""
+            target: "--lib"
+            cases: "a_failed_move_returns_no_agent"
+          - os: ubuntu-24.04
+            part: "both with"
+            ref: 70c1c05e58c9bd8706e49b3283de83234fba5c8f
+            old: ""
+            target: "--lib"
+            cases: "window_close who_chose notifications::"
+          - os: macos-15
+            part: "window without"
+            ref: 7fa371eb81ec658b8c55a234612ea6a7022a03ec
+            old: ""
+            target: "--lib"
+            cases: "a_reopened_window_starts_no_key"
+          - os: macos-15
+            part: "return without"
+            ref: 3a685ed4936875b04e218ae10acebaa73bc38852
+            old: ""
+            target: "--lib"
+            cases: "a_failed_move_returns_no_agent"
+          - os: macos-15
+            part: "both with"
+            ref: 70c1c05e58c9bd8706e49b3283de83234fba5c8f
+            old: ""
+            target: "--lib"
+            cases: "window_close who_chose notifications::"
+          - os: ubuntu-24.04
+            part: "claude fixtures"
+            ref: 70c1c05e58c9bd8706e49b3283de83234fba5c8f
+            old: ""
+            target: "--test claude_adapter --test conformance --test handover_flow"
+            cases: ""
+          - os: ubuntu-24.04
+            part: "all account cases"
+            ref: 70c1c05e58c9bd8706e49b3283de83234fba5c8f
+            old: ""
+            target: "--lib"
+            cases: "account_plan"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The commit under test
+        run: |
+          mkdir -p "$RUNNER_TEMP/old" && true
+          git checkout -q ${{ matrix.ref }} && git log -1 --format=%H
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: The old code
+        if: matrix.old != ''
+        run: |
+          for one in ${{ matrix.old }}; do
+            python3 "$RUNNER_TEMP/old/$one" || python "$RUNNER_TEMP/old/$one"
+          done
+          git diff --stat
+          test -n "$(git diff --name-only -- crates)"
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Mark the skipped cases
+        run: |
+          grep -rl 'if !has_a_probe() {' crates/ade-core/src/ipc/control/tests | while read -r file; do
+            perl -i.bak -pe 's/if !has_a_probe\(\) \{/$& println!("DID NOTHING");/' "$file"
+          done
+      - name: The cases
+        run: |
+          set -o pipefail
+          cargo test --locked -p ade-core --features test-loopback,sandbox ${{ matrix.target }} --no-fail-fast -- \
+            --show-output ${{ matrix.cases }} 2>&1 | tee cases.log
+      - name: The two numbers
+        if: ${{ !cancelled() }}
+        run: |
+          echo "passed: $(grep -cE '^test .* \.\.\. ok' cases.log)"
+          echo "failed: $(grep -cE '^test .* \.\.\. FAILED' cases.log)"
+          echo "did nothing: $(grep -c '^DID NOTHING' cases.log)"
+
+  clippy:
+    name: Clippy ${{ matrix.part }}
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: "934 own starts"
+            ref: 70c1c05e58c9bd8706e49b3283de83234fba5c8f
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: git checkout -q ${{ matrix.ref }} && git log -1 --format=%H
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
