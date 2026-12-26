@@ -221,6 +221,12 @@ fn codex_completion<'a>(
 }
 
 impl Running {
+    /// Whether the tab runs a dialogue of adehq's own.
+    fn in_dialogue(&self) -> bool {
+        let runtime = self.managed.lock().expect("managed transport poisoned");
+        runtime.is_some()
+    }
+
     fn managed_busy(&self) -> bool {
         self.managed
             .lock()
@@ -770,6 +776,22 @@ impl Manager {
                 report.generation,
                 &report.payload,
                 at,
+            )?
+        {
+            *gates = Some(GateScope::Account(account));
+        }
+        // A dialogue draws no status line, and its proof of a limit may be completed by a hook.
+        // A terminal's limits come by its status line, above.
+        if accepted
+            && verified
+            && state.profile.current()
+            && process.in_dialogue()
+            && state.binding.limit != before.binding.limit
+            && let Some(account) = service.record_claude_refusal(
+                store,
+                &report.terminal_id,
+                report.generation,
+                state.binding.limit.as_ref(),
             )?
         {
             *gates = Some(GateScope::Account(account));

@@ -13,11 +13,12 @@ use crate::{
     ipc::internal,
     pick::{Purpose, Room},
     store::{AccountRecord, Store, StoreError},
-    supervisor::{Service, now, timestamp},
+    supervisor::{Service, duty, now, timestamp},
     wire::accounts::{
         AccountClient, AccountLimitReading, AccountLimitWindow, AccountSignIn, LimitSource,
         LimitVerdict, ReadLimitsResult, SignInSource, SignInState, parse_limit_timestamp,
     },
+    wire::agents::{AdapterLimit, AdapterLimitKind},
     wire::usage::UsageNoneWhy,
 };
 
@@ -382,6 +383,73 @@ impl Service {
             account_id: id.into(),
             reading,
         }
+    }
+
+    /// A limit that a client tells with its reset, on an account that nobody can ask: no question
+    /// will show it, so it is that account's reading (recovery.md, "Limits and resets"). One without
+    /// a reset says nothing of the account. The limit of one model is never told so
+    /// (`claude::used_up_until`).
+    pub(crate) fn record_claude_refusal(
+        &self,
+        store: &mut Store,
+        terminal: &str,
+        generation: u64,
+        limit: Option<&AdapterLimit>,
+    ) -> std::result::Result<Option<String>, StoreError> {
+        let at = now();
+        let reset = limit
+            .filter(|limit| limit.kind == AdapterLimitKind::UsageLimit)
+            .and_then(|limit| limit.resets_at.as_deref().and_then(parse_limit_timestamp))
+            .filter(|reset| *reset > at);
+        let (Some(reset), Some(binding)) = (reset, store.claude_account(terminal, generation)?)
+        else {
+            return Ok(None);
+        };
+        let unaskable = |row: &AccountRecord| {
+            row.account.client == AccountClient::ClaudeCode && duty::cannot_be_asked(row)
+        };
+        let Some(mut row) = store.account(&binding.account_id)?.filter(unaskable) else {
+            return Ok(None);
+        };
+        // The client names no window here: the distance of its reset tells which one. A weekly
+        // limit told less than five hours before its reset is so stored as five_hour: the end is
+        // right, only the name is not.
+        let name = match reset - at <= 5 * 60 * 60 * 1000 {
+            true => "five_hour",
+            false => "seven_day",
+        };
+        let running = |window: &&AccountLimitWindow| {
+            let end = window.resets_at.as_deref().and_then(parse_limit_timestamp);
+            window.name != name && end.is_some_and(|end| end > at)
+        };
+        let known = row
+            .account
+            .limits
+            .iter()
+            .flat_map(|reading| &reading.windows);
+        let mut windows: Vec<_> = known.filter(running).cloned().collect();
+        windows.push(AccountLimitWindow {
+            name: name.into(),
+            model: None,
+            used_percent: Some(Number::from(100)),
+            resets_at: Some(timestamp(reset)),
+            window_minutes: None,
+            reached: true,
+        });
+        let complete =
+            ["five_hour", "seven_day"].map(|name| windows.iter().any(|one| one.name == name));
+        let reading = self.accounts.limits.reading(
+            LimitSource::ClaudeStatusline,
+            windows,
+            complete == [true; 2],
+            at,
+        );
+        if !store.save_account_limits(&mut row, Some(reading), at)? {
+            return Ok(None);
+        }
+        let id = row.account.id.clone();
+        self.publish_account(row, false);
+        Ok(Some(id))
     }
 
     pub(crate) fn record_claude_limits(

@@ -22,7 +22,8 @@ use super::{
 };
 use crate::{
     accounts::{claude_usage, gate, limits},
-    ipc::receipts::Receipt,
+    control::consent,
+    ipc::{control::grants::check_role_mutation, receipts::Receipt},
     pick::CAPACITY_BLOCK_MS,
     pty::{RecoveryAttempt as Attempt, SESSION_OPEN},
     store::{
@@ -34,10 +35,10 @@ use crate::{
         JsonObject,
         accounts::{AccountLimitWindow, LimitVerdict, SignInState, parse_limit_timestamp},
         agents::{
-            AccountClient, AdapterVerification, RecoveryAuthority, RecoveryCause,
+            AccountClient, AdapterRole, AdapterVerification, RecoveryAuthority, RecoveryCause,
             RecoveryHistoryArgs, RecoveryHistoryKind, RecoveryHistoryResult, RelaunchArgs,
         },
-        common::{Error, ErrorCode},
+        common::{AuthScheme, Error, ErrorCode, Principal, PrincipalKind},
         control::ControlSet,
         events::SubscriptionData,
         tasks::{TaskAssignmentState, TaskHolder, TaskNoticeEvent, TaskPurpose},
@@ -858,7 +859,7 @@ pub(crate) fn duty_relaunch(
         if let Some(result) = receipt.check(&*guard)? {
             return Ok(result);
         }
-        crate::ipc::control::grants::check_role_mutation(
+        check_role_mutation(
             &guard,
             &receipt.request.principal,
             "agent.relaunch",
@@ -1147,12 +1148,13 @@ fn failure_mails(
         .and_then(|(_, dispatcher)| dispatcher)
         .filter(|to| mail.as_ref().is_none_or(|mail| &mail.to != to))
         .map(|to| -> Result<_> {
+            let text = outcome_text(store, episode, TaskNoticeEvent::RecoveryFailed, &to)?;
             Ok(RecoveryMail {
                 id: Uuid::now_v7().to_string(),
                 project_id: episode.project_id.clone(),
                 to,
                 event: TaskNoticeEvent::RecoveryFailed,
-                text: outcome_text(store, episode, TaskNoticeEvent::RecoveryFailed)?,
+                text,
                 at,
             })
         })
@@ -2001,7 +2003,8 @@ fn pm_notice(
         history.push(row);
         return Ok(None);
     };
-    let text = outcome_text(store, episode, event)?;
+    let to = TaskHolder::Role { role_id: pm };
+    let text = outcome_text(store, episode, event, &to)?;
     let id = Uuid::now_v7().to_string();
     episode.mail_id = Some(id.clone());
     row.op_id = Some(id.clone());
@@ -2009,14 +2012,76 @@ fn pm_notice(
     Ok(Some(RecoveryMail {
         id,
         project_id: episode.project_id.clone(),
-        to: TaskHolder::Role { role_id: pm },
+        to,
         event,
         text,
         at,
     }))
 }
 
-fn outcome_text(store: &Store, episode: &Episode, event: TaskNoticeEvent) -> Result<String> {
+/// What the reader of the notice can do after a failed try by time: the command that goes on with
+/// the role's session, where the core lets this reader send it, and the person's word where the
+/// core asks for one. Where it refuses the reader outright, only a person can.
+fn after_one_try(
+    store: &Store,
+    episode: &Episode,
+    to: &TaskHolder,
+    role: Option<&AdapterRole>,
+) -> Result<String> {
+    const PERSON: &str = "A person has to start it.";
+    let verified = |role: &&AdapterRole| {
+        let session = role.session.as_ref();
+        session.is_some_and(|one| one.verification == AdapterVerification::Verified)
+    };
+    let Some(role) = role.filter(verified) else {
+        return Ok(PERSON.into());
+    };
+    let (kind, via, role_id, session, set) = match to {
+        TaskHolder::Role { role_id } => (
+            PrincipalKind::Role,
+            AuthScheme::RoleCapability,
+            Some(role_id.clone()),
+            None,
+            None,
+        ),
+        TaskHolder::Cli { session } => (
+            PrincipalKind::Cli,
+            AuthScheme::CliApproval,
+            None,
+            Some(session.clone()),
+            store.task_session_seat(&episode.project_id, session, now())?,
+        ),
+    };
+    let reader = Principal {
+        kind,
+        via,
+        role_id,
+        project_id: Some(episode.project_id.clone()),
+        generation: None,
+        device_id: None,
+        set,
+        session,
+    };
+    if check_role_mutation(store, &reader, "agent.relaunch", &role.id).is_err() {
+        return Ok(PERSON.into());
+    }
+    let mut line = format!("To start it: `ade role relaunch {} --resume`.", role.key);
+    let account = episode.account_id.as_deref();
+    if let Some(account) = account.map(|id| store.account(id)).transpose()?.flatten()
+        && consent::launch_reasons(store, &episode.project_id, &account)
+            .is_ok_and(|reasons| !reasons.is_empty())
+    {
+        line.push_str(" The person is asked to allow it.");
+    }
+    Ok(line)
+}
+
+fn outcome_text(
+    store: &Store,
+    episode: &Episode,
+    event: TaskNoticeEvent,
+    to: &TaskHolder,
+) -> Result<String> {
     let role = store.role(&episode.role_id)?;
     let title = role.as_ref().map_or("A role", |role| role.title.as_str());
     let cause = match episode.cause {
@@ -2030,8 +2095,8 @@ fn outcome_text(store: &Store, episode: &Episode, event: TaskNoticeEvent) -> Res
         }
         // A recovery that still waits has failed only its one try by time.
         _ if episode.state == EpisodeState::Waiting => format!(
-            "{title} was not started again after the limit reset: the one try failed. A person has \
-             to start it."
+            "{title} was not started again after the limit reset: the one try failed. {}",
+            after_one_try(store, episode, to, role.as_ref())?
         ),
         _ => format!(
             "{title} was not recovered after {cause}: {}.",

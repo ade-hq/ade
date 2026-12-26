@@ -217,7 +217,15 @@ fn startable(
     (client, account): (AccountClient, &str),
     (preview, gates): (bool, Gates),
 ) -> Result<()> {
-    gate::refuse_held(&db.lock().expect("store poisoned"), account)?;
+    let unaskable = {
+        let store = db.lock().expect("store poisoned");
+        gate::refuse_held(&store, account)?;
+        let row = store.account(account).map_err(store_failure)?;
+        row.is_some_and(|row| duty::cannot_be_asked(&row))
+    };
+    // A preview drops what is unknown, which a press may learn by asking. Of an account that
+    // nobody can ask there is nothing to learn: the form shows what the press will judge.
+    let stored = preview && !(gates == Gates::Asked && unaskable);
     service.resolve_account_gated(
         &ResolveArgs {
             client,
@@ -225,11 +233,11 @@ fn startable(
             role_id: None,
             project_id: Some(project.into()),
         },
-        if preview { Gates::Skipped } else { gates },
+        if stored { Gates::Skipped } else { gates },
         // The launch looks for its own program.
         true,
     )?;
-    if preview {
+    if stored {
         service.plan_start_gates(account, Some(project))?;
     }
     Ok(())
@@ -759,6 +767,7 @@ pub(in crate::pty::lifecycle) fn again(
     role: &AdapterRole,
     to: &crate::store::HandoverSide,
     cwd: &Path,
+    asked: bool,
 ) -> Result<Option<Pick>> {
     let Some((account, model)) = to.account_id.as_ref().zip(to.model.as_ref()) else {
         return Ok(None);
@@ -781,7 +790,7 @@ pub(in crate::pty::lifecycle) fn again(
         refresh: true,
         own: None,
         proven: None,
-        unasked: false,
+        unasked: asked,
     };
     // It goes on with the decision the replacement was admitted with.
     choose_with(service, db, plan, request, review, cwd, (scan, None)).map(Some)
