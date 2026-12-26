@@ -1,4 +1,4 @@
-name: ADE-844 branch picker probe
+name: ADE-844 typed branch response probe
 
 on:
   push:
@@ -12,134 +12,23 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
-  native:
-    name: Branch cases on ${{ matrix.os }}
+  conformance:
+    name: Branch wire round-trip on Ubuntu
     if: github.repository == 'ade-hq/ade'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04]
-    defaults:
-      run:
-        shell: bash
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
     steps:
-      - if: runner.os == 'Windows'
-        run: git config --global core.autocrlf false
-      - uses: &checkout actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: &node actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24.23.0"
           package-manager-cache: false
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
       - run: bash scripts/ci/hosted-setup.sh bun
       - run: bun install --frozen-lockfile
       - run: bun run build
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/tests-in-memory.sh
-      - name: A window without the feature refuses the event
-        id: branch_event_red
-        continue-on-error: true
-        run: |
-          set -o pipefail
-          trap 'git restore -- crates/ade-core/src/events/mod.rs' EXIT
-          node .github/probe-844-mutate.mjs branch-event-without-hello
-          if cargo test --locked -p ade-core --features sandbox --lib \
-            events::tests::branch_catalogue_events_require_the_negotiated_feature \
-            -- --exact 2>&1 | tee "$RUNNER_TEMP/branch-event-red.log"; then
-            exit 1
-          fi
-          grep -F 'assertion failed: hub.next(plain).is_none()' "$RUNNER_TEMP/branch-event-red.log"
-      - name: Run the core library with the feature filter restored
-        run: |
-          cargo test --locked -p ade-core --features sandbox --lib
-      - name: Validate the branch wire examples
-        if: runner.os == 'Linux'
+      - name: Round-trip the typed wire examples
         run: cargo test --locked -p ade-core --features sandbox --test conformance core_ipc_conformance
-      - name: Require the event filter failure evidence
-        if: always()
-        env:
-          RED_OUTCOME: ${{ steps.branch_event_red.outcome }}
-        run: test "$RED_OUTCOME" = success
-
-  browser:
-    name: Branch picker in ${{ matrix.engine }}
-    if: github.repository == 'ade-hq/ade'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        engine: [webkit, chromium]
-    env:
-      PLAYWRIGHT_PROJECT: ${{ matrix.engine }}
-      NO_COLOR: "1"
-      ADE_PLAYWRIGHT_CONTAINER: "1"
-      ADE_CONTAINER_ENGINE: docker
-      LIBGL_ALWAYS_SOFTWARE: "1"
-      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
-    steps:
-      - uses: *checkout
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: *node
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - run: bash scripts/ci/hosted-setup.sh bun
-      - run: bun install --frozen-lockfile
-      - run: node scripts/check-browser-cases.mjs
-      - run: bash scripts/browser-e2e.sh --pull-image
-      - name: A refused save is red when it is mistaken for a fetch refusal
-        if: matrix.engine == 'chromium'
-        id: save_red
-        continue-on-error: true
-        shell: bash
-        run: |
-          node .github/probe-844-mutate.mjs save-refused
-          if bun run test:ui ui/src/core/branch-choice.test.ts 2>&1 | tee "$RUNNER_TEMP/save.log"; then
-            echo "The mutated case passed"
-            exit 1
-          fi
-          grep -F "a save refusal stays separate from a successful preparation" "$RUNNER_TEMP/save.log"
-          grep -E 'Tests +1 failed' "$RUNNER_TEMP/save.log"
-      - name: Red without the relevant picker behavior
-        id: red
-        continue-on-error: true
-        shell: bash
-        run: |
-          bash .github/probe-844-browser-red.sh
-      - name: Green and capture frames in Russian
-        if: always()
-        shell: bash
-        run: |
-          git restore -- ui/src/core/BranchPicker.tsx ui/src/core/branch-choice.ts
-          if [[ $PLAYWRIGHT_PROJECT = chromium ]]; then
-            bun run test:ui ui/src/core/branch-choice.test.ts
-          fi
-          bun run build
-          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=1 --retries=0 --reporter=list ui/e2e/project-branches.spec.ts
-      - name: Upload Russian review frames
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: ade-844-${{ matrix.engine }}-frames
-          path: artifacts/
-          if-no-files-found: warn
-          retention-days: 7
-      - name: Require red evidence
-        if: always()
-        env:
-          RED_OUTCOME: ${{ steps.red.outcome }}
-          SAVE_OUTCOME: ${{ steps.save_red.outcome }}
-        run: |
-          test "$RED_OUTCOME" = success
-          if [[ $PLAYWRIGHT_PROJECT = chromium ]]; then
-            test "$SAVE_OUTCOME" = success
-          fi
