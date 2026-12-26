@@ -31,7 +31,10 @@ mod warn;
 mod way_on;
 pub(crate) use again::started_again;
 pub(crate) use down::resets_due;
-pub(crate) use own::{AfterStop, after_stop, failed_try, own_stop, reset_follows, untold};
+pub(crate) use own::{
+    AfterStop, after_stop, failed_try, failed_try_waits, one_try_failed, own_stop, reset_follows,
+    untold,
+};
 use way_on::WayOn;
 pub(crate) use way_on::account_follows;
 
@@ -144,6 +147,7 @@ impl Stop {
             gate: self.gate,
             goes_on: self.goes_on.then_some(true),
             wait_over: self.wait_over.then_some(true),
+            try_failed: None,
             at_limit: self.at_limit.then_some(true),
             error: self.error.clone(),
         }
@@ -638,6 +642,7 @@ fn replace(
             let known = previous.until.clone();
             known.filter(|_| stop.reason == previous.reason)
         }),
+        try_failed: previous.try_failed,
         ..stop.record(0)
     };
     if now == *previous {
@@ -681,6 +686,16 @@ fn write(
     assignment: &TaskAssignment,
     ended: Option<TaskWorkerEnded>,
 ) -> Result<(), TaskFault> {
+    // A record with a time to come has not failed, and a failed one promises nothing.
+    let ended = ended.map(|mut ended| {
+        if ended.try_failed == Some(true) {
+            match ended.until {
+                Some(_) => ended.try_failed = None,
+                None => ended.goes_on = None,
+            }
+        }
+        ended
+    });
     let mutation = TaskMutation {
         writes: vec![TaskWrite::WorkerEnded(assignment.id.clone(), ended)],
         ..Default::default()
@@ -827,6 +842,7 @@ pub(crate) fn no_account(
             Some(previous) if previous.reason == TaskWorkerEndedReason::NoAccount => {
                 let now = TaskWorkerEnded {
                     at: previous.at.clone(),
+                    try_failed: previous.try_failed,
                     ..stop.record(at)
                 };
                 write(service, store, &task, assignment, Some(now))?;

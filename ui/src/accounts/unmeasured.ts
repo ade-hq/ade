@@ -83,6 +83,21 @@ export function rowNote(
     : null;
 }
 
+/**
+ * The refusal for a share or a ceiling on an account whose limits cannot be asked, with what the
+ * person can do (accounts.md 6.4).
+ */
+export function refusedUnasked(
+  code: string,
+  details: Record<string, unknown>,
+): string | undefined {
+  if (code !== "account_unusable" || details.unaskable !== true)
+    return undefined;
+  const words = strings.accounts.unasked;
+  if (details.reason === "share_unknown") return words.share;
+  return details.reason === "ceiling_unknown" ? words.ceiling : undefined;
+}
+
 /** The line of a refusal about a ceiling that nothing can check; else undefined. */
 export function refusedCeiling(
   code: string,

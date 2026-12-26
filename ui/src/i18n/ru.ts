@@ -2059,6 +2059,7 @@ export const ru: typeof en = {
         start_unconfirmed: "Запуск агента не подтверждён",
         resumed_idle: "Сессия возобновлена, напишите агенту",
         limit_reset: "Лимит сброшен, напишите агенту",
+        try_failed: "попытка после сброса лимита не удалась, запустите агента",
       },
       limits: "Лимиты агента",
       limitsLoading: "Определяем аккаунт…",
@@ -2617,6 +2618,8 @@ export const ru: typeof en = {
     resumedIdle: (role: string) =>
       `${role}: сессия возобновлена, напишите агенту`,
     limitReset: (role: string) => `${role}: лимит сброшен, напишите агенту`,
+    tryFailed: (role: string) =>
+      `${role}: попытка не удалась, запустите агента`,
     idleUnread: (role: string, count: number) =>
       `${role}: не прочитано писем: ${numbers.format(count)}. Напишите агенту, чтобы он продолжил`,
     /** Why adehq did not restart the agent by itself (docs/contracts/recovery.md). */
@@ -3064,6 +3067,7 @@ export const ru: typeof en = {
       noAccountGoesOn: (time: string | null) =>
         `нет свободного аккаунта, ${appName} попробует снова${time ? ` после ${time}` : ""}`,
       waitOver: "пауза закончилась, запустите агента снова",
+      tryFailed: "попытка после сброса лимита не удалась, запустите агента",
       /** The bounds that a person set; what follows stands behind one. */
       ceiling: "достигнут потолок подписки",
       share: "проект исчерпал свой предел на аккаунте",
@@ -4646,6 +4650,7 @@ export const ru: typeof en = {
         start_unconfirmed: "запуск не подтверждён",
         resumed_idle: "сессия возобновлена, нужно сообщение",
         limit_reset: "лимит сброшен, нужно сообщение",
+        try_failed: "попытка не удалась, запустите агента",
         unread: "есть непрочитанные письма",
       },
     },
@@ -6753,6 +6758,10 @@ export const ru: typeof en = {
       failed: "Не удалось подготовить изменение.",
     },
     /** ADE-730: Qwen Code and OpenCode subscriptions, whose use is never measured. */
+    unasked: {
+      share: `Для этого аккаунта задана доля, а его лимиты ${appName} узнать не может. Снимите долю в плане проекта или выберите другой аккаунт.`,
+      ceiling: `Для этого аккаунта задан предел, а его лимиты ${appName} узнать не может. Снимите предел в настройках аккаунта или выберите другой аккаунт.`,
+    },
     unmeasured: {
       note: (client: string) =>
         `${appName} не может измерить расход подписки ${client}, поэтому потолка здесь нет.`,
@@ -7857,6 +7866,8 @@ export const ru: typeof en = {
         `Ждёт${reason.startsWith("пока ") ? "," : ""} ${reason}`,
       /** `waiting.sign_in` with the name of the account. */
       waitingSignIn: (account: string) => `входа в аккаунт «${account}»`,
+      /** The one try by time failed: nothing is waited for. */
+      tryFailed: "попытка не удалась, запустите агента",
       /** In place of a stopped agent's state (ADE-750). */
       comesBack: {
         starting: "adehq запускает агента снова",

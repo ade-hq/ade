@@ -22,6 +22,7 @@ const titles: Record<
   resumed_idle: strings.waiting.resumedIdle,
   limit_reset: strings.waiting.limitReset,
   unread: strings.waiting.idleUnread,
+  try_failed: strings.waiting.tryFailed,
 };
 
 /** Why adehq did not restart the agent by itself after its limit had reset. */

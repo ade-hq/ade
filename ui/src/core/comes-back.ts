@@ -28,6 +28,8 @@ const personActs = new Set([
   "invalid_pick_policy",
   "session_open",
   "sign_in",
+  // The one try by time failed, so only the person starts the agent.
+  "try_failed",
 ]);
 
 let accountLabel: (id: string) => string | undefined = () => undefined;
@@ -126,6 +128,8 @@ export function comesBack(
 /** «Ждёт сброса лимита», in the words of the role's «Восстановление». */
 function waitsFor(reason: string, account?: string): string | undefined {
   const words = strings.control.recovery;
+  // Nothing is waited for: the words say what the person does.
+  if (reason === "try_failed") return words.tryFailed;
   const known = account ? words.waitingSignIn(account) : words.waiting[reason];
   return known ? words.waitingFor(known) : undefined;
 }

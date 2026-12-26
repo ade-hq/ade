@@ -21,6 +21,9 @@ pub(crate) enum Asks {
     StartUnconfirmed,
     ResumedIdle,
     LimitReset,
+    /// The one try after a reset failed. Only a tab that does not run waits with it, so no notice is
+    /// raised: the list of what waits has the same words.
+    TryFailed,
     /// A role or a session does not read what happened to its tasks (tasks.md 3.6).
     Unread,
     /// An idle agent has a letter that nothing wakes it for (waiting.md 2, `unread`).
@@ -41,6 +44,7 @@ impl From<WaitReason> for Asks {
             WaitReason::ResumedIdle => Self::ResumedIdle,
             WaitReason::LimitReset => Self::LimitReset,
             WaitReason::Unread => Self::IdleUnread,
+            WaitReason::TryFailed => Self::TryFailed,
         }
     }
 }
@@ -129,6 +133,12 @@ impl Asks {
                 "Лимит сброшен, но агент не продолжил: напишите ему",
                 "Открыть в «Обзоре»",
             ),
+            (Self::TryFailed, Language::English) => {
+                ("The try failed, start the agent", "Open in Overview")
+            }
+            (Self::TryFailed, Language::Russian) => {
+                ("Попытка не удалась, запустите агента", "Открыть в «Обзоре»")
+            }
             (Self::Unread, Language::English) => (
                 "Does not read messages about its tasks: see what holds it",
                 "Open in Overview",
@@ -165,6 +175,7 @@ impl Asks {
             Self::StartUnconfirmed => "notifications.owner_start_unconfirmed",
             Self::ResumedIdle => "notifications.owner_resumed_idle",
             Self::LimitReset => "notifications.owner_limit_reset",
+            Self::TryFailed => "notifications.owner_try_failed",
             Self::Unread => "notifications.owner_unread",
             Self::IdleUnread => "notifications.owner_idle_unread",
             Self::TurnEnded => "notifications.turn_ended",

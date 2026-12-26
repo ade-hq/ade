@@ -12,12 +12,12 @@ use crate::{
     ipc::error,
     pick::Hold,
     store::{AccountRecord, Store, StoreError},
-    supervisor::{Service, now, timestamp},
+    supervisor::{Service, duty, now, timestamp},
     wire::{
         accounts::{
             Account, AccountClient, AccountGateStop, AccountKind, AccountLimitGate,
-            AccountLimitReading, AccountLimitWindow, AccountProjectShare, LimitGateState,
-            LimitVerdict, parse_limit_timestamp,
+            AccountLimitReading, AccountLimitWindow, AccountPlanGate, AccountProjectShare,
+            LimitGateState, LimitVerdict, parse_limit_timestamp,
         },
         common::{Error, ErrorCode},
         projects::ProjectOrigin,
@@ -39,6 +39,15 @@ pub(crate) struct Check {
 
 /// Nothing says whether the vendor has room.
 pub(crate) const VENDOR_UNKNOWN: &str = "vendor_limit_unknown";
+
+/// How a start passes the gates (accounts.md 4.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Gates {
+    Skipped,
+    Strict,
+    /// Somebody asked for this start (`asked_checks`).
+    Asked,
+}
 
 impl Check {
     /// The refusal reason of a gate that is reached or unknown (accounts.md 6.4).
@@ -520,6 +529,113 @@ pub(crate) fn start_refusal(
         .find_map(|check| check.refusal(&row.account.id)))
 }
 
+/// Stands in a pick's view for the vendor gate that holds nothing: nobody can ask the account, and
+/// somebody asked for the start. No gate of the core has no limit here.
+pub(crate) fn waived() -> AccountPlanGate {
+    AccountPlanGate {
+        kind: GateKind::VendorLimit,
+        limit_percent: None,
+        gate: gate(LimitGateState::None),
+        vendor_percent: None,
+    }
+}
+
+pub(crate) fn is_waived(item: &AccountPlanGate) -> bool {
+    item.kind == GateKind::VendorLimit && item.limit_percent.is_none()
+}
+
+/// The gates of a start that somebody asked for. Nobody can ask some accounts for their limits
+/// (`duty::cannot_be_asked`): there the vendor's unknown limit holds no such start, a window known
+/// as used up holds until its reset, and the record is judged as `judged` gives it. A share, a
+/// ceiling and a maximum hold as ever. Any other account is judged by `checks`.
+pub(crate) fn asked_checks(
+    limits: &super::limits::Policy,
+    store: &Store,
+    row: &AccountRecord,
+    project: Option<&str>,
+    at: i64,
+    fresh_ms: i64,
+) -> std::result::Result<Vec<Check>, StoreError> {
+    if !duty::cannot_be_asked(row) {
+        return checks(store, row, project, at, fresh_ms);
+    }
+    let judged = judged(limits, row, at);
+    let held = used_up(&judged, at);
+    let mut found = checks(store, &judged, project, at, fresh_ms)?;
+    found.retain_mut(|check| {
+        if check.kind != GateKind::VendorLimit || check.gate.state != LimitGateState::Unknown {
+            return true;
+        }
+        let Some(held) = &held else {
+            return false;
+        };
+        check.gate = held.clone();
+        true
+    });
+    Ok(found)
+}
+
+/// The record as a start that somebody asked for judges an account that nobody can ask: what was
+/// last known of it counts at any age, since no question would give a newer number, and a window
+/// that has ended is empty (`duty::as_after_reset`). Never stored.
+pub(crate) fn judged(
+    limits: &super::limits::Policy,
+    row: &AccountRecord,
+    at: i64,
+) -> AccountRecord {
+    duty::as_after_reset(limits, row, at)
+}
+
+/// The vendor gate of a record with a window that is known as used up and has not reset. It names
+/// no end when a window of those names none.
+pub(crate) fn used_up(row: &AccountRecord, at: i64) -> Option<AccountLimitGate> {
+    let windows = row.account.limits.as_ref()?.windows.iter();
+    let end =
+        |window: &AccountLimitWindow| window.resets_at.as_deref().and_then(parse_limit_timestamp);
+    let full = |window: &&AccountLimitWindow| {
+        let used = window.used_percent.as_ref().and_then(Number::as_f64);
+        (window.reached || used.is_some_and(|used| used >= 100.0))
+            && end(window).is_none_or(|end| end > at)
+    };
+    let full: Vec<_> = windows.filter(full).collect();
+    let last = full.iter().max_by_key(|window| end(window))?;
+    let named = full.iter().all(|window| end(window).is_some());
+    Some(AccountLimitGate {
+        state: LimitGateState::At,
+        percent: Some(100),
+        window: Some(last.name.clone()),
+        resets_at: end(last).filter(|_| named).map(timestamp),
+    })
+}
+
+/// `start_refusal` for a start that somebody asked for.
+pub(crate) fn asked_refusal(
+    limits: &super::limits::Policy,
+    store: &Store,
+    row: &AccountRecord,
+    project: Option<&str>,
+    at: i64,
+    fresh_ms: i64,
+) -> std::result::Result<Option<Error<ErrorCode>>, StoreError> {
+    Ok(asked_checks(limits, store, row, project, at, fresh_ms)?
+        .into_iter()
+        .find_map(|check| check.refusal(&row.account.id))
+        .map(|refusal| says_unaskable(row, refusal)))
+}
+
+/// A refusal for a share or a ceiling that cannot be checked says so where the account can never
+/// be asked: the window then says what the person can do (accounts.md 6.4).
+fn says_unaskable(row: &AccountRecord, mut refusal: Error<ErrorCode>) -> Error<ErrorCode> {
+    let reason = refusal
+        .details
+        .get("reason")
+        .and_then(|reason| reason.as_str());
+    if matches!(reason, Some("share_unknown" | "ceiling_unknown")) && duty::cannot_be_asked(row) {
+        refusal.details.insert("unaskable".into(), json!(true));
+    }
+    refusal
+}
+
 /// The same for a role that goes on after a restart by numbers of an unknown time. They say that
 /// the vendor has room, and they settle no bound that the owner set.
 pub(crate) fn undated_refusal(
@@ -584,20 +700,34 @@ pub(crate) fn start_blockers(
 impl Service {
     /// Refuse a start on an account whose ceiling or project share is reached
     /// or unknown, after one fresh read for an unknown gate (accounts.md 4.4).
-    pub(crate) fn check_start_gates(&self, id: &str, project: Option<&str>) -> Result<()> {
+    pub(crate) fn check_start_gates(
+        &self,
+        id: &str,
+        project: Option<&str>,
+        gates: Gates,
+    ) -> Result<()> {
         let handle = self.store_handle().ok_or_else(crate::ipc::internal)?;
         let mut first = true;
         loop {
             let refusal = {
                 let store = handle.lock().expect("store poisoned");
                 let row = get(&store, id)?;
-                let checks = checks(&store, &row, project, now(), self.accounts.limits.fresh_ms)
-                    .map_err(store_error)?;
+                let (limits, at) = (&self.accounts.limits, now());
+                let checks = if gates == Gates::Asked {
+                    asked_checks(limits, &store, &row, project, at, limits.fresh_ms)
+                } else {
+                    checks(&store, &row, project, at, limits.fresh_ms)
+                }
+                .map_err(store_error)?;
                 let Some(check) = checks.into_iter().find(|check| check.reason().is_some()) else {
                     return Ok(());
                 };
                 if first && check.gate.state == LimitGateState::Unknown {
                     None
+                } else if gates == Gates::Asked {
+                    check
+                        .refusal(id)
+                        .map(|refusal| says_unaskable(&row, refusal))
                 } else {
                     check.refusal(id)
                 }
