@@ -40,8 +40,11 @@ change(menu,
       ) return;
       if (`);
 change(menu,
-  '        const next = event.relatedTarget;\n        if (open() && next instanceof Node && root && !root.contains(next))',
-  `        const next = event.relatedTarget;
+  `      onFocusOut={(event) => {
+        const next = event.relatedTarget;
+        if (open() && next instanceof Node && root && !root.contains(next))`,
+  `      onFocusOut={(event) => {
+        const next = event.relatedTarget;
         if (
           props.class === "role-details" &&
           next instanceof Element &&
