@@ -57,6 +57,8 @@ type Fixture = {
   /** The question the core has open, and every answer it was sent. */
   question: Common_AgentQuestion | null;
   answers: { id: string; choice: string }[];
+  /** The agent is being stopped, and no answer reaches it. */
+  stopping?: boolean;
 };
 
 function bridge(
@@ -308,6 +310,22 @@ function bridge(
             if (!setup.answers) break;
             const { id, choice } = frame.args;
             fixture.answers.push({ id: id!, choice: choice! });
+            if (fixture.stopping) {
+              send({
+                t: "res",
+                id: frame.id,
+                ev,
+                ok: false,
+                error: {
+                  code: "timeout",
+                  message: "The agent is still being stopped",
+                  retryable: true,
+                  admitted: false,
+                  details: { what: "stop", after_ms: 15_000 },
+                },
+              });
+              return null;
+            }
             if (fixture.question?.id !== id) {
               send({
                 t: "res",
@@ -1097,4 +1115,60 @@ test.describe("the keys under a question on a phone", () => {
       ]);
     },
   );
+
+  // ADE-918: the question ends with the agent's run, so the words send nobody back to the button.
+  test("an answer to an agent that is being stopped says when to answer", async ({
+    page,
+  }) => {
+    const asked: Common_AgentQuestion = {
+      id: "permission:1:stopped",
+      kind: "permission",
+      tool: "read",
+      text: ".env",
+      cut: false,
+      others: 0,
+      choices: [{ id: "once" }, { id: "reject" }],
+    };
+    const waits: Common_Terminal = {
+      ...role,
+      size: { cols: 38, rows: 33 },
+      agent: {
+        ...role.agent!,
+        client: "open_code2",
+        state: "waiting_approval",
+      },
+      waits: { id: asked.id, reason: asked.kind, since: ago(1) },
+    };
+    await addCoreBridge(page, bridge, {
+      project: teamProject,
+      terminals: [waits],
+      created: claude,
+      roles,
+      accounts,
+      epoch,
+      output: "\x1b[?25l┃ △ Permission required",
+      answers: true,
+    });
+    await page.goto(`/?project=${teamProject.id}&tab=terminals`);
+    await shown(page, waits);
+    await page.evaluate((question) => {
+      const fixture = (window as unknown as { ADE_FOCUS_FIXTURE: Fixture })
+        .ADE_FOCUS_FIXTURE;
+      fixture.question = question;
+      fixture.stopping = true;
+    }, asked);
+    // The page reads the question with the next update of the tab.
+    await publish(page, {
+      ...waits,
+      waits: { ...waits.waits!, since: ago(2) },
+    });
+    const strip = page.locator(".terminal-answer");
+    await expect(strip).toBeVisible();
+    // A press right after the question came would not count.
+    await page.waitForTimeout(600);
+    await strip.getByRole("button", { name: "Разрешить один раз" }).tap();
+    await expect(strip.getByRole("alert")).toHaveText(
+      "Агент останавливается и ваш ответ не получил. Ответьте, когда он снова запустится.",
+    );
+  });
 });
