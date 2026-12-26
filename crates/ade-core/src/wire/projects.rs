@@ -44,8 +44,8 @@ pub struct PrepareBranchArgs {
     pub remote: Option<String>,
 }
 
-#[derive(Serialize)]
-pub(crate) struct BranchRow {
+#[derive(Serialize, Deserialize)]
+pub struct BranchRow {
     pub name: String,
     pub remote: Option<String>,
     pub last_commit_at: Option<i64>,
@@ -54,8 +54,8 @@ pub(crate) struct BranchRow {
     pub gone: bool,
 }
 
-#[derive(Serialize)]
-pub(crate) struct BranchRemote {
+#[derive(Serialize, Deserialize)]
+pub struct BranchRemote {
     pub name: String,
     pub asked_at: Option<i64>,
     pub answered: Option<bool>,
@@ -63,17 +63,17 @@ pub(crate) struct BranchRemote {
     pub cut: bool,
 }
 
-#[derive(Serialize)]
-pub(crate) struct BranchesResult {
+#[derive(Serialize, Deserialize)]
+pub struct BranchesResult {
     pub revision: u64,
     pub branches: Vec<BranchRow>,
     pub remotes: Vec<BranchRemote>,
     pub cut: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum BranchFailure {
+pub enum BranchFailure {
     Timeout,
     Offline,
     SignInRequired,
@@ -81,9 +81,9 @@ pub(crate) enum BranchFailure {
     Failed,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(untagged)]
-pub(crate) enum PrepareBranchResult {
+pub enum PrepareBranchResult {
     Ready { r#ref: String },
     Refused { reason: BranchFailure },
 }
