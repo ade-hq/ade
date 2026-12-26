@@ -87,11 +87,10 @@ pub(crate) struct TurnAfterLimit {
 
 impl TurnAfterLimit {
     /// Claude Code names the prompt in every hook of a turn since 2.1.196, and adehq hooks no older
-    /// one (`MIN_VERSION`). A report that was too long for the forwarder comes as its name alone, and
-    /// it counts for this turn.
-    fn may_be(&self, prompt: Option<&str>) -> bool {
-        let both = self.prompt.as_deref().zip(prompt);
-        both.is_none_or(|(own, other)| own == other)
+    /// one (`MIN_VERSION`). A report that was too long for the forwarder comes as its name alone. It
+    /// can be of the turn before or of a subagent, so it says nothing of this turn.
+    fn is_named(&self, prompt: Option<&str>) -> bool {
+        prompt.is_some() && self.prompt.as_deref() == prompt
     }
 }
 
@@ -101,9 +100,9 @@ impl Generation {
     /// the limit left behind can still report a tool, and its `Stop` can come late, before the next
     /// prompt or after it. So an answer counts only for the turn that this prompt began, and only from
     /// the session's own agent: the client names the prompt it is processing, which may be the new one
-    /// for a tool of an agent that the old turn started. A lost prompt or a turn that opens with a long
-    /// subagent so keeps the limit for longer, which is the lesser harm: the other way an agent at its
-    /// limit would be brought back.
+    /// for a tool of an agent that the old turn started. A prompt that was lost or came without its id,
+    /// an answer that did, or a turn that opens with a long subagent so keeps the limit for longer,
+    /// which is the lesser harm: the other way an agent at its limit would be brought back.
     pub(super) fn answered_after_limit(&mut self, report: &ReportArgs, at: i64) {
         use AdapterState::{Running, WaitingApproval};
         let said = |name: &str| report.payload.get(name).and_then(Value::as_str);
@@ -119,7 +118,7 @@ impl Generation {
             }
             return;
         }
-        if !(self.turn_after_limit.as_ref()).is_some_and(|turn| turn.may_be(prompt)) {
+        if !(self.turn_after_limit.as_ref()).is_some_and(|turn| turn.is_named(prompt)) {
             return;
         }
         match event {
