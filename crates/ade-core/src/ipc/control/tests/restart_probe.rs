@@ -12,7 +12,7 @@ struct Phase {
     name: &'static str,
     began: Instant,
     trace_from: usize,
-    marks: Vec<(&'static str, u128)>,
+    marks: Vec<(String, u128)>,
     launches: Vec<(u128, Uuid)>,
 }
 
@@ -62,11 +62,11 @@ pub(super) fn phase(core: &Core, name: &'static str) {
     }
 }
 
-pub(super) fn mark(core: &Core, name: &'static str) {
+pub(super) fn mark(core: &Core, name: &str) {
     if let Some(probe) = &core.restart_probe {
         let mut phase = probe.0.lock().unwrap();
         let elapsed = phase.began.elapsed().as_millis();
-        phase.marks.push((name, elapsed));
+        phase.marks.push((name.to_owned(), elapsed));
     }
 }
 
