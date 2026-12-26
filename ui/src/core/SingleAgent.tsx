@@ -298,6 +298,7 @@ export function SingleAgent(props: {
                   <RoleTabHeader
                     terminal={current()}
                     controls={props.controls}
+                    startRefused={Boolean(refusal())}
                     single
                     places={props.places}
                     onDialog={toDialog}
@@ -512,6 +513,7 @@ export function SavedSingleAgent(props: {
         role={props.role}
         open={props.open}
         launch={launch}
+        hold={press.hold}
       />
     </div>
   );

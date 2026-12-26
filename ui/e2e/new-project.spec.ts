@@ -1971,6 +1971,10 @@ for (const launch of ["default", "picked", "plan"] as const) {
       await choice.click();
       await card.getByRole("option", { name: "Запасной", exact: true }).click();
     }
+    if (launch !== "plan")
+      await expect(card.locator(".saved-role-start")).toContainText(
+        `Начнётся на «${launch === "picked" ? "Запасной" : account.label}»`,
+      );
     await card
       .getByRole("button", { name: "Запустить «Agent»", exact: true })
       .click();
@@ -1983,10 +1987,10 @@ for (const launch of ["default", "picked", "plan"] as const) {
       expect(started?.args).not.toHaveProperty("account_id");
     } else if (launch === "picked") {
       expect(started?.args.account_id).toBe(spare);
-      expect(started?.args).not.toHaveProperty("expect_account_id");
+      expect(started?.args.expect_account_id).toBe(spare);
     } else {
       expect(started?.args).not.toHaveProperty("account_id");
-      expect(started?.args).not.toHaveProperty("expect_account_id");
+      expect(started?.args.expect_account_id).toBe(account.id);
     }
   });
 }
@@ -2152,6 +2156,114 @@ test("@chromium a confirmed sign-out keeps the sign-in after its tab has ended",
   await expect(page.locator(".saved-role-start > button")).toHaveText("Войти");
   await expect(start).toHaveCount(0);
 });
+
+test(
+  "@chromium ADE-913 a saved role offers one action through sign-out and sign-in",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const { setup, start } = await createWaitingAccount(page, 1440);
+    const card = page.locator(".single-agent-card .saved-role-start");
+    const action = card.locator(":scope > button");
+    await card.evaluate((card) => {
+      const duplicates: string[][] = [];
+      const observer = new MutationObserver(() => {
+        const labels = Array.from(
+          card.querySelectorAll(":scope > button"),
+          (button) => button.textContent ?? "",
+        );
+        if (labels.length > 1) duplicates.push(labels);
+      });
+      observer.observe(card, { childList: true, subtree: true });
+      Reflect.set(window, "ADE_913_DUPLICATES", duplicates);
+    });
+    const onlyAction = async (label: string) => {
+      await expect(action).toHaveCount(1);
+      await expect(action).toHaveText(label);
+      expect(
+        await page.evaluate(() => Reflect.get(window, "ADE_913_DUPLICATES")),
+      ).toEqual([]);
+    };
+    await onlyAction("Войти");
+    await setup.getByRole("button", { name: "Войти", exact: true }).click();
+    const running = setup.getByText("Завершите вход в браузере.", {
+      exact: true,
+    });
+    await expect(running).toBeVisible();
+    await onlyAction("Войти");
+    await addFixtureAccount(page, {
+      ...account,
+      sign_in: { ...account.sign_in, state: "signed_out" },
+    });
+    await onlyAction("Войти");
+    await page.evaluate(() =>
+      (window as unknown as { ADE_END_SIGN_IN: () => void }).ADE_END_SIGN_IN(),
+    );
+    await expect(running).toHaveCount(0);
+    await onlyAction("Войти");
+    await addFixtureAccount(page);
+    await expect(start).toBeEnabled();
+    await onlyAction("Запустить");
+  },
+);
+
+for (const device of ["mouse", "touch"] as const) {
+  test(
+    `@chromium ADE-913 a ${device} press on Sign in does not Start when the account becomes ready`,
+    { tag: device === "mouse" ? "@nightly-webkit" : "@chromium" },
+    async ({ page }) => {
+      // Chromium also delivers a real click at the end of the CDP touch gesture.
+      const { setup, start } = await createWaitingAccount(page, 1440);
+      const action = page.locator(
+        ".single-agent-card .saved-role-start > button",
+      );
+      await expect(action).toHaveText("Войти");
+      await action.scrollIntoViewIfNeeded();
+      const point = await action.evaluate((button) => {
+        const card = button.closest(".saved-role-start")!;
+        const layout = getComputedStyle(card);
+        const control = getComputedStyle(button);
+        if (layout.display !== "grid" || control.visibility !== "visible")
+          throw new Error("The saved card action is not visible in its grid");
+        const { x, y, width, height } = button.getBoundingClientRect();
+        button.addEventListener(
+          "click",
+          () => Reflect.set(window, "ADE_913_SIGN_IN_CLICK", true),
+          { once: true },
+        );
+        return { x: Math.round(x + width / 2), y: Math.round(y + height / 2) };
+      });
+      const touch =
+        device === "touch"
+          ? await page.context().newCDPSession(page)
+          : undefined;
+      if (touch)
+        await touch.send("Input.dispatchTouchEvent", {
+          type: "touchStart",
+          touchPoints: [point],
+        });
+      else {
+        await page.mouse.move(point.x, point.y);
+        await page.mouse.down();
+      }
+      await addFixtureAccount(page);
+      await expect(setup).toHaveCount(0);
+      if (touch)
+        await touch.send("Input.dispatchTouchEvent", {
+          type: "touchEnd",
+          touchPoints: [],
+        });
+      else await page.mouse.up();
+      await expect
+        .poll(() =>
+          page.evaluate(() => Reflect.get(window, "ADE_913_SIGN_IN_CLICK")),
+        )
+        .toBe(true);
+      expect(await sent(page, "agent.start")).toEqual([]);
+      await expect(start).toBeEnabled();
+      expect(await sent(page, "agent.start")).toEqual([]);
+    },
+  );
+}
 
 test("@chromium an account nobody has checked starts as before", async ({
   page,
@@ -4659,3 +4771,28 @@ test("@chromium a team's PM and an added role take OpenCode 2 without an account
   ).toBeVisible();
   expect(await sent(page, "agent.start")).toHaveLength(0);
 });
+
+test(
+  "ADE-913 releasing Space from Sign in cannot start the agent after the account becomes ready",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const { setup, start } = await createWaitingAccount(page, 1440);
+    await setup.getByRole("button", { name: "Закрыть", exact: true }).click();
+    const signIn = page
+      .locator(".single-agent-card .saved-role-start")
+      .getByRole("button", { name: "Войти", exact: true });
+    await signIn.focus();
+    await page.keyboard.down("Space");
+    await addFixtureAccount(page);
+    await expect(start).toBeEnabled();
+    await page.keyboard.up("Space");
+    expect(await sent(page, "agent.start")).toEqual([]);
+    await expect(start).toBeFocused();
+
+    await addFixtureAccount(page, {
+      ...account,
+      sign_in: { ...account.sign_in, state: "signed_out" },
+    });
+    await expect(signIn).toBeFocused();
+  },
+);

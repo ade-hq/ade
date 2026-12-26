@@ -373,6 +373,10 @@ function CoreTabRow(props: {
             controls={props.controls}
             sandbox={props.sandbox}
             startOnly
+            startRefused={Boolean(
+              props.controls.operationError() &&
+              props.controls.roleRefusal("agent.relaunch", agent().role_id),
+            )}
           />
         </div>
       </Show>

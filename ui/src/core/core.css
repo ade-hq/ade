@@ -1376,6 +1376,16 @@
   overflow-wrap: break-word;
 }
 
+.legacy-account-hint {
+  min-inline-size: 0;
+  overflow-wrap: break-word;
+}
+
+.role-launch-cost,
+.role-tab-menu .role-tab-action > .role-launch-cost {
+  color: var(--warn);
+}
+
 /* The longest line of this opening, unseen, holds the row's height, so the
    actions below never move while a reason comes and goes (B9). */
 .role-tab-menu .role-action-reason > span,

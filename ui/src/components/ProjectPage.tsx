@@ -530,6 +530,18 @@ export function ProjectPage(props: {
               )
             : null;
         }, 10000);
+        const start = article?.querySelector<HTMLButtonElement>(
+          `[data-role-key="${CSS.escape(role.key)}"] button[data-waiting-start="legacy-account"]`,
+        );
+        if (
+          start &&
+          !start.disabled &&
+          start.getAttribute("aria-disabled") !== "true" &&
+          isRendered(start)
+        ) {
+          start.click();
+          return;
+        }
         startWaitingRole(terminals, role, cancelFocus);
       });
     },

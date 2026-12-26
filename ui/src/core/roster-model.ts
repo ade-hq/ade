@@ -13,9 +13,16 @@ const teamClient = {
   antigravity: "antigravity",
 } as const;
 
+const ownServerPrefix = "ade-local/";
+
+export const isOwnServerModel = (model: string | null | undefined) =>
+  model?.startsWith(ownServerPrefix) ?? false;
+
 /** A person's own server's model goes by its own name; the provider before it is ade's. */
 export const plainModel = (model: string | null | undefined) =>
-  model?.replace(/^ade-local\//, "");
+  model?.startsWith(ownServerPrefix)
+    ? model.slice(ownServerPrefix.length)
+    : (model ?? undefined);
 
 /** A role that waits for its first start on such a server has its model there alone. */
 export const roleModel = (

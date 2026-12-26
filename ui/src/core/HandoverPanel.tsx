@@ -57,6 +57,11 @@ import {
   unnamedReason,
   type LaunchPreview,
 } from "./launch-account";
+import {
+  createLegacyResolution,
+  describeResolution,
+  type ShownResolution,
+} from "./legacy-launch";
 import { ClientStays } from "./RoleControl";
 import {
   OWNER_NOTE_MAX,
@@ -90,6 +95,8 @@ export type HandoverSubmit = {
   pack: boolean;
   /** The chosen account cannot start: shown at once, and nothing is sent. */
   refusal?: unknown;
+  resolution?: ShownResolution;
+  accountLine?: string;
   /** «Остановить и применить сейчас» on a working agent: ask first. */
   interrupts: boolean;
 };
@@ -765,6 +772,39 @@ export function HandoverPanel(props: {
   const shownUnread = press.hold(() =>
     planMode() === "unknown" ? listed() || defaultAccount()?.id : undefined,
   );
+  const legacy = createLegacyResolution({
+    actions: props.controls.accounts,
+    request: () =>
+      !local() && !props.sandbox && planMode() === "none"
+        ? {
+            project_id: props.controls.projectId(),
+            role_id: agent().role_id,
+            client: client(),
+            account_id:
+              (fresh() ? account() : accountMoves() && account()) || undefined,
+          }
+        : undefined,
+    session: () => (fresh() ? "new" : "resume"),
+    current: props.currentAccount,
+    refusal: () =>
+      props.controls.handoverError(agent().role_id) ??
+      props.controls.roleRefusal("agent.relaunch", agent().role_id),
+    retry: props.controls.launchResolutionRetry,
+    version: () =>
+      props.controls.accounts()?.projectRevision(props.controls.projectId()),
+    order: () =>
+      !sameClient() && !account()
+        ? { resolution: targetOf.resolution(client()) }
+        : undefined,
+  });
+  const shownLegacy = press.hold(legacy.shown);
+  const legacyWords = () =>
+    describeResolution(
+      shownLegacy()?.resolution,
+      fresh() ? "new" : "resume",
+      model().trim(),
+    );
+  const accountHintId = createUniqueId();
   const send = () => {
     if (submitWhy()) return;
     // A pause that came during the press is drawn after it.
@@ -790,6 +830,10 @@ export function HandoverPanel(props: {
     const shown = shownLaunch();
     const next = shown?.next?.account_id;
     const unread = shownUnread();
+    const resolution = shownLegacy();
+    const expectation = resolution
+      ? { expect_account_id: resolution.resolution.binding.account_id }
+      : {};
     const planAccount = picked()
       ? { account_id: picked() }
       : picked() === "" && planned()
@@ -820,6 +864,7 @@ export function HandoverPanel(props: {
                 : {}),
             ...choice,
             ...wait,
+            ...expectation,
             handover: {
               note: noteRequested() ? "request" : "skip",
               ...(owner ? { owner_note: owner } : {}),
@@ -835,11 +880,14 @@ export function HandoverPanel(props: {
                 : {}),
             ...choice,
             ...wait,
+            ...expectation,
           };
     props.onSubmit({
       args,
       pack: fresh(),
       interrupts: running() && chosenWhen() === "now",
+      resolution,
+      accountLine: legacyWords()?.line,
       refusal:
         !local() && picked() === undefined
           ? refusedBeforePress(launch.preview(), agent().role_id)
@@ -1272,12 +1320,29 @@ export function HandoverPanel(props: {
         </section>
       </div>
       {props.refusal}
+      <Show when={legacyWords()}>
+        {(words) => (
+          <div class="legacy-account-hint" id={accountHintId}>
+            <p class="muted">{words().line}</p>
+            <Show when={words().cost}>
+              {(cost) => <p class="role-launch-cost">{cost()}</p>}
+            </Show>
+          </div>
+        )}
+      </Show>
       <div class="core-form-actions handover-actions">
         <button
           type="submit"
           class={props.planOffered ? "quiet" : "primary"}
           disabled={Boolean(submitWhy())}
-          aria-describedby={submitLine() ? ids.submitWhy : undefined}
+          aria-describedby={
+            [
+              !submitWhy() && legacyWords() ? accountHintId : undefined,
+              submitLine() ? ids.submitWhy : undefined,
+            ]
+              .filter(Boolean)
+              .join(" ") || undefined
+          }
         >
           {text.submit}
         </button>

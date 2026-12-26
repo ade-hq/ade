@@ -689,6 +689,8 @@ export type ControlSetup = {
     | "no_account"
     | { held: string; account: string }
   )[];
+  /** Hold relaunch requests until the case lets the core answer. */
+  holdRelaunch?: true;
   /** The files of the role's pack: the core answers `agent.handover_pack`. */
   handoverFiles?: Common_AdapterHandoverFile[];
   /** The turn a tab in «Писать в диалоге» shows; `null` for none. */
@@ -743,6 +745,8 @@ export type ControlSetup = {
     move: Common_AccountMove;
     preview: Result<"account.plan.preview">;
   };
+  /** An in-progress move, with a record of the account reads around it. */
+  accountMove?: Common_AccountMove;
 };
 
 type PaletteSearchEntry = {
@@ -902,6 +906,15 @@ function controlBridge(setup: BridgeSetup) {
   // While true the window's reconnects fail.
   let offline = false;
   const requests: { op: string; args: unknown }[] = [];
+  const heldRelaunches: (() => void)[] = [];
+  if (setup.holdRelaunch)
+    Object.assign(window, {
+      ADE_RELEASE_RELAUNCH: (release: boolean) => {
+        const count = heldRelaunches.length;
+        if (release) heldRelaunches.shift()?.();
+        return count;
+      },
+    });
   // Apart from `requests`: a page asks it on its own, and cases count those.
   const planQuestions: Record<string, unknown>[] = [];
   let detections = 0;
@@ -1597,6 +1610,16 @@ function controlBridge(setup: BridgeSetup) {
       return refuse(id, "permission_denied", { op, reason: "owner_only" });
     const listed = answerWaiting(id, op, args);
     if (listed) return listed();
+    if (
+      setup.accountMove &&
+      [
+        "account.list",
+        "account.plan.get",
+        "account.project.get",
+        "account.move.get",
+      ].includes(op)
+    )
+      requests.push({ op, args });
     switch (op) {
       case "core.status":
         return reply(id, { ...status, limits, control });
@@ -1621,6 +1644,16 @@ function controlBridge(setup: BridgeSetup) {
         return reply(id, { worktrees: mainFolders(args.project_id) });
       case "account.list":
         return reply(id, { accounts: setup.accounts });
+      case "account.move.preview":
+        if (!setup.accountMove) break;
+        return reply(id, { billing_route_verified: true });
+      case "account.move":
+        if (args.terminal_id !== setup.accountMove?.terminal_id) break;
+        requests.push({ op, args });
+        return reply(id, { move: setup.accountMove });
+      case "account.move.get":
+        if (args.move_id !== setup.accountMove?.move_id) break;
+        return reply(id, { move: setup.accountMove });
       case "agent.local_models":
         if (!setup.localModels) break;
         // The server is still being asked.
@@ -2185,6 +2218,14 @@ function controlBridge(setup: BridgeSetup) {
                   },
                 ],
               });
+            if (
+              setup.holdRelaunch &&
+              frame.t === "req" &&
+              frame.op === "agent.relaunch"
+            ) {
+              heldRelaunches.push(() => answer(frame.id, frame.op, frame.args));
+              return null;
+            }
             if (frame.t === "req") answer(frame.id, frame.op, frame.args);
             return null;
           }
@@ -2224,6 +2265,18 @@ export function controlPaletteSearch(page: Page, release = false) {
       (
         window as unknown as { ADE_CONTROL_PALETTE_SEARCH: PaletteSearchProbe }
       ).ADE_CONTROL_PALETTE_SEARCH(release),
+    release,
+  );
+}
+
+export function heldRelaunches(page: Page, release = false) {
+  return page.evaluate(
+    (shouldRelease) =>
+      (
+        window as unknown as {
+          ADE_RELEASE_RELAUNCH: (release: boolean) => number;
+        }
+      ).ADE_RELEASE_RELAUNCH(shouldRelease),
     release,
   );
 }

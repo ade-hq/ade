@@ -1019,6 +1019,9 @@ export const ru: typeof en = {
       planPicksAll: "Программу, модель и аккаунт выберет план",
       planPicksAccount: "Аккаунт выберет план",
       newPair: (pair: string) => `Программа и модель: ${pair}.`,
+      paidStart: "Аккаунт платный: работа тратит деньги.",
+      maybePaidStart: "Аккаунт может быть платным.",
+      overageStart: "Сверх подписки возможна доплата.",
       /** In a replacement the person picks the client. */
       planModel: (model: string) => `Модель выберет план: ${model}.`,
       newByPlan: (account: string) =>
@@ -1032,6 +1035,15 @@ export const ru: typeof en = {
         `Продолжится на «${account}»: на прежнем аккаунте нет места`,
       sameChosen: (account: string) =>
         `Продолжится на «${account}», этот аккаунт выбрали вы`,
+      roleAccount: "это аккаунт агента",
+      projectAccount: "это аккаунт проекта",
+      defaultAccount: "это аккаунт по умолчанию",
+      startsOn: (account: string, source: string) =>
+        `Начнётся на «${account}», ${source}`,
+      continuesOn: (account: string, source: string) =>
+        `Продолжится на «${account}», ${source}`,
+      resolvedChanged: (from: string, to: string) =>
+        `Аккаунт изменился: теперь «${to}» вместо «${from}». Нажмите ещё раз.`,
       sameNotCarried: (account: string, chosen: string) =>
         `Продолжится на «${account}»: этот разговор нельзя перенести на «${chosen}». Ваш выбор подействует в новой сессии.`,
       refused: (account: string, reason: string) =>
@@ -1718,6 +1730,7 @@ export const ru: typeof en = {
   },
   terminal: {
     changingRole: "Меняем сессию агента…",
+    startingRole: "Запускаем агента…",
     role: {
       title: "Агент",
       resume: "Продолжить",

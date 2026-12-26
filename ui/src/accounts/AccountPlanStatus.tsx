@@ -453,10 +453,13 @@ export function usePlanRead(input: PlanInput) {
 export function useRoleAccountPlan(input: {
   actions: () => AccountActions | null;
   terminal: () => Common_Terminal | undefined;
+  /** The project roster reads the mode once, without a role preview. */
+  projectId?: () => string | undefined;
   /** A refused press: the core knows more now than its last answer here says. */
   refusal: () => unknown;
 }) {
-  const projectId = () => input.terminal()?.project_id ?? undefined;
+  const projectId =
+    input.projectId ?? (() => input.terminal()?.project_id ?? undefined);
   const { mode, atLimit } = usePlanRead({
     actions: input.actions,
     projectId,

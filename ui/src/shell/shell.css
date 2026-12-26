@@ -1163,7 +1163,10 @@ article.project-page:has(> .project-head[data-compact]) {
     color: var(--text);
   }
 
-  button.primary:not(:disabled):hover {
+  button.primary:not(
+      :disabled,
+      :where(.roster-start [aria-disabled="true"])
+    ):hover {
     background: var(--accent-gradient);
     filter: brightness(1.1);
   }

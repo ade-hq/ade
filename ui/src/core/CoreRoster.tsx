@@ -12,6 +12,7 @@ import {
   onSettled,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { useRoleAccountPlan } from "../accounts/AccountPlanStatus";
 import { ClientName } from "../clients/ClientMark";
 import { HooksQuestion } from "../clients/HooksQuestion";
 import { createModelOptions, heldModelOptions } from "../clients/ModelPicker";
@@ -44,9 +45,17 @@ import {
   useRoleRecovery,
 } from "./RoleControl";
 import { comesBack } from "./comes-back";
-import { DeafMark, roleStateLabel, UnreadMail } from "./RoleTabHeader";
+import {
+  DeafMark,
+  ManagedLaunchNotice,
+  RoleTabHeader,
+  roleStateLabel,
+  UnreadMail,
+} from "./RoleTabHeader";
+import { useControlActions } from "./ApprovalRows";
 import { explainsLaunch, HookStatusChip } from "./HookStatusLine";
-import { createAnswerView, ErrorMessage, PressNote } from "./parts";
+import { createAnswerView, ErrorMessage, PressNote, Progress } from "./parts";
+import { moveErrorText } from "./moves";
 import { plainModel, roleModel, rosterModel } from "./roster-model";
 import { hasSet, onlyPm } from "./sent-role";
 import { StartError } from "./StartError";
@@ -115,9 +124,31 @@ export function createRoleAccount(
   return { bound, account };
 }
 
+function isStopped(terminal: Common_Terminal) {
+  return terminal.state === "exited" || terminal.state === "lost";
+}
+
+/** The row offers the tab's action only while the agent is down and needs a press. */
+function offersStart(
+  terminal: Common_Terminal,
+  recovery?: Common_RoleRecovery,
+) {
+  if (!isStopped(terminal)) return false;
+  const back = comesBack(terminal, recovery);
+  return back?.kind !== "waiting" && back?.kind !== "starting";
+}
+
+function rosterLaunch(controls: ProjectTerminalActions) {
+  const launch = controls.attemptedLaunch();
+  return launch?.op === "agent.relaunch" && launch.roster ? launch : undefined;
+}
+
 function RoleRow(props: {
   controls: ProjectTerminalActions;
   terminal: Common_Terminal;
+  open: boolean;
+  accountPlan: ReturnType<typeof useRoleAccountPlan>;
+  hold: Hold;
   sandbox?: true;
   onOpen: (terminalId: string) => void;
 }) {
@@ -135,19 +166,57 @@ function RoleRow(props: {
   );
   const recovery = useRoleRecovery(() => agent().role_id);
   const tone = () => rosterTone(props.terminal, recovery());
+  const showStart = createMemo(
+    () => props.open && offersStart(props.terminal, recovery()),
+  );
+  let openerButton: HTMLButtonElement | undefined;
+  let startBox: HTMLDivElement | undefined;
+  createEffect(
+    () =>
+      !showStart() && props.open && startBox?.contains(document.activeElement),
+    (wasInStart) => {
+      if (!wasInStart) return;
+      onSettled(() => {
+        if (props.open && document.activeElement === document.body)
+          openerButton?.focus({ preventScroll: true });
+      });
+    },
+  );
+  const controls = props.controls;
+  const requestedHere = () =>
+    props.open && rosterLaunch(controls)?.args.role_id === agent().role_id;
+  const running = () => requestedHere() && controls.action.running();
+  const refusal = props.hold(() =>
+    requestedHere() && controls.operationError()
+      ? controls.roleRefusal("agent.relaunch", agent().role_id)
+      : undefined,
+  );
+  const managed = () =>
+    requestedHere() && controls.managedLaunchFor(props.terminal, true);
+  const answer = createAnswerView(
+    () => refusal() ?? (managed() && controls.action.error()),
+    running,
+    { error: controls.action.error },
+  );
   const local = () => Boolean(props.controls.savedModel(agent().role_id).local);
   /** The account, or that the role runs on a person's own server. */
   const runsOn = () =>
     local()
       ? strings.terminal.single.local.source
       : (account() ?? text.noAccount);
-  return (
+  const opener = () => (
     <button
+      ref={(element) => (openerButton = element)}
       type="button"
       class="agent-row"
       data-opener={`roster:${props.terminal.id}`}
       data-state={agent().state}
-      aria-labelledby={nameId}
+      data-stopped={isStopped(props.terminal) ? "" : undefined}
+      data-roster-start={showStart() || running() ? "" : undefined}
+      aria-labelledby={showStart() ? undefined : nameId}
+      aria-label={
+        showStart() ? strings.control.role.openTabLabel(title()) : undefined
+      }
       aria-describedby={`${controlId} ${detailsId}${agent().model ? ` ${modelId}` : ""}`}
       onClick={() => props.onOpen(props.terminal.id)}
     >
@@ -222,6 +291,65 @@ function RoleRow(props: {
       </Show>
     </button>
   );
+  return (
+    <>
+      {opener()}
+      <Show when={showStart()}>
+        <div class="roster-start" ref={(element) => (startBox = element)}>
+          <RoleTabHeader
+            terminal={props.terminal}
+            controls={controls}
+            sandbox={props.sandbox}
+            accountPlan={props.accountPlan}
+            startOnly
+            rosterStart={text.roster.live.start(title())}
+            startRefused={Boolean(!managed() && refusal())}
+          />
+        </div>
+      </Show>
+      <Show when={managed() || running() || refusal()}>
+        <div
+          class="press-answer"
+          onClick={(event) => {
+            if (!managed()) answer.again(event);
+          }}
+        >
+          <ManagedLaunchNotice
+            controls={controls}
+            terminal={props.terminal}
+            roster
+            answer={answer}
+          />
+          <Show when={running() && !managed()}>
+            <Progress
+              action={controls.action}
+              what={strings.terminal[controls.activity()]}
+            />
+          </Show>
+          <Show when={!managed() && refusal()}>
+            {(error) => (
+              <StartError
+                controls={controls}
+                error={error()}
+                texts={moveErrorText}
+                attempted={rosterLaunch(controls)}
+                place={answer.place}
+                byPlan={(plan) => {
+                  const attempted = rosterLaunch(controls);
+                  if (attempted && requestedHere())
+                    controls.relaunch({ ...attempted.args, ...plan }, true);
+                }}
+                chooseAccount={(roleId) => {
+                  props.onOpen(props.terminal.id);
+                  controls.askAccount(roleId);
+                }}
+              />
+            )}
+          </Show>
+        </div>
+      </Show>
+    </>
+  );
 }
 
 function RosterLaunch(props: {
@@ -261,6 +389,7 @@ function WaitingRow(props: {
   controls: ProjectTerminalActions;
   role: Common_AdapterRole;
   launch: WaitingLaunch;
+  hold: Hold;
   onlyPm: boolean;
   /** It asks for an account before the first start. */
   asks: boolean;
@@ -268,6 +397,7 @@ function WaitingRow(props: {
   open: boolean;
 }) {
   const nameId = createUniqueId();
+  const launchAccountId = createUniqueId();
   const modelId = createUniqueId();
   const live = text.roster.live;
   const control = useRoleControl(() => props.role.id);
@@ -329,7 +459,11 @@ function WaitingRow(props: {
           </span>
           <span
             class="agent-row-account"
+            id={launchAccountId}
             data-paused={!props.asks && launch.wholeRow() ? "" : undefined}
+            data-launch-account={
+              !props.asks && launch.resolved() ? "" : undefined
+            }
             title={props.asks ? undefined : launch.line()}
           >
             {props.role.local
@@ -337,6 +471,9 @@ function WaitingRow(props: {
               : props.asks
                 ? live.accountAtLaunch
                 : launch.line()}
+            <Show when={!props.asks && launch.cost()}>
+              {(cost) => <small class="role-launch-cost">{cost()}</small>}
+            </Show>
           </span>
           <span class="agent-row-state">
             <span class="agent-state" data-tone="muted">
@@ -350,13 +487,14 @@ function WaitingRow(props: {
             <button
               type="button"
               class="ov-button"
-              data-waiting-start=""
+              data-waiting-start={launch.resolved() ? "legacy-account" : ""}
               disabled={props.controls.busy()}
               // The way to the role focuses this button once, maybe before the
               // name is in, and a disabled one takes no focus.
               aria-disabled={naming() ? "true" : undefined}
               aria-busy={naming() ? "true" : undefined}
               aria-label={live.start(title())}
+              aria-describedby={launch.resolved() ? launchAccountId : undefined}
               onClick={() => launch.start()}
             >
               {live.startShort}
@@ -383,6 +521,7 @@ function WaitingRow(props: {
             role={props.role}
             open={props.open}
             launch={launch}
+            hold={props.hold}
             onInUse={props.onInUse}
           />
         </Show>
@@ -634,6 +773,21 @@ export function CoreRoster(props: {
   const titleId = createUniqueId();
   const columns = text.roster.columns;
   const { terminals, waiting, failed, count } = props.roster;
+  const control = useControlActions();
+  const planProject = createMemo(() => {
+    if (!props.open || props.sandbox) return undefined;
+    return terminals().some((terminal) =>
+      offersStart(terminal, control()?.recovery(terminal.agent!.role_id)),
+    )
+      ? props.controls.projectId()
+      : undefined;
+  });
+  const startPlan = useRoleAccountPlan({
+    actions: props.controls.accounts,
+    projectId: planProject,
+    terminal: () => undefined,
+    refusal: () => undefined,
+  });
   const standalone = createMemo(() =>
     props.controls.terminals().flatMap((terminal) => {
       if (terminal.agent || terminal.state !== "running") return [];
@@ -643,8 +797,9 @@ export function CoreRoster(props: {
   );
   // A line that comes under one row moves the rows below it, so it waits for a press to end.
   const press = createPress();
-  /** The refused start is of a role that waits here: its row says why. */
-  const rowRefused = () =>
+  /** A row with its own start shows its operation below the button. */
+  const rowAnswers = () =>
+    Boolean(rosterLaunch(props.controls)) ||
     waiting().some((role) => props.controls.startRefusal(role.key));
   let addButton: HTMLButtonElement | undefined;
   let opener: { form: RoleForm; button: HTMLButtonElement } | undefined;
@@ -703,7 +858,7 @@ export function CoreRoster(props: {
                 ? props.roster.roles()
                 : undefined
             }
-            hideOperation={rowRefused()}
+            hideOperation={rowAnswers()}
             onClose={() => close(form)}
           />
         )}
@@ -745,6 +900,9 @@ export function CoreRoster(props: {
                   <RoleRow
                     controls={props.controls}
                     terminal={item()}
+                    open={props.open}
+                    accountPlan={startPlan}
+                    hold={press.hold}
                     sandbox={props.sandbox}
                     onOpen={props.onOpen}
                   />
@@ -796,6 +954,7 @@ export function CoreRoster(props: {
                       }
                       role={item()}
                       launch={launch}
+                      hold={press.hold}
                       asks={asks()}
                       onInUse={setInUse}
                       open={props.open}
