@@ -667,8 +667,15 @@ impl Manager {
                     refuse(&db, &role.id)?;
                     let terminal = role_terminal(&db, &role)?;
                     expect_generation(terminal.generation, Some(args.expect_generation))?;
-                    let press = // An account that the plan or an earlier choice gives to a handover passes as for a move.
-                    managed_plan::route::Press::relaunch(service, &db, receipt, args, Gates::Strict)?;
+                    // An account that the plan or an earlier choice gives to a handover passes as
+                    // for a move.
+                    let press = managed_plan::route::Press::relaunch(
+                        service,
+                        &db,
+                        receipt,
+                        args,
+                        Gates::Strict,
+                    )?;
                     let location = role_location(service, &db, &project, &role_cwd(&terminal))?;
                     let worktree = location.worktree.as_deref();
                     relaunch_sandbox(service, &db, receipt, &role, args, worktree)?;

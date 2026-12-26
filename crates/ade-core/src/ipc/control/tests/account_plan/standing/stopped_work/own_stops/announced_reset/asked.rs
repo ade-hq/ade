@@ -331,9 +331,16 @@ async fn a_handover_that_names_the_account_is_asked_for_and_one_by_the_plan_is_n
         let by_plan = json!({"role_id": started["role"]["id"], "expect_generation": 1,
             "session": "new", "by_plan": true, "wait_ms": 0,
             "handover": {"note": "skip", "confirm": false}});
+        let shown = json!({"project_id": pair.project, "role_id": started["role"]["id"],
+            "session": "new"});
+        let mut picker = directory_test_picker(&core).await;
+        let preview = picker.req("account.plan.preview", shown).await;
+        eprintln!("835H preview {preview}");
         let refused = owner
             .mutation("agent.relaunch", by_plan, Uuid::now_v7())
             .await;
+        eprintln!("835H by plan {refused}");
+        eprintln!("835H first {} second {}", pair.first.id, pair.second.id);
         assert_eq!(refused["ok"], false, "{refused}");
         let why = refused["error"].to_string();
         assert!(why.contains("vendor_limit_unknown"), "{refused}");
