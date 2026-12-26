@@ -1,0 +1,89 @@
+name: ADE probe 880
+
+# On the probe branch only, never merged. The same three cases with a clock that passes midnight UTC
+# between the file's load and the case, on the old line and on the new one.
+on:
+  push:
+    branches: ["DXVSI/probe-ade-880-**"]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: ${{ matrix.side }} line, ${{ matrix.engine }}
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [old, new]
+        engine: [chromium, webkit]
+        include:
+          - {side: old, sha: e5c94d9bbaa6d357885cc4f014a756d6860a39eb}
+          - {side: new, sha: cfbd6af048e80e69501367c258d568f0caf6a7a8}
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.sha }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Restore the Bun download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Build web assets
+        run: bun run build
+      - name: Pull pinned Playwright image
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Load the file before midnight and run the case after it
+        run: |
+          node -e '
+            const fs = require("fs");
+            const midnight = "Math.floor(Date.now() / 86_400_000) * 86_400_000";
+            function edit(path, after, from, to) {
+              const text = fs.readFileSync(path, "utf8");
+              const at = text.indexOf(from, text.indexOf(after));
+              if (text.indexOf(after) < 0 || at < 0) throw new Error(`no ${from} in ${path}`);
+              fs.writeFileSync(path, text.slice(0, at) + to + text.slice(at + from.length));
+            }
+            edit("ui/e2e/support/control-core.ts", "const minute", "const started = Date.now();",
+              `const started = ${midnight} - 60_000;`);
+            edit("ui/e2e/stop-reasons.spec.ts", "a stop behind a reset", "new Date(Date.now() + ",
+              `new Date(${midnight} + 60_000 + `);
+          '
+          git diff -U0 | grep '^[-+]'
+      - name: Run the three cases
+        timeout-minutes: 9
+        env:
+          SIDE: ${{ matrix.side }}
+          ENGINE: ${{ matrix.engine }}
+        run: |
+          set -u
+          bash scripts/browser-e2e.sh --project="$ENGINE" -g "a stop behind a reset says since" \
+            stop-reasons.spec.ts > run.txt 2>&1
+          status=$?
+          cat run.txt
+          passed=$(grep -aoE '^ +[0-9]+ passed' run.txt | grep -oE '[0-9]+' || echo 0)
+          failed=$(grep -aoE '^ +[0-9]+ failed' run.txt | grep -oE '[0-9]+' || echo 0)
+          one_day=$(grep -ac '"days": 1' run.txt || true)
+          echo "RESULT $(git rev-parse HEAD) $ENGINE: exit $status, $passed passed, $failed failed, $one_day lines with one day"
+          if [[ $SIDE == old ]]; then
+            [[ $failed == 3 && $passed == 0 && $one_day -ge 3 ]]
+          else
+            [[ $status == 0 && $passed == 3 && $failed == 0 ]]
+          fi
