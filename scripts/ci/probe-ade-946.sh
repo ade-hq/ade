@@ -12,6 +12,9 @@ others) browser ui/e2e/role-tab.spec.ts ui/e2e/known-at-once.spec.ts ui/e2e/who-
 usage-*) browser --fully-parallel --shard="${PART#usage-}/3" ui/e2e/usage.spec.ts ;;
 frames)
   cat scripts/ci/probe-frames.txt >> ui/e2e/account-choice.spec.ts
+  # The frames alone need limits that the core has counted.
+  sed -i 's/^  oldLimit?: number;/  oldLimit?: number;\n  limits?: import("../src\/ipc\/wire.generated").Common_AccountPlanLimits[];/; s/^      limits: \[\],$/      limits: scene.limits ?? [],/' ui/e2e/account-choice.spec.ts
+  grep -c "scene.limits" ui/e2e/account-choice.spec.ts
   browser --project=chromium --grep "frames946" ui/e2e/account-choice.spec.ts
   ;;
 esac

@@ -38,6 +38,43 @@ for (const size of sizes946) {
     await block.getByRole("button", { name: words.toChosen }).click();
     await shoot(page, info, "0-old-list-to-chosen");
   });
+  test(`frames946 words ${size.width}`, async ({ page }, info) => {
+    const reached = await open(page, {
+      plan: list([row(work), row(studio)], {
+        overflow: [
+          {
+            account_id: home.id,
+            client: home.client,
+            maximum: { window: "seven_day", max_percent: 80 },
+          },
+        ],
+      }),
+      limits: [
+        {
+          account_id: home.id,
+          gates: [
+            {
+              kind: "overflow_maximum",
+              limit_percent: 80,
+              gate: { state: "at", percent: 84, window: "seven_day", resets_at: later(30) },
+              vendor_percent: 84,
+            },
+          ],
+        },
+      ],
+      size,
+    });
+    const spare = reached.locator(`li[data-account="${home.id}"]`);
+    await expect(spare).toContainText(words.spareOver(80, later(30)));
+    await spare.evaluate((node) => node.scrollIntoView({ block: "center" }));
+    await shoot(page, info, "10-spare-over");
+  });
+  test(`frames946 leave ${size.width}`, async ({ page }, info) => {
+    const block = await open(page, { plan: list([row(work), row(key)]), working: [work, key], size });
+    await mode(block, words.all).check();
+    await expect(block).toContainText(words.movesAll(["Разработка"]));
+    await shoot(page, info, "11-leaves-all");
+  });
   test(`frames946 all ${size.width}`, async ({ page }, info) => {
     const block = await open(page, { plan: all, accounts: many, size });
     await top(block);

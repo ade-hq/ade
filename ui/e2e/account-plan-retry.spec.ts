@@ -581,7 +581,7 @@ test("@chromium @nightly-webkit ADE-944 a core refusal without localized words l
       },
     ]);
   await expect(plan.getByRole("alert")).toHaveText(
-    "The account plan is too large for the core to send.",
+    "The list of the project’s accounts is too long for adehq to show.",
   );
 });
 
@@ -612,7 +612,7 @@ test("@chromium @nightly-webkit ADE-944 a refused changed draft clears the previ
     "a refused edit must clear the earlier draft's preview",
   ).toHaveCount(0);
   await expect(plan.getByRole("alert")).toHaveText(
-    "The account plan is too large for the core to send.",
+    "The list of the project’s accounts is too long for adehq to show.",
   );
 });
 
@@ -665,7 +665,7 @@ test("@chromium @nightly-webkit ADE-944 a permanent plan refusal waits for manua
     window.ADE_PLAN_READ_PROBE.answer("response_too_large", undefined, false),
   );
   await expect(plan.getByRole("alert")).toHaveText(
-    "The account plan is too large for the core to send.",
+    "The list of the project’s accounts is too long for adehq to show.",
   );
   await page.clock.runFor(2_000);
   expect(
@@ -675,7 +675,7 @@ test("@chromium @nightly-webkit ADE-944 a permanent plan refusal waits for manua
     asks: 1,
     open: 0,
   });
-  await plan.getByRole("button", { name: "Reload plan" }).click();
+  await plan.getByRole("button", { name: "Load again" }).click();
   await expect.poll(() => counts(page)).toMatchObject({ asks: 2, open: 1 });
   await answer(page);
   await expect(

@@ -614,6 +614,9 @@ export function AccountPlanEditor(props: {
       ? words.moveHint
       : words.nowhere;
   };
+  /** Agents of an old list with two accounts move already, before there is a choice to save. */
+  const movesNow = () =>
+    saved()?.plan?.auto_move ?? (oldList().length > 1 && !!old()?.auto_move);
   const staysWithClient = () => {
     const clients = new Set(
       accountsOf(choice(), accounts()).map(({ client }) => client),
@@ -731,7 +734,7 @@ export function AccountPlanEditor(props: {
                     {oldList().length > 0
                       ? words.nowListed(
                           oldList().map((id) => accountById(id)!.label),
-                          old()?.auto_move ?? false,
+                          movesNow(),
                         )
                       : words.now}
                   </p>
@@ -798,6 +801,9 @@ export function AccountPlanEditor(props: {
                 <span class="settings-switch-text">
                   <span>{words.move}</span>
                   <span class="muted">{moveHint()}</span>
+                  <Show when={dirty() && choice().autoMove && !movesNow()}>
+                    <span class="muted">{words.moveUnsaved}</span>
+                  </Show>
                   <Show when={choice().autoMove && staysWithClient()}>
                     <span class="muted">{text.staysWithClient}</span>
                   </Show>

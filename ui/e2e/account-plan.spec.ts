@@ -235,14 +235,13 @@ function bridge(setup: Setup) {
               },
             })),
           }));
-          const asked =
-            eventSequence === 1 ? "held" : "held-after-account-update";
           document.addEventListener(
-            `release-${asked}`,
+            "release-edited-preview",
             () => result({ ...setup.preview, limits }),
             { once: true },
           );
-          document.documentElement.dataset.editedPreview = asked;
+          document.documentElement.dataset.editedPreview =
+            eventSequence === 1 ? "held" : "held-after-account-update";
           return;
         }
         const listed = args.plan ?? plan.plan;
@@ -759,21 +758,20 @@ test("An edited share keeps the previous preview rows in place until the reply",
   await page.evaluate(() => {
     document.dispatchEvent(new Event("update-preview-account"));
   });
+  await expect(rowOf(page, extra.id)).toContainText("Codex 4 updated");
+  // The page asks again only after this answer, which is out of date by now.
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event("release-edited-preview"));
+  });
   await expect(page.locator("html")).toHaveAttribute(
     "data-edited-preview",
     "held-after-account-update",
   );
-  // The answer to the question of before comes late and says nothing here.
-  await page.evaluate(async () => {
-    document.dispatchEvent(new Event("release-held"));
-    await new Promise(requestAnimationFrame);
-    await new Promise(requestAnimationFrame);
-  });
   expect(await placed()).toEqual(previous);
   await expect(row).not.toContainText(en.accounts.gate.shareUnknown(35));
 
   await page.evaluate(() => {
-    document.dispatchEvent(new Event("release-held-after-account-update"));
+    document.dispatchEvent(new Event("release-edited-preview"));
   });
   await expect(limit).toHaveText(en.accounts.gate.shareReached(35, null));
   expect(await placed()).toEqual(previous);

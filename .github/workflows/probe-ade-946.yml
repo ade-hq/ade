@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [unit, choice, plan, retry, usage-1, usage-2, usage-3, frames]
+        part: [unit, choice, plan, retry, frames]
     env:
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
