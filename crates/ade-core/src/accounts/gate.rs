@@ -824,10 +824,11 @@ impl Service {
             Payer::Token => gates == Gates::Pressed,
             Payer::Key | Payer::Untold => false,
         };
-        let full = |(verdict, _)| verdict == LimitVerdict::Full;
+        let full =
+            (self.undated_verdict(row)).is_some_and(|(verdict, _)| verdict == LimitVerdict::Full);
         Ok(pays
             && !row.account.is_metered()
-            && !self.undated_verdict(row).is_some_and(full)
+            && !full
             && !store.has_given_numbers(&row.account.id)?
             && !store.limit_told_by_an_agent(&row.account.id, at)?)
     }

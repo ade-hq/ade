@@ -1979,6 +1979,7 @@ impl Manager {
         }
         // Nobody pressed: the core restarts a role that stands after its limit has reset.
         let core = by_core(&receipt.request.principal);
+        let gates = Gates::of(&receipt.request.principal);
         let (project, prepare) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
@@ -2051,7 +2052,6 @@ impl Manager {
                     // Keep the caller's arguments so relaunchable can check the evidence again.
                     None
                 } else {
-                    let gates = Gates::of(&receipt.request.principal);
                     route::Press::relaunch(service, &store, receipt, args, gates)?
                 }
             } else {
@@ -2297,7 +2297,7 @@ impl Manager {
                 resume: resume.as_ref(),
                 gated: true,
                 gates_judged: false,
-                gates: Gates::of(&receipt.request.principal),
+                gates,
                 codex_rights: None,
             },
             None,
