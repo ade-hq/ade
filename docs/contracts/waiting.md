@@ -6,12 +6,13 @@ Questions by mail, proposals, approvals of role control, merges and CI are not s
 
 ## 1. The wait
 
-A role's tab has at most one wait: `Waits` `{id, reason, since, obstacle?}` (`wire/terminals.rs`). `agents/waits.rs` derives it at each read from the stored tab, its adapter binding, a refused move, a move that runs and the project's setting for automatic moves. It is stored nowhere.
+A role's tab has at most one wait: `Waits` `{id, reason, since, obstacle?, by_room?}` (`wire/terminals.rs`). `agents/waits.rs` derives it at each read from the stored tab, its adapter binding, a refused move, a move that runs and the project's setting for automatic moves. It is stored nowhere.
 
 - `id` stays while this one wait lasts, and no later wait of the tab has it. A notice carries it, and its row in Overview has the mark «Из уведомления» only while the tab's wait has this id. The agent's next request never inherits the mark, also when the row was already open as the notice was pressed. The row of a refused move compares its block's id.
 - `since` is when the state behind the wait began: the request, the start, the limit or the refused move. For `resumed_idle` it is when the core found that the role stands. For `start_unconfirmed` and `limit` it can be earlier than the wait itself, which begins only after the times in section 2.
 
 - `obstacle` comes only with `limit_reset` of a terminal: why adehq did not restart the agent by itself (recovery.md, a terminal: a restart). It can change or pass while the wait lasts. The tab is then published, `id` stays, and no second notice comes. A reader that does not know the value shows the wait without a reason.
+- `by_room` comes only with `limit_reset`, as `true`: no announced reset is over, the account's own answer showed room (recovery.md, room). A reader that does not know it says that the limit has reset.
 
 ## 2. The reasons
 
@@ -59,6 +60,8 @@ With `limit_reset` two rules join these. A limit in a managed dialogue does not 
 | Project card | «лимит сброшен, нужно сообщение» | "limit reset, needs a message" |
 | Single agent | «Лимит сброшен, напишите агенту» | "Limit reset, write to the agent" |
 | Notice | «Лимит сброшен, но агент не продолжил: напишите ему» | "The limit has reset, but the agent did not go on: write to it" |
+
+With `by_room` the Overview row reads «{role}: снова есть место, напишите агенту» / "{role}: room again, write to the agent", and the agent's state «Снова есть место» / "Room again". The other places keep the words above.
 
 `try_failed` is the one wait of a tab that does not run. A single agent, and a lead with nobody above it, have no one to get the letter, so the person reads it here without opening the agent. It is in the list and the number of what waits like any other wait of a tab, raises no notice, and comes only to a connection with the feature `try_failed_wait` (core-ipc.md 2.7).
 

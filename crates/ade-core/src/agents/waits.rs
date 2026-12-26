@@ -52,6 +52,8 @@ pub(crate) struct Asked {
     pub reset: Option<Reset>,
     /// Why the core did not restart it after that reset.
     pub obstacle: Option<RestartObstacle>,
+    /// No announced reset is over: the account's own answer showed room.
+    pub by_room: bool,
     /// The earlier generation that came to this limit, when the session was resumed at it.
     pub limit_of: Option<u64>,
     /// The start of the state in which it stands idle with mail and nothing wakes it.
@@ -136,6 +138,7 @@ pub(crate) fn read_with_mail(
                 reason: WaitReason::TryFailed,
                 since: timestamp(said.at),
                 obstacle: None,
+                by_room: false,
             }
             .into(),
         ));
@@ -262,6 +265,7 @@ fn unread(
             reason: WaitReason::Unread,
             since: timestamp(since),
             obstacle: None,
+            by_room: false,
         },
         queued,
     }))
@@ -309,6 +313,7 @@ fn stands_resumed(tab: &Tab, (at, reason): (i64, &str), began: bool) -> Option<W
         reason: WaitReason::ResumedIdle,
         since: timestamp(at),
         obstacle: None,
+        by_room: false,
     })
 }
 
@@ -359,6 +364,7 @@ fn rule(tab: &Tab, moves: &Moves, now: i64) -> Option<Waits> {
         reason,
         since: timestamp(since),
         obstacle: None,
+        by_room: false,
     };
     let runs = tab.state == State::Running;
     let pending = binding.session.verification == AdapterVerification::Pending;
@@ -379,6 +385,7 @@ fn rule(tab: &Tab, moves: &Moves, now: i64) -> Option<Waits> {
                 reason: tab.asked.reason(),
                 since: timestamp(since),
                 obstacle: None,
+                by_room: false,
             });
         }
         AdapterState::Starting | AdapterState::Unknown
@@ -402,6 +409,7 @@ fn rule(tab: &Tab, moves: &Moves, now: i64) -> Option<Waits> {
             reason: WaitReason::LimitReset,
             since: timestamp(since),
             obstacle: tab.asked.obstacle,
+            by_room: tab.asked.by_room,
         });
     }
     if let Some((id, at)) = &moves.blocked {
@@ -410,6 +418,7 @@ fn rule(tab: &Tab, moves: &Moves, now: i64) -> Option<Waits> {
             reason: WaitReason::MoveBlocked,
             since: at.clone(),
             obstacle: None,
+            by_room: false,
         });
     }
     let own_move = if moves.automatic { OWN_MOVE_BOUND } else { 0 };

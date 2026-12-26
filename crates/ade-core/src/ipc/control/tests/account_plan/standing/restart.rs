@@ -1216,3 +1216,96 @@ async fn a_codex_agent_stands_on(method: &str) {
     .await;
     assert_eq!(again.session, role.launch.session);
 }
+
+/// adehq restarted the role for room: the row of its line has no reset.
+fn restarted_for_room(core: &Core, role: Role) -> Role {
+    let before = role.terminal["generation"].as_i64().unwrap();
+    untyped(&role);
+    let role = goes_on_as(core, role, before + 1);
+    assert_eq!(ended(core, &role, before).as_deref(), Some("core_stop"));
+    let told: (String, String, Option<i64>) = core
+        .db()
+        .query_row(
+            "SELECT source, reason, due_at FROM recovery_history
+             WHERE role_id = ?1 AND to_generation = ?2 AND kind = 'continuation'
+             ORDER BY seq LIMIT 1",
+            params![role.id.as_str(), before + 1],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(told, ("core".into(), "sent".into(), None));
+    role
+}
+
+/// A role in a terminal that adehq restarted for room and that met its limit again. adehq does not
+/// go on for the room that the account shows then.
+async fn refused_after_room(core: &Core, owner: &mut Client, pair: &Pair) -> Role {
+    let role = Role::limited(core, owner, pair, "worker").await;
+    allow(owner, &role, "ade", &["reset"], 0).await;
+    answers_with_room(core, pair).await;
+    let role = restarted_for_room(core, role);
+    let role = limited_again(core, role).await;
+    answers_with_room(core, pair).await;
+    let row = held_back(core, owner, pair, &role, "limit_refused_again").await;
+    assert_eq!(row["by_room"], true, "{row}");
+    role
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn room_is_gone_on_for_once_until_a_turn_ends_well() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let mut role = refused_after_room(&core, &mut owner, &pair).await;
+    ends_a_turn_well(&core, &mut role).await;
+    meets_its_limit(&core, &mut role).await;
+    answers_with_room(&core, &pair).await;
+    restarted_for_room(&core, role);
+}
+
+/// A used-up window in the account's own answer and room in a later one are a new end of the
+/// limit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_used_up_window_and_later_room_give_one_go_more() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let role = refused_after_room(&core, &mut owner, &pair).await;
+    let reset = now() + 300 * MINUTE;
+    five_hour(&core, &pair.first, (100, reset), now());
+    two_looks(&core).await;
+    assert_no_launch(&core);
+    five_hour(&core, &pair.first, (60, reset), now());
+    restarted_for_room(&core, role);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_keeps_the_go_for_room_back_is_named() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    answers_with_room(&core, &pair).await;
+    let row = held_back(&core, &mut owner, &pair, &role, "off").await;
+    assert_eq!(row["by_room"], true, "{row}");
+
+    write_hold(&store(&core), &pair.first.id, now() + 60 * MINUTE);
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    held_back(&core, &mut owner, &pair, &role, "account_held").await;
+
+    // The project takes half of the five hours there, and 60% are used.
+    let capped = [(&pair.first, Some(50)), (&pair.second, None)];
+    plan(&core, &pair.project, &capped, &[], false);
+    write_hold(&store(&core), &pair.first.id, now() - 1);
+    held_back(&core, &mut owner, &pair, &role, "gate").await;
+
+    core.pause_project(&pair.project);
+    let open = [(&pair.first, None), (&pair.second, None)];
+    plan(&core, &pair.project, &open, &[], false);
+    let row = held_back(&core, &mut owner, &pair, &role, "paused").await;
+    assert_eq!(row["by_room"], true, "{row}");
+    assert!(lines(&core, &role).is_empty());
+}

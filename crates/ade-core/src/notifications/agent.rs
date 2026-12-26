@@ -235,6 +235,7 @@ impl Agent {
             reason: asked.reason(),
             since: timestamp(at),
             obstacle: None,
+            by_room: false,
         };
         self.tell(service, &wait);
     }

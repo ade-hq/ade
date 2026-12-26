@@ -1997,6 +1997,8 @@ impl Manager {
         };
         let pick = route.as_ref().and_then(|route| route.pick.clone());
         let mut reset = None;
+        // Room alone ended the limit: the line's row then has no reset.
+        let mut by_room = false;
         let mut pristine_account = None;
         let (mut role, row, location, resume, project_record, pristine) = {
             let store = store.lock().expect("store poisoned");
@@ -2076,6 +2078,7 @@ impl Manager {
                 if let Some(wait) = &args.go_on {
                     let target = (row.id.as_str(), row.generation);
                     reset = Some(self.check_go_on(service, &store, target, (wait, core), None)?);
+                    by_room = self.by_room(&row.id, row.generation);
                 }
                 // The route has weighed it for the session's own account.
                 if route.is_none() || args.go_on.is_some() {
@@ -2286,7 +2289,7 @@ impl Manager {
                 .as_ref()
                 .map(|account| account.account_id.clone()),
             reason: Some("sent".into()),
-            due_at: Some(reset),
+            due_at: (!by_room).then_some(reset),
             op_id: Some(receipt.request.op_id.to_string()),
         });
         launch.sent.clone_from(&sent);

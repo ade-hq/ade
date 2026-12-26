@@ -205,7 +205,8 @@ export function roleStateLabel(
   if (label) return label;
   if (terminal.state === "lost") return text.lost;
   if (!agent) return text.state.unknown;
-  if (terminal.waits?.reason === "limit_reset") return text.limitWasReset;
+  if (terminal.waits?.reason === "limit_reset")
+    return terminal.waits.by_room ? text.limitHasRoom : text.limitWasReset;
   // It stands with its work open, so it is not free.
   if (terminal.waits?.reason === "resumed_idle")
     return strings.terminal.single.waiting.resumed_idle;
@@ -1092,8 +1093,15 @@ export function RoleTabHeader(props: {
       };
     const reset = resetWait();
     if (reset) {
-      const line = text.limitReset(currentAccountLabel(), canGoOn());
-      const why = restartObstacle(reset, agent().client);
+      // That the limit refused again is the whole line; any other obstacle follows it.
+      const refused = reset.obstacle === "limit_refused_again";
+      const line = refused
+        ? text.limitRefusedAgain(canGoOn())
+        : (reset.by_room ? text.limitRoom : text.limitReset)(
+            currentAccountLabel(),
+            canGoOn(),
+          );
+      const why = refused ? undefined : restartObstacle(reset, agent().client);
       return {
         line: why ? `${line} ${text.notRestarted(why)}` : line,
         restore: false,

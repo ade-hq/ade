@@ -1806,6 +1806,13 @@ export const ru: typeof en = {
       /** The limit has reset and the agent stands (docs/contracts/recovery.md). */
       limitReset: (account: string | null, restart: boolean) =>
         `Лимит аккаунта${account ? ` «${account}»` : ""} сброшен, но агент ещё не продолжил. ${restart ? "Напишите ему или нажмите «Перезапустить и продолжить»." : "Напишите ему."}`,
+      /** The same where the account shows room and no announced reset is over (ADE-987). */
+      limitRoom: (account: string | null, restart: boolean) =>
+        `На аккаунте${account ? ` «${account}»` : ""} снова есть место. ${restart ? "Напишите ему или нажмите «Перезапустить и продолжить»." : "Напишите ему."}`,
+      /** adehq went on for such room once, and the limit refused again. */
+      limitRefusedAgain: (restart: boolean) =>
+        `Лимит отказал снова, хотя на аккаунте показано место. ${restart ? "Напишите ему или нажмите «Перезапустить и продолжить»." : "Напишите ему."}`,
+      limitHasRoom: "Снова есть место",
       notRestarted: (reason: string) =>
         `adehq не перезапустил его сам: ${reason}.`,
       goOn: "Перезапустить и продолжить",
@@ -2732,6 +2739,7 @@ export const ru: typeof en = {
     resumedIdle: (role: string) =>
       `${role}: сессия возобновлена, напишите агенту`,
     limitReset: (role: string) => `${role}: лимит сброшен, напишите агенту`,
+    limitRoom: (role: string) => `${role}: снова есть место, напишите агенту`,
     tryFailed: (role: string) =>
       `${role}: попытка не удалась, запустите агента`,
     idleUnread: (role: string, count: number) =>
@@ -2749,6 +2757,8 @@ export const ru: typeof en = {
       account_held: "аккаунт на паузе",
       home: "папка аккаунта недоступна",
       already_restarted: "после этого сброса его уже перезапускали",
+      limit_refused_again:
+        "лимит отказал снова, хотя на аккаунте показано место",
       typed: "после остановки в терминале печатали",
       unsent:
         "в терминале может быть неотправленный текст или сообщение в очереди",

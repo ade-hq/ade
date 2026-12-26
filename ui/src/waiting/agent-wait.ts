@@ -44,4 +44,6 @@ export function restartObstacle(
 export const waitTitle = (terminal: Common_Terminal, wait: Common_Waits) =>
   wait.reason === "move_blocked"
     ? moveBlockedText(terminal)
-    : titles[wait.reason](terminal.title, terminal.unread_mail_count ?? 1);
+    : wait.by_room
+      ? strings.waiting.limitRoom(terminal.title)
+      : titles[wait.reason](terminal.title, terminal.unread_mail_count ?? 1);

@@ -77,6 +77,7 @@ wire_enum!(RestartObstacle {
     AccountHeld,
     Home,
     AlreadyRestarted,
+    LimitRefusedAgain,
     Typed,
     Unsent,
     Background,
@@ -108,6 +109,9 @@ pub struct Waits {
     /// Why adehq did not restart the role by itself: with `limit_reset` in a terminal only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub obstacle: Option<RestartObstacle>,
+    /// With `limit_reset`: no announced reset is over, the account's own answer showed room.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_room: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

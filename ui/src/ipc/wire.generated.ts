@@ -4487,6 +4487,7 @@ export type Common_Waits = {
     | "try_failed";
   since: Common_Timestamp;
   obstacle?: Common_RestartObstacle;
+  by_room?: true;
 };
 
 export type Projects_ci_run = {
@@ -7265,6 +7266,7 @@ export type Common_RestartObstacle =
   | "account_held"
   | "home"
   | "already_restarted"
+  | "limit_refused_again"
   | "typed"
   | "unsent"
   | "background"
