@@ -265,9 +265,11 @@ test.describe("compact unread header", () => {
         "lead",
       );
       await page.goto(tabUrl);
-      const summary = page.locator(
-        ".terminal-head[data-compact] .role-summary",
-      );
+      const unreadMark = page.getByRole("img", { name: mark, exact: true });
+      const summary = page
+        .getByRole("tabpanel", { name: "Терминалы", exact: true })
+        .locator(".terminal-head[data-compact] .role-summary")
+        .filter({ has: unreadMark, visible: true });
       await expect(
         summary.getByRole("img", { name: mark, exact: true }),
       ).toBeVisible();
