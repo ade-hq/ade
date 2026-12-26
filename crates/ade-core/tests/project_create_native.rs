@@ -174,7 +174,10 @@ fn run_creation_fixture_service() {
     let root = PathBuf::from(std::env::var_os("ADE_CREATION_FIXTURE_ROOT").unwrap());
     let suffix = std::env::var("ADE_CREATION_FIXTURE_INSTANCE").unwrap();
     let mut platform = fixture_platform(&root, &suffix);
-    let home = platform.paths.canonicalize(platform.paths.home()).unwrap();
+    let home = platform
+        .paths
+        .canonicalize(&fixture_home(&platform, &root))
+        .unwrap();
     let mut env = Environment::new();
     for key in ["PATH", "PATHEXT", "SystemRoot", "TEMP", "TMP"] {
         if let Some(value) = std::env::var_os(key) {
@@ -196,9 +199,24 @@ fn fixture_platform(root: &Path, suffix: &str) -> Platform {
     ade_platform::native(PlatformConfig {
         root_override: Some(root.to_owned()),
         instance_suffix: Some(suffix.to_owned()),
+        paths_override: Some(ade_platform::fake::test_paths(root, suffix).unwrap()),
         ..PlatformConfig::default()
     })
     .unwrap()
+}
+
+fn fixture_home(platform: &Platform, root: &Path) -> PathBuf {
+    let paths = platform.paths.as_ref();
+    let home = paths.home();
+    assert!(
+        home.starts_with(root) && home != root,
+        "expected a fixture-owned home"
+    );
+    fs::create_dir_all(home).unwrap();
+    let root = paths.canonicalize(root).unwrap();
+    let canonical = paths.canonicalize(home).unwrap();
+    assert!(paths.is_within(&root, &canonical) && canonical != root);
+    home.to_owned()
 }
 
 #[test]
@@ -213,8 +231,7 @@ fn an_owner_creates_and_clones_under_a_native_unicode_path_and_adds_sibling_work
     fs::create_dir_all(&projects).unwrap();
     let suffix = Uuid::now_v7().simple().to_string()[20..].to_owned();
     let platform = fixture_platform(&root, &suffix);
-    let home = platform.paths.home().to_owned();
-    fs::create_dir_all(&home).unwrap();
+    let home = fixture_home(&platform, &root);
     fs::create_dir_all(&platform.paths.dirs().config).unwrap();
     fs::write(
         platform.paths.dirs().config.join("config.toml"),
@@ -332,7 +349,7 @@ fn identity_fixture() -> (tempfile::TempDir, Platform, Core, PathBuf) {
     let platform = fixture_platform(root, &suffix);
     let projects = root.join("projects");
     fs::create_dir_all(&projects).unwrap();
-    fs::create_dir_all(platform.paths.home()).unwrap();
+    fixture_home(&platform, root);
     fs::create_dir_all(&platform.paths.dirs().config).unwrap();
     fs::write(
         platform.paths.dirs().config.join("config.toml"),
