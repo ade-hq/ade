@@ -89,4 +89,4 @@ for (const row of report) {
   const wrong = ["outside", "clipped", "broken", "small"].filter((key) => row[key].length);
   console.log(row.window, row.name, `height ${row.height}`, `main button ends ${row.mainButtonEnds}`, wrong.map((key) => `${key}: ${[...new Set(row[key])].slice(0, 4).join(" | ")}`).join("; "));
 }
-if (report.length !== 72) throw new Error(`expected 72 screens, drew ${report.length}`);
+if (report.length !== 80) throw new Error(`expected 80 screens, drew ${report.length}`);

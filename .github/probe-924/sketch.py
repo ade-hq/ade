@@ -1,5 +1,6 @@
 # ADE-924: draws the sketch of the own-key screens from the styles of ui/. No product code; probe branch only.
 # usage: python3 sketch.py <repository> <output folder>
+import json
 import html, pathlib, re, shutil, sys
 W = pathlib.Path(sys.argv[1]); OUT = pathlib.Path(sys.argv[2])
 OUT.mkdir(parents=True, exist_ok=True); (OUT/'fonts').mkdir(exist_ok=True)
@@ -28,7 +29,8 @@ T = {
  s2='Ключ работает', payer='Кто платит', payerv='Организация Anthropic …b1c9, со своего счёта API', sub='Подписка', subv='Не тратится',
  models='Модели', modelsv='9 моделей, список от Anthropic', modelsList='Показать модели', bal='Остаток', baln='Anthropic не сообщает его по этому ключу.', ballink='Посмотреть в консоли',
  next='Дальше', s3='Задайте предел', lim='Предел на ключ за 30 дней, $', more='Дополнительно', task='Предел на одну задачу, $ (можно не задавать)',
- stop='adehq останавливает агентов заранее. Сверх предела может уйти один ответ агента, который только начал работу: до 2 $ на Opus 5.6, до 4 $ на Fable 5.2. Помощник агента считается как ещё один агент.',
+ stop='adehq останавливает агентов заранее. Сверх предела может уйти один ответ агента, который только начал работу: {sums}. Помощник агента считается как ещё один агент.',
+ stopX='Ответ, который уже идёт, оплачивается и сверх предела: {sums} за каждого работающего агента. Помощник агента считается как ещё один агент.', upto='до {m} на {n}', cash='{v} $', outX='Предел для ключа есть и у OpenAI', small='Предела {l} мало для {n}: один ответ может стоить {m}. Другие модели начнут работу.',
  out='Траты других программ на этом ключе предел не видит.',
  yes='Дальше adehq не спрашивает о деньгах при каждом запуске: решает предел.', on='Включить', later='Пока не включать',
  name='Ключ API Anthropic', paid='Платный', ok='Ключ проверен', left='Остаток', spent='Потрачено', spentv='Не меньше 6,40 $ за 30 дней', spenth='Это подсчёт adehq по ценам Anthropic. В счёте может быть больше.',
@@ -56,7 +58,8 @@ T = {
  s2='The key works', payer='Who pays', payerv='Anthropic organization …b1c9, from its API account', sub='Subscription', subv='Not used',
  models='Models', modelsv='9 models, listed by Anthropic', modelsList='Show models', bal='Balance', baln='Anthropic does not tell it for this key.', ballink='See it in the console',
  next='Next', s3='Set a limit', lim='Limit for the key in 30 days, $', more='More', task='Limit for one task, $ (optional)',
- stop='adehq stops agents ahead of the limit. One answer of an agent that has just started can still go over it: up to $2 on Opus 5.6, up to $4 on Fable 5.2. An agent’s helper counts as one more agent.',
+ stop='adehq stops agents ahead of the limit. One answer of an agent that has just started can still go over it: {sums}. An agent’s helper counts as one more agent.',
+ stopX='An answer already on its way is billed even over the limit: {sums} for each agent at work. An agent’s helper counts as one more agent.', upto='up to {m} on {n}', cash='${v}', outX='OpenAI has a limit for the key too', small='A limit of {l} is too low for {n}: one answer can cost {m}. Other models will start.',
  out='The limit does not see what other programs spend on this key.',
  yes='From here on adehq does not ask about money at each start: the limit decides.', on='Turn on', later='Not yet',
  name='Anthropic API key', paid='Paid', ok='Key checked', left='Balance', spent='Spent', spentv='At least $6.40 in 30 days', spenth='adehq’s own count at Anthropic’s prices. The bill can be higher.',
@@ -124,7 +127,22 @@ def money(t, l, v): return f'<label for="{l}">{e(t[l])}</label><input id="{l}" t
 def two(t):
     f = fact(t['payer'], e(t['payerv']))+fact(t['sub'], e(t['subv']))+fact(t['bal'], e(t['baln']), link(t['ballink']))+fact(t['models'], models(t))
     return form(t, 2, t['s2'], f'<dl class="account-facts">{f}</dl>', btn(t['next'],'primary')+btn(t['cancel'],'quiet'))
-def three(t): return form(t, 3, t['s3'], money(t,'lim','20')+muted(t['stop']+' '+t['out'])+f'<p class="accounts-note">{e(t["yes"])}</p>', btn(t['on'],'primary')+btn(t['later'],'quiet'), f'<details class="accounts-steps"><summary>{e(t["more"])}</summary>{money(t,"task","")}</details>')
+# The sums come from the product's price list and the bounds of a launch (3.2 of the report), never from the text.
+RATES = {x['model']: x['micros_per_mtok'] for x in sorted(json.loads((W/'crates/ade-core/src/usage/rates.json').read_text())['rates'], key=lambda x: x['from'])}
+def largest(model):
+    p = RATES[model]; claude = model.startswith('claude')
+    return p['input']*(1.25 if claude else 2.5)/1e12*(200e3 if claude else 272e3) + p['output']/1e12*(32e3 if claude else 128e3)
+def cash(t, v):
+    v = f'{v:.2f}'.removesuffix('.00'); return t['cash'].format(v=v.replace('.', ',') if t['lang']=='ru' else v)
+def sums(t, *models): return ', '.join(t['upto'].format(m=cash(t, largest(m)), n=n) for m, n in models)
+ASTRA, SOL = ('gpt-6.3-astra', 'GPT-6.3 Astra'), ('gpt-6.2-sol', 'GPT-6.2 Sol')
+def three(t, kind='anthropic', value=20):
+    if kind=='anthropic': said = muted(t['stop'].format(sums=sums(t, ('claude-opus-5-6', 'Opus 5.6'), ('claude-fable-5-2', 'Fable 5.2')))+' '+t['out'])
+    else:
+        fits = [m for m in (ASTRA, SOL) if largest(m[0]) <= value]
+        said = ''.join(warn(t['small'].format(l=cash(t, value), n=m[1], m=cash(t, largest(m[0])))) for m in (ASTRA, SOL) if m not in fits)
+        said += f'<p class="muted">{e(t["stopX"].format(sums=sums(t, *fits)))} {e(t["out"])} {link(t["outX"])}</p>'
+    return form(t, 3, t['s3'], money(t,'lim',str(value))+said+f'<p class="accounts-note">{e(t["yes"])}</p>', btn(t['on'],'primary')+btn(t['later'],'quiet'), f'<details class="accounts-steps"><summary>{e(t["more"])}</summary>{money(t,"task","")}</details>')
 STATES = [
  ('01-paste', 'Step 1: the key goes in once', lambda t: paste(t, val='')),
  ('02-checking', 'Checking', lambda t: paste(t, f'<p role="status">{e(t["checking"])}</p>'+muted(t['noModel']), btn(t['check'],'primary',True)+btn(t['cancel'],'quiet'), True)),
@@ -144,6 +162,8 @@ STATES = [
  ('16-plan-no-limit', 'The plan, a key without a limit cannot be switched on', lambda t: plan(t,'nolimit')),
  ('17-limits', 'Limits: a key as a row like the others', limits),
  ('18-price', 'A model without a known price; the price list could not be renewed', price),
+ ('19-limit-openai', 'Step 3 for an OpenAI key: what can go over, for each agent at work', lambda t: three(t,'openai')),
+ ('20-limit-low-openai', 'Step 3: a limit too low for one answer of a model says so when it is typed', lambda t: three(t,'openai',5)),
 ]
 def page(t, name, body):
     nav = ''.join(f'<li><a class="settings-link" href="#"{" aria-current=page" if i==1 else ""}><span class="settings-link-text"><span class="settings-link-title">{e(n)}</span></span></a></li>' for i,n in enumerate(t['nav']))
@@ -151,7 +171,7 @@ def page(t, name, body):
     if 'limits' in name: return f'<!doctype html><html lang="{t["lang"]}" data-theme="{t["theme"]}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{e(name)}</title><link rel="stylesheet" href="adehq.css"></head><body><div class="workspace"><header class="app-header"><span class="wordmark">adehq</span></header><main class="section-page" data-section="limits">{body}</main></div></body></html>'
     if is_plan: inner = f'<section class="account-plan settings-section">{body}</section>'; shell = inner
     else:
-        inner = f'<section class="settings-section"><div class="accounts"><div class="accounts-heading"><h3>{e(t["accounts"])}</h3></div><section class="accounts-client"><div class="accounts-client-head"><h4>Claude Code</h4></div>{body}</section></div></section>'
+        inner = f'<section class="settings-section"><div class="accounts"><div class="accounts-heading"><h3>{e(t["accounts"])}</h3></div><section class="accounts-client"><div class="accounts-client-head"><h4>{"Codex" if "openai" in name else "Claude Code"}</h4></div>{body}</section></div></section>'
         shell = f'<div class="settings" data-picked><nav class="settings-nav"><ul>{nav}</ul></nav><div class="settings-content"><a class="settings-back" href="#">{CHL}{e(t["back"])}</a>{inner}</div></div>'
     return f'<!doctype html><html lang="{t["lang"]}" data-theme="{t["theme"]}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{e(name)}</title><link rel="stylesheet" href="adehq.css"></head><body><div class="workspace"><header class="app-header"><span class="wordmark">adehq</span></header><main class="section-page" data-section="settings">{shell}</main></div></body></html>'
 for lang,t in T.items():

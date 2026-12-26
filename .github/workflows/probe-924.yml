@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   boards:
-    name: 18 screens, 800 and 390, ru and en
+    name: 20 screens, 800 and 390, ru and en
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
