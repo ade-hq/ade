@@ -48,7 +48,23 @@ struct State {
     lingering: HashSet<PathBuf>,
     /// Folders for whose client somebody waits who cannot use that last answer.
     wanted: HashSet<PathBuf>,
+    /// The folders with a second client beside a held one, which only says who is signed in, and
+    /// whether nobody waits for that one any more.
+    beside: HashMap<PathBuf, bool>,
     stopping: bool,
+}
+
+impl State {
+    /// Whether a client runs in `folder` for whose end or answer somebody still waits.
+    fn waited_for(&self, folder: &Path) -> bool {
+        [&self.taken, &self.beside]
+            .iter()
+            .any(|clients| clients.get(folder) == Some(&false))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.taken.is_empty() && self.beside.is_empty()
+    }
 }
 
 /// The folders in which a client of the core runs now.
@@ -62,15 +78,21 @@ pub(crate) struct Folders {
 pub(super) struct Turn {
     folders: Arc<Folders>,
     folder: PathBuf,
+    /// Another client is held there, and keeps the folder when this value ends.
+    beside: bool,
 }
 
 impl Drop for Turn {
     fn drop(&mut self) {
         let mut state = self.folders.state.lock().expect("folders poisoned");
-        state.taken.remove(&self.folder);
-        state.held.remove(&self.folder);
-        state.lingering.remove(&self.folder);
-        state.wanted.remove(&self.folder);
+        if self.beside {
+            state.beside.remove(&self.folder);
+        } else {
+            state.taken.remove(&self.folder);
+            state.held.remove(&self.folder);
+            state.lingering.remove(&self.folder);
+            state.wanted.remove(&self.folder);
+        }
         self.folders.freed.notify_all();
     }
 }
@@ -96,16 +118,52 @@ impl Folders {
         let (mut state, _) = self
             .freed
             .wait_timeout_while(state, left, |state| {
-                !state.stopping && state.taken.get(folder) == Some(&false)
+                !state.stopping && state.waited_for(folder)
             })
             .expect("folders poisoned");
-        if state.stopping || state.taken.contains_key(folder) {
+        if state.stopping || state.taken.contains_key(folder) || state.beside.contains_key(folder) {
             return None;
         }
         state.taken.insert(folder.to_owned(), false);
         Some(Turn {
             folders: self.clone(),
             folder: folder.to_owned(),
+            beside: false,
+        })
+    }
+
+    /// The turn in `folder` for the question who is signed in. A client that has answered and is
+    /// held there is not waited for: it saves the renewal that it can be in, and the status asks for
+    /// none beside it (accounts.md 1.5, rule 9). One such question at a time, and none beside a
+    /// client that has not answered yet.
+    pub(super) fn enter_beside(self: &Arc<Self>, folder: &Path, until: Instant) -> Option<Turn> {
+        let mut state = self.state.lock().expect("folders poisoned");
+        if state.taken.contains_key(folder) {
+            state.wanted.insert(folder.to_owned());
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        let (mut state, _) = self
+            .freed
+            .wait_timeout_while(state, left, |state| {
+                !state.stopping && state.waited_for(folder)
+            })
+            .expect("folders poisoned");
+        let beside = state.taken.contains_key(folder);
+        if state.stopping
+            || state.beside.contains_key(folder)
+            || beside && !state.held.contains(folder)
+        {
+            return None;
+        }
+        if beside {
+            state.beside.insert(folder.to_owned(), false);
+        } else {
+            state.taken.insert(folder.to_owned(), false);
+        }
+        Some(Turn {
+            folders: self.clone(),
+            folder: folder.to_owned(),
+            beside,
         })
     }
 
@@ -128,8 +186,17 @@ impl Folders {
 
     /// The client in `folder` was given up. Who waits for its end hears so at once.
     fn leave_alone(&self, folder: &Path) {
+        self.give_up(folder, |state| &mut state.taken);
+    }
+
+    /// The same of one that was asked beside a held client.
+    fn leave_beside_alone(&self, folder: &Path) {
+        self.give_up(folder, |state| &mut state.beside);
+    }
+
+    fn give_up(&self, folder: &Path, of: impl Fn(&mut State) -> &mut HashMap<PathBuf, bool>) {
         let mut state = self.state.lock().expect("folders poisoned");
-        if let Some(alone) = state.taken.get_mut(folder) {
+        if let Some(alone) = of(&mut state).get_mut(folder) {
             *alone = true;
         }
         self.freed.notify_all();
@@ -165,9 +232,9 @@ impl Folders {
         let state = self.state.lock().expect("folders poisoned");
         let (state, _) = self
             .freed
-            .wait_timeout_while(state, bound, |state| !state.taken.is_empty())
+            .wait_timeout_while(state, bound, |state| !state.is_empty())
             .expect("folders poisoned");
-        state.taken.is_empty()
+        state.is_empty()
     }
 }
 
@@ -256,7 +323,7 @@ pub(super) fn run(
     let spec = spec.into_owned();
     let processes = platform.processes.clone();
     let trace = platform.trace.clone();
-    let (folders, folder) = (turn.folders.clone(), turn.folder.clone());
+    let (folders, folder, beside) = (turn.folders.clone(), turn.folder.clone(), turn.beside);
     // Without a buffer: what nobody takes comes back to the thread.
     let (tx, rx) = mpsc::sync_channel(0);
     let started = thread::Builder::new()
@@ -308,7 +375,11 @@ pub(super) fn run(
         Err(cause) => {
             // Before the receiver goes: until then the thread cannot give the turn back.
             if cause == mpsc::RecvTimeoutError::Timeout {
-                folders.leave_alone(&folder);
+                if beside {
+                    folders.leave_beside_alone(&folder);
+                } else {
+                    folders.leave_alone(&folder);
+                }
             }
             Run::GoesOn
         }
@@ -543,6 +614,47 @@ mod tests {
         let after = run(&platform, &spec, None, 0, turn, until, |_| {});
         assert!(matches!(after, Run::GoesOn), "a client after the stop");
         assert!(folders.wait_idle(Duration::from_secs(20)));
+    }
+
+    #[test]
+    fn the_status_has_a_turn_beside_a_held_client_and_no_other_question_has() {
+        let folders = Arc::new(Folders::default());
+        let one = Path::new("/one");
+        let turn = folders.enter(one, soon()).unwrap();
+        assert!(
+            folders.enter_beside(one, soon()).is_none(),
+            "beside a client that has not answered"
+        );
+
+        // It has answered and is held.
+        folders.hold(one);
+        assert!(folders.enter(one, soon()).is_none(), "two questions");
+        let status = folders.enter_beside(one, soon()).expect("a turn beside it");
+        assert!(folders.enter_beside(one, soon()).is_none(), "two at once");
+        drop(status);
+        let status = folders.enter_beside(one, soon()).expect("the next one");
+        assert!(folders.holds(one, Duration::ZERO), "still held");
+
+        // The held one ends first: the folder is free only when the other has ended too.
+        drop(turn);
+        assert!(!folders.holds(one, Duration::ZERO));
+        assert!(folders.enter(one, soon()).is_none(), "beside the status");
+        assert!(!folders.wait_idle(Duration::from_millis(50)));
+        drop(status);
+        assert!(folders.wait_idle(Duration::ZERO));
+        drop(folders.enter(one, soon()).expect("the folder is free"));
+
+        // With nobody there it is an ordinary turn, and nobody waits for one that was given up.
+        let status = folders.enter_beside(one, soon()).unwrap();
+        assert!(folders.enter(one, soon()).is_none(), "two in one folder");
+        folders.leave_alone(one);
+        let asked = Instant::now();
+        let long = asked + Duration::from_secs(20);
+        assert!(folders.enter_beside(one, long).is_none());
+        assert!(asked.elapsed() < Duration::from_secs(10));
+        drop(status);
+        folders.begin_stop();
+        assert!(folders.enter_beside(one, soon()).is_none());
     }
 
     #[test]

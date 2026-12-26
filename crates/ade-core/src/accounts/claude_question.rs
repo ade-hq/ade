@@ -829,7 +829,7 @@ impl Service {
         if start != Start::ByHand {
             return Ok(self.status_before_start(row, cwd, turn, start));
         }
-        let Some(turn) = turn.or_else(|| self.turn_before_start(row)) else {
+        let Some(turn) = turn.or_else(|| self.turn_for_status(row)) else {
             return Ok(Live::NoAnswer);
         };
         let asked = now();
@@ -847,6 +847,13 @@ impl Service {
             let gone = !self.holds_claude(row, HELD);
             gone.then(|| self.claude_turn(row))?
         })
+    }
+
+    /// The right to ask who is signed in: beside a client that has given the limits and is held.
+    fn turn_for_status(&self, row: &AccountRecord) -> Option<Turn> {
+        let until = Instant::now() + self.accounts.vendor_timeout;
+        let folder = row.canonical.as_path();
+        self.accounts.folders.enter_beside(folder, until)
     }
 
     fn live_status(&self, row: &AccountRecord, cwd: &Path, turn: Turn) -> Live {
@@ -873,7 +880,7 @@ impl Service {
         {
             return live;
         }
-        let turn = turn.or_else(|| self.turn_before_start(row));
+        let turn = turn.or_else(|| self.turn_for_status(row));
         // Another agent's question can have been answered while this one waited for the folder.
         if let Some(live) = self.accounts.signed_in.since(row, cwd, due) {
             return live;

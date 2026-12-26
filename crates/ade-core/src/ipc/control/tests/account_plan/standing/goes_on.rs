@@ -768,7 +768,7 @@ async fn one_answer_brings_every_agent_of_an_account_back() {
         back.sort_unstable();
         assert_eq!(back, [0, 1, 2], "numbers of {told_ago} ms ago");
         let asked = [&client.asked, &client.status].map(|count| count.load(Ordering::SeqCst));
-        assert_eq!(asked, [1, 0], "numbers of {told_ago} ms ago");
+        assert_eq!(asked, [1, 3], "numbers of {told_ago} ms ago");
         client.leaves(&core);
     }
 }
