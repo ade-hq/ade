@@ -66,6 +66,9 @@ function runClaude() {
   fs.closeSync(fs.openSync(transcript, "a"));
   if (name !== "silent") {
     report("SessionStart", { source: args.includes("--resume") ? "resume" : "startup" });
+    if (name === "working") {
+      report("UserPromptSubmit", { prompt: "Read the brief", permission_mode: "default" });
+    }
     if (args.includes("--")) {
       fs.writeFileSync(join(dir, name + ".brief"), option("--"));
       report("UserPromptSubmit", { prompt: option("--"), permission_mode: "default" });

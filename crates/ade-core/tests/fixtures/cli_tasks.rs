@@ -2249,6 +2249,76 @@ setInterval(() => {}, 30_000);
 
 /// Event: the agent forgets the answer, and quoting its own summary again is where it would fail.
 #[test]
+fn dispatch_during_a_turn_prints_that_the_task_is_waiting() {
+    if !delegated("task_commands::dispatch_during_a_turn_prints_that_the_task_is_waiting") {
+        return;
+    }
+    let root = Root::new();
+    let core = start_core(&root, None);
+    let mut owner = core.owner();
+    let (_, project, account, _) = prepare(&root, &mut owner);
+    start_owner(&mut owner, &project, &account, "pm", "pm");
+    let worker = start_owner(&mut owner, &project, &account, "working", "worker");
+    let terminal = &worker["terminal"]["id"];
+    poll(|| {
+        let list = owner.call("terminal.list", json!({"project_id":project}), None);
+        list["terminals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tab| &tab["id"] == terminal && tab["agent"]["state"] == "running")
+            .then_some(())
+    });
+    tab(
+        &root,
+        "pm",
+        &[
+            "task",
+            "create",
+            "--title",
+            "Read the example",
+            "--kind",
+            "research",
+            "--key",
+            "ALPHA-1",
+        ],
+        0,
+    );
+    let output = tab(
+        &root,
+        "pm",
+        &[
+            "task",
+            "dispatch",
+            "ALPHA-1",
+            "--to",
+            "working",
+            "--for",
+            "work",
+            "--note",
+            "Check the example",
+        ],
+        0,
+    );
+    assert!(
+        output["stdout"]
+            .as_str()
+            .unwrap()
+            .contains("Dispatched ALPHA-1 to working. Waiting for its current turn to finish."),
+        "dispatch did not say that the task is waiting: {output}"
+    );
+    let inbox = tab_json(&root, "working", &["mail", "inbox"], 0);
+    assert_eq!(inbox["messages"][0]["kind"], "dispatched", "{inbox}");
+    assert!(
+        inbox["messages"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Check the example")
+    );
+}
+
+/// Event: the agent forgets the answer, and quoting its own summary again is where it would fail.
+#[test]
 fn a_return_without_an_answer_prints_commands_that_pass_as_printed() {
     if !delegated("task_commands::a_return_without_an_answer_prints_commands_that_pass_as_printed")
     {
