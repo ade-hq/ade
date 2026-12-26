@@ -1212,19 +1212,6 @@ fn schedule_wait(
         Vec::new()
     };
     let timed = changed && episode.wait_due_at.is_some_and(|due| due > at);
-    eprintln!(
-        "DIAG wait reason={reason} until={until:?} evidence={evidence} account={:?} next={:?} attempts={} gen={}/{} due_in={:?} spent={:?} now={at}",
-        episode.account_id,
-        episode
-            .next_reset
-            .as_ref()
-            .map(|next| (next.at, next.account_id.clone())),
-        episode.attempts,
-        episode.generation,
-        episode.current_generation,
-        episode.due_at.map(|due| due - at),
-        time_try_spent(service, store, &episode).map_err(|_| ()),
-    );
     write(store, &episode, history)?;
     account_follows(service, store, &episode.terminal_id);
     reset_follows(service, store, &episode.terminal_id);
@@ -1283,7 +1270,6 @@ fn tell_try_failed(
     at: i64,
 ) -> Result<()> {
     one_try_failed(service, store, episode);
-    eprintln!("DIAG tell_try_failed now={at}");
     if store
         .try_failed(&episode.role_id, episode.current_generation)?
         .is_some()
@@ -1325,7 +1311,6 @@ fn tell_try_waits(
     at: i64,
 ) -> Result<()> {
     let (role, generation) = (&episode.role_id, episode.current_generation);
-    eprintln!("DIAG tell_try_waits now={at}");
     if store.try_failed(role, generation)?.is_some() || store.told_try_waits(role, generation)? {
         return Ok(());
     }
@@ -1428,14 +1413,6 @@ fn attempt_failed(
     at: i64,
 ) -> Result<()> {
     service.trace("recovery.attempt_failed");
-    eprintln!(
-        "DIAG failed reason={reason} attempts={} gen={}/{} target={:?} account={:?} now={at}",
-        episode.attempts,
-        episode.generation,
-        episode.current_generation,
-        episode.target_generation,
-        episode.account_id,
-    );
     let mut row = HistoryRow::of(&episode, RecoveryHistoryKind::Proof, at);
     row.reason = Some(reason.into());
     row.op_id = episode.op_id.clone();

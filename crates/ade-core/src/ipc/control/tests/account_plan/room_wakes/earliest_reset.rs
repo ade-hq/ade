@@ -522,13 +522,13 @@ async fn a_try_that_fails_drops_the_reset_that_the_wait_named_before_it() {
     assert_no_launch(&core);
 }
 
-/// Events: the agent's client says that its own limit is reached and its process ends, while the
-/// other account of the plan comes free first. Whoever reads the task gets the time and the account
+/// Events: the agent stands at its own used-up limit and the core is restarted, while the other
+/// account of the plan comes free first. Whoever reads the task gets the time and the account
 /// that the row names, and then the agent's own reset once the other account names none. No letter
 /// about a failed try goes out, and once no wait is there a time that has passed is not said.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_task_reads_the_rows_reset_for_an_agent_that_stopped_at_its_own_limit() {
-    let core = core(50);
+    let mut core = core(50);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     // The status line names a reset in whole seconds.
@@ -566,37 +566,17 @@ async fn a_task_reads_the_rows_reset_for_an_agent_that_stopped_at_its_own_limit(
             .execute(since, params![terminal["id"].as_str(), at]);
         assert_eq!(moved.unwrap(), 1);
     });
-    tokio::time::sleep(Duration::from_secs(5)).await;
-    {
-        let db = core.db();
-        for (name, sql) in [
-            (
-                "assignment",
-                "SELECT json_array(id, purpose, ended_at, worker_ended) FROM task_assignments",
-            ),
-            (
-                "binding",
-                "SELECT json_array(terminal_id, n, state, json_extract(launch, '$.adapter.binding.state'), json_extract(launch, '$.adapter.binding.state_since'), json_extract(launch, '$.adapter.binding.limit')) FROM generations",
-            ),
-        ] {
-            let mut rows = db.prepare(sql).unwrap();
-            let found: Vec<String> = rows
-                .query_map([], |row| row.get(0))
-                .unwrap()
-                .collect::<Result<_, _>>()
-                .unwrap();
-            for row in found {
-                eprintln!("DIAG words {name} {row}");
-            }
-        }
-    }
     wait("the stop on the task", || {
         let told = "SELECT 1 FROM task_assignments
                     WHERE task_id = ?1 AND json_extract(worker_ended, '$.reason') = 'at_limit'";
         core.db().query_row(told, [&task], |_| Ok(())).ok()
     })
     .await;
-    ends(&core, terminal["id"].as_str().unwrap()).await;
+    // The app is updated while the agent stands there: the stop stays on record, and the recovery
+    // takes the agent up.
+    drop(owner);
+    core.restart();
+    let mut owner = core.owner().await;
     names(&mut owner, &pair.project, &agent, &pair.second, sooner).await;
 
     let ended = read_end(&mut owner, &task).await;

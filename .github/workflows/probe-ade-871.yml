@@ -23,6 +23,8 @@ jobs:
       matrix:
         include:
           - {part: linux, runner: ubuntu-24.04}
+          - {part: macos, runner: macos-15}
+          - {part: windows, runner: windows-2025}
     defaults:
       run:
         shell: bash
