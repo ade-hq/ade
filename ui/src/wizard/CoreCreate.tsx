@@ -1170,6 +1170,7 @@ export function CorePlanStep(props: {
   /** Where focus goes once the plan under review has arrived. */
   let focusAfterPlan: string | null = null;
   let retryingGit = false;
+  const [gitRetryFocus, setGitRetryFocus] = createSignal<string | null>(null);
   onCleanup(() => {
     asked += 1;
     retryingGit = false;
@@ -1208,23 +1209,36 @@ export function CorePlanStep(props: {
   }
 
   async function checkGitSettingsAgain() {
-    if (planning() || retryingGit || !lastRequest) return;
+    if (asking() || retryingGit || !lastRequest) return;
     retryingGit = true;
     const result = await loadPlan(lastRequest);
-    if (!retryingGit) return;
-    onSettled(() => {
-      if (!retryingGit) return;
+    if (!retryingGit || !result) {
       retryingGit = false;
-      if (!result) return;
-      const problems = result.plan.problems;
-      const target = problems.some(isGitConfigProblem)
+      return;
+    }
+    const problems = result.plan.problems;
+    setGitRetryFocus(
+      problems.some(isGitConfigProblem)
         ? ids.gitRetry
         : problems.length > 0
           ? ids.plan
-          : ids.approve;
-      document.getElementById(target)?.focus();
-    });
+          : ids.approve,
+    );
   }
+
+  // The pressed controls retain the displayed plan until the press has settled.
+  createEffect(
+    () => (!planning() && planned() === latestPlan() ? gitRetryFocus() : null),
+    (target) => {
+      if (!target) return;
+      onSettled(() => {
+        if (!retryingGit) return;
+        document.getElementById(target)?.focus();
+        retryingGit = false;
+        setGitRetryFocus(null);
+      });
+    },
+  );
 
   const check = createPlanCheck({
     plan: () => (latestPlan() ?? stopped())?.plan ?? null,
