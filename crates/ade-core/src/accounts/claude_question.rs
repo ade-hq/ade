@@ -27,8 +27,8 @@ use crate::{
     supervisor::{Service, now, timestamp},
     wire::{
         accounts::{
-            AccountLimitWindow, AccountSignIn, HomeLocation, LimitSource, LimitVerdict,
-            ReadLimitsResult, SignInSource, SignInState, parse_limit_timestamp,
+            AccountClient, AccountLimitWindow, AccountSignIn, HomeLocation, LimitSource,
+            LimitVerdict, ReadLimitsResult, SignInSource, SignInState, parse_limit_timestamp,
         },
         usage::UsageNoneWhy,
     },
@@ -215,16 +215,29 @@ impl Answers {
     }
 }
 
+/// The longest time from the client's word about who pays to a start that nobody pressed. A key that
+/// is signed in outside adehq meanwhile is not seen (accounts.md 5.3).
+const WORD_MS: i64 = 5_000;
+
+/// When a client was asked who is signed in, and when it answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Word {
+    pub(crate) asked: i64,
+    pub(crate) at: i64,
+}
+
 /// What a client said when it was asked who is signed in, right before a start of the core's own.
+#[derive(Clone)]
 struct Told {
     folder: FileId,
     stored: AccountSignIn,
-    at: i64,
+    word: Word,
     live: Live,
 }
 
 /// The last such answer of each account and folder of work, whose settings can change the sign-in.
-/// Agents that go on together share it, a missing answer too; nothing of it is stored.
+/// It serves the start it was asked for, and those that asked while the client had not answered yet.
+/// Only an answer by which nobody starts is shared for longer. Nothing of it is stored.
 #[derive(Default)]
 pub(crate) struct SignedIn {
     told: Mutex<HashMap<(String, PathBuf), Told>>,
@@ -242,7 +255,7 @@ impl SignedIn {
         let told = Told {
             folder: row.file_id.clone(),
             stored: row.account.sign_in.clone(),
-            at: now(),
+            word: Word { asked, at: now() },
             live: live.clone(),
         };
         let mut answers = self.told.lock().expect("sign-in answers poisoned");
@@ -265,38 +278,45 @@ impl SignedIn {
         ended.get(account).copied().unwrap_or(0)
     }
 
-    /// The answer while it proves a sign-in, for the same folder and the sign-in stored then. A
-    /// missing one holds back the next question for `interval`.
-    pub(super) fn read(&self, row: &AccountRecord, cwd: &Path, interval: i64) -> Option<Live> {
-        self.told(row, cwd, interval).map(|(_, live)| live)
-    }
-
-    /// The same, with the time at which it was given.
-    fn told(&self, row: &AccountRecord, cwd: &Path, interval: i64) -> Option<(i64, Live)> {
+    /// The last word, for the same folder and the sign-in stored then, while adehq has learned
+    /// nothing newer of the account.
+    fn last(&self, row: &AccountRecord, cwd: &Path) -> Option<Told> {
         let answers = self.told.lock().expect("sign-in answers poisoned");
         let told = answers.get(&(row.account.id.clone(), cwd.to_owned()))?;
+        let counts = told.folder == row.file_id
+            && told.stored == row.account.sign_in
+            && self.stands(&row.account.id, told.word.at);
+        counts.then(|| told.clone())
+    }
+
+    /// The answer for a start that was `due` then: only one that the client gave after it.
+    fn since(&self, row: &AccountRecord, cwd: &Path, due: i64) -> Option<Live> {
+        let told = self.last(row, cwd)?;
+        (told.word.at > due).then_some(told.live)
+    }
+
+    /// The last answer while it keeps an agent from starting: for a minute, and a missing one for
+    /// `interval`. A look that starts nobody goes by it. One that names the plan is never given here,
+    /// since the start that it would let be made asks for itself.
+    pub(super) fn against(&self, row: &AccountRecord, cwd: &Path, interval: i64) -> Option<Live> {
+        let told = self.last(row, cwd)?;
         let bound = match told.live {
             Live::NoAnswer => interval.min(PROOF_MS),
             _ => PROOF_MS,
         };
-        let counts = told.folder == row.file_id
-            && told.stored == row.account.sign_in
-            && self.stands(&row.account.id, told.at)
-            && (0..bound).contains(&(now() - told.at));
-        counts.then(|| (told.at, told.live.clone()))
-    }
-
-    /// An answer that was too old for a start is used by none.
-    pub(crate) fn drop_answers_of(&self, account: &str) {
-        let mut answers = self.told.lock().expect("sign-in answers poisoned");
-        answers.retain(|(id, _), _| id != account);
+        ((0..bound).contains(&(now() - told.word.at))
+            && super::moves::of_the_plan(row, told.live.clone()).is_err())
+        .then_some(told.live)
     }
 
     /// As if the answers had been given `by` earlier.
     #[cfg(test)]
     pub(crate) fn age(&self, by: i64) {
         let mut answers = self.told.lock().expect("sign-in answers poisoned");
-        answers.values_mut().for_each(|told| told.at -= by);
+        for told in answers.values_mut() {
+            told.word.asked -= by;
+            told.word.at -= by;
+        }
         let mut ended = self.ended.lock().expect("ended answers poisoned");
         ended.values_mut().for_each(|at| *at -= by);
     }
@@ -768,30 +788,23 @@ impl Service {
         {
             return Ok(self.status_before_start(row, cwd, None, start));
         }
-        // One answer serves every role that goes on: its client can still be held in the folder, and
-        // the next one would say the same.
-        let told = |row: &AccountRecord| {
+        // An answer about the limits leaves nothing to renew, so none is asked again before the
+        // question about the sign-in. It says nothing of who pays.
+        let renewed = |row: &AccountRecord| {
             start == Start::Again
                 && (self.claude_proved(row) || self.accounts.answers.read(row, |_| ()).is_some())
         };
-        if told(row) {
-            return Ok(Live::SignIn(by_answer(now())));
+        if renewed(row) {
+            return Ok(self.status_before_start(row, cwd, None, start));
         }
-        let next_turn = || {
-            self.claude_turn(row).or_else(|| {
-                // A move is not refused for a client that ends soon. A role that goes on asks again.
-                let gone = start != Start::Again && !self.holds_claude(row, HELD);
-                gone.then(|| self.claude_turn(row))?
-            })
-        };
-        let Some(turn) = next_turn() else {
+        let Some(turn) = self.turn_before_start(row) else {
             return Ok(Live::NoAnswer);
         };
         // What another check has learned while this one waited for the folder counts here too.
         let handle = self.store_handle().ok_or_else(internal)?;
         let current = get(&handle.lock().expect("store poisoned"), &row.account.id)?;
-        if current.file_id == row.file_id && told(&current) {
-            return Ok(Live::SignIn(by_answer(now())));
+        if current.file_id == row.file_id && renewed(&current) {
+            return Ok(self.status_before_start(row, cwd, Some(turn), start));
         }
         let asked = if current.file_id == row.file_id && self.claude_proved(&current) {
             Asked::Said(Some(Said::Fresh), Some(turn))
@@ -800,10 +813,9 @@ impl Service {
         };
         let turn = match asked {
             Asked::Said(Some(Said::Nobody | Said::Refused), _) => return Ok(Live::Nobody),
-            Asked::Said(Some(Said::Named | Said::Fresh), _) if start == Start::Again => {
-                return Ok(Live::SignIn(by_answer(now())));
-            }
             Asked::Said(Some(Said::Fresh), turn) => turn,
+            // Whether there is room was judged before.
+            Asked::Said(Some(Said::Named), turn) if start == Start::Again => turn,
             // The client has ended without a word that adehq knows, and the next time can be no
             // better.
             Asked::Said(None, turn) if start == Start::Again => turn,
@@ -814,12 +826,12 @@ impl Service {
             Asked::Said(Some(Said::Organisation), turn) => turn,
             Asked::Said(..) | Asked::NoAnswer => return Ok(Live::NoAnswer),
         };
-        let Some(turn) = turn.or_else(next_turn) else {
+        if start != Start::ByHand {
+            return Ok(self.status_before_start(row, cwd, turn, start));
+        }
+        let Some(turn) = turn.or_else(|| self.turn_before_start(row)) else {
             return Ok(Live::NoAnswer);
         };
-        if start != Start::ByHand {
-            return Ok(self.status_before_start(row, cwd, Some(turn), start));
-        }
         Ok(self.live_status(row, cwd, turn))
     }
 
@@ -837,10 +849,10 @@ impl Service {
             .map_or(Live::NoAnswer, Live::SignIn)
     }
 
-    /// Who is signed in now, for a start of the core's own: the stored word does not count, since a
-    /// key can have been signed in outside adehq. One answer serves all who start there within the
-    /// time that it proves a sign-in, and so does a look that has to begin anew. A client that gave
-    /// none is asked again at each look by an announced time.
+    /// Who is signed in now, for a start of the core's own: the stored word does not count, and no
+    /// answer that the client gave before this start was due, since a key can have been signed in
+    /// outside adehq. A question that is still open serves all who ask meanwhile. An answer by which
+    /// nobody starts serves every look of the next minute, but none by an announced time.
     fn status_before_start(
         &self,
         row: &AccountRecord,
@@ -848,17 +860,16 @@ impl Service {
         turn: Option<Turn>,
         start: Start,
     ) -> Live {
+        let due = now();
         let interval = self.accounts.limits.min_interval_ms;
-        let told = || {
-            let told = self.accounts.signed_in.read(row, cwd, interval);
-            told.filter(|live| start != Start::ByTime || !matches!(live, Live::NoAnswer))
-        };
-        if let Some(live) = told() {
+        if start != Start::ByTime
+            && let Some(live) = self.accounts.signed_in.against(row, cwd, interval)
+        {
             return live;
         }
         let turn = turn.or_else(|| self.turn_before_start(row));
         // Another agent's question can have been answered while this one waited for the folder.
-        if let Some(live) = told() {
+        if let Some(live) = self.accounts.signed_in.since(row, cwd, due) {
             return live;
         }
         let Some(turn) = turn else {
@@ -871,8 +882,8 @@ impl Service {
         live
     }
 
-    /// Keeps what the client said for the others that ask, and lets every agent that waits for a
-    /// word about this account look at once. They read this answer and put no question of their own.
+    /// Keeps what the client said for the start that asked, and lets every agent that waits for a
+    /// word about this account look at once. Each of them asks for its own start.
     pub(super) fn note_sign_in(
         &self,
         row: &AccountRecord,
@@ -888,12 +899,30 @@ impl Service {
         live
     }
 
-    /// When the client gave the answer that a start in `cwd` goes by: a shared one was given before
-    /// it was used.
-    pub(crate) fn sign_in_told_at(&self, row: &AccountRecord, cwd: &Path) -> i64 {
-        let interval = self.accounts.limits.min_interval_ms;
-        let told = self.accounts.signed_in.told(row, cwd, interval);
-        told.map_or_else(now, |(at, _)| at)
+    /// The client's word that lets a start that nobody pressed be made now, right before the spawn:
+    /// its last one about this account and folder names the plan, and is a few seconds old at the
+    /// most. `None` for a client that has no such question. `Err`: the client is asked again first.
+    pub(crate) fn plan_told_lately(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+    ) -> std::result::Result<Option<Word>, ()> {
+        if !matches!(
+            row.account.client,
+            AccountClient::ClaudeCode | AccountClient::Codex
+        ) {
+            return Ok(None);
+        }
+        let at = now();
+        #[cfg(test)]
+        let at = at
+            + crate::supervisor::duty::aged(&row.account.id)
+            + crate::supervisor::duty::later(&row.account.id);
+        let told = self.accounts.signed_in.last(row, cwd).ok_or(())?;
+        let fresh = (0..=WORD_MS).contains(&(at - told.word.at));
+        (fresh && super::moves::of_the_plan(row, told.live).is_ok())
+            .then_some(Some(told.word))
+            .ok_or(())
     }
 
     /// The account says that nobody is signed in. The status can lose a sign-in itself, when a

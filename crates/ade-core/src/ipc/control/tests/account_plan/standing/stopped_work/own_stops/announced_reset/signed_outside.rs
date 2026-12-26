@@ -166,9 +166,9 @@ async fn a_recovery_takes_another_account_only_by_the_plan_that_its_client_names
 
 /// Event: a key pays for both accounts, and only the clients know. Room is told while the recovery
 /// still judges after the announced reset, so that its judgement is dropped and made again. The second
-/// one goes by the answers of the first: nobody is asked twice.
+/// one is a try of its own: each client is asked for it, and nothing is started.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_judgement_made_again_asks_no_client_twice() {
+async fn a_judgement_made_again_asks_each_client_again() {
     for &way in unasked_ways() {
         let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
         never_asked_by(&core, &pair.first, way);
@@ -189,56 +189,22 @@ async fn a_judgement_made_again_asks_no_client_twice() {
         let count = usize::from(started.is_some());
         eprintln!("ran: a judgement made again, {way:?}: {count} started, asked {asked:?}");
         assert!(started.is_none(), "{way:?}");
-        assert_eq!(asked, (1, 1), "{way:?}");
+        assert_eq!(asked, (2, 2), "{way:?}");
     }
 }
 
-/// Who pays, asked before the start of another agent in the folder of this one: the answer is shared.
-fn told_to_another(core: &Core, account: &Account, worker: &Worker) {
-    let service = core.service();
-    let handle = service.store_handle().unwrap();
-    let (row, tab) = {
-        let db = handle.lock().unwrap();
-        let tab = worker.terminal["id"].as_str().unwrap();
-        let row = db.account(&account.id).unwrap().unwrap();
-        (row, db.terminal(tab).unwrap().unwrap())
-    };
-    let told = service.plan_pays_now(&row, tab.cwd_canonical.as_path());
-    assert_eq!(told, Ok(()), "the plan's own sign-in");
-    assert_eq!(questions(account), 1);
-}
-
-/// Event: an agent goes on by the answer that another one got a while ago, and its start waits long
-/// behind a lock. The answer counts from the time it was given: it is too old for the start, and the
-/// client is asked anew.
+/// Event: an agent goes on by the announced time soon after the client has named the plan for another
+/// start in its folder. Its own start asks once more, and goes by that word.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_shared_answer_counts_from_the_time_it_was_given() {
+async fn a_start_asks_for_itself_after_the_word_for_another_one() {
     for &way in unasked_ways() {
         let (core, pair, worker, reset) = waiting_in_a_new_core(way).await;
-        client_says(&pair.first, "claude.ai");
-        told_to_another(&core, &pair.first, &worker);
-        // 35 s old when it is used, and 75 s at the start. Neither alone passes the 65 s.
-        core.service().accounts.signed_in.age(35_000);
-        let later = &crate::supervisor::duty::LATER;
-        later.lock().unwrap().push((pair.first.id.clone(), 40_000));
-        let since = now();
-        reset_comes(&core, reset);
-        let refused = format!(
-            "recovery_history WHERE at >= {since} AND kind = 'waiting' AND reason = 'busy'"
-        );
-        let started = wait("the end of the look", || {
-            if core.launches.try_recv().is_ok() {
-                return Some(1);
-            }
-            (counted_rows(&core, &refused) > 0).then_some(0)
-        })
-        .await;
-        let asked = questions(&pair.first);
-        eprintln!("ran: an answer given long ago, {way:?}: {started} started, asked {asked}");
-        assert_eq!((started, asked), (0, 1), "{way:?}");
-        under_lock(&core, || looks_again(&core));
+        named_the_plan_before(&core, &pair.first, &worker.terminal);
+        let before = admitted(&core).len();
+        past_reset(&core, reset, || {}).await;
         assert_resume(&last_launch(&core), &pair.first, &worker.launch);
-        assert_eq!(questions(&pair.first), 2, "{way:?}");
+        all_rest_on_the_time(&core, before);
+        assert_eq!(questions(&pair.first), 1, "{way:?}");
     }
 }
 
@@ -250,8 +216,7 @@ async fn what_adehq_learns_of_an_account_ends_the_answer_at_once() {
     for &way in unasked_ways() {
         for event in ["tab", "check", "edit"] {
             let (core, pair, worker, reset) = waiting_in_a_new_core(way).await;
-            client_says(&pair.first, "claude.ai");
-            told_to_another(&core, &pair.first, &worker);
+            named_the_plan_before(&core, &pair.first, &worker.terminal);
             client_says(&pair.first, "api_key");
             let id = pair.first.id.as_str();
             match event {

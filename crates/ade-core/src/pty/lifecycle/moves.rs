@@ -19,7 +19,7 @@ use uuid::Uuid;
 use crate::{
     accounts::{
         billing_route,
-        moves::{BillingCheck, TargetRequest, skipped},
+        moves::{BillingCheck, TargetRequest, skipped, word_aged},
     },
     agents::{
         codex::resume_rights::ResumeRights, codex_binding, continuation::Cut, turn_end::OwnWork,
@@ -50,6 +50,9 @@ use crate::wire::{
     accounts::ResolvedBy,
     agents::{AccountClient, AdapterSession},
 };
+
+/// How often one start is tried while the word about who pays gets too old behind its locks.
+const WORD_TRIES: usize = 3;
 
 /// Why the steps stopped before `done`.
 enum Exit {
@@ -2352,6 +2355,7 @@ impl Run {
         if self.record.trigger == MoveTrigger::Manual {
             self.recheck_target(false)?;
         }
+        self.renew_word()?;
         let operations = self.manager().project_role_operations(&self.project);
         let _order = operations.lock().expect("role operations poisoned");
         let _fence = self
@@ -2542,7 +2546,34 @@ impl Run {
         self.begin_step()?;
         self.enter(MoveState::Starting)?;
         let account = self.record.to_account_id.clone();
+        // Another project's work can hold the locks for longer than the client's word counts.
+        for _ in 1..WORD_TRIES {
+            self.renew_word()?;
+            match self.launch(&account, false) {
+                Err(Exit::Failed(refusal)) if word_aged(&refusal) => {}
+                other => return other,
+            }
+        }
+        self.renew_word()?;
         self.launch(&account, false)
+    }
+
+    /// A move that nobody asked for goes by what the client of the target has just said of who pays:
+    /// a word that is too old by now is asked for again. No lock is held.
+    fn renew_word(&self) -> Step {
+        if self.by_person() {
+            return Ok(());
+        }
+        let (row, cwd) = {
+            let store = self.store.lock().expect("store poisoned");
+            let row = store.account(&self.record.to_account_id);
+            let row = row.map_err(store_failure).map_err(Exit::Failed)?;
+            let terminal = terminal(&store, &self.record.terminal_id).map_err(Exit::Failed)?;
+            (row.ok_or(Exit::Failed(internal()))?, terminal.cwd_canonical)
+        };
+        (self.service)
+            .renew_plan_word(&row, cwd.as_path())
+            .map_err(Exit::Failed)
     }
 
     /// Start the tab's next generation on `account`, resuming the move's
@@ -2684,6 +2715,7 @@ impl Run {
         launch.rollback = rollback;
         launch.gated = gated;
         launch.non_metered = !rollback;
+        launch.by_word = !rollback && !launch.by_person;
         launch.move_preferences = saved_preferences;
         launch.account_pick = plan_pick.cloned();
         launch.sandbox = source_sandbox;
