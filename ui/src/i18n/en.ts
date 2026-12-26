@@ -991,8 +991,6 @@ export const en = {
     launchAccount: {
       byPlan: (account: string) => `By the project plan: “${account}”`,
       byPlanNone: "By the project plan: no account has room now",
-      byPlanNobody:
-        "The project plan has no account for this role. Pick one from the list.",
       byPlanNoneUntil: (until: string) =>
         `By the project plan: no account has room now.${startable(until)}`,
       byPlanNoAccountOf: (client: string) =>
@@ -3858,6 +3856,11 @@ export const en = {
         enableTeamAdoption: "Switch to team mode and make a role",
         enableTeamHint: "Team mode lets this project keep more than one role.",
         waiting: "Waiting to start",
+        /** A role in the sentences below; its own title can be any word. */
+        agentNamed: (title: string) => `Agent “${title}”`,
+        /** None of the project's accounts starts the role's program. */
+        nobody: (title: string, client: string) =>
+          `${title} is not started: none of the project's accounts is available for ${client}. Choose an account.`,
         /** The project's accounts are only full, so the role waits for a person. */
         full: (title: string, until?: string) =>
           `${title} is not started: the project's accounts have run out of limit.${until ? ` You can start it after ${moment(until)}.` : ""}`,
@@ -4331,6 +4334,7 @@ export const en = {
         hint: "Start the agent later, once you have added an account.",
         hintFull: (title: string, until?: string) =>
           `Start ${title} on the project's page${until ? ` after ${moment(until)}` : " once the limit resets"}.`,
+        hintCharged: (title: string) => `Start ${title} on the project's page.`,
       },
       clone: "Clone from a URL",
       cloneHint: "Git repository over HTTPS or SSH",
@@ -6113,6 +6117,34 @@ export const en = {
   },
   /** S10-c: the accounts screen in Settings (accounts.md). */
   accounts: {
+    /** ADE-946: whether a subscription can charge extra after its limit, asked for all at once. */
+    extraCharges: {
+      charged: (accounts: readonly string[]) =>
+        accounts.length === 1
+          ? `Extra charges are possible on “${accounts[0]}”, so adehq does not choose it by itself. You can start on it or check the charges first.`
+          : `Extra charges are possible on ${accounts.map((name) => `“${name}”`).join(", ")}, so adehq does not choose them by itself. You can start on one of them or check the charges first.`,
+      mark: "extra charges are possible",
+      startOn: (account: string) => `Start on “${account}”`,
+      check: "Check",
+      title: "Can it charge extra after the limit?",
+      lead: "Look in the settings of each account. Where nothing extra can be charged, adehq can start agents by itself. Where it can, or you are not sure, it starts them only when you ask.",
+      signedIn: "Signed in as",
+      inBrowser: "Sign in to this account in the browser.",
+      where: {
+        claude_code: "the Usage credits section must be off.",
+        codex:
+          "Settings, Usage: no credits on the balance, automatic reload off.",
+        antigravity: "The /settings command: Use AI Credits is off.",
+      },
+      answers: {
+        none: "No extra charge",
+        possible: "It can",
+        unknown: "Not checked",
+      },
+      save: "Save the answers",
+      saving: "Saving…",
+      later: "Not now",
+    },
     plan: {
       primaryAvailable: "Primary accounts have room",
       reviewVendor: "The review requires a different model provider",

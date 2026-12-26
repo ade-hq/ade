@@ -21,6 +21,7 @@ import {
   createModelOptions,
   heldModelOptions,
 } from "../clients/ModelPicker";
+import { ExtraChargesDialog } from "../accounts/ExtraCharges";
 import { SettingsSwitch } from "../components/SettingsSwitch";
 import { RoleFieldRow } from "../core/RoleFieldRow";
 import { usesAccountLaunchOrder } from "../core/launch-account";
@@ -65,6 +66,7 @@ import {
   addedTitle,
   agentIntroduction,
   canDeferStarts,
+  chargedProblem,
   clientsToSetUp,
   creationLine,
   deferHint,
@@ -972,6 +974,8 @@ function Problems(props: {
   onAction: (action: ProblemAction) => void;
   /** An account the person names for the role that the project's accounts do not start. */
   onAccount: (role: string, account: string) => void;
+  /** Opens the one window about extra charges. */
+  onCheck: () => void;
 }) {
   const title = createUniqueId();
   const deferId = createUniqueId();
@@ -981,13 +985,27 @@ function Problems(props: {
     const role = problemRole(problem, props.plan.roles);
     if (!props.editable || !role) return null;
     const options = accountsToName(problem, role.client, props.accounts);
-    return options.length > 0 ? { role, options } : null;
+    // The button names the only one.
+    const named = options.length === 1 && charged(problem)?.only;
+    return options.length > 0 && !named ? { role, options } : null;
+  };
+  const charged = (problem: Problem) => {
+    const role = problemRole(problem, props.plan.roles);
+    const found = role
+      ? chargedProblem(problem, role.client, props.accounts)
+      : [];
+    if (!role || found.length === 0) return null;
+    const only = props.editable && found.length === 1 ? found[0] : undefined;
+    return { role, only };
   };
   const actions = (problem: Problem) =>
-    problemActions(problem, props.plan.roles).filter(
-      (action) =>
-        props.editable || (action.kind !== "step" && action.kind !== "agent"),
-    );
+    props.editable && charged(problem)
+      ? []
+      : problemActions(problem, props.plan.roles).filter(
+          (action) =>
+            props.editable ||
+            (action.kind !== "step" && action.kind !== "agent"),
+        );
   const label = (action: ProblemAction) => {
     if (action.kind === "setup") return setupLabel(action.need);
     if (action.kind === "agent") return text.setup.other;
@@ -1031,8 +1049,38 @@ function Problems(props: {
                   </div>
                 )}
               </Show>
-              <Show when={actions(problem).length > 0}>
+              <Show when={actions(problem).length > 0 || charged(problem)}>
                 <div class="wizard-problem-actions">
+                  <Show when={charged(problem)}>
+                    {(found) => (
+                      <>
+                        <Show when={found().only}>
+                          {(account) => (
+                            <button
+                              type="button"
+                              class="ov-button"
+                              disabled={props.planning}
+                              onClick={() =>
+                                props.onAccount(found().role.key, account().id)
+                              }
+                            >
+                              {strings.accounts.extraCharges.startOn(
+                                account().label,
+                              )}
+                            </button>
+                          )}
+                        </Show>
+                        <button
+                          type="button"
+                          class="ov-button"
+                          aria-haspopup="dialog"
+                          onClick={() => props.onCheck()}
+                        >
+                          {strings.accounts.extraCharges.check}
+                        </button>
+                      </>
+                    )}
+                  </Show>
                   <For each={actions(problem)}>
                     {(action) => (
                       <button
@@ -1059,7 +1107,7 @@ function Problems(props: {
                         {text.deferStart.button}
                       </button>
                       <p id={`${deferId}-${index()}`} class="muted">
-                        {deferHint(fullList(props.plan))}
+                        {deferHint(fullList(props.plan, props.accounts))}
                       </p>
                     </div>
                   </Show>
@@ -1198,6 +1246,7 @@ export function CorePlanStep(props: {
   const setSetup = (client: Common_AccountClient | null) =>
     changeDraft({ setup: client });
   const [defaultOffer, setDefaultOffer] = createSignal(false);
+  const [checkingCharges, setCheckingCharges] = createSignal(false);
   /** The plan asked again by itself found nothing left to set up. */
   const [solved, setSolved] = createSignal(false);
 
@@ -1604,7 +1653,7 @@ export function CorePlanStep(props: {
     focusAfterPlan = ids.plan;
     changeDraft({
       deferStart: true,
-      deferFull: fullList(shown.plan),
+      deferFull: fullList(shown.plan, accounts()),
       setup: null,
     });
   }
@@ -1805,9 +1854,21 @@ export function CorePlanStep(props: {
                   planning={planning()}
                   onAction={onProblem}
                   onAccount={nameAccount}
+                  onCheck={() => setCheckingCharges(true)}
                 />
               </Show>
             </>
+          )}
+        </Show>
+        <Show when={checkingCharges() && props.accounts}>
+          {(actions) => (
+            <ExtraChargesDialog
+              actions={actions()}
+              onClose={() => {
+                setCheckingCharges(false);
+                focusOn(ids.plan);
+              }}
+            />
           )}
         </Show>
         <Show when={setup()} keyed>

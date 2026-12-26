@@ -3068,7 +3068,7 @@ test(
     });
     await expect(choice).toBeVisible();
     await expect(start).toHaveCount(0);
-    await expect(card).toContainText(view.words.byPlanNobody);
+    await expect(card).toContainText("среди аккаунтов проекта нет доступного");
     await card.scrollIntoViewIfNeeded();
     await shot(page, {
       path: info.outputPath("ade-809-outside-plan-ru-390.png"),
@@ -3207,7 +3207,9 @@ test(
       }),
     ).toBeVisible();
     await expect(card).toContainText(view.words.byPlanNone);
-    await expect(card).not.toContainText(view.words.byPlanNobody);
+    await expect(card).not.toContainText(
+      "среди аккаунтов проекта нет доступного",
+    );
   },
 );
 

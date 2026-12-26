@@ -996,8 +996,6 @@ export const ru: typeof en = {
     launchAccount: {
       byPlan: (account: string) => `По плану проекта: «${account}»`,
       byPlanNone: "По плану проекта: сейчас нет аккаунта с запасом",
-      byPlanNobody:
-        "В плане проекта нет аккаунта для этой роли. Выберите аккаунт в списке.",
       byPlanNoneUntil: (until: string) =>
         `По плану проекта: сейчас нет аккаунта с запасом.${startable(until)}`,
       /** ADE-620: the person picked the client, and the plan cannot start it. */
@@ -3895,6 +3893,11 @@ export const ru: typeof en = {
         enableTeamHint:
           "В командном режиме в проекте может быть несколько ролей.",
         waiting: "Ждёт запуска",
+        /** A role in the sentences below; its own title can be any word. */
+        agentNamed: (title: string) => `Агент «${title}»`,
+        /** None of the project's accounts starts the role's program. */
+        nobody: (title: string, client: string) =>
+          `${title} не запущен: среди аккаунтов проекта нет доступного для ${client}. Выберите аккаунт.`,
         /** The project's accounts are only full, so the role waits for a person. */
         full: (title: string, until?: string) =>
           `${title} не запущен: лимит аккаунтов проекта закончился.${until ? ` Запустить можно после ${moment(until)}.` : ""}`,
@@ -4372,6 +4375,8 @@ export const ru: typeof en = {
         hint: "Агента запустите потом, когда добавите аккаунт.",
         hintFull: (title: string, until?: string) =>
           `Запустите ${title} на странице проекта${until ? ` после ${moment(until)}` : ", когда лимит обновится"}.`,
+        hintCharged: (title: string) =>
+          `Запустите ${title} на странице проекта.`,
       },
       clone: "Клонировать по ссылке",
       cloneHint: "Git-репозиторий по HTTPS или SSH",
@@ -6168,6 +6173,34 @@ export const ru: typeof en = {
   },
   /** S10-c: the accounts screen in «Настройках» (accounts.md). */
   accounts: {
+    /** ADE-946: whether a subscription can charge extra after its limit, asked for all at once. */
+    extraCharges: {
+      charged: (accounts: readonly string[]) =>
+        accounts.length === 1
+          ? `На аккаунте «${accounts[0]}» возможна доплата сверх подписки, поэтому adehq не выбирает его сам. Можно запустить на нём или сначала проверить доплату.`
+          : `На аккаунтах ${accounts.map((name) => `«${name}»`).join(", ")} возможна доплата сверх подписки, поэтому adehq не выбирает их сам. Можно запустить на одном из них или сначала проверить доплату.`,
+      mark: "возможна доплата",
+      startOn: (account: string) => `Запустить на «${account}»`,
+      check: "Проверить",
+      title: "Возможна ли доплата после лимита?",
+      lead: "Загляните в настройки каждого аккаунта. Если доплаты нет, adehq сможет сам запускать на нём агентов. Если есть или вы не уверены, будет запускать только по вашей просьбе.",
+      signedIn: "Вход выполнен:",
+      inBrowser: "Войдите в браузере в этот аккаунт.",
+      where: {
+        claude_code: "раздел Usage credits должен быть выключен.",
+        codex:
+          "Settings, Usage: на балансе нет кредитов, автопополнение выключено.",
+        antigravity: "Команда /settings: поле Use AI Credits выключено.",
+      },
+      answers: {
+        none: "Доплаты нет",
+        possible: "Возможна",
+        unknown: "Не проверено",
+      },
+      save: "Сохранить ответы",
+      saving: "Сохраняю…",
+      later: "Не сейчас",
+    },
     plan: {
       primaryAvailable: "Есть доступные основные аккаунты",
       reviewVendor: "Для ревью нужен другой поставщик моделей",

@@ -340,3 +340,43 @@ test("an account to name says that it is paid or full, and only the role's progr
     ),
   ).toEqual([]);
 });
+
+test("an account that can charge extra is named, and nobody says that none is available", () => {
+  const until = "2027-01-04T02:00:00.000Z";
+  const listed = {
+    id: "listed",
+    label: "Claude 1",
+    kind: "subscription",
+    client: "claude_code",
+    overage: "possible",
+    sign_in: { state: "signed_in", method: "claude.ai" },
+  } as Common_Account;
+  for (const chosen of languages) {
+    use(chosen);
+    const words = catalogs[chosen];
+    const { wizard, accounts } = words;
+    const charged = refusedByList("metered", null);
+    const line = accounts.extraCharges.charged(["Claude 1"]);
+    expect(problemText(charged, [listed], pm)).toBe(line);
+    expect(
+      deferHint(fullList({ problems: [charged], roles: [pm] }, [listed])),
+    ).toBe(wizard.core.deferStart.hintCharged("PM"));
+    expect(accountsToName(charged, "claude_code", [listed])).toEqual([
+      {
+        value: "listed",
+        label: "Claude 1",
+        hint: accounts.extraCharges.mark,
+      },
+    ]);
+    // Another one is only full: both are said, since the person can act on either.
+    charged.details.candidates.push({
+      account_id: "full",
+      client: "claude_code",
+      reasons: ["vendor_limit_reached"],
+    });
+    charged.details.retry_at = until;
+    expect(problemText(charged, [listed], pm)).toBe(
+      `${wizard.core.problem.listFull("PM")} ${line}`,
+    );
+  }
+});

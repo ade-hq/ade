@@ -17,6 +17,11 @@ import type {
   Common_ProjectCreationRef,
   Common_Error,
 } from "../ipc/wire.generated";
+import {
+  chargedAccounts,
+  someFull,
+  type PassedOver,
+} from "../accounts/extra-charges";
 import { refusedCeiling } from "../accounts/unmeasured";
 import { describeError, reasonText } from "../core/errors";
 import { planRefusal } from "../core/holds";
@@ -381,6 +386,30 @@ const listRefusal = ({
 }: Pick<Common_ProjectCreateProblem, "code" | "details">) =>
   Array.isArray(details.candidates) ? planRefusal(code, details) : undefined;
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
+
+/** The accounts that the refusal weighed, each with the first reason against it. */
+const passedOver = ({
+  details,
+}: Pick<Common_ProjectCreateProblem, "details">): PassedOver[] =>
+  (Array.isArray(details.candidates) ? (details.candidates as unknown[]) : [])
+    .filter(isRecord)
+    .map(({ account_id, reasons }) => ({
+      account_id,
+      reason: Array.isArray(reasons) ? (reasons as unknown[])[0] : undefined,
+    }));
+
+/** The accounts that adehq leaves to the person, since they can charge extra (accounts.md 3.4). */
+export const chargedProblem = (
+  problem: Common_ProjectCreateProblem,
+  client: Common_AccountClient,
+  accounts: readonly Common_Account[],
+): Common_Account[] =>
+  listRefusal(problem)
+    ? chargedAccounts(passedOver(problem), client, accounts)
+    : [];
+
 /** A problem of the plan in words (projects.md 2.2 check 3). `role`: the one it is about. */
 export function problemText(
   problem: Common_ProjectCreateProblem,
@@ -390,6 +419,16 @@ export function problemText(
   const { code, details } = problem;
   const reason = detailString(details, "reason");
   const refusal = role && listRefusal(problem);
+  const charged = role ? chargedProblem(problem, role.client, accounts) : [];
+  if (role && charged.length > 0)
+    return [
+      ...(someFull(passedOver(problem))
+        ? [text.problem.listFull(role.title)]
+        : []),
+      strings.accounts.extraCharges.charged(
+        charged.map((account) => account.label),
+      ),
+    ].join(" ");
   if (refusal)
     return refusal.cause === "limits"
       ? text.problem.listFull(role.title)
@@ -495,18 +534,22 @@ export function canDeferStarts(
   );
 }
 
-/** A role that waits only because the accounts are full, and when one has room again. */
+/** A role that needs no new account: the accounts are full until then, or one is the person's. */
 export interface FullList {
   title: string;
   until?: string;
+  charged?: true;
 }
 
 export function fullList(
   plan: Pick<Common_ProjectCreatePlan, "problems" | "roles">,
+  accounts: readonly Common_Account[] = [],
 ): FullList | null {
   for (const problem of plan.problems) {
     const role = problemRole(problem, plan.roles);
     const refusal = listRefusal(problem);
+    if (role && chargedProblem(problem, role.client, accounts).length > 0)
+      return { title: role.title, charged: true };
     if (role && refusal?.cause === "limits")
       return {
         title: role.title,
@@ -517,13 +560,12 @@ export function fullList(
 }
 
 /** What to do about a start that was put off. */
-export const deferHint = (full: FullList | null) =>
-  full
-    ? text.deferStart.hintFull(full.title, full.until)
-    : text.deferStart.hint;
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null;
+export function deferHint(full: FullList | null): string {
+  if (!full) return text.deferStart.hint;
+  return full.charged
+    ? text.deferStart.hintCharged(full.title)
+    : text.deferStart.hintFull(full.title, full.until);
+}
 
 /**
  * The accounts a person can name for a role that the project's own list does
@@ -536,6 +578,7 @@ export function accountsToName(
 ): { value: string; label: string; hint?: string }[] {
   if (!listRefusal(problem)) return [];
   const rows = (problem.details.candidates as unknown[]).filter(isRecord);
+  const charged = chargedProblem(problem, client, accounts);
   return accounts
     .filter((account) => account.client === client)
     .map((account) => {
@@ -545,7 +588,11 @@ export function accountsToName(
         ...(account.kind === "subscription"
           ? []
           : [strings.accounts.kind[account.kind]]),
-        ...(reason ? [choiceReason(reason, row?.until, client)] : []),
+        ...(charged.includes(account)
+          ? [strings.accounts.extraCharges.mark]
+          : reason
+            ? [choiceReason(reason, row?.until, client)]
+            : []),
       ].join(", ");
       return {
         value: account.id,
