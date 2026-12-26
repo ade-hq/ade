@@ -13,13 +13,16 @@ run() {
 }
 files=(handover_flow project_create store_control store_creations store_database store_handovers store_tasks)
 case $PART in
-store) run --lib -- store:: role_titles:: ;;
+store)
+  run --no-fail-fast --lib -- store:: role_titles::
+  names=(); for f in crates/ade-core/tests/store_*.rs; do names+=(--test "$(basename "$f" .rs)"); done
+  run --no-fail-fast "${names[@]}" --test handover_flow --test project_create ;;
 listed) names=(); for f in "${files[@]}"; do names+=(--test "$f"); done; run --no-fail-fast "${names[@]}" ;;
 rest_files)
   names=(); for f in crates/ade-core/tests/*.rs; do n=$(basename "$f" .rs); [[ " ${files[*]} " == *" $n "* ]] || names+=(--test "$n"); done
   run --no-fail-fast "${names[@]}" ;;
-plan) run --lib -- account_plan:: ;;
-rest) run --lib -- --skip account_plan:: --skip store:: --skip role_titles:: ;;
+plan) run --no-fail-fast --lib -- account_plan:: ;;
+rest) run --no-fail-fast --lib -- --skip account_plan:: --skip store:: --skip role_titles:: ;;
 compile)
   cargo clippy --locked --workspace --all-targets -- -D warnings && cargo clippy --locked -p ade-core --all-targets $F -- -D warnings && echo "CLIPPY clean" || failed=1 ;;
 clippy) cargo clippy --locked --workspace --all-targets -- -D warnings && cargo clippy --locked -p ade-core --all-targets $F -- -D warnings && echo "CLIPPY clean" || failed=1 ;;

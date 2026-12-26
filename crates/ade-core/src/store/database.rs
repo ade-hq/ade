@@ -2247,12 +2247,27 @@ mod tests {
     }
 
     fn check_step_40_role_names(used_v39: bool) {
+        use crate::wire::agents::{
+            AccountClient, AdapterBoundBy, AdapterSession, AdapterVerification,
+        };
+
         let root = tempfile::tempdir().unwrap();
         let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
         let paths = platform.paths.as_ref();
         let before = populated_profile_store(paths, 38);
+        let session = AdapterSession {
+            client: AccountClient::Codex,
+            id: Some("fixture-session".into()),
+            bound_by: Some(AdapterBoundBy::Launch),
+            verification: AdapterVerification::Verified,
+            resumable: true,
+            bound_at: Some(Some(crate::supervisor::timestamp(1))),
+        };
         before
-            .execute("UPDATE roles SET title = 'Разработка' WHERE id = 'r'", [])
+            .execute(
+                "UPDATE roles SET title = 'Разработка', session = ?1 WHERE id = 'r'",
+                [serde_json::to_string(&session).unwrap()],
+            )
             .unwrap();
         drop(before);
         if used_v39 {

@@ -70,7 +70,6 @@ jobs:
 
   probe:
     name: Probe ${{ matrix.part }}
-    needs: compile
     if: github.repository == 'ade-hq/ade'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 65
@@ -79,12 +78,8 @@ jobs:
       matrix:
         include:
           - {part: store, runner: ubuntu-24.04}
-          - {part: listed, runner: ubuntu-24.04}
-          - {part: rest_files, runner: ubuntu-24.04}
           - {part: plan, runner: ubuntu-24.04}
           - {part: rest, runner: ubuntu-24.04}
-          - {part: unit, runner: ubuntu-24.04}
-          - {part: red, runner: ubuntu-24.04}
     defaults:
       run:
         shell: bash
