@@ -371,6 +371,8 @@ export function RoleTabHeader(props: {
   /** The rosters show only the stopped role's start action. */
   startOnly?: boolean;
   rosterStart?: string;
+  /** A project keeps its terminal header mounted while another tab is open. */
+  visible?: boolean;
   terminal: Common_Terminal;
   controls: ProjectTerminalActions;
   sandbox?: true;
@@ -1547,20 +1549,29 @@ export function RoleTabHeader(props: {
       : undefined,
   );
 
-  createEffect(optionsOpen, (open) => {
-    if (!open) return;
-    const outside = (event: PointerEvent) => {
-      if (
-        event.target instanceof Node &&
-        !menuButton?.contains(event.target) &&
-        !optionsAnchor?.contains(event.target) &&
-        !optionsPanel?.contains(event.target)
-      )
-        closeOptions(false);
-    };
-    document.addEventListener("pointerdown", outside);
-    return () => document.removeEventListener("pointerdown", outside);
-  });
+  createEffect(
+    () => props.visible !== false && optionsOpen(),
+    (open) => {
+      if (!open) return;
+      const outside = (event: PointerEvent) => {
+        if (
+          props.visible !== undefined &&
+          event.target instanceof Element &&
+          event.target.closest('.project-tabs [role="tab"]')
+        )
+          return;
+        if (
+          event.target instanceof Node &&
+          !menuButton?.contains(event.target) &&
+          !optionsAnchor?.contains(event.target) &&
+          !optionsPanel?.contains(event.target)
+        )
+          closeOptions(false);
+      };
+      document.addEventListener("pointerdown", outside);
+      return () => document.removeEventListener("pointerdown", outside);
+    },
+  );
 
   createEffect(menuOpen, (open) => {
     if (!open) return;

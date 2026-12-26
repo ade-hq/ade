@@ -1711,6 +1711,7 @@ export function ProjectTerminals(props: {
           <RoleTabHeader
             terminal={terminal()?.id === id ? terminal()! : activeAtMount}
             controls={props.controls}
+            visible={props.open}
             sandbox={props.sandbox}
             folded={!props.sandbox}
             compact={compact()}

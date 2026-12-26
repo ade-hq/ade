@@ -2599,6 +2599,12 @@ textarea.role-input {
     padding: 0 var(--space-3) var(--space-2);
   }
 
+  @container (width < 52rem) {
+    .roster-item:has(> .roster-start) :is(.agent-row-state, .agent-row-task) {
+      flex-basis: auto;
+    }
+  }
+
   @container (min-width: 52rem) {
     .roster-table[data-live]:not([data-standalone]):has(.roster-start) {
       --roster-start-column: 8.75rem;

@@ -306,14 +306,18 @@ test(
     const draft = "Сначала проверить выгрузку за декабрь.";
     await note.fill(draft);
 
-    await projectTab(page, "Агенты").press("Enter");
+    await projectTab(page, "Агенты").click();
     await expect(start(page, tab)).toBeVisible();
     await page.getByRole("heading", { name: "Агенты", exact: true }).click();
-    await projectTab(page, "Терминалы").press("Enter");
+    await projectTab(page, "Терминалы").click();
     await expect(
       note,
       "the replacement draft survives a press in Agents",
     ).toHaveValue(draft);
+    await page
+      .getByRole("heading", { name: "Платёжный шлюз", exact: true })
+      .click();
+    await expect(form).toBeHidden();
   },
 );
 
@@ -601,6 +605,9 @@ test(
       )
       .toBe(true);
     await expect(move).toBeHidden();
+    // The full terminal header can still poll its own move when the tab is hidden.
+    // Select the PM so any further move reads would come from stopped rows.
+    await page.locator(`[data-terminal="${pm.id}"]`).click();
 
     const observed = [
       "account.list",
