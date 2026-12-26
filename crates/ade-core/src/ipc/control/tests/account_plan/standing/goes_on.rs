@@ -40,6 +40,7 @@ impl Stays {
         let (send, launches) = mpsc::channel();
         core.launches = launches;
         let double = client.clone();
+        let probe = core.restart_probe.clone();
         core.machine.register_program(
             core.root.path().canonicalize().unwrap().join("bin/claude"),
             Arc::new(move |ctx: ProcCtx, args| {
@@ -60,6 +61,9 @@ impl Stays {
                             .find(|arg| matches!(arg[0].as_str(), "--session-id" | "--resume"))
                             .unwrap()[1]
                             .clone();
+                        if let Some(probe) = &probe {
+                            probe.launch(&session);
+                        }
                         let launch = Launch {
                             pid: ctx.pid(),
                             env: ctx.environment().clone(),
@@ -133,6 +137,7 @@ async fn idle_role(
     key: &str,
     after: &[&str],
 ) -> Role {
+    restart_probe::mark(core, key);
     let (started, launch) = core
         .launch(owner, project, &account.id, key, "worker")
         .await;
@@ -150,8 +155,13 @@ async fn idle_role(
 }
 
 /// The next agent that the core brings back: which one of `roles`, and its new generation.
-async fn comes_back(core: &Core, roles: &[Role]) -> (usize, Role) {
+#[track_caller]
+fn comes_back<'a>(core: &'a Core, roles: &'a [Role]) -> impl Future<Output = (usize, Role)> + 'a {
     let launch = last_launch(core);
+    finish_return(core, roles, launch)
+}
+
+async fn finish_return(core: &Core, roles: &[Role], launch: Launch) -> (usize, Role) {
     let known = roles.iter().position(|role| {
         let resumed = launch.args.iter().any(|arg| arg == "--resume");
         resumed && role.launch.session == launch.session
@@ -207,6 +217,7 @@ fn figures(db: &Connection, account: &Account, reset: i64, ago: i64) {
 async fn restarts_after(core: &mut Core, change: impl FnOnce(&Connection)) -> Client {
     let saved = core.db().path().unwrap().to_owned();
     stop_core(core);
+    restart_probe::core_stopped(core);
     change(&Connection::open(saved).unwrap());
     let bin = core.root.path().canonicalize().unwrap().join("bin");
     let settings = core.program_files.as_deref();
@@ -265,6 +276,7 @@ async fn a_restart_brings_back_no_agent_that_waited_at_a_bound() {
         return;
     }
     let (mut core, _vendor, mut owner, pair) = fixture().await;
+    restart_probe::install(&mut core);
     let reset = now() + 60 * MINUTE;
     let client = Stays::install(&mut core, (30, reset), Told::Undated);
     let (first, second) = (
@@ -281,12 +293,15 @@ async fn a_restart_brings_back_no_agent_that_waited_at_a_bound() {
         pair.first.reading(&core, 20, reset);
         pair.second.reading(&core, 20, reset);
     });
+    restart_probe::phase(&core, "first restart");
     core.restart();
     let _owner = core.owner().await;
+    restart_probe::mark(&core, "owner ready");
     let mut up = Vec::new();
     for _ in &roles {
         up.push(comes_back(&core, &roles).await);
     }
+    restart_probe::green(&core);
     up.sort_by_key(|(known, _)| *known);
     let mut up: Vec<Role> = up.into_iter().map(|(_, role)| role).collect();
     for role in &up {
@@ -324,6 +339,7 @@ async fn a_restart_brings_back_no_agent_that_waited_at_a_bound() {
 
     client.leaves(&core);
     // The person has taken the ceiling away meanwhile, and every recovery looks at once.
+    restart_probe::phase(&core, "second restart");
     let _owner = restarts_after(&mut core, |db| {
         old_figures(db, &pair.first, reset);
         old_figures(db, &pair.second, reset);
@@ -333,6 +349,7 @@ async fn a_restart_brings_back_no_agent_that_waited_at_a_bound() {
         db.execute(due, []).unwrap();
     })
     .await;
+    restart_probe::mark(&core, "owner ready");
     let (known, _role) = comes_back(&core, &up).await;
     assert_eq!(known, 1);
     for role in [&up[0], &up[2]] {
@@ -345,6 +362,7 @@ async fn a_restart_brings_back_no_agent_that_waited_at_a_bound() {
     }
     assert_no_launch(&core);
     client.leaves(&core);
+    restart_probe::green(&core);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

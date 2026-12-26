@@ -694,7 +694,22 @@ impl Manager {
             let Some(question) = heard.open.take() else {
                 return Ok(attempt);
             };
+            #[cfg(test)]
+            let (asking, answered) = match &question {
+                Question::Limits(_) => ("ade892.ask_limits", "ade892.answered_limits"),
+                Question::Route(_) => ("ade892.ask_route", "ade892.answered_route"),
+            };
+            #[cfg(test)]
+            service
+                .platform
+                .trace
+                .emit(&episode.role_id, None, Stage::Core(asking));
             heard.answer(service, question);
+            #[cfg(test)]
+            service
+                .platform
+                .trace
+                .emit(&episode.role_id, None, Stage::Core(answered));
         }
     }
 

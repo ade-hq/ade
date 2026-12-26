@@ -1,0 +1,136 @@
+name: ADE-892 Linux restart rounds
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-892-rounds]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  rounds:
+    name: Linux restart rounds (${{ matrix.lane }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+    env:
+      LINUX_PACKAGES: build keyring user-bus sandbox
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      # Restored here and saved only by gate.yml on main (see there).
+      - name: Name the package cache entry
+        id: packages
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh package-key $LINUX_PACKAGES
+      - name: Restore the Ubuntu packages
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ade-packages
+          key: ${{ steps.packages.outputs.list }}-${{ steps.packages.outputs.week }}
+          restore-keys: ${{ steps.packages.outputs.list }}-
+      - name: Install pinned Bun, the build libraries, the keyring and a user bus
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun $LINUX_PACKAGES
+      - name: Restore the Bun download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build web assets
+        run: bun run build
+      # A disk that stands still for seconds turns sound tests red; the numbers are in the script.
+      - name: Keep the files of the Rust tests in memory
+        shell: bash
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Run loopback tasks with the restart case beside it
+        shell: bash
+        run: |
+          set -euo pipefail
+          test_name=ipc::control::tests::account_plan::standing::goes_on::a_restart_brings_back_no_agent_that_waited_at_a_bound
+          load_log="$RUNNER_TEMP/ade-892-load.log"
+          case_log="$RUNNER_TEMP/ade-892-case.log"
+          timeout 17m bun run test:rust:loopback:tasks > "$load_log" 2>&1 &
+          load_pid=$!
+          trap 'if [[ -n $load_pid ]]; then kill "$load_pid" 2>/dev/null || true; fi; cat "$load_log"' EXIT
+
+          # The stock step compiles and lists the binary before it starts its suite.
+          until grep -Eq '^running [0-9]+ tests$' "$load_log"; do
+            if ! kill -0 "$load_pid" 2>/dev/null; then
+              echo "::error::The stock tasks step stopped before running the suite"
+              exit 1
+            fi
+            sleep 0.2
+          done
+          binary=$(sed -nE 's/.*Running unittests src\/lib\.rs \(([^()]*)\).*/\1/p' "$load_log" | tail -n 1)
+          listed=$(scripts/local-test-guard.sh --cargo-runner "$binary" --list --format terse --exact "$test_name" | grep -E ": test$" || true)
+          if [[ "$listed" != "$test_name: test" ]]; then
+            echo "::error::The exact restart filter did not list one test"
+            exit 1
+          fi
+          echo "Stock suite started at +${SECONDS}s on $(nproc) CPUs"
+
+          rounds=0
+          passed=0
+          failed=0
+          invalid=0
+          while kill -0 "$load_pid" 2>/dev/null; do
+            ((rounds += 1))
+            began=$SECONDS
+            green_env=()
+            if (( passed == 0 )); then
+              green_env=(ADE_892_GREEN=1)
+            fi
+            code=0
+            timeout 90s env "${green_env[@]}" scripts/local-test-guard.sh --cargo-runner \
+              "$binary" --exact "$test_name" --show-output > "$case_log" 2>&1 || code=$?
+            if kill -0 "$load_pid" 2>/dev/null; then
+              overlap=full
+            else
+              overlap=partial
+            fi
+            echo "ADE-892 round=$rounds overlap=$overlap start=+${began}s duration=$((SECONDS - began))s exit=$code"
+            if (( code == 0 )) && grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$case_log"; then
+              if (( passed == 0 )); then
+                cat "$case_log"
+              fi
+              ((passed += 1))
+            elif grep -q '^test result: FAILED\. 0 passed; 1 failed; 0 ignored;' "$case_log"; then
+              ((failed += 1))
+              cat "$case_log"
+            else
+              ((invalid += 1))
+              cat "$case_log"
+            fi
+          done
+
+          load_status=0
+          wait "$load_pid" || load_status=$?
+          load_pid=
+          echo "ADE-892 totals rounds=$rounds passed=$passed failed=$failed invalid=$invalid stock_exit=$load_status"
+          grep '^test result:' "$load_log" || true
+          (( rounds > 0 && failed == 0 && invalid == 0 && load_status == 0 ))

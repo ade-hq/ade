@@ -44,6 +44,7 @@ mod open_wait;
 mod owner_pages;
 mod project_run;
 mod prompt_context;
+mod restart_probe;
 mod return_dispatch;
 mod start_message;
 mod stop_reasons;
@@ -114,6 +115,7 @@ struct Core {
     lifetime: Arc<dyn CoreLifetime>,
     thread: Option<thread::JoinHandle<Result<(), StartError>>>,
     launches: mpsc::Receiver<Launch>,
+    restart_probe: Option<Arc<restart_probe::Probe>>,
     trace: Arc<Trace>,
     root: tempfile::TempDir,
     program_files: Option<PathBuf>,
@@ -253,6 +255,7 @@ impl Core {
             lifetime,
             thread: Some(thread),
             launches,
+            restart_probe: None,
             trace,
             root,
             program_files,
@@ -316,6 +319,7 @@ impl Core {
     ) {
         assert_eq!(self.lifetime.stop(BOUND).unwrap(), Stopped::Graceful);
         self.thread.take().unwrap().join().unwrap().unwrap();
+        restart_probe::core_stopped(self);
         let bin = self.root.path().canonicalize().unwrap().join("bin");
         let mut platform = self.machine.another_instance();
         if self.roomy_disk {
@@ -516,7 +520,25 @@ impl Core {
             )
             .await;
         let result = ok(&response).clone();
-        (result, self.launches.recv_timeout(BOUND).unwrap())
+        (result, self.receive_launch())
+    }
+
+    #[track_caller]
+    fn receive_launch(&self) -> Launch {
+        let began = std::time::Instant::now();
+        match self.launches.recv_timeout(BOUND) {
+            Ok(launch) => launch,
+            Err(error) => {
+                if self.restart_probe.is_some() {
+                    eprintln!(
+                        "ADE-892 launch wait={}ms error={error:?}",
+                        began.elapsed().as_millis()
+                    );
+                    restart_probe::snapshot(self);
+                }
+                panic!("the selected Claude generation started: {error:?}");
+            }
+        }
     }
 
     async fn capability(&self, launch: &Launch) -> (Client, Value) {

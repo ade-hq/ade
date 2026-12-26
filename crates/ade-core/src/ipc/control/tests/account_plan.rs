@@ -224,10 +224,9 @@ fn assert_model(launch: &Launch, model: &str) {
     );
 }
 
+#[track_caller]
 fn last_launch(core: &Core) -> Launch {
-    core.launches
-        .recv_timeout(BOUND)
-        .expect("the selected Claude generation started")
+    core.receive_launch()
 }
 
 fn assert_no_launch(core: &Core) {
