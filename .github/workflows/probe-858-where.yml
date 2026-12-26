@@ -1,4 +1,4 @@
-name: ADE probe 858 refusal half
+name: ADE probe 858 where main goes
 
 # On the probe branch only, never merged.
 on:
@@ -14,7 +14,7 @@ env:
 
 jobs:
   kept:
-    name: without the refusal, ubuntu-24.04
+    name: where main goes, ubuntu-24.04
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -25,6 +25,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: The probe case
+        run: python3 .github/probe/where.py && git diff --stat
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -44,25 +46,17 @@ jobs:
       - name: Build
         timeout-minutes: 30
         run: cargo test --locked -p ade-core --features sandbox --lib --no-run
-      - name: The old case without the refusal of the sign-in that the client names
+      - name: Where main goes, printed
         timeout-minutes: 15
         run: |
           set +e
           export CARGO_TERM_COLOR=never
-          python3 - <<'PY'
-          p='crates/ade-core/src/accounts/moves.rs'
-          s=open(p).read()
-          old='SignInState::SignedIn => return Err((false, "billing_route")),'
-          assert s.count(old)==1
-          open(p,'w').write(s.replace(old,'SignInState::SignedIn => {}'))
-          PY
-          cargo test --locked -p ade-core --features sandbox --lib --no-fail-fast -- --nocapture --test-threads=1 a_try_woken_before_the_announced_reset > refusal.log 2>&1
+          cargo test --locked -p ade-core --features sandbox --lib --no-fail-fast -- --nocapture --test-threads=1 probe_where_the_kept_try_goes > where.log 2>&1
           code=$?
-          echo "== without the refusal: $code"
-          grep -a "^test result\|panicked at\|^  left\|^ right\|^error\|^test \|ran:" refusal.log | cut -c1-500
-          [ "$code" != 0 ] && grep -a -q "panicked at .*announced_reset.rs:1404" refusal.log
+          grep -a "^test result\|panicked at\|^error\|^test \|ran:" where.log | cut -c1-600
+          exit "$code"
       - if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: refusal-half
+          name: where
           path: '*.log'

@@ -1149,17 +1149,7 @@ fn schedule_wait(
         // A known future reset: wait for it, looking again now and then.
         episode.wait_started_at = None;
         episode.probe = 0;
-        // The row of a kept try names the reset of the account that was left: nothing is made
-        // before it, so no look between is named in its place. Any other wait is looked at again.
-        let kept = reason == "limit"
-            && only_the_kept_try_is_left(store, &episode)?
-            && left_bound(store, &episode)?
-                .is_some_and(|left| account.as_deref() == Some(left.account.as_str()));
-        if kept {
-            until
-        } else {
-            until.min(at.saturating_add(DATED_RECHECK_MS))
-        }
+        until.min(at.saturating_add(DATED_RECHECK_MS))
     } else {
         // No usable evidence: probe at 1, 5, then 15 minutes for a day at most.
         let started = *episode.wait_started_at.get_or_insert(at);
@@ -1826,60 +1816,6 @@ pub(crate) fn kept_try_waits(
         return Ok(None);
     }
     Ok(Some(("limit", read.next.filter(|next| *next > now()))))
-}
-
-/// Whether the one launch left is the one that is kept: the episode has made its three.
-fn only_the_kept_try_is_left(store: &Store, episode: &Episode) -> Result<bool> {
-    Ok(episode.attempts + 1 >= MAX_ATTEMPTS && store.launches_of(&episode.id)? >= MAX_ATTEMPTS)
-}
-
-/// The account that was left and the time of its reset, while the kept try is behind it: until
-/// then nothing is started by itself, whatever woke the wait. Its client saying that nobody is
-/// signed in ends that (`kept_try_waits`), and so does a reading of it with room, for one launch.
-pub(crate) fn kept_try_behind(
-    service: &Service,
-    store: &Store,
-    episode: &Episode,
-) -> Result<Option<(LeftBound, i64)>> {
-    if !only_the_kept_try_is_left(store, episode)? {
-        return Ok(None);
-    }
-    let Some(left) = left_bound(store, episode)? else {
-        return Ok(None);
-    };
-    // The first kept launch only: what the next reading with room says, the reset itself brings.
-    if store.launches_of(&episode.id)? == MAX_ATTEMPTS
-        && room_since_it_was_left(service, store, episode, &left)?
-    {
-        return Ok(None);
-    }
-    Ok(match kept_try_waits(service, store, episode, &left)? {
-        Some(("limit", Some(until))) if until > now() => Some((left, until)),
-        _ => None,
-    })
-}
-
-/// Whether a reading of the account that a move left, taken since the agent left it, takes a start:
-/// the vendor or the person has made room before the announced time.
-fn room_since_it_was_left(
-    service: &Service,
-    store: &Store,
-    episode: &Episode,
-    bound: &LeftBound,
-) -> Result<bool> {
-    let terminal = &episode.terminal_id;
-    let Some(left) = store.left_by_a_move(&episode.role_id, terminal, episode.generation, false)?
-    else {
-        return Ok(false);
-    };
-    let ended = store
-        .generation(terminal, left)?
-        .and_then(|launched| launched.ended_at);
-    let Some(since) = ended else {
-        return Ok(false);
-    };
-    let read = read_since(service, store, episode, &bound.account, since)?;
-    Ok(read.is_some_and(|read| !read.full))
 }
 
 /// What the attempted generation proved about its session.
