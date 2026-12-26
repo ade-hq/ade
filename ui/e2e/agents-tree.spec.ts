@@ -116,6 +116,9 @@ const row = (page: Page, { terminal }: Member) =>
 const fold = (page: Page) =>
   page.getByRole("button", { name: words.of(lead.role.title) });
 
+/** What the fold line under the lead says, its button and its numbers. */
+const line = (page: Page) => page.locator(".row-fold", { has: fold(page) });
+
 /** The top of every row and fold line, in order, from the list's own top. */
 const layout = (page: Page) =>
   page.locator(".roster-table .roster").evaluate((list) =>
@@ -149,9 +152,16 @@ test(
       await expect(row(page, each)).toBeVisible();
     await expect(row(page, team[3]!)).toHaveCount(0);
     await expect(fold(page)).toHaveAttribute("aria-expanded", "false");
-    await expect(fold(page)).toContainText(ru.team.roster.count(2));
-    await expect(fold(page)).toContainText(words.working(1));
-    await expect(fold(page)).toContainText(words.stopped(0));
+    await expect(line(page)).toContainText(ru.team.roster.count(2));
+    await expect(line(page)).toContainText(words.working(1));
+    await expect(line(page)).toContainText(words.free(1));
+    // The PM first, then the leads, whoever is older.
+    expect((await layout(page)).map((each) => each.split(" ")[0])).toEqual([
+      `roster:${pm.terminal.id}`,
+      `roster:${lead.terminal.id}`,
+      "fold",
+      `roster:${development.terminal.id}`,
+    ]);
 
     await fold(page).focus();
     await page.keyboard.press("Enter");
@@ -186,13 +196,13 @@ test(
     await changeTeam(page, { terminal: third.terminal });
     await same();
     await changeTeam(page, { role: third.role });
-    await expect(fold(page)).toContainText(ru.team.roster.count(3));
+    await expect(line(page)).toContainText(ru.team.roster.count(3));
     await same();
     await publishTerminal(page, ended(first, "exited"));
-    await expect(fold(page)).toContainText(words.stopped(1));
+    await expect(line(page)).toContainText(words.stopped(1));
     await same();
     await publishTerminal(page, ended(second, "lost"));
-    await expect(fold(page)).toContainText(words.attention(1));
+    await expect(line(page)).toContainText(words.attention(1));
     await same();
     await expect(fold(page)).toHaveAttribute("aria-expanded", "false");
   },
@@ -203,15 +213,12 @@ test(
   { tag: "@webkit" },
   async ({ page }) => {
     await open(page, [development, pm, lead, design]);
-    await expect(page.locator(".row-fold")).toHaveText([
-      words.none,
-      words.none,
-    ]);
+    await expect(page.locator(".row-fold")).toHaveText([words.none]);
     const before = await layout(page);
     const first = maker(3);
     await changeTeam(page, { terminal: first.terminal });
     await changeTeam(page, { role: first.role });
-    await expect(fold(page)).toContainText(ru.team.roster.count(1));
+    await expect(line(page)).toContainText(ru.team.roster.count(1));
     await drawn(page);
     expect(await layout(page)).toEqual(before);
   },
@@ -257,9 +264,12 @@ test(
     await expect(row(page, first)).toBeDisabled();
     await drawn(page);
     expect(await layout(page)).toEqual(grown);
-    // Folded and opened again, the branch is of those who are there.
+    // It goes when the page is left, not while it is looked at.
     await fold(page).click();
     await fold(page).click();
+    await expect(row(page, first)).toContainText(words.removed);
+    await page.getByRole("tab", { name: "Задачи", exact: true }).click();
+    await page.getByRole("tab", { name: "Агенты", exact: true }).click();
     await expect(row(page, third)).toBeVisible();
     await expect(row(page, first)).toHaveCount(0);
   },
@@ -312,5 +322,27 @@ test(
     await page.reload();
     await expect(row(page, lead)).toBeVisible();
     await expect(row(page, first)).toHaveCount(0);
+  },
+);
+
+test(
+  "a press on who needs attention opens the branch and goes to that row",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const lost = maker(5);
+    await open(page, [
+      pm,
+      lead,
+      maker(3),
+      maker(4),
+      { ...lost, terminal: ended(lost, "lost") },
+    ]);
+    await expect(fold(page)).toHaveAttribute("aria-expanded", "false");
+    await line(page)
+      .getByRole("button", { name: words.attention(1) })
+      .click();
+    await expect(fold(page)).toHaveAttribute("aria-expanded", "true");
+    await expect(row(page, lost)).toBeFocused();
+    await expect(row(page, lost)).toBeInViewport();
   },
 );

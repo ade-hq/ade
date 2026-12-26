@@ -3901,6 +3901,7 @@ export const ru: typeof en = {
           of: (title: string) => `Под «${title}»:`,
           none: "Агентов нет",
           working: (count: number) => `работает: ${numbers.format(count)}`,
+          free: (count: number) => `свободно: ${numbers.format(count)}`,
           stopped: (count: number) => `остановлено: ${numbers.format(count)}`,
           attention: (count: number) =>
             `требует внимания: ${numbers.format(count)}`,

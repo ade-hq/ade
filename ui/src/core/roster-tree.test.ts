@@ -61,7 +61,7 @@ test("main roles and whatever the person started stand at the top, the rest unde
       ["typed", "worker", { kind: "cli" }],
     ),
   );
-  expect(ids(tree.top)).toEqual(["dev", "pm", "lead", "duty", "typed"]);
+  expect(ids(tree.top)).toEqual(["pm", "lead", "dev", "duty", "typed"]);
   expect(ids(tree.under.get("lead"))).toEqual(["maker", "reviewer"]);
   expect(ids(tree.under.get("pm"))).toEqual(["helper"]);
 });
@@ -152,14 +152,16 @@ test("an open branch grows at its end and keeps the row of an agent that went", 
     ["two", undefined],
     ["three", undefined],
   ]);
-  const folded = openBranches(part("lead", "two"), () => false, grown);
-  expect(folded.size).toBe(0);
-  expect(
-    ids(openBranches(part("lead", "two"), open, folded).get("lead")),
-  ).toEqual(["two"]);
+  // Folding forgets nobody: only leaving the page does.
+  const folded = openBranches(part("lead", "two", "three"), () => false, grown);
+  expect(ids(folded.get("lead"))).toEqual(["one", "two", "three"]);
+  const back = openBranches(part("lead", "two", "three"), open, undefined);
+  expect(ids(back.get("lead"))).toEqual(["two", "three"]);
+  // A branch nobody opened keeps nothing.
+  expect(openBranches(part("lead"), () => false, undefined).size).toBe(0);
 });
 
-test("the starter's row counts who works, who stopped and who needs somebody", () => {
+test("the starter's row counts each agent once, and first whether it needs somebody", () => {
   const { roles, terminals } = team(
     ["lead", "lead"],
     ["works", "worker", by("lead")],
@@ -172,7 +174,8 @@ test("the starter's row counts who works, who stopped and who needs somebody", (
   expect(branchNumbers(rows, (row) => row.roleId === "lost")).toEqual({
     total: 4,
     working: 1,
-    stopped: 2,
+    free: 1,
+    stopped: 1,
     attention: 1,
   });
 });

@@ -3866,6 +3866,7 @@ export const en = {
           of: (title: string) => `Under “${title}”:`,
           none: "No agents",
           working: (count: number) => `${numbers.format(count)} working`,
+          free: (count: number) => `${numbers.format(count)} free`,
           stopped: (count: number) => `${numbers.format(count)} stopped`,
           attention: (count: number) =>
             `${numbers.format(count)} ${count === 1 ? "needs" : "need"} attention`,
