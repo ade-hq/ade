@@ -146,6 +146,8 @@ struct ExactResume {
     binding: AdapterSession,
     resume_supported: bool,
     account: Option<AccountRecord>,
+    /// Why the account of the session is not used.
+    refusal: Option<&'static str>,
     /// The account is signed out after the one try by time: that sign-in is waited for.
     sign_in_waits: bool,
     /// The newest change of the source account, also of one that is refused.
@@ -241,10 +243,13 @@ struct Heard {
 }
 
 impl Heard {
-    fn answer(&mut self, service: &Service, question: Question) {
+    /// `begins`: the episode has not waited yet.
+    fn answer(&mut self, service: &Service, question: Question, begins: bool) {
         match question {
             Question::Limits(account) => {
                 self.limits = true;
+                // No limits are read of an account whose client never said who pays.
+                service.pty.ask_who_pays(service, &account, begins);
                 let _ = service.read_limits_for_start(&account);
             }
             Question::Route(question) => {
@@ -714,7 +719,7 @@ impl Manager {
             let Some(question) = heard.open.take() else {
                 return Ok(attempt);
             };
-            heard.answer(service, question);
+            heard.answer(service, question, episode.wait_started_at.is_none());
         }
     }
 
@@ -843,7 +848,7 @@ impl Manager {
             return replace(if exact.sign_in_waits {
                 wait("sign_in", None, false)
             } else {
-                Attempt::GiveUp("account_policy".into())
+                Attempt::GiveUp(exact.refusal.unwrap_or("account_policy").into())
             });
         };
         // A hold needs no reading, and its end is known. Its lift wakes the wait.
@@ -1729,6 +1734,7 @@ impl Manager {
             resume_supported,
             seen: account.as_ref().map(AccountRecord::changed_at),
             account: account.filter(|_| refusal.is_none()),
+            refusal,
             sign_in_waits,
             source,
             plan,

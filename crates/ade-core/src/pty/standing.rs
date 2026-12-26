@@ -32,7 +32,7 @@ use crate::{
     },
     supervisor::{Service, duty, now},
     wire::{
-        accounts::{AccountLimitReading, LimitVerdict, ResolveArgs, parse_limit_timestamp},
+        accounts::{AccountLimitReading, LimitVerdict, Payer, ResolveArgs, parse_limit_timestamp},
         agents::{
             AccountClient, AdapterSessionMode, AdapterState, AdapterVerification,
             RecoveryAuthority, RecoveryCause, RecoveryHistoryKind, RecoverySource, RelaunchArgs,
@@ -200,22 +200,23 @@ impl Manager {
         store: &SharedStore,
         role: &AtLimit,
     ) -> Result<()> {
-        let (reading, held) = {
+        let (reading, held, untold) = {
             let store = store.lock().expect("store poisoned");
-            let reading = store
-                .account(&role.account)
-                .map_err(store_failure)?
-                .and_then(|account| account.account.limits);
+            let row = store.account(&role.account).map_err(store_failure)?;
+            let untold = (row.as_ref()).is_some_and(|row| row.account.payer() == Payer::Untold);
+            let reading = row.and_then(|row| row.account.limits);
             let hold = Hold::on(&store, &role.account, now()).map_err(store_failure)?;
-            (reading, hold.is_some())
+            (reading, hold.is_some(), untold)
         };
         let (mut read, proved, stands, undecided) = self.with_standing(role, |one| {
             let at = now();
             let before = one.proved();
             let read = one.look(reading.as_ref(), at);
             let stands = one.still_stands(role.busy, at);
-            (read, !before && one.proved(), stands, one.undecided(held))
+            let undecided = one.undecided(held || untold);
+            (read, !before && one.proved(), stands, undecided)
         });
+        let begins = self.with_standing(role, |one| one.outcome.is_none());
         if proved {
             service.trace("recovery.limit_reset_proved");
         }
@@ -223,7 +224,7 @@ impl Manager {
             service.trace("recovery.stands_after_reset");
         }
         if !role.dialogue {
-            read |= self.restart(service, store, role, reading.as_ref())?;
+            read |= self.restart(service, store, role, reading.as_ref(), untold)?;
         } else if let Some(reset) = undecided {
             let outcome = self.tell(service, store, role, reset)?;
             if outcome.is_some() {
@@ -233,6 +234,18 @@ impl Manager {
                 });
                 self.wait_changed(&role.terminal, role.generation);
             }
+        }
+        if !untold {
+            self.standing.payer_told(&role.account);
+        } else if !held
+            && !role.busy
+            && self.with_standing(role, |one| one.awaits_payer())
+            && (self.standing).asks_who_pays(&role.account, begins, now())
+        {
+            service.trace("recovery.who_pays_asked");
+            service.ask_who_pays(&role.account);
+            // A first answer takes the stored numbers away, and the next look needs new ones.
+            read = true;
         }
         if read {
             // Without the lock: a vendor may take seconds, and the tab reads this state.
@@ -262,6 +275,7 @@ impl Manager {
         store: &SharedStore,
         role: &AtLimit,
         reading: Option<&AccountLimitReading>,
+        untold: bool,
     ) -> Result<bool> {
         let at = now();
         let (stood, refused) = self.with_standing(role, |one| {
@@ -296,7 +310,8 @@ impl Manager {
         };
         let read = self.with_standing(role, |one| {
             if obstacle == Some(Obstacle::NoReading) {
-                return one.may_ask(at);
+                // Who pays is a question of its own, asked beside this.
+                return !untold && one.may_ask(at);
             }
             one.answered(used_up_until(service, reading, at), at);
             false
@@ -416,6 +431,19 @@ impl Manager {
             .is_some_and(|one| one.restarting)
     }
 
+    /// Asks the client of the account who pays there, where it never said so. All agents of the
+    /// account share the question (`Standings::asks_who_pays`).
+    pub(super) fn ask_who_pays(&self, service: &Service, account: &str, begins: bool) {
+        let untold = service.store_handle().is_some_and(|store| {
+            let row = store.lock().expect("store poisoned").account(account);
+            row.is_ok_and(|row| row.is_some_and(|row| row.account.payer() == Payer::Untold))
+        });
+        if untold && self.standing.asks_who_pays(account, begins, now()) {
+            service.trace("recovery.who_pays_asked");
+            service.ask_who_pays(account);
+        }
+    }
+
     /// Why the core does not restart this generation by itself: the first thing that holds. What
     /// cannot be told holds too.
     fn find_obstacle(
@@ -467,6 +495,10 @@ impl Manager {
             .ok_or_else(|| not_found("account", account))?;
         if metered_refusal(&record).is_some() {
             return Ok(Some(Obstacle::Metered));
+        }
+        if record.account.payer() == Payer::Untold {
+            // The next question to the client can say who pays.
+            return Ok(Some(Obstacle::NoReading));
         }
         if Hold::on(store, account, now())
             .map_err(store_failure)?
@@ -602,10 +634,15 @@ impl Manager {
         } else {
             None
         };
+        // Until the client says who pays for the turn, the account keeps the line as a hold does.
+        let untold = (guard.account(&role.account).map_err(store_failure)?)
+            .is_some_and(|row| row.account.payer() == Payer::Untold);
+        let kept = kept.or(untold.then_some("account"));
         let held = kept == Some("account")
-            && Hold::on(&guard, &role.account, now())
-                .map_err(store_failure)?
-                .is_some();
+            && (untold
+                || Hold::on(&guard, &role.account, now())
+                    .map_err(store_failure)?
+                    .is_some());
         if kept == Some("account") && !held {
             let reading = guard
                 .account(&role.account)
@@ -1011,6 +1048,8 @@ impl Manager {
     pub(crate) fn age_reset_proofs(&self, by: i64) {
         let mut roles = self.standing.roles.lock().expect("standing roles poisoned");
         roles.values_mut().for_each(|one| one.age_proof(by));
+        drop(roles);
+        self.standing.age_payer_questions(by);
     }
 
     pub(crate) fn age_typing(&self, terminal: &str, by: i64) {

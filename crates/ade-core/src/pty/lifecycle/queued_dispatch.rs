@@ -124,6 +124,14 @@ impl Manager {
         if managed {
             crate::claude::managed_package::prepare(service)?;
         }
+        let role = &entry.view.target_role_id;
+        crate::control::consent::ask_who_pays_for(
+            service,
+            shared,
+            &entry.principal,
+            role,
+            (None, None),
+        );
         let operations = self.project_role_operations(&project_id);
         let _order = operations.lock().expect("role operations poisoned");
         let turn = roles::repository_turn(service, shared, &project_id)?;
