@@ -455,12 +455,16 @@ for (const size of [
               (value) => localStorage.setItem("ade.ui.language.v1", value),
               language,
             );
+            // From now, not from when the fixtures were loaded: a worker runs for minutes, and a
+            // reset that has passed is not named.
+            const from = (after: number) =>
+              new Date(Date.now() + after * 60_000).toISOString();
             await openCore(
               page,
               recovery({
                 waiting: "limit",
-                next_check_at: ahead(1),
-                reset_at: ahead(minutes),
+                next_check_at: from(1),
+                reset_at: from(minutes),
                 ...(named && { reset_account_id: longName.id }),
               }),
               `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
