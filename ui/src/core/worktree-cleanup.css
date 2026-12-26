@@ -78,6 +78,21 @@ label.wt-cleanup-name,
   overflow-wrap: anywhere;
 }
 
+.wt-cleanup-history {
+  font-size: var(--text-sm);
+}
+
+.wt-cleanup-history p,
+.wt-cleanup-history ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wt-cleanup-history > p {
+  padding-block-end: var(--space-2);
+}
+
 .wt-cleanup-history > summary {
   min-block-size: var(--touch-target);
   align-content: center;

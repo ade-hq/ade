@@ -24,8 +24,14 @@
   background: var(--surface);
 }
 
+/* A folder: its task and what Git does not have, who is there and the branch,
+   why it stays. */
 .wt-row {
   display: grid;
+  grid-template-areas:
+    "chevron title unsaved"
+    "chevron who branch"
+    "chevron why why";
   grid-template-columns: 1.25rem minmax(0, 1fr) minmax(0, max-content);
   align-items: center;
   gap: 0 var(--space-2);
@@ -35,11 +41,12 @@
   color: var(--text);
   font-size: var(--text-sm);
   font-weight: 400;
-  line-height: 1.5rem;
+  line-height: 1.25rem;
   text-align: start;
 }
 
 .wt-row > .chevron {
+  grid-area: chevron;
   align-self: start;
   margin: 0;
   transform: rotate(-90deg);
@@ -53,13 +60,16 @@
   min-inline-size: 0;
 }
 
-.wt-row-task,
-.wt-row-who {
-  display: grid;
+.wt-row-task {
+  display: contents;
 }
 
-.wt-row-task {
-  grid-column: 2 / -1;
+.wt-row-title {
+  grid-area: title;
+}
+
+.wt-row-why {
+  grid-area: why;
 }
 
 .wt-row-title,
@@ -74,6 +84,13 @@
   white-space: nowrap;
 }
 
+/* Who opens the row reads all of it. */
+.wt-row[aria-expanded="true"]
+  :is(.wt-row-title, .wt-row-why, .wt-row-branch, .wt-row-name) {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 .wt-row-words {
   font-weight: 600;
 }
@@ -85,7 +102,9 @@
 }
 
 .wt-row-branch {
-  grid-column: 2;
+  grid-area: branch;
+  /* Its column is the changes' too, and the title needs the room. */
+  max-inline-size: 28cqi;
   font-family: var(--font-terminal);
   font-size: var(--text-xs);
 }
@@ -94,30 +113,25 @@
   font-family: var(--font-ui);
 }
 
+.wt-row-unsaved {
+  grid-area: unsaved;
+  text-align: end;
+}
+
 .wt-row-unsaved[data-unsaved] {
   color: var(--warn);
 }
 
 .wt-row-who {
-  grid-row: 3;
-  grid-column: 2 / -1;
-  grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
-  column-gap: var(--space-3);
+  display: flex;
+  grid-area: who;
+  gap: 0 var(--space-3);
 }
 
-.wt-row-who > .muted {
-  grid-column: 1 / -1;
-}
-
+/* The state is whole, and the name gives way to it. */
 .wt-row-who > .agent-state {
-  min-inline-size: 0;
-  overflow: hidden;
+  flex: none;
   white-space: nowrap;
-}
-
-.wt-row-who > .agent-state > span:last-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .wt-panel {
@@ -155,6 +169,34 @@
   justify-content: space-between;
   gap: var(--space-3);
   min-block-size: var(--touch-target);
+}
+
+@container (width < 52rem) {
+  /* The folder is called by its branch already. */
+  .wt-row-branch[data-named] {
+    visibility: hidden;
+  }
+}
+
+/* A phone has the branch in the opened row. */
+@container (width < 28rem) {
+  .wt-row {
+    grid-template-areas:
+      "chevron title title"
+      "chevron who unsaved"
+      "chevron why why";
+    line-height: 1.375rem;
+  }
+
+  .wt-row-branch {
+    display: none;
+  }
+}
+
+@container (min-width: 28rem) {
+  .wt-panel-branch {
+    display: none;
+  }
 }
 
 @container (min-width: 52rem) {
@@ -200,20 +242,31 @@
   }
 
   .wt-row {
-    block-size: 3.5rem;
+    grid-template-areas: "chevron task branch who unsaved";
+    min-block-size: 3.5rem;
     padding-block: var(--space-1);
   }
 
-  .wt-row-task,
-  .wt-row-branch,
-  .wt-row-who,
+  .wt-row-task {
+    display: grid;
+    grid-area: task;
+  }
+
+  .wt-row-title,
+  .wt-row-why {
+    grid-area: auto;
+  }
+
+  .wt-row-branch {
+    max-inline-size: none;
+  }
+
   .wt-row-unsaved {
-    grid-row: 1;
-    grid-column: auto;
+    text-align: start;
   }
 
   .wt-row-who {
-    grid-template-columns: minmax(0, 1fr);
+    display: grid;
   }
 
   .wt-panel {
