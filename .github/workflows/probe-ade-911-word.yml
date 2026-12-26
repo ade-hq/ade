@@ -1,0 +1,284 @@
+name: probe ADE-911 word
+on:
+  push:
+    branches: ["DXVSI/probe-ade-911-word-c"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  cases:
+    name: ${{ matrix.part }} on ${{ matrix.os }}
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            part: "red cases on the old code"
+            sha: 4716cd5f0a048fcd687177c39cb47a3319dcd0c8
+            times: 1
+            patch: ""
+            cases: "numbers_of_the_account_do_not_say_who_pays a_word_given_for_an_earlier_start no_word_about_the_plan_outlives a_move_starts_no_key a_recovery_takes_another_account a_restart_whose_stop_took_long a_look_that_starts_nobody"
+          - os: ubuntu-24.04
+            part: "red cases with the change"
+            sha: 664535901fc80f2673f2985842c6d24efee183d3
+            times: 1
+            patch: ""
+            cases: "numbers_of_the_account_do_not_say_who_pays a_word_given_for_an_earlier_start no_word_about_the_plan_outlives a_move_starts_no_key a_recovery_takes_another_account a_restart_whose_stop_took_long a_look_that_starts_nobody"
+          - os: ubuntu-24.04
+            part: "without the early look"
+            sha: 664535901fc80f2673f2985842c6d24efee183d3
+            times: 1
+            patch: "no_early_look.py"
+            cases: "a_look_that_starts_nobody"
+          - os: ubuntu-24.04
+            part: "with an old word"
+            sha: 664535901fc80f2673f2985842c6d24efee183d3
+            times: 1
+            patch: "old_word.py"
+            cases: "a_restart_whose_stop_took_long no_word_about_the_plan_outlives a_word_given_for_an_earlier_start"
+          - os: ubuntu-24.04
+            part: "time and client"
+            sha: 664535901fc80f2673f2985842c6d24efee183d3
+            times: 1
+            patch: ""
+            cases: "signed_outside announced_reset own_stops"
+          - os: ubuntu-24.04
+            part: "standing and accounts"
+            sha: 664535901fc80f2673f2985842c6d24efee183d3
+            times: 1
+            patch: ""
+            cases: "account_plan --skip signed_outside --skip announced_reset --skip own_stops"
+          - os: windows-2025
+            part: "red cases on the old code"
+            sha: 4716cd5f0a048fcd687177c39cb47a3319dcd0c8
+            times: 1
+            patch: ""
+            cases: "numbers_of_the_account_do_not_say_who_pays a_word_given_for_an_earlier_start no_word_about_the_plan_outlives a_move_starts_no_key a_recovery_takes_another_account a_restart_whose_stop_took_long a_look_that_starts_nobody"
+          - os: windows-2025
+            part: "red cases with the change"
+            sha: 664535901fc80f2673f2985842c6d24efee183d3
+            times: 1
+            patch: ""
+            cases: "numbers_of_the_account_do_not_say_who_pays a_word_given_for_an_earlier_start no_word_about_the_plan_outlives a_move_starts_no_key a_recovery_takes_another_account a_restart_whose_stop_took_long a_look_that_starts_nobody"
+          - os: windows-2025
+            part: "without the early look"
+            sha: 664535901fc80f2673f2985842c6d24efee183d3
+            times: 1
+            patch: "no_early_look.py"
+            cases: "a_look_that_starts_nobody"
+          - os: windows-2025
+            part: "with an old word"
+            sha: 664535901fc80f2673f2985842c6d24efee183d3
+            times: 1
+            patch: "old_word.py"
+            cases: "a_restart_whose_stop_took_long no_word_about_the_plan_outlives a_word_given_for_an_earlier_start"
+          - os: windows-2025
+            part: "time and client"
+            sha: 664535901fc80f2673f2985842c6d24efee183d3
+            times: 1
+            patch: ""
+            cases: "signed_outside announced_reset own_stops"
+          - os: windows-2025
+            part: "standing and accounts"
+            sha: 664535901fc80f2673f2985842c6d24efee183d3
+            times: 1
+            patch: ""
+            cases: "account_plan --skip signed_outside --skip announced_reset --skip own_stops"
+          - os: macos-15
+            part: "red cases on the old code"
+            sha: 4716cd5f0a048fcd687177c39cb47a3319dcd0c8
+            times: 1
+            patch: ""
+            cases: "numbers_of_the_account_do_not_say_who_pays a_word_given_for_an_earlier_start no_word_about_the_plan_outlives a_move_starts_no_key a_recovery_takes_another_account a_restart_whose_stop_took_long a_look_that_starts_nobody"
+          - os: macos-15
+            part: "red cases with the change"
+            sha: 664535901fc80f2673f2985842c6d24efee183d3
+            times: 1
+            patch: ""
+            cases: "numbers_of_the_account_do_not_say_who_pays a_word_given_for_an_earlier_start no_word_about_the_plan_outlives a_move_starts_no_key a_recovery_takes_another_account a_restart_whose_stop_took_long a_look_that_starts_nobody"
+          - os: macos-15
+            part: "without the early look"
+            sha: 664535901fc80f2673f2985842c6d24efee183d3
+            times: 1
+            patch: "no_early_look.py"
+            cases: "a_look_that_starts_nobody"
+          - os: macos-15
+            part: "with an old word"
+            sha: 664535901fc80f2673f2985842c6d24efee183d3
+            times: 1
+            patch: "old_word.py"
+            cases: "a_restart_whose_stop_took_long no_word_about_the_plan_outlives a_word_given_for_an_earlier_start"
+          - os: macos-15
+            part: "time and client"
+            sha: 664535901fc80f2673f2985842c6d24efee183d3
+            times: 1
+            patch: ""
+            cases: "signed_outside announced_reset own_stops"
+          - os: macos-15
+            part: "standing and accounts"
+            sha: 664535901fc80f2673f2985842c6d24efee183d3
+            times: 1
+            patch: ""
+            cases: "account_plan --skip signed_outside --skip announced_reset --skip own_stops"
+          - os: ubuntu-24.04
+            part: "the rest of the core"
+            sha: 664535901fc80f2673f2985842c6d24efee183d3
+            times: 1
+            patch: ""
+            cases: "--skip account_plan"
+          - os: windows-2025
+            part: "ten minutes on main"
+            sha: 8fd0b0bb3471a4d2c62f48ae277442f0ccb96b71
+            times: 1
+            patch: "m911.py"
+            cases: "ten_minutes"
+          - os: windows-2025
+            part: "ten minutes on the second commit"
+            sha: 145ba9fd9083307ac6745f3ca51e328571c9e813
+            times: 1
+            patch: "m911.py"
+            cases: "ten_minutes"
+          - os: windows-2025
+            part: "ten minutes on the change"
+            sha: 664535901fc80f2673f2985842c6d24efee183d3
+            times: 1
+            patch: "m911.py"
+            cases: "ten_minutes"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The commit under test
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/old" && cp codex-scene.patch *.py "$RUNNER_TEMP/old/"
+          git checkout -q ${{ matrix.sha }} && git log -1 --format=%H
+          if [ "${{ matrix.sha }}" != 8fd0b0bb3471a4d2c62f48ae277442f0ccb96b71 ]; then git apply "$RUNNER_TEMP/old/codex-scene.patch"; fi
+          if [ -n "${{ matrix.patch }}" ]; then
+            if [ "$RUNNER_OS" = Windows ]; then python "$RUNNER_TEMP/old/${{ matrix.patch }}"; else python3 "$RUNNER_TEMP/old/${{ matrix.patch }}"; fi
+          fi
+          git diff --stat
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Mark the skipped cases
+        run: |
+          grep -rl 'if !has_a_probe() {' crates/ade-core/src/ipc/control/tests | while read -r file; do
+            perl -i.bak -pe 's/if !has_a_probe\(\) \{/$& println!("DID NOTHING");/' "$file"
+          done
+      - name: The cases
+        run: |
+          set -o pipefail
+          export CARGO_TERM_COLOR=never
+          : > cases.log
+          red=0
+          for i in $(seq 1 ${{ matrix.times }}); do
+            echo "ROUND $i" | tee -a cases.log
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-fail-fast -- \
+              --no-capture ${{ matrix.cases }} 2>&1 | tee -a cases.log || red=1
+          done
+          exit $red
+      - name: The two numbers
+        if: ${{ !cancelled() }}
+        run: |
+          echo "passed: $(grep -cE '^test .* \.\.\. ok' cases.log)"
+          echo "failed: $(grep -cE '^test .* \.\.\. FAILED' cases.log)"
+          echo "did nothing: $(grep -c '^DID NOTHING' cases.log)"
+      - name: One line for each core
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          grep -aE 'ROUND|^ran: |panicked|left:|right:|^error|^test |test result' cases.log || true
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cases ${{ matrix.part }} ${{ matrix.os }}
+          path: cases.log
+          retention-days: 7
+
+  clippy:
+    name: Clippy ${{ matrix.part }}
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: "the change"
+            ref: 664535901fc80f2673f2985842c6d24efee183d3
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: git checkout -q ${{ matrix.ref }} && git log -1 --format=%H
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+
+  client:
+    name: the client's own time on ${{ matrix.os }}
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            file: linux-x64/claude
+            sha256: b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5
+          - os: windows-2025
+            file: win32-x64/claude.exe
+            sha256: 3aa9da6362ba934b2fd096415918aab8281aa8c9d0fd03341477de9fbfaf5454
+          - os: macos-15
+            file: darwin-arm64/claude
+            sha256: 82c0947e258f28cc8531d6d37fb367f06f2731c9bc06368a54038250c34b8d89
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: The official build, by its published hash
+        run: |
+          mkdir client && cd client
+          curl --fail --location --silent --show-error --retry 3 --proto '=https' "https://downloads.claude.ai/claude-code-releases/2.1.358/${{ matrix.file }}" -o "$(basename ${{ matrix.file }})"
+          node -e 'const h=require("crypto").createHash("sha256");h.update(require("fs").readFileSync(process.argv[1]));if(h.digest("hex")!==process.argv[2]){console.error("another file");process.exit(1)}' "$(basename ${{ matrix.file }})" ${{ matrix.sha256 }}
+          chmod 755 *
+      - name: Who is signed in, in an empty folder
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then sudo unshare -n "$(command -v node)" client.mjs client/claude; else node client.mjs "client/$(basename ${{ matrix.file }})"; fi
+      - name: The time to its end
+        if: runner.os != 'Windows'
+        run: python3 stop.py client/claude
