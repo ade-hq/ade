@@ -1374,7 +1374,7 @@ async fn a_try_woken_before_the_announced_reset_starts_no_key_that_only_the_clie
             never_asked_by(&core, &pair.second, way);
             works_after_the_failed_tries(&core).await;
             client_says(&pair.second, method);
-            under_lock(&core, || looks_again(&core));
+            under_lock(&core, || pair.first.reading(&core, 10, reset));
             let mut started = wait("the question of this try, or its start", || {
                 if let Ok(launch) = core.launches.try_recv() {
                     return Some(Some(launch));
