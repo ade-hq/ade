@@ -43,6 +43,7 @@ for round in 1 2 3; do
 done
 run head-store store::database::
 run head-account-plan account_plan::
+run head-failed-try own_stops::announced_reset::
 
 perl -pi -e 's/\Qadapter.answered_at.is_some() || launched\E/launched/' "$duty"
 grep -qF 'adapter.answered_at.is_some()' "$duty" && exit 1
@@ -57,6 +58,29 @@ run no-refusal "$reset"
 git checkout -q HEAD -- "$duty"
 
 # The product as it was: the schema step, the fields and the cases stay.
+ended="$src/tasks/ended.rs"
+
+# No dated letter: the words of the failed try are said instead.
+perl -pi -e 's/\Qif episode.names_reset(at).is_some() {\E/if false {/' "$duty"
+grep -qF 'if episode.names_reset(at).is_some() {' "$duty" && exit 1
+build
+run no-letter "$reset"
+git checkout -q HEAD -- "$duty"
+
+# The dated letter is not remembered.
+perl -pi -e 's/\Q || store.told_try_waits(role, generation)?\E//' "$duty"
+grep -qF '|| store.told_try_waits' "$duty" && exit 1
+build
+run no-once "$reset"
+git checkout -q HEAD -- "$duty"
+
+# The record of the stop names no account.
+perl -pi -e 's/\Q.map(|next| next.account_id);\E/.and(None);/' "$ended"
+grep -qF '.map(|next| next.account_id);' "$ended" && exit 1
+build
+run no-account "$reset"
+git checkout -q HEAD -- "$ended"
+
 git fetch -q --depth=1 origin "$base" || exit 1
 for file in "${product[@]}"; do
   git show "$base:$src/$file" > "$src/$file" || exit 1
