@@ -22,7 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {part: mend, runner: ubuntu-24.04}
+          - {part: halves, runner: ubuntu-24.04}
     defaults:
       run:
         shell: bash
