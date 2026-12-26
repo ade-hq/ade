@@ -56,8 +56,15 @@ async fn an_agent_whose_left_account_signs_out_before_its_reset_goes_on_at_once(
 async fn an_agent_whose_left_account_is_signed_out_after_its_reset_goes_on_on_the_other() {
     let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
     works_again(&core);
+    // Where nobody can ask the account, the announced time alone would bring the try on it at once:
+    // there the sign-out is already known when that time comes.
+    if cfg!(windows) {
+        under_lock(&core, || says(&core, &pair.first, "signed_out"));
+    }
     past_reset(&core, reset, || {
-        says(&core, &pair.first, "signed_out");
+        if !cfg!(windows) {
+            says(&core, &pair.first, "signed_out");
+        }
         pair.second.reading(&core, 20, now() + 300 * MINUTE);
     })
     .await;
