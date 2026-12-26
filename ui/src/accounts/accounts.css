@@ -589,7 +589,22 @@
   cursor: pointer;
 }
 
+:is(.accounts-default-choice, .accounts-default-offer) {
+  min-inline-size: 0;
+  overflow-wrap: break-word;
+}
+
+.accounts-default-reason {
+  margin-block: 0 var(--space-2);
+}
+
 /* The project page: the accounts a start uses, and the open tab's */
+
+.accounts-default-offer > button {
+  max-inline-size: 100%;
+  white-space: normal;
+  overflow-wrap: break-word;
+}
 
 .start-accounts {
   display: grid;
