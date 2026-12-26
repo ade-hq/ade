@@ -38,7 +38,7 @@ import type {
   Common_RoleRecovery,
   Common_Terminal,
 } from "../ipc/wire.generated";
-import { createPageRead } from "../data/page-read";
+import { createPageRead, type PageRead } from "../data/page-read";
 import { awaitsFirstMessage } from "../data/projects-source";
 import { Dropdown } from "../shell/Dropdown";
 import {
@@ -621,26 +621,53 @@ export function RoleTabHeader(props: {
   const moveGeneration = createMemo(() => props.terminal.generation);
   const [billingAsked, setBillingAsked] = createSignal(0);
   const readBilling = createPageRead<boolean>();
-  const movePreview = createMemo(async () => {
-    if (!moving()) return null;
-    billingAsked();
-    const client = props.controls.client();
-    const account = moveChoice();
-    if (!account) return null;
-    const args = {
-      terminal_id: props.terminal.id,
-      expect_generation: moveGeneration(),
-      to_account_id: account,
-    };
-    return readBilling(
-      account,
-      client &&
-        (() =>
-          client
-            .request("account.move.preview", args)
-            .then((answer) => answer.billing_route_verified)),
-    );
-  });
+  // ADE-77: the core's answer about the picked target lands in a value of its own, so a pick is
+  // drawn at once and never waits for the core; until the answer comes the earlier one stands,
+  // and before the form's first answer there is none (`undefined`).
+  const [movePreview, setMovePreview] = createSignal<
+    PageRead<boolean> | null | undefined
+  >(undefined);
+  createEffect(
+    () =>
+      moving()
+        ? {
+            asked: billingAsked(),
+            client: props.controls.client(),
+            account: moveChoice(),
+            generation: moveGeneration(),
+          }
+        : null,
+    (source) => {
+      if (!source) {
+        setMovePreview(undefined);
+        return;
+      }
+      const { client, account, generation } = source;
+      if (!account) {
+        setMovePreview(null);
+        return;
+      }
+      let active = true;
+      const args = {
+        terminal_id: props.terminal.id,
+        expect_generation: generation,
+        to_account_id: account,
+      };
+      void readBilling(
+        account,
+        client &&
+          (() =>
+            client
+              .request("account.move.preview", args)
+              .then((answer) => answer.billing_route_verified)),
+      ).then((read) => {
+        if (active) setMovePreview(read);
+      });
+      return () => {
+        active = false;
+      };
+    },
+  );
   // ADE-591: a refusal over the billing is later than the answer it contradicts, and stands
   // until the core answers again.
   const [refusedBilling, setRefusedBilling] =
@@ -657,7 +684,9 @@ export function RoleTabHeader(props: {
   // The move form's notices, over its button.
   const press = createPress();
   const losesLine = press.hold(() => props.terminal.unsent_line);
-  const moveUnverified = () => !moveBilling()?.verified;
+  // Before the form's first answer nothing is told: the move waits for it all the same.
+  const moveUnverified = () =>
+    movePreview() !== undefined && !moveBilling()?.verified;
   const billingUnverified = press.hold(moveUnverified);
   const billingUnread = press.hold(() => Boolean(movePreview()?.failed));
   const canAskBilling = press.hold(() => Boolean(props.controls.client()));
