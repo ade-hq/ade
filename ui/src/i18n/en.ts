@@ -4794,16 +4794,12 @@ export const en = {
       chosenShort: (iso: string) => `you chose it ${at(iso)}`,
       fromStart: "Every new project starts this way",
       fromStartShort: "every new project starts this way",
-      unread: (names: string, count: number) =>
-        count === 1
-          ? `Does not know of the change yet: ${names}. It will after its turn or with the next message.`
-          : `Do not know of the change yet: ${names}. They will after their turn or with the next message.`,
-      unreadMore: (names: string, rest: number) =>
-        `${names} and ${numbers.format(rest)} more`,
-      unreadAgent:
-        "The agent does not know of the change yet. Tell it yourself or start it again.",
-      unreadShort: (count: number) =>
-        `${count === 1 ? "does not know yet" : "do not know yet"}: ${numbers.format(count)}`,
+      changeAfterTurn: (names: string, count: number) =>
+        `${names} ${count === 1 ? "is" : "are"} working by the previous strictness. The new one applies after the current turn.`,
+      changeWhenWorking: (names: string, count: number) =>
+        `${names} will learn about the new strictness when ${count === 1 ? "it starts" : "they start"} working again.`,
+      changeAfterRestart: (name: string) =>
+        `${name} still works by the previous strictness. Restart the agent or tell it about the new one.`,
       noCi: "CI is not connected, so the agent runs all tests itself.",
       lost: "Nobody can review: the project no longer has a model from another provider. Tasks are not merged.",
       lostShort: "needs another provider",
