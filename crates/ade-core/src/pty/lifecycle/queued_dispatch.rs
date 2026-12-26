@@ -390,7 +390,10 @@ impl Manager {
             .and_then(|session| session.running())
             .filter(|process| process.generation == row.generation)
             .ok_or_else(changed)?;
-        if !process.writer.stop_after_return(idle.position) {
+        if !process
+            .writer
+            .stop_for_dispatch(idle.position, idle.last_write)
+        {
             return Err(changed());
         }
         Ok(())

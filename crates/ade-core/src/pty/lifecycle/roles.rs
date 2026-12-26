@@ -2290,7 +2290,7 @@ impl Manager {
                 && !session
                     .running()
                     .filter(|process| process.generation == args.expect_generation)
-                    .is_some_and(|process| process.writer.stop_after_return(position))
+                    .is_some_and(|process| process.writer.stop_for_dispatch(position, None))
             {
                 return Err(not_resumable("unverified"));
             }

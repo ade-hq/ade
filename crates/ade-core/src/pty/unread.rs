@@ -126,16 +126,22 @@ fn reads_now(
 pub(crate) struct DispatchIdle {
     pub(crate) position: u64,
     pub(crate) binding: AdapterSession,
+    pub(crate) last_write: Option<i64>,
+}
+
+fn before_first_turn(process: &Running, adapter: &Generation) -> bool {
+    !adapter.prompt_passed()
+        && adapter.last_input().is_none()
+        && !adapter.began_turn()
+        && adapter.turn.end.is_none()
+        && process.writer.owner_input().position == 0
+        && process.writer.resting_since(None)
 }
 
 fn pristine(process: &Running, adapter: &Generation) -> Option<DispatchIdle> {
-    let input = process.writer.owner_input();
     if adapter.binding.session.verification != AdapterVerification::Pending
         || idle_since(process, adapter).is_none()
-        || input.position != 0
-        || adapter.last_input().is_some()
-        || adapter.began_turn()
-        || adapter.turn.end.is_some()
+        || !before_first_turn(process, adapter)
     {
         return None;
     }
@@ -145,8 +151,9 @@ fn pristine(process: &Running, adapter: &Generation) -> Option<DispatchIdle> {
         && prior.id.is_some()
         && prior.id == adapter.binding.session.id)
         .then(|| DispatchIdle {
-            position: input.position,
+            position: 0,
             binding: prior.clone(),
+            last_write: None,
         })
 }
 
@@ -246,6 +253,7 @@ impl Manager {
             || process.writer.message_queued()
             || process.writer.handover_held()
             || service.mail.waits.open_for_role(&role.id)
+            || adapter.turn.has_wake_up()
             || store
                 .role_waits_for_answer(&role.id)
                 .map_err(store_failure)?
@@ -334,7 +342,7 @@ impl Manager {
             || process.keeps_stop()
             || process.writer.handover_held()
             || service.mail.waits.open_for_role(&role.id)
-            || adapter.turn.wakes_at().is_some()
+            || adapter.turn.has_wake_up()
         {
             return Err(refusal(
                 "working",
@@ -345,13 +353,26 @@ impl Manager {
         let position = process.writer.owner_input().position;
         let binding = &adapter.binding.session;
         if binding.client == AccountClient::ClaudeCode
-            && binding.resumable
-            && matches!(self.role_rest(&row.id, &adapter), rest::Rest::Ready { .. })
+            && binding.verification == AdapterVerification::Verified
         {
-            return Ok(Some(DispatchIdle {
-                position,
-                binding: binding.clone(),
-            }));
+            let rest = match self.role_rest(&row.id, &adapter) {
+                rest::Rest::Ready { last_write, .. } => Some(last_write),
+                _ if before_first_turn(&process, &adapter) => Some(None),
+                _ => None,
+            };
+            // The adapter can confirm idle before the usage pass marks its transcript resumable.
+            if let Some(last_write) = rest
+                && (binding.resumable
+                    || adapter
+                        .transcript()
+                        .is_ok_and(|found| found.is_some_and(|main| adapter.resumes_from(&main))))
+            {
+                return Ok(Some(DispatchIdle {
+                    position,
+                    binding: binding.clone(),
+                    last_write,
+                }));
+            }
         }
         if let Some(idle) = pristine(&process, &adapter) {
             return Ok(Some(idle));

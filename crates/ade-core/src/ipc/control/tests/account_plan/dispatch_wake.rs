@@ -388,6 +388,170 @@ async fn idle_claude_without_an_open_wait_starts_with_the_task() {
     assert_no_letter(&core, &worker);
 }
 
+async fn claude_before_first_turn(core: &Core, team: &mut Team) -> (Value, Launch) {
+    let (worker, launch) = core
+        .launch(
+            &mut team.owner,
+            &team.project,
+            &team.claude,
+            "worker",
+            "worker",
+        )
+        .await;
+    let home = launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR")).unwrap();
+    let transcript = PathBuf::from(home)
+        .join("projects/fixture")
+        .join(format!("{}.jsonl", launch.session));
+    fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    fs::write(&transcript, "").unwrap();
+    let (mut peer, _) = core.hello(launch.pid, None, FEATURES).await;
+    peer.send(&report(&worker, &launch.session, &transcript))
+        .await;
+    wait("the Claude startup session can be resumed", || {
+        let view = adapter(core, &worker["terminal"])?;
+        let binding = &view["binding"];
+        (binding["state"] == "waiting_input"
+            && binding["session"]["resumable"] == true
+            && binding["idle_confirmed_at"].is_null())
+        .then_some(())
+    })
+    .await;
+    (worker, launch)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dispatch_starts_verified_claude_that_has_never_had_a_turn() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::start(&core).await;
+    let (worker, launch) = claude_before_first_turn(&core, &mut team).await;
+    let args = team
+        .assignment(&worker, "Claude is ready for its first turn")
+        .await;
+    let response = dispatch(&mut team.owner, args).await;
+    assert!(
+        response["result"]["queued_dispatch"].is_object(),
+        "dispatch did not accept the verified Claude startup: {response}"
+    );
+    launched(
+        &core.launches,
+        &launch.session,
+        "dispatch did not start the first turn in verified Claude",
+    );
+    assert_no_letter(&core, &worker);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dispatch_keeps_verified_claude_with_a_draft_before_its_first_turn() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::start(&core).await;
+    let (worker, _) = claude_before_first_turn(&core, &mut team).await;
+    let attached = terminal_call(
+        &mut team.owner,
+        "terminal.attach",
+        json!({"terminal_id":worker["terminal"]["id"],"mode":"control"}),
+    )
+    .await;
+    terminal_call(
+        &mut team.owner,
+        "terminal.input",
+        json!({"stream":attached["stream"],"expect_generation":worker["terminal"]["generation"],
+            "data":"VW5zZW50IHRleHQ="}),
+    )
+    .await;
+    terminal_call(
+        &mut team.owner,
+        "terminal.detach",
+        json!({"stream":attached["stream"]}),
+    )
+    .await;
+    let args = team.assignment(&worker, "Claude already has a draft").await;
+    let response = dispatch(&mut team.owner, args).await;
+    assert_eq!(
+        response["error"]["details"]["reason"], "draft_possible",
+        "dispatch did not refuse the Claude startup draft: {response}"
+    );
+    assert!(terminal_generation(&core, &worker["terminal"], 1).is_some());
+    assert_no_letter(&core, &worker);
+    assert!(core.launches.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dispatch_checks_the_verified_claude_transcript_before_the_usage_pass() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::start(&core).await;
+    let (worker, launch) = claude_before_first_turn(&core, &mut team).await;
+    let (mut peer, _) = core.hello(launch.pid, None, FEATURES).await;
+    for (event, extra) in [
+        ("UserPromptSubmit", json!({"prompt":"Read the brief"})),
+        ("Stop", json!({})),
+        ("Notification", json!({"notification_type":"idle_prompt"})),
+    ] {
+        let mut payload = extra;
+        payload["session_id"] = json!(launch.session);
+        payload["hook_event_name"] = json!(event);
+        peer.send(&json!({"t":"ntf","op":"adapter.report","args":{
+            "terminal_id":worker["terminal"]["id"],"generation":worker["terminal"]["generation"],
+            "source":"claude_hook","event":event,"payload":payload,"truncated":false,
+            "payload_bytes":payload.to_string().len()
+        }}))
+        .await;
+    }
+    wait("Claude confirmed idle after its first turn", || {
+        adapter(&core, &worker["terminal"])?["binding"]["idle_confirmed_at"]
+            .is_string()
+            .then_some(())
+    })
+    .await;
+    let args = team
+        .assignment(&worker, "Confirmed idle before the usage pass")
+        .await;
+    {
+        let service = core.service();
+        let shared = service.store_handle().unwrap();
+        let mut store = shared.lock().unwrap();
+        let role = store
+            .role(worker["role"]["id"].as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        let row = store
+            .terminal(worker["terminal"]["id"].as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        let mut adapter = store
+            .claude_generation(&row.id, row.generation)
+            .unwrap()
+            .unwrap();
+        // Reproduce the interval between Claude's report and the next transcript inventory.
+        // Under this lock no background inventory can update the cached flag mid-assertion.
+        adapter.binding.session.resumable = false;
+        store.save_claude(&row.id, &adapter).unwrap();
+        let owner = ipc::owner_principal(crate::wire::common::AuthScheme::Peer);
+        let idle = service.pty.dispatch_idle(
+            &service,
+            &store,
+            &owner,
+            &row,
+            &role,
+            args["task_id"].as_str().unwrap(),
+        );
+        assert!(
+            matches!(idle, Ok(Some(_))),
+            "the verified idle session's transcript must be enough to plan the dispatch"
+        );
+    }
+    let response = dispatch(&mut team.owner, args).await;
+    assert!(
+        response["result"]["queued_dispatch"].is_object(),
+        "{response}"
+    );
+    launched(
+        &core.launches,
+        &launch.session,
+        "the verified thread did not resume",
+    );
+    assert_no_letter(&core, &worker);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_possible_draft_refuses_dispatch_without_leaving_mail() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);

@@ -336,6 +336,11 @@ impl Turn {
         self.named.wake_ups.iter().filter_map(|wake| wake.at).min()
     }
 
+    /// A client can name a wake-up without naming its next time.
+    pub(crate) fn has_wake_up(&self) -> bool {
+        self.end.is_some() && !self.named.wake_ups.is_empty()
+    }
+
     /// Whether the tab's processes have to be looked at. Once nothing is left of what the turns
     /// started, nothing can come back before the next turn.
     pub(crate) fn asks_processes(&self) -> bool {
