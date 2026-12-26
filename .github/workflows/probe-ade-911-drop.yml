@@ -1,0 +1,90 @@
+name: probe ADE-911 red case
+on:
+  push:
+    branches: ["DXVSI/probe-ade-911-drop-a"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  cases:
+    name: ${{ matrix.part }} on ${{ matrix.os }}
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            part: "before"
+            ref: 145ba9fd9083307ac6745f3ca51e328571c9e813
+            cases: "drop_proof"
+          - os: ubuntu-24.04
+            part: "after"
+            ref: 9fabf650d70cee780a598fe2ff971d16d8c51cda
+            cases: "drop_proof"
+          - os: windows-2025
+            part: "before"
+            ref: 145ba9fd9083307ac6745f3ca51e328571c9e813
+            cases: "drop_proof"
+          - os: windows-2025
+            part: "after"
+            ref: 9fabf650d70cee780a598fe2ff971d16d8c51cda
+            cases: "drop_proof"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The commit under test
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/old" && cp drop_proof.py "$RUNNER_TEMP/old/"
+          git checkout -q ${{ matrix.ref }} && git log -1 --format=%H
+          python3 "$RUNNER_TEMP/old/drop_proof.py" || python "$RUNNER_TEMP/old/drop_proof.py"
+          git diff --stat
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Mark the skipped cases
+        run: |
+          grep -rl 'if !has_a_probe() {' crates/ade-core/src/ipc/control/tests | while read -r file; do
+            perl -i.bak -pe 's/if !has_a_probe\(\) \{/$& println!("DID NOTHING");/' "$file"
+          done
+      - name: The cases
+        run: |
+          set -o pipefail
+          export CARGO_TERM_COLOR=never
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-fail-fast -- \
+            --no-capture ${{ matrix.cases }} 2>&1 | tee cases.log
+      - name: The two numbers
+        if: ${{ !cancelled() }}
+        run: |
+          echo "passed: $(grep -cE '^test .* \.\.\. ok' cases.log)"
+          echo "failed: $(grep -cE '^test .* \.\.\. FAILED' cases.log)"
+          echo "did nothing: $(grep -c '^DID NOTHING' cases.log)"
+      - name: One line for each core
+        if: ${{ always() }}
+        shell: bash
+        run: grep -aE 'on purpose|the case is red|itself has nothing|core failed|^test |test result' cases.log || true
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cases ${{ matrix.part }} ${{ matrix.os }}
+          path: cases.log
+          retention-days: 7
