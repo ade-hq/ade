@@ -469,10 +469,16 @@ impl PlanAccount {
         windows.any(|window| window.name == name)
     }
 
+    /// Whether the window limits a group of models, which Antigravity alone reports.
+    fn of_group(&self, window: &AccountLimitWindow) -> bool {
+        self.client == AccountClient::Antigravity && gate::ModelGroup::of_window(window).is_some()
+    }
+
     /// The windows that bind a model: of an Antigravity account those of its group, of any other
     /// all that `of_model` left.
     fn windows(&self, model: &str) -> Vec<&AccountLimitWindow> {
-        let group = gate::ModelGroup::of_model(model);
+        let group =
+            gate::ModelGroup::of_model(model).filter(|_| self.client == AccountClient::Antigravity);
         (self.reading.iter())
             .flat_map(|reading| &reading.windows)
             .filter(|window| gate::ModelGroup::holds(window, group))
@@ -1514,8 +1520,7 @@ impl ForNewWorkers<'_> {
                 slowed.push(Slowed {
                     reason,
                     window: window.name.clone(),
-                    some_models: gate::ModelGroup::of_window(window).is_some()
-                        || gate::of_one_model(window),
+                    some_models: account.of_group(window) || gate::of_one_model(window),
                     used_percent: used,
                     until: reset(window),
                     runs_out_at,
