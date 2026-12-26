@@ -359,6 +359,7 @@ type Setup = FixtureBuild & {
   liveCatalog?: boolean;
   passiveCodexCatalog?: boolean;
   legacyClaudeCatalog?: boolean;
+  holdPlainRelaunch?: boolean;
 };
 
 function handoverBridge({
@@ -377,6 +378,7 @@ function handoverBridge({
   liveCatalog,
   passiveCodexCatalog,
   legacyClaudeCatalog,
+  holdPlainRelaunch,
   build,
   desktop,
 }: Setup) {
@@ -990,6 +992,25 @@ function handoverBridge({
                 const asked = frame.args.handover as
                   { note: string; confirm: boolean } | undefined;
                 if (!asked) {
+                  if (holdPlainRelaunch && Number(frame.args.wait_ms) > 0) {
+                    send({
+                      t: "evt",
+                      sub: 1,
+                      ev: ++ev,
+                      name: "operation.updated",
+                      data: {
+                        operation: {
+                          op_id: Reflect.get(frame, "op_id"),
+                          op: "agent.relaunch",
+                          state: "running",
+                          phase: "relaunching",
+                          created_at: at,
+                          updated_at: at,
+                        },
+                      },
+                    });
+                    break;
+                  }
                   updateTerminal({
                     ...terminal,
                     generation: terminal.generation + 1,
@@ -1217,6 +1238,7 @@ async function start(
     liveCatalog?: boolean;
     passiveCodexCatalog?: boolean;
     legacyClaudeCatalog?: boolean;
+    holdPlainRelaunch?: boolean;
   } = {},
 ) {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
@@ -1237,6 +1259,7 @@ async function start(
     liveCatalog: options.liveCatalog,
     passiveCodexCatalog: options.passiveCodexCatalog,
     legacyClaudeCatalog: options.legacyClaudeCatalog,
+    holdPlainRelaunch: options.holdPlainRelaunch,
   });
 }
 
@@ -3467,3 +3490,48 @@ for (const [engine, name, address, shown] of [
     await fitsWidth(page, 390);
   });
 }
+
+test("ADE-949 frames show Stop while a restart waits for idle @webkit", async ({
+  page,
+}, info) => {
+  await start(page, 390, { holdPlainRelaunch: true });
+  const header = await roleHeader(page, "ru");
+  const stop = header.getByRole("button", { name: "Остановить", exact: true });
+  await expect(stop).toBeEnabled();
+  const form = await openPanel(header);
+  await expect(
+    form.getByRole("radio", { name: "Продолжить эту сессию" }),
+  ).toBeChecked();
+  await form.getByRole("radio", { name: /^Дождаться паузы/ }).check();
+  await form.getByRole("button", { name: "Заменить", exact: true }).click();
+  await expect
+    .poll(async () => (await requests(page)).at(-1))
+    .toMatchObject({
+      op: "agent.relaunch",
+      args: { role_id: roleId, session: "resume", wait_ms: 600_000 },
+    });
+  expect((await requests(page)).at(-1)?.args).not.toHaveProperty("handover");
+
+  const progress = page.locator(".core-progress").filter({
+    hasText: "Меняем сессию агента",
+  });
+  for (const [width, height] of [
+    [390, 844],
+    [800, 600],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await expect(progress).toBeVisible();
+    await expect(stop).toBeVisible();
+    await expect(stop).toBeDisabled();
+    await expect(stop).toHaveAccessibleDescription(
+      "Дождитесь завершения операции.",
+    );
+    await shot(page, {
+      path: info.outputPath(`ADE-949-waiting-${width}x${height}.png`),
+      animations: "disabled",
+    });
+    console.log(
+      `ADE-949 ${width}x${height} Stop disabled, ${await progress.textContent()}`,
+    );
+  }
+});

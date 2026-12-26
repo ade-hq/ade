@@ -1,0 +1,46 @@
+name: ADE-949 waiting frames
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-949-frames]
+
+permissions:
+  contents: read
+
+jobs:
+  frames:
+    name: The waiting restart in WebKit
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Build the baseline window
+        run: bun run build
+      - name: Draw the two waiting frames
+        env:
+          ADE_PLAYWRIGHT_CONTAINER: "1"
+          ADE_CONTAINER_ENGINE: docker
+        run: |
+          bash scripts/browser-e2e.sh --project webkit ui/e2e/handover.spec.ts --grep "ADE-949 frames"
+          for size in 390x844 800x600; do
+            find artifacts/browser -name "ADE-949-waiting-$size.png" | grep -q .
+          done
+      - name: Keep the frames and runner diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-949-waiting-frames
+          path: artifacts/browser/
+          if-no-files-found: error
+          retention-days: 7
