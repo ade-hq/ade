@@ -1,7 +1,16 @@
+import { createRoot, createSignal, flush } from "solid-js";
 import { expect, test } from "vitest";
-import type { Worktree } from "../data/projects-source";
+import type { CoreActions, Worktree } from "../data/projects-source";
+import { deferred, type CoreClient } from "../ipc/client";
+import { fixtureWelcome } from "../ipc/fake/fixtures";
 import { strings } from "../strings";
-import { askEach, byMade, folderTitle, type Unsaved } from "./worktree-table";
+import {
+  askEach,
+  byMade,
+  createUnsaved,
+  folderTitle,
+  type Unsaved,
+} from "./worktree-table";
 
 const uuid = "01a254bc-f780-7031-8010-000000000099";
 const folder = (id: string, more: Partial<Worktree> = {}): Worktree => ({
@@ -118,3 +127,47 @@ test("a page that was left says nothing more", async () => {
   );
   expect(said).toEqual([]);
 });
+
+test.each(["the page goes", "the connection is replaced"] as const)(
+  "no further folder is asked once %s",
+  async (end) => {
+    const pending: ReturnType<typeof deferred<{ total: number }>>[] = [];
+    const connect = () =>
+      ({
+        welcome: {
+          ...fixtureWelcome,
+          features: ["worktree_changes"],
+          grants: [{ scope: { kind: "all" }, ops: ["*"] }],
+        },
+        request: () => {
+          const answer = deferred<{ total: number }>();
+          pending.push(answer);
+          return answer.promise;
+        },
+      }) as unknown as CoreClient;
+    const folders = ["a", "b", "c", "d", "e"].map((id) => folder(id));
+    const page = createRoot((dispose) => {
+      const [client, setClient] = createSignal(connect());
+      const core = { terminalClient: client, worktrees: () => folders };
+      const unsaved = createUnsaved(
+        core as unknown as CoreActions,
+        () => "project",
+        () => 1,
+      );
+      return { dispose, unsaved, reconnect: () => setClient(() => connect()) };
+    });
+    flush();
+    expect(pending).toHaveLength(2);
+
+    if (end === "the page goes") page.dispose();
+    else page.reconnect();
+    flush();
+    for (const answer of pending) answer.resolve({ total: 3 });
+    await new Promise((done) => setTimeout(done));
+    expect(pending).toHaveLength(2);
+    if (end !== "the page goes") {
+      expect(page.unsaved("a")).toBeUndefined();
+      page.dispose();
+    }
+  },
+);
