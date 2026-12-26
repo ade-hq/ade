@@ -113,7 +113,7 @@ fn levels(entry: &Value, known: &[&str]) -> Option<Vec<String>> {
 }
 
 /// The documented names, for a folder that has given no list.
-pub(super) fn documented() -> Vec<AccountModelOption> {
+pub(in crate::accounts) fn documented() -> Vec<AccountModelOption> {
     DOCUMENTED
         .into_iter()
         .map(|id| AccountModelOption {

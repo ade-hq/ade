@@ -94,6 +94,7 @@ fn plan_account(record: &AccountRecord, reading: &AccountLimitReading) -> PlanAc
         reading: Some(reading.clone()),
         gates: Vec::new(),
         history: Vec::new(),
+        by_model: Vec::new(),
     }
 }
 

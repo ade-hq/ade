@@ -1042,6 +1042,10 @@ export const ru: typeof en = {
         limitUntil: (until: string) =>
           `лимит подписки исчерпан до ${moment(until)}`,
         limit: "лимит подписки исчерпан",
+        /** ADE-881: the week of one model. */
+        modelLimitUntil: (model: string, until: string) =>
+          `недельный лимит ${model} исчерпан до ${moment(until)}`,
+        modelLimit: (model: string) => `недельный лимит ${model} исчерпан`,
         ceiling: "он дошёл до потолка, заданного для подписки",
         share: "проект исчерпал свой предел на этой подписке",
         reserve: "он дошёл до порога для резервного списка",
@@ -5776,6 +5780,7 @@ export const ru: typeof en = {
       otherLimit: (place: number) => `Другой лимит ${place}`,
       /** Beside the length, where another window is as long. */
       mainLimit: "общий лимит",
+      connectedApps: "сторонние приложения",
       separateLimit: (place: number | null) =>
         place === null ? "отдельный лимит" : `отдельный лимит ${place}`,
       resets: (time: string) => `сброс ${moment(time)}`,

@@ -442,6 +442,7 @@ mod tests {
             resets_at: resets_at.map(timestamp),
             window_minutes: None,
             reached: used == 100,
+            read_at: None,
         }
     }
 

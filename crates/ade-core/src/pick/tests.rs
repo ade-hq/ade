@@ -1,6 +1,7 @@
 //! Policy fixtures, snapshot cases as tables, and the snapshot as the store gives it.
 
 mod chosen_client;
+mod model_week;
 mod named;
 mod only_when_asked;
 mod overloaded;
@@ -86,6 +87,7 @@ fn window(name: &str, minutes: u64, used: f64, reset: i64) -> AccountLimitWindow
         resets_at: Some(timestamp(reset)),
         window_minutes: Some(minutes),
         reached: used >= 100.0,
+        read_at: None,
     }
 }
 
@@ -118,6 +120,7 @@ fn reading(client: AccountClient, at: i64, weekly: f64, five_hour: f64) -> Accou
                 ]
             })
             .collect(),
+        set_aside: Vec::new(),
     }
 }
 
@@ -133,6 +136,7 @@ fn account(id: &str, client: AccountClient, pool: Pool) -> PlanAccount {
         reading: Some(reading(client, NOW, 10.0, 10.0)),
         gates: Vec::new(),
         history: Vec::new(),
+        by_model: Vec::new(),
     }
 }
 
@@ -1472,6 +1476,7 @@ fn inputs() -> Inputs {
         billing_verified: [CLAUDE_1, CODEX_1, CODEX_2, AGY_1]
             .map(str::to_owned)
             .into(),
+        listed: Default::default(),
         holds: Vec::new(),
         capacity_blocks: Vec::new(),
         review: None,

@@ -4,7 +4,7 @@ use std::{collections::BTreeSet, path::Path};
 
 use crate::accounts::moves::BillingCheck;
 use crate::{
-    accounts::gate,
+    accounts::gate::{self, StartOn},
     pick::{
         self, Candidate, CapacityBlock, Decision, Effort, Hold, Inputs, Kind, OVERLOADED, Profile,
         Selection, Snapshot,
@@ -17,8 +17,8 @@ use crate::{
     wire::{
         accounts::{
             AccountBinding, AccountClient, AccountKind, AccountLimitReading, AccountMoveBlocked,
-            AccountMoveEvidence, AccountMoveSkip, AccountPlanGate, LimitVerdict, MoveSignal,
-            MoveSkipReason, ResolveArgs, parse_limit_timestamp,
+            AccountMoveEvidence, AccountMoveSkip, LimitVerdict, MoveSignal, MoveSkipReason,
+            ResolveArgs, parse_limit_timestamp,
         },
         agents::AdapterRole,
         common::{Principal, PrincipalKind},
@@ -111,9 +111,10 @@ pub(super) fn read(store: &Store, project: &str) -> Result<Option<EffectiveAccou
 pub(super) fn source_blocked(
     service: &Service,
     store: &Store,
-    project: &str,
+    start: &StartOn<'_>,
     account: &str,
 ) -> Result<bool> {
+    let project = start.project.ok_or_else(super::internal)?;
     let Some(plan) = read(store, project)?.filter(|plan| plan.plan.auto_move) else {
         return Ok(false);
     };
@@ -123,6 +124,7 @@ pub(super) fn source_blocked(
     if gate::managed::entry(&plan.plan, account).is_none() {
         return Ok(true);
     }
+    let row = service.for_start(store, &row, start);
     Ok(gate::stopping(
         gate::checks(
             store,
@@ -304,7 +306,8 @@ impl Criteria {
         if rows.is_empty() {
             return Ok(());
         }
-        let plan = (&self.plan, self.request.project_id.as_str());
+        let project = self.request.project_id.as_str();
+        let plan = (&self.plan, project, &self.inputs.listed);
         snapshot
             .waive(store, plan, rows, draft)
             .map_err(store_failure)
@@ -352,30 +355,17 @@ impl Criteria {
         admitted_at: Option<i64>,
         own_account: Option<&str>,
     ) -> Result<Decision> {
-        let (at, fresh_ms) = (inputs.at, inputs.fresh_ms);
         let mut snapshot = Snapshot::read(store, inputs).map_err(store_failure)?;
         if let Some(proven) = &self.proven
-            && let Some(account) = snapshot
-                .accounts
-                .iter_mut()
-                .find(|row| row.id == proven.account)
             && let Some(mut row) = store.account(&proven.account).map_err(store_failure)?
             && row.account.limits.as_ref().map(|reading| &reading.read_at)
                 == proven.read_at.as_ref()
         {
             row.account.limits.clone_from(&proven.reading);
-            let project = Some(self.request.project_id.as_str());
-            account.gates = gate::checks(store, &row, project, at, fresh_ms)
-                .map_err(store_failure)?
-                .into_iter()
-                .map(|check| AccountPlanGate {
-                    kind: check.kind,
-                    limit_percent: Some(check.limit),
-                    gate: check.gate,
-                    vendor_percent: None,
-                })
-                .collect();
-            account.reading = row.account.limits;
+            let project = self.request.project_id.as_str();
+            snapshot
+                .judge_again(store, (&self.plan, project, &self.inputs.listed), row)
+                .map_err(store_failure)?;
         }
         self.waive(store, &mut snapshot, false)?;
         if let Some(at) = admitted_at
@@ -1449,9 +1439,11 @@ fn prepare(
     let mut profiles = Vec::<Profile>::new();
     let mut models = Vec::new();
     let mut billing_verified = BTreeSet::new();
+    let mut listed = pick::Listed::new();
     let refresh_until = std::time::Instant::now() + service.accounts.vendor_timeout;
     for row in accounts {
         let client = row.account.client;
+        listed.insert(row.account.id.clone(), service.claude_names(&row));
         let args = ResolveArgs {
             client,
             account_id: Some(row.account.id.clone()),
@@ -1463,7 +1455,7 @@ fn prepare(
         };
         keep_own_models(&request, client, &mut account_models);
         let installed = service
-            .resolve_account_gated(&args, gate::Gates::Skipped, false)
+            .resolve_account_gated(&args, gate::Gates::Skipped, None, false)
             .is_ok();
         for model in &account_models {
             let profile = profiles
@@ -1510,11 +1502,7 @@ fn prepare(
                 if scan.refresh
                     && client.definition().capabilities.limit_probe.is_some()
                     && std::time::Instant::now() < refresh_until
-                    && (match request.purpose {
-                        pick::Purpose::Start => service.start_verdict(&row),
-                        pick::Purpose::Move => service.recovery_verdict(&row),
-                    } == LimitVerdict::Unknown
-                        || gate_unknown(service, db, &row, &request.project_id)?)
+                    && asks_again(service, db, &row, &request)?
                 {
                     let _ = service.read_limits_for_start(&row.account.id);
                 }
@@ -1543,6 +1531,7 @@ fn prepare(
             fresh_ms: service.accounts.limits.fresh_ms,
             profiles,
             billing_verified,
+            listed,
             // Read with every evaluation (`inputs_now`). The choice keeps the blocks it saw.
             holds: Vec::new(),
             capacity_blocks: Vec::new(),
@@ -1557,18 +1546,32 @@ fn prepare(
     Ok((policy, criteria))
 }
 
-/// Whether a start there meets a gate that the stored reading does not settle: one that shows room
-/// can lack the window that a share needs.
-fn gate_unknown(
+/// Whether the account is read again before the choice: its stored reading says nothing or does
+/// not settle a gate, since one that shows room can lack the window that a share needs, or the week
+/// of a model in it is from an earlier reading and may have been reset ahead of time.
+fn asks_again(
     service: &Service,
     db: &SharedStore,
     row: &AccountRecord,
-    project: &str,
+    request: &pick::Request,
 ) -> Result<bool> {
-    let blockers = crate::accounts::gate::start_blockers(
+    let limits = &service.accounts.limits;
+    if gate::taken_over_before(row, now() - limits.fresh_ms) {
+        return Ok(true);
+    }
+    // One question brings the windows of every model.
+    let row = &gate::of_everyone(limits.room_percent, row);
+    let verdict = match request.purpose {
+        pick::Purpose::Start => service.start_verdict(row),
+        pick::Purpose::Move => service.recovery_verdict(row),
+    };
+    if verdict == LimitVerdict::Unknown {
+        return Ok(true);
+    }
+    let blockers = gate::start_blockers(
         &db.lock().expect("store poisoned"),
         row,
-        Some(project),
+        Some(&request.project_id),
         now(),
         service.accounts.limits.fresh_ms,
     )

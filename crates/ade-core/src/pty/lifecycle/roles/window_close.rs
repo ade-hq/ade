@@ -514,6 +514,15 @@ pub(in crate::pty::lifecycle) fn check_resume_limit(
                 Some(binding) => store.account(&binding.account_id).map_err(store_failure)?,
                 None => None,
             };
+            let role = store.role_id(&row.id).map_err(store_failure)?;
+            let account = match (account, role) {
+                (Some(account), Some(role)) => Some(
+                    service
+                        .for_role(store, &account, &role, Unsure::Passes)
+                        .map_err(store_failure)?,
+                ),
+                (account, _) => account,
+            };
             let reading = account.and_then(|row| row.account.limits);
             if service
                 .accounts
@@ -547,6 +556,12 @@ fn waiting_limit(
     if let Some(account_id) = &entry.account_id
         && let Some(account) = store.account(account_id).map_err(store_failure)?
     {
+        let start = StartOn {
+            model: entry.model.as_deref(),
+            terminal: Some(&entry.terminal_id),
+            ..StartOn::of_project(Some(&entry.project_id), Unsure::Counts)
+        };
+        let account = service.for_start(store, &account, &start);
         let limits = &service.accounts.limits;
         match limits.start_verdict(account.account.limits.as_ref(), now()) {
             LimitVerdict::Room => return Ok(None),

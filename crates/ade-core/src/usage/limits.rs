@@ -29,6 +29,7 @@ const HOUR_MS: i64 = 3_600_000;
 /// The 720 bucket hours of the `30d` period: the span of the `used` relation (usage.md 2.4).
 const USED_HOURS: i64 = 720;
 
+use crate::pick::Room;
 #[cfg(test)]
 use crate::wire::usage::UsageWindowClass;
 use gate::window_class;
@@ -128,6 +129,8 @@ pub(super) fn window_view(
     as_of: i64,
 ) -> UsageLimitWindow {
     let reset = window.resets_at.as_deref().and_then(parse_limit_timestamp);
+    let own = window.read_at.as_deref().and_then(parse_limit_timestamp);
+    let read_at = own.or(read_at);
     let length_end = read_at
         .zip(gate::length_ms(window))
         .map(|(read_at, length)| read_at + length);
@@ -149,6 +152,7 @@ pub(super) fn window_view(
         used_percent: window.used_percent.clone(),
         reached: window.reached,
         resets_at: window.resets_at.clone(),
+        read_at: window.read_at.clone(),
         window_minutes: window.window_minutes,
         ends_at: ends_at.map(timestamp),
         ends_by,
@@ -541,7 +545,10 @@ pub(super) fn compute(
         };
         changes.extend(deadlines);
         let subscription = account.kind == AccountKind::Subscription;
-        let ceiling = gate::ceiling(account.limit_ceiling_percent, reading, as_of)
+        // The bounds shown here are of no single model, so its windows do not count for them.
+        let everyone = gate::of_everyone(Room::default(), row);
+        let ceiling = everyone.account.limits.as_ref();
+        let ceiling = gate::ceiling(account.limit_ceiling_percent, ceiling, as_of)
             .map(|gate| share_view(account.limit_ceiling_percent, gate, reading));
 
         let mut related = Vec::new();
@@ -586,7 +593,7 @@ pub(super) fn compute(
                     },
                 };
                 Some(gate::managed::evaluate(
-                    row,
+                    &everyone,
                     entry,
                     as_of,
                     fresh_ms,
@@ -612,7 +619,7 @@ pub(super) fn compute(
                     .map(|gate| share_view(gate.limit_percent, gate.gate.clone(), reading))
             } else if subscription && managed.is_none() {
                 let limit = share_limits.get(project_row.id.as_str()).copied().flatten();
-                let gate = weights.share(store, row, &project_row.id, limit, as_of)?;
+                let gate = weights.share(store, &everyone, &project_row.id, limit, as_of)?;
                 Some(share_view(limit, gate, reading))
             } else {
                 None

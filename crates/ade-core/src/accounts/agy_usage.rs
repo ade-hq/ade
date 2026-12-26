@@ -200,6 +200,7 @@ fn windows(envelope: &Envelope) -> Option<Vec<AccountLimitWindow>> {
                     _ => None,
                 },
                 reached: left == 0.0,
+                read_at: None,
             });
         }
     }

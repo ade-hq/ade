@@ -400,6 +400,8 @@ export function choiceReason(
   reason: unknown,
   until: unknown,
   client?: Common_AccountClient,
+  /** The model whose own limit it is. */
+  model?: unknown,
 ): string {
   if (
     reason === "ceiling_unknown" &&
@@ -414,6 +416,10 @@ export function choiceReason(
     case "restore_limit":
     case "reading_full":
     case "left_on_limit":
+    case "no_room":
+      if (typeof model === "string")
+        return at ? words.modelLimitUntil(model, at) : words.modelLimit(model);
+      if (reason === "no_room") return words.unavailable;
       return at ? words.limitUntil(at) : words.limit;
     case "ceiling_reached":
       return words.ceiling;
@@ -468,7 +474,12 @@ function accountLine(
     if (choice.reason)
       return text.chosenBlocked(
         account,
-        choiceReason(choice.reason, choice.retry_at, choice.client),
+        choiceReason(
+          choice.reason,
+          choice.retry_at,
+          choice.client,
+          choice.model,
+        ),
       );
     return session === "new"
       ? text.newChosen(account)
@@ -561,6 +572,7 @@ export function launchErrorText(
       reason,
       rest.until ?? rest.resets_at ?? rest.retry_at,
       client?.(account_id),
+      rest.model,
     );
     return running
       ? text.refusedRunning(account, why, replacing)

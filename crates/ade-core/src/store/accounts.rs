@@ -243,6 +243,7 @@ impl Store {
                 read_at: timestamp(at),
                 verdict: LimitVerdict::Unknown,
                 windows: Vec::new(),
+                set_aside: Vec::new(),
             })
         });
         // The history is read before the write, so the write lock is taken here: SQLite does not

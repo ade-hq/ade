@@ -155,7 +155,7 @@ pub(crate) fn evaluate(
             }
         }
         Entry::Overflow(Some(maximum)) => {
-            limits.push(overflow_maximum(maximum, &current.current));
+            limits.push(overflow_gate(maximum, fresh, at));
         }
         Entry::Overflow(None) => {}
     }
@@ -309,7 +309,24 @@ pub(crate) fn overflow_gate(
     fresh: Option<&AccountLimitReading>,
     at: i64,
 ) -> AccountPlanGate {
-    overflow_maximum(maximum, &windows(fresh, at).current)
+    // A maximum on the week of one model holds no other: it shows the use and does not count.
+    let aside = fresh.and_then(|reading| {
+        let mut aside = reading.set_aside.iter();
+        aside.find(|window| window.name == maximum.window)
+    });
+    match aside {
+        Some(window) => projection(
+            LimitGateKind::OverflowMaximum,
+            Some(maximum.max_percent),
+            AccountLimitGate {
+                percent: super::percent(window).map(floor_percent),
+                window: Some(maximum.window.clone()),
+                ..gate(LimitGateState::None)
+            },
+            None,
+        ),
+        None => overflow_maximum(maximum, &windows(fresh, at).current),
+    }
 }
 
 fn overflow_maximum(maximum: &OverflowMaximum, windows: &[Current<'_>]) -> AccountPlanGate {

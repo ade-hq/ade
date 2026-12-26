@@ -967,7 +967,7 @@ model off the account the role went to:
 | `not_allowed` | `fable_not_allowed` | «новые сессии на прежней запрещены в настройках» | “new sessions on the old one are off in settings” |
 | `paused` | `model_paused` | «прежняя на паузе» | “the old one is paused” |
 | `not_on_account` | `account_model_unavailable`, `model_unsupported`, or the account is of Claude Code or Codex and the old model of another maker | «на этом аккаунте прежней нет» | “the old one is not on this account” |
-| `no_room` | `vendor_limit_reached`, `no_room`, `reserve_reached`, `new_worker_room`, `high_risk_margin`. Only Antigravity counts limits by model | «для прежней не хватило лимита» | “too little limit was left for the old one” |
+| `no_room` | `vendor_limit_reached`, `no_room`, `reserve_reached`, `new_worker_room`, `high_risk_margin`. Antigravity counts limits by group of models, and a week of one Claude model holds that model alone ([accounts.md 4.4](accounts.md)) | «для прежней не хватило лимита» | “too little limit was left for the old one” |
 | `overloaded` | `capacity_block` | «прежняя была перегружена» | “the old one was overloaded” |
 
 The first that applies in this order is said. No reason is given when none of them applies, when the

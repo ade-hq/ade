@@ -87,6 +87,7 @@ pub(crate) fn read(data: Value, at: i64) -> Option<AccountLimitReading> {
                     resets_at: Some(timestamp(meter.resets_at)),
                     window_minutes: None,
                     reached: meter.limited,
+                    read_at: None,
                 });
             }
         }
@@ -112,6 +113,7 @@ pub(crate) fn read(data: Value, at: i64) -> Option<AccountLimitReading> {
             resets_at: Some(timestamp(budget.resets_at)),
             window_minutes: None,
             reached: budget.spent >= budget.limit,
+            read_at: None,
         });
     }
     if windows.is_empty() {
@@ -127,6 +129,7 @@ pub(crate) fn read(data: Value, at: i64) -> Option<AccountLimitReading> {
         // selected model has quota, especially for third-party integrations.
         verdict: LimitVerdict::Unknown,
         windows,
+        set_aside: Vec::new(),
     })
 }
 

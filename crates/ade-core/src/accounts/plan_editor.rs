@@ -60,7 +60,7 @@ impl Service {
                 |(id, entry)| match store.account(id).map_err(store_error)? {
                     Some(row) => gate::managed::project(
                         store,
-                        &row,
+                        &gate::of_everyone(self.accounts.limits.room_percent, &row),
                         project,
                         entry,
                         at,

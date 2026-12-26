@@ -82,6 +82,9 @@ struct AtLimit {
     generation: u64,
     since: i64,
     account: String,
+    role: String,
+    /// When the limit that its client told resets.
+    limit_reset: Option<i64>,
     /// A move or a handover has it now.
     busy: bool,
     /// It writes in adehq's dialogue.
@@ -98,6 +101,17 @@ impl AtLimit {
     /// (recovery.md, qualifying stops).
     fn by_person(&self) -> bool {
         self.carried.as_ref().is_some_and(|one| one.by_person)
+    }
+
+    /// The stored reading of its account, by the windows that hold this agent.
+    fn reading(&self, service: &Service, store: &Store) -> Result<Option<AccountLimitReading>> {
+        let Some(row) = store.account(&self.account).map_err(store_failure)? else {
+            return Ok(None);
+        };
+        let row = service
+            .for_standing(store, &row, &self.role, self.limit_reset)
+            .map_err(store_failure)?;
+        Ok(row.account.limits)
     }
 }
 
@@ -133,6 +147,10 @@ impl Manager {
                     generation: process.generation,
                     since,
                     account: account.account_id,
+                    role: binding.role_id.clone(),
+                    limit_reset: (binding.limit.as_ref())
+                        .and_then(|limit| limit.resets_at.as_deref())
+                        .and_then(parse_limit_timestamp),
                     busy,
                     dialogue: super::managed::writes_in_dialogue(&adapter),
                     submissions: process.writer.owner_input().submissions,
@@ -202,10 +220,7 @@ impl Manager {
     ) -> Result<()> {
         let (reading, held) = {
             let store = store.lock().expect("store poisoned");
-            let reading = store
-                .account(&role.account)
-                .map_err(store_failure)?
-                .and_then(|account| account.account.limits);
+            let reading = role.reading(service, &store)?;
             let hold = Hold::on(&store, &role.account, now()).map_err(store_failure)?;
             (reading, hold.is_some())
         };
@@ -497,6 +512,9 @@ impl Manager {
         // Figures without room hold until their reset, however old they are. Only room has to be
         // fresh.
         let at = now();
+        let record = service
+            .for_role(store, &record, &binding.role_id, gate::Unsure::Counts)
+            .map_err(store_failure)?;
         let verdict = service.start_verdict(&record);
         if verdict == LimitVerdict::Full
             || used_up_until(service, record.account.limits.as_ref(), at).is_some()
@@ -607,10 +625,7 @@ impl Manager {
                 .map_err(store_failure)?
                 .is_some();
         if kept == Some("account") && !held {
-            let reading = guard
-                .account(&role.account)
-                .map_err(store_failure)?
-                .and_then(|account| account.account.limits);
+            let reading = role.reading(service, &guard)?;
             if self.with_standing(role, |one| one.starts_over(reading.as_ref(), now())) {
                 self.wait_changed(&role.terminal, role.generation);
                 return Ok(None);
@@ -932,6 +947,14 @@ impl Manager {
             let project = terminal_row(store, terminal)?.project_id;
             let (project, limits) = (project.as_deref(), &service.accounts.limits);
             let fresh_ms = limits.fresh_ms;
+            let unsure = if core {
+                gate::Unsure::Counts
+            } else {
+                gate::Unsure::Passes
+            };
+            let record = service
+                .for_role(store, &record, &binding.role_id, unsure)
+                .map_err(store_failure)?;
             let refused = if core {
                 gate::start_refusal(store, &record, project, now(), fresh_ms)
             } else {

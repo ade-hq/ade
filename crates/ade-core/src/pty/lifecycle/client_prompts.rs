@@ -84,7 +84,7 @@ pub(crate) fn client_prompts(
         role_id: role.map(|role| role.id),
         project_id: Some(args.project_id.clone()),
     };
-    let Ok(found) = service.resolve_account_gated(&resolve, Gates::Skipped, true) else {
+    let Ok(found) = service.resolve_account_gated(&resolve, Gates::Skipped, None, true) else {
         return told(ClientPrompts::Unknown);
     };
     let home = launch_home(&found.account)?

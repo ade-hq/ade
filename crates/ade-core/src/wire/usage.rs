@@ -190,6 +190,9 @@ pub struct UsageLimitWindow {
     pub used_percent: Option<Number>,
     pub reached: bool,
     pub resets_at: Option<Timestamp>,
+    /// When the window was read, where the reading is newer than that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_at: Option<Timestamp>,
     pub window_minutes: Option<u64>,
     pub ends_at: Option<Timestamp>,
     pub ends_by: UsageEndsBy,

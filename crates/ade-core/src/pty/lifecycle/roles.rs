@@ -20,7 +20,7 @@ pub(super) mod roles_approval;
 use roles_approval::{LaunchApproval, resume_source};
 
 use crate::{
-    accounts::gate::{self, Gates},
+    accounts::gate::{self, Gates, StartOn, Unsure},
     agents::{
         antigravity, codex::resume_rights::ResumeRights, continuation, opencode::server::Refusal,
         refused::Refused, role_profile::check_permission, standing::Line,
@@ -1518,7 +1518,7 @@ impl Manager {
             selection.prepare(
                 service,
                 &project.id,
-                &role.id,
+                (&role.id, role.model.as_deref()),
                 role.permission(),
                 location.cwd.as_path(),
             )?;
@@ -1619,8 +1619,17 @@ impl Manager {
             )
         });
         if let Some((client, account)) = &chosen {
-            let role = (project.id.as_str(), role.id.as_str());
-            route::check_choice(service, store, role, (*client, account), gates)?;
+            let start = StartOn {
+                cwd: Some(location.cwd.as_path()),
+                ..StartOn::role(&role, gates.unsure())
+            };
+            route::check_choice(
+                service,
+                store,
+                &role.id,
+                (*client, account),
+                (gates, &start),
+            )?;
         }
         // Check an agent's authority before contacting the chosen server or reading its key.
         if role.local.is_some() && !is_person(&receipt.request.principal) {
@@ -2734,6 +2743,16 @@ impl Manager {
                         None => {
                             let (limits, at) = (&service.accounts.limits, now());
                             let fresh_ms = limits.fresh_ms;
+                            let unsure = if asked {
+                                Unsure::Passes
+                            } else {
+                                Unsure::Counts
+                            };
+                            let start = StartOn {
+                                cwd: Some(row.cwd_canonical.as_path()),
+                                ..StartOn::role(&role, unsure)
+                            };
+                            let record = service.for_start(&store, &record, &start);
                             if asked {
                                 gate::asked_refusal(limits, &store, &record, project, at, fresh_ms)
                             } else {
@@ -3528,6 +3547,11 @@ pub(super) fn plan_start(
             (true, false) => Gates::Strict,
             (true, true) => Gates::Asked,
         };
+        let start = StartOn {
+            cwd: Some(cwd),
+            ..StartOn::role(&role, gates.unsure())
+        };
+        let gates = (gates, Some(&start));
         let account = LaunchAccount::resolve(service, &resolve, cwd, &env, gates, managed)?;
         if role.client == AccountClient::QwenCode {
             service.apply_qwen_runtime(&mut env, &account.account_id)?;

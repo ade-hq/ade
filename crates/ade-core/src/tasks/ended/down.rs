@@ -2,6 +2,7 @@
 //! told from here (tasks.md 2.4).
 use super::*;
 use crate::{
+    accounts::gate::Unsure,
     agents::standing::proves_reset,
     supervisor::{duty, now},
     wire::accounts::AccountLimitReading,
@@ -18,7 +19,7 @@ struct Down {
 }
 
 impl Down {
-    fn of(store: &Store, terminal: &str) -> Result<Option<Self>, StoreError> {
+    fn of(service: &Service, store: &Store, terminal: &str) -> Result<Option<Self>, StoreError> {
         let (Some(row), Some(role)) = (store.terminal(terminal)?, store.role_id(terminal)?) else {
             return Ok(None);
         };
@@ -33,9 +34,13 @@ impl Down {
             return Ok(None);
         }
         let reading = match store.claude_account(terminal, ended.n)? {
-            Some(bound) => store
-                .account(&bound.account_id)?
-                .and_then(|account| account.account.limits),
+            Some(bound) => match store.account(&bound.account_id)? {
+                Some(row) => {
+                    let row = service.for_role(store, &row, &role, Unsure::Counts)?;
+                    row.account.limits
+                }
+                None => None,
+            },
             None => None,
         };
         Ok(Some(Self {
@@ -111,7 +116,7 @@ fn reset_due(
     started: Millis,
     at: Millis,
 ) -> Result<(), TaskFault> {
-    let Some(down) = Down::of(store, terminal).map_err(|_| internal())? else {
+    let Some(down) = Down::of(service, store, terminal).map_err(|_| internal())? else {
         return Ok(());
     };
     for id in store
@@ -158,6 +163,7 @@ mod tests {
                 codex_credits: None,
                 codex_reset_grants: None,
                 incomplete: false,
+                set_aside: Vec::new(),
             }),
         };
         let previous = Stop {

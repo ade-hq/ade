@@ -13,8 +13,8 @@ mod tests;
 pub(crate) use bans::{Allowed, Ban, Runs};
 pub use evaluate::{
     Blocker, Candidate, CapacityBlock, Decision, Exception, Failure, Hold, Inputs, Intent, Lifts,
-    LimitStop, Named, Need, Outcome, Pace, PlanAccount, Pool, Prior, Profile, RecentStart, Request,
-    Reserve, Review, ReviewInput, Selection, SessionUse, SlowReason, SlowedFrom, Snapshot,
+    LimitStop, Listed, Named, Need, Outcome, Pace, PlanAccount, Pool, Prior, Profile, RecentStart,
+    Request, Reserve, Review, ReviewInput, Selection, SessionUse, SlowReason, SlowedFrom, Snapshot,
     Successor, Tuple, WeekSpare, WindowUse, evaluate,
 };
 pub(crate) use evaluate::{

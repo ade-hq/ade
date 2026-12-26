@@ -400,6 +400,10 @@ pub struct AccountLimitReading {
     /// not show it: one window above the move bound already makes that `full`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub incomplete: bool,
+    /// The windows that do not count for the start that the reading is judged for (accounts.md
+    /// 4.4). Never stored and never sent.
+    #[serde(skip)]
+    pub set_aside: Vec<AccountLimitWindow>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -453,6 +457,10 @@ pub struct AccountLimitWindow {
     pub resets_at: Option<Timestamp>,
     pub window_minutes: Option<u64>,
     pub reached: bool,
+    /// When the window was read, where that is earlier than the reading's own `read_at`: the core
+    /// took it over from the reading before, since the newer source does not tell it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

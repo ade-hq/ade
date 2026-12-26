@@ -166,6 +166,17 @@ describe("a limit window", () => {
     ]);
   });
 
+  test("the week of the connected apps has words of its own", () => {
+    const week = window({ name: "seven_day", class: "week" });
+    const apps = window({ name: "seven_day_oauth_apps", class: "week" });
+    expect(windowName(apps, [week, apps])).toBe(
+      `${limits.classes.week} (${limits.connectedApps})`,
+    );
+    expect(windowName(apps, [apps])).toBe(
+      `${limits.classes.week} (${limits.connectedApps})`,
+    );
+  });
+
   test("limits of unknown length are numbered, a single one is not", () => {
     const other = (name: string, model?: string) =>
       window({

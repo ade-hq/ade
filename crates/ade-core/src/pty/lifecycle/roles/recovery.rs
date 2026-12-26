@@ -3,7 +3,11 @@
 //! (recovery.md, reconcile and resume).
 
 use crate::{
-    accounts::{claude_usage::PROOF_MS, gate, moves::BillingCheck},
+    accounts::{
+        claude_usage::PROOF_MS,
+        gate::{self, StartOn, Unsure},
+        moves::BillingCheck,
+    },
     agents::continuation::{self, Choice},
     claude::{Confirmation, StartSource},
     homes::codex_process::Recorded,
@@ -341,12 +345,27 @@ impl Admission {
     }
 
     /// The record as this launch judges it.
-    fn judged(&self, service: &Service, account: &AccountRecord) -> AccountRecord {
-        if self.by_time {
-            duty::as_after_reset(&service.accounts.limits, account, now())
+    fn judged(
+        &self,
+        service: &Service,
+        store: &Store,
+        account: &AccountRecord,
+    ) -> Result<AccountRecord> {
+        let role = &self.episode.role_id;
+        let account = service
+            .for_role(store, account, role, Unsure::Counts)
+            .map_err(store_failure)?;
+        Ok(if self.by_time {
+            duty::as_after_reset(&service.accounts.limits, &account, now())
         } else {
-            account.clone()
-        }
+            account
+        })
+    }
+
+    /// Room by the numbers of an unknown time, for this role's model.
+    fn undated_room(&self, service: &Service, store: &Store, row: &AccountRecord) -> Result<bool> {
+        let role = live_role(store, &self.episode.role_id)?;
+        Ok(service.undated_room(store, row, &StartOn::role(&role, Unsure::Counts)))
     }
 
     fn check_account(&self, service: &Service, store: &Store) -> Result<AccountRecord> {
@@ -360,14 +379,14 @@ impl Admission {
         if route_key(&account) != self.route {
             return Err(refused("account"));
         }
-        let account = self.judged(service, &account);
+        let account = self.judged(service, store, &account)?;
         let verdict = match self.purpose {
             Purpose::Start => service.start_verdict(&account),
             Purpose::Move => service.recovery_verdict(&account),
         };
         let room = match verdict {
             LimitVerdict::Room => true,
-            LimitVerdict::Unknown => self.undated && service.undated_room(&account),
+            LimitVerdict::Unknown => self.undated && self.undated_room(service, store, &account)?,
             LimitVerdict::Full => false,
         };
         if !room {
@@ -385,7 +404,7 @@ impl Admission {
         project: Option<&str>,
     ) -> Result<Option<Failure>> {
         let fresh_ms = service.accounts.limits.fresh_ms;
-        let account = &self.judged(service, account);
+        let account = &self.judged(service, store, account)?;
         if self.undated {
             gate::undated_refusal(store, account, project, now(), fresh_ms)
         } else {
@@ -856,6 +875,13 @@ impl Manager {
         if let Some(hold) = hold {
             return replace(wait("account_held", Some(hold.until), true));
         }
+        // Only the windows that count for the role's model matter from here on.
+        let start = StartOn::role(&exact.role, Unsure::Counts);
+        let account = service.for_start(&store.lock().expect("store poisoned"), &account, &start);
+        let undated_verdict = |account: &AccountRecord| {
+            let store = store.lock().expect("store poisoned");
+            service.undated_verdict(&store, account, &start)
+        };
         // Room on a current reading and every start gate clear. A missing,
         // stale or incomplete reading cannot authorize a launch, so the reader
         // is asked once in an attempt; an unknown gate is read once too.
@@ -883,7 +909,7 @@ impl Manager {
         let unknown = service.start_verdict(&account) == LimitVerdict::Unknown;
         // The client whose numbers have no time is still held in the folder, and nothing newer
         // comes from it.
-        let told = unknown && ran && service.undated_verdict(&account).is_some();
+        let told = unknown && ran && undated_verdict(&account).is_some();
         if !told && !heard.limits && (unknown || unknown_gate(&account)?) {
             heard.open = Some(Question::Limits(account.account.id.clone()));
             return Ok(Attempt::busy(source));
@@ -921,7 +947,7 @@ impl Manager {
         let verdict = service.start_verdict(&account);
         let undated = verdict == LimitVerdict::Unknown && ran;
         if verdict == LimitVerdict::Unknown {
-            match service.undated_verdict(&account).filter(|_| undated) {
+            match undated.then(|| undated_verdict(&account)).flatten() {
                 Some((LimitVerdict::Room, _)) => {}
                 Some((LimitVerdict::Full, reset)) => {
                     return replace(wait("limit", reset, reset.is_some()));

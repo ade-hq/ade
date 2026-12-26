@@ -253,6 +253,32 @@ test("a reason the app has no words for is still a sentence", () => {
   expect(choiceReason("vendor_limit_reached", null)).toBe(text.reasons.limit);
 });
 
+test("the used-up week of one model is said with its name", () => {
+  const until = "2026-12-28T07:00:00.000Z";
+  const { reasons } = text;
+  for (const reason of ["vendor_limit_reached", "no_room"]) {
+    expect(choiceReason(reason, until, "claude_code", "Fable")).toBe(
+      reasons.modelLimitUntil("Fable", until),
+    );
+    expect(choiceReason(reason, null, "claude_code", "Fable")).toBe(
+      reasons.modelLimit("Fable"),
+    );
+  }
+  expect(choiceReason("vendor_limit_reached", until, "claude_code")).toBe(
+    reasons.limitUntil(until),
+  );
+  const refused = refusal({
+    reason: "vendor_limit_reached",
+    chosen_by: "person",
+    account_id: "a",
+    model: "Fable",
+    resets_at: until,
+  });
+  expect(launchErrorText(refused, name)).toBe(
+    text.refused("A", reasons.modelLimitUntil("Fable", until)),
+  );
+});
+
 test("a new session runs the plan's client and model, or the chosen account's client", () => {
   const role = { client: "codex", model: "gpt-5.6" } as const;
   const next = { client: "claude_code", model: "claude-opus-5-6" } as const;

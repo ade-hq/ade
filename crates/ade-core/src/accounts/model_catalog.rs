@@ -1,7 +1,7 @@
 //! Account-scoped catalogue discovery and response-time rate annotations.
 
 mod anthropic;
-pub(super) mod claude_list;
+pub(in crate::accounts) mod claude_list;
 pub(crate) mod codex;
 mod qwen;
 
@@ -23,7 +23,9 @@ use serde_json::Value;
 
 use self::claude_list::Named;
 use super::{
-    Result, claude_usage, get, internal, invalid,
+    Result, claude_usage,
+    gate::{self, StartOn},
+    get, internal, invalid,
     models::{json, model_id},
     select,
 };
@@ -37,7 +39,7 @@ use crate::{
             AccountClient, AccountKind, AccountModelOption, HomeLocation, ModelCatalog,
             ModelCatalogError as Why, ModelCatalogSource as Source, ModelCatalogStatus as Status,
             ModelOptionsRefreshArgs, ModelOptionsResult, ModelRefreshMode, ResolveArgs,
-            SignInState,
+            SignInState, parse_limit_timestamp,
         },
         common::{ErrorCode, Principal},
         pick::ExceptionArgs,
@@ -980,11 +982,20 @@ impl Service {
         row: &AccountRecord,
         cwd: Option<&Path>,
     ) -> Result<Option<String>> {
-        let home = row.canonical.as_path();
-        if claude_usage::managed(home) {
+        if claude_usage::managed(row.canonical.as_path()) {
             return Ok(None);
         }
         let project = self.catalogue_launch_directory(args, cwd)?;
+        let project = project.as_ref().map(|directory| directory.cwd.as_path());
+        Ok(self.claude_default_in(row, project))
+    }
+
+    /// The same for a start in the folder `project`, which stands.
+    fn claude_default_in(&self, row: &AccountRecord, project: Option<&Path>) -> Option<String> {
+        let home = row.canonical.as_path();
+        if claude_usage::managed(home) {
+            return None;
+        }
         let launch = self
             .platform
             .shells
@@ -994,8 +1005,7 @@ impl Service {
                 let value = base.env.get(OsStr::new("ANTHROPIC_MODEL"))?;
                 value.to_str().map(str::to_owned)
             });
-        let project = project.as_ref().map(|directory| directory.cwd.as_path());
-        Ok(match claude_list::named(home, project, launch.as_deref()) {
+        match claude_list::named(home, project, launch.as_deref()) {
             Named::Model(model) => Some(model),
             Named::ListDefault if !claude_usage::not_asked(row) => {
                 let paths = self.platform.paths.as_ref();
@@ -1003,7 +1013,96 @@ impl Service {
                 kept.and_then(|kept| kept.default)
             }
             Named::ListDefault | Named::Unknown => None,
+        }
+    }
+
+    /// The model that a start runs on, by the names under which the account knows its models: what
+    /// the start names, or what Claude Code's own settings give there. The one place that resolves
+    /// a name for the windows of one model (accounts.md 4.4).
+    fn start_model(&self, store: &Store, row: &AccountRecord, start: &StartOn<'_>) -> gate::Model {
+        let listed = self.claude_names(row);
+        if row.account.client != AccountClient::ClaudeCode {
+            return gate::Model::new(None, &listed);
+        }
+        let default;
+        let named = match start.model.filter(|model| *model != "default") {
+            Some(model) => Some(model),
+            None => {
+                let folder = start_folder(store, start);
+                default = self.claude_default_in(row, folder.as_deref());
+                default.as_deref()
+            }
+        };
+        gate::Model::new(named, &listed)
+    }
+
+    /// The models that Claude Code has listed for the account, with what each name stands for.
+    pub(crate) fn claude_names(&self, row: &AccountRecord) -> Vec<AccountModelOption> {
+        if row.account.client != AccountClient::ClaudeCode || claude_usage::not_asked(row) {
+            return Vec::new();
+        }
+        let paths = self.platform.paths.as_ref();
+        let kept = self.accounts.model_catalogs.lists.kept(paths, row);
+        kept.map(|kept| kept.models).unwrap_or_default()
+    }
+
+    /// The account's record as a start sees it: without the windows of other models and of the
+    /// connected apps, with the verdict of the rest. Every gate and verdict of a start goes by it.
+    pub(crate) fn for_start(
+        &self,
+        store: &Store,
+        row: &AccountRecord,
+        start: &StartOn<'_>,
+    ) -> AccountRecord {
+        if !gate::stands_apart(row.account.limits.as_ref()) {
+            return row.clone();
+        }
+        let model = self.start_model(store, row, start);
+        gate::narrowed(self.accounts.limits.room_percent, row, |window| {
+            model.counts(window, start.unsure)
         })
+    }
+
+    /// The record as the next start of this agent sees it.
+    pub(crate) fn for_role(
+        &self,
+        store: &Store,
+        row: &AccountRecord,
+        role: &str,
+        unsure: gate::Unsure,
+    ) -> std::result::Result<AccountRecord, StoreError> {
+        let role = store.role(role)?;
+        let start = role.as_ref().map_or_else(
+            || StartOn::of_project(None, unsure),
+            |role| StartOn::role(role, unsure),
+        );
+        Ok(self.for_start(store, row, &start))
+    }
+
+    /// The record for an agent that stands at a limit. A person can have changed its model since
+    /// the start, so the window that ends when its own limit does counts too.
+    pub(crate) fn for_standing(
+        &self,
+        store: &Store,
+        row: &AccountRecord,
+        role: &str,
+        resets_at: Option<i64>,
+    ) -> std::result::Result<AccountRecord, StoreError> {
+        if !gate::stands_apart(row.account.limits.as_ref()) {
+            return Ok(row.clone());
+        }
+        let role = store.role(role)?;
+        let start = role.as_ref().map_or_else(
+            || StartOn::of_project(None, gate::Unsure::Counts),
+            |role| StartOn::role(role, gate::Unsure::Counts),
+        );
+        let model = self.start_model(store, row, &start);
+        let room = self.accounts.limits.room_percent;
+        Ok(gate::narrowed(room, row, |window| {
+            let end = window.resets_at.as_deref().and_then(parse_limit_timestamp);
+            model.counts(window, start.unsure)
+                || resets_at.is_some() && end == resets_at && !gate::of_apps(window)
+        }))
     }
 
     fn api_scope_is_current(
@@ -1385,6 +1484,19 @@ fn signed_out(row: &AccountRecord) -> bool {
         row.account.sign_in.state,
         SignInState::SignedOut | SignInState::Expired
     )
+}
+
+/// The folder whose settings a start reads. A store that cannot tell leaves the account's own.
+fn start_folder(store: &Store, start: &StartOn<'_>) -> Option<PathBuf> {
+    if let Some(cwd) = start.cwd {
+        return Some(cwd.to_owned());
+    }
+    let tab = start.terminal.and_then(|id| store.terminal(id).ok()?);
+    let folder = tab.map(|tab| tab.cwd_canonical).or_else(|| {
+        let project = store.project(start.project?).ok()??;
+        Some(project.canonical_path)
+    })?;
+    Some(folder.as_path().to_owned())
 }
 
 /// The model that the account's own settings name.

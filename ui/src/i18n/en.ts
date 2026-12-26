@@ -1037,6 +1037,10 @@ export const en = {
         limitUntil: (until: string) =>
           `its subscription limit is used up until ${moment(until)}`,
         limit: "its subscription limit is used up",
+        /** ADE-881: the week of one model. */
+        modelLimitUntil: (model: string, until: string) =>
+          `its weekly ${model} limit is used up until ${moment(until)}`,
+        modelLimit: (model: string) => `its weekly ${model} limit is used up`,
         ceiling: "it reached the ceiling set for the subscription",
         share: "the project used up its limit on this subscription",
         reserve: "it reached the limit set for the reserve list",
@@ -5724,6 +5728,7 @@ export const en = {
       otherLimit: (place: number) => `Other limit ${place}`,
       /** Beside the length, where another window is as long. */
       mainLimit: "main limit",
+      connectedApps: "connected apps",
       separateLimit: (place: number | null) =>
         place === null ? "separate limit" : `separate limit ${place}`,
       resets: (time: string) => `resets ${moment(time)}`,

@@ -12,7 +12,7 @@ use serde_json::json;
 use super::{
     Result,
     claude_question::{Live, Start},
-    gate::Gates,
+    gate::{Gates, StartOn, Unsure},
     get, invalid,
     launch::plain_home,
 };
@@ -62,6 +62,25 @@ pub(crate) struct TargetRequest<'a> {
     pub(crate) billing: Option<BillingCheck<'a>>,
     /// What the launch on the target will ask for, a request's own profile included.
     pub(crate) permission: RolePermission,
+    /// The model that the session goes on with, and whether somebody asked for the move.
+    pub(crate) model: Option<&'a str>,
+    pub(crate) asked: bool,
+}
+
+impl TargetRequest<'_> {
+    fn start(&self) -> StartOn<'_> {
+        StartOn {
+            model: self.model,
+            project: self.project,
+            terminal: None,
+            cwd: Some(self.cwd),
+            unsure: if self.asked {
+                Unsure::Passes
+            } else {
+                Unsure::Counts
+            },
+        }
+    }
 }
 
 /// What a check of the target asks of its client.
@@ -231,6 +250,12 @@ impl Service {
     fn check_move_target(&self, request: &TargetRequest<'_>, asks: Asks) -> Result<AccountRecord> {
         let handle = self.store_handle().ok_or_else(internal)?;
         let id = request.target;
+        let start = request.start();
+        // The account as this session finds it there: without the windows of other models.
+        let judged = |row: &AccountRecord| {
+            let store = handle.lock().expect("store poisoned");
+            self.target_verdict(&self.for_start(&store, row, &start))
+        };
         let (row, source, departure) = {
             let store = handle.lock().expect("store poisoned");
             let row = get(&store, id)?;
@@ -344,7 +369,7 @@ impl Service {
                 Live::Nobody => return Err(skipped(id, MoveSkipReason::SignedOut)),
                 Live::NoAnswer => {
                     let row = get(&handle.lock().expect("store poisoned"), id)?;
-                    let reason = match self.target_verdict(&row) {
+                    let reason = match judged(&row) {
                         LimitVerdict::Full => MoveSkipReason::ReadingFull,
                         _ => MoveSkipReason::ReadingUnknown,
                     };
@@ -372,9 +397,7 @@ impl Service {
             }
         }
         // 3. A reading taken now, fresh for a move (accounts.md 4.2, 4.3).
-        if asks == Asks::All
-            || asks == Asks::SignIn && self.target_verdict(&row) == LimitVerdict::Unknown
-        {
+        if asks == Asks::All || asks == Asks::SignIn && judged(&row) == LimitVerdict::Unknown {
             let _ = self.read_account_limits(id);
         }
         let row = get(&handle.lock().expect("store poisoned"), id)?;
@@ -393,7 +416,7 @@ impl Service {
         {
             LimitVerdict::Unknown
         } else {
-            self.target_verdict(&row)
+            judged(&row)
         };
         match verdict {
             LimitVerdict::Room => {}
@@ -404,9 +427,10 @@ impl Service {
         // The owner's ceiling and the project's share, with one fresh read
         // for an unknown gate, as a start has (accounts.md 4.4).
         if asks == Asks::Nothing {
-            self.plan_start_gates(id, request.project)?;
+            self.plan_start_gates(id, request.project, Some(&start))?;
         } else {
-            self.check_start_gates(id, request.project, Gates::Strict)?;
+            let gates = Gates::Strict;
+            self.check_gates_on(id, request.project, Some(&start), gates)?;
         }
         Ok(row)
     }

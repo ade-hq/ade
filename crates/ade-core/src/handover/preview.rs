@@ -459,6 +459,11 @@ impl Snapshot {
         } else if self.from.client == AccountClient::ClaudeCode {
             resume.deferred.push(Deferred::SignInReported);
         }
+        let start = gate::StartOn {
+            model: self.from.model.as_deref(),
+            ..gate::StartOn::role(&self.role, gate::Unsure::Passes)
+        };
+        let target = &service.for_start(store, target, &start);
         let at = now();
         let reading_reset = self.from.client == AccountClient::ClaudeCode
             && target.account.limits.as_ref().is_some_and(|reading| {

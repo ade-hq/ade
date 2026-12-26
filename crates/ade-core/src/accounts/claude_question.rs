@@ -16,6 +16,7 @@ use ade_platform::{FileId, Stage};
 use super::{
     Result,
     claude_usage::{self, Answer, Outcome, PROOF_MS, Said},
+    gate::{StartOn, of_everyone},
     get,
     model_catalog::claude_list,
     store_error,
@@ -23,7 +24,7 @@ use super::{
 };
 use crate::{
     ipc::internal,
-    store::AccountRecord,
+    store::{AccountRecord, Store},
     supervisor::{Service, now, timestamp},
     wire::{
         accounts::{
@@ -215,17 +216,28 @@ impl Service {
     /// verdict by the start bound, and when a full window resets.
     pub(crate) fn undated_verdict(
         &self,
+        store: &Store,
         row: &AccountRecord,
+        start: &StartOn<'_>,
     ) -> Option<(LimitVerdict, Option<i64>)> {
         let windows = (self.accounts.answers).read(row, |named| named.undated.clone())??;
         let (limits, at) = (&self.accounts.limits, now());
+        let mut row = row.clone();
         let reading = limits.reading(LimitSource::ClaudeUsageControl, windows, true, at);
+        row.account.limits = Some(reading);
+        let reading = self.for_start(store, &row, start).account.limits?;
         let verdict = limits.start_verdict(Some(&reading), at);
         Some((verdict, limits.closed_until(&reading)))
     }
 
-    pub(crate) fn undated_room(&self, row: &AccountRecord) -> bool {
-        (self.undated_verdict(row)).is_some_and(|(verdict, _)| verdict == LimitVerdict::Room)
+    pub(crate) fn undated_room(
+        &self,
+        store: &Store,
+        row: &AccountRecord,
+        start: &StartOn<'_>,
+    ) -> bool {
+        (self.undated_verdict(store, row, start))
+            .is_some_and(|(verdict, _)| verdict == LimitVerdict::Room)
     }
 
     /// Whether an answer of the last minute proves the sign-in.
@@ -731,10 +743,11 @@ impl Service {
     }
 
     /// Whether the stored reading shows room and is fresh enough for a move, by the time at which
-    /// the service gave it.
+    /// the service gave it. By the windows of everyone: the caller judges those of a model.
     fn claude_room(&self, id: &str) -> Result<bool> {
         let handle = self.store_handle().ok_or_else(internal)?;
         let row = get(&handle.lock().expect("store poisoned"), id)?;
+        let row = of_everyone(self.accounts.limits.room_percent, &row);
         Ok(self.move_verdict(row.account.limits) == LimitVerdict::Room)
     }
 

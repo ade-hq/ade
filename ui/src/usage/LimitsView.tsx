@@ -387,7 +387,10 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
                     <div>
                       <WindowValue
                         window={window}
-                        muted={current().state === "stale"}
+                        muted={
+                          current().state === "stale" ||
+                          window.read_at !== undefined
+                        }
                         detail
                         paced={slowdowns(props.account).some(
                           ({ reason, window: name }) =>
@@ -395,6 +398,13 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
                         )}
                         room={roomText(window, props.account)}
                       />
+                      <Show when={window.read_at}>
+                        {(time) => (
+                          <p class="muted" data-window-read>
+                            {text.readAt(time())}
+                          </p>
+                        )}
+                      </Show>
                     </div>
                   </li>
                 )}

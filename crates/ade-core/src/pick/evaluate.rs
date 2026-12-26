@@ -1,6 +1,10 @@
 //! Selection over one snapshot: the same policy, request and snapshot give the same decision.
 
-use std::{cmp::Reverse, collections::BTreeSet};
+use std::{
+    borrow::Cow,
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -15,8 +19,8 @@ use crate::{
     usage::forecast,
     wire::{
         accounts::{
-            AccountLimitReading, AccountLimitWindow, AccountPlanGate, LimitGateKind,
-            LimitGateState, LimitVerdict, SignInState, parse_limit_timestamp,
+            AccountLimitReading, AccountLimitWindow, AccountModelOption, AccountPlanGate,
+            LimitGateKind, LimitGateState, LimitVerdict, SignInState, parse_limit_timestamp,
         },
         agents::AccountClient,
         pick::HoldRecord,
@@ -374,12 +378,69 @@ pub struct PlanAccount {
     /// The ceiling, the project's shares and the plan's overflow maximum over the whole reading.
     pub gates: Vec<AccountPlanGate>,
     pub history: Vec<AccountLimitReading>,
+    /// The account as a start on one of these models finds it. Empty where every window counts for
+    /// every start.
+    pub by_model: Vec<OfModel>,
+}
+
+/// What an account whose models have windows of their own offers one of them (accounts.md 4.4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OfModel {
+    model: String,
+    reading: Option<AccountLimitReading>,
+    gates: Vec<AccountPlanGate>,
 }
 
 impl PlanAccount {
     /// Subscription room for a start in at least one model group. An unknown, incomplete or stale
     /// reading supplies none.
     pub(crate) fn has_subscription_room(&self, at: i64, fresh_ms: i64, room: Room) -> bool {
+        let of_everyone = self.of_everyone(room);
+        of_everyone.has_room(at, fresh_ms, room)
+    }
+
+    /// The account by the windows that count for every model.
+    fn of_everyone(&self, room: Room) -> Cow<'_, Self> {
+        self.narrowed(room, &gate::for_everyone)
+    }
+
+    /// The account as a start on `model` finds it, without its history.
+    fn of_model(&self, room: Room, model: &str) -> Cow<'_, Self> {
+        if let Some(of) = self.by_model.iter().find(|of| of.model == model) {
+            return Cow::Owned(self.with(of.reading.clone(), of.gates.clone()));
+        }
+        let model = gate::Model::new(Some(model), &[]);
+        self.narrowed(room, &|window| model.counts(window, gate::Unsure::Counts))
+    }
+
+    fn narrowed(&self, room: Room, counts: &dyn Fn(&AccountLimitWindow) -> bool) -> Cow<'_, Self> {
+        if !gate::stands_apart(self.reading.as_ref()) {
+            return Cow::Borrowed(self);
+        }
+        let mut reading = self.reading.clone();
+        if let Some(reading) = &mut reading {
+            gate::narrow(room, reading, counts);
+        }
+        Cow::Owned(self.with(reading, self.gates.clone()))
+    }
+
+    fn with(&self, reading: Option<AccountLimitReading>, gates: Vec<AccountPlanGate>) -> Self {
+        Self {
+            id: self.id.clone(),
+            client: self.client,
+            pool: self.pool,
+            unavailable: self.unavailable,
+            ceiling: self.ceiling,
+            hold_until: self.hold_until,
+            starts: self.starts.clone(),
+            reading,
+            gates,
+            history: Vec::new(),
+            by_model: Vec::new(),
+        }
+    }
+
+    fn has_room(&self, at: i64, fresh_ms: i64, room: Room) -> bool {
         if !self.reading.as_ref().is_some_and(|reading| {
             reading.verdict != LimitVerdict::Unknown
                 && !reading.incomplete
@@ -405,6 +466,11 @@ impl PlanAccount {
         available("gemini-") || self.client == AccountClient::Antigravity && available("claude-")
     }
 
+    fn has_window(&self, name: &str) -> bool {
+        let mut windows = self.reading.iter().flat_map(|reading| &reading.windows);
+        windows.any(|window| window.name == name)
+    }
+
     /// The model group a window binds. Antigravity reports its limits per group, named as in
     /// `agy usage --json`. `None` binds every model, as a group this core does not know does.
     fn model_group(&self, window: &AccountLimitWindow) -> Option<ModelGroup> {
@@ -418,7 +484,8 @@ impl PlanAccount {
         }
     }
 
-    /// The windows that bind a model.
+    /// The windows that bind a model: of an Antigravity account those of its group, of any other
+    /// all that `of_model` left.
     fn windows(&self, model: &str) -> Vec<&AccountLimitWindow> {
         let name = base_name(model);
         let gemini = name.starts_with("gemini-");
@@ -548,7 +615,7 @@ impl Snapshot {
     pub(crate) fn waive(
         &mut self,
         store: &Store,
-        (plan, project): (&EffectiveAccountPlan, &str),
+        (plan, project, listed): (&EffectiveAccountPlan, &str, &Listed),
         rows: Vec<AccountRecord>,
         draft: bool,
     ) -> Result<(), StoreError> {
@@ -561,23 +628,99 @@ impl Snapshot {
             else {
                 continue;
             };
-            let mut found = gates(store, plan, &row, (project, at, fresh_ms), draft)?;
-            let vendor = |item: &AccountPlanGate| item.kind == LimitGateKind::VendorLimit;
-            if !(found.iter()).any(|item| vendor(item) && item.gate.state == LimitGateState::At) {
-                found.retain(|item| !vendor(item));
-                found.push(match gate::used_up(&row, at) {
-                    Some(held) => AccountPlanGate {
-                        kind: LimitGateKind::VendorLimit,
-                        limit_percent: Some(100),
-                        gate: held,
-                        vendor_percent: None,
-                    },
-                    None => gate::waived(),
-                });
-            }
-            account.gates = found;
-            account.reading = row.account.limits;
+            let judge = |row: &AccountRecord| {
+                let mut found = gates(store, plan, row, (project, at, fresh_ms), draft)?;
+                let vendor = |item: &AccountPlanGate| item.kind == LimitGateKind::VendorLimit;
+                if !(found.iter()).any(|item| vendor(item) && item.gate.state == LimitGateState::At)
+                {
+                    found.retain(|item| !vendor(item));
+                    found.push(match gate::used_up(row, at) {
+                        Some(held) => AccountPlanGate {
+                            kind: LimitGateKind::VendorLimit,
+                            limit_percent: Some(100),
+                            gate: held,
+                            vendor_percent: None,
+                        },
+                        None => gate::waived(),
+                    });
+                }
+                Ok(found)
+            };
+            let models = Models {
+                room: self.room_percent,
+                profiles: &self.profiles,
+                names: listed.get(&row.account.id).map_or(&[], Vec::as_slice),
+                unsure: gate::Unsure::Passes,
+            };
+            account.judge(row, &models, &judge)?;
         }
+        Ok(())
+    }
+
+    /// The account by a record that differs from the stored one, as after a reset that time alone
+    /// proves.
+    pub(crate) fn judge_again(
+        &mut self,
+        store: &Store,
+        (plan, project, listed): (&EffectiveAccountPlan, &str, &Listed),
+        row: AccountRecord,
+    ) -> Result<(), StoreError> {
+        let now = (project, self.at, self.fresh_ms);
+        let models = Models {
+            room: self.room_percent,
+            profiles: &self.profiles,
+            names: listed.get(&row.account.id).map_or(&[], Vec::as_slice),
+            unsure: gate::Unsure::Counts,
+        };
+        let mut accounts = self.accounts.iter_mut();
+        let Some(account) = accounts.find(|one| one.id == row.account.id) else {
+            return Ok(());
+        };
+        account.judge(row, &models, &|row| gates(store, plan, row, now, false))
+    }
+}
+
+/// The models for which an account is judged apart.
+struct Models<'a> {
+    room: Room,
+    profiles: &'a [Profile],
+    /// What the account's client has listed.
+    names: &'a [AccountModelOption],
+    unsure: gate::Unsure,
+}
+
+impl PlanAccount {
+    /// Takes the reading and the gates of the record: by the windows that count for everyone, and
+    /// for each model that has others by those too.
+    fn judge(
+        &mut self,
+        row: AccountRecord,
+        models: &Models<'_>,
+        gates: &dyn Fn(&AccountRecord) -> Result<Vec<AccountPlanGate>, StoreError>,
+    ) -> Result<(), StoreError> {
+        self.by_model.clear();
+        if !gate::stands_apart(row.account.limits.as_ref()) {
+            self.gates = gates(&row)?;
+            self.reading = row.account.limits;
+            return Ok(());
+        }
+        self.gates = gates(&gate::of_everyone(models.room, &row))?;
+        for profile in (models.profiles.iter()).filter(|one| one.client == self.client) {
+            let model = gate::Model::new(Some(&profile.model), models.names);
+            let row = gate::narrowed(models.room, &row, |window| {
+                model.counts(window, models.unsure)
+            });
+            let known = (self.by_model.iter()).find(|of| of.reading == row.account.limits);
+            self.by_model.push(OfModel {
+                model: profile.model.clone(),
+                gates: match known {
+                    Some(same) => same.gates.clone(),
+                    None => gates(&row)?,
+                },
+                reading: row.account.limits,
+            });
+        }
+        self.reading = row.account.limits;
         Ok(())
     }
 }
@@ -620,6 +763,9 @@ pub struct ReviewInput {
     pub excluded_makers: Vec<TaskVendor>,
 }
 
+/// By account, the models that its client has listed, for the windows of one model.
+pub type Listed = BTreeMap<String, Vec<AccountModelOption>>;
+
 /// What the caller knows and the store does not hold.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Inputs {
@@ -632,6 +778,7 @@ pub struct Inputs {
     /// Accounts whose launch here (environment, home and worktree settings) the adapter found to
     /// bill the subscription (accounts.md 5.3 check 4). The others are not picked.
     pub billing_verified: BTreeSet<String>,
+    pub listed: Listed,
     pub holds: Vec<Hold>,
     pub capacity_blocks: Vec<CapacityBlock>,
     pub review: Option<ReviewInput>,
@@ -694,6 +841,7 @@ impl Snapshot {
                 reading: None,
                 gates: Vec::new(),
                 history: Vec::new(),
+                by_model: Vec::new(),
             };
             if let Some(mut row) = row {
                 // The store keeps no folder state; a launch checks the folder too.
@@ -707,8 +855,15 @@ impl Snapshot {
                     .collect();
                 account.history = store.account_limit_history(id)?;
                 let now = (inputs.project_id.as_str(), inputs.at, inputs.fresh_ms);
-                account.gates = gates(store, effective, &row, now, draft.is_some())?;
-                account.reading = row.account.limits;
+                let models = Models {
+                    room: inputs.room_percent,
+                    profiles: &inputs.profiles,
+                    names: inputs.listed.get(id).map_or(&[], Vec::as_slice),
+                    unsure: gate::Unsure::Counts,
+                };
+                account.judge(row, &models, &|row| {
+                    gates(store, effective, row, now, draft.is_some())
+                })?;
             }
             accounts.push(account);
         }
@@ -1303,7 +1458,7 @@ impl Slowing<'_> {
         model: &str,
     ) -> Option<Pace> {
         let reading = account.reading.as_ref()?;
-        weekly(account.windows(model))
+        weekly(account.of_model(self.room, model).windows(model))
             .filter_map(|window| {
                 let samples = forecast::cycle(&account.history, reading, window);
                 let &(now, used) = samples.last()?;
@@ -1378,7 +1533,9 @@ impl ForNewWorkers<'_> {
         // The high-risk margin comes last, after the ones that hold at any risk.
         let margins = self.slowing(Risk::High).margins(&account.id, true);
         let mut slowed = Vec::new();
-        for window in account.reading.iter().flat_map(|reading| &reading.windows) {
+        let windows = account.reading.iter().flat_map(|reading| &reading.windows);
+        // No agent runs under the week of the connected apps.
+        for window in windows.filter(|window| !gate::of_apps(window)) {
             let Some(used) = gate::percent(window) else {
                 continue;
             };
@@ -1386,7 +1543,8 @@ impl ForNewWorkers<'_> {
                 slowed.push(Slowed {
                     reason,
                     window: window.name.clone(),
-                    some_models: account.model_group(window).is_some(),
+                    some_models: account.model_group(window).is_some()
+                        || gate::of_one_model(window),
                     used_percent: used,
                     until: reset(window),
                     runs_out_at,
@@ -2025,6 +2183,9 @@ impl Pick<'_> {
         pool: Pool,
         maximum: Option<&OverflowRule>,
     ) -> Candidate {
+        let whole = account;
+        let of_model = account.of_model(self.snapshot.room_percent, &row.item.tuple.model);
+        let account = of_model.as_ref();
         let mut item = row.item.clone();
         item.session = self.session(&item, row.own, account);
         item.account_id = Some(account.id.clone());
@@ -2047,7 +2208,7 @@ impl Pick<'_> {
             item.blockers.push(Blocker::never("fable_not_allowed"));
         }
         let windows = account.windows(model);
-        item.blockers.extend(self.account_blockers(account));
+        item.blockers.extend(self.account_blockers(account, whole));
         // The account could not provide a catalogue. The folder or sign-in explains why.
         let unread = ["signed_out", "expired", "vendor_limit_unknown"];
         if first.is_some() || account.unavailable.is_some_and(|why| unread.contains(&why)) {
@@ -2083,7 +2244,8 @@ impl Pick<'_> {
         item
     }
 
-    fn account_blockers(&self, account: &PlanAccount) -> Vec<Blocker> {
+    /// `whole`: the account with the windows that do not count for the model of `account`.
+    fn account_blockers(&self, account: &PlanAccount, whole: &PlanAccount) -> Vec<Blocker> {
         let mut blockers: Vec<_> = account
             .unavailable
             .map(Blocker::never)
@@ -2109,6 +2271,11 @@ impl Pick<'_> {
         blockers.extend(
             stops
                 .into_iter()
+                .filter(|stop| {
+                    // A stop at the week of one model leaves the others their starts.
+                    let named = stop.window.as_deref();
+                    named.is_none_or(|name| account.has_window(name) || !whole.has_window(name))
+                })
                 .find_map(|stop| self.stopped(account, stop)),
         );
         blockers
@@ -2232,28 +2399,34 @@ impl Pick<'_> {
         }
         let mut open = Vec::new();
         let mut next: Option<(i64, &str)> = None;
-        for (account, _) in self.pool(Pool::Primary) {
+        for (whole, _) in self.pool(Pool::Primary) {
+            // The reserve is of the subscription, whatever model has run out there.
+            let of_everyone = whole.of_everyone(self.snapshot.room_percent);
+            let account = of_everyone.as_ref();
             if account.client != AccountClient::ClaudeCode
-                || !self.account_blockers(account).is_empty()
+                || !self.account_blockers(account, whole).is_empty()
             {
                 continue;
             }
             let held = self.quota_blockers(account, &account.windows(""), true);
             if held.is_empty() {
                 // At its burst cap an account has room and still cannot start.
-                open.extend(self.burst_blocker(account).is_none().then_some(account));
+                open.extend(self.burst_blocker(account).is_none().then_some(whole));
             } else if let Some(at) = latest(held.iter().map(|blocker| blocker.lifts.time()))
                 && next.is_none_or(|(earliest, _)| at < earliest)
             {
-                next = Some((at, &account.id));
+                next = Some((at, &whole.id));
             }
         }
         let ([account], Some((next_reset_at, next_account_id))) = (open.as_slice(), next) else {
             return None;
         };
+        let history = &account.history;
+        let of_everyone = account.of_everyone(self.snapshot.room_percent);
+        let account = of_everyone.as_ref();
         let reading = account.reading.as_ref()?;
         let span = i64::from(rule.min_sample_hours) * HOUR_MS;
-        let cycle = |window| forecast::cycle(&account.history, reading, window);
+        let cycle = |window| forecast::cycle(history, reading, window);
         let proven = weekly(account.windows("")).any(|window| {
             let samples = cycle(window);
             samples

@@ -73,12 +73,12 @@ Knowing more needs the reader to store its completeness flag with the reading (O
 
 ### 2.3 Windows
 
-Each window is returned as stored (`name`, `used_percent`, `reached`, `resets_at`, `window_minutes`) with four derived fields.
+Each window is returned as stored (`name`, `used_percent`, `reached`, `resets_at`, `window_minutes`) with four derived fields. A window that a newer reading only took over ([accounts.md 4.3](accounts.md)) has a `read_at` of its own; its end by length counts from there, and the row shows that time beside it, so that an old number is not taken for a fresh one.
 
 `class`, from the window's length:
 
 - `five_hour`: `window_minutes` is 300, or it is null and the name is `five_hour`;
-- `week`: `window_minutes` is 10,080, or it is null and the name is `seven_day` or starts with `seven_day_scoped.`;
+- `week`: `window_minutes` is 10,080, or it is null and the name is `seven_day` or starts with `seven_day_scoped.`. The week of the connected apps, `seven_day_oauth_apps`, carries its minutes and is shown as «Неделя (сторонние приложения)»;
 - `other`: anything else (Qwen's `quota`, Claude's `spend_limit`, an unknown length).
 
 This covers every reader of accounts 4.1: Codex and Antigravity windows carry their minutes, and accounts 4.4 already gives Claude's names these lengths.
@@ -182,7 +182,7 @@ Near its limits an account slows down for new starts ([pick.md](pick.md#the-pace
 | --- | --- |
 | `pace.mode` | `slowed` (default) or `full` |
 | `pace.until` | with `full` only: when the slowdown comes back by itself |
-| `pace.reasons` | why the account is slowed now, each `{reason, window, used_percent, until}`. `weekly_pace` adds `runs_out_at`, and a window that binds one group of the client's models adds `some_models`. Empty when nothing holds yet, and with `full` |
+| `pace.reasons` | why the account is slowed now, each `{reason, window, used_percent, until}`. `weekly_pace` adds `runs_out_at`, and a window that binds one model or one group of the client's models adds `some_models`. Empty when nothing holds yet, and with `full` |
 | `room_percent` on a window | percentage points left for a new worker |
 
 The account is slowed now when `reasons` is not empty. The core derives the reasons from this account's current windows and the pick policy, for a new worker at medium risk, plus `high_risk_margin`. `until` is the reset of the window, null when unknown. A reason that stops every start in a window hides the weaker ones for it. `claude_week_spare` is given from 90% of the week whether or not a project has another Claude account, and its words say on what it depends. Antigravity limits its models in groups. For a window of one group the four reasons that name «здесь» say «на этих моделях» instead (“on these models” for “here”), since the other group can still start, and the window is named with its group: «Неделя (Gemini)», «5 ч (Claude и GPT)» (“Week (Gemini)”, “5h (Claude and GPT)”). `weekly_pace` is given for a client that the policy marks `while_lasts`. The Claude reserve compares the accounts of one project, so it appears at the agent and not here.
@@ -489,6 +489,7 @@ Limits need no new event: a new reading publishes `account.updated` (accounts 4.
       "ends_by": { "description": "reset: resets_at; length: read_at plus the window's length, inferred; none: no known end.", "enum": ["reset", "length", "none"] },
       "state": { "enum": ["current", "reset", "ended"] },
       "forecast": { "$ref": "#/$defs/UsageForecast" },
+      "read_at": { "description": "When this window was read, where that was before the reading's read_at (usage.md 2.3). Absent otherwise.", "$ref": "#/$defs/Timestamp" },
       "room_percent": { "description": "Percentage points left for a new worker (usage.md 2.8). Absent without a percent or a current window.", "type": "number", "minimum": 0, "maximum": 100 }
     }
   },
@@ -508,7 +509,7 @@ Limits need no new event: a new reading publishes `account.updated` (accounts 4.
     "properties": {
       "reason": { "enum": ["no_room", "reserve_reached", "new_worker_room", "high_risk_margin", "claude_week_spare", "weekly_pace"] },
       "window": { "type": "string", "minLength": 1, "maxLength": 64 },
-      "some_models": { "description": "The window binds one group of the client's models; the others can still start. Absent when it binds all.", "const": true },
+      "some_models": { "description": "The window binds one model or one group of the client's models; the others can still start. Absent when it binds all.", "const": true },
       "used_percent": { "description": "100 for a window the vendor reports as reached.", "type": "number", "minimum": 0, "maximum": 100 },
       "until": { "description": "The reset of the window; null when unknown.", "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
       "runs_out_at": { "description": "weekly_pace only: when new starts end at this rate.", "$ref": "#/$defs/Timestamp" }

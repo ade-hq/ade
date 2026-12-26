@@ -3,7 +3,10 @@ mod scan;
 
 use super::*;
 use crate::{
-    accounts::moves::TargetRequest,
+    accounts::{
+        gate::{StartOn, Unsure},
+        moves::TargetRequest,
+    },
     claude::carry,
     store::AccountRecord,
     supervisor::timestamp,
@@ -474,7 +477,7 @@ impl Selection {
         &self,
         service: &Service,
         project: &str,
-        role: &str,
+        (role, model): (&str, Option<&str>),
         permission: RolePermission,
         cwd: &Path,
     ) -> Result<()> {
@@ -514,6 +517,8 @@ impl Selection {
             confirm_spend: false,
             billing: None,
             permission,
+            model,
+            asked: true,
         })?;
         // The actual Claude copy waits for the launch-time gate checks.
         if !self.carries_file()
@@ -618,7 +623,13 @@ impl Manager {
         )?;
         // The answer is a command for the person to run, which asks the client for nothing.
         let permission = RolePermission::Default;
-        selection.prepare(service, &project, "", permission, &selection.origin.cwd)?;
+        selection.prepare(
+            service,
+            &project,
+            ("", None),
+            permission,
+            &selection.origin.cwd,
+        )?;
         let option = if source.client == AccountClient::Codex {
             "resume"
         } else {
@@ -690,6 +701,11 @@ impl Selection {
             {
                 return Err(refusal);
             }
+            let start = StartOn {
+                cwd: Some(self.origin.cwd.as_path()),
+                ..StartOn::of_project(row.project_id.as_deref(), Unsure::Passes)
+            };
+            let account = service.for_start(store, &account, &start);
             if let Some(refusal) = crate::accounts::gate::start_refusal(
                 store,
                 &account,

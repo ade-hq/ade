@@ -28,7 +28,7 @@ use crate::{
     },
 };
 
-use super::{Service, internal, now, store_error};
+use super::{Service, internal, store_error};
 
 type ImportResult<T> = Result<T, ImportError>;
 
@@ -348,12 +348,9 @@ impl Service {
             if !added {
                 gates.push(crate::pty::GateScope::Account(row.account.id.clone()));
             }
+            let ceiling = self.shown_ceiling(&row);
             let mut account = row.account;
-            account.ceiling = super::gate::ceiling(
-                account.limit_ceiling_percent,
-                account.limits.as_ref(),
-                now(),
-            );
+            account.ceiling = ceiling;
             self.publish_account_snapshot(account, added);
         }
         for settings in settings {

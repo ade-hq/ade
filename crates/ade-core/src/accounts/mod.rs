@@ -62,10 +62,10 @@ use crate::{
     wire::{
         JsonObject,
         accounts::{
-            Account, AccountBinding, AccountClient, AccountHome, AccountKind, AccountOverage,
-            AccountProjectResult, AccountProjectSettings, AccountResult, CreateArgs, DetectArgs,
-            DetectResult, HomeLocation, HomeOrigin, HomeState, ListResult, Projection,
-            RegisterArgs, RegisterOutcome, RegisterResult, RemoveResult, ResolveArgs,
+            Account, AccountBinding, AccountClient, AccountHome, AccountKind, AccountLimitGate,
+            AccountOverage, AccountProjectResult, AccountProjectSettings, AccountResult,
+            CreateArgs, DetectArgs, DetectResult, HomeLocation, HomeOrigin, HomeState, ListResult,
+            Projection, RegisterArgs, RegisterOutcome, RegisterResult, RemoveResult, ResolveArgs,
             ResolveResult, ResolvedBy, SetDefaultResult, SignInState, UpdateArgs,
         },
         common::{Error, ErrorCode, Principal},
@@ -300,7 +300,7 @@ impl Service {
                 let value = match &row {
                     Some(row) => gate::managed::project(
                         store,
-                        row,
+                        &gate::of_everyone(self.accounts.limits.room_percent, row),
                         project,
                         entry,
                         at,
@@ -402,16 +402,18 @@ impl Service {
 
     /// The selection used by both account.resolve and the agent launch path.
     pub(crate) fn resolve_account(&self, args: &ResolveArgs) -> Result<ResolveResult> {
-        self.resolve_account_gated(args, gate::Gates::Strict, false)
+        self.resolve_account_gated(args, gate::Gates::Strict, None, false)
     }
 
     /// `Gates::Skipped` passes by the ceiling and the share: a move's rollback goes
     /// back to the account it left (accounts.md 5.4). A managed Claude launch
-    /// resolves its executable separately from the account.
+    /// resolves its executable separately from the account. Without a `start` only the windows
+    /// that count for every start do.
     pub(crate) fn resolve_account_gated(
         &self,
         args: &ResolveArgs,
         gates: gate::Gates,
+        start: Option<&gate::StartOn<'_>>,
         managed_claude: bool,
     ) -> Result<ResolveResult> {
         require_launch_available(args.client, "account.resolve")?;
@@ -455,7 +457,11 @@ impl Service {
         // named the account, with no fall-through (accounts.md 4.4).
         if gates != gate::Gates::Skipped {
             let project = args.project_id.as_deref();
-            self.check_start_gates(&account.binding.account_id, project, gates)?;
+            let id = &account.binding.account_id;
+            match start {
+                Some(_) => self.check_gates_on(id, project, start, gates)?,
+                None => self.check_start_gates(id, project, gates)?,
+            }
         }
         Ok(account)
     }
@@ -1006,12 +1012,23 @@ impl Service {
         })
     }
 
+    /// The account's ceiling as the view shows it, which is about no start on one model.
+    fn shown_ceiling(&self, row: &AccountRecord) -> Option<AccountLimitGate> {
+        let account = gate::of_everyone(self.accounts.limits.room_percent, row).account;
+        gate::ceiling(
+            account.limit_ceiling_percent,
+            account.limits.as_ref(),
+            now(),
+        )
+    }
+
     fn account_view(&self, row: AccountRecord) -> Account {
         let binding = self.check_account_home(&row);
+        // The gate reads the stored verdict, before the view refreshes it.
+        let ceiling = self.shown_ceiling(&row);
         let mut account = row.account;
         let at = now();
-        // The gate reads the stored verdict, before the view refreshes it.
-        account.ceiling = gate::ceiling(account.limit_ceiling_percent, account.limits.as_ref(), at);
+        account.ceiling = ceiling;
         if let Some(reading) = &mut account.limits {
             self.accounts.limits.refresh_verdict(reading, at, false);
         }
@@ -1037,12 +1054,9 @@ impl Service {
 
     fn publish_account(&self, row: AccountRecord, added: bool) -> Account {
         let binding = self.check_account_home(&row);
+        let ceiling = self.shown_ceiling(&row);
         let mut account = row.account;
-        account.ceiling = gate::ceiling(
-            account.limit_ceiling_percent,
-            account.limits.as_ref(),
-            now(),
-        );
+        account.ceiling = ceiling;
         self.show_home(&mut account, &row.canonical, binding);
         self.publish_account_snapshot(account, added)
     }

@@ -19,6 +19,7 @@ use uuid::Uuid;
 use crate::{
     accounts::{
         billing_route,
+        gate::{StartOn, Unsure},
         moves::{BillingCheck, TargetRequest, skipped},
     },
     agents::{
@@ -36,7 +37,8 @@ use crate::{
             parse_limit_timestamp,
         },
         agents::{
-            AdapterLimitKind, AdapterNote, AdapterSessionMode, AdapterState, AdapterVerification,
+            AdapterLimitKind, AdapterNote, AdapterRole, AdapterSessionMode, AdapterState,
+            AdapterVerification,
         },
         projects::ProjectOrigin,
         terminals::Survivors,
@@ -488,6 +490,7 @@ fn may_wait(adapter: &Generation, last_write: Option<i64>) -> bool {
 fn answered_since(
     service: &Service,
     store: &Store,
+    role: &AdapterRole,
     skipped: &[AccountMoveSkip],
     seen: &managed_plan::history::Seen,
 ) -> Result<bool> {
@@ -497,7 +500,11 @@ fn answered_since(
             && let Some(saw) = seen.get(&skip.account_id)
             && let Some(account) = store.account(&skip.account_id).map_err(store_failure)?
             && account.account.limits != *saw
-            && service.recovery_verdict(&account) != LimitVerdict::Unknown
+            && service.recovery_verdict(&service.for_start(
+                store,
+                &account,
+                &StartOn::role(role, Unsure::Counts),
+            )) != LimitVerdict::Unknown
         {
             return Ok(true);
         }
@@ -524,10 +531,10 @@ fn awaits_command(
 
 /// The end of the window the departure holds until: the latest of the reset
 /// time the adapter reported at admission and the reached windows of the
-/// source's reading (accounts.md 5.3). The adapter's limit is cleared when its
+/// source's reading that count for its model (accounts.md 5.3). The adapter's limit is cleared when its
 /// generation ends, so the move keeps the time it saw.
-fn departure_until(limit_until: Option<i64>, evidence: &AccountMoveEvidence) -> Option<i64> {
-    let from_reading = evidence.reading.iter().flat_map(|reading| {
+fn departure_until(limit_until: Option<i64>, reading: Option<AccountLimitReading>) -> Option<i64> {
+    let from_reading = reading.iter().flat_map(|reading| {
         reading
             .windows
             .iter()
@@ -723,6 +730,8 @@ impl Manager {
                     confirm_spend: false,
                     billing: None,
                     permission: role.permission(),
+                    model: Some(&pick.selected.tuple.model),
+                    asked: false,
                 })
             });
             // The agent runs well where it is, and its session can still go back later. A new one
@@ -802,7 +811,7 @@ impl Manager {
                     if !managed_plan::source_blocked(
                         service,
                         &db,
-                        &role.project_id,
+                        &StartOn::role(&role, Unsure::Counts),
                         &source.account_id,
                     )? || session.running().is_some()
                         || !db
@@ -1257,6 +1266,8 @@ impl Manager {
                 confirm_spend,
                 billing,
                 permission: role.permission(),
+                model: role.model.as_deref(),
+                asked: manual.is_some(),
             };
             if managed_transition {
                 service.admit_managed_move_target(&request)
@@ -1693,7 +1704,7 @@ impl Manager {
                 // An answer that came after the choice has ended the failure for which the account
                 // would be asked again, so this try goes by it, also beside a client that is still
                 // silent. After another one like that the account is asked again at the usual times.
-                let answered = answered_since(service, &store, &block.skipped, &seen)?;
+                let answered = answered_since(service, &store, &role, &block.skipped, &seen)?;
                 if answered && !chose_again {
                     drop(store);
                     drop(_fence);
@@ -2708,6 +2719,22 @@ impl Run {
         Ok(generation)
     }
 
+    /// What the reading that began the move says of the model that leaves.
+    fn left_reading(
+        &self,
+        store: &Store,
+        role: &AdapterRole,
+        reading: Option<&AccountLimitReading>,
+    ) -> Result<Option<AccountLimitReading>> {
+        let source = &self.record.from_account_id;
+        let Some(mut row) = store.account(source).map_err(store_failure)? else {
+            return Ok(reading.cloned());
+        };
+        row.account.limits = reading.cloned();
+        let start = StartOn::role(role, Unsure::Counts);
+        Ok(self.service.for_start(store, &row, &start).account.limits)
+    }
+
     /// The person asked for this move, by `account.move` or by a relaunch on another account.
     fn by_person(&self) -> bool {
         match &self.relaunch {
@@ -2761,7 +2788,7 @@ impl Run {
     /// admission. Once the agent has `stopped`, only by what the core knows.
     fn recheck_target(&self, stopped: bool) -> Step<crate::store::AccountRecord> {
         self.check_automatic_setting()?;
-        let (row, permission) = {
+        let (row, role) = {
             let store = self.store.lock().expect("store poisoned");
             let row = store
                 .terminal(&self.record.terminal_id)
@@ -2771,7 +2798,10 @@ impl Run {
             if let Some(relaunch) = &self.relaunch {
                 relaunch.preferences(&mut role, false);
             }
-            (row, role.permission())
+            if let Some(pick) = &self.plan_pick {
+                pick.apply(&mut role);
+            }
+            (row, role)
         };
         let env = if self.automatic.is_some() || self.plan_pick.is_some() {
             Some(billing_environment(&self.service, self.record.client).map_err(Exit::Failed)?)
@@ -2791,7 +2821,9 @@ impl Run {
             project: Some(&self.project),
             confirm_spend: false,
             billing,
-            permission,
+            permission: role.permission(),
+            model: role.model.as_deref(),
+            asked: self.by_person() && self.plan_pick.is_none(),
         };
         if stopped {
             self.service.recheck_move_target(&request)
@@ -2949,10 +2981,15 @@ impl Run {
             {
                 self.limit_until
             } else {
-                self.record
-                    .evidence
-                    .as_ref()
-                    .and_then(|evidence| departure_until(self.limit_until, evidence))
+                match &self.record.evidence {
+                    Some(evidence) => {
+                        let reading = self
+                            .left_reading(&store, &role, evidence.reading.as_ref())
+                            .map_err(Exit::Failed)?;
+                        departure_until(self.limit_until, reading)
+                    }
+                    None => None,
+                }
             };
             let at = now();
             self.record.state = MoveState::Done;

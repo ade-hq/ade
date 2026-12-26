@@ -8,7 +8,13 @@ use std::{
 use chrono::DateTime;
 use serde_json::{Number, Value};
 
-use super::{Result, claude_usage, codex, get, sign_in::After, store_error};
+use super::{
+    Result, claude_usage, codex,
+    gate::{of_apps, of_one_model},
+    get,
+    sign_in::After,
+    store_error,
+};
 use crate::{
     agents::opencode::quota,
     ipc::internal,
@@ -108,34 +114,19 @@ impl Policy {
         complete: bool,
         at: i64,
     ) -> AccountLimitReading {
-        let verdict = if source == LimitSource::ClaudeUsageControl
-            && windows.iter().any(|window| window.used_percent.is_none())
-        {
-            LimitVerdict::Unknown
-        } else if windows.iter().any(|window| {
-            window.reached || used(window).is_some_and(|used| self.full(Purpose::Move, used))
-        }) {
-            LimitVerdict::Full
-        } else if complete
-            && !windows.is_empty()
-            && windows.iter().all(|window| used(window).is_some())
-        {
-            LimitVerdict::Room
-        } else {
-            LimitVerdict::Unknown
-        };
         let mut reading = AccountLimitReading {
             source,
             read_at: timestamp(at),
-            verdict,
+            verdict: LimitVerdict::Unknown,
             windows,
             codex_credits: None,
             codex_reset_grants: None,
             incomplete: false,
+            set_aside: Vec::new(),
         };
         // Without any window there is nothing to add to: such a reading is unknown as it is.
         reading.incomplete = !complete && !reading.windows.is_empty();
-        self.refresh_verdict(&mut reading, at, false);
+        judge(self.room_percent, &mut reading);
         reading
     }
 
@@ -153,6 +144,15 @@ impl Policy {
         let closed = reading.windows.iter().filter(|window| self.closed(window));
         let resets = closed.map(|window| parse_limit_timestamp(window.resets_at.as_deref()?));
         resets.collect::<Option<Vec<_>>>()?.into_iter().max()
+    }
+
+    /// The model whose own window alone keeps the account from this start.
+    pub(crate) fn closed_model<'a>(&self, reading: &'a AccountLimitReading) -> Option<&'a str> {
+        let mut closed = reading.windows.iter().filter(|window| self.closed(window));
+        let model = closed.next()?.model.as_deref()?;
+        closed
+            .all(|window| window.model.as_deref() == Some(model))
+            .then_some(model)
     }
 
     /// The verdict by the start bound (accounts.md 4.2). The stored one goes by the move bound,
@@ -192,6 +192,35 @@ impl Policy {
     ) {
         reading.verdict = reading.verdict_at(at, for_move.then_some(self.fresh_ms));
     }
+}
+
+/// Gives the reading the verdict of its windows as they stood when it was taken (accounts.md 4.2).
+pub(crate) fn judge(room: Room, reading: &mut AccountLimitReading) {
+    // The week of the connected apps limits no agent.
+    let windows = || (reading.windows.iter()).filter(|window| !of_apps(window));
+    let verdict = if reading.source == LimitSource::ClaudeUsageControl
+        && windows().any(|window| window.used_percent.is_none())
+    {
+        LimitVerdict::Unknown
+    } else if windows().any(|window| fills(room, window)) {
+        LimitVerdict::Full
+    } else if !reading.incomplete
+        && windows().next().is_some()
+        && windows().all(|window| used(window).is_some())
+    {
+        LimitVerdict::Room
+    } else {
+        LimitVerdict::Unknown
+    };
+    reading.verdict = verdict;
+    if let Some(at) = parse_limit_timestamp(&reading.read_at) {
+        reading.verdict = reading.verdict_at(at, None);
+    }
+}
+
+/// Whether the window alone makes a reading full.
+fn fills(room: Room, window: &AccountLimitWindow) -> bool {
+    window.reached || used(window).is_some_and(|used| room.full(Purpose::Move, used))
 }
 
 /// Whether Claude Code is asked for the limits of an account on which a session runs.
@@ -462,25 +491,12 @@ impl Service {
         let Some(mut row) = store.account(&binding.account_id)?.filter(unaskable) else {
             return Ok(None);
         };
-        // The client names no window here: the distance of its reset tells which one. A weekly
-        // limit told less than five hours before its reset is so stored as five_hour: the end is
-        // right, only the name is not.
-        let name = match reset - at <= 5 * 60 * 60 * 1000 {
-            true => "five_hour",
-            false => "seven_day",
-        };
+        let before = row.account.limits.as_ref();
+        let name = refused_window(before, reset, at);
         // A window that has ended is kept too: `duty::as_after_reset` reads it as empty, and
         // without it the reading would be a part one, which no share can be judged on.
-        let dated = |window: &&AccountLimitWindow| {
-            let end = window.resets_at.as_deref().and_then(parse_limit_timestamp);
-            window.name != name && end.is_some()
-        };
-        let known = row
-            .account
-            .limits
-            .iter()
-            .flat_map(|reading| &reading.windows);
-        let mut windows: Vec<_> = known.filter(dated).cloned().collect();
+        let dated = |window: &AccountLimitWindow| window.name != name && end(window).is_some();
+        let mut windows = taken_over(before, dated);
         windows.push(AccountLimitWindow {
             name: name.into(),
             model: None,
@@ -488,6 +504,7 @@ impl Service {
             resets_at: Some(timestamp(reset)),
             window_minutes: None,
             reached: true,
+            read_at: None,
         });
         windows.sort_by_key(|window| window.name != "five_hour");
         let complete =
@@ -530,7 +547,13 @@ impl Service {
         if self.check_account_home(&row).is_err() {
             return Ok(None);
         }
-        let (windows, complete) = claude_windows(rate_limits);
+        let (mut windows, complete) = claude_windows(rate_limits);
+        // A status line says nothing of the windows of one model. One that is full stays until it
+        // resets, or until Claude Code is asked again: its use cannot fall before that.
+        let room = self.accounts.limits.room_percent;
+        windows.extend(taken_over(row.account.limits.as_ref(), |window| {
+            of_one_model(window) && fills(room, window) && end(window) > Some(at)
+        }));
         let reading =
             self.accounts
                 .limits
@@ -606,6 +629,7 @@ pub(crate) fn apply_qwen_effect(
                 resets_at: None,
                 window_minutes: None,
                 reached: true,
+                read_at: None,
             };
             let reading = policy.reading(LimitSource::QwenQuotaError, vec![window], true, at);
             store.save_account_limits(row, Some(reading), at)?
@@ -705,15 +729,62 @@ fn claude_windows(rate_limits: &serde_json::Map<String, Value>) -> (Vec<AccountL
             resets_at,
             window_minutes: None,
             reached,
+            read_at: None,
         });
     }
     complete &= rate_limits.len() == windows.len();
     (windows, complete)
 }
 
+fn end(window: &AccountLimitWindow) -> Option<i64> {
+    window.resets_at.as_deref().and_then(parse_limit_timestamp)
+}
+
+/// The windows of the reading before that a newer one keeps, each with the time at which it was
+/// read.
+fn taken_over(
+    before: Option<&AccountLimitReading>,
+    keeps: impl Fn(&AccountLimitWindow) -> bool,
+) -> Vec<AccountLimitWindow> {
+    let windows = before.into_iter().flat_map(|reading| {
+        let read = |window: &AccountLimitWindow| AccountLimitWindow {
+            read_at: (window.read_at.clone()).or_else(|| Some(reading.read_at.clone())),
+            ..window.clone()
+        };
+        reading.windows.iter().map(read)
+    });
+    windows.filter(|window| keeps(window)).collect()
+}
+
+/// Which window a refusal means that names only its reset. A window that runs has the end that was
+/// read, so a refusal with another end is not about it, except after a reset ahead of time.
+fn refused_window(before: Option<&AccountLimitReading>, reset: i64, at: i64) -> &'static str {
+    const FIVE_HOURS: i64 = 5 * 60 * 60 * 1000;
+    // The client gives whole seconds.
+    const SAME: i64 = 60 * 1000;
+    let runs_to = |name: &str| {
+        let mut windows = before.into_iter().flat_map(|reading| &reading.windows);
+        end(windows.find(|window| window.name == name)?).filter(|end| *end > at)
+    };
+    let (session, week) = (runs_to("five_hour"), runs_to("seven_day"));
+    let named = |end: Option<i64>| end.is_some_and(|end| (end - reset).abs() < SAME);
+    // A week that has just begun again does not end within five hours, so a known one that ends at
+    // another time leaves the five-hour window.
+    let week_ends = named(week) || session.is_some() && week.is_none();
+    if reset - at > FIVE_HOURS || !named(session) && week_ends {
+        "seven_day"
+    } else {
+        "five_hour"
+    }
+}
+
 fn used(window: &AccountLimitWindow) -> Option<f64> {
     window.used_percent.as_ref().and_then(Number::as_f64)
 }
+
+#[cfg(test)]
+#[path = "limits_window_tests.rs"]
+mod window_tests;
 
 #[cfg(test)]
 mod qwen_tests {
@@ -906,6 +977,7 @@ mod qwen_tests {
             resets_at: None,
             window_minutes: None,
             reached: true,
+            read_at: None,
         };
         let other = Policy::default().reading(LimitSource::AgyUsage, vec![window], true, AT);
         fx.store

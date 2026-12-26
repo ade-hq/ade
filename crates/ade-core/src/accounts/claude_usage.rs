@@ -14,7 +14,9 @@ use serde::Deserialize;
 use serde_json::{Number, Value};
 
 use super::{
-    detection, home_state,
+    detection,
+    gate::APPS_WEEK,
+    home_state,
     launch::apply_environment,
     model_catalog::claude_list,
     whole_run::{After, FollowUp, Output, Proof},
@@ -524,6 +526,8 @@ enum Kind {
     Session,
     WeeklyAll,
     WeeklyScoped,
+    #[serde(skip)]
+    WeeklyApps,
 }
 
 #[derive(Deserialize)]
@@ -646,7 +650,7 @@ fn control_windows(bytes: &[u8]) -> Option<Vec<AccountLimitWindow>> {
     for (window, kind) in [
         (limits.five_hour, Kind::Session),
         (limits.seven_day, Kind::WeeklyAll),
-        (limits.seven_day_oauth_apps, Kind::WeeklyScoped),
+        (limits.seven_day_oauth_apps, Kind::WeeklyApps),
     ] {
         windows.extend(window.map(|window| window.into_window(kind, None)));
     }
@@ -806,6 +810,8 @@ fn normalize<P: Into<Option<Number>>>(windows: Vec<Window<P>>) -> Option<Vec<Acc
                 weekly = true;
                 ("seven_day".into(), 10_080)
             }
+            // No agent runs under it, so it has a name of its own and no judgement counts it.
+            Kind::WeeklyApps => (APPS_WEEK.into(), 10_080),
             Kind::WeeklyScoped => {
                 scoped += 1;
                 (format!("seven_day_scoped.{scoped}"), 10_080)
@@ -827,6 +833,7 @@ fn normalize<P: Into<Option<Number>>>(windows: Vec<Window<P>>) -> Option<Vec<Acc
             resets_at,
             window_minutes: Some(window_minutes),
             reached: percent == Some(100.0),
+            read_at: None,
         });
     }
     (session || weekly).then_some(normalized)

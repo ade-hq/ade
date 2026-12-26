@@ -81,7 +81,7 @@ import { ArrowRight, ChevronRight, PlayIcon, UsersIcon } from "../shell/icons";
 import { createPress } from "../shell/press";
 import { followInApp, settingsHref } from "../shell/section-list";
 import { strings } from "../strings";
-import { windowGroup } from "../usage/texts";
+import { isAppsWeek, windowGroup } from "../usage/texts";
 import {
   useWaiting,
   type Waiting as WaitingList,
@@ -936,7 +936,9 @@ function windowName(window: Common_AccountLimitWindow): string {
     return name === "spend_limit" || name === "quota"
       ? strings.usage.limits.names[name]
       : name;
-  const models = window.model ?? windowGroup(name);
+  const models = isAppsWeek(name)
+    ? strings.usage.limits.connectedApps
+    : (window.model ?? windowGroup(name));
   return models ? `${period} (${models})` : period;
 }
 

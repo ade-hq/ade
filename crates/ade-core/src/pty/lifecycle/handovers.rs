@@ -4,7 +4,7 @@ use std::io::Write;
 
 use crate::{
     accounts::{
-        gate::Gates,
+        gate::{Gates, StartOn, Unsure},
         moves::{BillingCheck, skipped},
     },
     handover::{self, NOTE_LIMIT, PackPaths, Snapshot},
@@ -535,7 +535,12 @@ impl Manager {
                 (ManagedSource::Gate, None) => {
                     check_respawn(&current, args.generation)?;
                     let account = snapshot.from.account_id.as_deref().ok_or_else(stale)?;
-                    if !managed_plan::source_blocked(service, &db, &project, account)? {
+                    let start = StartOn {
+                        model: snapshot.from.model.as_deref(),
+                        terminal: Some(&terminal.id),
+                        ..StartOn::of_project(Some(&project), Unsure::Counts)
+                    };
+                    if !managed_plan::source_blocked(service, &db, &start, account)? {
                         return Err(stale());
                     }
                 }
@@ -614,13 +619,21 @@ impl Manager {
         #[cfg(test)]
         self.pass_gate(args.role_id);
         let pick = &args.pick;
+        let cwd = location.cwd.clone();
         let account = || {
             let db = store.lock().expect("store poisoned");
             pick.recheck(service, &db, None).map_err(|cause| {
                 // The tab shows why the account was left out, and its reading tells that best.
                 let row = db.account(&pick.selected.account_id).ok().flatten();
-                let full =
-                    row.is_some_and(|row| service.target_verdict(&row) == LimitVerdict::Full);
+                let start = StartOn {
+                    model: Some(&pick.selected.tuple.model),
+                    cwd: Some(cwd.as_path()),
+                    ..StartOn::of_project(Some(project), Unsure::Counts)
+                };
+                let full = row.is_some_and(|row| {
+                    let row = service.for_start(&db, &row, &start);
+                    service.target_verdict(&row) == LimitVerdict::Full
+                });
                 if full && !managed_plan::held_since_choice(&cause) {
                     skipped(&pick.selected.account_id, MoveSkipReason::ReadingFull)
                 } else {

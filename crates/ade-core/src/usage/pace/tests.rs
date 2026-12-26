@@ -430,6 +430,7 @@ fn chosen(fixture: &Fixture, policy: &ActivePolicy, room: Room, risk: Risk) -> O
             profile(AccountClient::Codex, SOL),
         ],
         billing_verified: [FIRST, SECOND, CODEX].map(str::to_owned).into(),
+        listed: Default::default(),
         holds: Vec::new(),
         capacity_blocks: Vec::new(),
         review: None,

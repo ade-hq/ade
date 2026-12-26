@@ -14,6 +14,7 @@ use ade_platform::{CanonicalPath, NameProblem, Paths};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::accounts::gate::{Gates, StartOn, Unsure};
 use crate::agents::introduction::MAX_CHARS;
 use crate::git::{GitContext, read_isolated, run_git_read};
 use crate::store::{CreationRecord, Store, hash_arguments};
@@ -1126,6 +1127,10 @@ fn resolve(
     project_id: Option<&str>,
     problems: &mut Vec<PlanProblem>,
 ) -> Option<String> {
+    let start = StartOn {
+        model: role.model.as_deref(),
+        ..StartOn::of_project(project_id, Unsure::Passes)
+    };
     // Read-only (projects.md 2.1): the gates are read as the store holds them and never refreshed
     // here; an unknown ceiling is read by the launch.
     let resolved = service
@@ -1136,12 +1141,13 @@ fn resolve(
                 role_id: None,
                 project_id: project_id.map(str::to_owned),
             },
-            crate::accounts::gate::Gates::Skipped,
+            Gates::Skipped,
+            None,
             false,
         )
         .and_then(|resolved| {
             service
-                .plan_start_gates(&resolved.binding.account_id, project_id)
+                .plan_start_gates(&resolved.binding.account_id, project_id, Some(&start))
                 .map(|()| resolved)
         });
     match resolved {

@@ -119,6 +119,10 @@ function windowPeriod(window: LimitWindow): string {
 const isMain = (name: string): boolean =>
   /^(five_hour|seven_day|(codex\.)?(primary|secondary))$/.test(name);
 
+/** The week of the apps that a person connected to the account. No agent runs under it. */
+export const isAppsWeek = (name: string): boolean =>
+  name === "seven_day_oauth_apps";
+
 /** The window by its length, and by its models or its limit where another one
  * is as long. The client's own name of it is an id and is never shown. */
 export function windowName(
@@ -126,12 +130,13 @@ export function windowName(
   among: readonly LimitWindow[] = [],
 ): string {
   const period = windowPeriod(window);
+  if (isAppsWeek(window.name)) return `${period} (${limits.connectedApps})`;
   const models = window.model ?? windowGroup(window.name);
   if (models) return `${period} (${models})`;
   const alike = among.filter((other) => windowPeriod(other) === period);
   if (alike.length < 2) return period;
   const unnamed = alike.filter(
-    ({ name, model }) => !model && !windowGroup(name),
+    ({ name, model }) => !model && !windowGroup(name) && !isAppsWeek(name),
   );
   const place = (list: readonly LimitWindow[]) =>
     list.findIndex(({ name }) => name === window.name) + 1;

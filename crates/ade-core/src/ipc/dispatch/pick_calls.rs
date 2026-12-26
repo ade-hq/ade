@@ -326,6 +326,7 @@ fn last_room(
                 fresh_ms: limits.fresh_ms,
                 profiles: Vec::new(),
                 billing_verified: verified,
+                listed: pick::Listed::new(),
                 holds: holds.clone(),
                 capacity_blocks: Vec::new(),
                 review: None,
@@ -1183,10 +1184,13 @@ mod tests {
                     resets_at: None,
                     window_minutes: Some(10_080),
                     reached: false,
+                    read_at: None,
                 }],
+                set_aside: Vec::new(),
             }),
             gates: Vec::new(),
             history: Vec::new(),
+            by_model: Vec::new(),
         };
         let mut snapshot = Snapshot {
             at,

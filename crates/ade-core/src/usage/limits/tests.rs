@@ -30,6 +30,7 @@ fn raw(
         resets_at: resets_at.map(timestamp),
         window_minutes: minutes,
         reached,
+        read_at: None,
     }
 }
 
@@ -1793,4 +1794,48 @@ fn a_start_compares_the_windows_of_a_whole_reading() {
         Unknown
     );
     assert_eq!(nothing_saved.start_verdict(None, AS_OF), Unknown);
+}
+
+/// A window that a newer reading only took over ends by the time at which it was read itself, and
+/// tells that time.
+#[test]
+fn a_window_of_an_older_reading_has_its_own_time() {
+    let mut kept = raw("seven_day_scoped.1", Some(100.0), None, None, true);
+    let read = AS_OF - 30 * MINUTE;
+    kept.read_at = Some(timestamp(read));
+    let view = window_view(&kept, Some(AS_OF - MINUTE), AS_OF);
+    assert_eq!(view.read_at, Some(timestamp(read)));
+    assert_eq!(view.ends_at, Some(timestamp(read + 7 * 24 * HOUR)));
+}
+
+/// The week of one model is shown and does not count for the account's ceiling.
+#[test]
+fn the_ceiling_that_is_shown_does_not_count_the_week_of_one_model() {
+    let fixture = Fixture::new();
+    let week = AS_OF + 48 * HOUR;
+    let mut spec = AccountSpec::new(
+        "0198c000-0000-7000-8000-0000000000c1",
+        AccountClient::ClaudeCode,
+        1,
+    );
+    let mut fable = raw("seven_day_scoped.1", Some(95.0), Some(week), None, false);
+    fable.model = Some("Fable".into());
+    let common = raw("seven_day", Some(30.0), Some(week), None, false);
+    spec.reading = Some(reading(
+        LimitSource::ClaudeUsageControl,
+        AS_OF - MINUTE,
+        LimitVerdict::Full,
+        vec![common, fable],
+    ));
+    spec.ceiling = Some(80);
+    fixture.account(spec);
+    let result = at(&fixture, None, AS_OF);
+    let account = &result.accounts[0];
+    let ceiling = account.ceiling.as_ref().unwrap();
+    assert_eq!(ceiling.gate.state, LimitGateState::Under);
+    assert_eq!(ceiling.gate.percent, Some(30));
+    let UsageLimitsReading::Fresh(shown) = &account.reading else {
+        panic!("{:?}", account.reading);
+    };
+    assert_eq!(shown.windows.len(), 2);
 }

@@ -67,7 +67,9 @@ fn month_reading(report: &QwenConsoleReport) -> Option<AccountLimitReading> {
             resets_at: Some(timestamp(*resets_at_ms)),
             window_minutes: None,
             reached: used_percent.as_f64() == Some(100.0),
+            read_at: None,
         }],
+        set_aside: Vec::new(),
     })
 }
 

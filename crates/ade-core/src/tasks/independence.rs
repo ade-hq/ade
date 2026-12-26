@@ -3,8 +3,10 @@ use uuid::Uuid;
 
 use super::{TaskFault, chain, invalid, record, vendors::vendor};
 use crate::{
+    accounts::gate,
     control::consent,
     ipc::{Caller, error, internal},
+    pick::Room,
     store::{AccountRecord, Millis, Store, StoreError, tasks::TaskRecord},
     strictness,
     supervisor::{Service, now, timestamp},
@@ -161,6 +163,7 @@ pub(crate) struct Pool {
     available: Vec<TaskVendor>,
     principal: Principal,
     fresh_ms: i64,
+    room: Room,
 }
 
 impl Pool {
@@ -195,17 +198,17 @@ impl Pool {
                 Ok(resolved)
             });
             let state = match resolved {
-                Ok(resolved) => {
+                Ok(_) => {
                     let store = shared.lock().expect("store poisoned");
                     let row = store
                         .account(&candidate.id)
                         .map_err(|_| internal())?
                         .ok_or_else(|| chain::conflict("changed"))?;
+                    // The review's model is not chosen yet.
+                    let row = gate::of_everyone(service.accounts.limits.room_percent, &row);
                     if let Some(reason) = unmeasured_bound(&store, project, &row)? {
                         Some((reason, None))
-                    } else if let Some(until) =
-                        active_limit(resolved.account.limits.as_ref(), now())
-                    {
+                    } else if let Some(until) = active_limit(row.account.limits.as_ref(), now()) {
                         Some((TaskSameMakerPoolItemReason::LimitReached, Some(until)))
                     } else if needs_approval(&store, principal, project, &row)? {
                         Some((TaskSameMakerPoolItemReason::NeedsApproval, None))
@@ -244,6 +247,7 @@ impl Pool {
             available,
             principal: principal.clone(),
             fresh_ms: service.accounts.limits.fresh_ms,
+            room: service.accounts.limits.room_percent,
         })
     }
 
@@ -281,6 +285,7 @@ impl Pool {
                 .account(&exclusion.account_id)
                 .map_err(|_| internal())?
                 .ok_or_else(|| chain::conflict("changed"))?;
+            let row = gate::of_everyone(self.room, &row);
             let current = match exclusion.reason {
                 TaskSameMakerPoolItemReason::CeilingReached
                 | TaskSameMakerPoolItemReason::CeilingUnknown

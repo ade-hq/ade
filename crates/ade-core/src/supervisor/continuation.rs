@@ -274,11 +274,20 @@ impl Service {
             return Ok(true);
         };
         let (project, fresh_ms) = (target.project_id.as_deref(), self.accounts.limits.fresh_ms);
+        let role = match &target.role_id {
+            Some(id) => store.role(id)?,
+            None => None,
+        };
+        let start = role.as_ref().map_or_else(
+            || gate::StartOn::of_project(project, gate::Unsure::Counts),
+            |role| gate::StartOn::role(role, gate::Unsure::Counts),
+        );
+        let account = self.for_start(store, &account, &start);
         let refused = match self.start_verdict(&account) {
             LimitVerdict::Room => {
                 gate::start_refusal(store, &account, project, now(), fresh_ms)?.is_some()
             }
-            LimitVerdict::Unknown if undated && self.undated_room(&account) => {
+            LimitVerdict::Unknown if undated && self.undated_room(store, &account, &start) => {
                 gate::undated_refusal(store, &account, project, now(), fresh_ms)?.is_some()
             }
             _ => true,

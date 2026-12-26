@@ -106,6 +106,7 @@ pub(crate) fn window(name: &str, used: Option<f64>, resets_at: Option<i64>) -> A
         resets_at: resets_at.map(crate::supervisor::timestamp),
         window_minutes: None,
         reached: false,
+        read_at: None,
     }
 }
 
@@ -123,6 +124,7 @@ pub(crate) fn reading(
         verdict,
         windows,
         incomplete: false,
+        set_aside: Vec::new(),
     }
 }
 

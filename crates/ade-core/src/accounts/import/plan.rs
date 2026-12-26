@@ -794,9 +794,10 @@ impl Pins<'_, '_> {
                 continue;
             };
             let account = &record.account;
+            let room = self.service.accounts.limits.room_percent;
             let limits = managed::project(
                 self.store,
-                record,
+                &crate::accounts::gate::of_everyone(room, record),
                 project,
                 entry,
                 plan.at,
@@ -826,6 +827,7 @@ impl Pins<'_, '_> {
                     .into_iter()
                     .map(|(at, pending)| pick::RecentStart { at, pending })
                     .collect(),
+                by_model: Vec::new(),
             });
         }
         Ok(policy

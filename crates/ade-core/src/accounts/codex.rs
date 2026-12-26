@@ -214,6 +214,7 @@ fn parse_limits(value: Value) -> Option<Reading> {
                 resets_at,
                 window_minutes: window.window_duration_mins,
                 reached: bucket.rate_limit_reached_type.is_some(),
+                read_at: None,
             });
         }
     }

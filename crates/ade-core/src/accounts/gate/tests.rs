@@ -18,6 +18,7 @@ fn window(name: &str, used: Option<f64>, resets_at: Option<i64>) -> AccountLimit
         resets_at: resets_at.map(timestamp),
         window_minutes: None,
         reached: false,
+        read_at: None,
     }
 }
 
@@ -30,6 +31,7 @@ fn reading(verdict: LimitVerdict, windows: Vec<AccountLimitWindow>) -> AccountLi
         verdict,
         windows,
         incomplete: false,
+        set_aside: Vec::new(),
     }
 }
 

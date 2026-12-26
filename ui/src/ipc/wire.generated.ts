@@ -5147,6 +5147,7 @@ export type Common_AccountPlanRoleChoice = {
   applies: boolean;
   reason: string | null;
   retry_at: Common_Timestamp | null;
+  model?: string;
 };
 
 export type Accounts_profile_choice = {
@@ -7725,6 +7726,7 @@ export type Common_AccountLimitWindow = {
   resets_at: Common_Timestamp | null;
   window_minutes: number | null;
   reached: boolean;
+  read_at?: Common_Timestamp;
 };
 
 export type Common_CodexCredits = {
@@ -8928,6 +8930,7 @@ export type Common_UsageLimitWindow = {
   state: "current" | "reset" | "ended";
   model?: string;
   forecast?: Common_UsageForecast;
+  read_at?: Common_Timestamp;
   room_percent?: number;
 };
 

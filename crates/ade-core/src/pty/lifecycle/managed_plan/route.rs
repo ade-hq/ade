@@ -12,7 +12,7 @@ use super::*;
 use crate::{
     accounts::{
         self,
-        gate::{self, Gates},
+        gate::{self, Gates, StartOn},
         moves::TargetRequest,
     },
     store::Change,
@@ -98,6 +98,8 @@ pub(in crate::pty::lifecycle) struct Press {
     /// The client and the model the request names stay, and the plan picks the account.
     client: Option<AccountClient>,
     model: Option<String>,
+    /// The request takes the role's model back to the client's own.
+    drops_model: bool,
     effort: Option<String>,
     source: Option<Source>,
     /// The request sets the dialogue mode, which a move to another home does not take.
@@ -217,7 +219,7 @@ fn startable(
     db: &SharedStore,
     project: &str,
     (client, account): (AccountClient, &str),
-    (preview, gates): (bool, Gates),
+    (preview, gates, start): (bool, Gates, &StartOn<'_>),
 ) -> Result<()> {
     let unaskable = {
         let store = db.lock().expect("store poisoned");
@@ -236,11 +238,12 @@ fn startable(
             project_id: Some(project.into()),
         },
         if stored { Gates::Skipped } else { gates },
+        Some(start),
         // The launch looks for its own program.
         true,
     )?;
     if stored {
-        service.plan_start_gates(account, Some(project))?;
+        service.plan_start_gates(account, Some(project), Some(start))?;
     }
     Ok(())
 }
@@ -249,11 +252,13 @@ fn startable(
 pub(in crate::pty::lifecycle) fn check_choice(
     service: &Service,
     db: &SharedStore,
-    (project, role): (&str, &str),
+    role: &str,
     (client, account): (AccountClient, &str),
-    gates: Gates,
+    (gates, start): (Gates, &StartOn<'_>),
 ) -> Result<()> {
-    startable(service, db, project, (client, account), (false, gates)).map_err(|cause| {
+    let project = start.project.ok_or_else(super::super::internal)?;
+    let how = (false, gates, start);
+    startable(service, db, project, (client, account), how).map_err(|cause| {
         if stands_in_the_way(&cause) {
             refused_choice(cause, role, account)
         } else {
@@ -306,6 +311,7 @@ impl Press {
             press.client = args.client;
         }
         press.model = args.model.clone().flatten();
+        press.drops_model = args.model == Some(None);
         press.keep_client(store)?;
         press.effort = args.effort.clone().flatten();
         press.role.patch_profile(args.profile);
@@ -355,6 +361,7 @@ impl Press {
             plan,
             client: None,
             model: None,
+            drops_model: false,
             effort: None,
             source: None,
             managed: false,
@@ -434,7 +441,8 @@ impl Press {
         let (applies, checked) = match &self.source {
             None if self.client.is_some_and(|wanted| wanted != client) => (false, Ok(())),
             None => {
-                let how = (preview, self.gates);
+                let start = self.start(client);
+                let how = (preview, self.gates, &start);
                 let checked = startable(service, db, project, (client, &account_id), how);
                 (true, checked)
             }
@@ -447,7 +455,8 @@ impl Press {
                 (false, Ok(()))
             }
             Some(source) if preview => {
-                let how = (true, self.gates);
+                let start = self.start(client);
+                let how = (true, self.gates, &start);
                 let checked = startable(service, db, project, (client, &account_id), how);
                 (true, checked)
             }
@@ -482,6 +491,19 @@ impl Press {
             confirm_spend: false,
             billing: None,
             permission: self.role.permission(),
+            model: self.start(source.client).model,
+            asked: self.gates == Gates::Asked,
+        }
+    }
+
+    /// The start of this press on an account of `client`: the role's model stays with its client.
+    fn start(&self, client: AccountClient) -> StartOn<'_> {
+        let own = self.role.model.as_deref();
+        StartOn {
+            model: (self.model.as_deref())
+                .or(own.filter(|_| client == self.role.client && !self.drops_model)),
+            cwd: Some(&self.cwd),
+            ..StartOn::role(&self.role, self.gates.unsure())
         }
     }
 
@@ -505,7 +527,7 @@ impl Press {
             db,
             &self.role.project_id,
             own,
-            (preview, self.gates),
+            (preview, self.gates, &self.start(source.client)),
         )
     }
 
@@ -544,10 +566,11 @@ impl Press {
         preview: bool,
     ) -> Result<()> {
         let id = source.account_id.as_str();
-        let read = || {
-            let account =
-                (db.lock().expect("store poisoned").account(id)).map_err(store_failure)?;
-            account.ok_or_else(changed)
+        let read = || -> Result<_> {
+            let store = db.lock().expect("store poisoned");
+            let account = store.account(id).map_err(store_failure)?;
+            let account = account.ok_or_else(changed)?;
+            Ok(service.for_start(&store, &account, &self.start(source.client)))
         };
         let mut row = read()?;
         if !preview && service.start_verdict(&row) == LimitVerdict::Unknown {
@@ -562,6 +585,11 @@ impl Press {
         let mut refusal = unusable(id, NO_ROOM);
         let until = until.map(crate::supervisor::timestamp);
         refusal.details.insert("until".into(), json!(until));
+        if let Some(model) =
+            reading.and_then(|reading| service.accounts.limits.closed_model(reading))
+        {
+            refusal.details.insert("model".into(), json!(model));
+        }
         Err(refusal)
     }
 
@@ -842,13 +870,17 @@ pub(super) fn preview_launch(
     };
     let choice = press.chosen(service, db, true)?.map(|chosen| {
         let details = chosen.refusal.as_ref().map(|cause| &cause.details);
-        json!({
+        let mut choice = json!({
             "account_id": chosen.account_id,
             "client": chosen.client,
             "applies": chosen.applies,
             "reason": chosen.refusal.as_ref().map(reason_of),
             "retry_at": details.and_then(until_of),
-        })
+        });
+        if let Some(model) = details.and_then(|details| details.get("model")) {
+            choice["model"] = model.clone();
+        }
+        choice
     });
     let (mut overloaded, mut slowed) = (None, None);
     let (next, reason, retry_at) = match press.by_plan(service, db, true) {

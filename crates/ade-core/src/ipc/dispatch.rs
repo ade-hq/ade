@@ -1393,7 +1393,7 @@ impl Service {
                 object(result)
             }
             Request::AccountResolve(call) => {
-                object(self.resolve_account_gated(&call.args, Gates::Asked, false)?)
+                object(self.resolve_account_gated(&call.args, Gates::Asked, None, false)?)
             }
             Request::AccountCheckSignIn(call) => {
                 let id = &call.args.account_id;

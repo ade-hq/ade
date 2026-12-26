@@ -6,6 +6,12 @@
 use serde_json::{Number, json};
 
 pub(crate) mod managed;
+mod model;
+
+pub(crate) use model::{
+    APPS_WEEK, Model, StartOn, Unsure, for_everyone, narrow, narrowed, of_apps, of_everyone,
+    of_one_model, stands_apart,
+};
 
 use super::{Result, get, store_error};
 use crate::{
@@ -49,6 +55,16 @@ pub(crate) enum Gates {
     Asked,
 }
 
+impl Gates {
+    /// What a window means for such a start when adehq cannot tell whether it is of its model.
+    pub(crate) fn unsure(self) -> Unsure {
+        match self {
+            Self::Asked => Unsure::Passes,
+            Self::Strict | Self::Skipped => Unsure::Counts,
+        }
+    }
+}
+
 impl Check {
     /// The refusal reason of a gate that is reached or unknown (accounts.md 6.4).
     pub(crate) fn reason(&self) -> Option<&'static str> {
@@ -69,6 +85,17 @@ impl Check {
             (GateKind::VendorLimit, LimitGateState::Unknown) => Some(VENDOR_UNKNOWN),
             _ => None,
         }
+    }
+
+    /// The refusal of a start on the account of `row`, with the model whose window it is.
+    fn refusal_on(&self, row: &AccountRecord) -> Option<Error<ErrorCode>> {
+        let mut refusal = self.refusal(&row.account.id)?;
+        let window =
+            (self.gate.window.as_deref()).filter(|_| self.gate.state == LimitGateState::At);
+        if let Some(model) = window.and_then(|window| model_of(row, window)) {
+            refusal.details.insert("model".into(), json!(model));
+        }
+        Some(refusal)
     }
 
     /// The refusal of a start (accounts.md 4.4, 6.4).
@@ -119,6 +146,38 @@ impl Check {
             resets_at: self.gate.resets_at.clone(),
         }
     }
+}
+
+/// Whether a window of the record was read before `at` and only kept since.
+pub(crate) fn taken_over_before(row: &AccountRecord, at: i64) -> bool {
+    let mut windows = row
+        .account
+        .limits
+        .iter()
+        .flat_map(|reading| &reading.windows);
+    windows.any(|window| {
+        let read = window.read_at.as_deref().and_then(parse_limit_timestamp);
+        read.is_some_and(|read| read < at)
+    })
+}
+
+/// Whether the gate is reached by a window that no newer source tells: the vendor may have reset it
+/// ahead of time since.
+fn taken_over(row: &AccountRecord, check: &Check) -> bool {
+    check.gate.state == LimitGateState::At
+        && row.account.limits.iter().any(|reading| {
+            (reading.windows.iter()).any(|window| {
+                window.read_at.is_some() && Some(&window.name) == check.gate.window.as_ref()
+            })
+        })
+}
+
+/// The model that a window of the record limits, as the vendor calls it.
+pub(crate) fn model_of<'a>(row: &'a AccountRecord, window: &str) -> Option<&'a str> {
+    let windows = &row.account.limits.as_ref()?.windows;
+    (windows.iter().find(|one| one.name == window))?
+        .model
+        .as_deref()
 }
 
 /// A window that has not reset by the time of the check.
@@ -526,7 +585,7 @@ pub(crate) fn start_refusal(
 ) -> std::result::Result<Option<Error<ErrorCode>>, StoreError> {
     Ok(checks(store, row, project, at, fresh_ms)?
         .into_iter()
-        .find_map(|check| check.refusal(&row.account.id)))
+        .find_map(|check| check.refusal_on(row)))
 }
 
 /// Stands in a pick's view for the vendor gate that holds nothing: nobody can ask the account, and
@@ -619,7 +678,7 @@ pub(crate) fn asked_refusal(
 ) -> std::result::Result<Option<Error<ErrorCode>>, StoreError> {
     Ok(asked_checks(limits, store, row, project, at, fresh_ms)?
         .into_iter()
-        .find_map(|check| check.refusal(&row.account.id))
+        .find_map(|check| check.refusal_on(row))
         .map(|refusal| says_unaskable(row, refusal)))
 }
 
@@ -648,7 +707,7 @@ pub(crate) fn undated_refusal(
     Ok(checks(store, row, project, at, fresh_ms)?
         .into_iter()
         .filter(|check| check.reason() != Some(VENDOR_UNKNOWN))
-        .find_map(|check| check.refusal(&row.account.id)))
+        .find_map(|check| check.refusal_on(row)))
 }
 
 /// Refuse a new start on an account on hold (pick.md, holds). It stays out of
@@ -698,20 +757,50 @@ pub(crate) fn start_blockers(
 }
 
 impl Service {
-    /// Refuse a start on an account whose ceiling or project share is reached
-    /// or unknown, after one fresh read for an unknown gate (accounts.md 4.4).
+    /// The record as a start sees it, or by the windows of everyone where nothing is said of its
+    /// model.
+    fn as_start_sees(
+        &self,
+        store: &Store,
+        row: &AccountRecord,
+        start: Option<&StartOn<'_>>,
+    ) -> AccountRecord {
+        match start {
+            Some(start) => self.for_start(store, row, start),
+            None => of_everyone(self.accounts.limits.room_percent, row),
+        }
+    }
+
+    /// `check_gates_on` for a start of which nothing is said of its model.
     pub(crate) fn check_start_gates(
         &self,
         id: &str,
         project: Option<&str>,
         gates: Gates,
     ) -> Result<()> {
+        self.check_gates_on(id, project, None, gates)
+    }
+
+    /// Refuse a start on an account whose ceiling or project share is reached or unknown, after one
+    /// fresh read for an unknown gate and for one that goes by a window taken over from an earlier
+    /// reading (accounts.md 4.4).
+    pub(crate) fn check_gates_on(
+        &self,
+        id: &str,
+        project: Option<&str>,
+        start: Option<&StartOn<'_>>,
+        gates: Gates,
+    ) -> Result<()> {
+        let start = start.map(|start| StartOn {
+            unsure: gates.unsure(),
+            ..*start
+        });
         let handle = self.store_handle().ok_or_else(crate::ipc::internal)?;
         let mut first = true;
         loop {
             let refusal = {
                 let store = handle.lock().expect("store poisoned");
-                let row = get(&store, id)?;
+                let row = self.as_start_sees(&store, &get(&store, id)?, start.as_ref());
                 let (limits, at) = (&self.accounts.limits, now());
                 let checks = if gates == Gates::Asked {
                     asked_checks(limits, &store, &row, project, at, limits.fresh_ms)
@@ -722,14 +811,16 @@ impl Service {
                 let Some(check) = checks.into_iter().find(|check| check.reason().is_some()) else {
                     return Ok(());
                 };
-                if first && check.gate.state == LimitGateState::Unknown {
+                if first
+                    && (check.gate.state == LimitGateState::Unknown || taken_over(&row, &check))
+                {
                     None
                 } else if gates == Gates::Asked {
                     check
-                        .refusal(id)
+                        .refusal_on(&row)
                         .map(|refusal| says_unaskable(&row, refusal))
                 } else {
-                    check.refusal(id)
+                    check.refusal_on(&row)
                 }
             };
             if let Some(refusal) = refusal {
@@ -744,16 +835,21 @@ impl Service {
     /// The hold and the gates of a start as the store has them, for the read-only plan (projects.md 2.1): a
     /// reached ceiling or share refuses, an unknown one does not, since the launch reads it then.
     /// Nothing is read from a vendor and nothing is stored.
-    pub(crate) fn plan_start_gates(&self, id: &str, project: Option<&str>) -> Result<()> {
+    pub(crate) fn plan_start_gates(
+        &self,
+        id: &str,
+        project: Option<&str>,
+        start: Option<&StartOn<'_>>,
+    ) -> Result<()> {
         let handle = self.store_handle().ok_or_else(crate::ipc::internal)?;
         let store = handle.lock().expect("store poisoned");
         refuse_held(&store, id)?;
-        let row = get(&store, id)?;
+        let row = self.as_start_sees(&store, &get(&store, id)?, start);
         let refusal = checks(&store, &row, project, now(), self.accounts.limits.fresh_ms)
             .map_err(store_error)?
             .into_iter()
             .filter(|check| check.gate.state != LimitGateState::Unknown)
-            .find_map(|check| check.refusal(id));
+            .find_map(|check| check.refusal_on(&row));
         refusal.map_or(Ok(()), Err)
     }
 
@@ -770,6 +866,7 @@ impl Service {
             .into_iter()
             .filter(|row| row.account.kind == AccountKind::Subscription)
             .map(|row| {
+                let row = of_everyone(self.accounts.limits.room_percent, &row);
                 Ok(AccountProjectShare {
                     gate: project_share(store, &row, project, limit, at)?,
                     account_id: row.account.id,

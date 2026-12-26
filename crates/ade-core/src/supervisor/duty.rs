@@ -32,7 +32,10 @@ use crate::{
     tasks::ended::{account_follows, failed_try, failed_try_waits, one_try_failed, reset_follows},
     wire::{
         JsonObject,
-        accounts::{AccountLimitWindow, LimitVerdict, SignInState, parse_limit_timestamp},
+        accounts::{
+            AccountLimitReading, AccountLimitWindow, LimitVerdict, SignInState,
+            parse_limit_timestamp,
+        },
         agents::{
             AccountClient, AdapterRole, AdapterVerification, RecoveryAuthority, RecoveryCause,
             RecoveryHistoryArgs, RecoveryHistoryKind, RecoveryHistoryResult, RelaunchArgs,
@@ -296,7 +299,10 @@ fn newer_evidence(service: &Service, store: &Store, episode: &Episode) -> bool {
     other_accounts(store, &episode.project_id, account)
         .iter()
         .any(|other| {
-            other.changed_at() > checked && service.start_verdict(other) != LimitVerdict::Full
+            other.changed_at() > checked
+                && service
+                    .for_role(store, other, &episode.role_id, gate::Unsure::Counts)
+                    .is_ok_and(|other| service.start_verdict(&other) != LimitVerdict::Full)
         })
 }
 
@@ -1541,6 +1547,7 @@ pub(crate) fn awaited_reset(
     episode: &Episode,
     row: &AccountRecord,
 ) -> Result<Option<i64>> {
+    let row = service.for_role(store, row, &episode.role_id, gate::Unsure::Counts)?;
     let reading = row.account.limits.as_ref();
     let closed = reading.and_then(|reading| service.accounts.limits.closed_until(reading));
     if closed.is_some() {
@@ -1623,7 +1630,10 @@ pub(crate) fn as_after_reset(
             window
         })
         .collect();
-    row.account.limits = Some(limits.reading(reading.source, windows, !reading.incomplete, at));
+    row.account.limits = Some(AccountLimitReading {
+        set_aside: reading.set_aside,
+        ..limits.reading(reading.source, windows, !reading.incomplete, at)
+    });
     row
 }
 
@@ -1658,6 +1668,7 @@ fn read_since(
     let Some(row) = store.account(account)? else {
         return Ok(None);
     };
+    let row = service.for_role(store, &row, &episode.role_id, gate::Unsure::Counts)?;
     let Some(reading) = row.account.limits.as_ref() else {
         return Ok(None);
     };

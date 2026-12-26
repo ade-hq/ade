@@ -434,11 +434,17 @@ impl Pending<'_> {
         }
     }
 
-    fn target_request(&self, launch: &Launch) -> Result<TargetRequest<'_>> {
-        let src = self.source;
-        let mut role = live_role(&self.store.lock().expect("store poisoned"), &src.role.id)?;
+    /// The role as the relaunch starts it.
+    fn target_role(&self, launch: &Launch) -> Result<AdapterRole> {
+        let id = &self.source.role.id;
+        let mut role = live_role(&self.store.lock().expect("store poisoned"), id)?;
         launch.preferences(&mut role, false);
-        Ok(TargetRequest {
+        Ok(role)
+    }
+
+    fn target_request<'a>(&'a self, launch: &Launch, role: &'a AdapterRole) -> TargetRequest<'a> {
+        let src = self.source;
+        TargetRequest {
             role_key: &src.role.id,
             source: &src.account,
             target: self.target,
@@ -448,13 +454,17 @@ impl Pending<'_> {
             confirm_spend: false,
             billing: None,
             permission: role.permission(),
-        })
+            model: role.model.as_deref(),
+            asked: launch.pick.is_none()
+                && managed_plan::is_person(&launch.receipt.request.principal),
+        }
     }
 
     /// The whole rule of accounts.md 5.3. Its client can take a quarter of a minute to answer, so
     /// this is called with no lock held.
     fn ask_target(&self, launch: &Launch) -> Result<()> {
-        let request = self.target_request(launch)?;
+        let role = self.target_role(launch)?;
+        let request = self.target_request(launch, &role);
         if launch.pick.is_some() {
             self.service.admit_managed_move_target(&request)?;
         } else {
@@ -472,8 +482,9 @@ impl Pending<'_> {
         hold: Option<InputHold>,
     ) -> Result<(MoveRecord, Option<i64>, Option<InputHold>)> {
         let src = self.source;
+        let role = self.target_role(launch)?;
         self.service
-            .recheck_move_target(&self.target_request(launch)?)?;
+            .recheck_move_target(&self.target_request(launch, &role))?;
         if let Some(pick) = &launch.pick {
             pick.recheck(
                 self.service,
