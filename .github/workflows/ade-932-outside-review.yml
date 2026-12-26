@@ -1,8 +1,8 @@
-name: ADE-932 outside review red
+name: ADE-932 outside review retry red
 
 on:
   push:
-    branches: ["DXVSI/probe-ade-932-outside-red"]
+    branches: ["DXVSI/probe-ade-932-outside-retry-red"]
 
 permissions:
   contents: read
@@ -35,7 +35,7 @@ jobs:
         run: |
           bun install --frozen-lockfile
           bun run build
-      - name: Exercise the reviewed paths
+      - name: Verify pristine accounts and mail held at a limit
         run: |
           account_plan=ipc::control::tests::account_plan
           reset="$account_plan::standing::stopped_work::orderly_stop::after_reset"
@@ -46,11 +46,7 @@ jobs:
             "$wake::a_pristine_codex_resume_needs_no_default_account" \
             "$wake::a_pristine_codex_resume_does_not_ask_approval_on_the_other_default_account" \
             "$wake::codex_keeps_its_unread_task_at_its_own_limit_on_resume" \
-            "$reset::a_resumed_dialogue_cannot_wake_on_dispatch_mail_at_its_limit" \
-            "$reset::a_dialogue_after_reset_gets_one_line_to_continue_and_read_the_task" \
-            "$reset::an_unattended_recovery_at_reset_starts_once_and_tells_the_agent_to_read_its_task" \
-            "$reset::resume_before_reset_keeps_the_task_unread_and_the_agent_at_limit" \
-            "$reset::resume_at_a_carried_limit_reports_an_enabled_automatic_restart"; do
+            "$reset::a_resumed_dialogue_cannot_wake_on_dispatch_mail_at_its_limit"; do
             printf '\n%s\n' "$case"
             if RUST_BACKTRACE=1 cargo test --locked -p ade-core --features test-loopback --lib "$case" -- --exact > "$result" 2>&1; then
               grep -F "test $case ... ok" "$result" || status=1
@@ -59,17 +55,4 @@ jobs:
               status=1
             fi
           done
-          if cargo test --locked -p ade-core --test conformance core_ipc_conformance -- --exact > "$result" 2>&1; then
-            grep -F "test core_ipc_conformance ... ok" "$result" || status=1
-          else
-            tail -130 "$result"
-            status=1
-          fi
-          if bun run test:ui ui/src/team/task-actions.test.ts -t "an accepted unread dispatch names the agent and points to its existing restart action" --reporter verbose > "$result" 2>&1; then
-            cat "$result"
-            grep -E "Tests +1 passed" "$result" || status=1
-          else
-            cat "$result"
-            status=1
-          fi
           exit "$status"

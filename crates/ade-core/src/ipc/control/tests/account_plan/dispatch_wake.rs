@@ -838,13 +838,10 @@ async fn pristine_codex_resume_with_a_plan(other_is_default: bool) {
     let (source, worker, first) = team.codex(&core, &launches).await;
     let (pristine, _) = team.resume(&worker, &launches).await;
     let other = Account::create_codex(&mut team.owner, "codex-other").await;
-    plan(
-        &core,
-        &team.project,
-        &[(&source, None), (&other, None)],
-        &[],
-        false,
-    );
+    // A primary Codex entry would win over either client default in accounts::select.
+    plan(&core, &team.project, &[], &[&source, &other], false);
+    source.reading(&core, 20, now() + 60 * 60_000);
+    other.reading(&core, 20, now() + 60 * 60_000);
     let role = worker["role"]["id"].as_str().unwrap();
     // Roles started by the plan have no saved account choice.
     let db = core.db();

@@ -442,7 +442,7 @@ async fn a_resumed_dialogue_cannot_wake_on_dispatch_mail_at_its_limit() {
     let mut role = dialogue
         .limited(&team.core, &mut team.owner, &team.pair)
         .await;
-    let reset = far_reset();
+    let reset = far_reset() / 1000 * 1000;
     used_up(&team.core, &mut role, reset).await;
     let worker = json!({"role":{"id":role.id}});
     let work = team.lead.gives(&worker).await;
