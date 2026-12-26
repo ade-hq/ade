@@ -107,6 +107,8 @@ const atReady = (time: string) =>
   /^\d{2}:\d{2}$/.test(time) ? `at ${time}` : time;
 
 /** Behind the reason of a blocked move, or alone where that stands above. */
+/** A role's state, in its row and in the count of a folded branch (ADE-933). */
+const roleState = { running: "Running", idle: "Idle", ended: "Stopped" };
 const noMoveTarget = "No eligible account for an automatic move.";
 
 /** When a start is worth another try, where that is known. */
@@ -1926,7 +1928,7 @@ export const en = {
       moveInterrupted: "The move was interrupted.",
       moveFailed:
         "The move failed and the agent is stopped. Start it with Continue.",
-      idle: "Idle",
+      idle: roleState.idle,
       /** ADE-266: running, its session not linked before the first message. */
       firstMessage: "Waiting for the first message",
       /** The turn is over, and work of the agent's own goes on (tasks.md 9.2). */
@@ -1979,11 +1981,11 @@ export const en = {
       },
       state: {
         starting: "Starting",
-        running: "Running",
-        waiting_input: "Idle",
+        running: roleState.running,
+        waiting_input: roleState.idle,
         waiting_approval: "Waiting for approval",
         at_limit: "Limit reached",
-        ended: "Stopped",
+        ended: roleState.ended,
         unknown: "State unknown",
       },
     },
@@ -3869,9 +3871,12 @@ export const en = {
         branch: {
           of: (title: string) => `Under “${title}”:`,
           none: "No agents",
-          working: (count: number) => `${numbers.format(count)} working`,
-          free: (count: number) => `${numbers.format(count)} free`,
-          stopped: (count: number) => `${numbers.format(count)} stopped`,
+          working: (count: number) =>
+            `${numbers.format(count)} ${roleState.running.toLowerCase()}`,
+          free: (count: number) =>
+            `${numbers.format(count)} ${roleState.idle.toLowerCase()}`,
+          stopped: (count: number) =>
+            `${numbers.format(count)} ${roleState.ended.toLowerCase()}`,
           attention: (count: number) =>
             `${numbers.format(count)} ${count === 1 ? "needs" : "need"} attention`,
           removed: "Removed",
