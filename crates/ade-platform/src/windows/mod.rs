@@ -13,6 +13,7 @@ mod paths;
 mod pipe;
 mod pipes;
 mod policy;
+pub(crate) mod policy_probe;
 mod process;
 mod pty;
 mod run_value;

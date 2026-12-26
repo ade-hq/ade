@@ -472,3 +472,6 @@ mod tests {
         assert_eq!(ctx.suffixed("ade-core"), "ade-core-x");
     }
 }
+
+#[cfg(windows)]
+pub use windows::policy_probe::with_claude_policy_probe;

@@ -695,3 +695,59 @@ fn a_model_call_after_the_first_answer_still_stops_the_questions() {
         "asked again after a model call"
     );
 }
+
+fn windows_registry_policy(state: &str) {
+    ade_platform::with_claude_policy_probe(state, || {
+        let mut fixture = Fixture::start("", true);
+        let home = fixture.dir("claude");
+        fs::write(home.join("settings.json"), r#"{"model":"haiku"}"#).unwrap();
+        let account = fixture.register("claude_code", &home);
+        assert_eq!(account["sign_in"]["state"], "signed_in");
+        let id = account["id"].as_str().unwrap();
+        let result = options(&fixture, id);
+        assert_eq!(result["catalog"]["refreshable"], false, "{result}");
+        if state == "absent" {
+            assert_eq!(result["catalog"]["source"], "documented", "{result}");
+            assert_eq!(result["default_model"], "haiku", "{result}");
+            assert_eq!(ids(&result), ["opus", "sonnet", "haiku", "fable"], "{result}");
+
+            let folder = fixture.dir("work");
+            let canonical = fixture.core.client.paths.canonicalize(&folder).unwrap();
+            let file = fixture.core.client.paths.file_id(&folder).unwrap();
+            let path = canonical.as_path().to_str().unwrap();
+            let project = Uuid::now_v7().to_string();
+            fixture.db().execute(
+                "INSERT INTO projects (id, key, name, path, canonical_path, file_id, common_dir,
+                  common_dir_file_id, state, added_at, updated_at)
+                 VALUES (?1, 'work', 'Work', ?2, ?2, ?3, ?2, '1:2', 'ok', 1, 1)",
+                params![project, path, serde_json::to_value(&file).unwrap().as_str().unwrap()],
+            ).unwrap();
+            fs::create_dir_all(folder.join(".claude")).unwrap();
+            fs::write(folder.join(".claude/settings.local.json"), r#"{"model":"sonnet"}"#).unwrap();
+            let args = json!({"client": "claude_code", "account_id": id, "project_id": project});
+            let result = request(&fixture, "account.model_options", args);
+            assert_eq!(result["default_model"], "sonnet", "{result}");
+        } else {
+            assert_eq!(result["catalog"]["set_by_organization"], true, "{result}");
+            assert_eq!(result["catalog"]["status"], "unavailable", "{result}");
+            assert_eq!(result["catalog"]["error"], "unsupported", "{result}");
+            assert_eq!(result["default_model"], Value::Null, "{result}");
+            assert!(ids(&result).is_empty(), "{result}");
+        }
+    });
+}
+
+#[test]
+fn windows_registry_policy_set() {
+    windows_registry_policy("set");
+}
+
+#[test]
+fn windows_registry_policy_absent() {
+    windows_registry_policy("absent");
+}
+
+#[test]
+fn windows_registry_policy_unreadable() {
+    windows_registry_policy("unreadable");
+}
