@@ -25,6 +25,7 @@ interface Scenario {
   /** The client is set up in its usual folder, signed in there this way. */
   found?: "claude.ai" | "api_key";
   paidDefault?: string;
+  trackDefaults?: boolean;
   pickedFolder?: string;
   /** Its first two checks fail, or its check waits for `answered`. */
   checks?: "fail first" | "wait";
@@ -37,6 +38,7 @@ interface Stand {
   calls: { op: string; args: Record<string, unknown> }[];
   /** The browser sign-in on the computer has ended well. */
   signedIn(): void;
+  paidSignIn(): void;
   endSignIn(): void;
   /** The vendor's installer has ended well. */
   installed(): void;
@@ -154,13 +156,15 @@ function coreBridge(setup: Setup) {
     account: Common_Account,
     args: Common_account_create_args | Common_account_register_args,
   ) {
-    if (!setup.scenario.paidDefault) return;
+    if (!setup.scenario.paidDefault && !setup.scenario.trackDefaults) return;
     const previous = accounts.find(
       (item) => item !== account && item.is_default,
     );
     account.id = id(20 + accounts.length);
     account.kind = args.kind;
-    account.is_default = args.make_default === true;
+    account.is_default =
+      (setup.scenario.trackDefaults === true && !previous) ||
+      args.make_default === true;
     if (account.is_default && previous) {
       previous.is_default = false;
       emit("account.updated", { account: previous });
@@ -326,6 +330,15 @@ function coreBridge(setup: Setup) {
     signedIn() {
       const account = accounts[0]!;
       account.sign_in = { ...account.sign_in, state: "signed_in" };
+      emit("account.updated", { account });
+    },
+    paidSignIn() {
+      const account = accounts[0]!;
+      account.sign_in = {
+        ...account.sign_in,
+        state: "signed_in",
+        method: "api_key",
+      };
       emit("account.updated", { account });
     },
     endSignIn() {
@@ -1162,5 +1175,112 @@ test(
         .filter({ hasText: "Claude Code 2" })
         .getByText("По умолчанию", { exact: true }),
     ).toBeVisible();
+  },
+);
+
+test(
+  "ADE-914 the roles step keeps the one-press offer after a paid account was created",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await addCoreBridge<Setup>(page, coreBridge, {
+      scenario: {
+        installed: true,
+        account: false,
+        found: "claude.ai",
+        trackDefaults: true,
+      },
+    });
+    await page.goto("/");
+    await page.locator("[data-new-project]").click();
+    const box = page.getByRole("region", { name: "Новый проект", exact: true });
+    await box.getByLabel("Название", { exact: true }).fill("Магазин");
+    const next = box.getByRole("button", { name: "Далее", exact: true });
+    await next.click();
+    await expect(
+      box.getByRole("heading", { name: "Где лежит код?" }),
+    ).toBeVisible();
+    await next.click();
+    await expect(
+      box.getByRole("heading", { name: "Кто будет в команде?" }),
+    ).toBeVisible();
+
+    const row = box.locator('[data-agent="pm"]');
+    await row.getByRole("button", { name: "Настроить: ПМ" }).click();
+    await row
+      .getByRole("button", { name: "Добавить аккаунт", exact: true })
+      .click();
+    const accounts = row.getByRole("region", { name: "Аккаунты Claude Code" });
+    await accounts
+      .getByRole("button", { name: "Новый аккаунт", exact: true })
+      .click();
+    await accounts
+      .getByRole("radio", { name: "Ключ API, оплата по использованию" })
+      .check();
+    await accounts
+      .getByRole("button", { name: "Создать", exact: true })
+      .click();
+    await expect(
+      accounts.getByText("По умолчанию", { exact: true }),
+    ).toBeVisible();
+
+    await accounts
+      .getByRole("button", { name: "Добавить папку /home/owner/.claude" })
+      .click();
+    const offer = accounts.getByRole("button", {
+      name: "Сделать по умолчанию: Claude Code 2",
+    });
+    await expect(offer).toHaveAccessibleDescription(
+      "Сейчас по умолчанию «Claude Code», этот аккаунт платный.",
+    );
+    expect((await asked(page, "account.register"))[0]).not.toHaveProperty(
+      "make_default",
+    );
+    expect(await asked(page, "account.set_default")).toEqual([]);
+    await offer.click();
+    expect(await asked(page, "account.set_default")).toEqual([
+      { account_id: "01a254bc-f780-7022-8000-664000000000" },
+    ]);
+    await expect(accounts).toHaveCount(0);
+  },
+);
+
+test(
+  "ADE-914 seeing paid billing while a form is open leaves an untouched unchecked choice clear",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await addCoreBridge<Setup>(page, coreBridge, {
+      scenario: { installed: true, account: true, trackDefaults: true },
+    });
+    await page.goto("/?section=settings&settings=accounts");
+    const accounts = page.getByRole("region", {
+      name: "Claude Code",
+      exact: true,
+    });
+    await accounts
+      .getByRole("button", {
+        name: "Добавить аккаунт Claude Code",
+        exact: true,
+      })
+      .click();
+    await accounts
+      .getByRole("button", { name: "Новый аккаунт", exact: true })
+      .click();
+    const form = accounts.locator("form");
+    const choice = form.getByRole("checkbox", {
+      name: "Сделать аккаунтом по умолчанию",
+    });
+    await expect(choice).not.toBeChecked();
+    await act(page, "paidSignIn");
+    await expect(choice).toHaveAccessibleDescription(
+      "Сейчас по умолчанию «Рабочий», этот аккаунт платный.",
+    );
+    await expect(choice).not.toBeChecked();
+    await form.getByRole("button", { name: "Создать", exact: true }).click();
+    await expect.poll(() => asked(page, "account.create")).toHaveLength(1);
+    expect((await asked(page, "account.create"))[0]).not.toHaveProperty(
+      "make_default",
+    );
   },
 );

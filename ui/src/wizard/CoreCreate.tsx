@@ -222,8 +222,9 @@ function AgentRow(props: {
     null,
   );
   const setup = () => settingUp() === props.pick.client;
+  const [defaultOffer, setDefaultOffer] = createSignal(false);
   createEffect(
-    () => setup() && own().some(signedIn),
+    () => setup() && !defaultOffer() && own().some(signedIn),
     (done) => {
       if (!done) return;
       const within = focusWithin(ids.setup);
@@ -397,6 +398,7 @@ function AgentRow(props: {
               id={ids.setup}
               client={props.pick.client}
               actions={props.actions}
+              onDefaultOffer={setDefaultOffer}
               onClose={() => {
                 setSettingUp(null);
                 focusOn(own().length === 0 ? ids.add : ids.account);
