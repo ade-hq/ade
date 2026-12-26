@@ -190,11 +190,11 @@ fn a_pm_starts_a_missing_or_waiting_lead_with_lead_rights() {
         }
         let brief = root.temp.path().join("brief.txt");
         fs::write(&brief, "Lead the team.\n").unwrap();
-        // The fixture uses Claude's --name, which is the role title.
-        let title = pm["title"].as_str().unwrap();
+        // The fixture answers by the role's key.
+        let key = pm["key"].as_str().unwrap();
         send(
             &root,
-            title,
+            key,
             &[
                 "role",
                 "start",
@@ -211,7 +211,7 @@ fn a_pm_starts_a_missing_or_waiting_lead_with_lead_rights() {
         );
         // A new standing role needs the owner's approval. A waiting lead already
         // has its set, so the CLI answers directly in that case (control.md 5.1).
-        let reply_file = root.temp.path().join(format!("{title}.answer"));
+        let reply_file = root.temp.path().join(format!("{key}.answer"));
         let approval = poll(|| {
             if reply_file.exists() {
                 return Some(None);
@@ -230,7 +230,7 @@ fn a_pm_starts_a_missing_or_waiting_lead_with_lead_rights() {
             assert_eq!(card["subject"]["terms"]["set"], "lead", "{card}");
             decision(&mut owner, &card["id"], "approve");
         }
-        let reply = answer(&root, title);
+        let reply = answer(&root, key);
         assert_eq!(reply["status"], 0, "{reply}");
         if approval.is_some() {
             assert!(
