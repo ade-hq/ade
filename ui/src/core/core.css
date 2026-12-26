@@ -694,10 +694,11 @@
   }
 
   /* ADE-871: the sentence of a wait takes the row's whole width, above the
-     actions and the new terminal's buttons. */
+     actions and the new terminal's buttons. Where the header's details are in
+     its menu, the row's own line stays. */
   .terminal-head
-    .role-tab-header:not([data-folded], [data-single]):has(
-      .role-tab-state[data-comes-back="waiting"]
+    .role-tab-header:has(
+      > .role-tab-row > .role-tab-who .role-tab-state[data-comes-back="waiting"]
     ) {
     > .role-tab-row {
       display: contents;
