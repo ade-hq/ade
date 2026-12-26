@@ -29,7 +29,9 @@ use crate::{
         AccountRecord, AfterExit, Change, EndReason, Episode, EpisodeState, GenerationRecord,
         HistoryRow, RecoveryMail, RecoveryPolicy, RecoveryWrite, Store, StoreError,
     },
-    tasks::ended::{account_follows, failed_try, failed_try_waits, one_try_failed, reset_follows},
+    tasks::ended::{
+        account_follows, failed_try, failed_try_waits, gave_up, one_try_failed, reset_follows,
+    },
     wire::{
         JsonObject,
         accounts::{AccountLimitWindow, LimitVerdict, SignInState, parse_limit_timestamp},
@@ -1457,6 +1459,20 @@ pub(crate) enum ResetProof {
     Not,
 }
 
+/// Whether this account may be started by a time that has passed, with no reading of it: Claude
+/// Code is never asked for its limits, and told of a plan's sign-in itself. `claude.ai` is the one
+/// such method: the try serves Claude Code alone, since Codex can be asked on every system. A key in
+/// an account that is stored as a subscription, a token, and a sign-in that nobody told of are never
+/// started so. That the time of an account that a move left has passed is another question
+/// ([reset_proof]): it ends the wait for that account, and the try that is kept goes where the move
+/// put the agent.
+pub(crate) fn may_start_by_time(row: &AccountRecord) -> bool {
+    row.account.client == AccountClient::ClaudeCode
+        && row.account.sign_in.state == SignInState::SignedIn
+        && row.account.sign_in.method.as_deref() == Some("claude.ai")
+        && cannot_be_asked(row)
+}
+
 /// The one place that decides it. An account that can be asked proves a reset by a reading. One that
 /// cannot proves it by the time: signed in, nothing read since, and no try on it begun since.
 pub(crate) fn reset_proof(
@@ -1484,7 +1500,10 @@ pub(crate) fn reset_proof(
     {
         return Ok(ResetProof::Not);
     }
-    if tried_since(store, episode, account, since)? {
+    // The line that a standing agent got is a try too, and no start of a generation records it.
+    if tried_since(store, episode, account, since)?
+        || store.restarted_after(&episode.role_id, since)?
+    {
         return Ok(ResetProof::Spent);
     }
     let named = |at: Option<&str>| at.is_some_and(|at| parse_limit_timestamp(at) == Some(since));
@@ -2065,6 +2084,9 @@ fn finish_failed(
     leave_the_start_for_later(service, store, episode)?;
     // A hold that stands without the recovery still has its end.
     account_follows(service, store, &episode.terminal_id);
+    if reason == "attempts" {
+        gave_up(service, store, episode);
+    }
     if let Some((task, _)) = work {
         crate::tasks::ended::show(service, store, &task);
     }

@@ -231,6 +231,9 @@ async fn a_move_of_a_stopped_agent_fetches_the_claude_that_is_not_there() {
     };
     let (started, launch, peer) = idle_agent(&core, &mut owner, &pair, &dialogue).await;
     let terminal = started["terminal"].clone();
+    // The person's ceiling stops the agent here: the full window alone would not.
+    let bound = "UPDATE accounts SET limit_ceiling_percent = 100 WHERE id = ?1";
+    assert_eq!(core.db().execute(bound, [&pair.first.id]).unwrap(), 1);
     let reserved = now() + 120 * MINUTE;
     under_lock(&core, || {
         nearly_used(&core, &pair.second, 94, reserved);

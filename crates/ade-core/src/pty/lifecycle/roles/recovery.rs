@@ -889,12 +889,13 @@ impl Manager {
             return Ok(Attempt::busy(source));
         }
         // Nobody can ask this account: once the reset that was announced for it has passed, that
-        // time is the proof, and the record is judged as it stands after it.
+        // time is the proof, and the record is judged as it stands after it, where the account may
+        // be started by a time (`duty::may_start_by_time`). Any other waits for the person.
         let by_time = {
             let db = store.lock().expect("store poisoned");
             let awaited =
                 duty::awaited_reset(service, &db, episode, &account).map_err(store_failure)?;
-            match awaited {
+            match awaited.filter(|_| duty::may_start_by_time(&account)) {
                 Some(since) => matches!(
                     duty::reset_proof(service, &db, episode, &account.account.id, since)
                         .map_err(store_failure)?,
