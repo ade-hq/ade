@@ -71,6 +71,7 @@ impl Listener {
         let socket = StdListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))?;
         socket.set_nonblocking(true)?;
         let address = socket.local_addr()?;
+        eprintln!("core published test loopback: {address}");
         let mut proof = [0; 32];
         getrandom::fill(&mut proof).map_err(|error| io::Error::other(error.to_string()))?;
         let token: Arc<str> = STANDARD.encode(proof).into();
@@ -113,9 +114,21 @@ impl Listener {
                 exact_header(headers, header::HOST) == Some(authority.as_str())
                     && exact_header(headers, header::ORIGIN) == Some(origin.as_str())
             };
-            let Ok(Ok(socket)) = timeout(hello_time, upgrade(stream, Vec::new(), allowed)).await
-            else {
-                return;
+            let address = stream.local_addr();
+            eprintln!("core polling test loopback upgrade: {address:?}");
+            let socket = match timeout(hello_time, upgrade(stream, Vec::new(), allowed)).await {
+                Ok(Ok(socket)) => {
+                    eprintln!("core completed test loopback upgrade: {address:?}");
+                    socket
+                }
+                Ok(Err(error)) => {
+                    eprintln!("core test loopback handshake error: {error}");
+                    return;
+                }
+                Err(_) => {
+                    eprintln!("core test loopback handshake expired: {address:?}");
+                    return;
+                }
             };
             connection(
                 service,

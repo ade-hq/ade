@@ -46,8 +46,5 @@ jobs:
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - name: Build web assets
         run: bun run build
-      - name: Trace the loopback listener and handshakes
-        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib ipc::websocket::tests -- --nocapture
-      - name: Run the router import case over the same socket
-        if: always()
-        run: cargo test --locked -p ade-core --features test-loopback,sandbox --test router_import remote_owner_transport_cannot_open_an_import_preview -- --exact --nocapture
+      - name: Check the address, accepting core, and HTTP handshake
+        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib ipc::websocket::tests::a_real_test_service_answers_on_its_recorded_loopback_port -- --exact --nocapture

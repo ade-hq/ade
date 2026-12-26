@@ -1334,8 +1334,11 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
             ) => {
                 #[cfg(feature = "test-loopback")]
                 match stream {
-                    Ok(stream) => io.loopback.as_ref().expect("bound loopback").0
-                        .spawn(service.clone(), stream, &mut clients),
+                    Ok(stream) => {
+                        eprintln!("core accepted test loopback: {:?}", stream.local_addr());
+                        io.loopback.as_ref().expect("bound loopback").0
+                            .spawn(service.clone(), stream, &mut clients);
+                    }
                     Err(error) => break Err(StartError::endpoint(error)),
                 }
                 #[cfg(not(feature = "test-loopback"))]
