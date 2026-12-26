@@ -13,7 +13,7 @@ use super::{
     lifecycle::SharedStore, store_failure, terminal as terminal_row,
 };
 use crate::{
-    accounts::{gate, moves::metered_refusal},
+    accounts::{gate, model_catalog::ClaudeModelPolicy, moves::metered_refusal},
     agents::{
         codex_binding,
         continuation::{self, leaves_standing},
@@ -900,6 +900,7 @@ impl Manager {
         (terminal, generation): (&str, u64),
         (wait, core): (&str, bool),
         account: Option<&str>,
+        policy: Option<&ClaudeModelPolicy>,
     ) -> Result<i64> {
         let adapter = store
             .claude_generation(terminal, generation)
@@ -953,7 +954,7 @@ impl Manager {
                 gate::Unsure::Passes
             };
             let record = service
-                .for_role(store, &record, &binding.role_id, unsure)
+                .for_role_with_policy(store, &record, &binding.role_id, unsure, policy)
                 .map_err(store_failure)?;
             let refused = if core {
                 gate::start_refusal(store, &record, project, now(), fresh_ms)
@@ -965,7 +966,7 @@ impl Manager {
                     &record,
                     project,
                     now(),
-                    None,
+                    policy,
                 )
             };
             if let Some(refusal) = refused.map_err(store_failure)? {

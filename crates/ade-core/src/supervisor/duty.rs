@@ -1449,7 +1449,7 @@ fn moved_off(store: &Store, episode: &Episode) -> Result<Option<LeftBound>> {
         }))
 }
 
-/// Whether a reading has shown room on the account that was left since its reset.
+/// Read Windows policy for this attempt and the account whose reset it may use.
 pub(crate) fn recovery_model_policy(
     service: &Service,
     handle: &Mutex<Store>,
@@ -1468,6 +1468,7 @@ pub(crate) fn recovery_model_policy(
     )
 }
 
+/// Whether a reading has shown room on the account that was left since its reset.
 fn room_since(
     service: &Service,
     store: &Store,
