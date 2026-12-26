@@ -46,14 +46,19 @@ clippy)
   cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings || failed=1
   ;;
 unit) bun run test:ui || failed=1 ;;
-red | red_first)
+red | red_first | red_memory)
   if [[ $PART == red_first ]]; then BEFORE=98f84420c; fi
+  if [[ $PART == red_memory ]]; then BEFORE=e6a2122039ce03b2235ef8079c86dc489ad02de4; fi
   # The cases on the product as main has it: each has to fail as a test, not as a build.
   files=$(git diff --name-only "$BEFORE" HEAD -- crates/ade-core/src ui/src | grep -vE '/tests/|/tests\.rs|\.test\.ts')
   echo "$files"
   for file in $files; do
     if git cat-file -e "$BEFORE:$file" 2>/dev/null; then git checkout -q "$BEFORE" -- "$file" || exit 1; fi
   done
+  if [[ $PART == red_memory ]]; then
+    run --features sandbox --lib -- a_key_that_the_client_named_on_one_road unreadable_limits_leave_the_word
+    exit 0
+  fi
   if [[ $PART == red_first ]]; then
     run --features sandbox --lib -- a_restart_asks_for_the_limits_first a_folder_without_the_question
     exit 0

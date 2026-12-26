@@ -64,6 +64,26 @@ impl Case {
         self.nobody_launched();
     }
 
+    /// The question that the recovery puts once an announced reset has passed.
+    async fn asks_by_the_time(&self) -> std::result::Result<(), (bool, &'static str)> {
+        let row = {
+            let handle = store(&self.core);
+            let store = handle.lock().unwrap();
+            store.account(&self.own.id).unwrap().unwrap()
+        };
+        let (service, cwd) = (self.core.service(), self.core.root.path().join("team"));
+        tokio::task::spawn_blocking(move || {
+            let env = service.platform.shells.base_environment(false).unwrap().env;
+            let billing = crate::accounts::moves::BillingCheck {
+                env: &env,
+                codex_openai_thread: false,
+            };
+            service.time_route(&row, &cwd, billing)
+        })
+        .await
+        .unwrap()
+    }
+
     /// Another agent, and one that works on the only account of the plan.
     async fn asks(client: AccountClient) -> (Self, Client, Working) {
         let mut case = Self::new(client).await;
@@ -188,6 +208,74 @@ async fn a_folder_without_the_question_about_the_limits_is_not_asked_who_pays() 
             assert_eq!(case.launched().session, role.launch.session);
         } else {
             case.refused(&answer, now_stands);
+        }
+    }
+}
+
+/// Event: the core has asked in such a folder by an announced reset, and the client has named a key.
+/// That word stops every start that nobody pressed, whichever road heard it, until the client names
+/// the plan again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_that_the_client_named_on_one_road_starts_nobody_on_the_others() {
+    let (case, mut lead, role) = Case::asks(AccountClient::ClaudeCode).await;
+    fs::write(case.own.home.join("remote-settings.json"), "{}").unwrap();
+    case.since_the_reading(&case.own, Now::Key);
+    assert_eq!(case.asks_by_the_time().await, Err((false, "billing_route")));
+    let by_plan = ("subscription", "none", Some("claude.ai"));
+    assert_said(&case.core, &case.own, by_plan);
+
+    for session in ["resume", "new"] {
+        let answer = role
+            .relaunch(&mut lead, 1, json!({"session": session}))
+            .await;
+        println!("{session}: {answer}");
+        case.refused(&answer, Now::Key);
+    }
+    let args = json!({"project_id": case.project, "client": "claude_code",
+        "role": {"key": "another", "title": "another"}, "cwd": {"kind": "project"},
+        "control": {"set": "worker"}});
+    let answer = lead.mutation("agent.start", args, Uuid::now_v7()).await;
+    println!("another agent: {answer}");
+    case.refused(&answer, Now::Key);
+    // An account that an agent names is the person's to allow.
+    let named = case.names(&mut lead, "named", &case.own).await;
+    assert_eq!(reasons(&named), json!(["api_account"]), "{named}");
+    case.nobody_launched();
+
+    *case.answer.lock().unwrap() = Some("claude.ai");
+    assert_eq!(case.asks_by_the_time().await, Ok(()));
+    let answer = role
+        .relaunch(&mut lead, 1, json!({"session": "resume"}))
+        .await;
+    assert_account(ok(&answer), &case.own);
+    assert_eq!(case.launched().session, role.launch.session);
+}
+
+/// Event: the client ends the question about the limits without a word that adehq knows. It has run
+/// in the folder then, so it is asked who is signed in, and only without that the stored word counts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unreadable_limits_leave_the_word_to_the_question_who_is_signed_in() {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        // No question about the limits is put there.
+        return;
+    }
+    for (told, starts) in [
+        (Some("unread api_key"), false),
+        (Some("unread claude.ai"), true),
+        (None, true),
+    ] {
+        let (case, mut lead, role) = Case::asks(AccountClient::ClaudeCode).await;
+        case.since_the_reading(&case.own, Now::Plan);
+        *case.answer.lock().unwrap() = told;
+        let answer = role
+            .relaunch(&mut lead, 1, json!({"session": "resume"}))
+            .await;
+        println!("{told:?}: {answer}");
+        if starts {
+            assert_account(ok(&answer), &case.own);
+            assert_eq!(case.launched().session, role.launch.session);
+        } else {
+            case.refused(&answer, Now::Key);
         }
     }
 }

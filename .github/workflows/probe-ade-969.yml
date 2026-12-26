@@ -23,10 +23,8 @@ jobs:
       matrix:
         include:
           - {part: red, runner: ubuntu-24.04}
-          - {part: red_first, runner: ubuntu-24.04}
-          - {part: old_part_one, runner: ubuntu-24.04}
-          - {part: old_before_words, runner: ubuntu-24.04}
           - {part: old_head, runner: ubuntu-24.04}
+          - {part: red_memory, runner: ubuntu-24.04}
           - {part: library, runner: ubuntu-24.04}
           - {part: stores, runner: ubuntu-24.04}
           - {part: rest, runner: ubuntu-24.04}

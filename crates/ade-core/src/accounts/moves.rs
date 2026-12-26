@@ -543,8 +543,14 @@ impl Service {
         billing: BillingCheck<'_>,
     ) -> Result<()> {
         if crate::supervisor::duty::cannot_be_asked(row) {
-            return (self.recovery_route_stands(row, cwd, billing))
-                .map_err(|cause| left_out(row, cause));
+            self.recovery_route_stands(row, cwd, billing)
+                .map_err(|cause| left_out(row, cause))?;
+            // Another road can have asked, and reading its answer asks nobody.
+            return match self.accounts.proofs.denied(row).map(|live| live.state) {
+                None => Ok(()),
+                Some(SignInState::SignedIn) => Err(left_out(row, (false, "billing_route"))),
+                Some(_) => Err(left_out(row, (false, "sign_in"))),
+            };
         }
         self.checked(row, cwd, billing, Start::Unpressed)
     }
