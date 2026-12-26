@@ -1319,7 +1319,6 @@ async fn a_key_is_no_way_back_by_the_time() {
             );
             tells(&core, "before");
             let before = admitted(&core).len();
-            let since = now();
             let came = past_reset(&core, reset, || {}).await;
             eprintln!("ran: the reset came at {came}");
             if method == Some("claude.ai") {
