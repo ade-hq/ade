@@ -1,0 +1,56 @@
+name: ADE-842 review regression proof
+on:
+  push:
+    branches: [DXVSI/probe-ade-842-review-regressions]
+
+permissions:
+  contents: read
+
+jobs:
+  menu-proof:
+    name: Review regressions on the previous implementation
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build the delivery version
+        run: bun run build
+
+      - name: Pull pinned Playwright image
+        run: bash scripts/browser-e2e.sh --pull-image
+
+      - name: Role and PM draft regressions in WebKit
+        id: drafts
+        run: bun run e2e:browser --project=webkit --workers=2 add-pm-draft.spec.ts add-role.spec.ts --grep "Add PM opens its own draft|adopting a running agent keeps the separate role draft"
+
+      - name: Movable account search regression in Chromium
+        if: always() && steps.drafts.conclusion != 'skipped'
+        run: bun run e2e:browser --project=chromium role-menu-transitions.spec.ts --grep "English account search offers the move at a movable limit"

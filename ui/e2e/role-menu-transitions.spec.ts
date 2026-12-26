@@ -20,7 +20,7 @@ const transferActions =
 
 test.use({ viewport: { width: 390, height: 844 } });
 
-async function openRoleMenu(
+async function openRole(
   page: Page,
   state: "working" | "movable" | "file-unavailable",
 ) {
@@ -68,9 +68,17 @@ async function openRoleMenu(
     `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
   );
   const header = page.locator(".project-terminals .role-tab-header");
-  const more = "Ещё действия";
   if (state === "movable")
     await expect(header.locator(".role-tab-limit")).toBeVisible();
+  return header;
+}
+
+async function openRoleMenu(
+  page: Page,
+  state: "working" | "movable" | "file-unavailable",
+) {
+  const header = await openRole(page, state);
+  const more = "Ещё действия";
   await header.getByRole("button", { name: more, exact: true }).click();
   return {
     header,
@@ -140,3 +148,38 @@ test("@webkit role menu shows the blocked move reason above the new-session line
   expect(reasonBox!.y + reasonBox!.height).toBeLessThanOrEqual(lineBox!.y);
   await shot(page, { path: info.outputPath("menu-blocked-ru-390.png") });
 });
+
+test(
+  "@chromium English account search offers the move at a movable limit",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await page.addInitScript(() =>
+      localStorage.setItem("ade.ui.language.v1", "en"),
+    );
+    const header = await openRole(page, "movable");
+    await page.keyboard.press("Control+K");
+    const palette = page.getByRole("dialog", {
+      name: "Command palette",
+      exact: true,
+    });
+    await palette.getByRole("combobox").fill("change account");
+    await expect(
+      palette.getByRole("option", {
+        name: "Replace agent, model, or account…",
+        exact: true,
+      }),
+    ).toBeVisible();
+    await palette
+      .getByRole("option", {
+        name: "Move session to another account…",
+        exact: true,
+      })
+      .click();
+    await expect(
+      header.getByRole("form", {
+        name: "Move to another account",
+        exact: true,
+      }),
+    ).toBeVisible();
+  },
+);
