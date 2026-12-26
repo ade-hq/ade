@@ -1,6 +1,7 @@
 //! Durable core state (core IPC §6). Callers publish events after a successful
 //! commit; the event journal lives in memory (§7.3).
 
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -153,9 +154,28 @@ impl std::error::Error for StoreError {
     }
 }
 
+thread_local! {
+    static MET_HELD: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Do `work` and say whether it was refused something because another program holds the store.
+/// Most callers turn a store's error into one without its cause, so the note is taken where every
+/// error of SQLite passes. It is the thread's own: what `work` leaves to another thread is not in it.
+pub(crate) fn met_held<T>(work: impl FnOnce() -> T) -> (T, bool) {
+    let outer = MET_HELD.replace(false);
+    let result = work();
+    let met = MET_HELD.get();
+    MET_HELD.set(outer || met);
+    (result, met)
+}
+
 impl From<rusqlite::Error> for StoreError {
     fn from(error: rusqlite::Error) -> Self {
-        Self::Sqlite(error)
+        let error = Self::Sqlite(error);
+        if error.busy() {
+            MET_HELD.set(true);
+        }
+        error
     }
 }
 
