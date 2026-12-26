@@ -1,4 +1,4 @@
-name: ADE probe 858 why
+name: ADE probe 858 press
 
 # On the probe branch only, never merged.
 on:
@@ -14,7 +14,7 @@ env:
 
 jobs:
   kept:
-    name: which step stops it
+    name: the press on main
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -25,8 +25,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Prints
-        run: python3 .github/probe/why.py && git diff --stat
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -46,19 +44,18 @@ jobs:
       - name: Build
         timeout-minutes: 30
         run: cargo test --locked -p ade-core --features sandbox --lib --no-run
-      - name: The room case, printed
+      - name: The press, printed
         timeout-minutes: 15
         run: |
           set +e
           export CARGO_TERM_COLOR=never
           run() { cargo test --locked -p ade-core --features sandbox --lib --no-fail-fast -- --nocapture --test-threads=1 "$1" > "$2" 2>&1; }
           show() { grep -a "^test result\|panicked at\|^  left\|^ right\|^error\|^test \|WHY \|ran:" "$1" | cut -c1-900; }
-          run room_on_the_left_account_before_its_reset why.log; code=$?
-          grep -a "WHY " why.log | cut -c1-400 | uniq -c -f4 | tail -25
-          show why.log | grep -v "WHY " | tail -12
-          exit 0
+          run probe_the_press press.log; code=$?
+          show press.log | tail -14
+          exit $code
       - if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: why
+          name: press
           path: '*.log'
