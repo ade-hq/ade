@@ -1,6 +1,7 @@
 //! Policy fixtures, snapshot cases as tables, and the snapshot as the store gives it.
 
 mod chosen_client;
+mod model_week;
 mod named;
 mod only_when_asked;
 mod overloaded;

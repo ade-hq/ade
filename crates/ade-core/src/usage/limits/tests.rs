@@ -1794,3 +1794,35 @@ fn a_start_compares_the_windows_of_a_whole_reading() {
     );
     assert_eq!(nothing_saved.start_verdict(None, AS_OF), Unknown);
 }
+
+/// The week of one model is shown and does not count for the account's ceiling.
+#[test]
+fn the_ceiling_that_is_shown_does_not_count_the_week_of_one_model() {
+    let fixture = Fixture::new();
+    let week = AS_OF + 48 * HOUR;
+    let mut spec = AccountSpec::new(
+        "0198c000-0000-7000-8000-0000000000c1",
+        AccountClient::ClaudeCode,
+        1,
+    );
+    let mut fable = raw("seven_day_scoped.1", Some(95.0), Some(week), None, false);
+    fable.model = Some("Fable".into());
+    let common = raw("seven_day", Some(30.0), Some(week), None, false);
+    spec.reading = Some(reading(
+        LimitSource::ClaudeUsageControl,
+        AS_OF - MINUTE,
+        LimitVerdict::Full,
+        vec![common, fable],
+    ));
+    spec.ceiling = Some(80);
+    fixture.account(spec);
+    let result = at(&fixture, None, AS_OF);
+    let account = &result.accounts[0];
+    let ceiling = account.ceiling.as_ref().unwrap();
+    assert_eq!(ceiling.gate.state, LimitGateState::Under);
+    assert_eq!(ceiling.gate.percent, Some(30));
+    let UsageLimitsReading::Fresh(shown) = &account.reading else {
+        panic!("{:?}", account.reading);
+    };
+    assert_eq!(shown.windows.len(), 2);
+}

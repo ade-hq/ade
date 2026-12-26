@@ -14,6 +14,7 @@ mod kept_client;
 mod kept_reserve;
 mod mail_wake;
 mod model_rows;
+mod model_window;
 mod named_model;
 mod new_roles;
 mod old_numbers;
