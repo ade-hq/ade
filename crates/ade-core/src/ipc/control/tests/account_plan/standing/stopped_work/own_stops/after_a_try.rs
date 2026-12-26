@@ -47,6 +47,10 @@ async fn stopped_at(bound: Bound, confirm_ms: u32, mortal: bool) -> Stopped {
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let worker = Worker::idle(&core, &mut owner, &pair).await;
+    if std::env::var_os("PROBE_ASKABLE").is_some() {
+        can_be_asked(&pair.first);
+        can_be_asked(&pair.second);
+    }
     let recovery = json!({"role_id": worker.started["role"]["id"], "on_reboot": false,
         "on_reset": true, "on_crash": true, "authority": "ade", "expect_revision": 0});
     ok(&owner.req("role.recovery.set", recovery).await);
@@ -110,6 +114,9 @@ impl Stopped {
 
 #[track_caller]
 fn says(core: &Core, work: &Work, record: &Value) {
+    if work.ended(core) != *record {
+        probe_dump(core, "says");
+    }
     assert_eq!(work.ended(core), *record);
     assert_eq!(work.told(core).len(), 1);
     assert_eq!(work.rows(core).len(), 1);
@@ -169,6 +176,9 @@ async fn a_try_that_does_not_start_says_that_stop_again() {
     }
     written_off_once(&at.core).await;
     let ended = second_end(&at.core, &at.worker.terminal);
+    if ended != Some(Some("spawn_failed".into())) {
+        probe_dump(&at.core, "spawn");
+    }
     assert_eq!(ended, Some(Some("spawn_failed".into())));
     at.says(&at.without(&["until"]));
 }
@@ -256,6 +266,9 @@ async fn a_failed_try_of_an_agent_without_an_account_says_so_again() {
     at.reset_passes().await;
     written_off_once(&at.core).await;
     let record = at.worker.work.ended(&at.core);
+    if record["reason"] != at.record["reason"] {
+        probe_dump(&at.core, "no-account");
+    }
     let kept = |record: &Value| {
         let fields = ["reason", "evidence", "at", "goes_on"];
         fields.map(|field| record[field].clone())
@@ -415,6 +428,10 @@ async fn a_time_learnt_after_a_failed_try_follows_into_the_record() {
     });
     let mut record = at.record.clone();
     record["until"] = json!(timestamp(next));
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    if at.worker.work.ended(&at.core) != record {
+        probe_dump(&at.core, "next-reset");
+    }
     wait("the next reset", || {
         (at.worker.work.ended(&at.core) == record).then_some(())
     })

@@ -1,6 +1,7 @@
 //! The limits of an account cannot be asked: the reset that was announced for it is the proof that
 //! it can be tried again (docs/contracts/recovery.md, "Limits and resets").
 use super::*;
+use crate::ipc::control::tests::account_plan::holds::{hold, lift};
 
 mod asked;
 
@@ -815,7 +816,8 @@ async fn a_try_that_runs_into_its_limit_gets_no_other_try_by_the_old_time() {
             (adapter(&core, &terminal)?["binding"]["state"] == "at_limit").then_some(())
         })
         .await;
-        let window = json!({"used_percentage": 100, "resets_at": far_reset() / 1000});
+        let next = far_reset() / 1000;
+        let window = json!({"used_percentage": 100, "resets_at": next});
         let payload = json!({"session_id": tried.session, "rate_limits": {"five_hour": window}});
         let line = json!({"t": "ntf", "op": "adapter.report", "args": {
             "terminal_id": terminal["id"], "generation": terminal["generation"],
@@ -825,6 +827,19 @@ async fn a_try_that_runs_into_its_limit_gets_no_other_try_by_the_old_time() {
         peer.send(&line).await;
         wait("the full window", || {
             (adapter(&core, &terminal)?["binding"]["limit"]["kind"] == "usage_limit").then_some(())
+        })
+        .await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        eprintln!("PROBE limit-again settings={settings} wanted={} session={}", timestamp(next * 1_000), tried.session);
+        probe_dump(&core, "limit-again");
+        // The account's own record has the reset that the client named.
+        wait("the reset on the account", || {
+            let sql = "SELECT json_extract(reading, '$.windows[0].resets_at')
+                       FROM account_readings WHERE account_id = ?1";
+            let row = core
+                .db()
+                .query_row(sql, [&pair.first.id], |row| row.get::<_, Option<String>>(0));
+            (row.ok().flatten()? == timestamp(next * 1_000)).then_some(())
         })
         .await;
         idle(&core, &mut peer, &terminal, &tried).await;
@@ -838,4 +853,54 @@ async fn a_try_that_runs_into_its_limit_gets_no_other_try_by_the_old_time() {
             "at_limit"
         );
     }
+}
+
+/// Event: after the failed try the account is put on hold for a while. The role says that it waits
+/// for the hold, and once that is lifted it asks for the start again, and nobody hears a second time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hold_after_the_failed_try_says_itself_and_takes_no_word_of_it() {
+    for &settings in ways() {
+        let (core, pair, worker, _starts) = the_one_try_failed(settings, Some(2)).await;
+        let role = &worker.started["role"]["id"];
+        let mut owner = core.owner().await;
+        let held = hold(&core, &pair.project, &pair.first).await;
+        under_lock(&core, || looks_again(&core));
+        waits_for(&core, "account_held").await;
+        let said = said_wait(&mut owner, &pair.project, role).await;
+        assert_eq!(said, "account_held");
+        lift(&core, &pair.project, &held).await;
+        under_lock(&core, || looks_again(&core));
+        waits_for(&core, "reading").await;
+        two_looks(&core).await;
+        let said = said_wait(&mut owner, &pair.project, role).await;
+        assert_eq!(said, "try_failed");
+        assert_eq!(worker.work.ended(&core)["try_failed"], true);
+        assert_eq!(letters(&core), [FAILED]);
+    }
+}
+
+/// Event: the same for an agent with nobody above it: while the hold lasts, the list of what waits
+/// shows the refused move that the hold causes, and afterwards the failed try again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hold_after_the_failed_try_stands_in_the_list_in_its_place() {
+    for &settings in ways() {
+        let mut lone = Lone::new("worker", settings).await;
+        let held = hold(&lone.core, &lone.pair.project, &lone.pair.first).await;
+        under_lock(&lone.core, || looks_again(&lone.core));
+        waits_for(&lone.core, "account_held").await;
+        assert_eq!(lone.row().await["reason"], "move_blocked");
+        lift(&lone.core, &lone.pair.project, &held).await;
+        under_lock(&lone.core, || looks_again(&lone.core));
+        waits_for(&lone.core, "reading").await;
+        two_looks(&lone.core).await;
+        assert_eq!(lone.row().await["reason"], "try_failed");
+    }
+}
+
+/// Waits for this wait of the role's recovery.
+async fn waits_for(core: &Core, reason: &str) {
+    wait(reason, || {
+        (waiting(core).1.as_deref() == Some(reason)).then_some(())
+    })
+    .await;
 }

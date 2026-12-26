@@ -1566,3 +1566,34 @@ async fn a_codex_agent_stopped_right_after_its_turn_is_told_once_and_not_lost() 
     let told = (CEILING, Some(reset));
     told_once_for_good(&mut core, terminal, &work, record, told).await;
 }
+
+/// Probe only.
+pub(super) fn probe_dump(core: &Core, at: &str) {
+    let queries = [
+        ("episode", "SELECT * FROM recovery_episodes"),
+        ("history", "SELECT * FROM recovery_history"),
+        ("mark", "SELECT * FROM recovery_marks"),
+        ("generation", "SELECT terminal_id, n, started_at, ended_at, json_extract(launch,'$.account_id') AS account, json_extract(launch,'$.adapter.binding.state') AS state, json_extract(launch,'$.adapter.binding.notes') AS notes FROM generations"),
+        ("assignment", "SELECT * FROM task_assignments"),
+        ("event", "SELECT * FROM task_events ORDER BY rowid DESC LIMIT 8"),
+        ("reading", "SELECT * FROM account_readings"),
+    ];
+    eprintln!("PROBE {at} now={}", now());
+    for (label, sql) in queries {
+        let db = core.db();
+        let Ok(mut statement) = db.prepare(sql) else {
+            eprintln!("PROBE {at} {label}: query not prepared");
+            continue;
+        };
+        let names: Vec<String> = statement.column_names().into_iter().map(|n| n.to_string()).collect();
+        let mut rows = statement.query([]).unwrap();
+        while let Ok(Some(row)) = rows.next() {
+            let line: Vec<String> = names
+                .iter()
+                .enumerate()
+                .map(|(i, name)| format!("{name}={:?}", row.get::<_, rusqlite::types::Value>(i)))
+                .collect();
+            eprintln!("PROBE {at} {label}: {}", line.join(" "));
+        }
+    }
+}
