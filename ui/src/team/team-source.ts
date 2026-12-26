@@ -2,6 +2,7 @@
 // their tasks and what happened on each task. Card T drew it on demo data;
 // S3-T6 adds the parts of tasks.md 9.2 and the core-backed source
 // (`core-team-source.ts`), which maps the task journal onto these types.
+import { shownRoleTitle } from "./role-titles";
 import { createContext } from "solid-js";
 import { createDemoTeamSource } from "./demo-team-source";
 import type { HolderStop, HolderWarning } from "./stop";
@@ -526,7 +527,9 @@ export function availableRoleName(
   titles: readonly string[],
 ): string {
   if (!base) return base;
-  const taken = new Set(titles.map((title) => title.trim().toLowerCase()));
+  const taken = new Set(
+    titles.map((title) => shownRoleTitle(title).trim().toLowerCase()),
+  );
   let name = base;
   for (let number = 2; taken.has(name.toLowerCase()); number++)
     name = `${base} ${number}`;

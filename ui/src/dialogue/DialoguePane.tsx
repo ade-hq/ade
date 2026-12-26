@@ -2,6 +2,7 @@
 // newest items show first and the view follows the end while the owner has not
 // scrolled up; older items come as the owner reaches the top. A tool call is one
 // line, name and short argument, and opens to its result.
+import { shownRoleTitle } from "../team/role-titles";
 import {
   For,
   Match,
@@ -558,7 +559,7 @@ function author(message: MessageBlock) {
   if (message.role === "assistant") return text.agent;
   switch (message.from?.kind) {
     case "role":
-      return text.fromRole(message.from.title);
+      return text.fromRole(shownRoleTitle(message.from.title));
     case "session":
       return text.fromSession(message.from.session);
     case "core":

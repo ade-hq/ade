@@ -1,3 +1,4 @@
+import { shownRoleTitle } from "./role-titles";
 import {
   For,
   Match,
@@ -602,7 +603,7 @@ function ProjectStatus(props: {
     return (
       <article class="owner-page-card owner-page-status-role">
         <div>
-          <h3>{role.title}</h3>
+          <h3>{shownRoleTitle(role.title)}</h3>
           <p class="owner-pages-meta">
             <Show when={role.control}>
               {(control) => <span>{text.sets[control().set]}</span>}
@@ -711,7 +712,7 @@ function ProjectStatus(props: {
                 >
                   {(role) => (
                     <article class="owner-page-card">
-                      <h3>{role.title}</h3>
+                      <h3>{shownRoleTitle(role.title)}</h3>
                       <p class="owner-pages-meta">
                         {recoveryStatus(role.recovery)}
                       </p>

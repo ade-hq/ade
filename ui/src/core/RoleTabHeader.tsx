@@ -1,3 +1,4 @@
+import { shownRoleTitle } from "../team/role-titles";
 import {
   Match,
   Show,
@@ -63,7 +64,6 @@ import {
   RoleControlLine,
   RoleSetOptions,
   unverifiedLaunch,
-  rosterTitle,
   useRoleCompaction,
   useRoleControl,
   useRoleRecovery,
@@ -456,7 +456,7 @@ export function RoleTabHeader(props: {
     const current = back();
     return current && comesBackNote(current);
   };
-  const title = () => rosterTitle(props.terminal.title, control());
+  const title = () => shownRoleTitle(props.terminal.title);
   const canSetSandbox = () =>
     !props.sandbox && props.controls.worktreeSandbox() !== undefined;
   const roleSets = useRoleSets(() => props.controls.projectId());

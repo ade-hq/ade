@@ -1,3 +1,4 @@
+import { shownRoleTitle } from "../team/role-titles";
 import { CoreError } from "../ipc/client";
 import type { Args } from "../ipc/wire";
 import type {
@@ -115,7 +116,7 @@ export function runningAgent(
 }
 
 export function terminalName(terminal: Common_Terminal): string {
-  if (terminal.agent) return terminal.title;
+  if (terminal.agent) return shownRoleTitle(terminal.title);
   const client = terminalClient(terminal);
   if (client) return clientNames[client];
   const windows = /^(?:[a-z]:|\\\\)/i.test(terminal.cwd);

@@ -1,6 +1,7 @@
 // The core-backed ProjectsSource: the desktop window's projects and worktrees
 // from `project.list`/`worktree.list` state, kept live by one
 // `events.subscribe` (core-ipc.md 7.4), and the core's actions on them.
+import { withShownRoleTitle } from "../team/role-titles";
 import { createSignal, untrack } from "solid-js";
 import { showLocalIcons } from "../clients/marks";
 import { nameAccounts } from "../core/comes-back";
@@ -1340,7 +1341,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       const { roles } = await live().request("role.list", {
         project_id: projectId,
       });
-      return roles;
+      return roles.map(withShownRoleTitle);
     },
   };
 

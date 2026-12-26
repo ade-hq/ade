@@ -13,6 +13,7 @@
 // reads are done: a note typed while the core is away stays in its field and
 // is sent again by the owner, to the holder the window shows then. The
 // team's size follows the `roles` topic when the connection carries it.
+import { shownRoleTitle } from "./role-titles";
 import {
   createEffect,
   createRoot,
@@ -577,7 +578,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         include_removed: true,
       });
       for (const role of roles) {
-        feed.names[role.id] = role.title;
+        feed.names[role.id] = shownRoleTitle(role.title);
         feed.named.add(role.id);
       }
       // The topic's roles are newer than a list read before its last event.
@@ -910,7 +911,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         (roles) => {
           if (!roles) return;
           for (const role of roles) {
-            feed.names[role.id] = role.title;
+            feed.names[role.id] = shownRoleTitle(role.title);
             feed.named.add(role.id);
           }
           emit(feed, {

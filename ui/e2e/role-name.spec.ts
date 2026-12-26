@@ -67,8 +67,9 @@ for (const [language, width, stored, shown] of [
   ["ru", 390, "PM", "PM"],
   ["ru", 1440, "PM", "PM"],
   ["en", 390, "ПМ", "PM"],
+  ["ru", 390, "ПМ", "PM"],
 ] as const)
-  test(`the PM has one name in every list and in its tab, ${language}-${String(width)}`, async ({
+  test(`the PM has one name in every list and in its tab, ${language}-${String(width)}${language === "ru" && stored !== shown ? " with an old title" : ""}`, async ({
     page,
   }, info) => {
     const hidden = stored === shown ? "ПМ" : stored;

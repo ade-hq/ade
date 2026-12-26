@@ -2,6 +2,7 @@
 // role form's defaults and checks and the forecast it shows before «Да». The
 // project's «Агенты» tab and the new-project wizard use this one module, so
 // both ask the same and count the same.
+import { shownRoleTitle } from "./role-titles";
 import { strings } from "../strings";
 import { isExhausted } from "./session";
 import { roleAreaNames } from "./team-source";
@@ -175,12 +176,17 @@ export function nameProblem(
   if (!trimmed) return "empty";
   if ([...trimmed].length > maxRoleName) return "long";
   const key = trimmed.toLocaleLowerCase(strings.locale);
+  const shownKey = shownRoleTitle(trimmed).toLocaleLowerCase(strings.locale);
   const same = team.find((agent) => {
     const existingArea = agent.standing?.area;
     if (area !== "other" && existingArea && existingArea !== "other") {
       return existingArea === area;
     }
-    return agent.name.trim().toLocaleLowerCase(strings.locale) === key;
+    const saved = agent.name.trim();
+    return (
+      saved.toLocaleLowerCase(strings.locale) === key ||
+      shownRoleTitle(saved).toLocaleLowerCase(strings.locale) === shownKey
+    );
   });
   if (!same) return null;
   return same.state === "paused" ? "paused" : "taken";

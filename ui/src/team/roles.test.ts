@@ -16,6 +16,7 @@ import {
   type RoleDraft,
 } from "./roles";
 import type { RoleOptions } from "./team-source";
+import { availableRoleName } from "./team-source";
 
 const options: RoleOptions = {
   accounts: [
@@ -160,6 +161,14 @@ describe("nameProblem", () => {
     expect(nameProblem("  лид ", team)).toBe("taken");
     expect(nameProblem("МАРКЕТИНГ", team)).toBe("paused");
     expect(nameProblem("Дизайн", team)).toBeNull();
+  });
+
+  test("a saved Russian default reserves its displayed English name", () => {
+    const oldRole = { name: "Разработка", state: "idle" as const };
+    expect(nameProblem("Development", [oldRole])).toBe("taken");
+    expect(availableRoleName("Development", [oldRole.name])).toBe(
+      "Development 2",
+    );
   });
 
   test("an empty name or one over 40 characters is refused", () => {

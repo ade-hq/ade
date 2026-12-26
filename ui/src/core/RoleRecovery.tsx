@@ -2,6 +2,7 @@
 // owner's three switches, the PM that hears of the outcome, who brings the
 // role back, and where its recovery stands. Only the owner's window and
 // phone save it (`role.recovery.set`); every switch is off until turned on.
+import { shownRoleTitle } from "../team/role-titles";
 import { Show, createSignal, createUniqueId, onSettled } from "solid-js";
 import type {
   Common_RecoveryAuthority,
@@ -199,7 +200,7 @@ export function RecoveryForm(props: {
               { value: "", label: text().dutyDefault },
               ...duties().map((role) => ({
                 value: role.id,
-                label: role.title,
+                label: shownRoleTitle(role.title),
               })),
             ]}
             onChange={setDuty}
@@ -223,7 +224,10 @@ export function RecoveryForm(props: {
           value={pm()}
           options={[
             { value: "", label: text().pmDefault },
-            ...roles().map((role) => ({ value: role.id, label: role.title })),
+            ...roles().map((role) => ({
+              value: role.id,
+              label: shownRoleTitle(role.title),
+            })),
           ]}
           onChange={setPm}
         />
