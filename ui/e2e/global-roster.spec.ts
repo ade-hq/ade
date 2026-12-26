@@ -348,7 +348,7 @@ type Setup = FixtureBuild & {
   unreadableCode: string;
   /** Projects whose `role.list` answers only on `releaseRoles()`. */
   held: string[];
-  holdMissingAccount?: boolean;
+  holdMissingAccount?: true | "legacy";
   starts: { role: Common_AdapterRole; terminal: Common_Terminal }[];
 };
 
@@ -661,7 +661,9 @@ function coreBridge(setup: Setup) {
                   "agents",
                   "accounts",
                   "tasks",
-                  ...(setup.holdMissingAccount ? ["account_plan"] : []),
+                  ...(setup.holdMissingAccount === true
+                    ? ["account_plan"]
+                    : []),
                   ...(setup.starts.length ? ["control"] : []),
                 ],
                 limits,
@@ -689,7 +691,7 @@ async function addCore(
     held?: Common_Project[];
     terminals?: Common_Terminal[];
     starts?: RoleSpec[];
-    holdMissingAccount?: boolean;
+    holdMissingAccount?: true | "legacy";
   },
 ) {
   await addCoreBridge<Setup>(page, coreBridge, {
@@ -967,6 +969,96 @@ test(
     await expect(
       card,
       "the grown account card stays above the viewport edge",
+    ).toBeInViewport({ ratio: 1 });
+  },
+);
+
+test(
+  "keeps the targeted launch card visible when the pane clamps at the same final size",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "The browser clamps its own scroll during the temporary height change.",
+    },
+  },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 800, height: 600 });
+    const pm = paymentRoles[0]!;
+    const design = paymentRoles[3]!;
+    await addCore(
+      page,
+      [
+        pm,
+        ...Array.from({ length: 5 }, (_, index) => ({
+          ...pm,
+          key: `worker-${index}`,
+          serial: 50 + index,
+          title: `Worker ${index}`,
+        })),
+        design,
+      ],
+      { projects: [payments], holdMissingAccount: "legacy" },
+    );
+    await openAgents(page, "/?section=agents");
+    await page.addStyleTag({
+      content: "* { overflow-anchor: none !important; }",
+    });
+    await row(page, design.title, payments.name).click();
+    const card = page.locator('[data-role-key="design"] .saved-role-start');
+    await expect(card).toBeFocused();
+    await expect(card.getByRole("button", { name: "Повторить" })).toBeVisible();
+    await expect(card.locator("xpath=ancestor::ul")).toHaveAttribute(
+      "data-keeping",
+      "",
+    );
+
+    const clamp = await card.evaluate((element) => {
+      const pane = element.closest<HTMLElement>(".pane")!;
+      const list = element.closest(".roster")!;
+      const height = element.getBoundingClientRect().height;
+      const before = list.getBoundingClientRect().height;
+      pane.scrollTop = pane.scrollHeight;
+      const from = pane.scrollTop;
+      const children = element.querySelectorAll<HTMLElement>(":scope > *");
+      // Force layout while the contents are gone. Restore them in the same
+      // task so the ResizeObserver sees the original height on its next turn.
+      for (const child of children) child.style.display = "none";
+      const clamped = pane.scrollTop;
+      for (const child of children) child.style.removeProperty("display");
+      return {
+        before,
+        height,
+        from,
+        clamped,
+        after: list.getBoundingClientRect().height,
+      };
+    });
+    expect(clamp.clamped).toBeLessThan(clamp.from);
+    expect(clamp.after).toBe(clamp.before);
+
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          (window as unknown as RosterScrollFixture).releaseMissingAccount(),
+        ),
+      )
+      .toBe(true);
+    await expect(
+      card.getByRole("button", { name: "Добавить аккаунт" }),
+    ).toBeVisible();
+    expect(
+      await card.evaluate((element) => element.getBoundingClientRect().height),
+    ).toBe(clamp.height);
+    expect(
+      await card.evaluate(
+        (element) => element.closest(".roster")!.getBoundingClientRect().height,
+      ),
+    ).toBe(clamp.before);
+    await expect(card).toBeFocused();
+    await expect(
+      card,
+      "the scroll clamp leaves the card in view",
     ).toBeInViewport({ ratio: 1 });
   },
 );
