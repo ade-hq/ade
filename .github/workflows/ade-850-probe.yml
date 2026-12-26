@@ -1,0 +1,73 @@
+name: ADE 850 core probe
+
+on:
+  push:
+    branches: ["DXVSI/probe-ade-850-*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  cases:
+    name: Cases on ${{ matrix.runner }}
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 28
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(endsWith(github.ref_name, '-before') && '["ubuntu-24.04"]' || '["macos-15","windows-2025"]') }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Compile and run the selected cases
+        run: |
+          set -euo pipefail
+          # The case binary embeds web assets, but these tests never serve a page.
+          mkdir -p ui/dist
+          printf '<!doctype html>\n<title>Core probe</title>\n' > ui/dist/index.html
+          prefix=ipc::control::tests
+          cases=(
+            "$prefix::hook_status_is_quiet_but_other_refusals_name_the_reason_and_caller"
+            "$prefix::account_plan::private_server::a_failed_start_record_revokes_before_waiting_and_rechecks_the_held_server"
+            "$prefix::a_pm_starting_a_lead_sees_the_granted_rights"
+            "$prefix::account_plan::the_missing_account_folder_is_the_first_reason_in_the_plan"
+            "$prefix::account_plan::unknown_codex_sign_in_explains_the_unread_catalogue_even_when_billing_is_unverified"
+          )
+          expected=ok
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            expected=FAILED
+            cases+=("$prefix::account_plan::managed_claude_start_keeps_policy_models_and_checks_each_account")
+          fi
+          output="$(mktemp)"
+          failed=0
+          for case in "${cases[@]}"; do
+            status=0
+            cargo test --locked -p ade-core --lib "$case" -- --exact --nocapture 2>&1 | tee "$output" || status=$?
+            if ! grep -F "test $case ... $expected" "$output" ||
+               [[ "$expected" == ok && "$status" != 0 ]] ||
+               [[ "$expected" == FAILED && "$status" == 0 ]]; then
+              printf 'Unexpected result for %s (exit %d)\n' "$case" "$status"
+              if ! grep -q '^running 1 test$' "$output"; then
+                exit 1
+              fi
+              failed=1
+            fi
+          done
+          exit "$failed"
