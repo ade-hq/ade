@@ -25,7 +25,7 @@ pub(super) async fn call(
     let mut announced = false;
     let mut terms_retry = false;
     loop {
-        let failure = match client
+        let mut failure = match client
             .request(op, args.clone(), op_id, approval_id.as_deref(), bound)
             .await
         {
@@ -80,7 +80,10 @@ pub(super) async fn call(
                 approval_id = None;
                 terms_retry = true;
             }
-            _ => return Err(failure),
+            _ => {
+                failure.awaited_approval = announced;
+                return Err(failure);
+            }
         }
     }
 }

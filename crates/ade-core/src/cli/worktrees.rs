@@ -147,28 +147,50 @@ pub(super) async fn execute(
                 if let Some(base) = &base {
                     input["base"] = json!({"ref":base});
                 }
-                match client
+                let mut failure = match client
                     .write("worktree.create", input, args.op_id, None)
                     .await
                 {
                     Ok(result) => break result,
-                    Err(mut failure)
-                        if failure.error.code == "worktree_path_taken"
-                            && !failure.error.admitted =>
-                    {
-                        // A receipt belongs to one exact request. Only an unadmitted collision
-                        // allows a new request with a different name.
-                        if args.op_id.is_some() {
-                            failure.error.message = format!(
-                                "{name} was taken. Choose another task key or folder name."
-                            );
-                            return Err(failure);
-                        }
-                        name = numbered_name(task, next);
-                        next += 1;
-                    }
-                    Err(failure) => return Err(failure),
+                    Err(failure) => failure,
+                };
+                let path_taken = failure.error.code == "worktree_path_taken";
+                let branch_taken = failure.error.code == "branch_exists";
+                if path_taken && failure.awaited_approval {
+                    failure.error.message = format!(
+                        "Folder {name} was taken while the approval waited. Run the command again."
+                    );
+                    return Err(failure);
                 }
+                let numbered_branch_taken = branch_taken && branch.is_none() && name != *task;
+                // An explicit receipt or an approval belongs to one exact request.
+                if (path_taken || numbered_branch_taken)
+                    && !failure.error.admitted
+                    && !failure.awaited_approval
+                    && args.op_id.is_none()
+                {
+                    name = numbered_name(task, next);
+                    next += 1;
+                    continue;
+                }
+                if path_taken && !failure.error.admitted && args.op_id.is_some() {
+                    failure.error.message =
+                        format!("{name} was taken. Choose another task key or folder name.");
+                } else if branch_taken {
+                    failure.error.message = if branch_name
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"-._/".contains(&byte))
+                    {
+                        format!(
+                            "Branch {branch_name} already exists. Use --existing-branch {branch_name} to continue that work, or --branch NAME for a new branch."
+                        )
+                    } else {
+                        format!(
+                            "Branch {branch_name:?} already exists. Pass its name to --existing-branch to continue that work, or use --branch NAME for a new branch."
+                        )
+                    };
+                }
+                return Err(failure);
             };
             if let Some(base) = base {
                 if !args.json {

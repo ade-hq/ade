@@ -235,3 +235,174 @@ fn a_lost_answer_after_a_collision_does_not_try_another_number() {
     assert_eq!(error["details"]["op_id"], writes[1]);
     assert!(!parent.join("demo-2-3").exists());
 }
+
+#[test]
+fn a_kept_numbered_branch_advances_to_the_next_folder_and_branch() {
+    if !delegated("a_kept_numbered_branch_advances_to_the_next_folder_and_branch") {
+        return;
+    }
+    let root = Root::new();
+    let (_core, parent) = start(&root, None);
+    result(&mut cli(&root, "demo-2", &[]), 0);
+    let second = result(&mut cli(&root, "demo-2", &["--json"]), 0);
+    assert_eq!(read_json(&second.stdout)["worktree"]["task"], "demo-2-2");
+    result(
+        &mut root.cli(
+            Path::new(CORE),
+            &[
+                "worktree",
+                "remove",
+                "demo-2-2",
+                "--session",
+                "control-lead",
+            ],
+        ),
+        0,
+    );
+    assert!(!parent.join("demo-2-2").exists());
+    let repo = root.temp.path().join("projects/alpha");
+    git(&repo, &["show-ref", "--verify", "refs/heads/demo-2-2"]);
+
+    let next = result(&mut cli(&root, "demo-2", &["--json"]), 0);
+    let worktree = &read_json(&next.stdout)["worktree"];
+    assert_eq!(worktree["task"], "demo-2-3");
+    assert_eq!(worktree["branch"], "demo-2-3");
+    assert!(parent.join("demo-2-3/.git").is_file());
+    assert!(!parent.join("demo-2-2").exists());
+    git(&repo, &["show-ref", "--verify", "refs/heads/demo-2-2"]);
+}
+
+fn continue_a_kept_branch(key: &str, branch: &str, options: &[&str]) {
+    let root = Root::new();
+    let (_core, parent) = start(&root, None);
+    let repo = root.temp.path().join("projects/alpha");
+    git(&repo, &["branch", branch]);
+    let refused = result(&mut cli(&root, key, options), 1);
+    let stderr = String::from_utf8(refused.stderr).unwrap();
+    let message = stderr
+        .lines()
+        .find_map(|line| line.strip_prefix("ade: branch_exists: "))
+        .unwrap_or_else(|| panic!("{stderr}"));
+    assert_eq!(
+        message,
+        format!(
+            "Branch {branch} already exists. Use --existing-branch {branch} to continue that work, or --branch NAME for a new branch."
+        )
+    );
+    assert!(!parent.join(key).exists());
+    assert!(!parent.join(format!("{key}-2")).exists());
+    let advice = message.split_once(". Use ").unwrap().1;
+    let resume: Vec<_> = advice
+        .split_once(" to continue")
+        .unwrap()
+        .0
+        .split_whitespace()
+        .collect();
+    let mut command = root.cli(Path::new(CORE), &["worktree", "create", key]);
+    command
+        .args(resume)
+        .args(["--session", "control-lead", "--json"]);
+    let created = result(&mut command, 0);
+    let worktree = &read_json(&created.stdout)["worktree"];
+    assert_eq!(worktree["task"], key);
+    assert_eq!(worktree["branch"], branch);
+    assert!(parent.join(key).join(".git").is_file());
+}
+
+#[test]
+fn a_free_folder_with_a_kept_branch_explains_how_to_resume() {
+    if !delegated("a_free_folder_with_a_kept_branch_explains_how_to_resume") {
+        return;
+    }
+    continue_a_kept_branch("demo-2", "demo-2", &[]);
+}
+
+#[test]
+fn a_free_folder_with_an_explicit_branch_explains_how_to_resume() {
+    if !delegated("a_free_folder_with_an_explicit_branch_explains_how_to_resume") {
+        return;
+    }
+    let op = Uuid::now_v7().to_string();
+    continue_a_kept_branch("demo-2", "kept", &["--branch", "kept", "--op-id", &op]);
+}
+
+fn folder_taken_while_approval_waits(decision: &str) -> String {
+    let root = Root::new();
+    let (core, parent) = start(&root, None);
+    let mut owner = core.owner();
+    let listed = owner.call("project.list", json!({}), None);
+    let project = listed["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|project| project["key"] == "alpha")
+        .unwrap()["id"]
+        .clone();
+    let mut child = root
+        .cli(
+            Path::new(CORE),
+            &[
+                "worktree",
+                "create",
+                "demo-2",
+                "--project",
+                "alpha",
+                "--base",
+                "main",
+                "--timeout",
+                "30",
+            ],
+        )
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let card = approvals::pending(&mut owner, &project);
+    assert_eq!(card["op"], "worktree.create");
+    fs::create_dir_all(parent.join("demo-2")).unwrap();
+    approvals::decision(&mut owner, &card["id"], decision);
+
+    let cards = poll(|| {
+        let reply = owner.call("control.approval.list", json!({"project_id":project}), None);
+        let cards = reply["approvals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|approval| approval["op"] == "worktree.create")
+            .count();
+        (cards > 1 || child.try_wait().unwrap().is_some()).then_some(cards)
+    });
+    if cards > 1 {
+        child.kill().unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(cards, 1, "approval card count: {stderr}");
+    assert!(!parent.join("demo-2/.git").exists());
+    assert!(!parent.join("demo-2-2").exists());
+    let exit = if decision == "approve" { 1 } else { 6 };
+    assert_eq!(output.status.code(), Some(exit), "{stderr}");
+    stderr
+}
+
+#[test]
+fn a_folder_taken_during_approval_does_not_request_another_card() {
+    if !delegated("a_folder_taken_during_approval_does_not_request_another_card") {
+        return;
+    }
+    let stderr = folder_taken_while_approval_waits("approve");
+    assert!(
+        stderr
+            .contains("Folder demo-2 was taken while the approval waited. Run the command again."),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_denied_request_stays_denied_if_the_folder_is_taken() {
+    if !delegated("a_denied_request_stays_denied_if_the_folder_is_taken") {
+        return;
+    }
+    let stderr = folder_taken_while_approval_waits("deny");
+    assert!(stderr.contains("The approval is denied"), "{stderr}");
+}

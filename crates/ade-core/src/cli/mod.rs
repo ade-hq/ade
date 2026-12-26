@@ -259,6 +259,7 @@ struct Failure {
     exit: u8,
     error: Error,
     hint: &'static str,
+    awaited_approval: bool,
 }
 
 impl Failure {
@@ -278,6 +279,7 @@ impl Failure {
                 details: JsonObject::new(),
             },
             hint,
+            awaited_approval: false,
         }
     }
 
@@ -355,7 +357,12 @@ impl Failure {
             ),
             _ => (1, "Check the reported error before trying again."),
         };
-        Self { exit, error, hint }
+        Self {
+            exit,
+            error,
+            hint,
+            awaited_approval: false,
+        }
     }
 
     fn unknown(op_id: Option<Uuid>) -> Self {
