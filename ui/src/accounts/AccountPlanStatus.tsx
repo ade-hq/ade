@@ -404,6 +404,8 @@ type PlanInput = {
   projectId: () => string | undefined;
   /** A new value asks once more; the last answer stands until then. */
   asked?: () => unknown;
+  /** The live connection, when the surrounding view follows reconnects. */
+  version?: () => unknown;
 };
 
 export function usePlanMode(input: PlanInput): () => PlanMode {
@@ -425,38 +427,46 @@ const atLimitOf = (plan: Plan): PlanAtLimit => {
 };
 
 export function usePlanRead(input: PlanInput) {
-  const [read, setRead] = createSignal<{
-    project: string;
-    mode: PlanMode;
-    atLimit?: PlanAtLimit;
-  }>();
   const { projectId } = input;
-  const scope = createMemo(
-    () => {
-      const actions = input.actions();
-      return [actions?.planAvailable() ? actions : null, projectId()] as const;
-    },
-    { equals: sameStamp },
-  );
+  const scope = createMemo(() => [input.actions(), projectId()] as const, {
+    equals: sameStamp,
+  });
+  const [read, setRead] = createSignal<{
+    scope: ReturnType<typeof scope>;
+    mode: PlanMode;
+    result?: Result<"account.plan.get">;
+    error?: CoreError;
+  }>();
+  const current = () => {
+    const last = read();
+    return last?.scope === scope() ? last : undefined;
+  };
   let active = true;
   const pacer = createPacer(LIMITS_MS, async () => {
     const asked = untrack(scope);
     const [actions, project] = asked;
-    if (!project || !actions) return;
+    if (!project || !actions?.planAvailable()) return;
+    const connection = untrack(() => input.version?.());
+    const wanted = () =>
+      active &&
+      untrack(scope) === asked &&
+      untrack(() => input.version?.()) === connection;
     try {
       const saved = await actions.getPlan(project);
-      if (!active || untrack(scope) !== asked) return;
+      if (!wanted()) return;
       setRead({
-        project,
+        scope: asked,
         mode: saved.mode === "managed" ? "managed" : "none",
-        atLimit:
-          saved.plan && saved.mode === "managed"
-            ? atLimitOf(saved.plan)
-            : undefined,
+        result: saved,
       });
     } catch (error) {
-      if (active && untrack(scope) === asked && !notConnected(error))
-        setRead({ project, mode: "unknown" });
+      if (wanted() && !notConnected(error))
+        setRead({
+          scope: asked,
+          mode: "unknown",
+          result: untrack(current)?.result,
+          error: error instanceof CoreError ? error : undefined,
+        });
     }
   });
   const inputs = createMemo(
@@ -467,6 +477,7 @@ export function usePlanRead(input: PlanInput) {
         current,
         project && actions?.projectRevision(project),
         input.asked?.(),
+        input.version?.(),
       ] as const;
     },
     { equals: sameStamp },
@@ -480,15 +491,18 @@ export function usePlanRead(input: PlanInput) {
     pacer.stop();
   });
   const mode = (): PlanMode => {
-    const project = projectId();
-    if (!project || !input.actions()?.planAvailable()) return "none";
-    const last = read();
-    return last?.project === project ? last.mode : "loading";
+    if (!projectId() || !input.actions()?.planAvailable()) return "none";
+    return current()?.mode ?? "loading";
   };
   return {
     mode,
+    result: () => current()?.result,
+    error: () => current()?.error,
     /** Unknown while the plan is not read. */
-    atLimit: () => (mode() === "managed" ? read()?.atLimit : undefined),
+    atLimit: () => {
+      const plan = current()?.result?.plan;
+      return mode() === "managed" && plan ? atLimitOf(plan) : undefined;
+    },
   };
 }
 
