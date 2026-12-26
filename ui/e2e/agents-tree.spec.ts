@@ -423,7 +423,7 @@ test(
     await fold(page).click();
     const side = (member: Member, edge: "left" | "right") =>
       row(page, member)
-        .locator(".agent-row-state")
+        .locator(".agent-state")
         .evaluate((each, edge) => each.getBoundingClientRect()[edge], edge);
     const apart = async (edge: "left" | "right") =>
       Math.abs((await side(lead, edge)) - (await side(nested, edge)));
