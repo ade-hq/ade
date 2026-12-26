@@ -300,7 +300,7 @@ async fn all_accounts_are_the_subscriptions_connected_now() {
         assert_eq!(ids(store.project_accounts(&project).unwrap().allowed), read);
         read
     };
-    assert_eq!(listed(), [first.id.clone()]);
+    assert_eq!(listed(), std::slice::from_ref(&first.id));
     let later = unchecked(&core, &mut owner, "later").await;
     assert_eq!(listed(), [first.id.clone(), later.id.clone()]);
 
