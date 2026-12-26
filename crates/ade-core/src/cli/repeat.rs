@@ -1,6 +1,7 @@
 //! A return that did not say what it left out is refused (strictness.md 6). The agent gets its own
 //! command back in both forms, quoted for the shell it will run in, or one sentence when that shell
-//! would not give back exactly the same arguments.
+//! would not give back exactly the same arguments. A command that waits for the owner is quoted the
+//! same way, for the letter that reaches its role (control.md 5.2).
 
 use std::ffi::OsString;
 
@@ -10,6 +11,8 @@ use super::Failure;
 
 const ALL_DONE: &str = "--all-done";
 const NOT_DONE: &str = "--not-done";
+/// The most of a command that a letter quotes.
+const QUOTED_MAX: usize = 2_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Dialect {
@@ -116,6 +119,48 @@ fn shells() -> &'static [Dialect] {
     }
 }
 
+/// This run's command, a line for each shell it may be run in. A cut one ends in `…`. None: a
+/// shell here would not give it back as it is, or it holds a secret of the environment.
+pub(super) fn again(raw: &[OsString]) -> Option<String> {
+    let secrets = std::env::vars_os().filter_map(|(name, value)| {
+        let name = name.into_string().ok()?.to_ascii_uppercase();
+        ["TOKEN", "SECRET", "KEY", "PASSWORD"]
+            .iter()
+            .any(|word| name.contains(word))
+            .then(|| value.into_string().ok())?
+    });
+    again_in(shells(), raw, &secrets.collect::<Vec<_>>())
+}
+
+fn again_in(shells: &[Dialect], raw: &[OsString], secrets: &[String]) -> Option<String> {
+    let args = raw
+        .iter()
+        .map(|arg| arg.to_str())
+        .collect::<Option<Vec<_>>>()?;
+    // A shell wrote the value of a variable into the argument, and no letter repeats it.
+    let holds = |secret: &String| secret.len() >= 8 && args.iter().any(|arg| arg.contains(secret));
+    if secrets.iter().any(holds) {
+        return None;
+    }
+    let lines = shells
+        .iter()
+        .map(|shell| {
+            let line = command(*shell, &args, "")?.trim_end().to_owned();
+            Some(if shells.len() > 1 {
+                format!("{}: {line}", shell.name())
+            } else {
+                line
+            })
+        })
+        .collect::<Option<Vec<_>>>()?
+        .join("\n");
+    Some(if lines.chars().count() <= QUOTED_MAX {
+        lines
+    } else {
+        lines.chars().take(QUOTED_MAX - 1).chain(['…']).collect()
+    })
+}
+
 /// Says how to answer when `raw`, the arguments of this run, had no answer.
 pub(super) fn offer(failure: &mut Failure, raw: &[OsString]) {
     offer_in(shells(), failure, raw);
@@ -183,7 +228,7 @@ mod tests {
 
     use serde_json::json;
 
-    use super::{Dialect, command, lines, offer_in};
+    use super::{Dialect, QUOTED_MAX, again_in, command, lines, offer_in};
     use crate::cli::Failure;
 
     const EVERY: [Dialect; 3] = [Dialect::Posix, Dialect::Cmd, Dialect::PowerShell];
@@ -302,6 +347,23 @@ mod tests {
             assert!(lines(&failure.error.details).is_empty(), "{pointer}");
             assert_eq!(failure.error.message, "Refused");
         }
+    }
+
+    #[test]
+    fn a_waiting_command_is_quoted_whole_or_marked_as_cut_and_never_with_a_secret() {
+        let posix = [Dialect::Posix];
+        let asked = raw(&["agent", "start", "lead", "--brief", "my brief.md"]);
+        assert_eq!(
+            again_in(&posix, &asked, &[]).as_deref(),
+            Some("ade agent start lead --brief 'my brief.md'")
+        );
+        let long = "x".repeat(QUOTED_MAX);
+        let cut = again_in(&posix, &raw(&["task", "dispatch", "--note", &long]), &[]).unwrap();
+        assert_eq!(cut.chars().count(), QUOTED_MAX);
+        assert!(cut.ends_with('…'));
+        let secrets = ["a-secret-value".to_owned()];
+        let held = raw(&["strictness", "set", "--words", "use a-secret-value"]);
+        assert_eq!(again_in(&posix, &held, &secrets), None);
     }
 
     #[test]

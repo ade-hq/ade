@@ -3,6 +3,22 @@ use rusqlite::OptionalExtension;
 use super::*;
 
 impl Store {
+    /// The pending stop of a hand-in that the core kept itself, at the moment it carries it out.
+    /// No report proves its end, so it has no observation.
+    pub(crate) fn put_return_stop(
+        &self,
+        terminal: &str,
+        generation: u64,
+        owner_input: u64,
+    ) -> Result<(), StoreError> {
+        self.connection.execute(
+            "INSERT INTO task_return_stops (terminal_id, generation, owner_input, observation)
+             VALUES (?1, ?2, ?3, 0)",
+            rusqlite::params![terminal, integer(generation)?, integer(owner_input)?],
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn return_stop(
         &self,
         terminal: &str,

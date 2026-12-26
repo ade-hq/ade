@@ -1,12 +1,14 @@
 // The project page's header: icon, name with its state, where it lives, and
-// its default branch.
+// the branch its folder is on.
 import type { JSX } from "@solidjs/web";
 import { Show, onSettled } from "solid-js";
 import {
   isActiveProject,
+  noBranchWords,
   ProjectIcon,
   ProjectStateLine,
   projectStateText,
+  useFolderHead,
   usePaused,
   useRunning,
 } from "../components/ProjectsRail";
@@ -66,7 +68,15 @@ export function ProjectHeader(props: {
   const short = createMedia(SHORT_TERMINALS);
   const compact = () => props.terminals && short();
   const running = useRunning();
-  const branch = () => text.header.defaultBranch(props.project.default_branch);
+  const folderOf = useFolderHead();
+  const branch = () => {
+    // «Папка не найдена» beside it says it already.
+    if (props.project.state === "missing") return "";
+    const head = folderOf(props.project);
+    return head.kind === "branch"
+      ? text.folder.branch(head.name)
+      : noBranchWords(head);
+  };
   // The line drops whole parts that do not fit; the tooltip has all of it.
   // ADE-73: the path is in the tooltips only, as on the project cards.
   const subtitle = () =>
@@ -74,7 +84,9 @@ export function ProjectHeader(props: {
       props.project.path,
       projectStateText(props.project, running(props.project)),
       branch(),
-    ].join(" · ");
+    ]
+      .filter(Boolean)
+      .join(" · ");
   let head: HTMLDivElement | undefined;
   onSettled(() => {
     if (head) measureSticky(head, "--project-head-block-size");
@@ -93,12 +105,14 @@ export function ProjectHeader(props: {
         <span class="project-head-part">
           <ProjectStateLine project={props.project} />
         </span>
-        <span class="project-head-part" translate="no">
-          <span class="project-head-sep" aria-hidden="true">
-            ·
-          </span>{" "}
-          {branch()}
-        </span>
+        <Show when={branch()}>
+          <span class="project-head-part" translate="no">
+            <span class="project-head-sep" aria-hidden="true">
+              ·
+            </span>{" "}
+            {branch()}
+          </span>
+        </Show>
       </p>
       <Show when={props.editorFolder}>
         {(folder) => (

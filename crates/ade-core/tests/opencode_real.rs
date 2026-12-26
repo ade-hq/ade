@@ -1837,6 +1837,15 @@ fn a_turn_uses_the_chosen_model_and_the_owners_tools_and_is_counted_once() {
         .link
         .read("account.read_limits", limits_args(&bench.account));
     assert_eq!(limits["reading"], Value::Null, "{limits}");
+    // The server did answer, and with nothing to report: not a failed read.
+    let shown = bench.link.read("usage.limits", json!({}));
+    let mut rows = shown["accounts"].as_array().unwrap().iter();
+    let row = rows.find(|row| row["account_id"] == bench.account);
+    assert_eq!(
+        row.unwrap()["reading"],
+        json!({"state":"none", "why":"opencode_no_windows"}),
+        "{shown}"
+    );
 
     let port = bench.port(&project);
     bench.stop(&project);
@@ -3131,16 +3140,18 @@ fn a_dead_move_target_leaves_the_source_and_resume_keeps_its_server_session() {
             bench.state(project) == "running"
         });
         assert!(begun, "{message} began no turn: {}", bench.picture());
+        let at = Instant::now();
         bench.until_within(
             SILENT_SERVER_SAID,
             "the tab says that the server did not answer",
             |bench| bench.tab(project)["agent"]["last_error"] == "local_server_retry",
         );
         assert_eq!(bench.state(project), "running");
+        at
     };
-    let typed = Instant::now();
-    waits(&mut bench, &project, "Answer AMBER");
-    thread::sleep(CLIENT_GIVES_UP.saturating_sub(typed.elapsed()));
+    // Counted from the turn's begin: a try that began none does not shorten the hold.
+    let since = waits(&mut bench, &project, "Answer AMBER");
+    thread::sleep(CLIENT_GIVES_UP.saturating_sub(since.elapsed()));
     assert_eq!(bench.state(&project), "running");
     assert_eq!(bench.tab(&project)["generation"], after_resume);
     assert_eq!(bench.sent().len(), 2, "nothing is sent anywhere else");
@@ -3279,7 +3290,10 @@ fn an_accountless_role_gets_its_answer_from_the_chosen_server_and_model() {
 #[test]
 #[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
 fn a_role_on_the_persons_own_server_runs_ade_and_is_answered_as_itself() {
-    let command = "ade --json context > context.json 2> context.err; echo $? > context.exit";
+    // Once as the role, then the same command with its variables taken away.
+    let command = "ade --json context > context.json 2> context.err; echo $? > context.exit; \
+                   env -u ADE_CONTROL_FILE -u ADE_ROLE_ID ade --json context \
+                   > bare.json 2> bare.err; echo $? > bare.exit";
     let mut bench = Bench::without_account(
         vec![
             calls("CONTEXT", "shell", json!({"command": command}), FEW),
@@ -3319,6 +3333,39 @@ fn a_role_on_the_persons_own_server_runs_ade_and_is_answered_as_itself() {
     assert_eq!(seen["role"]["key"], "worker", "{seen}");
     assert_eq!(seen["role"]["local"]["model"], "chosen", "{seen}");
     assert_eq!(seen["project"]["id"], project.id, "{seen}");
+
+    // A worker's right and no more: nothing of the owner's and nothing of a lead's.
+    let operations = seen["operations"].as_array().unwrap();
+    let may = |op: &str| operations.iter().any(|listed| listed["op"] == op);
+    for op in ["control.context", "role.list", "task.list", "mail.send"] {
+        assert!(may(op), "a worker has {op}: {seen}");
+    }
+    for op in [
+        "project.list",
+        "control.session.open",
+        "agent.start",
+        "agent.stop",
+        "agent.relaunch",
+        "worktree.create",
+        "task.create",
+        "merge.approve",
+    ] {
+        assert!(!may(op), "a worker has no {op}: {seen}");
+    }
+
+    // The shell is the role's by its process too: without its file it is not taken for the owner.
+    let refusal = read("bare.err");
+    assert_ne!(
+        read("bare.exit").trim(),
+        "0",
+        "answered without the role's file: {}",
+        read("bare.json")
+    );
+    let error = refusal
+        .lines()
+        .find_map(|line| serde_json::from_str::<Value>(line).ok())
+        .unwrap_or_else(|| panic!("no error object: {refusal}"));
+    assert_eq!(error["details"]["reason"], "capability_required", "{error}");
 }
 
 #[test]

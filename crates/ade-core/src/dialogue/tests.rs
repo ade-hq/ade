@@ -1213,3 +1213,113 @@ fn a_command_row_reads_as_the_person_typed_it() {
     let items = claude_row(json!(beside), None);
     assert_eq!(text_of(&items[0]), beside);
 }
+
+/// A row the person sent, read as `dialogue.read` reads it: its words, where the pastes stand in
+/// them, and whether they were cut.
+fn pasted_row(said: &str) -> (String, Vec<(u32, u32)>, bool) {
+    let row = json!({"type": "user", "origin": {"kind": "human"},
+        "message": {"role": "user", "content": said}});
+    let options = super::ReadOptions {
+        unwrap_pastes: true,
+        ..Default::default()
+    };
+    let items = Claude.decode_with(row.to_string().as_bytes(), 0, options);
+    let [
+        DialogueItem::Message {
+            text,
+            pastes,
+            truncated,
+            ..
+        },
+    ] = items.as_slice()
+    else {
+        panic!("one message of {said:?}: {items:?}");
+    };
+    let places = pastes.iter().map(|paste| (paste.start, paste.end));
+    (text.clone(), places.collect(), *truncated)
+}
+
+fn wrapped(id: &str, paste: &str) -> String {
+    format!("<pasted_content id=\"{id}\">\n{paste}\n</pasted_content id=\"{id}\">")
+}
+
+#[test]
+fn a_paste_is_read_without_its_wrapper() {
+    let alone = format!("\n\n{}\n", wrapped("0a1f", "one\ntwo"));
+    assert_eq!(
+        pasted_row(&alone),
+        ("one\ntwo".to_owned(), vec![(0, 7)], false)
+    );
+    let first = wrapped("0a1f", "x");
+    assert_eq!(pasted_row(&first), ("x".to_owned(), vec![(0, 1)], false));
+    let around = format!("See this: \n\n{}\n\nWhy?", wrapped("0a1f", "log line"));
+    assert_eq!(
+        pasted_row(&around),
+        (
+            "See this: \nlog line\nWhy?".to_owned(),
+            vec![(11, 19)],
+            false
+        )
+    );
+    // Two pastes of one message share their id.
+    let two = format!(
+        "\n\n{}\n\n\n{}\n",
+        wrapped("77ee", "first"),
+        wrapped("77ee", "second")
+    );
+    assert_eq!(
+        pasted_row(&two),
+        ("first\nsecond".to_owned(), vec![(0, 5), (6, 12)], false)
+    );
+    // A tag of another kind is part of what was pasted, as are the paste's own line breaks.
+    let inside = "\n<task-notification>\n<status>completed</status>\n</task-notification>\n";
+    let (words, places, _) = pasted_row(&wrapped("0a1f", inside));
+    assert_eq!((words.as_str(), places.len()), (inside, 1));
+    // The places count in UTF-16 units, as the interface does.
+    let wide = format!("𝄞 ноты\n\n{}", wrapped("beef", "да"));
+    assert_eq!(
+        pasted_row(&wide),
+        ("𝄞 ноты\nда".to_owned(), vec![(8, 10)], false)
+    );
+}
+
+#[test]
+fn a_wrapper_in_doubt_stays_as_written() {
+    let whole = wrapped("0a1f", "x");
+    for said in [
+        // No blank line before it.
+        format!("words {whole}"),
+        format!("words\n{whole}"),
+        // Another id closes it.
+        "\n\n<pasted_content id=\"0a1f\">\nx\n</pasted_content id=\"0a20\">\n".to_owned(),
+        // An attribute that was never seen.
+        "\n\n<pasted_content id=\"0a1f\" path=\"/p\">\nx\n</pasted_content id=\"0a1f\">\n"
+            .to_owned(),
+        // Unclosed.
+        "\n\n<pasted_content id=\"0a1f\">\nx".to_owned(),
+        // Not the client's id.
+        format!("\n\n{}", wrapped("0A1F", "x")),
+        format!("\n\n{}", wrapped("0a1f2", "x")),
+        // Words run on from the closing tag.
+        format!("\n\n{whole} tail"),
+        // Nothing was pasted.
+        format!("\n\n{}", wrapped("0a1f", " ")),
+        // One whole wrapper beside one that is not: all of it stays.
+        format!("\n\n{whole}\n\n<pasted_content id=\"0a1f\">\ny"),
+    ] {
+        assert_eq!(pasted_row(&said), (said.clone(), Vec::new(), false));
+    }
+}
+
+#[test]
+fn a_cut_inside_a_paste_ends_its_place_with_the_text() {
+    let long = "ж".repeat(9_000);
+    let said = format!(
+        "Read\n\n{}\n\n\n{}\n",
+        wrapped("0a1f", &long),
+        wrapped("0a1f", "past the cut")
+    );
+    let (words, places, truncated) = pasted_row(&said);
+    assert_eq!(words, format!("Read\n{}", "ж".repeat(7_995)));
+    assert_eq!((places, truncated), (vec![(5, 8_000)], true));
+}

@@ -2439,7 +2439,7 @@ export const en = {
   page: {
     back: "All projects",
     defaultBranch: (branch: string | null) =>
-      branch ? `default branch ${branch}` : "no default branch",
+      branch ? `main branch ${branch}` : "no main branch",
     pm: {
       title: "PM",
       qualifier: "(agent)",
@@ -4546,7 +4546,6 @@ export const en = {
         `${worktrees} · ${terminals}`,
       noTerminals: "no running terminals",
       tooltip: (name: string, path: string) => `${name}\n${path}`,
-      noBranch: "no branch",
       noAgent: "no agent running",
       firstMessage: "waiting for the first message",
       /** The turn is over, and work of the agent's own goes on (tasks.md 9.2). */
@@ -4587,13 +4586,20 @@ export const en = {
       paused: "Paused",
       away: "No connection",
     },
+    /** What a project's main folder is on (ADE-851). */
+    folder: {
+      branch: (name: string) => `branch ${name}`,
+      detached: (commit: string | null) =>
+        commit ? `detached commit ${commit}` : "detached commit",
+      commit: (commit: string) => `commit ${commit}`,
+      unread: "branch not read",
+      gone: "folder gone",
+    },
     header: {
       openIde: "Open in IDE",
       details: "About the project",
       run: "Start",
       more: "More actions",
-      defaultBranch: (branch: string | null) =>
-        branch ? `branch ${branch}` : "no branch set",
     },
     tabs: {
       label: "Project tabs",
@@ -4907,7 +4913,7 @@ export const en = {
     code: {
       title: "Project code",
       path: "Folder",
-      branch: "Default branch",
+      branch: "Main branch",
       worktrees: "Worktrees beside the project",
       later: "File browsing and changes are coming later.",
     },
@@ -4929,7 +4935,7 @@ export const en = {
       name: "Project name",
       key: "Folder key",
       path: "Folder",
-      branch: "Default branch",
+      branch: "Main branch",
       overview: "Overview",
       showDeploy: "Show Deploy on the overview",
       showDeployHint:
@@ -5288,6 +5294,8 @@ export const en = {
     fitContext: (tokens: string) => `Launch estimate at ${tokens} tokens`,
     fitEstimate:
       "Hardware estimates assume one request. Actual fit depends on the engine and its settings.",
+    fitOrder: "Models that fit this computer come first.",
+    recommended: "Recommended for this computer",
     oneGpu: (memory: string) => `Needs 1 GPU with ${memory}`,
     severalGpus: (cards: number, memory: string) =>
       `Needs ${cards} GPUs with ${memory} each`,
@@ -5604,6 +5612,7 @@ export const en = {
         qwen_console_loading: "Qwen window loading",
         qwen_console_sign_in: "Sign in to Qwen",
         qwen_console_unavailable: "Could not read the Qwen limit",
+        opencode_no_windows: "OpenCode reports no limits for this account.",
       } satisfies Record<Common_UsageNoneWhy, string>,
       home: {
         missing: "The account folder is missing: limits are not read",
@@ -5619,6 +5628,12 @@ export const en = {
         `Checked ${at(time)} through agy usage: no limits received`,
       agyDetail:
         "the client is missing or outdated, the account folder is not suitable, the run failed, or the report is incomplete; adehq does not tell these apart",
+      openCode: {
+        waiting: "Limits appear after an agent starts",
+        noWindowsDetail:
+          "That happens when it is paid from a balance, the model is free, or the sign-in is with another provider.",
+        unread: "Could not read OpenCode's limits",
+      },
       incomplete: "Not all limits were read",
       classes: { five_hour: "5h", week: "Week" },
       /** The model groups Antigravity limits together, by its own names. */
@@ -6910,12 +6925,21 @@ export const en = {
     signInLeft: "One step left: sign in.",
     checkSignIn: "Check sign-in",
     /** ADE-749: the check came back with the time of the one before. */
-    noNewAnswer:
-      "Claude Code has not given a new answer yet. Check again in a minute.",
+    noNewAnswer: (client: string) =>
+      `${client} has not given a new answer yet. Check again in a minute.`,
+    checkClientMissing: (client: string) =>
+      `${client} was not found on this computer.`,
     openingSignIn: "Opening the sign-in terminal",
     checkingSignIn: "Checking sign-in",
     signInOnHost: "Sign-in runs on the computer where adehq is running.",
     signInTerminal: (label: string) => `Sign-in terminal: ${label}`,
+    signInResult: {
+      confirmed: "Signed in. You can start agents.",
+      incomplete: "Sign-in incomplete",
+      previous: "Sign-in incomplete. The previous sign-in is still active.",
+      active: "Sign-in incomplete. This account has an active sign-in.",
+      retry: "Sign in again",
+    },
     finishSignIn: "Finish signing in in your browser.",
     found: {
       title: "Folders found",
@@ -7621,6 +7645,14 @@ export const en = {
         `Approves this request and consents to spending past the plan for “${account}” in this project, so later starts with this account do not ask. You can take the consent back in the project's settings.`,
       approved: (what: string) => `Approved: ${what}.`,
       denied: (what: string) => `Denied: ${what}.`,
+      letter: {
+        woken: "Allowed. The agent got the letter and will repeat the command.",
+        stopped:
+          "Allowed. The agent is not running now and will repeat the command after it starts.",
+        unwoken:
+          "Allowed. Write to the agent to go on: it does not notice the letter by itself.",
+        later: "Allowed. The agent reads the letter when it goes on working.",
+      },
       allowed: (what: string, account: string) =>
         `Approved: ${what}. Spending past the plan for “${account}” is allowed in the project.`,
       gone: "The request was already decided or has expired.",

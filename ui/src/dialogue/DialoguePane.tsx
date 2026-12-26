@@ -28,6 +28,7 @@ import { createPhone } from "../team/TaskParts";
 import { createDialogue } from "./reader";
 import {
   noticeRows,
+  pasteParts,
   type Block,
   type MessageBlock,
   type NoticeRow,
@@ -584,7 +585,26 @@ function BlockView(props: { block: Block; phone: boolean; row?: NoticeRow }) {
             </header>
             <Show
               when={message().role === "assistant"}
-              fallback={<p>{message().text}</p>}
+              fallback={
+                <Show
+                  when={message().pastes}
+                  fallback={<p>{message().text}</p>}
+                >
+                  {(pastes) => (
+                    <For each={pasteParts(message().text, pastes())}>
+                      {(part) =>
+                        part.pasted ? (
+                          <blockquote class="dialogue-paste">
+                            {part.text}
+                          </blockquote>
+                        ) : (
+                          <p>{part.text}</p>
+                        )
+                      }
+                    </For>
+                  )}
+                </Show>
+              }
             >
               <Markdown
                 body={message().text}

@@ -4595,7 +4595,6 @@ export const ru: typeof en = {
         `${worktrees} · ${terminals}`,
       noTerminals: "терминалы не запущены",
       tooltip: (name: string, path: string) => `${name}\n${path}`,
-      noBranch: "без ветки",
       noAgent: "агент не запущен",
       firstMessage: "ждёт первого сообщения",
       /** The turn is over, and work of the agent's own goes on (tasks.md 9.2). */
@@ -4636,13 +4635,21 @@ export const ru: typeof en = {
       paused: "На паузе",
       away: "Нет связи",
     },
+    /** What a project's main folder is on (ADE-851). */
+    folder: {
+      branch: (name: string) => `ветка ${name}`,
+      detached: (commit: string | null) =>
+        commit ? `отдельный коммит ${commit}` : "отдельный коммит",
+      /** On a project's card, where «отдельный коммит» takes two lines. */
+      commit: (commit: string) => `коммит ${commit}`,
+      unread: "ветка не прочитана",
+      gone: "папки нет",
+    },
     header: {
       openIde: "Открыть в IDE",
       details: "О проекте",
       run: "Запустить",
       more: "Ещё действия",
-      defaultBranch: (branch: string | null) =>
-        branch ? `ветка ${branch}` : "ветка не определена",
     },
     tabs: {
       label: "Разделы проекта",
@@ -5339,6 +5346,9 @@ export const ru: typeof en = {
     fitContext: (tokens: string) => `Оценка запуска при ${tokens} токенах`,
     fitEstimate:
       "Оценки рассчитаны на один запрос. Фактический расход памяти зависит от движка и настроек.",
+    fitOrder:
+      "Первыми идут модели, которые помещаются в память этого компьютера.",
+    recommended: "Рекомендуем для этого компьютера",
     oneGpu: (memory: string) => `Нужна 1 видеокарта с ${memory}`,
     severalGpus: (cards: number, memory: string) =>
       `Нужны ${counted(cards, {
@@ -5662,6 +5672,7 @@ export const ru: typeof en = {
         qwen_console_loading: "Загружается окно Qwen",
         qwen_console_sign_in: "Войдите в Qwen",
         qwen_console_unavailable: "Лимит Qwen не прочитан",
+        opencode_no_windows: "OpenCode не сообщает лимиты этого аккаунта.",
       } satisfies Record<Common_UsageNoneWhy, string>,
       home: {
         missing: "Папки аккаунта нет: лимиты не читаются",
@@ -5676,6 +5687,12 @@ export const ru: typeof en = {
         `Проверка ${moment(time)} через agy usage: лимиты не получены`,
       agyDetail:
         "клиент не найден или устарел, папка аккаунта не подходит, запуск не удался или отчёт неполный; adehq не различает эти случаи",
+      openCode: {
+        waiting: "Лимиты появятся после запуска агента",
+        noWindowsDetail:
+          "Так бывает, если оплата идёт с баланса, модель бесплатная или вход выполнен у другого провайдера.",
+        unread: "Не удалось прочитать лимиты OpenCode",
+      },
       incomplete: "Прочитаны не все лимиты",
       classes: { five_hour: "5 ч", week: "Неделя" },
       /** The model groups Antigravity limits together, by its own names. */
@@ -6962,12 +6979,21 @@ export const ru: typeof en = {
     signInLeft: "Остался вход в аккаунт.",
     checkSignIn: "Проверить вход",
     /** ADE-749: the check came back with the time of the one before. */
-    noNewAnswer:
-      "Claude Code пока не дал нового ответа. Проверьте ещё раз через минуту.",
+    noNewAnswer: (client: string) =>
+      `${client} пока не дал нового ответа. Проверьте ещё раз через минуту.`,
+    checkClientMissing: (client: string) =>
+      `${client} не найден на этом компьютере.`,
     openingSignIn: "Открываем терминал для входа",
     checkingSignIn: "Проверяем вход",
     signInOnHost: "Вход выполняется на компьютере, где работает adehq.",
     signInTerminal: (label: string) => `Терминал входа: ${label}`,
+    signInResult: {
+      confirmed: "Вход выполнен, можно запускать агентов.",
+      incomplete: "Вход не завершён",
+      previous: "Вход не завершён. Прежний вход остался.",
+      active: "Вход не завершён. В аккаунте есть действующий вход.",
+      retry: "Войти ещё раз",
+    },
     finishSignIn: "Завершите вход в браузере.",
     found: {
       title: "Найденные папки",
@@ -7666,6 +7692,15 @@ export const ru: typeof en = {
         `Разрешит этот запрос и согласится на траты сверх плана для «${account}» в этом проекте: следующие запуски с этим аккаунтом не спросят. Согласие можно отозвать в настройках проекта.`,
       approved: (what: string) => `Разрешено: ${what}.`,
       denied: (what: string) => `Отклонено: ${what}.`,
+      // The yes to an agent whose command had ended (control.md 5.2).
+      letter: {
+        woken: "Разрешено. Агент получил письмо и повторит команду.",
+        stopped:
+          "Разрешено. Агент сейчас не запущен, повторит команду после запуска.",
+        unwoken:
+          "Разрешено. Напишите агенту, чтобы он продолжил: сам он письмо не заметит.",
+        later: "Разрешено. Агент прочитает письмо, когда продолжит работу.",
+      },
       allowed: (what: string, account: string) =>
         `Разрешено: ${what}. Траты сверх плана для «${account}» в проекте разрешены.`,
       gone: "Запрос уже решён или истёк.",

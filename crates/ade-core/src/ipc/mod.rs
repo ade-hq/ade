@@ -1191,6 +1191,7 @@ pub(crate) async fn connection(
     // Detaching terminal streams also shares the renderer and store locks.
     let _ = tokio::task::spawn_blocking(move || {
         service.pty.disconnect(&service, id);
+        service.approvals.gone(&service, id);
         if lan {
             service.lan.disconnected(&service, id);
         }

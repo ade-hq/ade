@@ -1311,9 +1311,13 @@ for (const { name, program, variable, command } of signInClients) {
       data: { home, change: "complete-sign-in" },
     });
     expect(callback.ok()).toBe(true);
-    await expect(tab.locator(".terminal-status")).toHaveText(
-      "Сессия завершена",
-    );
+    await expect(tab).toHaveCount(0);
+    const result = item.getByText("Вход выполнен, можно запускать агентов.", {
+      exact: true,
+    });
+    await expect(result).toBeVisible();
+    await expect(result).toHaveAttribute("role", "status");
+    await expect(item).toBeFocused();
     await expect(
       item.getByText("Вход выполнен", { exact: true }),
     ).toBeVisible();
@@ -1330,25 +1334,31 @@ for (const { name, program, variable, command } of signInClients) {
     await expect(
       item.getByText("Вход не выполнен", { exact: true }),
     ).toBeVisible();
+    const check = item.getByRole("button", {
+      name: "Проверить вход",
+      exact: true,
+    });
+    const missing = item.getByText(`${name} не найден на этом компьютере.`, {
+      exact: true,
+    });
     await accountMenu(item).click();
-    await item
-      .getByRole("button", { name: "Проверить вход", exact: true })
-      .click();
-    if (program === "claude") {
-      await expect(
-        item.getByText(
-          "Claude Code пока не дал нового ответа. Проверьте ещё раз через минуту.",
-          { exact: true },
-        ),
-      ).toBeVisible();
-      await expect(
-        item.getByText("Вход не выполнен", { exact: true }),
-      ).toBeVisible();
-    } else {
-      await expect(
-        item.getByText("Вход не проверен", { exact: true }),
-      ).toBeVisible();
-    }
+    await check.click();
+    await expect(missing).toBeVisible();
+    await expect(
+      item.getByText("Вход не выполнен", { exact: true }),
+    ).toBeVisible();
+
+    await setClient(request, program, true);
+    const callback = await request.post("/_phone-e2e/accounts/change", {
+      data: { home, change: "complete-sign-in" },
+    });
+    expect(callback.ok()).toBe(true);
+    await accountMenu(item).click();
+    await check.click();
+    await expect(
+      item.getByText("Вход выполнен", { exact: true }),
+    ).toBeVisible();
+    await expect(missing).toHaveCount(0);
   });
 }
 

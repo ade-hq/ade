@@ -15,6 +15,7 @@ import {
   priceShort,
   priceText,
   rateTexts,
+  readingText,
   rowWindow,
   shareText,
   sharedStarts,
@@ -486,4 +487,63 @@ test("coverage counts launches without usage and explains the supported ones", (
       clients: [client("codex", "not_built", 2, 0)],
     }).causes,
   ).toBe(false);
+});
+
+describe("an OpenCode account without windows", () => {
+  const none = (why: Extract<Reading, { state: "none" }>["why"]): Reading => ({
+    state: "none",
+    why,
+  });
+  const empty: Reading = {
+    state: "empty",
+    source: "open_code2_console",
+    read_at: at,
+  };
+
+  test("says which of its states it is in", () => {
+    expect(readingText(none("no_reading"), "open_code2")).toEqual({
+      text: limits.openCode.waiting,
+      detail: null,
+    });
+    expect(readingText(none("opencode_no_windows"), "open_code2")).toEqual({
+      text: limits.why.opencode_no_windows,
+      detail: limits.openCode.noWindowsDetail,
+    });
+    expect(readingText(empty, "open_code2")).toEqual({
+      text: limits.openCode.unread,
+      detail: null,
+    });
+    const ru = catalogs.ru.usage.limits;
+    expect([
+      ru.openCode.waiting,
+      ru.why.opencode_no_windows,
+      ru.openCode.noWindowsDetail,
+      ru.openCode.unread,
+    ]).toEqual([
+      "Лимиты появятся после запуска агента",
+      "OpenCode не сообщает лимиты этого аккаунта.",
+      "Так бывает, если оплата идёт с баланса, модель бесплатная или вход выполнен у другого провайдера.",
+      "Не удалось прочитать лимиты OpenCode",
+    ]);
+    const en = catalogs.en.usage.limits;
+    expect([
+      en.openCode.waiting,
+      en.why.opencode_no_windows,
+      en.openCode.noWindowsDetail,
+      en.openCode.unread,
+    ]).toEqual([
+      "Limits appear after an agent starts",
+      "OpenCode reports no limits for this account.",
+      "That happens when it is paid from a balance, the model is free, or the sign-in is with another provider.",
+      "Could not read OpenCode's limits",
+    ]);
+  });
+
+  test("another program's account just signed in keeps its own words", () => {
+    for (const client of ["claude_code", "codex", "antigravity"] as const)
+      expect(readingText(none("no_reading"), client), client).toEqual({
+        text: limits.why.no_reading,
+        detail: null,
+      });
+  });
 });

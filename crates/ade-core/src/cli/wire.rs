@@ -29,6 +29,8 @@ pub(super) struct Client<'a> {
     wire: Local,
     pub welcome: Welcome,
     pub approval_timeout: Duration,
+    /// This command as a shell reads it back, which a wait for the owner hands to the core.
+    pub command: Option<String>,
     ahead: Option<Ahead>,
     id: u32,
 }
@@ -125,6 +127,7 @@ impl<'a> Client<'a> {
             wire,
             welcome,
             approval_timeout: Duration::from_secs(540),
+            command: None,
             ahead: None,
             id: 0,
         })
@@ -179,6 +182,7 @@ impl<'a> Client<'a> {
         };
         connected.approval_timeout = self.approval_timeout;
         connected.ahead = self.ahead;
+        connected.command.clone_from(&self.command);
         *self = connected;
         Ok(true)
     }

@@ -97,10 +97,21 @@ pub(super) fn sign_in(
     timeout: Duration,
     at: i64,
 ) -> Option<AccountSignIn> {
-    sign_in_at(platform, row, row.canonical.as_path(), timeout, at)
+    status_at(platform, row, row.canonical.as_path(), timeout, at)
 }
 
+/// A move needs a definite sign-in or sign-out to go by.
 pub(super) fn sign_in_at(
+    platform: &Platform,
+    row: &AccountRecord,
+    cwd: &Path,
+    timeout: Duration,
+    at: i64,
+) -> Option<AccountSignIn> {
+    status_at(platform, row, cwd, timeout, at).filter(|answer| answer.state != SignInState::Unknown)
+}
+
+fn status_at(
     platform: &Platform,
     row: &AccountRecord,
     cwd: &Path,
@@ -111,7 +122,15 @@ pub(super) fn sign_in_at(
         serde_json::from_value(probe(platform, row, cwd, timeout, ACCOUNT_READ)?).ok()?;
     let checked_at = Some(timestamp(at));
     if status.account.is_null() {
-        return status.requires_openai_auth.then_some(AccountSignIn {
+        // Another provider can work without an OpenAI account. This is an answer even
+        // though it supplies no identity, and the previous account's reading must go.
+        if !status.requires_openai_auth {
+            return Some(AccountSignIn {
+                checked_at,
+                ..AccountSignIn::default()
+            });
+        }
+        return Some(AccountSignIn {
             state: SignInState::SignedOut,
             source: SignInSource::VendorStatus,
             checked_at,

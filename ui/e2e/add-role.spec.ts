@@ -98,7 +98,29 @@ function bridge(
 ) {
   const { project, terminals, accounts, epoch, at } = setup;
   const roles = setup.role ? [setup.role] : [];
-  const worktrees = setup.worktrees ?? [];
+  // A real core keeps a row of the main folder for every project (ADE-851);
+  // a case that names its own rows has it among them.
+  const worktrees: Common_Worktree[] = setup.worktrees ?? [
+    {
+      id: `01a254bc-f780-7851-8851-${project.id.slice(-12)}`,
+      project_id: project.id,
+      path: project.path,
+      canonical_path: project.canonical_path,
+      location: "main",
+      origin: "discovered",
+      task: null,
+      branch: project.default_branch,
+      head: "9a9b4721c3d5e7f9a1b3c5d7e9f1a3b5c7d9e1f3",
+      base_commit: null,
+      state: "ready",
+      locked: null,
+      prunable: null,
+      path_issue: null,
+      holders: [],
+      created_at: at,
+      updated_at: at,
+    },
+  ];
   const core = {
     version: "0.1.0",
     instance_id: epoch,
@@ -293,7 +315,6 @@ function bridge(
       case "role.list":
         return reply({ roles });
       case "worktree.list": {
-        if (!setup.worktrees) return reply({ worktrees: [] });
         const { project_id } = input as Args<"worktree.list">;
         return reply({
           worktrees: worktrees.filter(

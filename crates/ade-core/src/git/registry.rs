@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 use ade_platform::{CanonicalPath, Paths, PlatformError};
 use serde_json::json;
@@ -224,13 +225,21 @@ pub fn read_worktrees(context: &GitContext<'_>, args: ListArgs) -> Result<ListRe
 }
 
 fn list(context: &GitContext<'_>, args: ListArgs, reconciling: bool) -> Result<ListResult, Error> {
-    let mut project = project(context, &args.project_id)?;
-    let common = project.common_dir.clone();
+    let common = project(context, &args.project_id)?.common_dir;
     let turn = context.queue.enter(&common)?;
-    project = self::project(context, &args.project_id)?;
+    list_in_turn(context, &turn, args, reconciling)
+}
+
+fn list_in_turn(
+    context: &GitContext<'_>,
+    turn: &RepositoryTurn<'_>,
+    args: ListArgs,
+    reconciling: bool,
+) -> Result<ListResult, Error> {
+    let mut project = project(context, &args.project_id)?;
     let listed = if reconciling {
         let before = summary(context, &args.project_id);
-        let listed = reconcile(context, &turn, &mut project, false)?;
+        let listed = reconcile(context, turn, &mut project, false)?;
         publish_summary(context, &args.project_id, before);
         listed
     } else {
@@ -304,6 +313,59 @@ pub fn reconcile_project(
 ) -> Result<(), Error> {
     let mut project = project(context, project_id)?;
     reconcile(context, turn, &mut project, false).map(|_| ())
+}
+
+/// ADE-851: a switch in a terminal or an editor tells the core nothing. Each main folder's HEAD
+/// file is read, which starts no process; only where it disagrees with the main row is the project
+/// read as `worktree.list` reads it, which publishes what changed.
+pub fn follow_main_folders(context: &GitContext<'_>) -> Result<(), Error> {
+    let projects = context.store()?.projects(false).map_err(store_error)?;
+    for project in projects {
+        let rows = context
+            .store()?
+            .worktrees(&project.id)
+            .map_err(store_error)?;
+        let main = rows.iter().find(|row| row.location == Location::Main);
+        if main.is_some_and(|main| !head_agrees(&project, main)) {
+            // The turn is not waited for, so a busy repository keeps no other project waiting:
+            // what holds it reads the rows itself, or the next look does.
+            let Ok(turn) = context
+                .queue
+                .enter_with_timeout(&project.common_dir, Duration::ZERO)
+            else {
+                continue;
+            };
+            let args = ListArgs {
+                project_id: project.id,
+                status: None,
+            };
+            // Nor does one that cannot be read.
+            let _ = list_in_turn(context, &turn, args, true);
+        }
+    }
+    Ok(())
+}
+
+/// Whether the main folder is still as its row says, as far as its HEAD file tells.
+fn head_agrees(project: &ProjectRecord, main: &WorktreeRecord) -> bool {
+    let head = std::fs::read(project.common_dir.as_path().join("HEAD"));
+    match (project.state, head) {
+        (ProjectState::Ok, Ok(head)) => {
+            let head = String::from_utf8_lossy(&head);
+            let head = head.trim_end_matches(['\r', '\n']);
+            match head.strip_prefix("ref: ") {
+                // A reftable repository keeps this placeholder here whatever it is on.
+                Some("refs/heads/.invalid") => true,
+                Some(name) => name.strip_prefix("refs/heads/") == main.branch.as_deref(),
+                None => main.branch.is_none() && main.head.as_deref() == Some(head),
+            }
+        }
+        // The folder went, or came back.
+        (ProjectState::Ok, Err(_)) => false,
+        (ProjectState::Missing, head) => head.is_err(),
+        // Another repository at the path and the like wait for a `worktree.list`.
+        _ => true,
+    }
 }
 
 pub(super) fn reconcile(

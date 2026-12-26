@@ -474,6 +474,7 @@ impl Service {
         };
         let mut store = store.lock().expect("store poisoned");
         tick(self, &mut store, now());
+        self.approvals.retry(self, &store);
     }
 }
 

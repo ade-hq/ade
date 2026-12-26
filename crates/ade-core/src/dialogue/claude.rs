@@ -1,6 +1,8 @@
 //! Claude Code's transcript: `<home>/projects/<project>/<session-id>.jsonl`, one JSON
 //! object per line (adapters.md 13.1). The path is the one usage reads.
 
+use std::{borrow::Cow, ops::Range};
+
 use serde_json::Value;
 
 use super::{Items, Located, Source, at, locate_transcript};
@@ -116,7 +118,91 @@ fn said(text: &str, by_person: bool, items: &mut Items) {
             return;
         }
     }
+    if items.unwraps_pastes() {
+        let (words, pastes) = without_wrappers(text);
+        return items.pasted_message(&words, &pastes);
+    }
     items.message(DialogueRole::User, text);
+}
+
+const PASTE_OPEN: &str = "<pasted_content id=\"";
+/// Pastes one message is read as holding.
+const PASTES: usize = 100;
+
+/// The person's words without the wrappers Claude Code puts around what they pasted, and where
+/// each paste stands in them. Every wrapper has to be as the client writes it (adapters.md 13.1);
+/// in any doubt the whole text stays as written.
+fn without_wrappers(text: &str) -> (Cow<'_, str>, Vec<Range<usize>>) {
+    let as_written = || (Cow::Borrowed(text), Vec::new());
+    let mut words = String::new();
+    let mut pastes = Vec::new();
+    let mut done = 0;
+    while let Some(found) = text[done..].find(PASTE_OPEN) {
+        let at = done + found;
+        let Some((body, end)) = wrapper(text, at).filter(|_| pastes.len() < PASTES) else {
+            return as_written();
+        };
+        // The blank line before a wrapper is the client's.
+        let typed = &text[done..at];
+        let typed = typed.strip_suffix("\n\n").unwrap_or(typed);
+        add_words(
+            &mut words,
+            if done > 0 {
+                after_wrapper(typed)
+            } else {
+                typed
+            },
+        );
+        let start = add_part(&mut words, body);
+        pastes.push(start..words.len());
+        done = end;
+    }
+    if pastes.is_empty() {
+        return as_written();
+    }
+    add_words(&mut words, after_wrapper(&text[done..]));
+    (Cow::Owned(words), pastes)
+}
+
+/// The paste whose wrapper opens at `at`, and where the wrapper ends.
+fn wrapper(text: &str, at: usize) -> Option<(&str, usize)> {
+    let before = &text[..at];
+    if !before.is_empty() && !before.ends_with("\n\n") {
+        return None;
+    }
+    let (id, rest) = text[at..].strip_prefix(PASTE_OPEN)?.split_once("\">\n")?;
+    if id.len() != 4
+        || !id
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return None;
+    }
+    let (body, after) = rest.split_once(&format!("\n</pasted_content id=\"{id}\">"))?;
+    let closed = after.is_empty() || after.starts_with('\n');
+    (closed && !body.trim().is_empty()).then(|| (body, text.len() - after.len()))
+}
+
+/// What follows a wrapper, without the line end or the blank line the client put after it.
+fn after_wrapper(text: &str) -> &str {
+    let text = text.strip_prefix('\n').unwrap_or(text);
+    text.strip_prefix('\n').unwrap_or(text)
+}
+
+fn add_words(words: &mut String, typed: &str) {
+    if !typed.trim().is_empty() {
+        add_part(words, typed);
+    }
+}
+
+/// Adds `part` on a line of its own, and says where it begins.
+fn add_part(words: &mut String, part: &str) -> usize {
+    if !words.is_empty() {
+        words.push('\n');
+    }
+    let start = words.len();
+    words.push_str(part);
+    start
 }
 
 /// A notification without a status is a word from a task that still runs.

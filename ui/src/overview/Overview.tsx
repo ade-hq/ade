@@ -13,7 +13,7 @@ import {
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { pendingApprovals } from "../core/approvals";
-import { keptConsents, useControlActions } from "../core/ApprovalRows";
+import { keptNotes, useControlActions } from "../core/ApprovalRows";
 import type { CoreProjectRoster } from "../core/CoreRoster";
 import type { ProjectTerminalActions } from "../core/ProjectTerminals";
 import { ProjectsSourceContext, type Project } from "../data/projects-source";
@@ -318,7 +318,7 @@ function Blocks(props: {
     return (
       (actions !== null &&
         pendingApprovals(actions.approvals(), props.project.id).length > 0) ||
-      keptConsents(props.project.id).length > 0
+      keptNotes(props.project.id).length > 0
     );
   });
   const placed = createMemo(() => {
