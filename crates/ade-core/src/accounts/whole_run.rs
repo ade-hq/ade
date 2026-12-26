@@ -27,6 +27,8 @@ const ENDLESS: Duration = Duration::from_secs(90);
 /// the client leaves 2 s after its answer. The renewal began before the answer, and the client gives
 /// it up after 30 s.
 const HOLD: Duration = Duration::from_secs(31);
+/// With a closed input the client leaves this long after its answer.
+const LEAVES: Duration = Duration::from_secs(2);
 /// A client that is held has left by then.
 pub(super) const HELD: Duration = Duration::from_secs(35);
 /// How soon an answer is seen while the input is open.
@@ -175,9 +177,19 @@ pub(super) struct Output {
     pub(super) bytes: Vec<u8>,
 }
 
+/// The part of an output with which a client that was to be asked more proved the sign-in.
+/// Nothing the client says or does after it takes that back.
+#[derive(Clone, Copy)]
+pub(super) struct Proof {
+    /// How much of the output that was.
+    pub(super) length: usize,
+    /// The time of the numbers in it.
+    pub(super) given: i64,
+}
+
 pub(super) enum Run {
     /// The client has ended, or could not start. The turn goes on.
-    Ended(Option<Output>, Turn),
+    Ended(Option<Output>, Option<Proof>, Turn),
     /// The client has answered, with numbers of that time if it is known. It runs on with its input
     /// open and keeps the folder until it ends.
     Held(Output, Option<i64>),
@@ -219,6 +231,7 @@ pub(super) struct FollowUp {
     /// How long its answer is waited for. After it the input is closed whatever came.
     pub(super) bound: Duration,
     /// Whether the caller gets the first answer at once, as `Run::Held`, and the rest only `late`.
+    /// One whose deadline is near gets it at once either way.
     pub(super) early: bool,
 }
 
@@ -231,10 +244,10 @@ pub(super) fn run(
     max_bytes: usize,
     turn: Turn,
     until: Instant,
-    late: impl FnOnce(Output) + Send + 'static,
+    late: impl FnOnce((Output, Option<Proof>)) + Send + 'static,
 ) -> Run {
     let Ok(spec) = crate::clients::start::expand(platform, spec) else {
-        return Run::Ended(None, turn);
+        return Run::Ended(None, None, turn);
     };
     // The turn can be older than a stop, which starts no client.
     if turn.folders.stops() {
@@ -254,9 +267,11 @@ pub(super) fn run(
                 let code = Some(0);
                 let _ = tx.send(Run::Held(Output { code, bytes }, given));
             };
-            let lingers = |first: Option<Vec<u8>>, given| {
+            let lingers = |bytes, more: &FollowUp, given| {
                 turn.folders.linger(&turn.folder);
-                if let Some(bytes) = first {
+                // A caller whose deadline the second question would pass has the first
+                // answer now, so it cannot lose what it was told in time.
+                if more.early || Instant::now() + more.after + more.bound + LEAVES >= until {
                     let code = Some(0);
                     let _ = tx.send(Run::Held(Output { code, bytes }, Some(given)));
                 }
@@ -267,11 +282,20 @@ pub(super) fn run(
                 gives_way: || turn.folders.gives_way(&turn.folder),
                 stops: || turn.folders.stops(),
             };
-            let output = to_its_end(&*processes, &trace, &spec, input, max_bytes, heard);
-            let ended = tx.send(Run::Ended(output, turn));
-            if let Err(mpsc::SendError(Run::Ended(output, turn))) = ended {
+            let mut proof = None;
+            let output = to_its_end(
+                &*processes,
+                &trace,
+                &spec,
+                input,
+                max_bytes,
+                heard,
+                &mut proof,
+            );
+            let ended = tx.send(Run::Ended(output, proof, turn));
+            if let Err(mpsc::SendError(Run::Ended(output, proof, turn))) = ended {
                 if let Some(output) = output {
-                    late(output);
+                    late((output, proof));
                 }
                 drop(turn);
             }
@@ -307,10 +331,11 @@ fn to_its_end(
     max_bytes: usize,
     heeds: Heeds<
         impl Fn(Vec<u8>, Option<i64>),
-        impl Fn(Option<Vec<u8>>, i64),
+        impl Fn(Vec<u8>, &FollowUp, i64),
         impl Fn() -> bool,
         impl Fn() -> bool,
     >,
+    proof: &mut Option<Proof>,
 ) -> Option<Output> {
     let mut child = processes
         .spawn_piped(
@@ -357,7 +382,10 @@ fn to_its_end(
                     if let Some(more) = &input.follow {
                         let due = Instant::now() + more.after;
                         (following, closes) = (Some((due, false)), due + more.bound);
-                        (heeds.lingers)(more.early.then(|| said.clone()), given);
+                        let length = said.iter().rposition(|byte| *byte == b'\n');
+                        let length = length.map_or(0, |end| end + 1);
+                        *proof = Some(Proof { length, given });
+                        (heeds.lingers)(said[..length].to_vec(), more, given);
                     }
                 }
                 None if said.len() <= max_bytes && Instant::now() < closes => {}
@@ -412,6 +440,8 @@ fn to_its_end(
         ExitStatus::WindowsCode { code } => Some(code),
         _ => None,
     };
+    // A client that fails on the second question has still answered the first.
+    let code = if proof.is_some() { Some(0) } else { code };
     Some(Output {
         code: code.filter(|_| sent && complete),
         bytes,

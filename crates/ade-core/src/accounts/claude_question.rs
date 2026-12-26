@@ -259,7 +259,8 @@ impl Service {
             .is_none_or(|kept| now() - kept.read_at >= claude_list::FRESH_MS)
     }
 
-    fn forget_claude_models(&self, id: &str) {
+    /// Drops the list and the remembered miss: whoever is in the folder now is asked anew.
+    pub(super) fn forget_claude_models(&self, id: &str) {
         let lists = &self.accounts.model_catalogs.lists;
         lists.remove(self.platform.paths.as_ref(), id);
     }
@@ -435,11 +436,11 @@ impl Service {
             let service = self.self_weak.get().cloned();
             let (row, state) = (row.clone(), state.clone());
             let version = question.version.clone();
-            move |output| {
+            move |(output, proof)| {
                 let Some(service) = service.and_then(|service| service.upgrade()) else {
                     return;
                 };
-                let answer = claude_usage::answer(Some(output), &state, asked);
+                let answer = claude_usage::answer_after(Some(output), proof, &state, asked);
                 if follows {
                     service.note_no_models(&row, &version, &answer);
                 }
@@ -470,8 +471,8 @@ impl Service {
                 self.no_claude_answer(row, ask)?;
                 return Ok(Asked::NoAnswer);
             }
-            Run::Ended(output, turn) => {
-                let answer = claude_usage::answer(output, &state, asked);
+            Run::Ended(output, proof, turn) => {
+                let answer = claude_usage::answer_after(output, proof, &state, asked);
                 if follows {
                     self.note_no_models(row, &question.version, &answer);
                 }
@@ -766,6 +767,8 @@ impl Service {
                 Asked::Said(Some(Said::Named | Said::Organisation), turn) => {
                     return Ok((counts || turn.is_some()).then(|| by_answer(at)));
                 }
+                // Proved, and handed over early because the deadline was near.
+                Asked::Said(Some(Said::Fresh), None) => return Ok(Some(by_answer(at))),
                 Asked::Said(..) | Asked::NoAnswer => return Ok(None),
             }
         };
