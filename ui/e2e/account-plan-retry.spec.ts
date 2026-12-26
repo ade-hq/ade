@@ -7,7 +7,7 @@ import {
   teamProject,
   terminals,
 } from "./support/control-core";
-import { addCoreBridge, type FixtureBuild } from "./support/core-build";
+import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 
 type PlanScenario =
   | "empty"
@@ -27,6 +27,7 @@ type Setup = FixtureBuild & {
   terminals: typeof terminals;
   accounts: typeof accounts;
   scenario?: PlanScenario;
+  language?: "en" | "ru";
 };
 
 type Probe = {
@@ -48,7 +49,7 @@ type Probe = {
 };
 
 function bridge(setup: Setup) {
-  localStorage.setItem("ade.ui.language.v1", "en");
+  localStorage.setItem("ade.ui.language.v1", setup.language ?? "en");
   const core = {
     build: setup.build,
     version: "0.1.0",
@@ -426,8 +427,13 @@ declare global {
   }
 }
 
-async function fixture(page: Page, scenario?: PlanScenario) {
-  await page.setViewportSize({ width: 800, height: 900 });
+async function fixture(
+  page: Page,
+  scenario?: PlanScenario,
+  language: "en" | "ru" = "en",
+  width = 800,
+) {
+  await page.setViewportSize({ width, height: 900 });
   await addCoreBridge<Setup>(page, bridge, {
     project: teamProject,
     terminals: terminals.filter(
@@ -436,13 +442,22 @@ async function fixture(page: Page, scenario?: PlanScenario) {
     roles: roles.filter((role) => role.project_id === teamProject.id),
     accounts,
     scenario,
+    language,
   });
 }
 
-async function open(page: Page, scenario?: PlanScenario) {
-  await fixture(page, scenario);
+async function open(
+  page: Page,
+  scenario?: PlanScenario,
+  language: "en" | "ru" = "en",
+  width = 800,
+) {
+  await fixture(page, scenario, language, width);
   await page.goto(`/?project=${teamProject.id}&tab=overview`);
-  const settings = page.getByRole("tab", { name: "Settings", exact: true });
+  const settings = page.getByRole("tab", {
+    name: language === "ru" ? "Настройки" : "Settings",
+    exact: true,
+  });
   await expect(settings).toBeEnabled();
   await page.evaluate(() => window.ADE_PLAN_READ_PROBE.arm());
   await settings.click();
@@ -882,4 +897,56 @@ test("@chromium @nightly-webkit ADE-945 a reopened removal check can answer whil
   await expect(
     question.getByText(`Agents of ${teamProject.name} will have no account.`),
   ).toBeVisible({ timeout: 3_000 });
+});
+test("@webkit ADE-945 the account picker clears the sticky project bar", async ({
+  browser,
+}, info) => {
+  const page = await browser.newPage();
+  try {
+    const plan = await open(page, "empty", "ru", 390);
+    await answer(page);
+    const add = plan.getByRole("button", {
+      name: "Добавить аккаунт",
+      exact: true,
+    });
+    await add.click();
+    const pick = plan
+      .getByRole("region", { name: "Основные аккаунты" })
+      .getByRole("combobox", { name: "Аккаунт", exact: true });
+    await expect(pick).toHaveAttribute("aria-expanded", "true");
+    const bar = page.locator(
+      ".project-page > .project-head > .project-head-main",
+    );
+    await expect(bar).toHaveCSS("position", "sticky");
+    await page.evaluate(() => document.fonts.ready);
+    const geometry = async () => {
+      const field = await pick.boundingBox();
+      const header = await bar.boundingBox();
+      const appBar = await page.locator(".app-header.topbar").boundingBox();
+      return { field, header, appBar };
+    };
+    try {
+      await expect
+        .poll(
+          async () => {
+            const { field, header, appBar } = await geometry();
+            return field && header && appBar
+              ? field.y -
+                  Math.max(header.y + header.height, appBar.y + appBar.height)
+              : -Infinity;
+          },
+          { message: "the picker starts below both sticky bars" },
+        )
+        .toBeGreaterThanOrEqual(-1);
+      await expect(pick).toBeInViewport({ ratio: 1 });
+    } finally {
+      console.log("ADE-945 chooser geometry", JSON.stringify(await geometry()));
+      await shot(page, {
+        animations: "disabled",
+        path: info.outputPath("ru-390-picker.png"),
+      });
+    }
+  } finally {
+    await page.close();
+  }
 });
