@@ -68,7 +68,7 @@ jobs:
         if: runner.os == 'Linux'
         run: bash scripts/ci/tests-in-memory.sh
       - name: Run the probe
-        timeout-minutes: 55
+        timeout-minutes: 30
         env:
           PART: ${{ matrix.part }}
           ADE_PLAYWRIGHT_CONTAINER: "1"

@@ -82,9 +82,30 @@ rounds() { # <title> <binary> <rounds of 24>
   echo "=== one of $1: ${file%.exit}, exit $(cat "$file")"
   grep -aE "ASKED|first look is over|before the failure|  reading:|awaited reset|the tab waits|limit_reset_proved|panicked|names no reason|test result" "${file%.exit}.log" | cut -c1-700 | head -40
 }
+# In each run: was a question on its way for the stop as it was before the case turned the clock back?
+sorts() { # <title>
+  python3 - "$1" <<'P'
+import glob, re, sys
+from datetime import datetime
+when = lambda text: datetime.fromisoformat(text.replace("Z", "+00:00"))
+count = {}
+for path in sorted(glob.glob(f"logs/{sys.argv[1]}-*.exit")):
+    red = open(path).read().strip() != "0"
+    log = open(path[:-5] + ".log", errors="replace").read()
+    asked = re.findall(r"^ASKED (\S+) for the stop of (\S+): judged by (.*?); stored when it asked (.*?); answer (.*)$", log, re.M)
+    young = [row for row in asked if (when(row[0]) - when(row[1])).total_seconds() < 3600]
+    late = [row for row in young if "Full" in row[3]]
+    kind = "caught by the turned clock" if late else "over before it" if young else "none before it"
+    key = (kind, "red" if red else "green")
+    count[key] = count.get(key, 0) + 1
+    if not red and "before" in sys.argv[1] and sys.argv[1].startswith("forced"):
+        print("GREEN", path, kind)
+        for row in asked: print("   ", row[0], "stop", row[1], "| stored", row[3][:60], "| answer", row[4][:60])
+for key, n in sorted(count.items()): print("SORT", sys.argv[1], *key, n)
+P
+}
 export ADE_FORCE=1
-rounds forced-before before 2
+rounds forced-before before 4
+sorts forced-before
 rounds forced-mended mended 2
-unset ADE_FORCE
-rounds free-before before 10
-rounds free-mended mended 10
+sorts forced-mended
