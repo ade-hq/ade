@@ -32,7 +32,7 @@ use crate::{
     },
     supervisor::{Service, duty, now},
     wire::{
-        accounts::{AccountLimitReading, LimitVerdict, ResolveArgs, parse_limit_timestamp},
+        accounts::{AccountLimitReading, LimitVerdict, Payer, ResolveArgs, parse_limit_timestamp},
         agents::{
             AccountClient, AdapterSessionMode, AdapterState, AdapterVerification,
             RecoveryAuthority, RecoveryCause, RecoveryHistoryKind, RecoverySource, RelaunchArgs,
@@ -200,14 +200,13 @@ impl Manager {
         store: &SharedStore,
         role: &AtLimit,
     ) -> Result<()> {
-        let (reading, held) = {
+        let (reading, held, untold) = {
             let store = store.lock().expect("store poisoned");
-            let reading = store
-                .account(&role.account)
-                .map_err(store_failure)?
-                .and_then(|account| account.account.limits);
+            let row = store.account(&role.account).map_err(store_failure)?;
+            let untold = (row.as_ref()).is_some_and(|row| row.account.payer() == Payer::Untold);
+            let reading = row.and_then(|row| row.account.limits);
             let hold = Hold::on(&store, &role.account, now()).map_err(store_failure)?;
-            (reading, hold.is_some())
+            (reading, hold.is_some(), untold)
         };
         let (mut read, proved, stands, undecided) = self.with_standing(role, |one| {
             let at = now();
@@ -226,6 +225,8 @@ impl Manager {
             read |= self.restart(service, store, role, reading.as_ref())?;
         } else if let Some(reset) = undecided {
             let outcome = self.tell(service, store, role, reset)?;
+            read |=
+                untold && outcome.is_none() && self.with_standing(role, |one| one.may_ask(now()));
             if outcome.is_some() {
                 self.with_standing(role, |one| {
                     one.outcome = outcome;
@@ -236,6 +237,9 @@ impl Manager {
         }
         if read {
             // Without the lock: a vendor may take seconds, and the tab reads this state.
+            if untold {
+                service.ask_who_pays(&role.account);
+            }
             let _ = service.read_limits_beside_session(&role.account);
             let interval = service.accounts.limits.min_interval_ms;
             self.with_standing(role, |one| one.asked(now(), interval));
@@ -468,6 +472,10 @@ impl Manager {
         if metered_refusal(&record).is_some() {
             return Ok(Some(Obstacle::Metered));
         }
+        if record.account.payer() == Payer::Untold {
+            // The next question to the client can say who pays.
+            return Ok(Some(Obstacle::NoReading));
+        }
         if Hold::on(store, account, now())
             .map_err(store_failure)?
             .is_some()
@@ -602,6 +610,12 @@ impl Manager {
         } else {
             None
         };
+        let untold = (guard.account(&role.account).map_err(store_failure)?)
+            .is_some_and(|row| row.account.payer() == Payer::Untold);
+        if kept.is_none() && untold {
+            // Nobody has said who pays for the turn: the client is asked first.
+            return Ok(None);
+        }
         let held = kept == Some("account")
             && Hold::on(&guard, &role.account, now())
                 .map_err(store_failure)?

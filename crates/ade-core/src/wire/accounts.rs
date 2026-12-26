@@ -332,17 +332,41 @@ wire_enum!(AccountPlanUnavailable {
     Metered
 });
 
+/// Who pays, by the last answer of the account's client (accounts.md 1.4). An answer counts until
+/// the client gives another one, however old it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Payer {
+    /// The plan, or a client that cannot say it: then the stored kind alone tells.
+    Plan,
+    /// A plan, by a token that can be another person's. adehq cannot check whose it is.
+    Token,
+    /// The use is paid: a key, a cloud provider, or a way that adehq does not know.
+    Key,
+    /// The client has never said it.
+    Untold,
+}
+
 impl Account {
+    pub fn payer(&self) -> Payer {
+        let plan = match self.client {
+            AccountClient::ClaudeCode => "claude.ai",
+            AccountClient::Codex => "chatgpt",
+            _ => return Payer::Plan,
+        };
+        match self.sign_in.method.as_deref() {
+            None | Some("none") => Payer::Untold,
+            Some(method) if method == plan => Payer::Plan,
+            Some("oauth_token") if self.client == AccountClient::ClaudeCode => Payer::Token,
+            Some(_) => Payer::Key,
+        }
+    }
+
+    /// Whether work on the account can cost money: the one rule for the plan, a session's own
+    /// account, a move, a recovery and the question to the person.
     pub fn is_metered(&self) -> bool {
         self.kind != AccountKind::Subscription
             || self.overage != AccountOverage::None
-            || (self.client == AccountClient::ClaudeCode
-                && self.sign_in.state == SignInState::SignedIn
-                && self
-                    .sign_in
-                    .method
-                    .as_deref()
-                    .is_some_and(|method| method != "claude.ai"))
+            || self.payer() == Payer::Key
     }
 }
 

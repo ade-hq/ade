@@ -22,8 +22,8 @@ use crate::{
     wire::{
         accounts::{
             Account, AccountClient, AccountKind, AccountLimitWindow, AccountOverage, AccountResult,
-            AccountSignIn, LimitSource, ProbeHomeArgs, ProbeHomeResult, SignInSource, SignInState,
-            parse_limit_timestamp,
+            AccountSignIn, LimitSource, Payer, ProbeHomeArgs, ProbeHomeResult, SignInSource,
+            SignInState, parse_limit_timestamp,
         },
         common::{ErrorCode, Principal},
         usage::UsageNoneWhy,
@@ -202,6 +202,24 @@ impl Service {
                 self.trace("account.sign_in_check_failed")
             }
             _ => {}
+        }
+    }
+
+    /// Asks the client who pays, when it has never said so. Without an answer nothing changes.
+    pub(crate) fn ask_who_pays(&self, id: &str) {
+        let Some(store) = self.store_handle() else {
+            return;
+        };
+        let row = get(&store.lock().expect("store poisoned"), id);
+        if let Ok(row) = row
+            && row.account.payer() == Payer::Untold
+            && !matches!(
+                row.account.sign_in.state,
+                SignInState::SignedOut | SignInState::Expired
+            )
+            && self.probe_sign_in(row, None, After::Request).is_err()
+        {
+            self.trace("account.sign_in_check_failed");
         }
     }
 
