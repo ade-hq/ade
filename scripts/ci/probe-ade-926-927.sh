@@ -9,7 +9,8 @@ mkdir -p "$evidence"
 original_layout=f9b5676727969cf1ea29495f1b22d8d3158ce0b5
 fixed_layout=d27f380afb2235b5c7ae990cf097c2e8cbec70c6
 before_refresh=6d8b91f086b327ba9cfe94b169cf6e562345b894
-fixed_refresh=c76172d55c51c8365329e390352cfdd8e4d4d107
+before_atomic_refresh=288015f6f904481f3de69669689551f39dd19812
+fixed_refresh=e0cad835de755483926a9ecfe824d313f44a7efe
 before_frames=3d901233e27deeea59a6cc6c953801bd1ad00eef
 after_frames=ea98144898c892eecca605cd1acea20b80a2ba77
 layout_spec=ui/e2e/role-form-layout.spec.ts
@@ -21,6 +22,7 @@ case "$phase" in
   layout-before) revision=$original_layout ;;
   layout-after) revision=$fixed_layout ;;
   refresh-before) revision=$before_refresh ;;
+  refresh-mixing) revision=$before_atomic_refresh ;;
   refresh-after) revision=$fixed_refresh ;;
   frames-before) revision=$before_frames ;;
   *) printf 'Unknown proof phase %s\n' "$phase" >&2; exit 2 ;;
@@ -67,6 +69,15 @@ case "$phase" in
     grep -F "$refresh_case" "$evidence/browser.log"
     grep -F 'Expected:' "$evidence/browser.log" | grep -F 'Claude Sonnet 5.5 (1M)'
     grep -F 'Received:' "$evidence/browser.log" | grep -F 'Claude Haiku 5.5'
+    ;;
+  refresh-mixing)
+    if browser --grep "$refresh_case" "$layout_spec" 2>&1 | tee "$evidence/browser.log"; then
+      echo "The list and its timestamp stayed unchanged before the repair" >&2
+      exit 1
+    fi
+    grep -F '1 failed' "$evidence/browser.log"
+    grep -F "$refresh_case" "$evidence/browser.log"
+    grep -F 'await expect(status).toHaveText(oldTime)' "$evidence/browser.log"
     ;;
   refresh-after)
     browser "$layout_spec" 2>&1 | tee "$evidence/browser.log"

@@ -16,7 +16,7 @@ jobs:
       LIBGL_ALWAYS_SOFTWARE: "1"
       WEBKIT_DISABLE_DMABUF_RENDERER: "1"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273587a90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -36,6 +36,9 @@ jobs:
       - name: ADE-927 before the refresh repair
         if: ${{ !cancelled() }}
         run: bash scripts/ci/probe-ade-926-927.sh refresh-before
+      - name: ADE-927 before the refresh was published as one result
+        if: ${{ !cancelled() }}
+        run: bash scripts/ci/probe-ade-926-927.sh refresh-mixing
       - name: ADE-927 on the exact fixed revision
         if: ${{ !cancelled() }}
         run: bash scripts/ci/probe-ade-926-927.sh refresh-after
