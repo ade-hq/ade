@@ -171,3 +171,33 @@ async fn a_tab_names_the_models_whose_weeks_count_for_its_agent() {
     tells(&mut peer, &tab, &launch, (FABLE, Some(limits))).await;
     window_shows(&mut events, &tab, &none).await;
 }
+
+/// Event: a person switched an Opus agent to Fable inside its session, and Fable's used-up week
+/// stopped it. Its next start runs on Opus, for which the account has room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn probe_an_opus_role_does_not_await_the_week_that_stopped_its_session() {
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    let week = (now() / 1000) * 1000 + 48 * 60 * MINUTE;
+    under_lock(&core, || {
+        let db = core.db();
+        let named = "UPDATE roles SET model = ?1 WHERE id = ?2";
+        assert_eq!(
+            db.execute(named, params![OPUS, role.id.as_str()]).unwrap(),
+            1
+        );
+        let told = "UPDATE generations SET launch =
+            json_set(launch, '$.adapter.binding.limit.resets_at', ?2, '$.adapter.told_model', ?3)
+            WHERE terminal_id = ?1";
+        let values = params![role.terminal["id"].as_str(), timestamp(week), FABLE];
+        assert_eq!(db.execute(told, values).unwrap(), 1);
+        fable_week(&core, &pair.first, (100, week), None);
+    });
+    two_looks(&core).await;
+    let awaited = awaited(&core, &role);
+    assert_ne!(
+        awaited,
+        Some((week, false)),
+        "the Opus role awaits Fable's week"
+    );
+}
