@@ -19,6 +19,10 @@ enum Now {
 
 fn events(client: AccountClient) -> &'static [Now] {
     match client {
+        // Claude Code is never asked there, so only the settings tell (ADE-967).
+        AccountClient::ClaudeCode if ade_platform::host_os() == ade_platform::HostOs::Windows => {
+            &[Now::ProjectKey, Now::Plan]
+        }
         AccountClient::ClaudeCode => &[Now::Key, Now::ProjectKey, Now::Silent, Now::Plan],
         _ => &[Now::Key, Now::Silent, Now::Plan],
     }
@@ -31,7 +35,8 @@ impl Case {
         self.core.service().accounts.proofs.age(MINUTE);
         account.reading_at(&self.core, 20, now() + HOUR, now() - MINUTE);
         *self.answer.lock().unwrap() = match now_stands {
-            Now::Silent => None,
+            Now::Silent if account.client == AccountClient::Codex => None,
+            Now::Silent => Some("silent"),
             Now::Key => Some(keys[0]),
             Now::Plan | Now::ProjectKey => Some(by_plan),
         };
@@ -163,6 +168,27 @@ async fn a_reading_with_room_begins_no_session_after_a_stop_where_a_key_pays_by_
         tokio::time::sleep(Duration::from_secs(2)).await;
         println!("{now_stands:?}: nobody may run");
         case.nobody_launched();
+    }
+}
+
+/// Event: the same in a folder with an organisation's settings, where no question about the limits is
+/// put. Who is signed in is not asked there either: as the first run of an updated client that
+/// question can lose the sign-in (ADE-967). The stored sign-in and the settings decide.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_without_the_question_about_the_limits_is_not_asked_who_pays() {
+    for now_stands in [Now::Key, Now::ProjectKey] {
+        let (case, mut lead, role) = Case::asks(AccountClient::ClaudeCode).await;
+        fs::write(case.own.home.join("remote-settings.json"), "{}").unwrap();
+        case.since_the_reading(&case.own, now_stands);
+        let press = json!({"session": "resume"});
+        let answer = role.relaunch(&mut lead, 1, press).await;
+        println!("{now_stands:?}: {answer}");
+        if now_stands == Now::Key {
+            assert_account(ok(&answer), &case.own);
+            assert_eq!(case.launched().session, role.launch.session);
+        } else {
+            case.refused(&answer, now_stands);
+        }
     }
 }
 

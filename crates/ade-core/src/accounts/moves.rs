@@ -94,6 +94,25 @@ fn plain_refusal() -> crate::wire::common::Error<ErrorCode> {
 /// In the details of a skip: the client on the account did not answer in time.
 const UNANSWERED: &str = "unanswered";
 
+/// What `Service::route` found, as the reason for which a move leaves the account out.
+fn left_out(
+    row: &AccountRecord,
+    (passes, reason): (bool, &'static str),
+) -> crate::wire::common::Error<ErrorCode> {
+    let reason = match reason {
+        "home" => MoveSkipReason::Home,
+        "sign_in" => MoveSkipReason::SignedOut,
+        "metered" => MoveSkipReason::Metered,
+        "billing_route" => MoveSkipReason::BillingRouteUnknown,
+        _ => MoveSkipReason::ReadingUnknown,
+    };
+    let mut refusal = skipped(&row.account.id, reason);
+    if passes {
+        refusal.details.insert(UNANSWERED.into(), json!(true));
+    }
+    refusal
+}
+
 /// Whether this refusal says only that the client did not answer.
 pub(crate) fn no_answer(refusal: &crate::wire::common::Error<ErrorCode>) -> bool {
     refusal.details.contains_key(UNANSWERED)
@@ -513,20 +532,21 @@ impl Service {
         self.checked(row, cwd, billing, Start::Automatic)
     }
 
-    /// The same where the numbers are judged elsewhere, and only who pays is asked. A folder in which
-    /// Claude Code is never asked goes by its stored sign-in.
+    /// The same where the room is judged elsewhere, and only who pays is asked. The question about the
+    /// limits goes first here too: the status alone can lose a sign-in that has to be renewed
+    /// (accounts.md 1.5, rule 3). So a folder that gets no such question is asked nothing, and goes
+    /// by what is stored and by the settings.
     pub(crate) fn check_payer(
         &self,
         row: &AccountRecord,
         cwd: &Path,
         billing: BillingCheck<'_>,
     ) -> Result<()> {
-        let start = if crate::supervisor::duty::cannot_be_asked(row) {
-            Start::Automatic
-        } else {
-            Start::ByTime
-        };
-        self.checked(row, cwd, billing, start)
+        if crate::supervisor::duty::cannot_be_asked(row) {
+            return (self.recovery_route_stands(row, cwd, billing))
+                .map_err(|cause| left_out(row, cause));
+        }
+        self.checked(row, cwd, billing, Start::Unpressed)
     }
 
     fn checked(
@@ -537,22 +557,7 @@ impl Service {
         start: Start,
     ) -> Result<()> {
         self.route(row, cwd, billing, start)
-            .map_err(|(passes, reason)| {
-                let mut refusal = skipped(
-                    &row.account.id,
-                    match reason {
-                        "home" => MoveSkipReason::Home,
-                        "sign_in" => MoveSkipReason::SignedOut,
-                        "metered" => MoveSkipReason::Metered,
-                        "billing_route" => MoveSkipReason::BillingRouteUnknown,
-                        _ => MoveSkipReason::ReadingUnknown,
-                    },
-                );
-                if passes {
-                    refusal.details.insert(UNANSWERED.into(), json!(true));
-                }
-                refusal
-            })
+            .map_err(|cause| left_out(row, cause))
     }
 
     /// `check_new_session` with the answers of `recovery_route`.
@@ -659,6 +664,9 @@ impl Service {
             SignInState::SignedOut | SignInState::Expired
         ) {
             return Err((false, "sign_in"));
+        }
+        if row.account.has_no_plan() {
+            return Err((false, "billing_route"));
         }
         if !non_metered(row) {
             return Err((false, "metered"));

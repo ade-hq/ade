@@ -14,7 +14,22 @@ run() {
     failed=1
   fi
 }
+# The old case of ADE-835 with its six ways of signing in: every line it prints, and the whole panic.
+rounds() {
+  for round in 1 2 3; do
+    echo "=== round $round"
+    cargo test --locked -p ade-core --features sandbox --lib -- --nocapture --test-threads=1 \
+      a_new_core_starts_no_key_by_the_time > run.log 2>&1
+    echo "exit $?"
+    grep -q '^error' run.log && grep -aA14 '^error' run.log | head -60
+    grep -aE "ran:|^test result" run.log | cut -c1-700
+    grep -aA12 "panicked at" run.log | cut -c1-2500
+  done
+}
 case $PART in
+old_part_one) git checkout -q 1c0925e00baa8bd58f920ca95e168b528c6904be -- crates && rounds ;;
+old_before_words) git checkout -q c127d606c5dda2a99ba7d6cd37946f36e7807d7c -- crates && rounds ;;
+old_head) rounds ;;
 library) run --features sandbox --lib -- account_plan:: ;;
 stores) run --features sandbox --lib -- store:: usage:: pick:: accounts:: wire:: ipc::tests introduction:: --skip account_plan:: ;;
 rest)
@@ -31,13 +46,18 @@ clippy)
   cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings || failed=1
   ;;
 unit) bun run test:ui || failed=1 ;;
-red)
+red | red_first)
+  if [[ $PART == red_first ]]; then BEFORE=98f84420c; fi
   # The cases on the product as main has it: each has to fail as a test, not as a build.
   files=$(git diff --name-only "$BEFORE" HEAD -- crates/ade-core/src ui/src | grep -vE '/tests/|/tests\.rs|\.test\.ts')
   echo "$files"
   for file in $files; do
     if git cat-file -e "$BEFORE:$file" 2>/dev/null; then git checkout -q "$BEFORE" -- "$file" || exit 1; fi
   done
+  if [[ $PART == red_first ]]; then
+    run --features sandbox --lib -- a_restart_asks_for_the_limits_first a_folder_without_the_question
+    exit 0
+  fi
   run --features sandbox --lib -- paid_sign_in a_key_pays projects_settings_choose_a_key signed_in_with_a_key
   bun run test:ui billing-text 2>&1 | tail -60
   failed=0

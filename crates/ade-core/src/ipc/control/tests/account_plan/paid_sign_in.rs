@@ -272,7 +272,7 @@ fn fake_claude(core: &mut Core, answer: Answer) {
             match words.as_slice() {
                 ["--version"] => ctx.write_out(b"2.1.341 (Claude Code)\n").unwrap(),
                 ["auth", "status"] => {
-                    let Some(method) = told else {
+                    let Some(method) = told.filter(|method| *method != "silent") else {
                         ctx.exit(2);
                         return;
                     };
@@ -368,9 +368,12 @@ async fn a_session_on_an_account_signed_in_with_a_key_goes_on_only_by_the_person
                     .filter(|one| one["account_id"] == json!(case.own.id))
                     .collect();
                 assert!(!own.is_empty(), "{pressed}");
+                // «Can spend past its plan» is not true where a key pays by the client's word.
+                let key = row.2.is_some_and(|method| keys.contains(&method));
+                let word = if key { "billing_unverified" } else { "metered" };
                 for one in own {
                     let reasons = one["reasons"].as_array().unwrap();
-                    assert!(reasons.contains(&json!("metered")), "{pressed}");
+                    assert!(reasons.contains(&json!(word)), "{pressed}");
                 }
                 case.nobody_launched();
                 assert!(terminal_generation(&case.core, role.terminal(), 1).is_some());
@@ -658,7 +661,7 @@ async fn a_restart_of_the_computer_starts_nobody_where_a_key_pays() {
             }
             let mut owner = case.core.owner().await;
             let last = wait_recovery(&mut owner, &case.project, &started, "failed").await;
-            assert_eq!(last["reason"], "metered", "{last}");
+            assert_eq!(last["reason"], "billing_route", "{last}");
             assert_said(&case.core, &case.own, row);
             let args = json!({"project_id": case.project});
             let approvals = owner.req("control.approval.list", args).await;

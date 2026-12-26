@@ -640,7 +640,12 @@ impl Manager {
                 env: &env,
                 codex_openai_thread: false,
             };
-            service.check_new_session(&account()?, location.cwd.as_path(), billing)?;
+            let cwd = location.cwd.as_path();
+            if args.source.stands() {
+                service.check_new_session(&account()?, cwd, billing)?;
+            } else {
+                service.check_payer(&account()?, cwd, billing)?;
+            }
         }
         if !args.source.stands() {
             return Ok(());

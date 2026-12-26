@@ -39,6 +39,8 @@ struct Vendor {
     updated: AtomicBool,
     /// Who the client says is signed in. Without it, the plan.
     method: Mutex<Option<&'static str>>,
+    /// How many questions about the limits each question of who is signed in came after.
+    status_after: Mutex<Vec<usize>>,
 }
 
 impl Vendor {
@@ -78,6 +80,8 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                 ["auth", "status"] | ["--safe-mode", "auth", "status"] => {
                     registrations.status(&ctx);
                     let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+                    let asked = double.asked.lock().unwrap().len();
+                    double.status_after.lock().unwrap().push(asked);
                     let method = double.method.lock().unwrap().unwrap_or("claude.ai");
                     if method == "silent" {
                         return;

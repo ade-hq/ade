@@ -1210,6 +1210,7 @@ async fn a_reading_with_room_restarts_no_agent_where_a_key_pays_by_now() {
     }
     for told in [Told::Key, Told::ProjectKey, Told::Nothing] {
         let (core, vendor, mut owner, pair) = fixture().await;
+        vendor.says(2, now() + 300 * MINUTE);
         let role = Role::limited(&core, &mut owner, &pair, "worker").await;
         allow(&mut owner, &role, "ade", &["reset"], 0).await;
         let obstacle = match told {
@@ -1234,6 +1235,41 @@ async fn a_reading_with_room_restarts_no_agent_where_a_key_pays_by_now() {
         held_back(&core, &mut owner, &pair, &role, obstacle).await;
         assert!(lines(&core, &role).is_empty());
         assert_eq!(ended(&core, &role, 1), None);
+    }
+}
+
+/// Event: Claude Code has been updated since the reading, and its sign-in has to be renewed. The bare
+/// question of who is signed in can lose it, so the one about the limits goes first
+/// (docs/contracts/accounts.md 1.5, rule 3), and a key that is named after it starts nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_asks_for_the_limits_first_and_not_only_where_a_key_pays() {
+    if !has_a_probe() {
+        return;
+    }
+    for method in ["claude.ai", "api_key"] {
+        let (core, vendor, mut owner, pair) = fixture().await;
+        vendor.says(2, now() + 300 * MINUTE);
+        let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+        allow(&mut owner, &role, "ade", &["reset"], 0).await;
+        write_hold(&store(&core), &pair.first.id, now() + 60 * MINUTE);
+        let reset = now() - 30 * MINUTE;
+        has_room(&core, &pair, &role, reset).await;
+        held_back(&core, &mut owner, &pair, &role, "account_held").await;
+        *vendor.method.lock().unwrap() = Some(method);
+        // Room by the bound of a start, and too old to prove the sign-in.
+        room(&core, &pair, 3 * MINUTE);
+        core.service().accounts.proofs.age(3 * MINUTE);
+        let (asked, told) = (vendor.asked(), vendor.status_after.lock().unwrap().len());
+        write_hold(&store(&core), &pair.first.id, now() - 1);
+        if method == "claude.ai" {
+            restarted(&core, role, reset).await;
+        } else {
+            held_back(&core, &mut owner, &pair, &role, "metered").await;
+        }
+        let after = vendor.status_after.lock().unwrap()[told..].to_vec();
+        println!("{method}: {asked} questions before, the status after {after:?}");
+        assert!(!after.is_empty(), "nobody asked who pays");
+        assert!(after.iter().all(|&after| after > asked), "{after:?}");
     }
 }
 
