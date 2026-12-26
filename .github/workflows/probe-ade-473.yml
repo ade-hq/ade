@@ -32,7 +32,7 @@ jobs:
           cd "$staging"
           fetch() { curl --fail --location --silent --show-error --retry 2 --proto '=https' "$@"; }
           fetch https://downloads.claude.ai/keys/claude-code.asc -o release.asc
-          gpg_home="$(cygpath -am "$staging/gpg")"
+          gpg_home="$PWD/gpg"
           gpg --batch --homedir "$gpg_home" --import release.asc
           fingerprint=31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE
           primary_keys="$(gpg --batch --homedir "$gpg_home" --with-colons --list-keys | awk -F: '$1=="pub" { primary=1 } $1=="fpr" && primary { print $10; primary=0 }')"
@@ -56,8 +56,8 @@ jobs:
           results="$(mktemp "$RUNNER_TEMP/ade-473-build.XXXXXX")"
           cargo test --locked -p ade-platform --test windows_claude_usage_probe --no-run --message-format=json-render-diagnostics > "$results"
           probe="$(jq -er 'select(.target.name == "windows_claude_usage_probe" and .executable != null) | .executable' "$results")"
-          test -f "$probe"
-          printf 'ADE_473_PROBE_PATH=%s\n' "$probe" >> "$GITHUB_ENV"
+          test -f "$(cygpath -u "$probe")"
+          printf 'ADE_473_PROBE_PATH=%s\n' "$(cygpath -am "$probe")" >> "$GITHUB_ENV"
 
       - name: Prove loopback confinement and run the probe
         shell: pwsh
