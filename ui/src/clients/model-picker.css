@@ -20,7 +20,9 @@
 }
 
 .dropdown[data-has-footer][data-open] .dropdown-list {
-  padding: var(--space-1);
+  --dropdown-list-pad: var(--space-1);
+
+  padding: var(--dropdown-list-pad);
   border: 1px solid var(--border);
   border-radius: inherit;
 }

@@ -5591,3 +5591,162 @@ for (const language of ["ru", "en"] as const)
           .evaluate((button) => button.scrollIntoView({ block: "center" }));
         expect(await refused(page, language)).toBeLessThan(1);
       });
+
+test("The model list fades at an edge that hides rows, and only there", async ({
+  page,
+}) => {
+  const list = await openSmallList(page, "ru", kept(60_000));
+  const fade = (edge: "::before" | "::after") =>
+    list.evaluate(
+      (box, pseudo) => getComputedStyle(box, pseudo).backgroundImage,
+      edge,
+    );
+  // Rows below, none above.
+  await expect.poll(() => fade("::after")).toContain("linear-gradient");
+  expect(await fade("::before")).toBe("none");
+  // The row marked by the keys stands clear of the fade.
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await expect
+    .poll(() =>
+      list.evaluate((box) => {
+        const marked = box.querySelector("[data-active]")!;
+        return (
+          box.getBoundingClientRect().bottom -
+          marked.getBoundingClientRect().bottom
+        );
+      }),
+    )
+    .toBeGreaterThanOrEqual(27);
+  await list.evaluate((box) => (box.scrollTop = box.scrollHeight));
+  await expect.poll(() => fade("::after")).toBe("none");
+  expect(await fade("::before")).toContain("linear-gradient");
+});
+
+test("A model list seen whole has no fade", async ({ page }) => {
+  const list = await openSmallList(page, "ru", {
+    ...kept(60_000),
+    models: kept(60_000).models.slice(0, 1),
+  });
+  await expect(list.getByRole("option").last()).toBeInViewport({ ratio: 1 });
+  for (const edge of ["::before", "::after"])
+    await expect
+      .poll(() =>
+        list.evaluate(
+          (box, pseudo) => getComputedStyle(box, pseudo).backgroundImage,
+          edge,
+        ),
+      )
+      .toBe("none");
+});
+
+// Probe only (ADE-818): the frames of Claude's lists for the PM.
+const efforts818 = ["low", "medium", "high", "xhigh", "max", "ultracode"];
+function list818(
+  source: "documented" | "vendor_client",
+  status: "ready" | "stale",
+  fetched: string | null,
+  rows: (readonly [string, string | null])[],
+  unreached = false,
+): Result<"account.model_options"> {
+  return {
+    default_model: source === "documented" ? null : "claude-opus-5-6",
+    models: rows.map(([id, resolved]) => ({
+      id,
+      output_micros_per_mtok: null,
+      efforts: efforts818,
+      ...(resolved ? { resolved_id: resolved } : {}),
+    })),
+    efforts: efforts818,
+    catalog: {
+      account_id: claude.id,
+      account_kind: "subscription",
+      source,
+      fetched_at: fetched,
+      stale_at: null,
+      published_on: null,
+      refreshable: true,
+      status,
+      error: unreached ? "source_failed" : null,
+    },
+  };
+}
+const listed818 = [
+  ["opus", "claude-opus-5-6"],
+  ["fable", "claude-fable-5-2"],
+  ["sonnet", "claude-sonnet-5-6"],
+  ["haiku", "claude-haiku-5-5"],
+  ["claude-opus-5-5", "claude-opus-5-5"],
+  ["claude-opus-5", "claude-opus-5"],
+  ["claude-sonnet-5-5", "claude-sonnet-5-5"],
+  ["claude-fable-5", "claude-fable-5"],
+  ["claude-opus-4-8", "claude-opus-4-8"],
+  ["claude-sonnet-4-6", "claude-sonnet-4-6"],
+] as const;
+const scenes818 = {
+  "before-first-list": () =>
+    list818("documented", "stale", null, [
+      ["opus", null],
+      ["sonnet", null],
+      ["haiku", null],
+      ["fable", null],
+    ]),
+  listed: () =>
+    list818("vendor_client", "ready", new Date().toISOString(), [...listed818]),
+  "no-network": () =>
+    list818(
+      "vendor_client",
+      "stale",
+      new Date(Date.now() - 30 * 3_600_000).toISOString(),
+      [...listed818],
+      true,
+    ),
+};
+
+for (const [width, height] of [
+  [390, 844],
+  [800, 600],
+  [1440, 900],
+] as const)
+  for (const [scene, list] of Object.entries(scenes818))
+    test(`frames 818 ${scene} ${width}`, async ({ page }, info) => {
+      models[claude.id] = list();
+      const form = await openPlanForm(
+        page,
+        "new role",
+        "ru",
+        { previews: { new: claudeByPlan, resume: claudeByPlan } },
+        width,
+      );
+      await page.setViewportSize({ width, height });
+      // The plan's own item names the account too and stands above it.
+      await form.account.click();
+      await page.getByRole("option", { name: claude.label }).last().click();
+      await expect(form.model).toBeEnabled();
+      await form.model.scrollIntoViewIfNeeded();
+      await page.screenshot({
+        path: info.outputPath(`ade-818-${scene}-closed-ru-${width}.png`),
+      });
+      await form.model.click();
+      await expect(page.getByRole("option").first()).toBeVisible();
+      await page.screenshot({
+        path: info.outputPath(`ade-818-${scene}-open-ru-${width}.png`),
+      });
+      if (scene === "listed") return;
+      // A press that brings nothing new.
+      const words = catalogs.ru.modelPicker;
+      await page
+        .getByRole("button", { name: words.refresh, exact: true })
+        .click();
+      await expect(
+        page.locator(".model-catalog-unrefreshed[data-said]"),
+      ).toBeVisible();
+      await page.screenshot({
+        path: info.outputPath(`ade-818-${scene}-pressed-open-ru-${width}.png`),
+      });
+      await page.keyboard.press("Escape");
+      await form.model.scrollIntoViewIfNeeded();
+      await page.screenshot({
+        path: info.outputPath(`ade-818-${scene}-pressed-closed-ru-${width}.png`),
+      });
+    });
