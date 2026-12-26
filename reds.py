@@ -8,9 +8,7 @@ HALVES = {
         ("an earlier connection's answer counts", [(C, "if (props.core.terminalClient() !== client) return judge(id);", "")], "cleanup-order.test.ts", 1),
     ],
     "chromium": [
-        ("the default tick under the open question", [(C, "removable().filter(ticked)", "removable().filter(cleanup.ticked)"), (C, "ticked={ticked(row())}", "ticked={cleanup.ticked(row())}")], "comes in unticked", 1),
-        ("only the press takes the default tick", [(C, "removable().filter(ticked)", "removable().filter(cleanup.ticked)")], "comes in unticked", 1),
-        ("one folder less in the list", [(C, 'groupOf(row.folder) !== "stays")', 'groupOf(row.folder) !== "stays" && row.folder.reason !== "not_by_ade")')], "never offers a folder that must stay", 1),
+        ("three go, one of them the folder that became free", [(C, "const picked = chosen();", "const picked = [...removable().filter((row) => !ticked(row) && cleanup.ticked(row)).slice(0, 1), ...chosen().slice(1)];")], "comes in unticked", 1),
     ],
     "webkit": [
         ("«and N more» leaves the focus", [(C, 'list?.querySelectorAll("button").item(LINKED).focus()', "undefined")], "keeps the focus on the block", 1),
@@ -28,7 +26,7 @@ for name, edits, case, expected in HALVES[kind]:
     print("=== RED HALF:", name, flush=True)
     subprocess.run(["git", "diff", "-U0", "--", "ui/src"], check=True)
     if kind == "unit":
-        cmd = ["bunx", "vitest", "run", case]
+        cmd = ["bun", "run", "test:ui", case]
     else:
         subprocess.run(["bun", "run", "build"], check=True, stdout=subprocess.DEVNULL)
         cmd = ["bun", "run", "e2e:browser", "--reporter=list", "--workers=2", f"--project={kind}", "worktree-cleanup.spec.ts", "--grep", f"\"{case}\""]
