@@ -159,7 +159,7 @@ pub(crate) struct Turn {
     /// brings no list, and the next list can name the same task again.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     first_named: BTreeMap<String, i64>,
-    /// What the person was told of the letter that lies unread since (waiting.md 2, `unread`). A
+    /// What was told of the letter that lies unread since (waiting.md 2, `unread`). A
     /// session that is resumed without a turn takes it over, and the next turn ends it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) told_unread: Option<ToldUnread>,
@@ -167,6 +167,9 @@ pub(crate) struct Turn {
     /// this outlives every turn, since one letter gives one notice (waiting.md 4).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(crate) told_letters: BTreeSet<String>,
+    /// Letters told to a dispatcher or PM. This mail does not count as telling the person.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) told_role_letters: BTreeSet<String>,
 }
 
 /// The wait `unread` that has had its notice.

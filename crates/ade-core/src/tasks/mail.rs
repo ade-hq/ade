@@ -16,13 +16,13 @@ use crate::{
     notifications::Asks,
     store::{
         Millis, Store, StoreError,
-        tasks::{Inbox, NewMail, PlainNotice},
+        tasks::{Inbox, NewMail, Notice, PlainNotice},
     },
     supervisor::{Service, now, timestamp},
     wire::{
         agents::{AdapterHandoverUnavailable as Unavailable, AdapterRole},
         common::{AuthScheme, Principal, PrincipalKind},
-        control::ControlSet,
+        control::{ControlSet, ControlStartedBy},
         events::SubscriptionData,
         tasks::*,
     },
@@ -754,6 +754,13 @@ fn dispatcher(store: &Store, caller: &Caller) -> Result<Option<(TaskHolder, Stri
     let Caller::Role { role_id, .. } = caller else {
         return Ok(None);
     };
+    Ok(work_dispatcher(store, role_id)?.map(|(holder, task, _)| (holder, task)))
+}
+
+fn work_dispatcher(
+    store: &Store,
+    role_id: &str,
+) -> Result<Option<(TaskHolder, String, String)>, TaskFault> {
     for id in store.task_open_for_role(role_id).map_err(|_| internal())? {
         let task = chain::find(store, &Caller::Owner, "mail.send", &id)?;
         let assignments = chain::assignments(store, &task)?;
@@ -762,10 +769,92 @@ fn dispatcher(store: &Store, caller: &Caller) -> Result<Option<(TaskHolder, Stri
                 && matches!(assignment.purpose, TaskPurpose::Work | TaskPurpose::Review)
                 && matches!(&assignment.holder, TaskHolder::Role { role_id: held } if held == role_id)
         }) {
-            return Ok(chain::dispatcher(&assignments, assignment).map(|holder| (holder, id)));
+            return Ok(chain::dispatcher(&assignments, assignment)
+                .map(|holder| (holder, id, assignment.id.clone())));
         }
     }
     Ok(None)
+}
+
+pub(crate) enum UnreadRecipient {
+    Owner,
+    RoleMail {
+        to: TaskHolder,
+        work: Option<(String, String)>,
+    },
+    Nobody,
+}
+
+pub(crate) fn unread_for_person(store: &Store, role_id: &str) -> bool {
+    matches!(unread_recipient(store, role_id), Ok(UnreadRecipient::Owner))
+}
+
+pub(crate) fn unread_recipient(store: &Store, role_id: &str) -> Result<UnreadRecipient, TaskFault> {
+    let role = store.role(role_id).map_err(|_| internal())?;
+    let control = role.as_ref().and_then(|role| role.control.as_ref());
+    let Some((role, control)) = role
+        .as_ref()
+        .zip(control)
+        .filter(|(_, control)| matches!(control.set, ControlSet::Worker | ControlSet::Reviewer))
+    else {
+        return Ok(UnreadRecipient::Owner);
+    };
+    if let Some((to, task_id, assignment_id)) = work_dispatcher(store, role_id)? {
+        return Ok(UnreadRecipient::RoleMail {
+            to,
+            work: Some((task_id, assignment_id)),
+        });
+    }
+    if control.started_by != ControlStartedBy::Owner {
+        return Ok(UnreadRecipient::Nobody);
+    }
+    let pm =
+        crate::supervisor::duty::pm_of(store, &role.project_id, None).map_err(|_| internal())?;
+    Ok(match pm {
+        Some(role_id) => UnreadRecipient::RoleMail {
+            to: TaskHolder::Role { role_id },
+            work: None,
+        },
+        None => UnreadRecipient::Owner,
+    })
+}
+
+/// The idle agent's unread mail has a notice in its recipient's normal mailbox.
+pub(crate) fn unread_notice(
+    to: TaskHolder,
+    work: Option<(String, String)>,
+    title: &str,
+    oldest: &TaskMail,
+    count: usize,
+    at: Millis,
+) -> PlainNotice {
+    let (task_id, assignment_id) = work.map_or((None, None), |(task, assignment)| {
+        (Some(task), Some(assignment))
+    });
+    PlainNotice {
+        project_id: oldest.project_id.clone(),
+        task_id,
+        at,
+        notice: Notice {
+            to: Some(to),
+            text: format!(
+                "{title} has been idle and has not read its mail. Unread messages: {count}."
+            ),
+            data: TaskNotice {
+                queued_dispatch_id: None,
+                error: None,
+                subject: None,
+                message_id: Some(oldest.id.clone()),
+                event: TaskNoticeEvent::Unread,
+                n: None,
+                assignment_id,
+                receipt_id: None,
+                result: None,
+                run: None,
+            },
+            event_index: 0,
+        },
+    }
 }
 
 /// A message that the caller may reply to: its own, or a question that went up to it because nobody
