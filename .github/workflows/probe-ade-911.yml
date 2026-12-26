@@ -1,0 +1,99 @@
+name: probe ADE-911 asks first
+on:
+  push:
+    branches: ["DXVSI/probe-ade-911-asks1"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  fresh:
+    name: The cases of plans on Linux
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/ci/tests-in-memory.sh
+      - run: "cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-fail-fast -- account_plan:: agents::standing:: accounts:: --show-output"
+      - if: ${{ !cancelled() }}
+        run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+
+  cases:
+    name: ${{ matrix.part }} on ${{ matrix.os }}
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            part: The new cases
+            old: false
+            cases: "signed_outside paid_sign_in announced_reset account_plan::standing::goes_on account_plan::standing::restart"
+          - os: windows-2025
+            part: The cases of standing agents
+            old: false
+            cases: "account_plan::standing::"
+          - os: windows-2025
+            part: The other cases of plans
+            old: false
+            cases: "account_plan:: agents::standing:: accounts:: --skip account_plan::standing::"
+          - os: windows-2025
+            part: The old roads
+            old: true
+            cases: "signed_outside"
+          - os: ubuntu-24.04
+            part: The old roads
+            old: true
+            cases: "signed_outside"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: The old roads
+        if: matrix.old
+        run: python3 old_roads.py || python old_roads.py
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Mark the skipped cases
+        run: |
+          grep -rl 'if !has_a_probe() {' crates/ade-core/src/ipc/control/tests | while read -r file; do
+            perl -i.bak -pe 's/if !has_a_probe\(\) \{/$& println!("DID NOTHING");/' "$file"
+          done
+      - name: The cases
+        run: |
+          set -o pipefail
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-fail-fast -- \
+            --show-output ${{ matrix.cases }} 2>&1 | tee cases.log
+      - name: The two numbers
+        if: ${{ !cancelled() }}
+        run: |
+          echo "passed: $(grep -cE '^test .* \.\.\. ok' cases.log)"
+          echo "failed: $(grep -cE '^test .* \.\.\. FAILED' cases.log)"
+          echo "did nothing: $(grep -c '^DID NOTHING' cases.log)"

@@ -1073,7 +1073,7 @@ async fn judged(core: &Core, account: &Account) -> Option<Launch> {
         "recovery_episodes WHERE state = 'waiting' AND due_at > {looked}
          AND wait_reason IN ('reading', 'sign_in_check')"
     );
-    let refused = "recovery_episodes WHERE state = 'failed' AND reason = 'billing_route'";
+    let refused = "recovery_episodes WHERE state = 'failed' AND reason IN ('billing_route', 'metered')";
     let until = Instant::now() + BOUND;
     loop {
         if let Ok(launch) = core.launches.try_recv() {
