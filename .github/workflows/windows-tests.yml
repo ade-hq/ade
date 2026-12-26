@@ -1,7 +1,7 @@
-name: ADE-901 native Git configuration
+name: ADE-901 Git settings wizard frames
 on:
   push:
-    branches: [DXVSI/probe-ade-901-git-config-native]
+    branches: [DXVSI/probe-ade-901-git-config-wizard]
 
 permissions:
   contents: read
@@ -12,15 +12,14 @@ env:
 
 jobs:
   windows-tests:
-    name: ADE-901 native Git configuration on ${{ matrix.runner }}
+    name: ADE-901 Git settings frames on ${{ matrix.runner }}
     if: github.repository == 'ade-hq/ade'
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15, windows-2025, ubuntu-24.04]
+        runner: [ubuntu-24.04]
     runs-on: ${{ matrix.runner }}
-    # The four parts may take 140; the rest is for the setup and the comparison.
-    timeout-minutes: 65
+    timeout-minutes: 55
     defaults:
       run:
         shell: bash
@@ -40,15 +39,17 @@ jobs:
         run: bash scripts/ci/hosted-setup.sh bun
       - name: Install locked dependencies
         run: bun install --frozen-lockfile
-      - name: Restore the Cargo download cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - name: Build web assets
         run: bun run build
-      - name: Run native project creation, clone and sibling worktrees
-        run: cargo test --locked -p ade-core --features sandbox --test project_create_native -- --nocapture
+      - name: Pull pinned Playwright image
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Verify the three Git settings messages and the retry
+        run: bun run e2e:browser --project=chromium --workers=2 new-project.spec.ts --grep "unreadable Git configuration"
+      - name: Upload Git settings wizard frames
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ade-901-git-settings-wizard
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 7

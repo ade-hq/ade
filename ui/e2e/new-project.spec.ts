@@ -101,6 +101,7 @@ const legacy: Common_Project = {
 };
 
 interface Scenario {
+  gitConfigProblem?: { file?: string; line?: number };
   noAccounts?: boolean;
   waitingSingle?: boolean;
   waitingPlan?: boolean;
@@ -474,6 +475,11 @@ function coreBridge(setup: Setup) {
     for (const role of planRoles)
       if (role.start === "now") write("start", "start", { key: role.key });
     const problems: Common_ProjectCreatePlan["problems"] = [];
+    if (scenario.gitConfigProblem && kind === "new")
+      problems.push({
+        code: "git_failed",
+        details: { reason: "git_config_unreadable", ...scenario.gitConfigProblem },
+      });
     if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(args.key))
       problems.push({
         code: "invalid_argument",
@@ -1106,6 +1112,9 @@ function coreBridge(setup: Setup) {
         tab.state = "exited";
         emit("terminal.updated", { terminal: tab });
       }
+    },
+    ADE_CLEAR_GIT_CONFIG: () => {
+      delete scenario.gitConfigProblem;
     },
     ADE_PLAN_NEXT: (next: typeof planNext) => {
       planNext = next;
@@ -4659,3 +4668,72 @@ test("@chromium a team's PM and an added role take OpenCode 2 without an account
   ).toBeVisible();
   expect(await sent(page, "agent.start")).toHaveLength(0);
 });
+
+const unreadableGitFile =
+  "~/.config/git/owner-configuration-for-the-long-running-team-and-its-repositories.gitconfig";
+
+const unreadableGitWords = {
+  en: {
+    detailed: `Git cannot read your settings: ${unreadableGitFile}, line 7. Fix the file and try again.`,
+    fileOnly: `Git cannot read your settings: ${unreadableGitFile}. Fix the file and try again.`,
+    generic: "Could not read your Git settings. Fix the file and try again.",
+  },
+  ru: {
+    detailed: `Git не может прочитать ваши настройки: ${unreadableGitFile}, строка 7. Исправьте файл и попробуйте снова.`,
+    fileOnly: `Git не может прочитать ваши настройки: ${unreadableGitFile}. Исправьте файл и попробуйте снова.`,
+    generic:
+      "Не удалось прочитать настройки Git. Исправьте файл и попробуйте снова.",
+  },
+} as const;
+
+for (const language of ["en", "ru"] as const) {
+  for (const shape of ["detailed", "fileOnly", "generic"] as const) {
+    for (const width of shape === "fileOnly" ? [390] : [390, 800]) {
+      test(`@chromium unreadable Git configuration ${shape} ${language} ${width}`, async ({
+        page,
+      }, info) => {
+        const problem =
+          shape === "detailed"
+            ? { file: unreadableGitFile, line: 7 }
+            : shape === "fileOnly"
+              ? { file: unreadableGitFile }
+              : {};
+        const { box, button, words, own, field } = await openSingleAgent(
+          page,
+          language,
+          width,
+          true,
+          { gitConfigProblem: problem },
+        );
+        await page.setViewportSize({ width, height: width === 800 ? 600 : 844 });
+        const typed = "Keep this introduction for the second try.";
+        await field.fill(typed);
+        await button(words.next).click();
+        await expect(
+          box.getByText(unreadableGitWords[language][shape], { exact: true }),
+        ).toBeVisible();
+        await expect(button(words.create)).toBeDisabled();
+        expect(await sent(page, "project.create")).toHaveLength(0);
+        if (shape !== "fileOnly") {
+          await capture(page, info, `git-config-${language}-${shape}`);
+        }
+
+        await button(words.back).click();
+        const introduction = box.getByLabel(own.field, { exact: true });
+        if (!(await introduction.isVisible()))
+          await button(words.setUp(own.agent)).click();
+        await expect(introduction).toHaveValue(typed);
+        await page.evaluate(() =>
+          (window as unknown as { ADE_CLEAR_GIT_CONFIG: () => void })
+            .ADE_CLEAR_GIT_CONFIG(),
+        );
+        await button(words.next).click();
+        await expect(button(words.create)).toBeEnabled();
+        await button(words.create).click();
+        await expect
+          .poll(() => sent(page, "project.create"))
+          .toMatchObject([{ args: { args: { name: "Shop" } } }]);
+      });
+    }
+  }
+}
