@@ -79,11 +79,6 @@ function AccountRow(props: { account: LimitsAccount; watch: LimitsWatch }) {
         </span>
         <Show when={readings().length > 0}>
           <StaleChip reading={props.account.reading} />
-          <Show when={reading()}>
-            <span class="ov-limit-text muted" role="status">
-              {usage.limits.reading}
-            </span>
-          </Show>
         </Show>
       </span>
       <Show

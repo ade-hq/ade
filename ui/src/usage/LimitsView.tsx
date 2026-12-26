@@ -532,9 +532,7 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
           <button
             type="button"
             class="ov-button"
-            aria-label={
-              busy() ? undefined : text.readLabel(props.account.label)
-            }
+            aria-label={text.readLabel(props.account.label)}
             aria-describedby={bar() ? "usage-read-bar" : undefined}
             aria-disabled={busy() ? "true" : undefined}
             disabled={bar() !== null}
@@ -542,7 +540,7 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
               if (!busy()) props.watch.read(props.account.account_id);
             }}
           >
-            {busy() ? text.reading : text.read}
+            {text.read}
           </button>
           <Show when={bar()}>
             {(why) => (
@@ -578,6 +576,7 @@ function AccountLine(props: RowProps & { cut: Cut }) {
   const busy = () => props.watch.reading(props.account.account_id);
   const valued = () =>
     !props.account.home && view()?.percent !== null && view();
+  const refreshing = () => busy() && !valued();
   const room = () =>
     (props.account.reading.state === "stale" ? staleRoom : labelRoom)[
       valued() ? "bar" : "reason"
@@ -634,11 +633,13 @@ function AccountLine(props: RowProps & { cut: Cut }) {
             </span>
           )}
         </Show>
-        <Show when={busy() || said() || slowdowns(props.account).length > 0}>
+        <Show
+          when={refreshing() || said() || slowdowns(props.account).length > 0}
+        >
           <span class="usage-limit-line">
-            <Show when={busy() || said()}>
+            <Show when={refreshing() || said()}>
               <span class="usage-limit-text">
-                {busy() ? text.reading : said()}
+                {refreshing() ? text.reading : said()}
               </span>
             </Show>
             <SlowedChip account={props.account} />
@@ -777,6 +778,15 @@ function AccountCells(
   const Control = dynamic(() => (expandable() ? "button" : "div"));
   const reading = () => props.account.reading;
   const status = () => limitStatus(props.account);
+  const hasPercent = (kind: "five_hour" | "week" | "other") => {
+    const window = classWindow(reading(), kind);
+    return window && windowView(window).percent !== null;
+  };
+  const refreshing = () =>
+    props.watch.reading(props.account.account_id) &&
+    !hasPercent("five_hour") &&
+    !hasPercent("week") &&
+    !(props.showOther && hasPercent("other"));
   // A table's cell has room for both sentences of this reason.
   const rest = () => {
     const current = reading();
@@ -897,10 +907,7 @@ function AccountCells(
           )}
         </Show>
         <td>
-          <Show
-            when={!props.watch.reading(props.account.account_id)}
-            fallback={text.reading}
-          >
+          <Show when={!refreshing()} fallback={text.reading}>
             <Show
               when={!expandable() && grantUpdate(props.account)}
               fallback={<ReadTime account={props.account} />}
