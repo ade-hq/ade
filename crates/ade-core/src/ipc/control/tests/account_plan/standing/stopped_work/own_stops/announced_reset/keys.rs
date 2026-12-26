@@ -205,3 +205,21 @@ async fn a_line_that_went_to_the_other_account_leaves_the_kept_try() {
     let found = [untouched, tried_there, stood_there, stood_here];
     assert_eq!(found, ["time", "time", "time", "spent"]);
 }
+
+/// Event: the account that was left is read again before its reset, and is as full as it was. The
+/// try that is kept for it waits for the reset: nothing starts where the move put the agent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_change_of_the_left_account_before_its_reset_leaves_the_kept_try() {
+    let (core, pair, _worker, reset, starts) = tries_spent_on_the_second_account().await;
+    let before = starts.lock().unwrap().len();
+    under_lock(&core, || pair.first.reading(&core, 100, reset));
+    tries_are_over(&core).await;
+    assert!(now() < reset, "looked before the reset");
+    assert_eq!(
+        starts.lock().unwrap().len(),
+        before,
+        "{}",
+        whole_record(&core)
+    );
+    assert_eq!(waiting(&core), (2, Some("limit".into()), Some(reset)));
+}
