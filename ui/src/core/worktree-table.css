@@ -36,7 +36,7 @@
   align-items: center;
   gap: 0 var(--space-2);
   inline-size: 100%;
-  padding: var(--space-2) var(--space-3);
+  padding: 0.375rem var(--space-3);
   border-color: transparent;
   color: var(--text);
   font-size: var(--text-sm);
@@ -105,6 +105,7 @@
   grid-area: branch;
   /* Its column is the changes' too, and the title needs the room. */
   max-inline-size: 28cqi;
+  text-align: end;
   font-family: var(--font-terminal);
   font-size: var(--text-xs);
 }
@@ -128,17 +129,29 @@
   gap: 0 var(--space-3);
 }
 
-/* The state is whole, and the name gives way to it. */
+/* The name gives way to the state, down to what can still be read. */
+.wt-row-name {
+  flex: 0 1000 auto;
+  min-inline-size: min(4rem, 100%);
+}
+
 .wt-row-who > .agent-state {
-  flex: none;
+  flex: 0 1 auto;
+  min-inline-size: 0;
   white-space: nowrap;
+}
+
+.wt-row-who > .agent-state > span:last-child {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .wt-panel {
   display: grid;
   gap: var(--space-2);
   min-inline-size: 0;
-  padding: 0 var(--space-3) var(--space-3)
+  padding: var(--space-2) var(--space-3) var(--space-3)
     calc(var(--space-3) + 1.25rem + var(--space-2));
   font-size: var(--text-sm);
 }
@@ -183,9 +196,16 @@
   .wt-row {
     grid-template-areas:
       "chevron title title"
-      "chevron who unsaved"
-      "chevron why why";
+      "chevron who who"
+      "chevron why unsaved";
     line-height: 1.375rem;
+  }
+
+  /* The main copy never says why it stays. */
+  .wt-row:not(:has(.wt-row-why)) {
+    grid-template-areas:
+      "chevron title title"
+      "chevron who unsaved";
   }
 
   .wt-row-branch {
@@ -250,6 +270,7 @@
   .wt-row-task {
     display: grid;
     grid-area: task;
+    align-self: start;
   }
 
   .wt-row-title,
@@ -261,6 +282,7 @@
     max-inline-size: none;
   }
 
+  .wt-row-branch,
   .wt-row-unsaved {
     text-align: start;
   }
