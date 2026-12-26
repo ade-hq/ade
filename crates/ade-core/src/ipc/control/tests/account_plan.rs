@@ -21,6 +21,7 @@ mod open_code;
 mod open_code_start;
 mod open_wait;
 mod overloaded;
+mod paid_sign_in;
 mod past_sessions;
 mod paused;
 mod permission;

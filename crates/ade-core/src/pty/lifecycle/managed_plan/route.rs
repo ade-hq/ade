@@ -520,6 +520,9 @@ impl Press {
         if gate::managed::entry(&self.plan.plan, id).is_none() {
             return Err(unusable(id, "outside_plan"));
         }
+        if !preview {
+            service.ask_who_pays(id);
+        }
         let row = {
             let store = db.lock().expect("store poisoned");
             store.account(id).map_err(store_failure)?
