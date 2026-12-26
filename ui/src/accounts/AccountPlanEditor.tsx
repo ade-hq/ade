@@ -31,6 +31,7 @@ import {
 import { createPacer, LIMITS_MS } from "../usage/refresh";
 import {
   AccountPlanStatus,
+  PLAN_RETRY_MS,
   planReadRefusal,
   PlanGate,
   planReason,
@@ -49,7 +50,6 @@ import {
 
 const text = strings.accounts.plan;
 const empty: Plan = { auto_move: false, allowed: [], overflow: [] };
-const READ_RETRY_MS = 1_500;
 type Pool = "allowed" | "overflow";
 
 export function PercentField(props: {
@@ -159,7 +159,9 @@ export function AccountPlanEditor(props: {
       props.core.terminalClient(),
     ],
   });
-  const limits = () => preview.result()?.limits ?? saved()?.limits ?? [];
+  const limits = () =>
+    preview.result()?.limits ??
+    (draft() && preview.error() ? [] : (saved()?.limits ?? []));
   const status = (id: string) => limits().find((row) => row.account_id === id);
   const conflict = () =>
     (draft() && saved()?.revision !== draft()?.revision) ||
@@ -199,14 +201,16 @@ export function AccountPlanEditor(props: {
       setReadAfterConflict(false);
     } catch (error) {
       if (!wanted()) return;
-      setRetrying(true);
-      setLoadError(
-        !untrack(saved) && error instanceof CoreError ? error : undefined,
-      );
-      retry = setTimeout(() => {
-        retry = undefined;
-        pacer.poke();
-      }, READ_RETRY_MS);
+      const refusal = error instanceof CoreError ? error : undefined;
+      const retryable = refusal?.payload.retryable !== false;
+      setRetrying(retryable);
+      setLoadError(retryable && untrack(saved) ? undefined : refusal);
+      if (retryable) {
+        retry = setTimeout(() => {
+          retry = undefined;
+          pacer.poke();
+        }, PLAN_RETRY_MS);
+      }
     }
   });
   function reload() {
@@ -225,6 +229,7 @@ export function AccountPlanEditor(props: {
         setReadAfterConflict(false);
       }
       setLoadError(undefined);
+      setRetrying(false);
       reload();
     } else {
       pacer.poke();

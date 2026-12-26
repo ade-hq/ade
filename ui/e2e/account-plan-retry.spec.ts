@@ -18,7 +18,8 @@ type PlanScenario =
   | "several"
   | "none"
   | "failed"
-  | "silent";
+  | "silent"
+  | "preview";
 
 type Setup = FixtureBuild & {
   project: typeof teamProject;
@@ -34,8 +35,14 @@ type Probe = {
     kind: "account" | "role" | "terminal" | "usage",
     turn: number,
   ) => void;
-  answer: (code?: Wire["error"]["code"], revision?: number) => void;
+  answer: (
+    code?: Wire["error"]["code"],
+    revision?: number,
+    retryable?: boolean,
+  ) => void;
   answerRemovalChecks: () => void;
+  refuseNextPreview: () => void;
+  previewDrafts: (boolean | null)[];
   counts: () => { asks: number; open: number; peak: number };
   log: unknown[];
 };
@@ -153,6 +160,7 @@ function bridge(setup: Setup) {
   const log: unknown[] = [];
   let hold = false;
   let holdRemovalCheck = setup.scenario === "silent";
+  let refusePreview = false;
   let asks = 0;
   let peak = 0;
   let ev = 1;
@@ -169,7 +177,7 @@ function bridge(setup: Setup) {
 
   const reply = (id: number, result: object) =>
     send({ t: "res", id, ev, ok: true, result });
-  const refuse = (id: number, code: Wire["error"]["code"]) =>
+  const refuse = (id: number, code: Wire["error"]["code"], retryable = true) =>
     send({
       t: "res",
       id,
@@ -178,7 +186,7 @@ function bridge(setup: Setup) {
       error: {
         code,
         message: "private fixture /tmp/private-fixture",
-        retryable: true,
+        retryable,
         admitted: false,
         details: {},
       },
@@ -187,6 +195,10 @@ function bridge(setup: Setup) {
     send({ t: "evt", sub: 1, ev: ++ev, name, data });
   const probe: Probe = {
     log,
+    previewDrafts: [],
+    refuseNextPreview() {
+      refusePreview = true;
+    },
     answerRemovalChecks() {
       holdRemovalCheck = false;
     },
@@ -194,7 +206,7 @@ function bridge(setup: Setup) {
       hold = true;
     },
     counts: () => ({ asks, open: pending.length, peak }),
-    answer(code, revision) {
+    answer(code, revision, retryable) {
       const id = pending.shift();
       if (id === undefined) throw new Error("No pending plan read");
       if (revision !== undefined) {
@@ -219,7 +231,7 @@ function bridge(setup: Setup) {
         });
       }
       if (code === undefined) return reply(id, plan);
-      refuse(id, code);
+      refuse(id, code, retryable);
     },
     event(kind, turn) {
       const account = setup.accounts[0]!;
@@ -320,9 +332,21 @@ function bridge(setup: Setup) {
             allowed: [],
           },
         });
-      case "account.plan.preview":
+      case "account.plan.preview": {
+        const draft = (args as { plan?: { auto_move: boolean } }).plan;
+        if (setup.scenario === "preview") {
+          probe.previewDrafts.push(draft?.auto_move ?? null);
+          if (refusePreview) {
+            refusePreview = false;
+            return refuse(id, "response_too_large", false);
+          }
+        }
+        const account = setup.accounts[0]!;
         return reply(id, {
-          active: null,
+          active:
+            setup.scenario === "preview"
+              ? { account_id: account.id, client: account.client }
+              : null,
           next: null,
           reason: null,
           retry_at: null,
@@ -330,6 +354,7 @@ function bridge(setup: Setup) {
           skipped: [],
           limits: [],
         });
+      }
       case "role.list":
         return reply(id, { roles: setup.roles });
       case "terminal.list":
@@ -538,6 +563,99 @@ test("@chromium @nightly-webkit ADE-944 a core refusal without localized words l
   await expect(plan.getByRole("alert")).toHaveText(
     "The account plan is too large for the core to send.",
   );
+});
+
+test("@chromium @nightly-webkit ADE-944 a refused changed draft clears the previous preview", async ({
+  page,
+}) => {
+  const plan = await open(page, "preview");
+  await answer(page);
+  await plan.getByRole("button", { name: "Edit plan" }).click();
+  const switchAccounts = plan.getByRole("checkbox", {
+    name: "Switch when the project limit or account limit is reached",
+  });
+  await switchAccounts.check();
+  const drafts = () =>
+    page.evaluate(() => window.ADE_PLAN_READ_PROBE.previewDrafts);
+  await expect.poll(drafts).toContain(true);
+  await plan.locator(".account-plan-preview summary").click();
+  const preview = plan.locator(".account-plan-status");
+  const previous = preview.getByText("Current", { exact: true });
+  await expect(previous).toBeVisible();
+  await page.evaluate(() => window.ADE_PLAN_READ_PROBE.refuseNextPreview());
+  await switchAccounts.uncheck();
+  await expect.poll(drafts).toContain(false);
+  await expect(
+    previous,
+    "a refused edit must clear the earlier draft's preview",
+  ).toHaveCount(0);
+  await expect(preview.getByRole("alert")).toHaveText(
+    "The account plan is too large for the core to send.",
+  );
+});
+
+test("@chromium @nightly-webkit ADE-944 a first preview window error keeps checking and retries", async ({
+  page,
+}) => {
+  const plan = await open(page, "preview");
+  await page.evaluate(() => {
+    const stringify = JSON.stringify;
+    JSON.stringify = new Proxy(stringify, {
+      apply(target, receiver, args) {
+        const [value] = args;
+        if (value?.t === "req" && value.op === "account.plan.preview") {
+          JSON.stringify = stringify;
+          throw new Error("IPC request exceeds the negotiated limit");
+        }
+        return Reflect.apply(target, receiver, args);
+      },
+    });
+  });
+  await answer(page);
+  await plan.getByRole("button", { name: "Edit plan" }).click();
+  await plan.locator(".account-plan-preview summary").click();
+  const preview = plan.locator(".account-plan-status");
+  await expect
+    .poll(() => page.evaluate(() => window.ADE_PLAN_READ_PROBE.log))
+    .toContainEqual(
+      expect.objectContaining({
+        operation: "account.plan.preview",
+        kind: "request_frame",
+      }),
+    );
+  await expect(
+    preview.getByRole("status"),
+    "an unanswered preview still shows progress",
+  ).toHaveText("Checking account eligibility…");
+  await expect(preview.getByText("Current", { exact: true })).toBeVisible();
+  await expect(preview.getByRole("alert")).toHaveCount(0);
+});
+
+test("@chromium @nightly-webkit ADE-944 a permanent plan refusal waits for manual reload", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const plan = await open(page);
+  await page.evaluate(() =>
+    window.ADE_PLAN_READ_PROBE.answer("response_too_large", undefined, false),
+  );
+  await expect(plan.getByRole("alert")).toHaveText(
+    "The account plan is too large for the core to send.",
+  );
+  await page.clock.runFor(2_000);
+  expect(
+    await counts(page),
+    "a permanent refusal must not retry on its timer",
+  ).toMatchObject({
+    asks: 1,
+    open: 0,
+  });
+  await plan.getByRole("button", { name: "Reload plan" }).click();
+  await expect.poll(() => counts(page)).toMatchObject({ asks: 2, open: 1 });
+  await answer(page);
+  await expect(
+    plan.getByRole("button", { name: "Set up account plan" }),
+  ).toBeVisible();
 });
 
 test("@chromium @nightly-webkit ADE-945 a running team's empty plan cannot be saved", async ({
