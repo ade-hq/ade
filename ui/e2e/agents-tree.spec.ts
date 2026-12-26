@@ -472,6 +472,22 @@ test(
           .evaluate((each) => each.scrollWidth - each.clientWidth),
         cell,
       ).toBeLessThanOrEqual(0);
+    const [whole, name, badge] = (await Promise.all(
+      [shown, shown.locator(".agent-row-name"), shown.locator(".role-set")].map(
+        (each) => each.boundingBox(),
+      ),
+    )) as { x: number; y: number; width: number; height: number }[];
+    expect(
+      name!.y + name!.height <= badge!.y + 1 ||
+        name!.x + name!.width <= badge!.x + 1,
+      "a long name and the badge do not overlap",
+    ).toBe(true);
+    for (const box of [name!, badge!]) {
+      expect(box.x).toBeGreaterThanOrEqual(whole!.x);
+      expect(box.y).toBeGreaterThanOrEqual(whole!.y);
+      expect(box.x + box.width).toBeLessThanOrEqual(whole!.x + whole!.width);
+      expect(box.y + box.height).toBeLessThanOrEqual(whole!.y + whole!.height);
+    }
     const middle = (each: Element) => {
       const { top, height } = each.getBoundingClientRect();
       return top + height / 2;
