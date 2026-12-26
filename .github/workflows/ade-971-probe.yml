@@ -43,8 +43,10 @@ jobs:
           key: ade-971-cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             cargo-${{ runner.os }}-
+      - name: Compile the Windows core
+        if: runner.os == 'Windows'
+        run: cargo check --locked -p ade-core
       - name: Run the named shutdown tests
-        id: rust
         run: |
           mkdir -p artifacts/ade-971
           failed=0
