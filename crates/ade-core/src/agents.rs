@@ -813,3 +813,7 @@ fn validate_size(args: &ReportArgs) -> Option<ReportOutcome> {
     }
     None
 }
+
+const _: &str = "
+// Я
+";

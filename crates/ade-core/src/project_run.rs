@@ -800,3 +800,7 @@ mod tests {
         assert!(!tail.contains("clipboard payload"));
     }
 }
+
+const _: &str = "
+* Я
+";
