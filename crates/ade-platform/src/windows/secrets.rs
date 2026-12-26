@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use windows_sys::Win32::Foundation::{ERROR_NO_SUCH_LOGON_SESSION, ERROR_NOT_FOUND, GetLastError};
 use windows_sys::Win32::Security::Credentials::{
-    CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredEnumerateW,
-    CredFree, CredReadW, CredWriteW,
+    CRED_MAX_GENERIC_TARGET_NAME_LENGTH, CRED_MAX_STRING_LENGTH, CRED_PERSIST_LOCAL_MACHINE,
+    CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredEnumerateW, CredFree, CredReadW, CredWriteW,
 };
 use zeroize::Zeroize;
 
@@ -72,6 +72,12 @@ impl SecretStore for CredentialManager {
     ) -> Result<(), PlatformError> {
         let mut target = target(key)?;
         let mut comment = wide(label);
+        if label.contains('\0') || comment.len() > CRED_MAX_STRING_LENGTH as usize + 1 {
+            return Err(PlatformError::InvalidInput {
+                what: "secret label",
+                reason: "expected at most 256 UTF-16 code units without NUL".into(),
+            });
+        }
         let credential = CREDENTIALW {
             Type: CRED_TYPE_GENERIC,
             TargetName: target.as_mut_ptr(),
@@ -150,7 +156,14 @@ fn target(key: &SecretKey) -> Result<Vec<u16>, PlatformError> {
             reason: "expected a nonempty id without NUL".into(),
         });
     }
-    Ok(wide(&format!("{PREFIX}{}", key.account)))
+    let target = wide(&format!("{PREFIX}{}", key.account));
+    if target.len() > CRED_MAX_GENERIC_TARGET_NAME_LENGTH as usize + 1 {
+        return Err(PlatformError::InvalidInput {
+            what: "secret key",
+            reason: "expected an ADE/ target of at most 32767 UTF-16 code units".into(),
+        });
+    }
+    Ok(target)
 }
 
 fn read(target: &[u16]) -> Result<Option<CredentialBuffer>, PlatformError> {

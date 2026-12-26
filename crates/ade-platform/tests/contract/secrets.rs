@@ -529,6 +529,65 @@ pub mod windows {
         );
     }
 
+    pub fn windows_secret_rejects_invalid_labels_and_long_targets(env: &Env) {
+        if !has_credential_set(env) {
+            return;
+        }
+        let store = &env.platform.secrets;
+        let key = key(env, "label-bounds");
+        let cleanup = Entry::ade(&key);
+        let secret = value(b"fixture");
+        let maximum_label = "\u{10000}".repeat(128);
+        for label in [format!("{maximum_label}x"), "label\0suffix".to_owned()] {
+            let error = store
+                .set(&key, &label, &secret, Interaction::NotAllowed)
+                .unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    PlatformError::InvalidInput {
+                        what: "secret label",
+                        ..
+                    }
+                ),
+                "{error}"
+            );
+            assert_eq!(native_read(&cleanup.0), Ok(None));
+        }
+        store
+            .set(&key, &maximum_label, &secret, Interaction::NotAllowed)
+            .expect("256 UTF-16 code units fit");
+        assert_eq!(
+            native_read(&cleanup.0),
+            Ok(Some((CRED_TYPE_GENERIC, CRED_PERSIST_LOCAL_MACHINE)))
+        );
+
+        let oversized = SecretKey {
+            account: "a".repeat(32_764),
+        };
+        for error in [
+            store.get(&oversized, Interaction::NotAllowed).unwrap_err(),
+            store
+                .set(&oversized, "fixture", &secret, Interaction::NotAllowed)
+                .unwrap_err(),
+            store
+                .delete(&oversized, Interaction::NotAllowed)
+                .unwrap_err(),
+        ] {
+            assert!(
+                matches!(
+                    error,
+                    PlatformError::InvalidInput {
+                        what: "secret key",
+                        ..
+                    }
+                ),
+                "{error}"
+            );
+        }
+        println!("RAN {}: Windows label and target bounds", env.name);
+    }
+
     pub fn windows_secret_two_instances_and_foreign(env: &Env) {
         if !has_credential_set(env) {
             return;
