@@ -1,0 +1,65 @@
+.role-field-row {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-2) var(--space-3);
+  min-inline-size: 0;
+}
+
+@media (min-width: 44rem) {
+  .role-field-row {
+    grid-template-columns: none;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+  }
+}
+
+.role-field-row > .single-agent-field {
+  align-content: start;
+}
+
+.role-fields {
+  container-type: inline-size;
+}
+
+@media (min-width: 44rem) {
+  @container (width < 37rem) {
+    .role-profile-row > .single-agent-field > label {
+      min-block-size: 2lh;
+    }
+  }
+}
+
+.role-checkout-field {
+  grid-column: 1 / -1;
+}
+
+.role-field-row :is(.dropdown-button, input.role-input) {
+  min-block-size: var(--touch-target);
+}
+
+.role-field-row .client-select > .dropdown {
+  display: flex;
+}
+
+.role-field-row .dropdown .dropdown-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.role-field-row .dropdown[data-has-footer] .dropdown-option-label {
+  overflow: visible;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+}
+
+.role-fields > .role-model-server {
+  grid-column: 1 / -1;
+  flex-wrap: nowrap;
+  min-block-size: var(--touch-target);
+  gap: var(--space-2);
+  padding: 0;
+  margin: 0;
+}

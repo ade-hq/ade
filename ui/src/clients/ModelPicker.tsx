@@ -76,6 +76,7 @@ export function ModelPicker(props: {
   describedBy?: string;
   live?: ReturnType<typeof createModelOptions> & { hold?: Hold };
   anchored?: boolean;
+  roleLayout?: boolean;
   onCustom?: (custom: boolean) => void;
   /**
    * ADE-817: for a form where «Default» starts nothing. With no models to list, the identifier is
@@ -88,6 +89,7 @@ export function ModelPicker(props: {
   const effortId = createUniqueId();
   const planId = createUniqueId();
   const typedHintId = createUniqueId();
+  const catalogHintId = createUniqueId();
   const [typing, setEditing] = createSignal(false);
   const editing = () => typing() && !props.planned;
   const chosen = () => (props.planned ? "" : props.model);
@@ -140,6 +142,7 @@ export function ModelPicker(props: {
     <div class="model-catalog-footer">
       <div class="model-catalog-status">
         <span
+          id={catalogHintId}
           role="status"
           class={
             source() === "documented" ? "model-catalog-documented" : undefined
@@ -311,10 +314,17 @@ export function ModelPicker(props: {
           }
           id={modelId}
           label={text.model}
+          fullValueTitle={props.roleLayout}
           // A list cut after a whole row would not be seen to go on.
           cutRow
           describedBy={
-            [props.describedBy, props.plan?.line ? planId : undefined]
+            [
+              props.describedBy,
+              props.plan?.line ? planId : undefined,
+              props.roleLayout && props.live && !props.planned && catalogLabel()
+                ? catalogHintId
+                : undefined,
+            ]
               .filter(Boolean)
               .join(" ") || undefined
           }

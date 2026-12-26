@@ -69,6 +69,8 @@ export function Dropdown<T extends string>(props: {
    */
   busy?: boolean;
   describedBy?: string;
+  /** Fields that shorten their value still show the whole label on hover. */
+  fullValueTitle?: boolean;
   class?: string;
   onOpen?: () => void;
   onClose?: () => void;
@@ -640,6 +642,7 @@ export function Dropdown<T extends string>(props: {
         <span
           id={emptyLabel() ? descriptionId : undefined}
           class={["dropdown-value", emptyLabel() && "muted"]}
+          title={props.fullValueTitle ? selected()?.label : undefined}
           lang={selected()?.lang}
           style={{ "font-family": labelFont(selected()) }}
         >

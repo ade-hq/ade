@@ -538,7 +538,7 @@
    They repeat the rule of .single-agent-fields: WebKit drops the columns of a
    subgrid when a list in it opens or closes, and the fields stacked under each
    other moved the form's button away from the pointer. */
-.worktree-sandbox-row {
+.worktree-sandbox-row:not(.role-field-row) {
   display: grid;
   grid-column: 1 / -1;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 11rem), 1fr));
