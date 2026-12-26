@@ -144,6 +144,30 @@ pub fn compose(data: &Path, reviewed: Option<&[u8]>) -> Result<Vec<u8>, Projecti
     Ok(bytes)
 }
 
+/// Use the DOS spelling for executable file hooks, including data paths from projection.
+fn file_data(data: &Path) -> &Path {
+    if host_os() == HostOs::Windows
+        && let Some(path) = data.to_str()
+        && let Ok(dos) = ade_platform::portable::paths::strip_final_path(path)
+    {
+        return Path::new(dos);
+    }
+    data
+}
+
+fn file_definitions(data: &Path) -> Vec<Value> {
+    let written = file_data(data);
+    let mut definitions = vec![ade_document(written)];
+    if host_os() == HostOs::Windows
+        && let Ok(verbatim) = data.canonicalize()
+        && verbatim != written
+    {
+        // Recognize the definition in an existing file without rewriting its approved hash.
+        definitions.push(ade_document(&verbatim));
+    }
+    definitions
+}
+
 /// Puts the composed `hooks.json` into a Codex projection: in place of the reviewed hooks Rulesync
 /// generated, or as a new target. Only where ADE writes `hooks.json`: a created home, or an
 /// adopted one whose `hooks.json` was handed over.
@@ -192,7 +216,7 @@ pub fn extend(
         }
         None => None,
     };
-    let bytes = compose(data, reviewed_bytes)?;
+    let bytes = compose(file_data(data), reviewed_bytes)?;
     projection.deletions.retain(|deletion| *deletion != id);
     projection.targets.push(Target {
         id: id.clone(),
@@ -236,6 +260,7 @@ pub struct HookRecord {
 /// The two records ADE's approval is bound to, for the canonical home, with `current_hash` and
 /// `trust_status` left to what Codex lists.
 pub fn expected(canonical_home: &Path, data: &Path) -> Vec<HookRecord> {
+    let data = file_data(data);
     let source_path = canonical_home
         .join("hooks.json")
         .to_string_lossy()
@@ -272,23 +297,22 @@ pub(crate) fn session_start_approved(
     let file = KeptHooks::read(fs, canonical_home).ok()?;
     let document = file.document().ok()?;
     let data = fs.canonicalize(data).unwrap_or_else(|_| data.to_owned());
-    let key = installed_key(&file.path, &document, &ade_document(&data), EVENTS[0]);
+    let definitions = file_definitions(&data);
+    let (event, _, label) = EVENTS[0];
     let config = read_config(fs, file.path.parent()?)?;
-    Some(key.is_some_and(|key| approval_recorded(&config, &key)))
+    Some(
+        document["hooks"][event]
+            .as_array()
+            .and_then(|groups| installed_group(groups, &definitions, event))
+            .is_some_and(|index| file_approval_recorded(fs, &file.path, &config, label, index)),
+    )
 }
 
-fn installed_key(
-    path: &Path,
-    document: &Value,
-    definitions: &Value,
-    (event, _, label): (&str, &str, &str),
-) -> Option<String> {
-    let group = &definitions["hooks"][event][0];
-    let index = document["hooks"][event]
-        .as_array()?
-        .iter()
-        .position(|entry| entry == group)?;
-    Some(format!("{}:{label}:{index}:0", path.display()))
+fn installed_group(groups: &[Value], definitions: &[Value], event: &str) -> Option<usize> {
+    definitions.iter().find_map(|definition| {
+        let expected = &definition["hooks"][event][0];
+        groups.iter().position(|group| group == expected)
+    })
 }
 
 /// Codex 0.178 discovers inline hooks in its SessionFlags layer. Codex assigns
@@ -420,6 +444,27 @@ fn approval_recorded(table: &toml::Table, key: &str) -> bool {
             != Some(false)
 }
 
+fn file_approval_recorded(
+    fs: &dyn HomeFs,
+    file: &Path,
+    table: &toml::Table,
+    label: &str,
+    index: usize,
+) -> bool {
+    let key = |path: &Path| format!("{}:{label}:{index}:0", path.display());
+    let native = key(file);
+    if hook_state(table, &native).is_some() {
+        return approval_recorded(table, &native);
+    }
+    // An older spelling can only refer to the same guarded hooks.json. A current entry,
+    // including a disabled one, always takes precedence.
+    host_os() == HostOs::Windows
+        && file.canonicalize().ok().is_some_and(|verbatim| {
+            fs.canonicalize(&verbatim).ok().as_deref() == Some(file)
+                && approval_recorded(table, &key(&verbatim))
+        })
+}
+
 fn trusted_hash_recorded(table: &toml::Table, key: &str) -> bool {
     hook_state(table, key)
         .and_then(|entry| entry.get("trusted_hash"))
@@ -455,15 +500,17 @@ pub(crate) fn dialogue_setup(
         return setup;
     };
     let canonical_data = fs.canonicalize(data).unwrap_or_else(|_| data.to_owned());
-    let definitions = ade_document(&canonical_data);
+    let definitions = file_definitions(&canonical_data);
     let mut missing = false;
     let mut approved = true;
     let config = read_config(fs, file.path.parent().expect("hooks home"));
-    for event in EVENTS {
-        if let Some(key) = installed_key(&file.path, &document, &definitions, event) {
+    for (event, _, label) in EVENTS {
+        let groups = document["hooks"][event].as_array();
+        if let Some(index) = groups.and_then(|groups| installed_group(groups, &definitions, event))
+        {
             approved &= config
                 .as_ref()
-                .is_some_and(|table| approval_recorded(table, &key));
+                .is_some_and(|table| file_approval_recorded(fs, &file.path, table, label, index));
         } else {
             missing = true;
         }
@@ -549,15 +596,14 @@ pub(crate) fn install_kept(
     }
     let mut document = file.document()?;
     let data = fs.canonicalize(&paths.dirs().data)?;
-    let definitions = ade_document(&data);
+    let definitions = file_definitions(&data);
     let events = document["hooks"].as_object_mut().expect("validated hooks");
     let mut changed = false;
     for (event, _, _) in EVENTS {
         let groups = events.entry(event).or_insert_with(|| json!([]));
         let groups = groups.as_array_mut().expect("validated hook groups");
-        let group = &definitions["hooks"][event][0];
-        if !groups.contains(group) {
-            groups.push(group.clone());
+        if installed_group(groups, &definitions, event).is_none() {
+            groups.push(definitions[0]["hooks"][event][0].clone());
             changed = true;
         }
     }
@@ -667,6 +713,233 @@ fn plugins_enabled(bytes: &[u8]) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_written_codex_file_hook_starts_through_the_windows_shells() {
+        use std::{process::Command, time::Duration};
+
+        if host_os() != HostOs::Windows {
+            return;
+        }
+        let scratch = std::env::var_os("RUNNER_TEMP")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let folder = tempfile::tempdir_in(scratch).unwrap();
+        let paths = ade_platform::fake::test_paths(folder.path(), "codexhookrun").unwrap();
+        let fs = StdFs::new(paths.clone());
+        let home = folder.path().join("account");
+        let data = &paths.dirs().data;
+        for dir in [&home, data] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let revision = KeptHooks::read(&fs, &home).unwrap().revision();
+        // The copied libtest executable reports exactly which hook argument reached it.
+        install_kept(
+            paths.clone(),
+            &home,
+            &std::env::current_exe().unwrap(),
+            &revision,
+        )
+        .unwrap();
+        let hook = KeptHooks::read(&fs, &home).unwrap().document().unwrap();
+        let text = hook["hooks"]["SessionStart"][0]["hooks"][0]["commandWindows"]
+            .as_str()
+            .unwrap();
+
+        async fn run(command: Command) -> std::process::Output {
+            let mut command = tokio::process::Command::from(command);
+            tokio::time::timeout(Duration::from_secs(20), command.kill_on_drop(true).output())
+                .await
+                .expect("Windows hook fixture process timed out")
+                .expect("Windows hook fixture process could not start")
+        }
+
+        let mut direct = Command::new(forwarder(data));
+        direct.args(["--ade-hook", "codex_hook", "SessionStart"]);
+        let control = run(direct).await;
+        let received_arg = "Unrecognized option: 'ade-hook'";
+        assert!(String::from_utf8_lossy(&control.stderr).contains(received_arg));
+
+        // Codex 0.177.1 core/src/shell.rs derives -NoProfile -Command, and
+        // hooks/src/engine/command_runner.rs appends the native exit status handling.
+        let script = format!(
+            "{text}\nif ($?) {{ exit 0 }}\nif ($LASTEXITCODE) {{ exit $LASTEXITCODE }}\nexit 1"
+        );
+        let mut failed = Vec::new();
+        for program in ["pwsh.exe", "powershell.exe"] {
+            let mut shell = Command::new(program);
+            shell.args(["-NoProfile", "-Command", &script]);
+            shell.current_dir(folder.path());
+            let result = run(shell).await;
+            let stderr = String::from_utf8_lossy(&result.stderr);
+            if result.status.code() != control.status.code() || !stderr.contains(received_arg) {
+                failed.push(format!("{program}: {} {stderr}", result.status));
+            }
+            eprintln!("{program}: {} {stderr}", result.status);
+        }
+
+        // ProcessStartInfo passes the raw /C argument including Codex's outer quotes.
+        let cmd = std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".to_owned());
+        let cmd_args = format!("/C \"{text}\"");
+        let script = format!(
+            "$start = [Diagnostics.ProcessStartInfo]::new('{}', '{}'); \
+             $start.UseShellExecute = $false; \
+             $child = [Diagnostics.Process]::Start($start); \
+             $child.WaitForExit(); exit $child.ExitCode",
+            cmd.replace('\'', "''"),
+            cmd_args.replace('\'', "''")
+        );
+        let mut shell = Command::new("powershell.exe");
+        shell.current_dir(folder.path());
+        shell.args(["-NoProfile", "-Command", &script]);
+        let result = run(shell).await;
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        eprintln!("cmd.exe /C: {} {stderr}", result.status);
+        if result.status.code() != control.status.code() || !stderr.contains(received_arg) {
+            failed.push(format!("cmd.exe /C: {} {stderr}", result.status));
+        }
+        assert!(failed.is_empty(), "{text}: {}", failed.join("\n"));
+
+        let projected_data = data.canonicalize().unwrap();
+        let mut projection = Projection {
+            client: Client::Codex,
+            revision: "fixture".to_owned(),
+            targets: Vec::new(),
+            deletions: Vec::new(),
+            left_to_writer: Vec::new(),
+        };
+        let home_spec = HomeSpec {
+            client: Client::Codex,
+            class: HomeClass::Created,
+            root: home.clone(),
+            user_home: folder.path().to_owned(),
+        };
+        let approvals = Approvals {
+            created_home_consent: true,
+            ..Approvals::default()
+        };
+        extend(
+            &mut projection,
+            &home_spec,
+            &projected_data,
+            &approvals,
+            &home,
+        )
+        .unwrap();
+        let Payload::File { bytes, .. } = &projection.targets[0].payload else {
+            panic!("Codex projection did not write a hook file");
+        };
+        let projected: Value = serde_json::from_slice(bytes).unwrap();
+        assert_eq!(projected["hooks"], hook["hooks"]);
+        for (record, (event, _, _)) in expected(&home, &projected_data).iter().zip(EVENTS) {
+            assert_eq!(
+                record.command.as_deref(),
+                hook["hooks"][event][0]["hooks"][0]["commandWindows"].as_str()
+            );
+        }
+    }
+
+    fn assert_saved_file_approval(projected: bool, verbatim_key: bool) {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        let paths = ade_platform::fake::test_paths(&root, "fileapproval").unwrap();
+        let fs = StdFs::new(paths.clone());
+        let home = root.join("account");
+        let data = &paths.dirs().data;
+        for dir in [&home, data] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let dos_data = fs.canonicalize(data).unwrap();
+        let projected_data = data.canonicalize().unwrap();
+        let written_data = if projected {
+            &projected_data
+        } else {
+            &dos_data
+        };
+        let file = home.join("hooks.json");
+        let bytes = compose(written_data, None).unwrap();
+        std::fs::write(&file, &bytes).unwrap();
+        let source = if verbatim_key {
+            file.canonicalize().unwrap()
+        } else {
+            fs.canonicalize(&file).unwrap()
+        };
+        let mut config = toml_edit::DocumentMut::new();
+        for label in ["session_start", "permission_request"] {
+            config["hooks"]["state"][&format!("{}:{label}:0:0", source.display())]["trusted_hash"] =
+                toml_edit::value("fixture-approval");
+        }
+        let config_path = home.join("config.toml");
+        std::fs::write(&config_path, config.to_string()).unwrap();
+
+        assert_eq!(session_start_approved(&fs, &home, data), Some(true));
+        assert_eq!(
+            dialogue_setup(&fs, &home, data, false, true).state,
+            CodexHookSetupState::ApprovalRecorded
+        );
+        install_kept(
+            paths.clone(),
+            &home,
+            &root.join("unused-core"),
+            &KeptHooks::read(&fs, &home).unwrap().revision(),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+
+        let native = fs.canonicalize(&file).unwrap();
+        config["hooks"]["state"][&format!("{}:session_start:0:0", native.display())]["enabled"] =
+            toml_edit::value(false);
+        std::fs::write(config_path, config.to_string()).unwrap();
+        assert_eq!(session_start_approved(&fs, &home, data), Some(false));
+    }
+
+    #[test]
+    fn a_projected_codex_file_recognizes_a_saved_native_key() {
+        assert_saved_file_approval(true, false);
+    }
+
+    #[test]
+    fn a_kept_codex_file_recognizes_a_saved_native_key() {
+        assert_saved_file_approval(false, false);
+    }
+
+    #[test]
+    fn a_projected_codex_file_recognizes_a_saved_verbatim_key() {
+        assert_saved_file_approval(true, true);
+    }
+
+    #[test]
+    fn an_approval_for_another_codex_file_does_not_approve_this_one() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        let paths = ade_platform::fake::test_paths(&root, "otherapproval").unwrap();
+        let fs = StdFs::new(paths.clone());
+        let data = &paths.dirs().data;
+        let home = root.join("account");
+        let other = root.join("other-account");
+        for dir in [data, &home, &other] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let legacy_data = data.canonicalize().unwrap();
+        let bytes = compose(&legacy_data, None).unwrap();
+        std::fs::write(home.join("hooks.json"), &bytes).unwrap();
+        let other_hooks = other.join("hooks.json");
+        std::fs::write(&other_hooks, bytes).unwrap();
+        let mut config = toml_edit::DocumentMut::new();
+        for path in [
+            fs.canonicalize(&other_hooks).unwrap(),
+            other_hooks.canonicalize().unwrap(),
+        ] {
+            config["hooks"]["state"][&format!("{}:session_start:0:0", path.display())]["trusted_hash"] =
+                toml_edit::value("other-file-approval");
+        }
+        std::fs::write(home.join("config.toml"), config.to_string()).unwrap();
+        assert_eq!(session_start_approved(&fs, &home, data), Some(false));
+        assert_eq!(
+            dialogue_setup(&fs, &home, data, false, true).state,
+            CodexHookSetupState::ApprovalNeeded
+        );
+    }
 
     #[test]
     fn installs_the_forwarder_and_repairs_a_dangling_link_on_symlink_platforms() {

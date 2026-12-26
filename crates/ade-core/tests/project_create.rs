@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ade_platform::{IpcStream, Platform, PlatformConfig};
+use ade_platform::{HostOs, IpcStream, Platform, PlatformConfig, host_os};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -41,10 +41,14 @@ const BOUND: Duration = Duration::from_secs(20);
 struct Setup {
     /// No `projects_root` setting: `~/project` of the scratch home, which does not exist yet.
     default_root: bool,
+    /// This fixture runs on every native desktop OS.
+    native_fixture: bool,
     /// Lines of the login shell's profile files (the core reads its Git environment from them).
     profile: Option<String>,
     /// The owner's global Git config.
     gitconfig: Option<String>,
+    /// Git variables supplied by the Windows fixture owner.
+    owner_git_paths: Option<[PathBuf; 2]>,
 }
 
 struct Client {
@@ -125,6 +129,102 @@ impl Client {
     }
 }
 
+fn windows_creation_fixture_command(base: &Path, suffix: &str, fault: Option<&str>) -> Command {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--ignored", "--exact", "run_windows_creation_fixture"])
+        .env("ADE_TEST_CREATE_ROOT", base)
+        .env("ADE_TEST_CREATE_INSTANCE", suffix)
+        .env_remove("ADE_TEST_CREATE_FAULT")
+        .env_remove("ADE_TEST_PLAIN_OWNER_GIT")
+        .stdin(Stdio::null());
+    if let Some(fault) = fault {
+        command.env("ADE_TEST_CREATE_FAULT", fault);
+    }
+    command
+}
+
+#[test]
+#[ignore = "run by the Windows creation fixture as its core process"]
+fn run_windows_creation_fixture() {
+    use std::{ffi::OsStr, sync::Arc};
+
+    use ade_core::supervisor::{LoopbackOptions, run_test_instance};
+    use ade_platform::{BaseEnvironment, Environment, PlatformError, ShellInfo, Shells};
+
+    struct FixtureShells {
+        native: Arc<dyn Shells>,
+        env: Environment,
+    }
+
+    impl Shells for FixtureShells {
+        fn default_shell(&self) -> Result<ShellInfo, PlatformError> {
+            self.native.default_shell()
+        }
+
+        fn available(&self) -> Result<Vec<ShellInfo>, PlatformError> {
+            self.native.available()
+        }
+
+        fn base_environment(&self, _: bool) -> Result<BaseEnvironment, PlatformError> {
+            Ok(BaseEnvironment {
+                env: self.env.clone(),
+                source: ade_platform::EnvSource::Inherited,
+                warnings: Vec::new(),
+            })
+        }
+
+        fn resolve_program(
+            &self,
+            name: &OsStr,
+            env: &Environment,
+        ) -> Result<PathBuf, PlatformError> {
+            self.native.resolve_program(name, env)
+        }
+    }
+
+    let base = PathBuf::from(std::env::var_os("ADE_TEST_CREATE_ROOT").expect("fixture core root"));
+    let suffix = std::env::var("ADE_TEST_CREATE_INSTANCE").expect("fixture core instance");
+    let mut platform = native(&base, &suffix);
+    let home = platform.paths.canonicalize(platform.paths.home()).unwrap();
+    let mut env = platform.shells.base_environment(false).unwrap().env;
+    // The hosted Git executable can be on the test process PATH.
+    for key in ["PATH", "PATHEXT"] {
+        if let Some(value) = std::env::var_os(key) {
+            env.set(key, value);
+        }
+    }
+    env.set("HOME", home.as_path().as_os_str());
+    env.set("USERPROFILE", home.as_path().as_os_str());
+    env.set("XDG_CONFIG_HOME", home.as_path().join(".config"));
+    let owner_env = base.join("owner-git-paths.json");
+    if owner_env.is_file() {
+        let [git_dir, objects]: [PathBuf; 2] =
+            serde_json::from_slice(&fs::read(owner_env).unwrap()).unwrap();
+        env.set("GIT_DIR", git_dir);
+        env.set("GIT_OBJECT_DIRECTORY", objects);
+    }
+    if std::env::var_os("ADE_TEST_PLAIN_OWNER_GIT").is_some() {
+        let git = platform
+            .shells
+            .resolve_program(OsStr::new("git"), &env)
+            .unwrap();
+        plain_owner_git(&git, &base.join("projects"), &env);
+        return;
+    }
+    platform.shells = Arc::new(FixtureShells {
+        native: platform.shells,
+        env,
+    });
+
+    let loopback = LoopbackOptions {
+        test_root: base.clone(),
+        port_file: base.join("port.json"),
+        origin: "http://127.0.0.1".to_owned(),
+    };
+    run_test_instance(platform, loopback, suffix, None).unwrap();
+}
+
 struct Core {
     base: PathBuf,
     home: PathBuf,
@@ -153,7 +253,7 @@ impl Core {
     }
 
     fn start_with(setup: &Setup, fault: Option<&str>) -> Option<Self> {
-        if std::env::consts::OS != "linux" {
+        if host_os() != HostOs::Linux && !setup.native_fixture {
             return None;
         }
         let scratch = tempfile::tempdir().unwrap();
@@ -203,6 +303,13 @@ impl Core {
         if let Some(config) = &setup.gitconfig {
             fs::write(home.join(".gitconfig"), config).unwrap();
         }
+        if let Some(paths) = &setup.owner_git_paths {
+            fs::write(
+                base.join("owner-git-paths.json"),
+                serde_json::to_vec(paths).unwrap(),
+            )
+            .unwrap();
+        }
         let state = platform.paths.dirs().state.clone();
         let child = Self::spawn(&base, &home, &xdg, &suffix, fault);
         let main = Client::connect_when_up(&platform, &child);
@@ -223,6 +330,11 @@ impl Core {
     }
 
     fn spawn(base: &Path, home: &Path, xdg: &Path, suffix: &str, fault: Option<&str>) -> Child {
+        if host_os() == HostOs::Windows {
+            return windows_creation_fixture_command(base, suffix, fault)
+                .spawn()
+                .unwrap();
+        }
         let mut command = Command::new(env!("CARGO_BIN_EXE_ade-core"));
         command
             .args(["--service", "--test-loopback"])
@@ -567,16 +679,30 @@ fn https_git() -> (TempDir, HttpsGit, String) {
 }
 
 fn clone_setup(server: &HttpsGit, askpass: Option<&Path>) -> Setup {
-    let mut gitconfig = format!(
-        "[http]\n\tsslCAInfo = {}\n\tproxy =\n[credential]\n\tuseHttpPath = true\n",
-        server.cert.display(),
-    );
+    let mut gitconfig = if host_os() == HostOs::Windows {
+        format!(
+            "[http]\n\tsslCAInfo = {}\n\tschannelUseSSLCAInfo = true\n\tproxy =\n[core]\n\tautocrlf = false\n[credential]\n\tuseHttpPath = true\n",
+            json!(server.cert),
+        )
+    } else {
+        format!(
+            "[http]\n\tsslCAInfo = {}\n\tproxy =\n[credential]\n\tuseHttpPath = true\n",
+            server.cert.display(),
+        )
+    };
     if let Some(askpass) = askpass {
-        gitconfig.push_str(&format!("[core]\n\taskPass = {}\n", askpass.display()));
+        if host_os() == HostOs::Windows {
+            gitconfig.push_str(&format!("[core]\n\taskPass = {}\n", json!(askpass)));
+        } else {
+            gitconfig.push_str(&format!("[core]\n\taskPass = {}\n", askpass.display()));
+        }
     }
     Setup {
         default_root: true,
+        native_fixture: true,
+        owner_git_paths: None,
         gitconfig: Some(gitconfig),
+        // Windows covers Git core.askPass; the Unix profile supplies GIT_ASKPASS.
         profile: askpass.map(|path| {
             format!(
                 "export GIT_ASKPASS='{}' SSH_ASKPASS='{}'\n",
@@ -751,9 +877,6 @@ fn clone_plan_accepts_ssh_and_refuses_credentials_without_a_receipt_or_folder() 
 
 #[test]
 fn clone_over_https_keeps_the_remote_branch_and_commit() {
-    if std::env::consts::OS != "linux" {
-        return;
-    }
     let (_scratch, server, commit) = https_git();
     let mut core = Core::start_with(&clone_setup(&server, None), None).unwrap();
     let url = server.url("sample.git");
@@ -786,26 +909,28 @@ fn clone_over_https_keeps_the_remote_branch_and_commit() {
 
 #[test]
 fn clone_authentication_fails_without_running_askpass_and_stderr_keeps_only_the_host() {
-    if std::env::consts::OS != "linux" {
-        return;
-    }
     let (scratch, server, _) = https_git();
-    let askpass = scratch.path().join("askpass");
     let ran = scratch.path().join("askpass-ran");
-    ade_platform::fixture_fs::write_script(
-        &askpass,
-        &format!("#!/bin/sh\ntouch '{}'\nexit 1\n", ran.display()),
-        0o700,
-    )
-    .unwrap();
-    assert!(
-        Command::new("chmod")
-            .arg("700")
-            .arg(&askpass)
-            .status()
-            .unwrap()
-            .success()
-    );
+    let askpass = if host_os() == HostOs::Windows {
+        windows_askpass(scratch.path(), &ran)
+    } else {
+        let askpass = scratch.path().join("askpass");
+        ade_platform::fixture_fs::write_script(
+            &askpass,
+            &format!("#!/bin/sh\ntouch '{}'\nexit 1\n", ran.display()),
+            0o700,
+        )
+        .unwrap();
+        assert!(
+            Command::new("chmod")
+                .arg("700")
+                .arg(&askpass)
+                .status()
+                .unwrap()
+                .success()
+        );
+        askpass
+    };
     let mut core = Core::start_with(&clone_setup(&server, Some(&askpass)), None).unwrap();
 
     let response = core.create(&clone_args("private", &server.url("private.git")));
@@ -829,9 +954,6 @@ fn clone_authentication_fails_without_running_askpass_and_stderr_keeps_only_the_
 
 #[test]
 fn clone_timeouts_offer_terminal_and_folder_recovery() {
-    if std::env::consts::OS != "linux" {
-        return;
-    }
     let (_scratch, server, _) = https_git();
     let setup = clone_setup(&server, None);
     let args = clone_args("stalled", &server.url("stalled.git"));
@@ -871,9 +993,6 @@ fn clone_timeouts_offer_terminal_and_folder_recovery() {
 
 #[test]
 fn a_clone_interrupted_after_checkout_is_adopted_without_another_fetch() {
-    if std::env::consts::OS != "linux" {
-        return;
-    }
     let (_scratch, server, commit) = https_git();
     let mut core =
         Core::start_with(&clone_setup(&server, None), Some("after_clone=crash")).unwrap();
@@ -1480,21 +1599,33 @@ impl Owner {
             "prepare-commit-msg",
         ] {
             let hook = hooks.join(name);
-            ade_platform::fixture_fs::write_script(
-                &hook,
-                &format!("#!/bin/sh\n: > '{}'\n", marker.display()),
-                0o755,
-            )
-            .unwrap();
-            Command::new("chmod")
-                .arg("755")
-                .arg(&hook)
-                .status()
+            if host_os() == HostOs::Windows {
+                fs::write(&hook, "#!/bin/sh\n: > \"$(dirname \"$0\")/../hook-ran\"\n").unwrap();
+            } else {
+                ade_platform::fixture_fs::write_script(
+                    &hook,
+                    &format!("#!/bin/sh\n: > '{}'\n", marker.display()),
+                    0o755,
+                )
                 .unwrap();
+                Command::new("chmod")
+                    .arg("755")
+                    .arg(&hook)
+                    .status()
+                    .unwrap();
+            }
         }
         let git_dir = foreign.path().join("elsewhere.git");
         let objects = foreign.path().join("objects");
+        let hooks = if host_os() == HostOs::Windows {
+            json!(hooks).to_string()
+        } else {
+            hooks.display().to_string()
+        };
         let setup = Setup {
+            native_fixture: true,
+            owner_git_paths: (host_os() == HostOs::Windows)
+                .then(|| [git_dir.clone(), objects.clone()]),
             profile: Some(format!(
                 "export GIT_DIR='{}'\nexport GIT_OBJECT_DIRECTORY='{}'\n",
                 git_dir.display(),
@@ -1502,7 +1633,7 @@ impl Owner {
             )),
             gitconfig: Some(format!(
                 "[user]\n\tname = Owner\n\temail = owner@example.com\n\tsigningkey = nothing\n[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = /bin/false\n[core]\n\thooksPath = {}\n[init]\n\tdefaultBranch = trunk\n",
-                hooks.display()
+                hooks
             )),
             ..Setup::default()
         };
@@ -1520,6 +1651,67 @@ impl Owner {
     fn objects(&self) -> PathBuf {
         self.foreign.path().join("objects")
     }
+}
+
+fn plain_owner_git(program: &Path, worktree: &Path, env: &ade_platform::Environment) {
+    let git = |args: &[&str]| {
+        let output = Command::new(program)
+            .current_dir(worktree)
+            .env_clear()
+            .envs(env.iter())
+            // The owner sets GIT_DIR, so plain Git needs its intended checkout explicitly.
+            .args(["--work-tree", "."])
+            .args(["-c", "maintenance.auto=false", "-c", "gc.auto=0"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "Git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    git(&["init"]);
+    git(&[
+        "commit",
+        "--allow-empty",
+        "--no-gpg-sign",
+        "-m",
+        "owner fixture",
+    ]);
+    assert_eq!(git(&["symbolic-ref", "--short", "HEAD"]).trim(), "trunk");
+    assert_eq!(
+        git(&["log", "-1", "--format=%an <%ae>"]).trim(),
+        "Owner <owner@example.com>"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn plain_git_honours_the_windows_owner_fixture() {
+    let owner = Owner::new();
+    let core = Core::start_with(&owner.setup, None).expect("Windows owner fixture core");
+    assert!(!owner.marker().exists());
+    assert!(!owner.git_dir().exists());
+    assert!(!owner.objects().exists());
+
+    let status = windows_creation_fixture_command(&core.base, &core.suffix, None)
+        .env("ADE_TEST_PLAIN_OWNER_GIT", "1")
+        .status()
+        .unwrap();
+    assert!(status.success(), "the owner Git control failed: {status}");
+    assert!(owner.marker().is_file(), "Git did not run the owner's hook");
+    assert!(owner.git_dir().join("refs/heads/trunk").is_file());
+    assert!(
+        fs::read_dir(owner.objects()).unwrap().any(|entry| {
+            let entry = entry.unwrap();
+            let name = entry.file_name();
+            name.len() == 2 && entry.file_type().unwrap().is_dir()
+        }),
+        "Git did not write the owner's object directory"
+    );
+    assert!(!core.projects.join(".git").exists());
 }
 
 #[test]
@@ -2581,4 +2773,52 @@ fn a_removal_before_the_final_write_leaves_the_creation_failed() {
         "{creations:?}"
     );
     assert!(core.projects().is_empty());
+}
+
+fn windows_askpass(directory: &Path, marker: &Path) -> PathBuf {
+    let script = directory.join("askpass.cmd");
+    fs::write(
+        &script,
+        format!(
+            "@echo off\r\necho called> \"{}\"\r\nexit /b 1\r\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    script
+}
+
+#[test]
+fn a_windows_askpass_marks_when_git_invokes_it() {
+    use std::io::Write;
+
+    if host_os() != HostOs::Windows {
+        return;
+    }
+    let scratch = tempfile::tempdir().unwrap();
+    let marker = scratch.path().join("askpass-ran");
+    let script = windows_askpass(scratch.path(), &marker);
+    let mut child = Command::new("git")
+        .current_dir(scratch.path())
+        .args(["-c", "credential.helper=", "-c"])
+        .arg(format!("core.askPass={}", script.display()))
+        .args(["credential", "fill"])
+        .env_remove("GIT_ASKPASS")
+        .env_remove("SSH_ASKPASS")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", scratch.path().join("absent-config"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"protocol=https\nhost=fixture.invalid\n\n")
+        .unwrap();
+    assert!(!child.wait().unwrap().success());
+    assert_eq!(fs::read_to_string(marker).unwrap().trim(), "called");
 }

@@ -101,6 +101,7 @@ const legacy: Common_Project = {
 };
 
 interface Scenario {
+  gitConfigProblem?: { file?: string; line?: number };
   noAccounts?: boolean;
   waitingSingle?: boolean;
   waitingPlan?: boolean;
@@ -474,6 +475,14 @@ function coreBridge(setup: Setup) {
     for (const role of planRoles)
       if (role.start === "now") write("start", "start", { key: role.key });
     const problems: Common_ProjectCreatePlan["problems"] = [];
+    if (scenario.gitConfigProblem && kind === "new")
+      problems.push({
+        code: "git_failed",
+        details: {
+          reason: "git_config_unreadable",
+          ...scenario.gitConfigProblem,
+        },
+      });
     if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(args.key))
       problems.push({
         code: "invalid_argument",
@@ -517,7 +526,11 @@ function coreBridge(setup: Setup) {
       found: kind === "folder" ? "repository" : found,
       branch: kind === "clone" ? null : "main",
       ...(kind === "new"
-        ? { identity: { name: "ADE", email: "ade@example.invalid" } }
+        ? {
+            identity: scenario.gitConfigProblem
+              ? undefined
+              : { name: "ADE", email: "ade@example.invalid" },
+          }
         : args.code.kind === "clone"
           ? { clone_url: args.code.url }
           : {
@@ -1066,6 +1079,8 @@ function coreBridge(setup: Setup) {
       })
     : undefined;
   let heldPreviews: (() => void)[] | null = scenario.holdPreviews ? [] : null;
+  let holdGitPlan = false;
+  let heldGitPlan: (() => void)[] = [];
   /** What the plan's next answers give in place of its own account and model. */
   let planNext: { account_id?: string; model?: string } = {};
   function publishAccount(account: Common_Account) {
@@ -1106,6 +1121,18 @@ function coreBridge(setup: Setup) {
         tab.state = "exited";
         emit("terminal.updated", { terminal: tab });
       }
+    },
+    ADE_CLEAR_GIT_CONFIG: () => {
+      delete scenario.gitConfigProblem;
+    },
+    ADE_HOLD_GIT_PLAN: () => {
+      holdGitPlan = true;
+    },
+    ADE_RELEASE_GIT_PLAN: () => {
+      holdGitPlan = false;
+      const waiting = heldGitPlan;
+      heldGitPlan = [];
+      for (const respond of waiting) respond();
     },
     ADE_PLAN_NEXT: (next: typeof planNext) => {
       planNext = next;
@@ -1265,10 +1292,14 @@ function coreBridge(setup: Setup) {
                   reply({ plan, plan_hash: hash(plan) });
                   break;
                 }
-                const plan = planFor(
-                  frame.args.args as Common_ProjectCreateDraftArgs,
-                );
-                reply({ plan, plan_hash: hash(plan) });
+                const respond = () => {
+                  const plan = planFor(
+                    frame.args.args as Common_ProjectCreateDraftArgs,
+                  );
+                  reply({ plan, plan_hash: hash(plan) });
+                };
+                if (holdGitPlan) heldGitPlan.push(respond);
+                else respond();
                 break;
               }
               case "operation.get": {
@@ -4659,3 +4690,249 @@ test("@chromium a team's PM and an added role take OpenCode 2 without an account
   ).toBeVisible();
   expect(await sent(page, "agent.start")).toHaveLength(0);
 });
+
+const unreadableGitFile =
+  "~/.config/git/owner-configuration-for-the-long-running-team-and-its-repositories.gitconfig";
+
+const unreadableGitWords = {
+  en: {
+    detailed: `Git cannot read your settings: ${unreadableGitFile}, line 7. Fix the file and try again.`,
+    fileOnly: `Git cannot read your settings: ${unreadableGitFile}. Fix the file and try again.`,
+    generic: "Could not read your Git settings. Fix the file and try again.",
+  },
+  ru: {
+    detailed: `Git не может прочитать ваши настройки: ${unreadableGitFile}, строка 7. Исправьте файл и попробуйте снова.`,
+    fileOnly: `Git не может прочитать ваши настройки: ${unreadableGitFile}. Исправьте файл и попробуйте снова.`,
+    generic:
+      "Не удалось прочитать настройки Git. Исправьте файл и попробуйте снова.",
+  },
+} as const;
+
+for (const language of ["en", "ru"] as const) {
+  for (const shape of ["detailed", "fileOnly", "generic"] as const) {
+    for (const width of shape === "fileOnly" ? [390] : [390, 800]) {
+      test(
+        `unreadable Git configuration ${shape} ${language} ${width}`,
+        {
+          tag: "@nightly-webkit",
+          annotation: [
+            {
+              type: "why-widths",
+              description:
+                "The narrow phone and the 800×600 window wrap the warning differently near the Create footer.",
+            },
+            {
+              type: "why-languages",
+              description:
+                "Both localized warnings must fit above Create with the actual translated text and long path.",
+            },
+            {
+              type: "why-engines",
+              description:
+                "Chromium covers the project flow on each change. WebKit checks the window layout at night.",
+            },
+          ],
+        },
+        async ({ page }, info) => {
+          const problem =
+            shape === "detailed"
+              ? { file: unreadableGitFile, line: 7 }
+              : shape === "fileOnly"
+                ? { file: unreadableGitFile }
+                : {};
+          const { box, button, words, own, field } = await openSingleAgent(
+            page,
+            language,
+            width,
+            true,
+            { gitConfigProblem: problem },
+          );
+          await page.setViewportSize({
+            width,
+            height: width === 800 ? 600 : 844,
+          });
+          const typed = "Keep this introduction for the second try.";
+          await field.fill(typed);
+          await button(words.next).click();
+          const warning = box.getByText(unreadableGitWords[language][shape], {
+            exact: true,
+          });
+          await expect(warning).toBeInViewport({ ratio: 1 });
+          await expect(button(words.create)).toBeDisabled();
+          expect(await sent(page, "project.create")).toHaveLength(0);
+          const commit =
+            language === "en"
+              ? "Make an empty first commit"
+              : "Сделает пустой первый коммит";
+          await expect(box.getByText(commit, { exact: true })).toBeVisible();
+          if (shape !== "fileOnly") {
+            await page.evaluate(() =>
+              document.fonts.ready.then(() => undefined),
+            );
+            expect(await horizontalOverflow(page)).toEqual([]);
+            await shot(page, {
+              path: info.outputPath(
+                `chromium-${width}-git-config-${language}-${shape}.png`,
+              ),
+              animations: "disabled",
+            });
+          }
+
+          await button(words.back).click();
+          const introduction = box.getByLabel(own.field, { exact: true });
+          if (!(await introduction.isVisible()))
+            await button(words.setUp(own.agent)).click();
+          await expect(introduction).toHaveValue(typed);
+          await page.evaluate(() =>
+            (
+              window as unknown as { ADE_CLEAR_GIT_CONFIG: () => void }
+            ).ADE_CLEAR_GIT_CONFIG(),
+          );
+          await button(words.next).click();
+          await expect(button(words.create)).toBeEnabled();
+          await button(words.create).click();
+          await expect
+            .poll(() => sent(page, "project.create"))
+            .toMatchObject([{ args: { args: { name: "Shop" } } }]);
+        },
+      );
+    }
+  }
+}
+
+async function gitPlanControl(page: Page, op: "hold" | "release" | "repair") {
+  await page.evaluate((op) => {
+    const control = window as unknown as {
+      ADE_HOLD_GIT_PLAN: () => void;
+      ADE_RELEASE_GIT_PLAN: () => void;
+      ADE_CLEAR_GIT_CONFIG: () => void;
+    };
+    switch (op) {
+      case "hold":
+        control.ADE_HOLD_GIT_PLAN();
+        return;
+      case "release":
+        control.ADE_RELEASE_GIT_PLAN();
+        return;
+      case "repair":
+        control.ADE_CLEAR_GIT_CONFIG();
+    }
+  }, op);
+}
+
+test(
+  "unreadable Git configuration can be checked again without losing the draft",
+  {
+    tag: "@nightly-webkit",
+    annotation: {
+      type: "why-engines",
+      description:
+        "Chromium covers retry on each change. WebKit checks focus when the pressed button is disabled or removed.",
+    },
+  },
+  async ({ page }, info) => {
+    const { box, button, words, field } = await openSingleAgent(
+      page,
+      "en",
+      390,
+      true,
+      {
+        gitConfigProblem: { file: unreadableGitFile, line: 7 },
+      },
+    );
+    await page.setViewportSize({ width: 390, height: 844 });
+    const typed = "Keep the project introduction when checking again.";
+    await field.fill(typed);
+    await button(words.next).click();
+    const retry = button("Check again");
+    const waiting = button("Checking…");
+    const create = button(words.create);
+    const card = box.locator(".wizard-problems");
+    await expect(retry).toBeInViewport({ ratio: 1 });
+    await expect(create).toBeDisabled();
+    await shot(page, {
+      path: info.outputPath("chromium-390-git-config-check-again.png"),
+      animations: "disabled",
+    });
+    const original = (await sent(page, "project.plan")).at(-1)?.args;
+    expect(original).toMatchObject({
+      args: { roles: [{ introduction: typed }] },
+    });
+    const first = (await sent(page, "project.plan")).length;
+
+    await gitPlanControl(page, "hold");
+    await retry.click();
+    await expect(waiting).toBeDisabled();
+    await expect(waiting).toBeFocused();
+    await waiting.press("Enter");
+    expect(await sent(page, "project.plan")).toHaveLength(first + 1);
+    await gitPlanControl(page, "release");
+    await expect(retry).toBeFocused();
+    await expect(
+      card.getByText(unreadableGitWords.en.detailed, { exact: true }),
+    ).toBeInViewport({ ratio: 1 });
+    await expect(create).toBeDisabled();
+    expect((await sent(page, "project.plan")).at(-1)?.args).toEqual(original);
+    expect(await sent(page, "project.create")).toHaveLength(0);
+
+    await gitPlanControl(page, "repair");
+    await retry.click();
+    await expect(create).toBeFocused();
+    await expect(create).toBeEnabled();
+    await expect(card).toHaveCount(0);
+    expect(await sent(page, "project.plan")).toHaveLength(first + 2);
+    expect((await sent(page, "project.plan")).at(-1)?.args).toEqual(original);
+    await create.click();
+    await expect
+      .poll(() => sent(page, "project.create"))
+      .toMatchObject([{ args: original }]);
+  },
+);
+
+test(
+  "unreadable Git configuration reply does not reopen the plan after Back",
+  {
+    tag: "@nightly-webkit",
+    annotation: {
+      type: "why-engines",
+      description:
+        "Chromium covers the late reply on each change. WebKit checks focus stays on the earlier step.",
+    },
+  },
+  async ({ page }) => {
+    const { box, button, words, own, field } = await openSingleAgent(
+      page,
+      "ru",
+      390,
+      true,
+      {
+        gitConfigProblem: {},
+      },
+    );
+    await field.fill("Вводная остаётся при возврате.");
+    await button(words.next).click();
+    const retry = button("Проверить снова");
+    await expect(
+      box.getByText(unreadableGitWords.ru.generic, { exact: true }),
+    ).toBeVisible();
+    await gitPlanControl(page, "hold");
+    await retry.click();
+    await expect(button("Проверяем…")).toBeFocused();
+    await button(words.back).click();
+    const next = button(words.next);
+    await expect(next).toBeVisible();
+    await next.focus();
+    await gitPlanControl(page, "repair");
+    await gitPlanControl(page, "release");
+    await page.evaluate(
+      () => new Promise<void>((done) => requestAnimationFrame(() => done())),
+    );
+    await expect(next).toBeFocused();
+    await expect(button(words.create)).toHaveCount(0);
+    const introduction = box.getByLabel(own.field, { exact: true });
+    if (!(await introduction.isVisible()))
+      await button(words.setUp(own.agent)).click();
+    await expect(introduction).toHaveValue("Вводная остаётся при возврате.");
+    expect(await sent(page, "project.create")).toHaveLength(0);
+  },
+);

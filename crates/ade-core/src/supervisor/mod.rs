@@ -1106,24 +1106,17 @@ pub(crate) fn run_service(
         platform.ipc.bind(&guard).map_err(StartError::endpoint)?
     };
     #[cfg(feature = "test-loopback")]
-    let loopback = options
-        .loopback
-        .as_ref()
-        .map(|settings| ipc::websocket::Listener::bind(settings, platform.paths.as_ref()))
-        .transpose()
-        .map_err(StartError::endpoint)?;
-    #[cfg(not(feature = "test-loopback"))]
-    let _ = options;
-
-    #[cfg(feature = "test-loopback")]
-    let sockets = {
+    let loopback = {
         let _context = runtime.enter();
-        loopback
+        options
+            .loopback
             .as_ref()
-            .map(ipc::websocket::Listener::socket)
+            .map(|settings| ipc::websocket::Listener::bind(settings, platform.paths.as_ref()))
             .transpose()
             .map_err(StartError::endpoint)?
     };
+    #[cfg(not(feature = "test-loopback"))]
+    let _ = options;
 
     let user = platform.processes.current_user();
     let pty = Manager::new(config.ring_bytes, config.snapshot_lines, config.stop_grace);
@@ -1187,7 +1180,7 @@ pub(crate) fn run_service(
         local: endpoint,
         user,
         #[cfg(feature = "test-loopback")]
-        loopback: loopback.zip(sockets),
+        loopback,
     };
     let result = runtime.block_on(supervise(service, io));
     // Dropping a Tokio runtime waits without a deadline for blocking tasks.
