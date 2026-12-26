@@ -26,7 +26,11 @@ function countCargo(lines) {
     ran: sum("ran"),
     failed: sum("failed"),
     ignored: sum("ignored"),
-    leftOut: counts.reduce((total, { left }) => total + left.size, 0),
+    left: counts.flatMap(({ left }, at) =>
+      [...left].map(
+        ([name, reason]) => `${programs[at][0].trim()}: ${name}: ${reason}`,
+      ),
+    ),
     lost: sum("lost"),
     // Without --no-fail-fast Cargo starts no program after the first red one.
     note: !programs.length
@@ -66,10 +70,11 @@ export function windowsCases(log) {
   const sum = (key) =>
     results.reduce((total, result) => total + (result[key] ?? 0), 0);
   const notes = results.filter(({ note }) => note);
+  const left = results.flatMap(({ left = [] }) => left);
   return [
     `# Windows unit tests: ${sum("ran")} cases ran, ${sum("failed")} failed, ${sum("lost")} without a result${notes.length ? ", and programs that never started" : ""}`,
     "",
-    `Rust cases that did nothing here: ${sum("leftOut")}.`,
+    `Rust cases that did nothing here: ${left.length}.`,
     "",
     "| Part of `bun run test` | Ran | Failed | Without a result | Ignored |",
     "| --- | --- | --- | --- | --- |",
@@ -77,6 +82,7 @@ export function windowsCases(log) {
       ({ script, ran = "-", failed = "-", lost = "-", ignored = "-" }) =>
         `| ${script} | ${ran} | ${failed} | ${lost} | ${ignored} |`,
     ),
+    ...(left.length ? ["", "~~~text", ...left, "~~~"] : []),
     ...(notes.length
       ? [
           "",

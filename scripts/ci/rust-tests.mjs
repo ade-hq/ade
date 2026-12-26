@@ -213,18 +213,21 @@ async function runAll(commands, part) {
   for (const args of commands) {
     const all = ["test", "--locked", ...args];
     console.log(`cargo ${all.join(" ")}`);
-    const child = spawn("cargo", all, { stdio: ["inherit", "pipe", "pipe"] });
+    // Keep the Cargo program headers, libtest results and raw skip records in
+    // their original order, including when they arrive in the same write.
+    const child = spawn(
+      "bash",
+      ["-c", 'exec cargo "$@" 2>&1', "cargo", ...all],
+      {
+        stdio: ["inherit", "pipe", "inherit"],
+      },
+    );
     const output = [];
-    for (const [stream, destination] of [
-      [child.stdout, process.stdout],
-      [child.stderr, process.stderr],
-    ]) {
-      stream.setEncoding("utf8");
-      stream.on("data", (chunk) => {
-        output.push(chunk);
-        destination.write(chunk);
-      });
-    }
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      output.push(chunk);
+      process.stdout.write(chunk);
+    });
     let code;
     try {
       [code] = await once(child, "close");
