@@ -946,10 +946,25 @@ impl Service {
         project: Option<&str>,
         start: Option<&StartOn<'_>>,
     ) -> Result<()> {
+        self.plan_start_gates_with_policy(id, project, start, false)
+    }
+
+    pub(super) fn plan_start_gates_with_policy(
+        &self,
+        id: &str,
+        project: Option<&str>,
+        start: Option<&StartOn<'_>>,
+        fresh_policy: bool,
+    ) -> Result<()> {
         let handle = self.store_handle().ok_or_else(crate::ipc::internal)?;
+        let policy = if fresh_policy {
+            self.read_model_policy(&handle, [id]).map_err(store_error)?
+        } else {
+            None
+        };
         let store = handle.lock().expect("store poisoned");
         refuse_held(&store, id)?;
-        let row = self.as_start_sees(&store, &get(&store, id)?, start, None);
+        let row = self.as_start_sees(&store, &get(&store, id)?, start, policy.as_ref());
         let (limits, at) = (&self.accounts.limits, now());
         let refusal = checks(&store, &row, project, at, limits.fresh_ms)
             .map_err(store_error)?
