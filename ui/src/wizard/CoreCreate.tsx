@@ -1222,7 +1222,11 @@ export function CorePlanStep(props: {
   createEffect(planned, (shown) => {
     if (!shown) return;
     if (shown.plan.problems.some(isGitConfigProblem)) {
-      focusOn(ids.gitConfig);
+      onSettled(() => {
+        const warning = document.getElementById(ids.gitConfig);
+        warning?.scrollIntoView({ block: "center" });
+        warning?.focus({ preventScroll: true });
+      });
     } else if (focusAfterPlan) {
       focusOn(focusAfterPlan);
     }
