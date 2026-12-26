@@ -1,7 +1,9 @@
 //! The same key, known to the client alone, on another account of the plan: an agent that adehq
 //! moves there by itself, at its bound or when room comes, goes only by the client's answer.
 use super::*;
-use crate::ipc::control::tests::account_plan::standing::signed_outside::none_started;
+use crate::ipc::control::tests::account_plan::standing::signed_outside::{
+    named_the_plan_before, none_started,
+};
 
 /// A worker that comes to the project's share of the first account. The second has room, is never
 /// asked for its limits, and its client says `method` from the time that the plan has it.
@@ -14,6 +16,8 @@ async fn at_its_bound(method: &str) -> (Core, Pair, Worker) {
     // A new session could begin on the second account: its pack has a place, as in a real project.
     pack_git(&core, true);
     of_an_organisation(&pair.second, true);
+    // An earlier start there got the plan's name from the client, and it serves this one no more.
+    named_the_plan_before(&core, &pair.second, &worker.terminal);
     client_says(&pair.second, method);
     under_lock(&core, || {
         pair.first.reading(&core, 60, far_reset());
@@ -23,6 +27,65 @@ async fn at_its_bound(method: &str) -> (Core, Pair, Worker) {
     plan(&core, &pair.project, &share, &[], true);
     check_gates(&core, &pair.project);
     (core, pair, worker)
+}
+
+/// Which word about the plan came before the key.
+#[derive(Clone, Copy, Debug)]
+enum Before {
+    /// Of the account that the agent waits for, for an earlier start.
+    OwnAccount,
+    /// Of both accounts after a move, for an earlier start.
+    BothAccounts,
+    /// For this very start, which then waited ten seconds behind its locks.
+    ThisStart,
+}
+
+/// Event: the client named the plan, and then the person put in a key outside adehq. The agent's
+/// start by the announced time was not due yet when the client said so, or waited long after it. No
+/// such word lets it be made: nothing is started on the key, and the recovery ends with its reason.
+/// Nothing here depends on how fast the machine is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_word_about_the_plan_outlives_a_key_for_a_start_by_the_time() {
+    let mut all = Vec::new();
+    let mut expected = Vec::new();
+    for &way in unasked_ways() {
+        for before in [Before::OwnAccount, Before::BothAccounts, Before::ThisStart] {
+            let (core, pair, worker, reset) = if matches!(before, Before::BothAccounts) {
+                let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
+                never_asked_by(&core, &pair.first, way);
+                never_asked_by(&core, &pair.second, way);
+                works_after_the_failed_tries(&core).await;
+                named_the_plan_before(&core, &pair.second, &worker.terminal);
+                client_says(&pair.second, "api_key");
+                (core, pair, worker, reset)
+            } else {
+                waiting_in_a_new_core(way).await
+            };
+            if matches!(before, Before::ThisStart) {
+                client_says(&pair.first, "claude.ai>api_key");
+                let later = &crate::supervisor::duty::LATER;
+                later.lock().unwrap().push((pair.first.id.clone(), 10_000));
+            } else {
+                named_the_plan_before(&core, &pair.first, &worker.terminal);
+                client_says(&pair.first, "api_key");
+            }
+            let since = now();
+            past_reset(&core, reset, || {}).await;
+            let started = judged(&core, &pair.first, Some("metered")).await;
+            tells(&core, "after");
+            let asked = [&pair.first, &pair.second].map(|one| asked_since(&one.home, since));
+            let home = (started.as_ref())
+                .and_then(|launch| launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR")));
+            let started = usize::from(started.is_some());
+            eprintln!(
+                "ran: a key after a word, {way:?}, {before:?}: {started} started in {home:?}, \
+                 the clients were asked {asked:?}"
+            );
+            all.push((format!("{way:?} {before:?}"), started));
+            expected.push((format!("{way:?} {before:?}"), 0));
+        }
+    }
+    assert_eq!(all, expected);
 }
 
 /// Event: an agent comes to the bound of its account, and the other one has been signed in with a
@@ -71,6 +134,7 @@ async fn a_recovery_takes_another_account_only_by_the_plan_that_its_client_names
     for method in ["api_key", "silent"] {
         let (core, pair, worker, _) = stopped_with_nowhere_to_go(false).await;
         of_an_organisation(&pair.second, true);
+        named_the_plan_before(&core, &pair.second, &worker.terminal);
         client_says(&pair.second, method);
         under_lock(&core, || {
             pair.second.reading(&core, 20, far_reset());

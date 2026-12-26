@@ -57,7 +57,11 @@ impl Stays {
                     ["auth", "status"] | ["--safe-mode", "auth", "status"] => {
                         double.status.fetch_add(1, Ordering::SeqCst);
                         let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
-                        let status = json!({"authMethod": "claude.ai", "subscriptionType": "pro",
+                        let named = home.map(|home| Path::new(home).join("auth-method"));
+                        let method = named.and_then(|named| fs::read_to_string(named).ok());
+                        let method = method.as_deref().unwrap_or("claude.ai");
+                        was_asked(home.map(Path::new), method);
+                        let status = json!({"authMethod": method, "subscriptionType": "pro",
                                             "configDirectory": home.map(PathBuf::from)});
                         ctx.write_out(status.to_string().as_bytes()).unwrap();
                     }
@@ -281,6 +285,65 @@ async fn agents_go_on_after_a_restart_by_numbers_without_a_time() {
     assert_eq!(reason, "vendor_limit_unknown", "{refused}");
     assert_no_launch(&core);
     client.leaves(&core);
+}
+
+/// What adehq had read of the account before the key was put in.
+#[derive(Clone, Copy, Debug)]
+enum Read {
+    /// The numbers are ten seconds old.
+    JustNow,
+    /// They are read for this very start.
+    ForTheStart,
+    /// The same, and the client does not say when they were given.
+    WithoutATime,
+}
+
+/// Event: adehq starts again, and the person has signed the account in with a key since. The numbers
+/// of the account show room, whether they were read before the restart or for the start itself. They
+/// say nothing of who pays: the client is asked that, and no agent comes back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn numbers_of_the_account_do_not_say_who_pays() {
+    let mut all = Vec::new();
+    for read in [Read::JustNow, Read::ForTheStart, Read::WithoutATime] {
+        let (mut core, _vendor, mut owner, pair) = fixture().await;
+        let reset = now() + 60 * MINUTE;
+        let told = match read {
+            Read::WithoutATime => Told::Undated,
+            _ => Told::Ago(0),
+        };
+        let client = Stays::install(&mut core, (30, reset), told);
+        // It leaves right after its answer.
+        client.goes.store(true, Ordering::SeqCst);
+        let on = (pair.project.as_str(), &pair.first);
+        let role = idle_role(&core, &mut owner, on, "one", &["reboot"]).await;
+        let since = now();
+        let _owner = restarts_after(&mut core, |db| {
+            let ago = match read {
+                Read::JustNow => 10_000,
+                _ => 10 * MINUTE,
+            };
+            figures(db, &pair.first, reset, ago);
+            fs::write(pair.first.home.join("auth-method"), "api_key").unwrap();
+        })
+        .await;
+        let ended = "SELECT reason FROM recovery_episodes WHERE role_id = ?1 AND state = 'failed'";
+        let started = wait("the start or the end of the recovery", || {
+            if core.launches.try_recv().is_ok() {
+                return Some((1, String::new()));
+            }
+            (core.db())
+                .query_row(ended, [role.id.as_str()], |row| row.get(0))
+                .ok()
+                .map(|reason: String| (0, reason))
+        })
+        .await;
+        let asked = asked_since(&pair.first.home, since);
+        eprintln!("ran: numbers {read:?}: {started:?}, who is signed in was asked {asked:?}");
+        all.push((format!("{read:?}"), started));
+    }
+    let none = |read: &str| (read.to_owned(), (0, "metered".to_owned()));
+    let expected = ["JustNow", "ForTheStart", "WithoutATime"].map(none);
+    assert_eq!(all, expected);
 }
 
 /// Event: one agent came to its limit and another one was stopped at the ceiling of its account

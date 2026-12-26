@@ -1227,6 +1227,7 @@ fn ends_at_its_start(core: &Core, silent: Option<usize>) -> Starts {
             if args == ["--version"] {
                 ctx.write_out(b"2.1.341 (Claude Code)\n").unwrap();
             } else if args == ["auth", "status"] {
+                was_asked(home.as_deref(), "claude.ai");
                 let status = json!({"authMethod": "claude.ai", "configDirectory": home});
                 ctx.write_out(status.to_string().as_bytes()).unwrap();
             } else if claude_answers::asked(&args) {

@@ -56,6 +56,26 @@ mod worktree_cleanup;
 mod worktree_commits;
 
 const BOUND: Duration = Duration::from_secs(10);
+
+/// Every question who is signed in that a client of the scenes was asked, from the start of each
+/// scene: the home, when, and what it answered. The client's own count, whatever the core notes.
+static WHO_IS_ASKED: Mutex<Vec<(PathBuf, i64, String)>> = Mutex::new(Vec::new());
+
+fn was_asked(home: Option<&Path>, method: &str) {
+    let home = home.map(Path::to_owned).unwrap_or_default();
+    let asked = (home, crate::supervisor::now(), method.to_owned());
+    WHO_IS_ASKED.lock().unwrap().push(asked);
+}
+
+/// The questions of one home since that time.
+fn asked_since(home: &Path, since: i64) -> Vec<(i64, String)> {
+    let all = WHO_IS_ASKED.lock().unwrap();
+    all.iter()
+        .filter(|(one, at, _)| one == home && *at >= since)
+        .map(|(_, at, method)| (*at, method.clone()))
+        .collect()
+}
+
 /// More than a start has; a core that repeats a step must not fill the log.
 const START_STEPS: usize = 30;
 const FEATURES: &[&str] = &[
@@ -223,7 +243,17 @@ impl Core {
                             .unwrap();
                         std::io::Write::write_all(&mut file, b".").unwrap();
                     }
+                    // `one>other`: the next question gets the other answer.
+                    let method = method.map(|method| match method.split_once('>') {
+                        Some((first, next)) => {
+                            let named = home.as_ref().unwrap().join("auth-method");
+                            fs::write(named, next).unwrap();
+                            first.to_owned()
+                        }
+                        None => method,
+                    });
                     let method = method.as_deref().unwrap_or("claude.ai");
+                    was_asked(home.as_deref(), method);
                     if method == "silent" {
                         return;
                     }

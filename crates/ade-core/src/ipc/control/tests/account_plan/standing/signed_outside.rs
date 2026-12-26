@@ -52,6 +52,50 @@ fn asked_anew(core: &Core) {
     service.pty.age_reset_proofs(6 * MINUTE);
 }
 
+/// Another start in the folder of this tab was due a moment ago, and the client named the plan for it.
+/// The count begins anew after that.
+pub(super) fn named_the_plan_before(core: &Core, account: &Account, terminal: &Value) {
+    fs::write(account.home.join("auth-method"), "claude.ai").unwrap();
+    let service = core.service();
+    let handle = service.store_handle().unwrap();
+    let (row, tab) = {
+        let db = handle.lock().unwrap();
+        let row = db.account(&account.id).unwrap().unwrap();
+        let tab = db.terminal(terminal["id"].as_str().unwrap()).unwrap();
+        (row, tab.unwrap())
+    };
+    let told = service.plan_pays_now(&row, tab.cwd_canonical.as_path());
+    assert_eq!(told, Ok(()), "the plan's own sign-in");
+    fs::write(account.home.join("asked"), "").unwrap();
+}
+
+/// Event: the client named the plan for an earlier start, and the person has put in a key outside
+/// adehq since. Then the agent stands at its limit after the reset: that answer restarts nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_word_given_for_an_earlier_start_restarts_no_standing_agent() {
+    let (core, mut owner, pair) = team().await;
+    let role = Role::limited(&core, &mut owner, &pair, "one").await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    named_the_plan_before(&core, &pair.first, &role.terminal);
+    client_says(&pair.first, "api_key");
+    let since = now();
+    has_room(&core, &pair, &role, now() - 30 * MINUTE).await;
+    let id = role.terminal["id"].as_str().unwrap();
+    let started = wait("the restart or the reason against it", || {
+        if core.launches.try_recv().is_ok() {
+            return Some(1);
+        }
+        (!asked_since(&pair.first.home, since).is_empty() && !core.service().pty.restarts(id))
+            .then_some(0)
+    })
+    .await;
+    let asked = asked_since(&pair.first.home, since);
+    eprintln!("ran: a standing agent after an earlier word: {started} started, asked {asked:?}");
+    assert_eq!(started, 0, "started on a key");
+    held_back(&core, &mut owner, &pair, &role, "metered").await;
+    none_started(&core, "a standing agent after an earlier word", "api_key");
+}
+
 /// Idle agents of the first account, and adehq starts again while the client says `method`.
 async fn a_new_core(keys: &[&str], method: &str) -> (Core, Pair, Vec<Role>) {
     let (mut core, mut owner, pair) = team().await;
