@@ -1,0 +1,603 @@
+// The app's one dropdown (ADE-73): a select-only combobox in the WAI-ARIA
+// pattern. Focus stays on the button, which names the active option with
+// aria-activedescendant; the arrows, Home, End, Enter, Space, Escape, Tab and
+// typing a label's first letters work as in a native select. Beside its
+// button on a wide window, a bottom sheet on a phone. A `name` adds a hidden
+// input, so a form reads the value as it read the native select's.
+import {
+  For,
+  Show,
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  onCleanup,
+  onSettled,
+} from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { strings } from "../strings";
+import { ChevronDown } from "./icons";
+import { pointerMoved } from "./pointer-moved";
+import "./dropdown.css";
+
+export interface DropdownOption<T extends string> {
+  value: T;
+  label: string;
+  /** A heading the option is listed under; options of one group are adjacent. */
+  group?: string;
+  /** A second line, such as why the option is unavailable. */
+  hint?: string;
+  title?: string;
+  /** Detail for the label itself, also read on the selected value. */
+  description?: string;
+  disabled?: boolean;
+  /** The label's language, when it differs from the page's. */
+  lang?: string;
+  /** The label names a font and is written in it. */
+  font?: string;
+  icon?: () => JSX.Element;
+}
+
+type Group<T extends string> = {
+  label: string | undefined;
+  options: { option: DropdownOption<T>; index: number }[];
+};
+
+const labelFont = (option: { font?: string } | undefined) =>
+  option?.font && `"${option.font}", monospace`;
+
+/** Room the popup wants below its button before it opens upward instead. */
+const roomBelow = 200;
+
+export function Dropdown<T extends string>(props: {
+  /** The button's id: a `<label for>` with it names the dropdown. */
+  id?: string;
+  /** The name read aloud and shown over the phone sheet. */
+  label: string;
+  /** Hide the label visually; it still names the button. */
+  labelledBy?: string;
+  value: T;
+  options: readonly DropdownOption<T>[];
+  onChange: (value: T) => void;
+  name?: string;
+  disabled?: boolean;
+  /**
+   * The choice is being saved: nothing opens or changes, and the button keeps
+   * the focus, which a disabled one loses together with its panel's keys.
+   */
+  busy?: boolean;
+  describedBy?: string;
+  class?: string;
+  onOpen?: () => void;
+  onClose?: () => void;
+  footer?: () => JSX.Element;
+  /**
+   * Stands under the open list and only there. The list keeps its own shape,
+   * a sheet on a phone; a `footer` ties it to the field and its width.
+   */
+  note?: () => JSX.Element;
+  /** The last line of the list, which scrolls with its options and is none. */
+  tail?: () => JSX.Element;
+  /** Open below the field at its exact width, including on phones. */
+  anchored?: boolean;
+  /** While rows lie below, the open list ends in the middle of one. */
+  cutRow?: boolean;
+}) {
+  const ownId = createUniqueId();
+  const buttonId = () => props.id ?? ownId;
+  const listId = createUniqueId();
+  const descriptionId = createUniqueId();
+  const optionId = (index: number) => `${listId}-${String(index)}`;
+  const [open, setOpen] = createSignal(false);
+  const [activeValue, setActiveValue] = createSignal<T>();
+  const [place, setPlace] = createSignal<JSX.CSSProperties>({});
+  const [closedHeight, setClosedHeight] = createSignal(0);
+  let root: HTMLDivElement | undefined;
+  let button: HTMLButtonElement | undefined;
+  let popup: HTMLDivElement | undefined;
+  let list: HTMLDivElement | undefined;
+  let typed = "";
+  let typedAt = 0;
+
+  const selectedIndex = createMemo(() =>
+    Math.max(
+      0,
+      props.options.findIndex((option) => option.value === props.value),
+    ),
+  );
+  const active = () => {
+    const index = props.options.findIndex(
+      (option) => option.value === activeValue() && !option.disabled,
+    );
+    return index === -1 ? first() : index;
+  };
+  const setActive = (index: number) =>
+    setActiveValue(() => props.options[index]?.value);
+  const selected = () => props.options[selectedIndex()];
+  const description = () => selected()?.description;
+  const describedBy = () =>
+    [props.describedBy, description() ? descriptionId : undefined]
+      .filter(Boolean)
+      .join(" ") || undefined;
+  const groups = createMemo(() => {
+    const result: Group<T>[] = [];
+    props.options.forEach((option, index) => {
+      const last = result.at(-1);
+      if (last && last.label === option.group)
+        last.options.push({ option, index });
+      else result.push({ label: option.group, options: [{ option, index }] });
+    });
+    return result;
+  });
+
+  const usable = (index: number) => {
+    const option = props.options[index];
+    return option !== undefined && !option.disabled;
+  };
+  const step = (from: number, by: 1 | -1) => {
+    for (
+      let index = from + by;
+      index >= 0 && index < props.options.length;
+      index += by
+    )
+      if (usable(index)) return index;
+    return from;
+  };
+  const first = () => step(-1, 1);
+  const last = () => step(props.options.length, -1);
+
+  const position = () => {
+    if (!button) return;
+    const box = button.getBoundingClientRect();
+    const below = window.innerHeight - box.bottom;
+    const up =
+      !props.anchored && !props.footer && below < roomBelow && box.top > below;
+    setPlace({
+      "--dropdown-left": `${String(box.left)}px`,
+      "--dropdown-width": `${String(box.width)}px`,
+      "--dropdown-top": up ? "auto" : `${String(box.bottom + 4)}px`,
+      "--dropdown-bottom": up
+        ? `${String(window.innerHeight - box.top + 4)}px`
+        : "auto",
+      "--dropdown-room": `${String((up ? box.top : below) - 12)}px`,
+    });
+  };
+
+  const middle = (row: Element) => {
+    const box = row.getBoundingClientRect();
+    return box.top + box.height / 2;
+  };
+
+  /**
+   * A list that ends after a whole row is not seen to go on, so one with rows
+   * below is shortened to the middle of a row. Says whether its height changed.
+   */
+  const cut = () => {
+    if (!list || !props.cutRow) return false;
+    const height = list.clientHeight;
+    // The rows are measured without the limit, from the list's first one.
+    const scrolled = list.scrollTop;
+    list.style.maxBlockSize = "";
+    list.scrollTop = 0;
+    const box = list.getBoundingClientRect();
+    const rows = [...list.querySelectorAll('[role="option"]')].map(
+      (row) => middle(row) - box.top,
+    );
+    // A list that shows half of its last row or more is left whole.
+    if ((rows.at(-1) ?? 0) > box.height) {
+      const end = rows.filter((row) => row < box.height).at(-1);
+      if (end !== undefined) list.style.maxBlockSize = `${String(end)}px`;
+    }
+    list.scrollTop = scrolled;
+    return list.clientHeight !== height;
+  };
+
+  const reveal = (index: number) => {
+    const option = list?.querySelector<HTMLElement>(
+      `#${CSS.escape(optionId(index))}`,
+    );
+    if (!list || !option) return;
+    // Revealing a row must leave the form and its scroll containers in place.
+    const top = list.getBoundingClientRect().top + list.clientTop;
+    const bottom = top + list.clientHeight;
+    const row = option.getBoundingClientRect();
+    // An option brings the heading of its group, which may be a warning, where
+    // both have room.
+    const group = option.closest(".dropdown-group")?.getBoundingClientRect();
+    const start =
+      group && row.bottom - group.top <= list.clientHeight
+        ? group.top
+        : row.top;
+    // Where the list cuts a row, the one after the revealed row shows its half.
+    const after = props.cutRow
+      ? list.querySelector(`#${CSS.escape(optionId(index + 1))}`)
+      : null;
+    const half = after ? middle(after) : row.bottom;
+    const end = half - start <= list.clientHeight ? half : row.bottom;
+    if (start < top) list.scrollTop += start - top;
+    else if (end > bottom) list.scrollTop += end - bottom;
+  };
+  const moveTo = (index: number) => {
+    setActive(index);
+    reveal(index);
+  };
+
+  const show = (at = selectedIndex()) => {
+    if (props.disabled || props.busy || open()) return;
+    setActive(usable(at) ? at : first());
+    if (root) setClosedHeight(root.getBoundingClientRect().height);
+    setOpen(true);
+    props.onOpen?.();
+  };
+
+  createEffect(open, (shown) => {
+    if (!shown || !root || !button || !popup) return;
+    // Measure the trigger after opening has reflowed the form.
+    if (
+      (props.footer || props.anchored) &&
+      window.innerHeight - button.getBoundingClientRect().bottom < roomBelow
+    ) {
+      button.scrollIntoView({ block: "center", inline: "nearest" });
+    }
+    position();
+    const revealFrame = requestAnimationFrame(() => {
+      cut();
+      reveal(active());
+    });
+    let positionFrame: number | undefined;
+    const schedulePosition = () => {
+      if (positionFrame !== undefined) return;
+      positionFrame = requestAnimationFrame(() => {
+        positionFrame = undefined;
+        position();
+      });
+    };
+    const observer = new ResizeObserver(schedulePosition);
+    observer.observe(root);
+    observer.observe(button);
+    observer.observe(popup);
+    // A footer that grows takes its room from the list alone.
+    if (list && props.cutRow) observer.observe(list);
+    // Font swaps can also move the field without resizing it.
+    document.fonts.addEventListener("loadingdone", schedulePosition);
+    const follow = (event: Event) => {
+      if (event.target instanceof Node && popup?.contains(event.target)) return;
+      schedulePosition();
+    };
+    window.addEventListener("resize", schedulePosition);
+    window.addEventListener("scroll", follow, true);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(revealFrame);
+      if (positionFrame !== undefined) cancelAnimationFrame(positionFrame);
+      document.fonts.removeEventListener("loadingdone", schedulePosition);
+      window.removeEventListener("resize", schedulePosition);
+      window.removeEventListener("scroll", follow, true);
+    };
+  });
+  // The rows and the room for them can change while the list is open.
+  createEffect(
+    () => [open(), place(), props.options] as const,
+    ([shown]) => {
+      if (!shown) return;
+      const frame = requestAnimationFrame(() => {
+        if (cut()) reveal(active());
+      });
+      return () => cancelAnimationFrame(frame);
+    },
+  );
+  const close = (focus = true) => {
+    if (!open()) return;
+    setOpen(false);
+    props.onClose?.();
+    if (focus) button?.focus();
+  };
+  onCleanup(() => {
+    if (open()) props.onClose?.();
+  });
+  const choose = (index: number) => {
+    const option = props.options[index];
+    if (!option || option.disabled || props.busy) return;
+    close();
+    if (option.value !== props.value) props.onChange(option.value);
+  };
+
+  /** Typing a label's start moves to it, as in a native select. */
+  const typeahead = (key: string) => {
+    const now = Date.now();
+    typed = now - typedAt > 700 ? key : typed + key;
+    typedAt = now;
+    const needle = typed.toLocaleLowerCase(strings.locale);
+    const count = props.options.length;
+    const start = open() ? active() : selectedIndex();
+    for (let offset = typed.length > 1 ? 0 : 1; offset <= count; offset++) {
+      const index = (start + offset) % count;
+      const option = props.options[index];
+      if (
+        option &&
+        !option.disabled &&
+        option.label.toLocaleLowerCase(strings.locale).startsWith(needle)
+      )
+        return index;
+    }
+    return null;
+  };
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.isComposing) return;
+    const key = event.key;
+    if (!open()) {
+      if (
+        key === "ArrowDown" ||
+        key === "ArrowUp" ||
+        key === "Enter" ||
+        key === " "
+      ) {
+        event.preventDefault();
+        show();
+      } else if (key === "Home" || key === "End") {
+        event.preventDefault();
+        show(key === "Home" ? first() : last());
+      } else if (
+        key.length === 1 &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey
+      ) {
+        // The list opens on the match and nothing is chosen yet, so a screen
+        // reader user hears the option first and Escape keeps the value
+        // (the W3C select-only combobox pattern).
+        const found = typeahead(key);
+        if (found !== null) {
+          event.preventDefault();
+          show(found);
+        }
+      }
+      return;
+    }
+    switch (key) {
+      case "ArrowDown":
+        event.preventDefault();
+        if (event.altKey) choose(active());
+        else moveTo(step(active(), 1));
+        return;
+      case "ArrowUp":
+        event.preventDefault();
+        if (event.altKey) choose(active());
+        else moveTo(step(active(), -1));
+        return;
+      case "Home":
+        event.preventDefault();
+        moveTo(first());
+        return;
+      case "End":
+        event.preventDefault();
+        moveTo(last());
+        return;
+      case "PageDown":
+        event.preventDefault();
+        moveTo(Math.min(last(), active() + 10));
+        return;
+      case "PageUp":
+        event.preventDefault();
+        moveTo(Math.max(first(), active() - 10));
+        return;
+      case "Enter":
+        event.preventDefault();
+        choose(active());
+        return;
+      case " ":
+        event.preventDefault();
+        if (Date.now() - typedAt < 700) {
+          const found = typeahead(key);
+          if (found !== null) moveTo(found);
+        } else choose(active());
+        return;
+      case "Escape":
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+        return;
+      case "Tab":
+        choose(active());
+        return;
+      default:
+        if (
+          key.length === 1 &&
+          !event.ctrlKey &&
+          !event.metaKey &&
+          !event.altKey
+        ) {
+          const found = typeahead(key);
+          if (found !== null) {
+            event.preventDefault();
+            moveTo(found);
+          }
+        }
+    }
+  };
+
+  onSettled(() => {
+    const outside = (event: PointerEvent) => {
+      if (open() && root && !root.contains(event.target as Node)) close(false);
+    };
+    document.addEventListener("pointerdown", outside, true);
+    onCleanup(() => document.removeEventListener("pointerdown", outside, true));
+  });
+
+  return (
+    <div
+      class={["dropdown", props.class]}
+      ref={(element) => (root = element)}
+      data-open={open() ? "" : undefined}
+      data-has-footer={props.footer ? "" : undefined}
+      // The footer stands under the closed field and leaves it for the open
+      // list. A press elsewhere closes the list at its pointer-down, and what
+      // it presses must not move before its pointer-up.
+      style={{
+        "min-block-size":
+          open() && props.footer ? `${String(closedHeight())}px` : undefined,
+      }}
+      onKeyDown={(event) => {
+        if (!(props.footer || props.note) || !open() || event.key !== "Escape")
+          return;
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      }}
+      onFocusOut={(event) => {
+        const next = event.relatedTarget;
+        if (!(next instanceof Node) || !root?.contains(next)) close(false);
+      }}
+      data-anchored={props.anchored ? "" : undefined}
+    >
+      <button
+        type="button"
+        id={buttonId()}
+        ref={(element) => (button = element)}
+        class="dropdown-button"
+        role="combobox"
+        aria-haspopup="listbox"
+        aria-expanded={open() ? "true" : "false"}
+        aria-controls={listId}
+        aria-labelledby={props.labelledBy}
+        aria-label={props.labelledBy ? undefined : props.label}
+        aria-describedby={describedBy()}
+        title={description()}
+        aria-activedescendant={open() ? optionId(active()) : undefined}
+        disabled={props.disabled}
+        aria-disabled={props.busy ? "true" : undefined}
+        onClick={() => (open() ? close() : show())}
+        onKeyDown={onKeyDown}
+      >
+        <Show when={selected()?.icon}>
+          {(icon) => <span class="dropdown-icon">{icon()()}</span>}
+        </Show>
+        <span
+          class="dropdown-value"
+          lang={selected()?.lang}
+          style={{ "font-family": labelFont(selected()) }}
+        >
+          {selected()?.label ?? ""}
+        </span>
+        <ChevronDown />
+      </button>
+      <Show when={description()}>
+        {(value) => (
+          <span id={descriptionId} hidden>
+            {value()}
+          </span>
+        )}
+      </Show>
+      <Show when={props.name}>
+        {(name) => <input type="hidden" name={name()} value={props.value} />}
+      </Show>
+      {/* The phone sheet's dimmed page: a press on it closes the sheet. */}
+      <div
+        class="dropdown-backdrop"
+        hidden={!open()}
+        aria-hidden="true"
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => close()}
+      />
+      <div
+        class="dropdown-popup"
+        ref={(element) => (popup = element)}
+        hidden={!open() && !props.footer}
+        style={place()}
+      >
+        <p class="dropdown-sheet-title" aria-hidden="true">
+          {props.label}
+        </p>
+        <div
+          id={listId}
+          ref={(element) => (list = element)}
+          class="dropdown-list"
+          hidden={!open()}
+          role="listbox"
+          aria-label={props.label}
+          tabindex="-1"
+        >
+          <For each={groups()}>
+            {(group) => {
+              const items = (
+                <For each={group.options}>
+                  {({ option, index }) => (
+                    <div
+                      id={optionId(index)}
+                      class="dropdown-option"
+                      role="option"
+                      title={option.title ?? option.description}
+                      aria-description={option.description}
+                      aria-selected={
+                        index === selectedIndex() ? "true" : "false"
+                      }
+                      aria-disabled={option.disabled ? "true" : undefined}
+                      data-active={
+                        open() && index === active() ? "" : undefined
+                      }
+                      lang={option.lang}
+                      onPointerMove={() => {
+                        if (pointerMoved() && !option.disabled)
+                          setActive(index);
+                      }}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => choose(index)}
+                    >
+                      <Show when={option.icon}>
+                        {(icon) => (
+                          <span class="dropdown-icon">{icon()()}</span>
+                        )}
+                      </Show>
+                      <span class="dropdown-option-text">
+                        <span
+                          class="dropdown-option-label"
+                          title={option.description}
+                          style={{ "font-family": labelFont(option) }}
+                        >
+                          {option.label}
+                        </span>
+                        <Show when={option.hint}>
+                          {(hint) => (
+                            <span class="dropdown-option-hint">{hint()}</span>
+                          )}
+                        </Show>
+                      </span>
+                      <span class="dropdown-check" aria-hidden="true" />
+                    </div>
+                  )}
+                </For>
+              );
+              return (
+                <Show when={group.label} fallback={items}>
+                  {(label) => {
+                    const heading = createUniqueId();
+                    return (
+                      <div
+                        class="dropdown-group"
+                        role="group"
+                        aria-labelledby={heading}
+                      >
+                        <p
+                          id={heading}
+                          class="dropdown-group-label"
+                          role="presentation"
+                        >
+                          {label()}
+                        </p>
+                        {items}
+                      </div>
+                    );
+                  }}
+                </Show>
+              );
+            }}
+          </For>
+          {props.tail?.()}
+        </div>
+        {props.footer?.()}
+        <Show when={open()}>{props.note?.()}</Show>
+      </div>
+    </div>
+  );
+}
