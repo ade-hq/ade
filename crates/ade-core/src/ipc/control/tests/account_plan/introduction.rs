@@ -180,6 +180,54 @@ async fn opencode_finds_the_introduction_beside_the_folders_of_its_launches() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn opencode_keeps_an_english_introduction_for_a_russian_interface() {
+    let client = AccountClient::OpenCode2;
+    if !client.definition().launch_available {
+        return;
+    }
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let service = core.service();
+    let state = &service.platform.paths.dirs().state;
+    fs::write(state.join("ui-settings.json"), r#"{"language":"ru"}"#).unwrap();
+    let (_, launches) = fake_opencode(&core);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let account = Account::register(&core, &mut owner, "opencode", client, true).await;
+    waiting_agent_on(&core, &pair.project, client);
+    let defaults: std::collections::BTreeMap<String, Vec<String>> = serde_json::from_str(
+        include_str!("../../../../../../../ui/src/i18n/introductions/en.json"),
+    )
+    .unwrap();
+    let introduction = defaults["agent"].join("\n");
+    core.db()
+        .execute(
+            "UPDATE roles SET introduction = ?1 WHERE project_id = ?2 AND key = 'agent'",
+            rusqlite::params![introduction, pair.project],
+        )
+        .unwrap();
+    let args = json!({"project_id":pair.project, "role":{"key":"agent"}, "client":client,
+        "account_id":account.id, "model":MODEL, "cwd":{"kind":"project"}});
+    let started = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    let terminal = ok(&started)["terminal"]["id"].as_str().unwrap();
+    let _ = launches.recv_timeout(BOUND).unwrap();
+
+    let tab = state.join("agents").join(terminal);
+    let language = tab.join("opencode-language.md");
+    let rule = tab.join("opencode-introduction.md");
+    assert_eq!(
+        fs::read_to_string(&language).unwrap(),
+        "Always answer in Russian.\n"
+    );
+    let actual = fs::read_to_string(&rule).unwrap();
+    assert!(actual.starts_with(&introduction), "{actual}");
+    let cyrillic = regex::Regex::new(r"\p{Cyrillic}").unwrap();
+    assert!(!cyrillic.is_match(&actual), "{actual}");
+    let settings: Value =
+        serde_json::from_slice(&fs::read(tab.join("1/opencode-settings.json")).unwrap()).unwrap();
+    assert_eq!(settings["instructions"], json!([language, rule]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_new_session_of_a_handover_has_the_introduction_once() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     pack_git(&core, true);

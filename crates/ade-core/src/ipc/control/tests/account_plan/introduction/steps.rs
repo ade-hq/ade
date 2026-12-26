@@ -73,6 +73,35 @@ async fn each_launch_of_a_pm_names_the_step_of_its_project() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pm_in_the_russian_interface_keeps_english_strictness_and_team_instructions() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    fs::write(
+        core.service()
+            .platform
+            .paths
+            .dirs()
+            .state
+            .join("ui-settings.json"),
+        r#"{"language":"ru"}"#,
+    )
+    .unwrap();
+    pack_git(&core, true);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    set(&core, &pair.project, None, Some(StrictnessStep::Usual));
+    start_pm(&mut owner, &pair.project, json!({"client":"claude_code"})).await;
+    let launch = last_launch(&core);
+    assert_told(&launch, &[USUAL, ENDS], &[]);
+    let ending = format!(
+        "{ENDS}\n\nSpeak with the owner in Russian, unless they write to you in another language.\nWrite to other agents in English, including briefs, mail, hand-ins, reviews and handovers. Quote the owner's words and interface text as written."
+    );
+    let actual = told(&launch);
+    assert!(actual.ends_with(&ending), "{actual}");
+    let cyrillic = regex::Regex::new(r"\p{Cyrillic}").unwrap();
+    assert!(!cyrillic.is_match(actual), "{actual}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_worker_is_told_the_step_of_the_task_it_works_on() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     pack_git(&core, true);
