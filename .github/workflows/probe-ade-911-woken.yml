@@ -1,0 +1,115 @@
+name: probe ADE-911 woken early
+on:
+  push:
+    branches: ["DXVSI/probe-ade-911-woken-b"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  cases:
+    name: ${{ matrix.part }} on ${{ matrix.os }}
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            part: "911 before"
+            sha: 4716cd5f0a048fcd687177c39cb47a3319dcd0c8
+            times: 5
+            patch: "woken_case.py"
+            cases: "a_try_woken_before_the_announced_reset"
+          - os: windows-2025
+            part: "the change"
+            sha: b0ebec575f4a465ddb1421fed0e70b8de18b4d95
+            times: 5
+            patch: ""
+            cases: "a_try_woken_before_the_announced_reset a_client_still_at_work a_restart_waits_for_a_client"
+          - os: ubuntu-24.04
+            part: "911 before"
+            sha: 4716cd5f0a048fcd687177c39cb47a3319dcd0c8
+            times: 5
+            patch: "woken_case.py"
+            cases: "a_try_woken_before_the_announced_reset"
+          - os: ubuntu-24.04
+            part: "the change"
+            sha: b0ebec575f4a465ddb1421fed0e70b8de18b4d95
+            times: 5
+            patch: ""
+            cases: "a_try_woken_before_the_announced_reset a_client_still_at_work a_restart_waits_for_a_client"
+          - os: macos-15
+            part: "the change"
+            sha: b0ebec575f4a465ddb1421fed0e70b8de18b4d95
+            times: 5
+            patch: ""
+            cases: "a_try_woken_before_the_announced_reset a_client_still_at_work a_restart_waits_for_a_client"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The commit under test
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/old" && cp codex-scene.patch *.py "$RUNNER_TEMP/old/"
+          git checkout -q ${{ matrix.sha }} && git log -1 --format=%H
+          if [ "${{ matrix.sha }}" != 40e03ed4376417c3f6711e2355785d4cc77ee419 ]; then git apply "$RUNNER_TEMP/old/codex-scene.patch"; fi
+          if [ -n "${{ matrix.patch }}" ]; then
+            if [ "$RUNNER_OS" = Windows ]; then python "$RUNNER_TEMP/old/${{ matrix.patch }}"; else python3 "$RUNNER_TEMP/old/${{ matrix.patch }}"; fi
+          fi
+          git diff --stat
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Mark the skipped cases
+        run: |
+          grep -rl 'if !has_a_probe() {' crates/ade-core/src/ipc/control/tests | while read -r file; do
+            perl -i.bak -pe 's/if !has_a_probe\(\) \{/$& println!("DID NOTHING");/' "$file"
+          done
+      - name: The cases
+        run: |
+          set -o pipefail
+          export CARGO_TERM_COLOR=never
+          : > cases.log
+          red=0
+          for i in $(seq 1 ${{ matrix.times }}); do
+            echo "ROUND $i" | tee -a cases.log
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-fail-fast -- \
+              --no-capture ${{ matrix.cases }} 2>&1 | tee -a cases.log || red=1
+          done
+          exit $red
+      - name: The two numbers
+        if: ${{ !cancelled() }}
+        run: |
+          echo "passed: $(grep -cE '^test .* \.\.\. ok' cases.log)"
+          echo "failed: $(grep -cE '^test .* \.\.\. FAILED' cases.log)"
+          echo "did nothing: $(grep -c '^DID NOTHING' cases.log)"
+      - name: One line for each core
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          grep -aE 'ROUND|^ran: |panicked|left:|right:|^error|^test |test result' cases.log || true
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cases ${{ matrix.part }} ${{ matrix.os }}
+          path: cases.log
+          retention-days: 7
+
