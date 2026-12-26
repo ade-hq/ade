@@ -93,7 +93,7 @@ export function shownAccounts(
  * limit or waiting for the owner too (usage.md 2.4). A session started by hand
  * has no role, and its tab names the account.
  */
-function runningAccounts(
+export function runningAccounts(
   accounts: readonly LimitsAccount[],
   { projectId, terminals = [] }: AgentsOf,
 ): ReadonlySet<string> {

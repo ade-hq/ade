@@ -216,6 +216,11 @@ export function readingText(
   };
 }
 
+/** A reported window stands through a read, including reset or unknown values. */
+export function hasLimitWindows(reading: Reading): boolean {
+  return "windows" in reading && reading.windows.length > 0;
+}
+
 /** The reasons that stop every start in their window. */
 const stops: readonly Common_UsagePaceReason["reason"][] = [
   "no_room",

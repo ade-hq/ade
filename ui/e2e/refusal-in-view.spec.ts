@@ -513,12 +513,14 @@ test("a consent that was not revoked says so itself", async ({
     consents,
     refuseConsent: true,
   });
-  const group = page.getByRole("group", { name: "Траты сверх плана" });
+  const group = page.getByRole("group", {
+    name: "Платная работа после лимита",
+  });
   const items = group.getByRole("listitem");
   await expect(items).toHaveCount(2);
   const revoke = items
     .first()
-    .getByRole("button", { name: /^Отозвать согласие/ });
+    .getByRole("button", { name: /^Запретить платную работу после лимита/ });
   await pressAtEdge(revoke);
   await inView(items.first().getByRole("alert"), text.internal);
   await expect(group.getByRole("alert")).toHaveCount(1);

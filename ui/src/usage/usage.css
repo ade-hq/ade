@@ -280,6 +280,17 @@
   white-space: nowrap;
 }
 
+.usage-percent-pair {
+  display: grid;
+  justify-items: end;
+}
+
+.usage-used-label {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
 .usage-limit-text {
   min-inline-size: 0;
   color: var(--text-muted);
@@ -582,6 +593,18 @@
 
 .usage-read > .ov-button {
   flex-shrink: 0;
+}
+
+.usage-read-label {
+  display: inline-grid;
+}
+
+.usage-read-label > span {
+  grid-area: 1 / 1;
+}
+
+.usage-read-label > [data-inactive] {
+  visibility: hidden;
 }
 
 .usage-read > :is([aria-disabled="true"], :disabled) {
