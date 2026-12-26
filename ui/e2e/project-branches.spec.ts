@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import type { Result } from "../src/ipc/wire";
 import { shot } from "./support/core-build";
 import {
@@ -32,6 +32,11 @@ const policy: Result<"task.policy.get">["policy"] = {
   refuse_attribution: true,
   require_files_named: false,
 };
+const reviewSizes = [
+  [390, 844],
+  [800, 600],
+  [1440, 900],
+] as const;
 
 test(
   "branch picker keeps the target through a refused fetch and saves the chosen remote",
@@ -54,6 +59,7 @@ test(
       sessions: [],
       consents: [],
       branchPicker: {
+        manualPrepare: true,
         reading: {
           revision: 3,
           cut: false,
@@ -131,11 +137,7 @@ test(
     ).toHaveLength(0);
 
     await search.fill("");
-    for (const [width, height] of [
-      [390, 844],
-      [800, 600],
-      [1440, 900],
-    ] as const) {
+    for (const [width, height] of reviewSizes) {
       await page.setViewportSize({ width, height });
       await expect(
         list.getByRole("option", { name: new RegExp(long) }),
@@ -151,7 +153,14 @@ test(
         .getByRole("status")
         .filter({ hasText: "Загружаем ветку refused с gitlab" }),
     ).toBeVisible();
-    await frame("fetch-working-800x600");
+    for (const [width, height] of reviewSizes) {
+      await page.setViewportSize({ width, height });
+      await frame(`fetch-working-${String(width)}x${String(height)}`);
+    }
+    await page.evaluate(() => {
+      const finish: unknown = Reflect.get(window, "ADE_BRANCH_FINISH");
+      if (typeof finish === "function") finish();
+    });
     await expect(
       page.getByRole("alert").filter({
         hasText: "Ветка refused не загружена: gitlab требует вход",
@@ -163,10 +172,22 @@ test(
         ({ op }) => op === "task.policy.set",
       ),
     ).toHaveLength(0);
-    await frame("fetch-refused-800x600");
+    for (const [width, height] of reviewSizes) {
+      await page.setViewportSize({ width, height });
+      await frame(`fetch-refused-${String(width)}x${String(height)}`);
+    }
 
+    await page.setViewportSize({ width: 800, height: 600 });
     await picker.click();
     await list.getByRole("option", { name: /release.*gitlab/ }).click();
+    await page.waitForFunction(() => {
+      const finish: unknown = Reflect.get(window, "ADE_BRANCH_FINISH");
+      return typeof finish === "function";
+    });
+    await page.evaluate(() => {
+      const finish: unknown = Reflect.get(window, "ADE_BRANCH_FINISH");
+      if (typeof finish === "function") finish();
+    });
     await expect(picker).toContainText("release · gitlab");
     const writes = (await controlRequests(page)).filter(
       ({ op }) => op === "task.policy.set",
@@ -202,6 +223,119 @@ test(
       page
         .getByRole("listbox", { name: "Ветка со своей строгостью" })
         .getByRole("option", { name: /release.*origin/ }),
+    ).toBeVisible();
+  },
+);
+
+async function openTarget(
+  page: Page,
+  reading: Result<"project.branches">,
+  target = policy.target,
+) {
+  const { waiting, approvals } = nothingWaits();
+  await addControlCore(page, {
+    available: true,
+    waiting,
+    approvals,
+    sessions: [],
+    consents: [],
+    branchPicker: { reading, policy: { ...policy, target } },
+  });
+  await page.goto(`/?project=${teamId}&tab=settings`);
+  const picker = page.getByRole("combobox", { name: "Целевая ветка" });
+  await picker.click();
+  return picker;
+}
+
+test(
+  "a deleted local target and a vanished local choice say branch not found",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await openTarget(
+      page,
+      {
+        revision: 0,
+        branches: [
+          branch("main", null),
+          branch("removed", null, false, true),
+          branch("recently-deleted", null),
+        ],
+        remotes: [],
+        cut: false,
+      },
+      { branch: "removed", remote: null },
+    );
+    const list = page.getByRole("listbox", { name: "Целевая ветка" });
+    const saved = list.getByRole("option", { selected: true });
+    await expect(saved).toContainText("Ветка не найдена");
+    await expect(saved).toHaveAttribute("aria-disabled", "true");
+    await list.getByRole("option", { name: "recently-deleted" }).click();
+    await expect(
+      page.getByRole("alert").filter({ hasText: "Ветка не найдена" }),
+    ).toBeVisible();
+    expect(
+      (await controlRequests(page)).filter(
+        ({ op }) => op === "task.policy.set",
+      ),
+    ).toHaveLength(0);
+  },
+);
+
+test(
+  "a branch response capped at two hundred points to search",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await openTarget(page, {
+      revision: 0,
+      branches: Array.from({ length: 205 }, (_, index) =>
+        branch(`topic-${String(index).padStart(3, "0")}`, null),
+      ),
+      remotes: [],
+      cut: true,
+    });
+    const note = page.getByText(
+      "Показаны не все ветки. Найдите нужную поиском.",
+    );
+    await expect(note).toBeVisible();
+    await page
+      .getByRole("searchbox", { name: "Поиск ветки" })
+      .fill("topic-204");
+    await expect(page.getByRole("option", { name: "topic-204" })).toBeVisible();
+    await expect(note).toHaveCount(0);
+  },
+);
+
+test(
+  "a partial remote answer names that remote without suggesting search",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await openTarget(page, {
+      revision: 0,
+      branches: [branch("main", "origin"), branch("release", "gitlab")],
+      remotes: [
+        {
+          name: "gitlab",
+          asked_at: Date.now(),
+          answered: true,
+          checking: false,
+          cut: false,
+        },
+        {
+          name: "origin",
+          asked_at: Date.now(),
+          answered: true,
+          checking: false,
+          cut: true,
+        },
+      ],
+      cut: false,
+    });
+    await expect(page.getByText("origin: получены не все ветки")).toBeVisible();
+    await expect(
+      page.getByText("Показаны не все ветки. Найдите нужную поиском."),
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("option", { name: /release.*gitlab/ }),
     ).toBeVisible();
   },
 );

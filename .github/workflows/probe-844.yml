@@ -47,7 +47,8 @@ jobs:
         continue-on-error: true
         run: bash .github/probe-844-red.sh
       - name: Green on the unmodified source
-        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib ipc::control::tests::project_branches:: -- --test-threads=1
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib ipc::control::tests::project_branches:: -- --test-threads=1
       - name: Require red evidence
         if: always() && runner.os == 'Linux'
         env:
@@ -58,7 +59,7 @@ jobs:
     name: Branch picker in ${{ matrix.engine }}
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -82,29 +83,33 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: node scripts/check-browser-cases.mjs
       - run: bash scripts/browser-e2e.sh --pull-image
+      - name: A refused save is red when it is mistaken for a fetch refusal
+        if: matrix.engine == 'chromium'
+        id: save_red
+        continue-on-error: true
+        shell: bash
+        run: |
+          node .github/probe-844-mutate.mjs save-refused
+          if bun run test:ui ui/src/core/branch-choice.test.ts 2>&1 | tee "$RUNNER_TEMP/save.log"; then
+            echo "The mutated case passed"
+            exit 1
+          fi
+          grep -F "a save refusal stays separate from a successful preparation" "$RUNNER_TEMP/save.log"
+          grep -E 'Tests +1 failed' "$RUNNER_TEMP/save.log"
       - name: Red without the relevant picker behavior
         id: red
         continue-on-error: true
         shell: bash
         run: |
-          if [[ $PLAYWRIGHT_PROJECT = chromium ]]; then
-            case_name="a core without project_branches keeps the target input"
-            node .github/probe-844-mutate.mjs old-core
-          else
-            case_name="branch picker keeps the target through a refused fetch and saves the chosen remote"
-            node .github/probe-844-mutate.mjs failed-fetch-ui
-          fi
-          bun run build
-          if bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=1 --retries=0 --reporter=list ui/e2e/project-branches.spec.ts -g "$case_name" 2>&1 | tee "$RUNNER_TEMP/red.log"; then
-            echo "The mutated case passed"
-            exit 1
-          fi
-          grep -E "✘.*$case_name" "$RUNNER_TEMP/red.log"
+          bash .github/probe-844-browser-red.sh
       - name: Green and capture frames in Russian
         if: always()
         shell: bash
         run: |
-          git restore -- ui/src/core/BranchPicker.tsx
+          git restore -- ui/src/core/BranchPicker.tsx ui/src/core/branch-choice.ts
+          if [[ $PLAYWRIGHT_PROJECT = chromium ]]; then
+            bun run test:ui ui/src/core/branch-choice.test.ts
+          fi
           bun run build
           bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=1 --retries=0 --reporter=list ui/e2e/project-branches.spec.ts
       - name: Upload Russian review frames
@@ -119,4 +124,9 @@ jobs:
         if: always()
         env:
           RED_OUTCOME: ${{ steps.red.outcome }}
-        run: test "$RED_OUTCOME" = success
+          SAVE_OUTCOME: ${{ steps.save_red.outcome }}
+        run: |
+          test "$RED_OUTCOME" = success
+          if [[ $PLAYWRIGHT_PROJECT = chromium ]]; then
+            test "$SAVE_OUTCOME" = success
+          fi

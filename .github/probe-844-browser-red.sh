@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+restore() {
+  git restore -- ui/src/core/BranchPicker.tsx ui/src/core/branch-choice.ts
+}
+trap restore EXIT
+
+red() {
+  local mutation=$1 case_name=$2
+  local log="$RUNNER_TEMP/$mutation.log"
+  echo "::group::Remove $mutation, require $case_name to fail"
+  restore || return 1
+  node .github/probe-844-mutate.mjs "$mutation" || return 1
+  bun run build || return 1
+  if bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=1 --retries=0 \
+    --reporter=list ui/e2e/project-branches.spec.ts -g "$case_name" 2>&1 | tee "$log"; then
+    echo "The mutated case passed"
+    return 1
+  fi
+  grep -E "✘.*$case_name" "$log" || return 1
+  echo "::endgroup::"
+}
+
+status=0
+if [[ $PLAYWRIGHT_PROJECT = chromium ]]; then
+  red old-core 'a core without project_branches keeps the target input' || status=1
+  red local-not-found 'a deleted local target and a vanished local choice say branch not found' || status=1
+  red row-limit-copy 'a branch response capped at two hundred points to search' || status=1
+  red remote-limit-copy 'a partial remote answer names that remote without suggesting search' || status=1
+else
+  red failed-fetch-ui 'branch picker keeps the target through a refused fetch and saves the chosen remote' || status=1
+fi
+exit "$status"

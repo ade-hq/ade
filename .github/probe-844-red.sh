@@ -29,4 +29,5 @@ red detached-rows a_detached_checkout_lists_local_branches || status=1
 red no-remote-rows a_checkout_without_remotes_lists_local_branches || status=1
 red fetch-result failed_preparation_leaves_the_old_target_and_creates_no_tracking_ref || status=1
 red phone-grants branch_catalogue_requires_hello_and_phone_fetch_requires_policy_write || status=1
+red complete-evidence preparation_needs_a_complete_answer_to_say_a_remote_branch_is_gone || status=1
 exit "$status"

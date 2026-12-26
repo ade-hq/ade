@@ -3,6 +3,7 @@ import type { CoreClient } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
 import { Dropdown, type DropdownOption } from "../shell/Dropdown";
 import { strings } from "../strings";
+import { finishBranchPick } from "./branch-choice";
 import "./branch-picker.css";
 
 type Reading = Result<"project.branches">;
@@ -167,7 +168,7 @@ export function BranchPicker(props: {
   );
 
   const gone = (row: Branch) =>
-    row.gone && row.remote ? text.gone(row.remote) : undefined;
+    row.gone ? (row.remote ? text.gone(row.remote) : text.notFound) : undefined;
   const selectedGone = () => {
     const row = reading()?.branches.find(
       (row) => branchKey(row) === selectedKey(),
@@ -212,35 +213,33 @@ export function BranchPicker(props: {
     )
       return;
     const projectId = props.projectId;
+    const stillHere = () =>
+      props.client === client && props.projectId === projectId;
     setFailure(undefined);
     setWorking(row);
     props.onBusy?.(true);
     try {
-      const result = await client.request("project.branch.prepare", {
-        project_id: projectId,
-        name: row.name,
-        remote: row.remote,
-      });
-      if (props.client !== client || props.projectId !== projectId) return;
-      if ("ref" in result) await props.onPick(row, result.ref);
-      else
-        setFailure(
-          text.fetchFailed(
-            row.name,
-            text.fetchReason(
-              row.remote ? result.reason : "failed",
-              row.remote ?? "",
-            ),
-          ),
-        );
+      await finishBranchPick(
+        () =>
+          client.request("project.branch.prepare", {
+            project_id: projectId,
+            name: row.name,
+            remote: row.remote,
+          }),
+        (ref) => (stillHere() ? props.onPick(row, ref) : undefined),
+        (reason) => {
+          if (!stillHere()) return;
+          setFailure(
+            row.remote
+              ? text.fetchFailed(row.name, text.fetchReason(reason, row.remote))
+              : reason === "gone"
+                ? text.notFound
+                : strings.core.errors.git_failed,
+          );
+        },
+      );
     } catch {
-      if (props.client === client && props.projectId === projectId)
-        setFailure(
-          text.fetchFailed(
-            row.name,
-            text.fetchReason("failed", row.remote ?? ""),
-          ),
-        );
+      if (stillHere()) setFailure(strings.core.errors.internal);
     } finally {
       setWorking(undefined);
       props.onBusy?.(false);
@@ -318,6 +317,9 @@ export function BranchPicker(props: {
             <Show when={readFailure()}>
               <p role="status">{strings.core.errors.git_failed}</p>
             </Show>
+            <Show when={reading()?.cut}>
+              <p role="status">{text.cut}</p>
+            </Show>
             <For each={reading()?.remotes ?? []}>
               {(remote) => (
                 <Show when={remote.asked_at !== null}>
@@ -325,6 +327,7 @@ export function BranchPicker(props: {
                     {remote.answered === false &&
                       `${text.remoteRefused(remote.name)} · `}
                     {text.listAt(remote.name, listTime(remote.asked_at!))}
+                    {remote.cut && ` · ${text.remoteCut(remote.name)}`}
                   </p>
                 </Show>
               )}

@@ -230,6 +230,8 @@ Request schemas are the core's input contract and are strict. Response and event
 
 `worktree_commits` adds the operation `worktree.commits` (4.4.11). The same callers can negotiate it.
 
+`project_branches` adds `project.branches`, `project.branch.prepare`, and `project.branches.updated` (4.3). The local owner and paired phones can negotiate it. Preparation also requires the task-policy write grant.
+
 `terminal_files` adds the operation `terminal.file` (4.5.14). Only the local owner can negotiate it: the file opens in an editor on that computer.
 
 `agent_answer` adds the operations `agent.question` and `agent.answer` (4.5.16). Only the local owner and a paired phone can negotiate it.
@@ -481,6 +483,8 @@ Columns: Class is `read` (changes nothing), `write` (changes stored state), `inp
 | `events.unsubscribe` | session | read | subscription | connection | `unsubscribe_request` / `unsubscribe_response` |
 | `operation.get` | session | read | operation | none needed | `operation_get_request` / `operation_get_response` |
 | `project.list` | projects | read | none | none needed | `list_request` / `list_response` |
+| `project.branches` | projects | read | project | none needed | `branches_request` / `branches_response` |
+| `project.branch.prepare` | projects | write | project | by value | `branch_prepare_request` / `branch_prepare_response` |
 | `project.ci` | projects | read | project | none needed | `ci_request` / `ci_response` |
 | `project.register` | projects | write | none | `op_id` | `register_request` / `register_response` |
 | `project.remove` | projects | write | project | `op_id` | `remove_request` / `remove_response` |
@@ -577,6 +581,20 @@ Admission happens inside the repository queue (4.4.7) of the canonical common di
 **Sandbox project.** The local owner connection can negotiate `sandbox` alongside `agents` when the build supplies the bundled `ade-replay` executable. Both sandbox operations require the negotiated `sandbox` feature. `project.create_sandbox` (`op_id`, `{}`) returns `{project}`. It creates the fixed `ade-sandbox` project in the configured projects root, seeds its repository and two sibling worktrees, and starts the PM, lead, two workers and reviewer through the role lifecycle. A live sandbox project has `sandbox: true` in project views. Creation can reopen a registered sandbox to complete missing starts or register a completed seed whose marker and file identities match both locations. Existing folders that ADE cannot verify give `already_exists` with `details.paths` naming the locations to inspect. The key and name of an ordinary project convey no sandbox privileges. ADE's marker in the repository holds the project's id, the file ids of its folders and a hash of the `.git` file of each task folder. File ids are compared there by the object alone (4.1), since a restart can give the disk another number; the project's id and the hashes show that the folders are ADE's, and a folder that a removal has moved aside has the project's id in its name. Reconciliation stores changed file ids of the sandbox project only when this check passes too. Another folder at the path, or the marker of another project, gives `repository_identity_mismatch`, and nothing is deleted.
 
 **`project.remove_sandbox`** (`op_id`, `{project_id, confirm_path}`) returns `{project_id}`. The confirmation names the stored checkout path. The core verifies the sandbox origin and the paths and filesystem identities of the repository and its worktrees, stops the roles, and moves both locations aside before deleting them. A later removal can finish an interrupted deletion using the ownership record kept outside those directories. A replaced path, repository or checkout is refused with `repository_identity_mismatch` and `details.paths` identifies the path to inspect. The registry closes the tabs and removes the project from view after cleanup. `project.remove` refuses sandbox projects. `worktree.create` for a sandbox returns `unsupported` with `details.what: "sandbox_worktree_create"`.
+
+#### Project branch catalogue
+
+`project.branches` takes `{project_id, refresh?, search?}` and returns `{revision, branches, remotes, cut}`. A branch is `{name, remote, last_commit_at, is_main, on_disk, gone}`. A local branch has `remote: null`. `last_commit_at` is Unix milliseconds or null if unknown. `is_main` matches the project's default branch name and `on_disk` marks a locally available ref. Local heads and remote-tracking refs can be read with HEAD detached. Rows with the default branch name come first, then rows by descending commit time, with unknown times last.
+
+The local read returns without waiting for the network. Each remote is `{name, asked_at, answered, checking, cut}`. `asked_at` is Unix milliseconds or null before the first attempt. `answered` is null until a result, then true for a returned listing or false for a refusal. `refresh: "open"` asks each remote once per 30 seconds. `"force"` bypasses that interval. An in-flight read is shared. The default `"none"` only reads the current snapshot. Each remote uses `git ls-remote --heads` with a 5-second deadline and a 4 MiB output limit. A refusal or partial answer preserves tracking rows. A complete answer hides absent tracking rows and marks an absent saved target `gone`. A missing saved local head is also marked `gone`. These reads leave Git refs on disk.
+
+The response includes up to 200 rows. When more rows match, its `cut` is true and search still covers the full catalogue held by the core. A cut remote listing instead sets that remote's `cut`. The two flags can both be true. Search is case-insensitive and matches branch and remote names. A `projects` subscription on a connection with this feature receives `project.branches.updated {project_id, revision}` when checks start, a remote check finishes, or preparation fetches a ref. The subscriber rereads with `refresh: "none"`. The subscription's project filter applies to this event.
+
+`project.branch.prepare` takes `{project_id, name, remote}` and returns the exact `{ref}` or `{reason}`. Local choices use `refs/heads/<branch>`. An advertised remote branch without a local tracking ref fetches only `refs/heads/<branch>:refs/remotes/<remote>/<branch>`, with a 15-second deadline, empty refmap, no tags, no pruning, no submodule fetch and no `FETCH_HEAD` write. The fetch runs in the repository's turn. Refusal reasons are `timeout`, `offline`, `sign_in_required`, `gone` and `failed`. Only a complete listing or an explicit Git missing-ref response establishes that a remote branch is gone while its remote is configured. An incomplete or missing listing without evidence of the branch returns `failed`.
+
+The listing is available to the local owner and paired phones. Preparation additionally requires the grant for `task.policy.set` and the negotiated `tasks` feature. Roles and CLI agent sessions receive neither operation. The network commands run with stdin closed, password and askpass prompts disabled, and Windows window creation suppressed. They preserve the user's keys, SSH agent and SSH configuration. The runner adds OpenSSH BatchMode when it recognizes the configured command as OpenSSH.
+
+The forms apply a selection only after preparation succeeds. Merge Policy saves both branch and remote with the existing task policy operation. A local target stores `remote: null`. Hand-in and merge use its local head, and pushed hand-in requires a remote, so a policy that requires it offers remote targets. Strictness uses the branch name. Worktree creation uses the exact prepared ref, and the new branch name remains a typed field. The three pickers retain the original inputs when the core lacks the feature.
 
 ### 4.4 Worktrees family (`worktrees.schema.json`)
 

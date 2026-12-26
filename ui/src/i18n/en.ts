@@ -339,6 +339,9 @@ export const en = {
   core: {
     branches: {
       search: "Search branches",
+      cut: "Not all branches are shown. Use the search to find yours.",
+      remoteCut: (remote: string) =>
+        `${remote}: not all branches were received`,
       notFound: "Branch not found",
       fetchOnPick: "Fetched when selected",
       fetching: (branch: string, remote: string) =>

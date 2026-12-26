@@ -200,7 +200,7 @@ impl ProjectCache {
                 cut: matches!(&remote.answer, Some(Ok(answer)) if answer.cut),
             })
             .collect();
-        let cut = branches.len() > ROWS || remotes.iter().any(|remote| remote.cut);
+        let cut = branches.len() > ROWS;
         if branches.len() > ROWS
             && query.is_empty()
             && let Some(index) = branches.iter().position(|row| {
@@ -376,7 +376,7 @@ pub(crate) fn prepare(
     };
     if !remote_names(context.runner, path)?.contains(remote) {
         return Ok(Refused {
-            reason: BranchFailure::Gone,
+            reason: BranchFailure::Failed,
         });
     }
     let advertised = {
@@ -397,7 +397,7 @@ pub(crate) fn prepare(
         Ok(_) if on_disk => return Ok(Ready { r#ref: reference }),
         Ok(false) => {
             return Ok(Refused {
-                reason: BranchFailure::Gone,
+                reason: BranchFailure::Failed,
             });
         }
         Ok(true) => {}

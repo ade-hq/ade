@@ -5,12 +5,16 @@ function replace(path, before, after) {
   if (source.split(before).length !== 2) {
     throw new Error(`Expected one mutation site in ${path}: ${before}`);
   }
-  writeFileSync(path, source.replace(before, () => after));
+  writeFileSync(
+    path,
+    source.replace(before, () => after),
+  );
 }
 
 const git = "crates/ade-core/src/git";
 const catalogue = `${git}/project_branches.rs`;
 const picker = "ui/src/core/BranchPicker.tsx";
+const choice = "ui/src/core/branch-choice.ts";
 
 switch (process.argv[2]) {
   case "old-core":
@@ -22,9 +26,33 @@ switch (process.argv[2]) {
     break;
   case "failed-fetch-ui":
     replace(
+      choice,
+      "else refuse(result.reason);",
+      'else await accept("refs/remotes/gitlab/refused");',
+    );
+    break;
+  case "save-refused":
+    replace(
+      choice,
+      'if ("ref" in result) await accept(result.ref);',
+      'if ("ref" in result) { try { await accept(result.ref); } catch { refuse("failed"); } }',
+    );
+    break;
+  case "local-not-found":
+    replace(
       picker,
-      'if ("ref" in result) await props.onPick(row, result.ref);',
-      'if ("ref" in result) await props.onPick(row, result.ref);\n      else if (row.remote) await props.onPick(row, `refs/remotes/${row.remote}/${row.name}`);',
+      "row.gone ? (row.remote ? text.gone(row.remote) : text.notFound) : undefined;",
+      "row.gone && row.remote ? text.gone(row.remote) : undefined;",
+    );
+    break;
+  case "row-limit-copy":
+    replace(picker, '<p role="status">{text.cut}</p>', "");
+    break;
+  case "remote-limit-copy":
+    replace(
+      picker,
+      "                    {remote.cut && ` · ${text.remoteCut(remote.name)}`}",
+      "",
     );
     break;
   case "core": {
@@ -82,6 +110,13 @@ switch (process.argv[2]) {
             if ${guard("fetch-result")} {
                 return Ok(Ready { r#ref: reference });
             }`,
+    );
+    replace(
+      catalogue,
+      "        Ok(false) => {\n            return Ok(Refused {\n                reason: BranchFailure::Failed,",
+      `        Ok(false) => {
+            return Ok(Refused {
+                reason: if ${guard("complete-evidence")} { BranchFailure::Gone } else { BranchFailure::Failed },`,
     );
     replace(
       `${git}/runner.rs`,
