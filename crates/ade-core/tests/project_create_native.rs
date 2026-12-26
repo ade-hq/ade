@@ -81,7 +81,14 @@ struct Core {
 
 impl Drop for Core {
     fn drop(&mut self) {
-        let _ = self.lifetime.stop(BOUND);
+        let pid = std::process::id();
+        let owner = self.lifetime.running().unwrap().map(|record| record.process.pid);
+        let group = Command::new("ps")
+            .args(["-o", "pid=,ppid=,pgid=,comm=", "-p", &pid.to_string()])
+            .output()
+            .map(|result| String::from_utf8_lossy(&result.stdout).into_owned());
+        eprintln!("native lifetime stop: test PID {pid}; recorded core PID {owner:?}; ps {group:?}");
+        let _ = self.lifetime.stop(Duration::from_secs(2));
         if let Some(task) = self.task.take() {
             if !thread::panicking() {
                 task.join().unwrap().unwrap();
@@ -219,6 +226,7 @@ fn an_owner_creates_and_clones_under_a_native_unicode_path_and_adds_sibling_work
         );
         thread::sleep(Duration::from_millis(20));
     }
+    eprintln!("native core reached ready");
     for (key, branch, code) in [
         ("fresh", "main", json!({"kind":"new"})),
         (
@@ -238,6 +246,7 @@ fn an_owner_creates_and_clones_under_a_native_unicode_path_and_adds_sibling_work
             json!({"args":args,"plan_hash":plan["plan_hash"]}),
             true,
         );
+        eprintln!("native project request returned for {key}");
         assert_eq!(result["creation"]["state"], "done", "{result}");
         assert_eq!(result["project"]["default_branch"], branch, "{result}");
         let target = projects.join(key);
@@ -267,5 +276,6 @@ fn an_owner_creates_and_clones_under_a_native_unicode_path_and_adds_sibling_work
         let sibling = projects.join(".worktrees").join(key).join("task");
         assert!(sibling.join(".git").is_file(), "{worktree}");
         assert_eq!(git(&sibling, &["rev-parse", "HEAD"]), head);
+        eprintln!("native worktree ready for {key}");
     }
 }

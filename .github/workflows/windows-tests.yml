@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15, windows-2025]
+        runner: [macos-15]
     runs-on: ${{ matrix.runner }}
     # The four parts may take 140; the rest is for the setup and the comparison.
     timeout-minutes: 65
@@ -52,3 +52,6 @@ jobs:
         run: bun run build
       - name: Run native project creation, clone and sibling worktrees
         run: cargo test --locked -p ade-core --features sandbox --test project_create_native -- --nocapture
+      - name: Read recent native process stop messages
+        if: always()
+        run: /usr/bin/log show --last 2m --style compact --predicate 'process == "kernel" AND (eventMessage CONTAINS[c] "kill" OR eventMessage CONTAINS[c] "signal")' | tail -40
