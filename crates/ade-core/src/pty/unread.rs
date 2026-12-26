@@ -25,7 +25,6 @@ use crate::{
         common::Principal,
         control::ControlApprovalLetter,
         tasks::{TaskMail, TaskRaisedTo, TaskUnreadDispatch},
-        terminals::Waits,
     },
 };
 
@@ -328,7 +327,7 @@ impl Manager {
         let unread = |resume, resume_by_owner| {
             DispatchReadiness::Unread(TaskUnreadDispatch {
                 role: role.key.clone(),
-                title: role.title.clone(),
+                title: role.shown_title().into(),
                 resume,
                 resume_by_owner,
             })

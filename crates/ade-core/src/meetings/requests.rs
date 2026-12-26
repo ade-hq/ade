@@ -45,8 +45,8 @@ impl Service {
                     .map_err(|_| internal())?
                     .into_iter()
                     .map(|role| Speaker {
+                        name: role.shown_title().into(),
                         member_id: role.id,
-                        name: role.title,
                     })
                     .collect()
             } else {

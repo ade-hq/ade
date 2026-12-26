@@ -31,6 +31,7 @@ import {
   type Comparison,
   type Issue,
 } from "./task-changes";
+import { shownRoleTitle } from "../team/role-titles";
 import { changesClient, watchChanges } from "./task-changes-client";
 import { changesText as t } from "./task-changes-text";
 import { ChangesView } from "./task-changes-view";
@@ -47,11 +48,16 @@ function roleTitle(
     (role) => role.project_id === project && role.removed_at === null,
   );
   const matches = roles?.filter((role) => role.id === id);
-  const title = matches?.[0]?.title;
-  if (matches?.length !== 1 || !title?.trim()) return;
+  const role = matches?.[0];
+  if (matches?.length !== 1 || !role) return;
+  const title = shownRoleTitle(role);
+  if (!title.trim()) return;
   const name = (value: string) =>
     value.trim().normalize().replace(/\s+/g, " ").toLowerCase();
-  if (roles?.filter((role) => name(role.title) === name(title)).length === 1)
+  if (
+    roles?.filter((role) => name(shownRoleTitle(role)) === name(title))
+      .length === 1
+  )
     return title;
 }
 

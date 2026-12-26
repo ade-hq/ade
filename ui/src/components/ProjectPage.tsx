@@ -77,6 +77,7 @@ import { TabSlot } from "../overview/TabSlot";
 import { WorktreeTab } from "../overview/WorktreeTab";
 import { ProjectHeader } from "../shell/ProjectHeader";
 import { UsersIcon } from "../shell/icons";
+import { shownRoleTitle } from "../team/role-titles";
 import { strings } from "../strings";
 import { availableRoleName } from "../team/team-source";
 import type { TaskPlaces } from "../team/PartyLink";
@@ -268,10 +269,7 @@ export function ProjectPage(props: {
     roleDraft.opened[1](false);
     if (pmDraft.kind[0]() === undefined) {
       pmDraft.name[1](
-        availableRoleName(
-          "PM",
-          roster.roles().map(({ title }) => title),
-        ),
+        availableRoleName("PM", roster.roles().map(shownRoleTitle)),
       );
       pmDraft.kind[1]("pm");
     }

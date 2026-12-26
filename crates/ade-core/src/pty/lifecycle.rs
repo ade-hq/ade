@@ -644,6 +644,15 @@ impl Manager {
             })
             .map(|limit| limit.resets_at);
         let agent = project_name.and_then(|project| {
+            let legacy_title = row.title_user.as_deref().and_then(|title| {
+                crate::role_titles::alias(title)?;
+                store
+                    .lock()
+                    .expect("store poisoned")
+                    .legacy_tab_title(&row.id, title)
+                    .ok()
+                    .flatten()
+            });
             crate::notifications::Agent::launch(
                 service,
                 &row,
@@ -659,6 +668,7 @@ impl Manager {
                             .contains(&crate::wire::agents::AdapterNote::ManagedDialogue)
                     }),
                 ),
+                legacy_title,
             )
         });
 

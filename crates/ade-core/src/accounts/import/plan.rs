@@ -1202,6 +1202,7 @@ impl Roles<'_, '_> {
         let project_id = view.project_id.clone().expect("matched project");
         let at = timestamp(self.at);
         let mut row = existing.cloned().unwrap_or_else(|| AdapterRole {
+            legacy_title: None,
             local: None,
             sandbox: None,
             sandbox_by: None,
@@ -1455,7 +1456,7 @@ fn copy_language(view: &mut ImportRoleRow, source: &Value, row: &mut AdapterRole
         });
         plan.languages.push(ImportedLanguage {
             role_id: row.id.clone(),
-            title: row.title.clone(),
+            title: row.shown_title().into(),
             answer_language: language,
         });
         (ImportLanguageStatus::Copied, Some(language))

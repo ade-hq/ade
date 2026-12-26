@@ -7,7 +7,7 @@ use crate::tasks::mail::{COMMAND_GUIDANCE, PHONE_GUIDANCE};
 use super::{
     Args, Client, Failure,
     args::Options,
-    commands::is_uuid,
+    commands::{is_uuid, match_role, role_not_found},
     events,
     output::{field, items},
     tasks,
@@ -103,6 +103,16 @@ impl Command {
             Self::Send { input, task, wait } => {
                 let mut input = input.clone();
                 input["project_id"] = project.into();
+                if let Some(name) = input["to"]["key"].as_str() {
+                    let roles = client
+                        .call("role.list", json!({"project_id":project}))
+                        .await?;
+                    let target = match_role(&roles, name, |key| {
+                        format!("ade mail send --to {key} --text-file FILE")
+                    })?
+                    .ok_or_else(role_not_found)?;
+                    input["to"] = json!({"kind":"role","role_id":target["id"]});
+                }
                 if let Some(key) = task {
                     input["task_id"] = tasks::get(client, project, Some(key)).await?["id"].clone();
                 }

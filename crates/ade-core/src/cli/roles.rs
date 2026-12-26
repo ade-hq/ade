@@ -23,7 +23,7 @@ use crate::{
 use super::{
     Args, Client, Failure,
     args::Options,
-    commands::{closed_tab_scope, find, is_uuid, role, role_terminal},
+    commands::{closed_tab_scope, find, is_uuid, match_role, role, role_not_found, role_terminal},
     output::{field, items},
     tasks, worktrees,
 };
@@ -388,6 +388,14 @@ pub(super) async fn execute(
             dialogue,
             task,
         } => {
+            let saved_role = if *saved_checkout {
+                Some(role(client, &scope, key).await?)
+            } else {
+                None
+            };
+            let key = saved_role
+                .as_ref()
+                .map_or(key.as_str(), |role| field(role, "key"));
             let mut input = json!({"project_id":project,"role":{"key":key}});
             if let Some(title) = title {
                 input["role"]["title"] = json!(title);
@@ -545,37 +553,41 @@ pub(super) async fn execute(
         } => {
             let mut input = json!({"project_id":project,"dry_run":dry_run});
             if !names.is_empty() {
-                let mut roles = client.call("role.list", scope.clone()).await?;
-                if names
-                    .iter()
-                    .any(|name| !is_uuid(name) && find(&roles["roles"], "key", name).is_none())
-                {
-                    roles = client
-                        .call(
-                            "role.list",
-                            json!({"project_id":project,"include_removed":true}),
-                        )
-                        .await?;
-                }
-                let ids = names
-                    .iter()
-                    .map(|name| {
-                        if is_uuid(name) {
-                            Ok(json!(name))
-                        } else {
-                            items(&roles, "roles")
-                                .filter(|target| target["key"] == name.as_str())
-                                .max_by_key(|&target| {
-                                    let removed = target["removed_at"].as_str();
-                                    (removed.is_none(), removed)
-                                })
-                                .map(|target| target["id"].clone())
-                                .ok_or_else(|| {
-                                    Failure::not_found("Role was not found in this project")
-                                })
+                let live = client.call("role.list", scope.clone()).await?;
+                let mut history = None;
+                let mut ids = Vec::with_capacity(names.len());
+                let command = |key: &str| format!("ade role reap {key}");
+                for name in names {
+                    if is_uuid(name) {
+                        ids.push(json!(name));
+                        continue;
+                    }
+                    if let Some(target) = match_role(&live, name, command)? {
+                        ids.push(target["id"].clone());
+                        continue;
+                    }
+                    if history.is_none() {
+                        let mut listing = client
+                            .call(
+                                "role.list",
+                                json!({"project_id":project,"include_removed":true}),
+                            )
+                            .await?;
+                        if let Some(roles) = listing["roles"].as_array_mut() {
+                            roles.retain(|role| !role["removed_at"].is_null());
                         }
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
+                        history = Some(listing);
+                    }
+                    let history = history.as_ref().expect("history was loaded");
+                    let latest_with_key = items(history, "roles")
+                        .filter(|target| target["key"] == name.as_str())
+                        .max_by_key(|&target| target["removed_at"].as_str());
+                    let target = match latest_with_key {
+                        Some(target) => target,
+                        None => match_role(history, name, command)?.ok_or_else(role_not_found)?,
+                    };
+                    ids.push(target["id"].clone());
+                }
                 input["role_ids"] = json!(ids);
             }
             let mut result = client.call("role.reap", input).await?;

@@ -14,8 +14,6 @@ import {
   emptyProjectPlanText,
   projectPlanHasNoAccounts,
 } from "../accounts/empty-project-plan";
-import { useControlActions } from "../core/ApprovalRows";
-import { rosterTitle } from "../core/RoleControl";
 import { ProjectsSourceContext, runsByHand } from "../data/projects-source";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import { ArrowRight } from "../shell/icons";
@@ -70,7 +68,6 @@ export function LimitsCard(props: {
   );
   const listId = createUniqueId();
   const core = useContext(ProjectsSourceContext).core;
-  const control = useControlActions();
   const actions = () => core?.accounts();
   const terminals = () =>
     props.terminals ?? core?.terminals(props.projectId) ?? [];
@@ -173,10 +170,7 @@ export function LimitsCard(props: {
             id: roleId,
             accountId: binding.account_id,
             created: role?.created_at,
-            name: rosterTitle(
-              terminal.title,
-              control()?.role(roleId) ?? role?.control,
-            ),
+            name: terminal.title,
           },
         ];
       }

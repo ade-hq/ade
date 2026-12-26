@@ -64,7 +64,6 @@ import {
   RoleControlLine,
   RoleSetOptions,
   unverifiedLaunch,
-  rosterTitle,
   useRoleCompaction,
   useRoleControl,
   useRoleRecovery,
@@ -460,7 +459,7 @@ export function RoleTabHeader(props: {
     const current = back();
     return current && comesBackNote(current, props.terminal.agent?.client);
   };
-  const title = () => rosterTitle(props.terminal.title, control());
+  const title = () => props.terminal.title;
   const canSetSandbox = () =>
     !props.sandbox && props.controls.worktreeSandbox() !== undefined;
   const roleSets = useRoleSets(() => props.controls.projectId());

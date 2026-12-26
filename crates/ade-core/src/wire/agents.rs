@@ -516,6 +516,9 @@ pub struct AdapterRole {
     pub project_id: Uuid7,
     pub key: String,
     pub title: String,
+    /// The display name assigned once to a saved role during migration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_title: Option<String>,
     pub client: AccountClient,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -553,6 +556,10 @@ pub struct AdapterRole {
 }
 
 impl AdapterRole {
+    pub(crate) fn shown_title(&self) -> &str {
+        self.legacy_title.as_deref().unwrap_or(&self.title)
+    }
+
     pub(crate) fn sandbox_preference(&self) -> SandboxPreference {
         SandboxPreference {
             mode: self.sandbox.unwrap_or_default(),

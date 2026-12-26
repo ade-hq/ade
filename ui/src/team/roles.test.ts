@@ -3,6 +3,7 @@
 // account or adds a second role under a name the team already has.
 import { describe, expect, test } from "vitest";
 import { catalogs, language, setLanguage } from "../strings";
+import { shownRoleTitle } from "./role-titles";
 import {
   emptyDraft,
   forecast,
@@ -15,7 +16,11 @@ import {
   toChoice,
   type RoleDraft,
 } from "./roles";
-import { roleAreaNames, type RoleOptions } from "./team-source";
+import {
+  availableRoleName,
+  roleAreaNames,
+  type RoleOptions,
+} from "./team-source";
 
 const options: RoleOptions = {
   accounts: [
@@ -160,6 +165,16 @@ describe("nameProblem", () => {
     expect(nameProblem("  лид ", team)).toBe("taken");
     expect(nameProblem("МАРКЕТИНГ", team)).toBe("paused");
     expect(nameProblem("Дизайн", team)).toBeNull();
+  });
+
+  test("a saved Russian default reserves its displayed English name", () => {
+    const saved = { title: "Разработка", legacy_title: "Development" };
+    const oldRole = { name: shownRoleTitle(saved), state: "idle" as const };
+    expect(shownRoleTitle({ title: saved.title })).toBe("Разработка");
+    expect(nameProblem("Development", [oldRole])).toBe("taken");
+    expect(availableRoleName("Development", [oldRole.name])).toBe(
+      "Development 2",
+    );
   });
 
   test("an empty name or one over 40 characters is refused", () => {

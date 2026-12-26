@@ -2450,7 +2450,7 @@ fn outcome_text(
     language: Language,
 ) -> Result<String> {
     let role = store.role(&episode.role_id)?;
-    let title = role.as_ref().map_or("A role", |role| role.title.as_str());
+    let title = role.as_ref().map_or("A role", |role| role.shown_title());
     Ok(match event {
         TaskNoticeEvent::Recovered => {
             let cause = english_recovery_cause(episode.cause);
@@ -2565,7 +2565,10 @@ fn deliver_owner_notices(service: &Arc<Service>, store: &Arc<Mutex<Store>>) {
                 .map(|project| project.name);
             let role = guard.role_record(&episode.role_id, true).ok().flatten();
             let client = recovery_client(&episode, role.as_ref());
-            ((project, role.map(|role| role.title)), client)
+            (
+                (project, role.map(|role| role.shown_title().into())),
+                client,
+            )
         };
         let link = service
             .remote

@@ -192,7 +192,7 @@ impl<'a> Entry<'a> {
         let role = checked(store.role(role_id))?
             .filter(|r| r.project_id == self.project)
             .ok_or_else(|| grants::denied(self.caller.seat(), self.op, "outside_scope"))?;
-        Ok(json!({"role_id":role.id,"label":role.title}))
+        Ok(json!({"role_id":role.id,"label":role.shown_title()}))
     }
 
     fn proposal(&self, store: &Store, id: &str) -> Result<Value> {

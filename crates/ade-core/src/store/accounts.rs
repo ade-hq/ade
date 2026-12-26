@@ -380,7 +380,7 @@ impl Store {
     ) -> Result<Vec<ProfileRoleChoice>, StoreError> {
         read_many(
             &self.connection,
-            "SELECT r.id, r.title, r.project_id, r.client, b.account_id, i.account_id,
+            "SELECT r.id, COALESCE(r.legacy_title, r.title), r.project_id, r.client, b.account_id, i.account_id,
                     i.session_id, json_extract(g.launch, '$.account_id')
              FROM roles r JOIN projects p ON p.id = r.project_id
              LEFT JOIN role_accounts b ON b.role_id = r.id AND b.client = ?1
@@ -473,7 +473,7 @@ impl Store {
             .iter()
             .map(|terminal| {
                 Ok(self.connection.query_row(
-                    "SELECT COALESCE(r.title, t.title_user) AS name, p.name AS project
+                    "SELECT COALESCE(r.legacy_title, r.title, t.title_user) AS name, p.name AS project
                      FROM terminals t LEFT JOIN roles r ON r.id = t.role_id
                      LEFT JOIN projects p ON p.id = t.project_id WHERE t.id = ?1",
                     [terminal],

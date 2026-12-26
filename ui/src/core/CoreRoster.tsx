@@ -2,6 +2,7 @@
 // same terminals the role tabs in «Терминалы» read, and the roles that wait
 // for their first start (`role.list`, projects.md 5). Agents seen in plain
 // terminals share the roster with the managed role rows.
+import { shownRoleTitle } from "../team/role-titles";
 import {
   For,
   Show,
@@ -44,7 +45,6 @@ import type { RoleDraft } from "./start-draft";
 import type { RoleAdoption } from "./RoleAdoption";
 import {
   RoleControlLine,
-  rosterTitle,
   unverifiedLaunch,
   useRoleControl,
   useRoleRecovery,
@@ -200,7 +200,7 @@ function RoleRow(props: {
   const agent = () => props.terminal.agent!;
   const live = useRoleControl(() => agent().role_id);
   const control = () => (props.gone ? props.gone.control : live());
-  const title = () => rosterTitle(props.terminal.title, control());
+  const title = () => props.terminal.title;
   const now = createMinuteClock(() => Boolean(props.terminal.background));
   const { bound, account } = createRoleAccount(
     props.controls,
@@ -504,8 +504,8 @@ function RosterLaunch(props: {
   terminal: Common_Terminal;
   onScreen: (terminalId: string) => void;
 }) {
-  const control = useRoleControl(() => props.roleId);
   const words = strings.control.role;
+  const control = useRoleControl(() => props.roleId);
   return (
     <Show
       when={
@@ -519,9 +519,7 @@ function RosterLaunch(props: {
         </span>
         <button
           type="button"
-          aria-label={words.openTabLabel(
-            rosterTitle(props.terminal.title, control()),
-          )}
+          aria-label={words.openTabLabel(props.terminal.title)}
           onClick={() => props.onScreen(props.terminal.id)}
         >
           {words.openTab}
@@ -548,7 +546,7 @@ function WaitingRow(props: {
   const modelId = createUniqueId();
   const live = text.roster.live;
   const control = useRoleControl(() => props.role.id);
-  const title = () => rosterTitle(props.role.title, control());
+  const title = () => shownRoleTitle(props.role);
   const { launch } = props;
   const { naming } = launch;
   const [asking, setAsking] = createSignal(false);
@@ -1235,8 +1233,8 @@ export function CoreRoster(props: {
       branchNumbers(tree().under.get(id()) ?? [], needsPerson),
     );
     const title = () => {
-      const { terminal, waiting: waits, control: own } = row();
-      return rosterTitle(terminal?.title ?? waits?.title ?? "", own);
+      const { terminal, waiting } = row();
+      return terminal?.title ?? (waiting ? shownRoleTitle(waiting) : "");
     };
     return (
       <li class="roster-fold">

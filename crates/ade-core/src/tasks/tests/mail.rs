@@ -1994,3 +1994,40 @@ fn a_pm_sessions_question_reaches_the_owners_notification_under_its_name() {
         );
     });
 }
+
+#[test]
+fn the_notice_for_a_question_names_the_role_as_it_is_displayed() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let project = core.seed_project("shop");
+        drop(owner);
+        let traced = Arc::new(Traced::default());
+        let core = restart_with(core, vec![traced.clone()]);
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+
+        let db = Connection::open(core.database()).unwrap();
+        let pm = running_role(&db, &project, "planner", "pm");
+        db.execute(
+            "UPDATE roles SET title = ?1, legacy_title = ?2 WHERE id = ?3",
+            ("ПМ", "PM", role_id(&pm)),
+        )
+        .unwrap();
+        let posted = call(
+            &core,
+            &pm,
+            "mail.send",
+            json!({"project_id":project,"to":{"kind":"owner"},"kind":"question","text":"Which option?"}),
+        )
+        .unwrap();
+        let events = traced.0.lock().unwrap().join("\n");
+        assert!(events.contains("notifications.owner_question"), "{events}");
+        assert!(!events.contains("notifications.question_unreadable"));
+        let from = serde_json::from_value(posted["message"]["from"].clone()).unwrap();
+        let store = core.service.store_handle().unwrap();
+        let name = mail::asker(&store.lock().unwrap(), &from).map(|(name, _)| name);
+        assert_eq!(name.as_deref(), Some("PM"));
+    });
+}

@@ -496,12 +496,16 @@ fn generated_title(set: ControlSet, started_in_role: bool, roles: &[AdapterRole]
     let mut number = 2;
     while roles
         .iter()
-        .any(|role| role.title.eq_ignore_ascii_case(&title))
+        .any(|role| same_title(role.shown_title(), &title))
     {
         title = format!("{base} {number}");
         number += 1;
     }
     title
+}
+
+fn same_title(one: &str, other: &str) -> bool {
+    one.trim().eq_ignore_ascii_case(other.trim())
 }
 
 pub(crate) fn worktree_sandbox_availability(
@@ -1354,6 +1358,22 @@ impl Manager {
             if existing.is_none() && mode == AdapterAgentMode::Single && set != ControlSet::Agent {
                 return Err(control_invalid("/args/control/set", "single_agent_project"));
             }
+            if existing.is_none()
+                && let Some(title) = &args.role.title
+                && let Some(taken) = roles.iter().find(|role| {
+                    role.removed_at.is_none()
+                        && role.legacy_title.is_some()
+                        && same_title(role.shown_title(), title)
+                })
+            {
+                return Err(error(
+                    ErrorCode::Conflict,
+                    "A role already uses this displayed title",
+                    false,
+                    json!({"reason": "role_title_taken", "key": taken.key,
+                        "title": taken.shown_title()}),
+                ));
+            }
             if let Some(role) = &existing {
                 crate::ipc::control::grants::sandbox_preference(
                     &store,
@@ -1427,6 +1447,7 @@ impl Manager {
                 title: args.role.title.clone().unwrap_or_else(|| {
                     generated_title(set, principal.kind == PrincipalKind::Role, &roles)
                 }),
+                legacy_title: None,
                 client,
                 model: None,
                 effort: None,
@@ -3938,7 +3959,7 @@ fn plan_launch(
         model: role.model.as_deref(),
         effort: role.effort.as_deref(),
         prompt,
-        title: &role.title,
+        title: role.shown_title(),
         forwarder: &forwarder,
         generation_dir: &generation_dir,
     };

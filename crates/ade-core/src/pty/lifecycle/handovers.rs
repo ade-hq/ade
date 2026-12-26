@@ -1655,7 +1655,7 @@ fn plan_successor(
     role.effort.clone_from(&to.effort);
     role.patch_profile(request.profile);
     let prompt = handover::first_prompt(
-        &role.title,
+        role.shown_title(),
         &request.from,
         Uuid::parse_str(&row.id).map_err(|_| internal())?,
         row.note.state == NoteState::Received,

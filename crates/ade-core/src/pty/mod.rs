@@ -1134,6 +1134,11 @@ impl Manager {
                 terminal.title = title.clone();
             }
         }
+        if crate::role_titles::alias(&terminal.title).is_some()
+            && let Some(title) = store.legacy_tab_title(&terminal.id, &terminal.title)?
+        {
+            terminal.title = title;
+        }
         if let Some(mut adapter) = adapter {
             terminal.return_stop_pending =
                 matches!(terminal.state, State::Running | State::Starting)

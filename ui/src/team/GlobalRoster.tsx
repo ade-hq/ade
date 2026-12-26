@@ -6,6 +6,7 @@
 // (`CoreRoster.tsx`). A row opens the project's «Агенты» on its role
 // (`roster-target.ts`). Projects without roles follow with their launch
 // actions. A project whose roles cannot be read says why in its own place.
+import { shownRoleTitle } from "./role-titles";
 import {
   Errored,
   For,
@@ -30,11 +31,7 @@ import {
 } from "../core/CoreRoster";
 import { describeError } from "../core/errors";
 import { HookStatusChip } from "../core/HookStatusLine";
-import {
-  rosterTitle,
-  useRoleControl,
-  useRoleRecovery,
-} from "../core/RoleControl";
+import { useRoleRecovery } from "../core/RoleControl";
 import { comesBack } from "../core/comes-back";
 import {
   createProjectTerminals,
@@ -334,7 +331,6 @@ function CoreTabRow(props: {
   sandbox?: true;
 }) {
   const agent = () => props.terminal.agent!;
-  const control = useRoleControl(() => agent().role_id);
   const now = createMinuteClock(() => Boolean(props.terminal.background));
   const { bound, account } = createRoleAccount(
     props.controls,
@@ -349,7 +345,7 @@ function CoreTabRow(props: {
         href={props.href(agent().role_id)}
         projectTitle={props.projectTitle}
         roleId={agent().role_id}
-        name={rosterTitle(props.terminal.title, control())}
+        name={props.terminal.title}
         tone={rosterTone(props.terminal, recovery())}
         client={agent().client}
         model={rosterModel(agent())}
@@ -401,7 +397,6 @@ function CoreWaitingRow(props: {
   projectTitle: string;
 }) {
   const live = text.roster.live;
-  const control = useRoleControl(() => props.role.id);
   // The client and the model of the role's row in its project's list.
   const launch = createWaitingLaunch(
     props.controls,
@@ -430,7 +425,7 @@ function CoreWaitingRow(props: {
       href={props.href(props.role.id)}
       projectTitle={props.projectTitle}
       roleId={props.role.id}
-      name={rosterTitle(props.role.title, control())}
+      name={shownRoleTitle(props.role)}
       tone="muted"
       client={launch.pair()?.client}
       model={launch.model()}

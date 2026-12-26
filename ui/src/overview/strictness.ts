@@ -14,6 +14,7 @@ import type {
   Common_strictness_get_result,
 } from "../ipc/wire.generated";
 import type { DropdownOption } from "../shell/Dropdown";
+import { shownRoleTitle } from "../team/role-titles";
 import { strings } from "../strings";
 
 const text = strings.overview.strictness;
@@ -154,7 +155,7 @@ export function strictnessSummary(
 }
 
 type NoticeRole = Pick<Common_AdapterRole, "id" | "title" | "client"> &
-  Partial<Pick<Common_AdapterRole, "state" | "removed_at">>;
+  Partial<Pick<Common_AdapterRole, "state" | "removed_at" | "legacy_title">>;
 
 type NoticeBinding = Pick<
   Common_AdapterBinding,
@@ -213,20 +214,19 @@ export function unreadLine(
     const client = agent?.client ?? role.client;
     const claudeNeedsRestart =
       agent?.client === "claude_code" && claudeDeliveryBlocked(agent);
+    const title = shownRoleTitle(role);
     if (alone && (needsRestart.has(client) || claudeNeedsRestart)) {
-      return state === "never_started"
-        ? null
-        : text.changeAfterRestart(role.title);
+      return state === "never_started" ? null : text.changeAfterRestart(title);
     }
     if (state === "running" || state === "waiting_approval") {
-      working.push(role.title);
+      working.push(title);
     } else if (
       state !== "waiting_input" ||
       tab?.state !== "running" ||
       !agent ||
       !hearsWithPrompt(agent)
     ) {
-      waiting.push(role.title);
+      waiting.push(title);
     }
   }
   const lines = [];

@@ -37,6 +37,7 @@ import type {
 import { ListPreview } from "../overview/parts";
 import { ChevronDown, ShieldIcon } from "../shell/icons";
 import { useNotice } from "../shell/notice";
+import { shownRoleTitle } from "../team/role-titles";
 import { strings } from "../strings";
 import { KeyText } from "../team/parts";
 import { NoticeMark } from "../waiting/NoticeMark";
@@ -618,10 +619,12 @@ function ApprovalRow(props: {
     null,
   );
   const source = useContext(ProjectsSourceContext);
-  const roleTitle = (key: string) =>
-    source.core
+  const roleTitle = (key: string) => {
+    const role = source.core
       ?.liveRoles?.(props.approval.project_id ?? "")
-      ?.find((role) => role.key === key)?.title ?? key;
+      ?.find((role) => role.key === key);
+    return role ? shownRoleTitle(role) : key;
+  };
   const what = () => approvalWhat(props.approval, roleTitle);
   const promotion = () => standingRolePromotion(props.approval);
   // control.md 5.2: the window has heard that the account's billing or its

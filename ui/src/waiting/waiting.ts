@@ -33,6 +33,7 @@ import type {
 } from "../ipc/wire.generated";
 import { pendingApprovals } from "../core/approvals";
 import { createProjectNames } from "../core/CliSessions";
+import { shownRoleTitle } from "../team/role-titles";
 import { strings } from "../strings";
 import type { Draft, VerdictOperation } from "../team/ProposalCard";
 import { offersTasks } from "../team/core-team-source";
@@ -391,7 +392,7 @@ export function createWaiting(source: ProjectsSource) {
             ?.terminals(projectId)
             .find((terminal) => terminal.agent?.role_id === who.role_id))
         : undefined;
-    return role?.title ?? strings.team.unknownAgent;
+    return role ? shownRoleTitle(role) : strings.team.unknownAgent;
   };
 
   // Answers being written outlive the row's page: the owner may look at a
