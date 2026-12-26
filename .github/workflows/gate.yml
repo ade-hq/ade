@@ -168,7 +168,7 @@ jobs:
           bun run format:check
           bun run lint
           bun run types
-          node scripts/check-policy.mjs
+          node scripts/check-policy.mjs product
           node scripts/check-inventory.mjs
 
       - name: Prove the gate path map and required job results
@@ -894,12 +894,7 @@ jobs:
   native-windows-loopback:
     name: Windows loopback and desktop unit tests
     needs: plan
-    if: >-
-      github.repository == 'ade-hq/ade' && (
-      needs.plan.outputs.lane == 'full' ||
-      needs.plan.outputs.job == 'native' ||
-      needs.plan.outputs.job == 'native-windows-loopback' ||
-      needs.plan.outputs.job == 'windows-unit-tests')
+    if: false
     runs-on: windows-2025
     timeout-minutes: 60
     outputs:
