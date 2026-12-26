@@ -8,6 +8,7 @@ use super::*;
 use crate::pty::tests_hook::Gate;
 
 mod after_reset;
+mod silent_sign_in;
 
 const ENDED: &str = "Its process ended and the task is not handed in.";
 /// The recovery looks twenty times a second and watches an agent for ten minutes.

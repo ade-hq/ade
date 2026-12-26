@@ -9,13 +9,15 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{
-    Failure, Manager, Result, Running, Session, Store, StoreError, input::Writer,
-    lifecycle::SharedStore, store_failure, terminal as terminal_row,
+    Failure, Manager, Result, Running, Session, Store, StoreError,
+    input::Writer,
+    lifecycle::{SharedStore, check_own_account_pays},
+    store_failure, terminal as terminal_row,
 };
 use crate::{
     accounts::{
         gate::{self, Gates},
-        moves::metered_refusal,
+        moves::{metered_refusal, no_answer},
     },
     agents::{
         codex_binding,
@@ -303,6 +305,15 @@ impl Manager {
         if read {
             return Ok(true);
         }
+        // Asked under no lock, and the agent stands meanwhile: a key can have been signed in outside
+        // adehq since the last check.
+        let obstacle = match obstacle {
+            Some(obstacle) => Some(obstacle),
+            None => self.payer_obstacle(service, store, role)?.inspect(|_| {
+                service.trace("recovery.standing_restart_unpaid");
+                retry_at = Some(now().saturating_add(RETRY_MS));
+            }),
+        };
         let obstacle = match obstacle {
             Some(obstacle) => obstacle,
             None => match self.press(service, store, role) {
@@ -334,6 +345,40 @@ impl Manager {
             self.wait_changed(&role.terminal, role.generation);
         }
         Ok(false)
+    }
+
+    /// What the settings, the environment and the client itself say now against a turn that the plan
+    /// pays for.
+    fn payer_obstacle(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        role: &AtLimit,
+    ) -> Result<Option<Obstacle>> {
+        let (record, session, cwd) = {
+            let store = store.lock().expect("store poisoned");
+            let adapter = store
+                .claude_generation(&role.terminal, role.generation)
+                .map_err(store_failure)?
+                .ok_or_else(look_again)?;
+            let record = (store.account(&role.account).map_err(store_failure)?)
+                .ok_or_else(|| not_found("account", &role.account))?;
+            let session = adapter.binding.session.id.ok_or_else(look_again)?;
+            let cwd = terminal_row(&store, &role.terminal)?.cwd_canonical;
+            (record, session, cwd)
+        };
+        let checked = check_own_account_pays(service, &record, &session, cwd.as_path());
+        Ok(checked.err().map(|cause| {
+            let skipped = cause.details.get("skipped");
+            let reason = skipped.and_then(|skipped| skipped["reason"].as_str());
+            if no_answer(&cause) {
+                Obstacle::NoReading
+            } else if matches!(reason, Some("billing_route_unknown" | "metered")) {
+                Obstacle::Metered
+            } else {
+                Obstacle::Refused
+            }
+        }))
     }
 
     /// The restart of `agent.relaunch` with `go_on`, asked for by the core.

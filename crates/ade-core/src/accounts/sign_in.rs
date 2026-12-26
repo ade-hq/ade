@@ -593,6 +593,9 @@ impl Service {
             }
         };
         let told = output.and_then(|output| self.told_by_status(row, at, show_who, &output));
+        if let Some(live) = &told {
+            self.accounts.proofs.told(row, live);
+        }
         Some(told.unwrap_or_else(|| unknown(at)))
     }
 

@@ -203,7 +203,7 @@ impl RoleLaunch {
         store: &Store,
         approval: &LaunchApproval,
     ) -> Result<Checked> {
-        let terms = approval.terms(store, &self.role, &self.row)?;
+        let terms = approval.terms(service, store, &self.role, &self.row)?;
         let checked = service
             .approvals
             .check(service, store, &approval.request, terms.clone())?;
@@ -1666,15 +1666,33 @@ impl Manager {
                 let db = store.lock().expect("store poisoned");
                 super::managed_plan::Asker::of(&db, &receipt.request.principal)?
             };
-            let pick = super::managed_plan::choose_asked(
-                service,
-                store,
-                plan,
-                request,
-                offered,
-                location.cwd.as_path(),
-                (asker, asked),
-            )?;
+            let cwd = location.cwd.as_path();
+            let mut excluded = std::collections::BTreeSet::new();
+            let mut unanswered = None;
+            let pick = loop {
+                let choice = (asker.clone(), excluded.clone(), asked.clone());
+                let (plan, request, offered) = (plan.clone(), request.clone(), offered.clone());
+                let pick = match super::managed_plan::choose_asked(
+                    service, store, plan, request, offered, cwd, choice,
+                ) {
+                    Ok(pick) => pick,
+                    Err(cause) => return Err(unanswered.unwrap_or(cause)),
+                };
+                if super::managed_plan::is_person(&receipt.request.principal) {
+                    break pick;
+                }
+                let id = pick.selected.account_id.clone();
+                match super::managed_plan::check_unpressed(service, store, &pick, cwd) {
+                    Ok(()) => break pick,
+                    Err(cause) if cause.code != ErrorCode::NoMoveTarget => return Err(cause),
+                    Err(cause) => {
+                        if crate::accounts::moves::no_answer(&cause) {
+                            unanswered = Some(super::managed_plan::payer_unanswered(&id));
+                        }
+                        excluded.insert(id);
+                    }
+                }
+            };
             pick.apply(&mut role);
             if role.client != client {
                 if args.managed == Some(true) {
@@ -1844,7 +1862,7 @@ impl Manager {
             let db = store.lock().expect("store poisoned");
             let mut proposed = row.clone();
             proposed.worktree_id.clone_from(&location.worktree);
-            let terms = approval.terms(&db, &role, &proposed)?;
+            let terms = approval.terms(service, &db, &role, &proposed)?;
             service
                 .approvals
                 .check(service, &db, &approval.request, terms)?;
@@ -2276,7 +2294,7 @@ impl Manager {
             let db = store.lock().expect("store poisoned");
             let mut proposed = row.clone();
             proposed.worktree_id.clone_from(&location.worktree);
-            let terms = approval.terms(&db, &role, &proposed)?;
+            let terms = approval.terms(service, &db, &role, &proposed)?;
             service
                 .approvals
                 .check(service, &db, &approval.request, terms)?;
@@ -3107,7 +3125,7 @@ impl Manager {
                     approval.recheck(service, &store, &role, &row)?;
                     None
                 } else {
-                    let terms = approval.terms(&store, &role, &row)?;
+                    let terms = approval.terms(service, &store, &role, &row)?;
                     let checked = service.approvals.check(
                         service,
                         &store,

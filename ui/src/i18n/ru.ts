@@ -1937,6 +1937,11 @@ export const ru: typeof en = {
       sentence: (stop = "лимит исчерпан") => `${capitalized(stop)}.`,
       moveKeepsReserve: (account: string, until: string) =>
         `Аккаунт «${account}» бережёт запас, ${appName} попробует перенести на него агента после ${moment(until)}.`,
+      /** The client of the account it would go to did not say who is signed in. */
+      moveAsksAgain: (program: string, until: string) =>
+        `${program} не ответил, кто вошёл в аккаунт. ${appName} спросит ещё раз ${at(until)}.`,
+      moveUnanswered: (program: string) =>
+        `Агент не перешёл на другой аккаунт: ${program} не ответил, кто в него вошёл. Запустите агента сами.`,
       moveHeld: (role: string, until: string) =>
         `${role} не может продолжить: аккаунт на паузе до ${moment(until)}.`,
       moveHoldEnded: (role: string) =>
@@ -3209,6 +3214,8 @@ export const ru: typeof en = {
       noAccountUntil: (time: string) => `нет свободного аккаунта до ${time}`,
       noAccountGoesOn: (time: string | null) =>
         `нет свободного аккаунта, ${appName} попробует снова${time ? ` после ${time}` : ""}`,
+      unanswered: (program: string) =>
+        `не перешёл на другой аккаунт: ${program} не ответил, кто в него вошёл`,
       waitOver: "пауза закончилась, запустите агента снова",
       tryFailed: "попытка после сброса лимита не удалась, запустите агента",
       /** The bounds that a person set; what follows stands behind one. */

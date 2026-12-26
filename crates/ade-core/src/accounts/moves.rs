@@ -101,6 +101,29 @@ fn plain_refusal() -> crate::wire::common::Error<ErrorCode> {
 /// In the details of a skip: the client on the account did not answer in time.
 const UNANSWERED: &str = "unanswered";
 
+/// What `Service::route` found, as the reason for which a move leaves the account out.
+fn left_out(row: &AccountRecord, cause: RouteFailure) -> crate::wire::common::Error<ErrorCode> {
+    let reason = match cause {
+        RouteFailure::GiveUp(RecoveryEndReason::Home) => MoveSkipReason::Home,
+        RouteFailure::GiveUp(RecoveryEndReason::SignIn) => MoveSkipReason::SignedOut,
+        RouteFailure::GiveUp(RecoveryEndReason::Metered) => MoveSkipReason::Metered,
+        RouteFailure::GiveUp(RecoveryEndReason::BillingRoute) => {
+            MoveSkipReason::BillingRouteUnknown
+        }
+        _ => MoveSkipReason::ReadingUnknown,
+    };
+    let mut refusal = skipped(&row.account.id, reason);
+    if matches!(cause, RouteFailure::Wait(_)) {
+        refusal.details.insert(UNANSWERED.into(), json!(true));
+    }
+    refusal
+}
+
+/// Whether this refusal says only that the client did not answer.
+pub(crate) fn no_answer(refusal: &crate::wire::common::Error<ErrorCode>) -> bool {
+    refusal.details.contains_key(UNANSWERED)
+}
+
 /// Whether an account was left out only because its client did not answer.
 pub(crate) fn unanswered(
     store: &crate::store::Store,
@@ -111,7 +134,7 @@ pub(crate) fn unanswered(
     if skip.reason != MoveSkipReason::ReadingUnknown {
         return Ok(false);
     }
-    if refusal.is_some_and(|refusal| refusal.details.contains_key(UNANSWERED)) {
+    if refusal.is_some_and(no_answer) {
         return Ok(true);
     }
     let account = store
@@ -152,6 +175,22 @@ fn metered(account: &str, confirm_spend: bool) -> crate::wire::common::Error<Err
     )
 }
 
+/// Which account a start is checked for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Whose {
+    Any,
+    /// The one that the agent works on already. The token of a subscription pays for it there as
+    /// before, while no agent is brought to an account with one: adehq cannot tell whose plan it is.
+    AgentsOwn,
+}
+
+/// Whether the client names the token of a subscription.
+fn names_a_token(row: &AccountRecord, live: &AccountSignIn) -> bool {
+    row.account.client == AccountClient::ClaudeCode
+        && live.state == SignInState::SignedIn
+        && live.method.as_deref() == Some("oauth_token")
+}
+
 /// The owner's word on the account, and the client's: ADE does not know the cost of one that the
 /// plan may not choose by itself or what is left, whatever kind the account was stored with.
 fn non_metered(row: &AccountRecord) -> bool {
@@ -182,11 +221,22 @@ impl Service {
         cwd: &Path,
         billing: BillingCheck<'_>,
     ) -> bool {
-        self.prepare_move_billing(
+        self.billing_verified(row, cwd, billing, Whose::Any)
+    }
+
+    fn billing_verified(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        billing: BillingCheck<'_>,
+        whose: Whose,
+    ) -> bool {
+        self.prepare_billing(
             row,
             cwd,
             &mut billing.env.clone(),
             billing.codex_openai_thread,
+            whose,
         )
     }
 
@@ -197,6 +247,28 @@ impl Service {
         env: &mut Environment,
         codex_openai_thread: bool,
     ) -> bool {
+        self.prepare_billing(row, cwd, env, codex_openai_thread, Whose::Any)
+    }
+
+    /// `prepare_move_billing` for a session that goes on under the account it is on.
+    pub(crate) fn prepare_own_billing(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        env: &mut Environment,
+        codex_openai_thread: bool,
+    ) -> bool {
+        self.prepare_billing(row, cwd, env, codex_openai_thread, Whose::AgentsOwn)
+    }
+
+    fn prepare_billing(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        env: &mut Environment,
+        codex_openai_thread: bool,
+        whose: Whose,
+    ) -> bool {
         non_metered(row)
             && self.account_home(row).is_some_and(|home| {
                 super::billing_route::prepare(
@@ -206,6 +278,7 @@ impl Service {
                     cwd,
                     env,
                     codex_openai_thread,
+                    whose,
                 )
             })
     }
@@ -512,36 +585,79 @@ impl Service {
             .start_verdict(row.account.limits.as_ref(), now())
     }
 
-    /// `recovery_route` for a new session that the plan is about to begin on another account, with
-    /// the reason for which a move leaves that account out. As for a move, a client that has just
-    /// been asked and ends soon is waited for.
+    /// `recovery_route` for a new session on another account that nobody pressed for (accounts.md
+    /// 5.3): the client is asked as for a move, whatever it said before, and one that has just been
+    /// asked and ends soon is waited for. With the reason for which a move leaves that account out.
     pub(crate) fn check_new_session(
         &self,
         row: &AccountRecord,
         cwd: &Path,
         billing: BillingCheck<'_>,
     ) -> Result<()> {
-        self.route(row, cwd, billing, Start::Automatic)
-            .map_err(|cause| {
-                let mut refusal = skipped(
-                    &row.account.id,
-                    match cause {
-                        RouteFailure::GiveUp(RecoveryEndReason::Home) => MoveSkipReason::Home,
-                        RouteFailure::GiveUp(RecoveryEndReason::SignIn) => {
-                            MoveSkipReason::SignedOut
-                        }
-                        RouteFailure::GiveUp(RecoveryEndReason::Metered) => MoveSkipReason::Metered,
-                        RouteFailure::GiveUp(RecoveryEndReason::BillingRoute) => {
-                            MoveSkipReason::BillingRouteUnknown
-                        }
-                        _ => MoveSkipReason::ReadingUnknown,
-                    },
-                );
-                if matches!(cause, RouteFailure::Wait(_)) {
-                    refusal.details.insert(UNANSWERED.into(), json!(true));
-                }
-                refusal
-            })
+        self.route(row, cwd, billing, Start::Automatic, Whose::Any)
+            .map_err(|cause| left_out(row, cause))
+    }
+
+    /// The same where the room is judged elsewhere, and only who pays is asked. The question about the
+    /// limits goes first here too: the status alone can lose a sign-in that has to be renewed
+    /// (accounts.md 1.5, rule 3). So a folder that gets no such question is asked nothing, and goes
+    /// by what is stored and by the settings.
+    pub(crate) fn check_payer(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        billing: BillingCheck<'_>,
+    ) -> Result<()> {
+        self.payer_checked(row, cwd, billing, Whose::Any)
+    }
+
+    /// `check_payer` for a session that goes on under the account it is on, where the token of a
+    /// subscription pays too.
+    pub(crate) fn check_own_payer(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        billing: BillingCheck<'_>,
+    ) -> Result<()> {
+        self.payer_checked(row, cwd, billing, Whose::AgentsOwn)
+    }
+
+    fn payer_checked(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        billing: BillingCheck<'_>,
+        whose: Whose,
+    ) -> Result<()> {
+        if crate::supervisor::duty::cannot_be_asked(row) {
+            self.route_stands(row, cwd, billing, whose)
+                .map_err(|cause| left_out(row, cause))?;
+            // Another road can have asked, and reading its answer asks nobody.
+            return match self.accounts.proofs.denied(row) {
+                None => Ok(()),
+                Some(live) if whose == Whose::AgentsOwn && names_a_token(row, &live) => Ok(()),
+                Some(live) if live.state == SignInState::SignedIn => Err(left_out(
+                    row,
+                    RouteFailure::GiveUp(RecoveryEndReason::BillingRoute),
+                )),
+                Some(_) => Err(left_out(
+                    row,
+                    RouteFailure::GiveUp(RecoveryEndReason::SignIn),
+                )),
+            };
+        }
+        self.route(row, cwd, billing, Start::Unpressed, whose)
+            .map_err(|cause| left_out(row, cause))
+    }
+
+    /// `check_new_session` with the answers of `recovery_route`.
+    pub(crate) fn unpressed_route(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        billing: BillingCheck<'_>,
+    ) -> std::result::Result<(), RouteFailure> {
+        self.route(row, cwd, billing, Start::Automatic, Whose::Any)
     }
 
     /// The billing route and the sign-in an unattended launch on the saved
@@ -554,7 +670,7 @@ impl Service {
         cwd: &Path,
         billing: BillingCheck<'_>,
     ) -> std::result::Result<(), RouteFailure> {
-        self.route(row, cwd, billing, Start::Again)
+        self.route(row, cwd, billing, Start::Again, Whose::Any)
     }
 
     /// `recovery_route` for a start that rests on an announced time alone: the client is asked who
@@ -565,7 +681,21 @@ impl Service {
         cwd: &Path,
         billing: BillingCheck<'_>,
     ) -> std::result::Result<(), RouteFailure> {
-        self.route(row, cwd, billing, Start::ByTime)
+        self.route(row, cwd, billing, Start::ByTime, Whose::Any)
+    }
+
+    /// `recovery_route` for the session's own account, or `time_route` where the start rests on an
+    /// announced time alone. The token of a subscription goes the same road there as the plan's own
+    /// sign-in.
+    pub(crate) fn own_recovery_route(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        billing: BillingCheck<'_>,
+        on_time: bool,
+    ) -> std::result::Result<(), RouteFailure> {
+        let start = if on_time { Start::ByTime } else { Start::Again };
+        self.route(row, cwd, billing, start, Whose::AgentsOwn)
     }
 
     fn route(
@@ -574,8 +704,9 @@ impl Service {
         cwd: &Path,
         billing: BillingCheck<'_>,
         start: Start,
+        whose: Whose,
     ) -> std::result::Result<(), RouteFailure> {
-        self.recovery_route_stands(row, cwd, billing)?;
+        self.route_stands(row, cwd, billing, whose)?;
         let live = match row.account.client {
             AccountClient::ClaudeCode => match self.live_claude_sign_in(row, cwd, start) {
                 Ok(Live::SignIn(live)) => Some((live, "claude.ai")),
@@ -610,6 +741,7 @@ impl Service {
         if let Some((live, method)) = live {
             match live.state {
                 SignInState::SignedIn if live.method.as_deref() == Some(method) => {}
+                _ if whose == Whose::AgentsOwn && names_a_token(row, &live) => {}
                 // No answer from the client: ask again at the next check.
                 SignInState::Unknown => return Err(RouteFailure::Wait("sign_in_check")),
                 SignInState::SignedIn => {
@@ -621,12 +753,22 @@ impl Service {
         Ok(())
     }
 
-    /// The part of `recovery_route` that asks no client.
+    /// The part of `own_recovery_route` that asks no client.
     pub(crate) fn recovery_route_stands(
         &self,
         row: &AccountRecord,
         cwd: &Path,
         billing: BillingCheck<'_>,
+    ) -> std::result::Result<(), RouteFailure> {
+        self.route_stands(row, cwd, billing, Whose::AgentsOwn)
+    }
+
+    fn route_stands(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        billing: BillingCheck<'_>,
+        whose: Whose,
     ) -> std::result::Result<(), RouteFailure> {
         self.require_account_home(row)
             .map_err(|_| RouteFailure::GiveUp(RecoveryEndReason::Home))?;
@@ -646,7 +788,7 @@ impl Service {
         if !non_metered(row) {
             return Err(RouteFailure::GiveUp(RecoveryEndReason::Metered));
         }
-        if !self.move_billing_verified(row, cwd, billing) {
+        if !self.billing_verified(row, cwd, billing, whose) {
             return Err(RouteFailure::GiveUp(RecoveryEndReason::BillingRoute));
         }
         Ok(())

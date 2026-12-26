@@ -16,9 +16,14 @@ use crate::{
     wire::accounts::AccountClient,
 };
 
-use super::launch::{CLAUDE_OVERRIDES, CODEX_OVERRIDES};
+use super::{
+    launch::{CLAUDE_OVERRIDES, CODEX_OVERRIDES},
+    moves::Whose,
+};
 
 const CONFIG_LIMIT: u64 = 1024 * 1024;
+/// The token of a subscription, which `claude setup-token` makes.
+const CLAUDE_TOKEN: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 const CLAUDE_ROUTE: &[&str] = &[
     "ANTHROPIC_BASE_URL",
     "ANTHROPIC_CUSTOM_HEADERS",
@@ -75,26 +80,29 @@ pub(crate) fn subscription_environment(client: AccountClient, env: &mut Environm
     }
 }
 
-pub(crate) fn prepare(
+pub(super) fn prepare(
     service: &Service,
     client: AccountClient,
     home: &Path,
     cwd: &Path,
     env: &mut Environment,
     codex_openai_thread: bool,
+    whose: Whose,
 ) -> bool {
     let fs = StdFs::new(service.platform.paths.clone());
+    let claude_config =
+        |root: &Path, file: &str| claude_config(&fs, root, file, whose == Whose::AgentsOwn);
     match client {
         AccountClient::Codex => codex_openai_thread && prepare_codex(&fs, home, cwd, env),
         AccountClient::ClaudeCode => {
             absent(env, CLAUDE_OVERRIDES)
                 && absent(env, CLAUDE_ROUTE)
-                && claude_config(&fs, home, "settings.json")
+                && claude_config(home, "settings.json")
                 && project_ancestors(cwd).all(|root| {
-                    claude_config(&fs, root, ".claude/settings.json")
-                        && claude_config(&fs, root, ".claude/settings.local.json")
+                    claude_config(root, ".claude/settings.json")
+                        && claude_config(root, ".claude/settings.local.json")
                 })
-                && claude_managed(&fs, env)
+                && claude_managed(&fs, env, whose == Whose::AgentsOwn)
         }
         AccountClient::QwenCode => crate::agents::qwen::billing_settings(env, cwd, home)
             .iter()
@@ -266,16 +274,19 @@ fn codex_config(fs: &dyn HomeFs, root: &Path, file: &str, names: &mut Vec<String
     })
 }
 
-fn claude_config(fs: &dyn HomeFs, root: &Path, file: &str) -> bool {
+/// Whether the settings leave the sign-in of the folder to pay. `token`: the token of a subscription
+/// may stand in its place.
+fn claude_config(fs: &dyn HomeFs, root: &Path, file: &str, token: bool) -> bool {
     json_config(fs, root, Path::new(file), |settings| {
         settings.get("apiKeyHelper").is_none()
             && settings.get("env").is_none_or(|env| {
                 env.as_object().is_some_and(|env| {
                     env.keys().all(|key| {
-                        CLAUDE_OVERRIDES
-                            .iter()
-                            .chain(CLAUDE_ROUTE)
-                            .all(|name| !key.eq_ignore_ascii_case(name))
+                        token && key.eq_ignore_ascii_case(CLAUDE_TOKEN)
+                            || CLAUDE_OVERRIDES
+                                .iter()
+                                .chain(CLAUDE_ROUTE)
+                                .all(|name| !key.eq_ignore_ascii_case(name))
                     })
                 })
             })
@@ -302,7 +313,7 @@ pub(super) fn claude_api_settings(
         .iter()
         .chain(CLAUDE_ROUTE)
         .any(|name| route_override(name) && env.get(OsStr::new(name)).is_some())
-        || !claude_managed(&fs, env)
+        || !claude_managed(&fs, env, false)
     {
         return Err(Unsupported);
     }
@@ -326,7 +337,7 @@ pub(super) fn claude_api_settings(
     Ok(settings)
 }
 
-fn claude_managed(fs: &dyn HomeFs, env: &Environment) -> bool {
+fn claude_managed(fs: &dyn HomeFs, env: &Environment, token: bool) -> bool {
     let root = match std::env::consts::OS {
         "linux" => Path::new("/etc/claude-code").to_owned(),
         "macos" => Path::new("/Library/Application Support/ClaudeCode").to_owned(),
@@ -339,14 +350,14 @@ fn claude_managed(fs: &dyn HomeFs, env: &Environment) -> bool {
         _ => return false,
     };
     let drop_ins = root.join("managed-settings.d");
-    claude_config(fs, &root, "managed-settings.json")
+    claude_config(fs, &root, "managed-settings.json", token)
         && match fs.read_dir(&drop_ins) {
             Err(error) => error.kind() == ErrorKind::NotFound,
             Ok(entries) => entries.iter().all(|entry| {
                 entry.name.to_str().is_some_and(|name| {
                     name.starts_with('.')
                         || !name.ends_with(".json")
-                        || claude_config(fs, &drop_ins, name)
+                        || claude_config(fs, &drop_ins, name, token)
                 })
             }),
         }

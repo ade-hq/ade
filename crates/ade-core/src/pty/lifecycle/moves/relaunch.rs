@@ -240,7 +240,7 @@ impl Manager {
             {
                 return Err(refusal);
             }
-            let terms = approval.terms(&db, &role, &src.row)?;
+            let terms = approval.terms(service, &db, &role, &src.row)?;
             let checked =
                 service
                     .approvals
