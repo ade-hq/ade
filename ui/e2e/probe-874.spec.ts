@@ -50,7 +50,22 @@ for (const [width, height] of [
     await shot("2-reap-open");
     await item(reap.id).locator(".approval-row").click();
     await item(named.id).locator(".approval-row").click();
-    await shot("3-long-open");
+    await item(named.id)
+      .getByRole("button", { name: "Отклонить" })
+      .evaluate((button) => button.scrollIntoView({ block: "center" }));
+    await page.screenshot({
+      path: `artifacts/probe-874/${String(width)}-3-long-open.png`,
+    });
+    await item(named.id).locator(".approval-row").click();
+    await item(short.id).locator(".approval-row").click();
+    await item(short.id)
+      .getByRole("button", { name: "Отклонить" })
+      .evaluate((button) => button.scrollIntoView({ block: "center" }));
+    await page.screenshot({
+      path: `artifacts/probe-874/${String(width)}-3b-folder-open.png`,
+    });
+    await item(short.id).locator(".approval-row").click();
+    await item(named.id).locator(".approval-row").click();
     await item(named.id)
       .getByRole("button", { name: "Разрешить", exact: true })
       .click();
