@@ -1004,7 +1004,6 @@ async fn a_reset_sends_no_agent_on_where_a_key_pays_or_nobody_said_who_does() {
     if !has_a_probe() {
         return;
     }
-    // The client is asked again within the case, and not a minute later.
     let (core, vendor, mut owner, pair) =
         with_pair(looks_often("reading_min_interval_ms = 1000\n")).await;
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
@@ -1023,7 +1022,9 @@ async fn a_reset_sends_no_agent_on_where_a_key_pays_or_nobody_said_who_does() {
     room(&core, &pair, 0);
     held_back(&core, &mut owner, &pair, &role, "no_reading").await;
     assert!(lines(&core, &role).is_empty());
+    // The next question comes, and the client answers it.
     vendor.says(2, now() + 300 * MINUTE);
+    core.service().pty.age_reset_proofs(MINUTE);
     let method = "SELECT json_extract(sign_in, '$.method') FROM accounts WHERE id = ?1";
     wait("the client's word on who pays", || {
         let told = (core.db()).query_row(method, [&pair.first.id], |row| {
@@ -1033,6 +1034,44 @@ async fn a_reset_sends_no_agent_on_where_a_key_pays_or_nobody_said_who_does() {
     })
     .await;
     restarted(&core, role, reset).await;
+}
+
+/// The same in adehq's dialogue, where the agent gets a line and no restart. The person sees the
+/// wait while the client has not said who pays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reset_writes_no_line_to_a_dialogue_where_a_key_pays_or_nobody_said_who_does() {
+    for method in ["api_key", "api_key_helper", "third_party"] {
+        let (core, _vendor, mut owner, pair) = fixture().await;
+        let Some(dialogue) = Dialogue::install(&core).await else {
+            return;
+        };
+        let role = dialogue.limited(&core, &mut owner, &pair).await;
+        allow(&mut owner, &role, "ade", &["reset"], 0).await;
+        signed_in_with(&core, &pair.first, Some(method));
+        has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+        decided(&core, &role, &["account"]).await;
+        waits_for(&mut owner, &pair, &role, "limit_reset").await;
+        two_looks(&core).await;
+        assert_eq!(reasons(&core, &role), ["account"]);
+        assert_eq!(dialogue.told(), 0);
+    }
+
+    let (core, vendor, mut owner, pair) =
+        with_pair(looks_often("reading_min_interval_ms = 1000\n")).await;
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let role = dialogue.limited(&core, &mut owner, &pair).await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    signed_in_with(&core, &pair.first, None);
+    has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+    decided(&core, &role, &["account"]).await;
+    waits_for(&mut owner, &pair, &role, "limit_reset").await;
+    assert_eq!(dialogue.told(), 0);
+    vendor.says(2, now() + 300 * MINUTE);
+    core.service().pty.age_reset_proofs(MINUTE);
+    decided(&core, &role, &["account", "sent", "delivered"]).await;
+    assert_eq!(dialogue.told(), 1);
 }
 
 /// The same for Codex, whose key is a sign-in of its own name.

@@ -213,7 +213,11 @@ impl Manager {
             let before = one.proved();
             let read = one.look(reading.as_ref(), at);
             let stands = one.still_stands(role.busy, at);
-            (read, !before && one.proved(), stands, one.undecided(held))
+            // Nobody has said who pays for the next turn: the client is asked before the line is
+            // decided, and again while it waits.
+            let read = read || (role.dialogue && untold && !held && one.asks_who_pays(at));
+            let undecided = one.undecided(held || untold).filter(|_| !read);
+            (read, !before && one.proved(), stands, undecided)
         });
         if proved {
             service.trace("recovery.limit_reset_proved");
@@ -225,8 +229,6 @@ impl Manager {
             read |= self.restart(service, store, role, reading.as_ref())?;
         } else if let Some(reset) = undecided {
             let outcome = self.tell(service, store, role, reset)?;
-            read |=
-                untold && outcome.is_none() && self.with_standing(role, |one| one.may_ask(now()));
             if outcome.is_some() {
                 self.with_standing(role, |one| {
                     one.outcome = outcome;
@@ -610,16 +612,15 @@ impl Manager {
         } else {
             None
         };
+        // Until the client says who pays for the turn, the account keeps the line as a hold does.
         let untold = (guard.account(&role.account).map_err(store_failure)?)
             .is_some_and(|row| row.account.payer() == Payer::Untold);
-        if kept.is_none() && untold {
-            // Nobody has said who pays for the turn: the client is asked first.
-            return Ok(None);
-        }
+        let kept = kept.or(untold.then_some("account"));
         let held = kept == Some("account")
-            && Hold::on(&guard, &role.account, now())
-                .map_err(store_failure)?
-                .is_some();
+            && (untold
+                || Hold::on(&guard, &role.account, now())
+                    .map_err(store_failure)?
+                    .is_some());
         if kept == Some("account") && !held {
             let reading = guard
                 .account(&role.account)

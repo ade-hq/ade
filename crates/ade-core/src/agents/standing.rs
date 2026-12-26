@@ -270,11 +270,12 @@ impl Standing {
         }
     }
 
-    /// As if the proof and the last refusal had come `by` earlier.
+    /// As if the proof, the last refusal and the last question had come `by` earlier.
     #[cfg(test)]
     pub(crate) fn age_proof(&mut self, by: i64) {
         self.proved_at = self.proved_at.map(|at| at - by);
         self.retry_at = self.retry_at.map(|at| at - by);
+        self.due -= by;
     }
 
     pub(crate) fn proved(&self) -> bool {
@@ -338,6 +339,14 @@ impl Standing {
             && self
                 .asked_since
                 .is_none_or(|since| at.saturating_sub(since) < GIVE_UP_MS)
+    }
+
+    /// Whether the client is asked now who pays for the turn after the reset: the role stands, and
+    /// its line is not decided or is kept until the account can take it.
+    pub(crate) fn asks_who_pays(&self, at: i64) -> bool {
+        self.stands_at.is_some()
+            && matches!(self.outcome, None | Some(Outcome::Held))
+            && self.may_ask(at)
     }
 
     /// The last reading decides without a new one. When it shows no room `until` a reset, the
@@ -406,7 +415,8 @@ impl Standing {
     }
 
     /// The reset and the time of the second look, while nothing has come of it yet or once the
-    /// hold that kept the line back is over. `held` says that the account is on hold now.
+    /// hold that kept the line back is over. `held` says that the account is on hold now, or that
+    /// nobody has said who pays there.
     pub(crate) fn undecided(&self, held: bool) -> Option<(i64, i64)> {
         let open = match self.outcome {
             None => true,
@@ -611,6 +621,26 @@ mod tests {
         let late = RESET + GIVE_UP_MS + 1;
         standing.look(Some(&five_hour(late, 5, Some(late + HOUR))), late);
         assert_eq!(standing.over(late + GOES_ON_BOUND), Some(RESET));
+    }
+
+    #[test]
+    fn who_pays_is_asked_after_the_second_look_and_as_rarely_as_a_reading() {
+        let mut standing = standing();
+        standing.look(Some(&five_hour(RESET, 5, Some(RESET + HOUR))), RESET);
+        let mut at = RESET + GOES_ON_BOUND;
+        assert!(!standing.asks_who_pays(at));
+        assert!(standing.still_stands(false, at));
+        for delay in [1, 5, 15, 15] {
+            assert!(standing.asks_who_pays(at));
+            standing.asked(at, 1000);
+            // The person sees the wait meanwhile.
+            standing.outcome = Some(Outcome::Held);
+            at += delay * MINUTE;
+            assert!(!standing.asks_who_pays(at - 1));
+        }
+        assert!(!standing.asks_who_pays(RESET + GOES_ON_BOUND + GIVE_UP_MS));
+        standing.outcome = Some(Outcome::Waits);
+        assert!(!standing.asks_who_pays(at));
     }
 
     #[test]

@@ -211,6 +211,14 @@ async fn nothing_waits_for_a_command_on_an_account_signed_in_with_a_key() {
         ceiling(&core, &pair.first, 50);
         pair.first.reading(&core, 60, now() + 60 * MINUTE);
         check_gates(&core, &pair.project);
+        // Either the stop comes or the wait for the command, and only the stop may.
+        let until = || core.service().pty.test_command_wait(id(&worker.terminal));
+        wait("the stop or the wait", || {
+            let runs = terminal_generation(&core, &worker.terminal, 1).is_some();
+            (!runs || until().is_some()).then_some(())
+        })
+        .await;
+        assert_eq!(until(), None, "it waits for the command on {method}");
         stopped(&core, &worker.terminal).await;
         let told = stop_notice(&core).await;
         assert!(told.contains(CUT_AT_COST[0]), "{told}");
