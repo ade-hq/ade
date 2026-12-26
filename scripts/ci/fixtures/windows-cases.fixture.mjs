@@ -72,9 +72,9 @@ test("lifting a platform guard reduces the skip count and increases the ran coun
   ];
   const guarded = read(ui, rust, recorded, loopback, whole, desktop, whole);
   const lifted = read(ui, rust, whole, loopback, whole, desktop, whole);
-  assert.match(guarded, /11 cases ran/);
+  assert.match(guarded, /9 cases ran/);
   assert.match(guarded, /Rust cases that did nothing here: 1/);
-  assert.match(lifted, /12 cases ran/);
+  assert.match(lifted, /10 cases ran/);
   assert.match(lifted, /Rust cases that did nothing here: 0/);
 });
 
