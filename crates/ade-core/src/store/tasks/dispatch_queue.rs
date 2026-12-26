@@ -49,6 +49,8 @@ pub(crate) struct QueuedDispatch {
     pub target_generation: u64,
     pub args: TaskDispatchArgs,
     pub approval_revision: String,
+    /// The writer position authorized for a dispatch stop. Old return-stop entries omit it.
+    pub idle_input: Option<u64>,
 }
 
 fn view(row: &Row<'_>) -> Result<TaskQueuedDispatch, StoreError> {
@@ -74,16 +76,37 @@ fn view(row: &Row<'_>) -> Result<TaskQueuedDispatch, StoreError> {
 }
 
 fn queued(row: &Row<'_>) -> Result<QueuedDispatch, StoreError> {
+    let mut args: serde_json::Value = from_json(row, "args")?;
+    let idle_input = args
+        .as_object_mut()
+        .and_then(|args| args.remove("idle_input"))
+        .map(serde_json::from_value)
+        .transpose()?;
     Ok(QueuedDispatch {
         view: view(row)?,
         principal: from_json(row, "principal")?,
         target_generation: unsigned(row.get("target_generation")?)?,
-        args: from_json(row, "args")?,
+        args: serde_json::from_value(args)?,
         approval_revision: row.get("approval_revision")?,
+        idle_input,
     })
 }
 
 impl Store {
+    pub(crate) fn idle_dispatch_queued(
+        &self,
+        role: &str,
+        generation: u64,
+    ) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM task_dispatch_queue
+             WHERE target_role_id = ?1 AND target_generation = ?2 AND state = 'queued'
+                 AND json_type(args, '$.idle_input') IS NOT NULL)",
+            params![role, integer(generation)?],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(crate) fn task_dispatches(
         &self,
         task: &str,
@@ -129,6 +152,10 @@ impl Store {
 
 pub(super) fn insert(connection: &Connection, dispatch: &QueuedDispatch) -> Result<(), StoreError> {
     let view = &dispatch.view;
+    let mut args = serde_json::to_value(&dispatch.args)?;
+    if let Some(position) = dispatch.idle_input {
+        args["idle_input"] = position.into();
+    }
     connection.execute(
         "INSERT INTO task_dispatch_queue
          (op_id, task_id, dispatcher, principal, target_role_id, target_generation,
@@ -143,7 +170,7 @@ pub(super) fn insert(connection: &Connection, dispatch: &QueuedDispatch) -> Resu
             integer(dispatch.target_generation)?,
             enum_text(view.purpose)?,
             integer(view.attempt)?,
-            to_json(&dispatch.args)?,
+            to_json(&args)?,
             millis(&view.created_at)?,
             view.reason.map(enum_text).transpose()?,
             dispatch.approval_revision

@@ -7,7 +7,7 @@ use std::ffi::OsString;
 
 use serde_json::{Value, json};
 
-use super::Failure;
+use super::{Args, Failure};
 
 const ALL_DONE: &str = "--all-done";
 const NOT_DONE: &str = "--not-done";
@@ -122,14 +122,19 @@ fn shells() -> &'static [Dialect] {
 /// This run's command, a line for each shell it may be run in. A cut one ends in `…`. None: a
 /// shell here would not give it back as it is, or it holds a secret of the environment.
 pub(super) fn again(raw: &[OsString]) -> Option<String> {
-    let secrets = std::env::vars_os().filter_map(|(name, value)| {
-        let name = name.into_string().ok()?.to_ascii_uppercase();
-        ["TOKEN", "SECRET", "KEY", "PASSWORD"]
-            .iter()
-            .any(|word| name.contains(word))
-            .then(|| value.into_string().ok())?
-    });
-    again_in(shells(), raw, &secrets.collect::<Vec<_>>())
+    again_in(shells(), raw, &environment_secrets())
+}
+
+fn environment_secrets() -> Vec<String> {
+    std::env::vars_os()
+        .filter_map(|(name, value)| {
+            let name = name.into_string().ok()?.to_ascii_uppercase();
+            ["TOKEN", "SECRET", "KEY", "PASSWORD"]
+                .iter()
+                .any(|word| name.contains(word))
+                .then(|| value.into_string().ok())?
+        })
+        .collect()
 }
 
 fn again_in(shells: &[Dialect], raw: &[OsString], secrets: &[String]) -> Option<String> {
@@ -163,7 +168,59 @@ fn again_in(shells: &[Dialect], raw: &[OsString], secrets: &[String]) -> Option<
 
 /// Says how to answer when `raw`, the arguments of this run, had no answer.
 pub(super) fn offer(failure: &mut Failure, raw: &[OsString]) {
+    if offer_dispatch(failure, raw) {
+        return;
+    }
     offer_in(shells(), failure, raw);
+}
+
+fn offer_dispatch(failure: &mut Failure, raw: &[OsString]) -> bool {
+    let details = &mut failure.error.details;
+    let resume_only = details.get("resume_only").and_then(Value::as_bool) == Some(true);
+    let Some(role) = details.get("resume_role").and_then(Value::as_str) else {
+        if details.get("resume_by_owner").and_then(Value::as_bool) == Some(true) {
+            failure.hint = if resume_only {
+                "Ask the owner to restart the same session to read its outstanding assignment."
+            } else {
+                "Ask the owner to restart the same session, then repeat the dispatch."
+            };
+            return true;
+        }
+        return false;
+    };
+    let Ok(parsed) = Args::parse(raw.to_vec(), false) else {
+        return false;
+    };
+    let mut relaunch = Vec::new();
+    if let Some(project) = parsed.project.as_deref() {
+        relaunch.extend(["--project", project]);
+    }
+    if let Some(session) = parsed.session.as_deref() {
+        relaunch.extend(["--session", session]);
+    }
+    relaunch.extend(["role", "relaunch", role, "--resume"]);
+    let dispatch = (!resume_only && again_in(shells(), raw, &environment_secrets()).is_some())
+        .then(|| {
+            raw.iter()
+                .filter_map(|arg| arg.to_str())
+                .collect::<Vec<_>>()
+        });
+    let again: Option<Vec<_>> = shells().iter().map(|shell| {
+        let mut form = json!({"shell":shell.name(), "relaunch":command(*shell, &relaunch, "")?.trim_end()});
+        if let Some(dispatch) = &dispatch {
+            form["dispatch"] = command(*shell, dispatch, "")?.trim_end().into();
+        }
+        Some(form)
+    }).collect();
+    if let Some(again) = again {
+        details.insert("run_again".into(), again.into());
+    }
+    failure.hint = if resume_only {
+        "Restart the same session to read its outstanding assignment."
+    } else {
+        "Restart the same session, then repeat the dispatch."
+    };
+    true
 }
 
 /// The two commands for each of `shells`, or none when one of them would change an argument.
@@ -214,7 +271,7 @@ pub(super) fn lines(details: &crate::wire::JsonObject) -> Vec<String> {
             let shell = (again.len() > 1)
                 .then(|| form["shell"].as_str().map(|shell| format!("{shell}:")))
                 .flatten();
-            let commands = ["all_done", "not_done"]
+            let commands = ["all_done", "not_done", "relaunch", "dispatch"]
                 .into_iter()
                 .filter_map(move |name| form[name].as_str().map(|line| format!("  {line}")));
             shell.into_iter().chain(commands)

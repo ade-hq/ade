@@ -2,7 +2,9 @@
 //! (docs/contracts/waiting.md 2). The rule itself is in `agents/waits.rs`; here is what only the
 //! running process knows of it, and when its notice is due.
 
-use super::{Manager, Running, Session, mail_wake, open_wait::managed};
+use super::{
+    Manager, Result, Running, Session, mail_wake, open_wait::managed, rest, store_failure,
+};
 use crate::{
     agents::{
         open_wait,
@@ -10,16 +12,22 @@ use crate::{
         waits::{oldest_unread, told_letters},
     },
     claude::Generation,
-    store::Store,
+    ipc::{control::grants, error},
+    store::{Store, TerminalRecord},
     supervisor::Service,
     wire::{
         accounts::parse_limit_timestamp,
-        agents::{AccountClient, AdapterSessionMode, AdapterState, AdapterVerification},
+        agents::{
+            AccountClient, AdapterRole, AdapterSession, AdapterSessionMode, AdapterState,
+            AdapterVerification,
+        },
+        common::{ErrorCode, Principal},
         control::ControlApprovalLetter,
         tasks::{TaskMail, TaskRaisedTo},
         terminals::Waits,
     },
 };
+use serde_json::json;
 
 /// How long the turn is over, and how long a wake of the core has to begin the next one.
 const BOUND_MS: i64 = 60_000;
@@ -95,6 +103,53 @@ fn idle_since(process: &Running, adapter: &Generation) -> Option<i64> {
         .flatten()
 }
 
+fn reads_now(
+    service: &Service,
+    terminal: &str,
+    process: &Running,
+    adapter: &Generation,
+    task: Option<&str>,
+) -> bool {
+    service.mail.waits.takes_notice_now(
+        &adapter.binding.role_id,
+        terminal,
+        process.generation,
+        task,
+    ) || match waker(adapter) {
+        // A running turn ends with a Stop that asks for the wait.
+        Waker::ItsWait => adapter.binding.state == AdapterState::Running,
+        Waker::Core => managed(adapter) || mail_wake::wakes_now(process, adapter),
+        Waker::Nobody => false,
+    }
+}
+
+pub(crate) struct DispatchIdle {
+    pub(crate) position: u64,
+    pub(crate) binding: AdapterSession,
+}
+
+fn pristine(process: &Running, adapter: &Generation) -> Option<DispatchIdle> {
+    let input = process.writer.owner_input();
+    if adapter.binding.session.verification != AdapterVerification::Pending
+        || idle_since(process, adapter).is_none()
+        || input.position != 0
+        || adapter.last_input().is_some()
+        || adapter.began_turn()
+        || adapter.turn.end.is_some()
+    {
+        return None;
+    }
+    let prior = adapter.previous.as_ref()?;
+    (prior.verification == AdapterVerification::Verified
+        && prior.client == adapter.binding.session.client
+        && prior.id.is_some()
+        && prior.id == adapter.binding.session.id)
+        .then(|| DispatchIdle {
+            position: input.position,
+            binding: prior.clone(),
+        })
+}
+
 impl Unwoken {
     /// The start of the state in which nothing wakes the agent.
     pub(super) fn idle(&self) -> Option<i64> {
@@ -163,6 +218,122 @@ impl Unwoken {
 }
 
 impl Manager {
+    /// Read the wake and idle evidence before a dispatch writes its journal entry.
+    pub(crate) fn dispatch_idle(
+        &self,
+        service: &Service,
+        store: &Store,
+        principal: &Principal,
+        row: &TerminalRecord,
+        role: &AdapterRole,
+        task: &str,
+    ) -> Result<Option<DispatchIdle>> {
+        let Some(session) = self.get(&row.id) else {
+            return Ok(None);
+        };
+        let Some(process) = session
+            .running()
+            .filter(|process| process.generation == row.generation)
+        else {
+            return Ok(None);
+        };
+        let Some(adapter) = store
+            .claude_generation(&row.id, row.generation)
+            .map_err(store_failure)?
+        else {
+            return Ok(None);
+        };
+        let state = adapter.binding.state;
+        if state == AdapterState::AtLimit {
+            return Err(error(
+                ErrorCode::AccountUnusable,
+                "The agent is at its account limit",
+                true,
+                json!({"reason":"at_limit", "retry_at":adapter.binding.limit.as_ref().and_then(|limit| limit.resets_at.as_deref())}),
+            ));
+        }
+        let refusal = |reason, message, resume| {
+            let mut details = json!({"reason":reason});
+            if resume {
+                details["resume_role"] = json!(role.key);
+            }
+            error(ErrorCode::NotIdle, message, true, details)
+        };
+        if state == AdapterState::WaitingApproval {
+            return Err(refusal(
+                "needs_owner",
+                "The agent is waiting for a response",
+                false,
+            ));
+        }
+        if state == AdapterState::Running
+            || reads_now(service, &row.id, &process, &adapter, Some(task))
+            || idle_since(&process, &adapter).is_none()
+        {
+            return Ok(None);
+        }
+        if process.writer.line_stands() || process.writer.message_queued() {
+            return Err(rest::refused(true));
+        }
+        if store
+            .role_waits_for_answer(&role.id)
+            .map_err(store_failure)?
+        {
+            return Err(refusal(
+                "needs_owner",
+                "The agent is waiting for an answer",
+                false,
+            ));
+        }
+        if process.work_since(service, &adapter, &row.id).is_some() {
+            return Err(refusal(
+                "background_work",
+                "The agent is still running background work",
+                false,
+            ));
+        }
+        if self.about_to_end(service, &session, &process)
+            || process.keeps_stop()
+            || process.writer.handover_held()
+            || service.mail.waits.open_for_role(&role.id)
+            || adapter.turn.wakes_at().is_some()
+        {
+            return Err(refusal(
+                "working",
+                "The agent cannot be stopped for this dispatch yet",
+                false,
+            ));
+        }
+        let position = process.writer.owner_input().position;
+        let binding = &adapter.binding.session;
+        if binding.client == AccountClient::ClaudeCode
+            && binding.resumable
+            && matches!(self.role_rest(&row.id, &adapter), rest::Rest::Ready { .. })
+        {
+            return Ok(Some(DispatchIdle {
+                position,
+                binding: binding.clone(),
+            }));
+        }
+        if let Some(idle) = pristine(&process, &adapter) {
+            return Ok(Some(idle));
+        }
+        let resumable = binding.verification == AdapterVerification::Verified
+            && binding.resumable
+            && binding.client != AccountClient::OpenCode2;
+        let can_resume = resumable
+            && grants::check_role_mutation(store, principal, "agent.relaunch", &role.id).is_ok();
+        let mut error = refusal(
+            "dispatch_unwoken",
+            "The idle agent will not wake for this dispatch",
+            can_resume,
+        );
+        if resumable && !can_resume {
+            error.details.insert("resume_by_owner".into(), true.into());
+        }
+        Err(error)
+    }
+
     /// How a letter written now reaches this role's agent (control.md 5.2). Asked before the
     /// letter stands in the mailbox, since an open wait takes it at once.
     pub(crate) fn letter_reader(
@@ -191,19 +362,7 @@ impl Manager {
         if matches!(state, AdapterState::WaitingApproval | AdapterState::AtLimit) {
             return Reader::Later;
         }
-        let woken = match waker(&adapter) {
-            // A running turn ends with a `Stop`, which asks for the wait.
-            Waker::ItsWait => {
-                state == AdapterState::Running
-                    || service
-                        .mail
-                        .waits
-                        .takes_mail_now(role, &terminal, process.generation)
-            }
-            Waker::Core => managed(&adapter) || mail_wake::wakes_now(&process, &adapter),
-            Waker::Nobody => false,
-        };
-        if woken {
+        if reads_now(service, &terminal, &process, &adapter, None) {
             Reader::Woken
         } else {
             Reader::Unwoken

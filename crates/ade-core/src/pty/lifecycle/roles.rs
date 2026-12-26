@@ -189,6 +189,58 @@ impl RoleLaunch {
             checked: None,
         }
     }
+
+    /// Ask the launch checks while an idle-dispatch source is still alive.
+    pub(super) fn check_idle_dispatch(
+        &mut self,
+        service: &Service,
+        store: &Store,
+        principal: &Principal,
+    ) -> Result<()> {
+        let approval = self.approval.as_ref().ok_or_else(internal)?;
+        self.check_model(service, store, principal)?;
+        let terms = approval.terms(store, &self.role, &self.row)?;
+        LaunchApproval::require_planned_account(&terms, self.account.as_ref())?;
+        self.preflight_replacement(
+            service,
+            store,
+            terms.subject.terms.sandbox.unwrap_or_default(),
+        )?;
+        // An owner dispatch has no approval requester. A project overage consent can also
+        // leave the launch without a question. Neither silently starts a metered idle role.
+        self.non_metered =
+            crate::ipc::receipts::requester(principal).is_none() || terms.reasons.is_empty();
+        if let Some(binding) = &self.account {
+            let account = store
+                .account(&binding.account_id)
+                .map_err(store_failure)?
+                .ok_or_else(|| not_found("account", &binding.account_id))?;
+            service.require_account_home(&account)?;
+            gate::refuse_held(store, &binding.account_id)?;
+            if self.non_metered
+                && let Some(refusal) = crate::accounts::moves::metered_refusal(&account)
+            {
+                return Err(refusal);
+            }
+            let limits = &service.accounts.limits;
+            if let Some(refusal) = gate::asked_refusal(
+                limits,
+                store,
+                &account,
+                self.row.project_id.as_deref(),
+                now(),
+                limits.fresh_ms,
+            )
+            .map_err(store_failure)?
+            {
+                return Err(refusal);
+            }
+        }
+        service
+            .approvals
+            .check(service, store, &approval.request, terms)?;
+        Ok(())
+    }
 }
 
 pub(super) struct TaskStart {
@@ -2928,7 +2980,7 @@ impl Manager {
                         {
                             return Err(crate::tasks::chain::conflict("changed"));
                         }
-                        Ok(queued.view)
+                        Ok((queued.view, queued.idle_input.is_some()))
                     })
                     .transpose()?;
                 let mut planned = task_dispatch_for_start(
@@ -2945,20 +2997,22 @@ impl Manager {
                 if planned.prompt != start.prompt {
                     return Err(crate::tasks::chain::conflict("changed"));
                 }
-                if let Some(mut queued) = queued {
+                if let Some((mut queued, idle)) = queued {
                     if queued.attempt != planned.attempt {
                         return Err(crate::tasks::chain::conflict("changed"));
                     }
-                    crate::tasks::chain::notice(
-                        &mut planned.mutation,
-                        Some(TaskHolder::Role {
-                            role_id: role.id.clone(),
-                        }),
-                        crate::wire::tasks::TaskNoticeEvent::Dispatched,
-                        &planned.id,
-                        None,
-                        planned.prompt.clone(),
-                    );
+                    if !idle {
+                        crate::tasks::chain::notice(
+                            &mut planned.mutation,
+                            Some(TaskHolder::Role {
+                                role_id: role.id.clone(),
+                            }),
+                            crate::wire::tasks::TaskNoticeEvent::Dispatched,
+                            &planned.id,
+                            None,
+                            planned.prompt.clone(),
+                        );
+                    }
                     queued.state = crate::wire::tasks::TaskDispatchQueueState::Admitted;
                     queued.reason = None;
                     queued.assignment_id = Some(planned.id.clone());
@@ -4219,7 +4273,17 @@ pub(super) fn check_current_resume(
     if binding.id != expected.id || binding.client != expected.client {
         return Err(not_resumable("unverified"));
     }
-    let row = role_terminal(store, &role)?;
+    check_resume_binding(service, store, &role, binding, plan)
+}
+
+pub(super) fn check_resume_binding(
+    service: &Service,
+    store: &Store,
+    role: &AdapterRole,
+    binding: &AdapterSession,
+    plan: &LaunchPlan,
+) -> Result<()> {
+    let row = role_terminal(store, role)?;
     let account = resume_source(store, &row, binding)?;
     resume_registration(service, store, account.as_deref(), binding.client)?;
     let planned_account = plan.recorded["account_id"]

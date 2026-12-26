@@ -513,6 +513,16 @@ impl Store {
         )
     }
 
+    pub(crate) fn role_waits_for_answer(&self, role: &str) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM messages
+             WHERE from_role_id = ?1 AND kind = 'question' AND answered_at IS NULL
+                 AND state <> 'failed')",
+            [role],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(crate) fn mail_list(&self, args: &MailListArgs) -> Result<MailListResult, StoreError> {
         let (role, session) = holder_columns(args.holder.as_ref());
         let limit = args.limit.unwrap_or(LIST_LIMIT).clamp(1, LIST_LIMIT);

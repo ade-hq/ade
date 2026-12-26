@@ -5,6 +5,7 @@ use std::{
     fs::File,
     io::{self, Read},
     process::ExitCode,
+    time::Duration,
 };
 
 use serde_json::{Value, json};
@@ -14,7 +15,7 @@ use crate::wire::{control::ControlSet, tasks::NOT_DONE_FEATURE};
 use super::{
     Args, Client, Failure,
     args::Options,
-    commands::{is_uuid, role},
+    commands::{find, is_uuid, role, role_terminal},
     output::{field, items, row},
     strictness, worktrees,
 };
@@ -487,8 +488,90 @@ impl Command {
                 .await?;
             result["close"] = detail["task"]["close"].clone();
         }
+        if self.op == "task.dispatch"
+            && !args.json
+            && let Some(target) = &self.to
+        {
+            say_dispatch(client, project, target, &result).await;
+        }
         Ok(print(self.op, &result, args.json))
     }
+}
+
+async fn say_dispatch(client: &mut Client<'_>, project: &str, target: &str, result: &Value) {
+    let key = field(&result["task"], "key");
+    if let Some(queue) = result
+        .get("queued_dispatch")
+        .filter(|entry| entry.is_object())
+    {
+        let mut queue = queue.clone();
+        if let Some(op_id) = queue["op_id"].as_str().map(str::to_owned) {
+            // The queue may start the agent while we obtain the receipt. Keep this read bounded.
+            for _ in 0..4 {
+                let read = client
+                    .call("task.get", json!({"task":{"task_id":result["task"]["id"]}}))
+                    .await;
+                let Ok(read) = read else { break };
+                let Some(current) = find(&read["task"]["queued_dispatches"], "op_id", &op_id)
+                else {
+                    break;
+                };
+                queue = current.clone();
+                if queue["state"] != "queued" || queue["reason"] == "approval_pending" {
+                    if queue["state"] == "admitted" {
+                        let assignment = queue["assignment_id"]
+                            .as_str()
+                            .and_then(|id| find(&read["task"]["assignments"], "id", id));
+                        if let Some(generation) =
+                            assignment.and_then(|item| items(item, "generations").last())
+                        {
+                            let wait = json!({"watch":[{"terminal_id":generation["terminal_id"],
+                                "generation":generation["generation"]}],"until":["brief_running"],"wait_ms":0});
+                            if client.call("terminal.wait", wait).await.is_ok_and(|reply| {
+                                reply["tabs"][0]["launch"]["state"] == "brief_running"
+                            }) {
+                                println!("Started {target} on {key}.");
+                                return;
+                            }
+                        }
+                    }
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
+        }
+        match queue["state"].as_str() {
+            Some("admitted") => println!(
+                "Launch admitted for {key} on {target}. Waiting for the task brief to start."
+            ),
+            Some("queued") if queue["reason"] == "approval_pending" => {
+                println!("Queued {key} for {target}: the owner has to approve the start.")
+            }
+            Some("queued") => {
+                println!("Queued {key} for {target}: its last session is still ending.")
+            }
+            Some("refused") => println!(
+                "Dispatch of {key} to {target} refused: {}.",
+                field(&queue["error"], "message").trim_end_matches('.')
+            ),
+            Some(state) => println!("Dispatch of {key} to {target}: {state}."),
+            None => println!("Dispatch of {key} to {target} queued."),
+        }
+        return;
+    }
+    if !target.starts_with("session:") {
+        let scope = json!({"project_id":project});
+        if let Ok(role) = role(client, &scope, target).await
+            && let Ok(terminal) = role_terminal(&role)
+            && let Ok(tabs) = client.call("terminal.list", scope).await
+            && find(&tabs["terminals"], "id", terminal)
+                .is_some_and(|tab| tab["agent"]["state"] == "running")
+        {
+            println!("Dispatched {key} to {target}. Waiting for its current turn to finish.");
+            return;
+        }
+    }
+    println!("Dispatched {key} to {target}.");
 }
 
 fn print(op: &str, result: &Value, json_output: bool) -> ExitCode {
@@ -533,11 +616,13 @@ fn print(op: &str, result: &Value, json_output: bool) -> ExitCode {
                 {
                     println!("{body}");
                 }
-                if let Some(dispatch) = result.get("queued_dispatch") {
-                    row(dispatch, &["op_id", "state", "reason"]);
-                }
-                for dispatch in items(&result["task"], "queued_dispatches") {
-                    row(dispatch, &["op_id", "state", "reason"]);
+                if op != "task.dispatch" {
+                    if let Some(dispatch) = result.get("queued_dispatch") {
+                        row(dispatch, &["op_id", "state", "reason"]);
+                    }
+                    for dispatch in items(&result["task"], "queued_dispatches") {
+                        row(dispatch, &["op_id", "state", "reason"]);
+                    }
                 }
                 if let Some(receipt) = result["receipt_id"].as_str() {
                     println!("Receipt {receipt}");

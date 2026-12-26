@@ -1078,27 +1078,53 @@ impl Service {
                     };
                     let returning =
                         tasks::dispatch_queue::returning(&store, role.as_ref(), args.purpose)?;
-                    if let Some(terminal) = returning.as_ref() {
-                        let plan = chain::dispatch(
+                    let mut assigned = task.clone();
+                    let mut plan = chain::dispatch(
+                        &store,
+                        &mut assigned,
+                        chain::Dispatch {
+                            caller,
+                            op,
+                            args: &assignment,
+                            to: args.to.clone(),
+                            role: role.as_ref(),
+                            launch: returning.as_ref(),
+                            subject,
+                            review_pool: review_pool.as_ref(),
+                            checks,
+                            at,
+                        },
+                    )?;
+                    let mut idle_input = None;
+                    let mut resume = returning;
+                    if resume.is_none()
+                        && let Some(role) = role.as_ref()
+                        && let Some(id) = role.terminal_id.as_deref()
+                        && let Some(terminal) = store.terminal(id).map_err(|_| internal())?
+                    {
+                        if store
+                            .idle_dispatch_queued(&role.id, terminal.generation)
+                            .map_err(|_| internal())?
+                        {
+                            return Err(chain::conflict("changed"));
+                        }
+                        if let Some(idle) = self.pty.dispatch_idle(
+                            self,
                             &store,
-                            &mut task.clone(),
-                            chain::Dispatch {
-                                caller,
-                                op,
-                                args: &assignment,
-                                to: args.to.clone(),
-                                role: role.as_ref(),
-                                launch: Some(terminal),
-                                subject,
-                                review_pool: review_pool.as_ref(),
-                                checks,
-                                at,
-                            },
-                        )?;
+                            &receipt.request.principal,
+                            &terminal,
+                            role,
+                            task_id,
+                        )? {
+                            idle_input = Some(idle.position);
+                            resume = Some(terminal);
+                        }
+                    }
+                    if let Some(terminal) = resume.as_ref() {
                         let mut mutation = crate::store::tasks::TaskMutation::default();
                         tasks::dispatch_queue::supersede(&store, &mut task, &mut mutation, at)?;
                         let dispatcher = record::actor(caller)?;
-                        let dispatch = tasks::dispatch_queue::new_dispatch(
+                        let mut dispatch = tasks::dispatch_queue::new_dispatch(
                             &receipt,
                             args,
                             terminal,
@@ -1106,6 +1132,7 @@ impl Service {
                             plan.attempt,
                             at,
                         )?;
+                        dispatch.idle_input = idle_input;
                         let pending = dispatch.view.clone();
                         tasks::dispatch_queue::added(&mut task, &mut mutation, dispatch, at);
                         let mut result = record::result(&task, None);
@@ -1117,22 +1144,7 @@ impl Service {
                             &[Change::MutateTask(&task, &mutation)],
                         );
                     }
-                    let mut plan = chain::dispatch(
-                        &store,
-                        &mut task,
-                        chain::Dispatch {
-                            caller,
-                            op,
-                            args: &assignment,
-                            to: args.to.clone(),
-                            role: role.as_ref(),
-                            launch: None,
-                            subject,
-                            review_pool: review_pool.as_ref(),
-                            checks,
-                            at,
-                        },
-                    )?;
+                    task = assigned;
                     tasks::dispatch_queue::supersede(&store, &mut task, &mut plan.mutation, at)?;
                     allowed = self.same_maker_allowed(
                         &store,
