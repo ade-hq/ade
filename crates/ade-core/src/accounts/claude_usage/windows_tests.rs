@@ -33,7 +33,7 @@ impl Shells for ProbeShells {
     fn base_environment(&self, refresh: bool) -> Result<BaseEnvironment, PlatformError> {
         let mut base = self.inner.base_environment(refresh)?;
         base.env.remove(OsStr::new("ProgramFiles"));
-        base.env.set("SystemRoot", r"X:ixture-profile");
+        base.env.set("SystemRoot", r"X:\fixture-profile");
         if let Some(path) = &self.program_files {
             base.env.set("ProgramFiles", path.as_os_str());
         }
@@ -61,6 +61,7 @@ fn row() -> (Fixture, AccountRecord) {
 }
 
 fn install_shells(platform: &mut Platform, program: PathBuf) {
+    fs::create_dir_all(platform.paths.home()).unwrap();
     platform.shells = Arc::new(ProbeShells {
         inner: Arc::clone(&platform.shells),
         program,
