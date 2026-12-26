@@ -467,7 +467,7 @@ async fn an_automatic_move_goes_to_no_account_without_a_number() {
     let Some(mut case) = Case::new().await else {
         return;
     };
-    let (own, _other) = (case.account("own").await, case.account("other").await);
+    let (own, other) = (case.account("own").await, case.account("other").await);
     works_on_all(&case.core, &case.project);
     case.used(&own, 20);
     let role = {
@@ -518,5 +518,28 @@ async fn an_automatic_move_goes_to_no_account_without_a_number() {
     let ended = adapter(&case.core, role.terminal()).unwrap();
     assert_eq!(ended["binding"]["gate_stop"]["gate"], "vendor_limit");
     assert_eq!(traced("account.managed_successor_failed"), 1);
+    // The choice itself left the other account out for having no number, whatever stands behind it.
+    let args = json!({"project_id": case.project, "limit": 50});
+    let history = case.owner.req("pick.history", args).await;
+    let entries = ok(&history)["entries"].as_array().unwrap();
+    let refused: Vec<_> = (entries.iter())
+        .map(|entry| &entry["record"])
+        .filter(|record| record["result"]["kind"] == "refused")
+        .collect();
+    let [choice] = refused.as_slice() else {
+        panic!("one refused choice, got {}: {history}", refused.len());
+    };
+    println!("the refused choice: {}", choice["considered"]);
+    assert_eq!(choice["actor"], json!({"kind": "core"}), "{choice}");
+    assert_eq!(choice["role_id"], role.started["role"]["id"], "{choice}");
+    let left_out: Vec<_> = (choice["considered"].as_array().unwrap().iter())
+        .filter(|row| row["account_id"] == json!(other.id))
+        .collect();
+    assert!(!left_out.is_empty(), "it was chosen first: {choice}");
+    for row in left_out {
+        let blockers = row["blockers"].as_array().unwrap();
+        let unread = blockers.iter().any(|by| by["reason"] == UNKNOWN);
+        assert!(unread, "{row}");
+    }
     assert_no_launch(&case.core);
 }
