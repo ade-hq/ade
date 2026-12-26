@@ -82,6 +82,17 @@ export function proposedStep(approval: Common_ControlApproval): {
 }
 
 /**
+ * The agents of a `role.reap` by title: the core lists them by key in the
+ * request's text, and a key without a live role stays a key.
+ */
+export function reapNames(
+  listed: string,
+  roleTitle: (key: string) => string,
+): string[] {
+  return listed.split(", ").map(roleTitle);
+}
+
+/**
  * What for, in the owner's words; an operation without words keeps its name.
  * `roleTitle` names the agents of a `role.reap`, which the core lists by key
  * in the request's text; without it they stay keys.
@@ -100,9 +111,11 @@ export function approvalWhat(
   if (approval.op === "worktree.remove" && subject.worktree_path)
     return text.removeFolder(lastSegment(subject.worktree_path));
   if (approval.op === "role.reap" && subject.text) {
-    const keys = subject.text.split(", ");
-    const named = keys.slice(0, 2).map(roleTitle);
-    return text.reapNamed(named.join(", "), keys.length - named.length);
+    const names = reapNames(subject.text, roleTitle);
+    return text.reapNamed(
+      names.slice(0, 2).join(", "),
+      Math.max(names.length - 2, 0),
+    );
   }
   const role = subject.role_title ?? subject.role_key ?? text.agent;
   return text.what[approval.op]?.(role) ?? approval.op;

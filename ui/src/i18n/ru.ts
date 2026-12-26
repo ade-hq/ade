@@ -7543,7 +7543,7 @@ export const ru: typeof en = {
       removeFolder: (folder: string) => `Удалить worktree ${folder}`,
       reapNamed: (names: string, more: number) =>
         more > 0
-          ? `Убрать закончивших: ${names} и ещё ${String(more)}`
+          ? `Убрать закончивших: ${names} и ещё\u00a0${String(more)}`
           : `Убрать закончивших: ${names}`,
       reapList: "Кого убрать",
       reasons: {

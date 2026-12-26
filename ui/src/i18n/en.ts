@@ -7496,7 +7496,7 @@ export const en = {
       removeFolder: (folder: string) => `Delete worktree ${folder}`,
       reapNamed: (names: string, more: number) =>
         more > 0
-          ? `Remove finished agents: ${names} and ${String(more)} more`
+          ? `Remove finished agents: ${names} and ${String(more)}\u00a0more`
           : `Remove finished agents: ${names}`,
       reapList: "Agents to remove",
       reasons: {

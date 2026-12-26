@@ -52,6 +52,7 @@ test(
     );
     await item(reap.id).locator(".approval-row").click();
     await expect(item(reap.id)).toContainText("Кого убрать");
+    await expect(item(reap.id)).toContainText("Разработчик 2, dev-3, dev-4");
     await expect(item(reap.id)).not.toContainText("Текст задания");
     await item(folder.id).locator(".approval-row").click();
     await item(folder.id)

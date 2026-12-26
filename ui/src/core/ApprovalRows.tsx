@@ -50,6 +50,7 @@ import {
   overageConsent,
   proposalWithdrawn,
   proposedStep,
+  reapNames,
 } from "./approvals";
 import { ErrorMessage, createAnswerView } from "./parts";
 import "./control.css";
@@ -780,7 +781,11 @@ function ApprovalRow(props: {
                     ? text.reapList
                     : text.text
               }
-              text={said()}
+              text={
+                props.approval.op === "role.reap"
+                  ? reapNames(said(), roleTitle).join(", ")
+                  : said()
+              }
               truncated={props.approval.subject.text_truncated === true}
             />
           )}
