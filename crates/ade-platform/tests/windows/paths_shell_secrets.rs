@@ -505,14 +505,18 @@ fn windows_shells_start() {
             .expect("base environment");
         let profile_files = base.env.get(std::ffi::OsStr::new("ProgramFiles"));
         println!(
-            "ADE-863 profile ProgramFiles: present={}, directory={}, same={}",
+            "ADE-863 profile ProgramFiles: source={:?}, present={}, directory={}, same={}",
+            base.source,
             profile_files.is_some(),
             profile_files.is_some_and(|path| Path::new(path).is_dir()),
             profile_files == Some(files.as_os_str()),
         );
         assert_eq!(
-            profile_files.filter(|path| Path::new(path).is_dir()),
-            Some(files.as_os_str())
+            (
+                base.source,
+                profile_files.filter(|path| Path::new(path).is_dir())
+            ),
+            (EnvSource::UserProfileBlock, Some(files.as_os_str()))
         );
         for shell in &shells {
             assert!(shell.program.is_file(), "{shell:?}");
