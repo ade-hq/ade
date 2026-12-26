@@ -13,8 +13,15 @@ export const isWorkSeat = (set: Common_ControlSet | undefined) =>
 export function usesUnreadWait(
   features: readonly string[],
   set: Common_ControlSet | undefined,
+  state?: Common_Terminal["state"],
 ) {
-  return set !== "duty" && features.includes(UNREAD_WAIT);
+  const stopped = state === "exited" || state === "lost" || state === "closed";
+  return (
+    set !== "agent" &&
+    set !== "duty" &&
+    !(stopped && (set === "pm" || set === "lead")) &&
+    features.includes(UNREAD_WAIT)
+  );
 }
 
 /** Before routing was available, worker and reviewer waits could be addressed to their leads. */
@@ -29,7 +36,8 @@ export function ownerTerminalMail(
   const unreadWait = terminal.waits?.reason === "unread";
   const hideWait = legacyWorkSeat && unreadWait;
   const hideMark =
-    legacyWorkSeat || (usesUnreadWait(features, set) && !unreadWait);
+    legacyWorkSeat ||
+    (usesUnreadWait(features, set, terminal.state) && !unreadWait);
   if (!hideWait && (!hideMark || !terminal.unread_mail)) return terminal;
   return {
     ...terminal,

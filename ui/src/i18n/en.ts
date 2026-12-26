@@ -1771,7 +1771,7 @@ export const en = {
       deafAdvice: `The role is not waiting for team messages. Write to it in the terminal: after its answer ${appName} reminds it to listen.`,
       unreadMail: "Unread mail",
       unreadWaitMark: (count: number) =>
-        `has not read ${count} ${count === 1 ? "message" : "messages"}`,
+        `has not read ${numbers.format(count)} ${count === 1 ? "message" : "messages"}`,
       /** The mark by a role's name; its label names what is counted. */
       unreadMailCount: (count: number) =>
         counted(count, {
@@ -2348,6 +2348,7 @@ export const en = {
       terminalView: "Terminal",
       dialogueView: "Dialogue",
       readOnly: "Read only. Talk to the agent in the terminal.",
+      readOnlyStopped: "Read only.",
       loading: "Reading the dialogue…",
       noRecord: "There is no session record yet.",
       empty: "The session's record has no messages yet.",

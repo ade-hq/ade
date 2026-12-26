@@ -1704,6 +1704,7 @@ export function ProjectTerminals(props: {
                 shown={item().unread_mail && !(selected() && item().agent)}
                 count={item().unread_mail_count}
                 roleId={item().agent?.role_id}
+                terminalState={item().state}
               />
             </button>
           );

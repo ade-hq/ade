@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use super::{TaskFault, caller_holder, chain, conflict, invalid, missing, record};
 use crate::{
+    agents::waits::unread_letters,
     events::Written,
     handover::RoleMessages,
     ipc::{Caller, internal},
@@ -20,9 +21,10 @@ use crate::{
     },
     supervisor::{Service, now, timestamp},
     wire::{
+        accounts::parse_limit_timestamp,
         agents::{AdapterHandoverUnavailable as Unavailable, AdapterRole},
         common::{AuthScheme, Principal, PrincipalKind},
-        control::{ControlSet, ControlStartedBy},
+        control::ControlSet,
         events::SubscriptionData,
         tasks::*,
     },
@@ -782,41 +784,101 @@ pub(crate) enum UnreadRecipient {
         to: TaskHolder,
         work: Option<(String, String)>,
     },
-    Nobody,
 }
 
-pub(crate) fn unread_for_person(store: &Store, role_id: &str) -> bool {
-    matches!(unread_recipient(store, role_id), Ok(UnreadRecipient::Owner))
+pub(crate) fn unread_for_person(store: &Store, role_id: &str, at: Millis) -> bool {
+    matches!(
+        unread_recipient(store, role_id, at),
+        Ok(UnreadRecipient::Owner)
+    )
 }
 
-pub(crate) fn unread_recipient(store: &Store, role_id: &str) -> Result<UnreadRecipient, TaskFault> {
+pub(crate) fn unread_recipient(
+    store: &Store,
+    role_id: &str,
+    at: Millis,
+) -> Result<UnreadRecipient, TaskFault> {
     let role = store.role(role_id).map_err(|_| internal())?;
-    let control = role.as_ref().and_then(|role| role.control.as_ref());
-    let Some((role, control)) = role
-        .as_ref()
-        .zip(control)
-        .filter(|(_, control)| matches!(control.set, ControlSet::Worker | ControlSet::Reviewer))
-    else {
+    let Some(role) = role.filter(|role| {
+        role.control
+            .as_ref()
+            .is_some_and(|control| matches!(control.set, ControlSet::Worker | ControlSet::Reviewer))
+    }) else {
         return Ok(UnreadRecipient::Owner);
     };
-    if let Some((to, task_id, assignment_id)) = work_dispatcher(store, role_id)? {
-        return Ok(UnreadRecipient::RoleMail {
-            to,
-            work: Some((task_id, assignment_id)),
+
+    let reachable = |to: &TaskHolder| recipient_reachable(store, &role.project_id, to, at);
+    let (dispatcher, work) = work_dispatcher(store, role_id)?
+        .map_or((None, None), |(to, task, assignment)| {
+            (Some(to), Some((task, assignment)))
         });
+    let to = if let Some(to) = dispatcher
+        && reachable(&to)?
+    {
+        to
+    } else {
+        let Some(pm) = crate::supervisor::duty::pm_of(store, &role.project_id, None)
+            .map_err(|_| internal())?
+        else {
+            return Ok(UnreadRecipient::Owner);
+        };
+        let to = TaskHolder::Role { role_id: pm };
+        if !reachable(&to)? {
+            return Ok(UnreadRecipient::Owner);
+        }
+        to
+    };
+    if told_unreachable(store, role_id, reachable)? {
+        return Ok(UnreadRecipient::Owner);
     }
-    if control.started_by != ControlStartedBy::Owner {
-        return Ok(UnreadRecipient::Nobody);
+    Ok(UnreadRecipient::RoleMail { to, work })
+}
+
+fn recipient_reachable(
+    store: &Store,
+    project: &str,
+    holder: &TaskHolder,
+    at: Millis,
+) -> Result<bool, TaskFault> {
+    match holder {
+        TaskHolder::Role { role_id } => store.live_generation(role_id).map(|live| live.is_some()),
+        TaskHolder::Cli { session } => store.has_control_mailbox(project, session, at),
     }
-    let pm =
-        crate::supervisor::duty::pm_of(store, &role.project_id, None).map_err(|_| internal())?;
-    Ok(match pm {
-        Some(role_id) => UnreadRecipient::RoleMail {
-            to: TaskHolder::Role { role_id },
-            work: None,
-        },
-        None => UnreadRecipient::Owner,
-    })
+    .map_err(|_| internal())
+}
+
+/// A notice that has already gone to a mailbox that is now unreachable falls to the person.
+fn told_unreachable(
+    store: &Store,
+    role: &str,
+    reachable: impl Fn(&TaskHolder) -> Result<bool, TaskFault>,
+) -> Result<bool, TaskFault> {
+    let queued = unread_letters(store, role).map_err(|_| internal())?;
+    let Some(since) = queued
+        .iter()
+        .filter_map(|letter| parse_limit_timestamp(&letter.sent_at))
+        .min()
+    else {
+        return Ok(false);
+    };
+    for (terminal, generation, _) in store
+        .generations_after(role, since)
+        .map_err(|_| internal())?
+    {
+        if let Some(adapter) = store
+            .claude_generation(&terminal, generation)
+            .map_err(|_| internal())?
+        {
+            for letter in &queued {
+                if let Some(to) = adapter.turn.told_roles.get(&letter.id)
+                    && !reachable(to)?
+                {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// The idle agent's unread mail has a notice in its recipient's normal mailbox.

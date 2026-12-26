@@ -249,20 +249,24 @@ impl Manager {
         let Some(letter) = queued.first() else {
             return false;
         };
-        let told = adapter.turn.told_unread.as_ref();
-        if told.is_some_and(|told| told.letter == letter.id) {
-            return false;
-        }
         let sent = queued
             .iter()
             .filter_map(|letter| parse_limit_timestamp(&letter.sent_at))
             .min()
             .unwrap_or_default();
-        let Ok(recipient) = mail::unread_recipient(store, &role) else {
+        let Ok(recipient) = mail::unread_recipient(store, &role, at) else {
             return false;
         };
         let for_person = matches!(recipient, UnreadRecipient::Owner);
-        let Ok(known) = told_letters(store, &role, sent, true) else {
+        let prior = adapter
+            .turn
+            .told_unread
+            .as_ref()
+            .filter(|told| told.letter == letter.id);
+        if prior.is_some_and(|told| !for_person || !told.role_mail) {
+            return false;
+        }
+        let Ok(known) = told_letters(store, &role, sent, !for_person) else {
             return false;
         };
         let news = queued
@@ -277,25 +281,23 @@ impl Manager {
                 let Ok(Some(reader)) = store.role(&role) else {
                     return false;
                 };
-                Some(mail::unread_notice(
-                    to,
-                    work,
-                    &reader.title,
-                    letter,
-                    queued.len(),
-                    at,
-                ))
+                let notice =
+                    mail::unread_notice(to.clone(), work, &reader.title, letter, queued.len(), at);
+                Some((to, notice))
             }
-            UnreadRecipient::Nobody => return false,
         };
         adapter.turn.told_unread = Some(ToldUnread {
             letter: letter.id.clone(),
-            generation,
+            generation: prior.map_or(generation, |told| told.generation),
             since: parse_limit_timestamp(&wait.since).unwrap_or(at),
+            role_mail: !for_person,
         });
         let letters = queued.into_iter().map(|letter| letter.id);
-        if let Some(notice) = notice {
-            adapter.turn.told_role_letters.extend(letters);
+        if let Some((to, notice)) = notice {
+            adapter
+                .turn
+                .told_roles
+                .extend(letters.map(|letter| (letter, to.clone())));
             match store.save_claude_with_unread_notice(terminal, &adapter, &notice) {
                 Ok(()) => mail::flush(service, store),
                 Err(_) => service.trace("mail.unread_notice_failed"),

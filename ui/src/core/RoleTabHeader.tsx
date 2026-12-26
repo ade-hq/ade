@@ -1916,10 +1916,17 @@ export function RoleTabHeader(props: {
   /** Why the role left its task, or what looks wrong while it works. */
   const taskMark = () =>
     holderMark(ownTask()?.ended, ownTask()?.warning, stopClock());
-  const deafAdvice = () =>
-    deaf() && agent().state !== "at_limit" && !isWorkSeat(control()?.set)
+  const deafAdvice = () => {
+    const seat = control()?.set;
+    const seatPending =
+      !seat && props.controls.client()?.welcome.features.includes("control");
+    return deaf() &&
+      agent().state !== "at_limit" &&
+      !seatPending &&
+      !isWorkSeat(seat)
       ? text.deafAdvice
       : undefined;
+  };
   // Follow roleNotes order within a tone. The launch already has its own chip.
   const warnings = createMemo(() => {
     const lines: { words: string; tone: "danger" | "warn" | "notice" }[] = [];
@@ -2375,6 +2382,7 @@ export function RoleTabHeader(props: {
           shown={props.terminal.unread_mail}
           count={props.terminal.unread_mail_count}
           roleId={agent().role_id}
+          terminalState={props.terminal.state}
         />
         <DeafMark shown={deaf()} />
         {/* The sandbox's stand-in shows the mark of the client it plays. */}
@@ -2527,6 +2535,7 @@ export function RoleTabHeader(props: {
               shown={props.terminal.unread_mail}
               count={props.terminal.unread_mail_count}
               roleId={agent().role_id}
+              terminalState={props.terminal.state}
             />
             <DeafMark shown={deaf()} />
             {stateChip(true)}

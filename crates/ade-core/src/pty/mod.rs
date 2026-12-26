@@ -1170,7 +1170,11 @@ impl Manager {
             )?;
             if terminal.waits.as_ref().is_some_and(|wait| {
                 wait.reason == WaitReason::Unread
-                    && !crate::tasks::mail::unread_for_person(store, &adapter.binding.role_id)
+                    && !crate::tasks::mail::unread_for_person(
+                        store,
+                        &adapter.binding.role_id,
+                        now(),
+                    )
             }) {
                 terminal.waits = None;
             }

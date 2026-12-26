@@ -305,7 +305,11 @@ impl Agent {
             });
             let shown = wait.as_ref().is_some_and(|wait| {
                 wait.reason != WaitReason::Unread
-                    || crate::tasks::mail::unread_for_person(&store, &adapter.binding.role_id)
+                    || crate::tasks::mail::unread_for_person(
+                        &store,
+                        &adapter.binding.role_id,
+                        now(),
+                    )
             });
             (adapter, wait, looked, shown, silent)
         };

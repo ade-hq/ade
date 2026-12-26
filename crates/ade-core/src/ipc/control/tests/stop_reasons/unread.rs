@@ -154,6 +154,167 @@ async fn the_mode_notice_does_not_make_a_free_worker_wait_for_somebody() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unread_free_reviewer_started_by_a_lead_tells_the_live_pm() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::of(&core).await;
+    let pm = team.starts(&core, "pm", "pm").await;
+    let mut pm = pm.leads(&core, &team).await;
+    let lead = team.lead(&core).await;
+    let reviewer = starts_without_work(&core, &team, lead, "reviewer").await;
+    let (at, wait) = leave_and_wait(&core, &mut team, &reviewer).await;
+    assert!(owner_tab(&core, &reviewer).await["waits"].is_null());
+    assert!(!tells_person(&core, &reviewer, &wait, at + 5 * MINUTE));
+    assert!(has_unread_notice(&mut pm).await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unread_free_worker_started_by_a_lead_tells_the_person_without_a_pm() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::of(&core).await;
+    let lead = team.lead(&core).await;
+    let worker = starts_without_work(&core, &team, lead, "worker").await;
+    let (at, wait) = leave_and_wait(&core, &mut team, &worker).await;
+    assert_eq!(owner_tab(&core, &worker).await["waits"]["reason"], "unread");
+    assert!(tells_person(&core, &worker, &wait, at + 5 * MINUTE));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unread_worker_mail_passes_a_stopped_dispatcher_to_the_live_pm() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::of(&core).await;
+    let pm = team.starts(&core, "pm", "pm").await;
+    let mut pm = pm.leads(&core, &team).await;
+    let lead = team.starts(&core, "lead", "lead").await;
+    let mut dispatcher = lead.leads(&core, &team).await;
+    let (worker, work) = at_work(&core, &mut team, &mut dispatcher, "worker").await;
+    stop_recipient(&core, &mut team, &lead).await;
+    let (at, wait) = leave_and_wait(&core, &mut team, &worker).await;
+    assert!(owner_tab(&core, &worker).await["waits"].is_null());
+    assert!(!tells_person(&core, &worker, &wait, at + 5 * MINUTE));
+    let inbox = pm.inbox().await;
+    let notices: Vec<_> = inbox
+        .iter()
+        .filter(|mail| mail["notice"]["event"] == "unread")
+        .collect();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(notices[0]["task_id"], work.task);
+    assert_eq!(notices[0]["notice"]["assignment_id"], work.assignment);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unread_worker_mail_passes_a_stopped_pm_to_the_person() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::of(&core).await;
+    let pm = team.starts(&core, "pm", "pm").await;
+    let worker = team.worker(&core, "worker").await;
+    stop_recipient(&core, &mut team, &pm).await;
+    let (at, wait) = leave_and_wait(&core, &mut team, &worker).await;
+    assert_eq!(owner_tab(&core, &worker).await["waits"]["reason"], "unread");
+    assert!(tells_person(&core, &worker, &wait, at + 5 * MINUTE));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unread_worker_mail_passes_a_gone_cli_dispatcher_to_the_person() {
+    use sha2::{Digest, Sha256};
+
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::of(&core).await;
+    let digest = Sha256::digest(b"c2Vzc2lvbg==");
+    let session = "lead-desk";
+    core.db()
+        .execute(
+            "INSERT INTO control_sessions VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                session,
+                team.project,
+                "lead",
+                digest.as_slice(),
+                now(),
+                now() + 10 * MINUTE
+            ],
+        )
+        .unwrap();
+    let auth = json!({"scheme":"cli-approval","proof":"c2Vzc2lvbg=="});
+    let (client, welcome) = core.hello(core.owner_pid, Some(auth), FEATURES).await;
+    assert_eq!(welcome["principal"]["session"], session);
+    let mut dispatcher = Lead {
+        role: session.into(),
+        client,
+        project: team.project.clone(),
+    };
+    let (worker, _) = at_work(&core, &mut team, &mut dispatcher, "worker").await;
+    let (at, wait) = leave_and_wait(&core, &mut team, &worker).await;
+    assert!(owner_tab(&core, &worker).await["waits"].is_null());
+    core.db()
+        .execute(
+            "UPDATE control_sessions SET expires_at = ?1 WHERE name = ?2",
+            params![now() - 1, session],
+        )
+        .unwrap();
+    assert_eq!(owner_tab(&core, &worker).await["waits"]["reason"], "unread");
+    assert!(tells_person(&core, &worker, &wait, at + 5 * MINUTE));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn telling_a_dispatcher_does_not_tell_the_person_if_it_stops() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::of(&core).await;
+    let _pm = team.starts(&core, "pm", "pm").await;
+    let lead = team.starts(&core, "lead", "lead").await;
+    let mut dispatcher = lead.leads(&core, &team).await;
+    let (worker, work) = at_work(&core, &mut team, &mut dispatcher, "worker").await;
+    let (at, wait) = leave_and_wait(&core, &mut team, &worker).await;
+    assert!(!tells_person(&core, &worker, &wait, at + 5 * MINUTE));
+    assert_eq!(work.notices(&core, "unread").len(), 1);
+
+    stop_recipient(&core, &mut team, &lead).await;
+    let tab = owner_tab(&core, &worker).await;
+    assert_eq!(tab["waits"]["id"], wait.id);
+    assert_eq!(tab["waits"]["reason"], "unread");
+    assert!(tells_person(&core, &worker, &wait, at + 5 * MINUTE));
+    assert!(!tells_person(&core, &worker, &wait, at + 6 * MINUTE));
+    assert_eq!(work.notices(&core, "unread").len(), 1);
+}
+
+async fn starts_without_work(core: &Core, team: &Team, mut lead: Lead, seat: &str) -> Agent {
+    let (started, launch) = core
+        .launch(&mut lead.client, &team.project, &team.account, seat, seat)
+        .await;
+    assert_eq!(started["role"]["control"]["started_by"]["kind"], "role");
+    let agent = Agent { started, launch };
+    agent.begins_session(core, "startup");
+    agent
+}
+
+async fn leave_and_wait(
+    core: &Core,
+    team: &mut Team,
+    agent: &Agent,
+) -> (i64, crate::wire::terminals::Waits) {
+    leave_letter(team, agent).await;
+    agent.begins(core, "Review the change");
+    agent.stops(core);
+    looks_for_unread(core, team, agent)
+}
+
+async fn stop_recipient(core: &Core, team: &mut Team, agent: &Agent) {
+    let result = team
+        .owner
+        .mutation("agent.stop", stop(&agent.started), Uuid::now_v7())
+        .await;
+    ok(&result);
+    assert_eq!(owner_tab(core, agent).await["state"], "exited");
+}
+
+async fn has_unread_notice(recipient: &mut Lead) -> bool {
+    recipient
+        .inbox()
+        .await
+        .iter()
+        .any(|mail| mail["notice"]["event"] == "unread")
+}
+
 async fn owner_tab(core: &Core, agent: &Agent) -> Value {
     let features: Vec<_> = FEATURES
         .iter()

@@ -192,7 +192,7 @@ pub(crate) fn told_letters(
         if let Some(state) = store.claude_generation(&terminal, generation)? {
             told.extend(state.turn.told_letters);
             if include_role_mail {
-                told.extend(state.turn.told_role_letters);
+                told.extend(state.turn.told_roles.into_keys());
             }
         }
     }

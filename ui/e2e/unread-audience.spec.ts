@@ -7,8 +7,10 @@ import {
   addControlCore,
   agentTerminal,
   ago,
+  leadRole,
   publishTerminal,
   roles,
+  singleId,
   teamId,
   terminals,
   workerRole,
@@ -37,7 +39,7 @@ const unread: Common_Terminal = {
   waits: { id: "unread:1:1796718330000", reason: "unread", since: ago(2) },
 };
 const solo = terminals.find((item) => item.id === agentTerminal)!;
-const soloUnread: Common_Terminal = {
+const soloQueued: Common_Terminal = {
   ...solo,
   agent: {
     ...solo.agent!,
@@ -46,21 +48,29 @@ const soloUnread: Common_Terminal = {
   },
   unread_mail: true,
   unread_mail_count: 1,
-  waits: { id: "unread:2:1796718330000", reason: "unread", since: ago(2) },
+};
+const soloWaiting: Common_Terminal = {
+  ...soloQueued,
+  waits: {
+    id: "resumed_idle:2:1796718330000",
+    reason: "resumed_idle",
+    since: ago(2),
+  },
 };
 
 async function stand(
   page: Page,
   terminal: Common_Terminal,
   unreadWait: ControlSetup["unreadWait"],
-  seat: "lead" | "worker" | "reviewer",
+  seat: "pm" | "lead" | "worker" | "reviewer",
   startedByOwner = seat === "lead",
+  single = soloWaiting,
 ) {
   await page.addInitScript(() =>
     localStorage.setItem("ade.ui.language.v1", "ru"),
   );
   const setup = nothingWaits();
-  setup.waiting.terminals = [terminal, soloUnread];
+  setup.waiting.terminals = [terminal, single];
   await addControlCore(page, {
     ...setup,
     available: true,
@@ -68,11 +78,24 @@ async function stand(
     sessions: [],
     consents: [],
     unreadWait,
+    dialogueTurn: null,
+    dialogueRead: {
+      state: "available",
+      client: terminal.agent!.client,
+      session_id: terminal.agent!.session.id!,
+      generation: terminal.generation,
+      items: [],
+      start: 0,
+      end: 0,
+      size: 0,
+      older: false,
+      more: false,
+    },
     roles: roles.map<Common_AdapterRole>((role) =>
       role.id === workerRole
         ? {
             ...role,
-            state: "running",
+            state: terminal.agent!.state,
             control: {
               ...role.control!,
               set: seat,
@@ -96,6 +119,39 @@ async function stand(
 test.use({ viewport: { width: 390, height: 844 } });
 
 test(
+  "ADE-930 the roster fallback hides unread waits for never-started roles without control",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await page.addInitScript(() =>
+      localStorage.setItem("ade.ui.language.v1", "ru"),
+    );
+    const standing = roles.find((role) => role.id === leadRole)!;
+    const title = "Дежурный по поставке";
+    const neverStarted: Common_AdapterRole = {
+      ...standing,
+      title,
+      terminal_id: null,
+      session: null,
+      state: "never_started",
+      unread_mail: true,
+      unread_mail_count: 1,
+    };
+    await addControlCore(page, {
+      available: false,
+      approvals: [],
+      consents: [],
+      sessions: [],
+      unreadWait: "unread_wait",
+      roles: [neverStarted],
+      terminals: [],
+    });
+    await page.goto(`/?project=${teamId}&tab=agents`);
+    await expect(page.getByText(title, { exact: true })).toBeVisible();
+    await expect(page.locator(".unread-mail-mark")).toHaveCount(0);
+  },
+);
+
+test(
   "ADE-930 the lead's mark follows the core's unread wait instead of queued mail",
   { tag: ["@chromium", "@nightly-webkit"] },
   async ({ page }) => {
@@ -113,6 +169,115 @@ test(
     await expect(header.locator(".unread-mail-mark")).toHaveCount(0);
   },
 );
+
+test(
+  "ADE-930 a single agent keeps its queued-mail mark and has no unread Overview row",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await stand(page, unread, "unread_wait_routing", "lead", true, soloQueued);
+    await page.goto(
+      `/?project=${singleId}&tab=terminals&terminal=${agentTerminal}`,
+    );
+    const header = page.locator(".role-tab-header").filter({ visible: true });
+    await expect(
+      header.getByRole("img", {
+        name: "1 непрочитанное сообщение",
+        exact: true,
+      }),
+    ).toHaveText("1 непрочитанное");
+
+    await page.goto("/?section=overview");
+    await expect(page.locator(row)).toBeVisible();
+    await expect(page.locator(`[data-waiting="${agentTerminal}"]`)).toHaveCount(
+      0,
+    );
+  },
+);
+
+test(
+  "ADE-930 Dialogue points to the Terminal only while the agent can be written to",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await stand(page, queued, "unread_wait_routing", "lead");
+    await page.goto(tabUrl);
+    await page
+      .getByRole("group", { name: "Что показать у роли" })
+      .getByRole("button", { name: "Диалог", exact: true })
+      .click();
+    const note = page
+      .getByRole("region", { name: "Диалог" })
+      .locator(".dialogue-note");
+    await expect(note).toBeVisible();
+    await expect(note).toHaveText(
+      "Только чтение. Писать агенту нужно в терминале.",
+    );
+
+    const ended = { ...queued.agent!, state: "ended" as const };
+    for (const state of ["exited", "lost"] as const) {
+      await publishTerminal(page, { ...queued, state, agent: ended });
+      await expect(note).toHaveText("Только чтение.");
+    }
+  },
+);
+
+test(
+  "ADE-930 a stopped PM keeps the queued-mail mark and its old wording",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await stand(
+      page,
+      {
+        ...queued,
+        state: "exited",
+        agent: { ...queued.agent!, state: "ended" },
+      },
+      "unread_wait_routing",
+      "pm",
+    );
+    await page.goto(tabUrl);
+    const header = page.locator(".role-tab-header").filter({ visible: true });
+    await expect(
+      header.getByRole("img", {
+        name: "1 непрочитанное сообщение",
+        exact: true,
+      }),
+    ).toHaveText("1 непрочитанное");
+  },
+);
+
+test.describe("compact unread header", () => {
+  test.use({ viewport: { width: 800, height: 600 } });
+
+  test(
+    "ADE-930 the whole idle state remains readable beside both marks at 800x600",
+    { tag: "@webkit" },
+    async ({ page }) => {
+      await stand(
+        page,
+        { ...unread, deaf: true },
+        "unread_wait_routing",
+        "lead",
+      );
+      await page.goto(tabUrl);
+      const summary = page.locator(
+        ".terminal-head[data-compact] .role-summary",
+      );
+      await expect(
+        summary.getByRole("img", { name: mark, exact: true }),
+      ).toBeVisible();
+      await expect(summary.locator(".deaf-mark")).toBeVisible();
+      const state = summary.locator(".role-tab-state");
+      await expect(state).toHaveText("Свободен");
+      await expect
+        .poll(() =>
+          state.evaluate(
+            (element) => element.scrollWidth <= element.clientWidth,
+          ),
+        )
+        .toBe(true);
+    },
+  );
+});
 
 test(
   "ADE-930 mail routed to a worker's dispatcher leaves no mark or row for the person",

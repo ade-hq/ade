@@ -213,7 +213,9 @@ export function DialoguePane(props: {
       <header class="dialogue-head">
         <h5 id={heading}>{text.title}</h5>
         <Show when={!props.managed}>
-          <p class="dialogue-note">{text.readOnly}</p>
+          <p class="dialogue-note">
+            {props.stopped ? text.readOnlyStopped : text.readOnly}
+          </p>
         </Show>
         <Show when={props.ended}>
           {(line) => (

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::wire::terminals::BackgroundKind;
+use crate::wire::{tasks::TaskHolder, terminals::BackgroundKind};
 
 /// How long a command of the agent's own holds a stop back (control.md 7.1). One that never ends,
 /// such as a development server, does not count for longer.
@@ -167,9 +167,10 @@ pub(crate) struct Turn {
     /// this outlives every turn, since one letter gives one notice (waiting.md 4).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(crate) told_letters: BTreeSet<String>,
-    /// Letters told to a dispatcher or PM. This mail does not count as telling the person.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub(crate) told_role_letters: BTreeSet<String>,
+    /// Who was told about each letter sent to a dispatcher or PM, even after a later turn.
+    /// This mail does not count as telling the person.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) told_roles: BTreeMap<String, TaskHolder>,
 }
 
 /// The wait `unread` that has had its notice.
@@ -180,6 +181,9 @@ pub(crate) struct ToldUnread {
     /// With `since`, the wait's id.
     pub(crate) generation: u64,
     pub(crate) since: i64,
+    /// Whether the first notice went to another agent's mailbox.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) role_mail: bool,
 }
 
 impl Turn {

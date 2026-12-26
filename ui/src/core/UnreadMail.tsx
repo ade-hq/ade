@@ -1,15 +1,17 @@
 import { Show, useContext } from "solid-js";
 import { ProjectsSourceContext } from "../data/projects-source";
+import type { Common_Terminal } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import { usesUnreadWait } from "../waiting/unread";
 
 const text = strings.terminal.role;
 
-/** The agent's unread-wait mark, or an older core's queued-mail mark. */
+/** The unread-wait mark, or the queued-mail mark where there is no idle-wait rule. */
 export function UnreadMail(props: {
   shown?: boolean;
   count?: number;
   roleId?: string;
+  terminalState?: Common_Terminal["state"];
 }) {
   const source = useContext(ProjectsSourceContext);
   const usesWait = () => {
@@ -21,6 +23,7 @@ export function UnreadMail(props: {
     return usesUnreadWait(
       source?.core?.terminalClient()?.welcome.features ?? [],
       set,
+      props.terminalState,
     );
   };
   const mark = () => {
