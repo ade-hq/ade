@@ -5055,7 +5055,7 @@ test.describe("the client a person chose", () => {
     await expect(lost).toHaveCount(0);
 
     await expect(field).toHaveAccessibleDescription(
-      ru.handover.resumeReasons.client_mismatch,
+      ru.handover.program.clientMismatch("Codex"),
     );
     await expect(field).toContainText(chosen.label);
     await expect(submit).toBeDisabled();

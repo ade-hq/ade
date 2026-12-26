@@ -2433,6 +2433,11 @@ test.describe("actions that wait", () => {
         const toggle = header.getByRole("button", { name: more, exact: true });
         const menu = header.getByRole("group", { name: more, exact: true });
         const line = menu.locator(".role-menu-line");
+        // The permission reply releases its reserved space at the next opening.
+        await toggle.click();
+        await menuPlaced(page);
+        await toggle.press("Escape");
+        await expect(menu).toBeHidden();
         await toggle.click();
         const { height } = (await actionMenuLayout(menu)).panel;
         await toggle.press("Escape");
