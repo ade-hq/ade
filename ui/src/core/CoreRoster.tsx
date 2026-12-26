@@ -289,7 +289,13 @@ function RoleRow(props: {
   );
   const stateCell = () => (
     <span id={stateId} class="agent-row-state">
-      <span class="agent-state" data-tone={tone()}>
+      <span
+        class="agent-state"
+        data-tone={tone()}
+        data-ended={
+          stateWords() === strings.terminal.role.state.ended ? "" : undefined
+        }
+      >
         <span class="state-dot" aria-hidden="true" />
         <span title={props.under ? stateWords() : undefined}>
           {stateWords()}

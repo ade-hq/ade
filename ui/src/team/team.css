@@ -3235,6 +3235,19 @@ button.quiet.row-fold-toggle:not(:disabled):hover {
     order: 1;
   }
 
+  /* The reason says that the agent stopped: the word leaves it its room, and
+     stays for a screen reader. */
+  .roster-table[data-live]
+    .roster-branch
+    .agent-row[data-under]:has(.roster-task-ended)
+    .agent-state[data-ended]
+    > span:last-child {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    clip-path: inset(50%);
+  }
+
   /* The task's key stands above and the folder on the agent's own page: the
      model and the account have the line to themselves, up to the arrow. */
   .roster-table[data-live] .roster-branch .agent-row-more {
