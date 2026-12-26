@@ -451,3 +451,64 @@ async fn the_request_right_after_a_cancelled_close_is_admitted() {
     ok(&owner.req("core.cancel_window_close", json!({})).await);
     ok(&owner.req("terminal.list", json!({})).await);
 }
+
+/// A supported sign-in probe stays open on the same connection while the window stops its agents.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_codex_sign_in_probe_does_not_keep_the_window_from_stopping_agents() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let held = Arc::new(Hung::default());
+    let server = held.clone();
+    let codex = core.root.path().join("bin").join("codex");
+    core.machine.register_program(
+        codex,
+        Arc::new(move |ctx: ProcCtx, args| {
+            if args == ["--version"] {
+                ctx.write_out(b"codex-cli 0.177.0\n").unwrap();
+            } else if args.last().is_some_and(|last| last == "app-server") {
+                let mut buffer = Vec::new();
+                while let Some(request) = protocol_line(&ctx, &mut buffer) {
+                    let result = match request["method"].as_str() {
+                        Some("initialize") => json!({"userAgent":"fixture"}),
+                        Some("account/read") => {
+                            if !server.lets_go(&ctx) {
+                                return;
+                            }
+                            json!({"requiresOpenaiAuth":true,
+                                "account":{"type":"chatgpt","planType":"plus"}})
+                        }
+                        _ => continue,
+                    };
+                    let answer = json!({"id":request["id"],"result":result});
+                    if ctx.write_out(format!("{answer}\n").as_bytes()).is_err() {
+                        return;
+                    }
+                }
+            }
+        }),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let worker = rests(&core, &mut owner, &pair.project, &pair.first, "worker").await;
+    held.holds.store(true, Ordering::Release);
+    let checking = sends(
+        &core,
+        "account.create",
+        json!({"client":"codex","kind":"subscription","label":"held","overage":"none"}),
+    )
+    .await;
+    wait("Codex to hold account/read", || {
+        held.asked.load(Ordering::Acquire).then_some(())
+    })
+    .await;
+
+    assert_stopped(&close(&mut owner).await, &[&worker]);
+    assert!(terminal_generation(&core, &worker.terminal, 1).is_none());
+    assert!(!checking.is_finished());
+    assert!(!held.cut_off.load(Ordering::Acquire));
+    ok(&owner.req("core.cancel_window_close", json!({})).await);
+    assert_back_once(&core, &worker, &pair.first);
+
+    held.holds.store(false, Ordering::Release);
+    let (_, created) = checking.await.unwrap();
+    assert_eq!(ok(&created)["account"]["sign_in"]["state"], "signed_in");
+}
