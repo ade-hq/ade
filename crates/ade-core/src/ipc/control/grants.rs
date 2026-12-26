@@ -13,7 +13,7 @@ use crate::{
         control::{ContextResult, ControlOperation, ControlProject, ControlSet, ControlStartedBy},
         requests::Request,
         strictness::SET_OP,
-        tasks::{TaskAssignmentState, TaskPurpose, TaskRef, TaskState},
+        tasks::{TaskAssignmentState, TaskDispatchQueueState, TaskPurpose, TaskRef, TaskState},
         worktrees::Location,
     },
 };
@@ -930,7 +930,34 @@ pub(in crate::ipc) fn scope(
         _ if crate::wire::tasks::OPS.contains(&op) => return Err(crate::tasks::unsupported()),
         _ => false,
     };
-    if allowed { Ok(()) } else { Err(out()) }
+    if allowed {
+        return Ok(());
+    }
+    if let Request::TaskReturn(call) = request
+        && let Caller::Role { role_id, .. } = caller
+        && let Some(task) = store
+            .task(&TaskRef::Id {
+                task_id: call.args.task_id.clone(),
+            })
+            .map_err(|_| internal())?
+            .filter(|task| task.summary.project_id == project)
+        && let Some(entry) = store
+            .task_dispatches(&task.summary.id)
+            .map_err(|_| internal())?
+            .into_iter()
+            .find(|entry| {
+                entry.state == TaskDispatchQueueState::Queued && entry.target_role_id == *role_id
+            })
+    {
+        let key = task.summary.key;
+        return Err(error(
+            ErrorCode::Conflict,
+            &format!("{key} is queued for this role. Return it after the assignment starts."),
+            true,
+            json!({"task_key": key, "reason": entry.reason}),
+        ));
+    }
+    Err(out())
 }
 
 fn task_in_project(

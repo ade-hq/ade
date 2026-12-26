@@ -211,7 +211,7 @@ async fn billing_approval_keeps_the_source_running(kind: &str, reason: &str) {
     let launches = fake_codex(&core);
     let mut team = Team::start(&core).await;
     let (account, first, _) = team.codex(&core, &launches).await;
-    let (idle, _) = team.resume(&first, &launches).await;
+    let (idle, resumed) = team.resume(&first, &launches).await;
     let updated = team
         .owner
         .req(
@@ -243,6 +243,20 @@ async fn billing_approval_keeps_the_source_running(kind: &str, reason: &str) {
     let entry = &summary["queued_dispatches"][0];
     assert_eq!(entry["state"], "queued", "{entry}");
     assert_eq!(entry["reason"], "approval_pending", "{entry}");
+    let (mut worker, _) = core.capability(&resumed).await;
+    let visible = task_detail(&mut worker, &task).await;
+    assert_eq!(visible["queued_dispatches"][0]["op_id"], op);
+    let early = worker
+        .mutation(
+            "task.return",
+            json!({"task_id":task,"result":"blocked","summary":"Waiting for admission"}),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(early["error"]["code"], "conflict", "{early}");
+    assert_eq!(early["error"]["retryable"], true, "{early}");
+    assert_eq!(early["error"]["details"]["task_key"], summary["key"]);
+    assert_eq!(early["error"]["details"]["reason"], "approval_pending");
     let approvals = team
         .owner
         .req("control.approval.list", json!({"project_id":team.project}))
@@ -444,22 +458,61 @@ async fn claude_before_first_turn(core: &Core, team: &mut Team) -> (Value, Launc
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn dispatch_starts_verified_claude_that_has_never_had_a_turn() {
+async fn dispatch_delivers_once_before_fresh_claude_confirms_idle() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut team = Team::start(&core).await;
     let (worker, launch) = claude_before_first_turn(&core, &mut team).await;
     let args = team
         .assignment(&worker, "Claude is ready for its first turn")
         .await;
+    let task = args["task_id"].clone();
     let response = dispatch(&mut team.owner, args).await;
+    let result = ok(&response);
     assert!(
-        response["result"]["queued_dispatch"].is_object(),
-        "dispatch did not accept the verified Claude startup: {response}"
+        result["assignment_id"].is_string() && result["unread_dispatch"].is_object(),
+        "fresh Claude before its idle prompt must get one mail assignment with a warning: {response}"
     );
+    let (mut receiver, _) = core.capability(&launch).await;
+    let inbox = receiver.req("mail.inbox", json!({"task_id":task})).await;
+    let messages = ok(&inbox)["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1, "{inbox}");
+    assert!(messages[0]["text"].as_str().unwrap().contains(BRIEF));
+    let ack = receiver
+        .req("mail.ack", json!({"message_ids":[messages[0]["id"]]}))
+        .await;
+    ok(&ack);
+    let inbox = receiver.req("mail.inbox", json!({"task_id":task})).await;
+    assert_eq!(ok(&inbox)["messages"], json!([]), "{inbox}");
+    assert!(core.launches.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dispatch_starts_verified_claude_after_a_resume_without_a_prompt() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::start(&core).await;
+    let (worker, first) = core
+        .launch(
+            &mut team.owner,
+            &team.project,
+            &team.claude,
+            "worker",
+            "worker",
+        )
+        .await;
+    let mut peer = verified_claude(&core, &worker["terminal"], &first, false).await;
+    idle(&core, &mut peer, &worker["terminal"], &first).await;
+    let (worker, resumed) = team.resume(&worker, &core.launches).await;
+    assert_eq!(resumed.session, first.session);
+    let _peer = verified_claude(&core, &worker["terminal"], &resumed, true).await;
+    let args = team
+        .assignment(&worker, "Resumed Claude is ready for its first turn")
+        .await;
+    let response = dispatch(&mut team.owner, args).await;
+    assert!(ok(&response)["queued_dispatch"].is_object(), "{response}");
     launched(
         &core.launches,
-        &launch.session,
-        "dispatch did not start the first turn in verified Claude",
+        &first.session,
+        "dispatch did not start the first turn in the verified Claude resume",
     );
     assert_no_letter(&core, &worker);
 }
