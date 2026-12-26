@@ -247,6 +247,11 @@ async fn went_on(
     starts: &Starts,
 ) {
     let home = Some(pair.first.home.clone());
+    // The answer of a start can come before its client has run.
+    wait("the second start", || {
+        (starts.lock().unwrap().len() >= 2).then_some(())
+    })
+    .await;
     assert_eq!(*starts.lock().unwrap(), [home.clone(), home]);
     let listed = client
         .req("terminal.list", json!({"project_id": pair.project}))
@@ -346,8 +351,8 @@ async fn a_person_starts_the_agent_whose_one_try_failed() {
         ok(&owner
             .mutation("agent.relaunch", relaunch, Uuid::now_v7())
             .await);
-        assert_eq!(starts.lock().unwrap().len(), 2);
         went_on(&mut owner, &pair, &worker.terminal, &worker.launch, &starts).await;
+        assert_eq!(starts.lock().unwrap().len(), 2);
         assert_eq!(worker.work.ended(&core)["try_failed"], Value::Null);
         // A reading with room that comes after the press starts nothing more.
         under_lock(&core, || {
