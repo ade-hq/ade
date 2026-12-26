@@ -367,6 +367,7 @@ test(
     silent.role.control!.launch = unverified;
     silent.terminal.generation = unverified.generation;
     await open(page, [pm, lead, maker(3), silent]);
+    await expect(line(page)).toContainText(words.attention(1));
     await line(page)
       .getByRole("button", { name: words.attention(1) })
       .click();
