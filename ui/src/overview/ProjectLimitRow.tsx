@@ -42,6 +42,8 @@ export function ProjectLimitRow(props: {
   groupHistory?: boolean | undefined;
   reading?: boolean | undefined;
   readFailed?: boolean | undefined;
+  /** Nothing is read here, so the row says neither what is left nor what was used. */
+  noReading?: boolean | undefined;
   before?: JSX.Element;
   after?: JSX.Element;
   children?: JSX.Element;
@@ -62,7 +64,7 @@ export function ProjectLimitRow(props: {
   const hasAgent = () =>
     working().length > 0 || project()?.relations.includes("bound");
   const projectShare = () => {
-    if (!props.limits) return null;
+    if (!props.limits || props.noReading) return null;
     if (!project()?.relations.includes("used")) {
       return hasAgent() || props.groupHistory ? null : text.noProjectUsage;
     }
@@ -95,7 +97,7 @@ export function ProjectLimitRow(props: {
     return readingText(current, props.account.client)?.text ?? usage.noWindow;
   };
   const readNote = () => {
-    if (needsLogin() || props.limits?.home) return null;
+    if (props.noReading || needsLogin() || props.limits?.home) return null;
     if (props.readFailed) return usage.readFailed;
     const current = reading();
     if (!current || !("windows" in current)) return null;
@@ -144,7 +146,11 @@ export function ProjectLimitRow(props: {
       </div>
       <Show
         when={windows().length > 0}
-        fallback={<span class="ov-limit-text muted">{status()}</span>}
+        fallback={
+          <Show when={!props.noReading}>
+            <span class="ov-limit-text muted">{status()}</span>
+          </Show>
+        }
       >
         <div class="ov-limit-windows">
           <For each={windows()} keyed={(window) => window.name}>

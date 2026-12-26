@@ -1,0 +1,425 @@
+import { For, Show, createUniqueId } from "solid-js";
+import { LiftHoldLink } from "../core/parts";
+import type {
+  Common_Account,
+  Common_AccountPlanGate as Gate,
+  Common_AccountPlanLimits as Limits,
+} from "../ipc/wire.generated";
+import { ProjectLimitRow } from "../overview/ProjectLimitRow";
+import { Dropdown } from "../shell/Dropdown";
+import { MoreMenu } from "../shell/MoreMenu";
+import { followInApp, settingsHref } from "../shell/section-list";
+import { strings } from "../strings";
+import { needsSignIn } from "../usage/refresh";
+import { windowName } from "../usage/texts";
+import type { LimitsAccount } from "../usage/usage-source";
+import type { ChosenAccount } from "./account-choice";
+import { accountSettingsId, planReason } from "./AccountPlanStatus";
+import { askedAccounts } from "./extra-charges";
+import {
+  limitLeavesOut,
+  notCounted,
+  rowNote,
+  unmeasured,
+  unmeasuredName,
+  zeroLimitNote,
+} from "./unmeasured";
+
+const text = strings.accounts.plan;
+const words = strings.accounts.choice;
+
+/** A percent that may stay empty: no limit then. */
+function PercentInput(props: {
+  label: string;
+  value: number | null;
+  change: (value: number | null) => void;
+  disabled: boolean;
+  /** The first field takes the focus when the form opens. */
+  first?: boolean;
+}) {
+  const id = createUniqueId();
+  return (
+    <div class="account-choice-percent">
+      <label for={id}>{props.label}</label>
+      <span class="account-plan-value">
+        <input
+          id={id}
+          ref={(element) => {
+            if (props.first) queueMicrotask(() => element.focus());
+          }}
+          type="number"
+          min="0"
+          max="100"
+          step="1"
+          disabled={props.disabled}
+          value={props.value ?? ""}
+          onInput={({ currentTarget }) => {
+            if (currentTarget.validity.valid)
+              props.change(
+                currentTarget.value === "" ? null : currentTarget.valueAsNumber,
+              );
+          }}
+        />
+        <span aria-hidden="true">%</span>
+      </span>
+    </div>
+  );
+}
+
+/** One account of «На каких аккаунтах работает проект»: the project's row with a tick and a limit. */
+export function AccountChoiceRow(props: {
+  account: Common_Account;
+  projectId: string | undefined;
+  limits: LimitsAccount | undefined;
+  noReading: boolean;
+  reading: boolean;
+  readFailed: boolean;
+  working: readonly string[] | undefined;
+  hidden: boolean;
+  /** The person ticks accounts here; else the list is only to read. */
+  choosing: boolean;
+  chosen: ChosenAccount | undefined;
+  /** What stands before any choice was made: nothing is picked by adehq there. */
+  now: boolean;
+  /** Until when the account is on hold. */
+  heldUntil: string | undefined;
+  status: Limits | undefined;
+  disabled: boolean;
+  limitOpen: boolean;
+  onToggle: () => void;
+  onChange: (part: Partial<ChosenAccount>) => void;
+  onLimit: (open: boolean) => void;
+  up: (() => void) | undefined;
+  down: (() => void) | undefined;
+}) {
+  const formId = createUniqueId();
+  const account = () => props.account;
+  const subscription = () => account().kind === "subscription";
+  const windows = () => account().limits?.windows ?? [];
+  const period = (name: string) => {
+    if (name === "seven_day") return text.weekWindow;
+    if (name === "five_hour") return text.shortWindow;
+    const reading = props.limits?.reading;
+    const known = reading && "windows" in reading ? reading.windows : [];
+    const window = known.find((one) => one.name === name);
+    return window ? windowName(window, known) : name;
+  };
+  const hasFiveHours = () =>
+    windows().some(
+      ({ name, window_minutes }) =>
+        window_minutes === 300 ||
+        (window_minutes === null && name === "five_hour"),
+    );
+  const spareWindows = () => {
+    const names = windows().map(({ name }) => name);
+    const selected = props.chosen?.maximum?.window;
+    return [
+      ...new Set([
+        ...(names.length ? names : ["seven_day"]),
+        ...(selected ? [selected] : []),
+      ]),
+    ].map((value) => ({ value, label: period(value) }));
+  };
+  const spareWindow = () =>
+    props.chosen?.maximum?.window ??
+    (
+      spareWindows().find(({ value }) => value === "seven_day") ??
+      spareWindows()[0]!
+    ).value;
+  const limited = () => {
+    const row = props.chosen;
+    return (
+      row !== undefined &&
+      (row.week ?? row.five ?? row.maximum ?? null) !== null
+    );
+  };
+
+  /** The core's answer about this very limit; an edited one waits for its own. */
+  const answered = (kind: Gate["kind"], percent: number) =>
+    props.status?.gates.find(
+      (gate) =>
+        gate.kind === kind &&
+        gate.limit_percent === percent &&
+        !notCounted(gate),
+    )?.gate;
+  const share = (
+    kind: "project_share" | "five_hour_share",
+    percent: number | null,
+    name: string,
+  ) => {
+    if (percent === null) return [];
+    const gate = answered(kind, percent);
+    if (gate?.state === "at")
+      return [strings.accounts.gate.shareReached(percent, gate.resets_at)];
+    if (gate?.state === "unknown")
+      return [strings.accounts.gate.shareUnknown(percent)];
+    return [words.limitIs(percent, name.toLowerCase())];
+  };
+  const limitLines = () => {
+    const row = props.chosen;
+    if (!row) return [];
+    if (!row.spare)
+      return [
+        ...share("project_share", row.week, text.weekWindow),
+        ...share("five_hour_share", row.five, text.shortWindow),
+      ];
+    if (!row.maximum) return [words.spareNote];
+    const { max_percent, window } = row.maximum;
+    const gate = answered("overflow_maximum", max_percent);
+    return [
+      words.spareNote,
+      gate?.state === "at"
+        ? words.spareOver(max_percent, gate.resets_at)
+        : words.spareIs(max_percent, period(window).toLowerCase()),
+      ...(gate?.state === "unknown" ? [text.noWindow] : []),
+    ];
+  };
+  const ceilingLine = () => {
+    const gate = props.status?.gates.find(({ kind }) => kind === "ceiling");
+    if (!gate || gate.limit_percent === null) return null;
+    if (gate.gate.state === "at")
+      return strings.accounts.gate.ceilingReached(
+        gate.limit_percent,
+        gate.gate.resets_at,
+      );
+    return gate.gate.state === "unknown"
+      ? strings.accounts.gate.ceilingUnknown(gate.limit_percent)
+      : null;
+  };
+
+  const saysSignedOut = () => !!props.limits && needsSignIn(props.limits);
+  const signedOut = () => {
+    const gone = ["signed_out", "expired"];
+    return (
+      saysSignedOut() ||
+      gone.includes(account().sign_in.state) ||
+      gone.includes(props.status?.unavailable ?? "")
+    );
+  };
+  const signInHref = () =>
+    `${settingsHref("accounts")}#${accountSettingsId(account().id)}`;
+  /** Why adehq does not take the account by itself, whatever is left there. */
+  const chargeLine = () => {
+    if (!subscription()) return words.key;
+    if (props.now || signedOut()) return null;
+    if (askedAccounts([account()]).length > 0) {
+      if (account().overage === "possible") return words.possible;
+      if (account().overage === "unknown") return words.unchecked;
+    }
+    return props.status?.unavailable === "metered"
+      ? planReason("metered")
+      : null;
+  };
+  const unmeasuredLines = () => {
+    if (!unmeasured(account())) return [];
+    const row = props.chosen;
+    const shares = row?.spare ? [] : [row?.week, row?.five];
+    const lines = [
+      rowNote(account(), shares),
+      shares.includes(0) ? zeroLimitNote([account()]) : null,
+      row?.spare && limitLeavesOut([row.maximum?.max_percent])
+        ? strings.accounts.unmeasured.maximum(unmeasuredName(account().client))
+        : null,
+    ].filter((line) => line !== null);
+    return rowNote(account(), shares) ? lines : [words.unmeasured, ...lines];
+  };
+
+  const setMaximum = (percent: number | null) =>
+    props.onChange({
+      maximum:
+        percent === null
+          ? null
+          : { max_percent: percent, window: spareWindow() },
+    });
+
+  return (
+    <ProjectLimitRow
+      account={{
+        account_id: account().id,
+        client: account().client,
+        label: account().label,
+      }}
+      limits={props.limits}
+      projectId={props.projectId ?? ""}
+      working={props.working}
+      hidden={props.hidden}
+      reading={props.reading}
+      readFailed={props.readFailed}
+      noReading={props.noReading}
+      before={
+        <Show when={props.choosing}>
+          <span class="account-choice-before">
+            <label class="account-choice-tick">
+              <input
+                type="checkbox"
+                aria-label={account().label}
+                checked={!!props.chosen}
+                disabled={props.disabled}
+                onChange={() => props.onToggle()}
+              />
+            </label>
+            <span
+              class="account-plan-grip"
+              data-off={props.chosen && !props.disabled ? undefined : ""}
+              draggable={props.chosen && !props.disabled ? "true" : "false"}
+              title={text.drag}
+              aria-hidden="true"
+            >
+              ⠿
+            </span>
+          </span>
+        </Show>
+      }
+      after={
+        <Show when={props.choosing && props.chosen}>
+          {(chosen) => (
+            <span class="account-choice-after">
+              <Show when={chosen().spare}>
+                <span class="ov-badge">{words.spare}</span>
+              </Show>
+              <Show when={subscription() || limited()}>
+                <button
+                  type="button"
+                  class="ov-button quiet"
+                  disabled={props.disabled}
+                  aria-expanded={props.limitOpen ? "true" : "false"}
+                  aria-controls={props.limitOpen ? formId : undefined}
+                  aria-label={`${words.setLimit} · ${account().label}`}
+                  onClick={() => props.onLimit(!props.limitOpen)}
+                >
+                  {words.setLimit}
+                </button>
+              </Show>
+              <MoreMenu
+                class="account-plan-menu"
+                label={`${text.actions} · ${account().label}`}
+              >
+                <button
+                  type="button"
+                  disabled={props.disabled || !props.up}
+                  onClick={() => props.up?.()}
+                >
+                  {text.up}
+                </button>
+                <button
+                  type="button"
+                  disabled={props.disabled || !props.down}
+                  onClick={() => props.down?.()}
+                >
+                  {text.down}
+                </button>
+                <button
+                  type="button"
+                  disabled={props.disabled}
+                  onClick={() => props.onChange({ spare: !chosen().spare })}
+                >
+                  {chosen().spare ? words.makeMain : words.makeSpare}
+                </button>
+              </MoreMenu>
+            </span>
+          )}
+        </Show>
+      }
+    >
+      <Show when={props.heldUntil}>
+        {(until) => (
+          <p>
+            {words.held(until())} <LiftHoldLink />
+          </p>
+        )}
+      </Show>
+      <Show when={signedOut()}>
+        <p>
+          <Show when={props.noReading || !saysSignedOut()}>
+            {text.signedOut}
+            {" · "}
+          </Show>
+          <a
+            href={signInHref()}
+            onClick={(event) => followInApp(event, signInHref())}
+          >
+            {text.signIn}
+          </a>
+        </p>
+      </Show>
+      <Show when={ceilingLine()}>{(line) => <p>{line()}</p>}</Show>
+      <Show when={chargeLine()}>{(line) => <p class="muted">{line()}</p>}</Show>
+      <For each={unmeasuredLines()}>
+        {(line) => <p class="muted">{line}</p>}
+      </For>
+      <For each={limitLines()}>{(line) => <p class="muted">{line}</p>}</For>
+      <Show when={props.limitOpen && props.chosen}>
+        {(chosen) => (
+          <div
+            class="account-choice-limit"
+            id={formId}
+            role="group"
+            aria-label={`${words.setLimit} · ${account().label}`}
+          >
+            <Show
+              when={chosen().spare}
+              fallback={
+                <>
+                  <PercentInput
+                    first
+                    label={words.limitWeek}
+                    value={chosen().week}
+                    disabled={props.disabled}
+                    change={(week) => props.onChange({ week })}
+                  />
+                  <Show when={hasFiveHours() || chosen().five !== null}>
+                    <PercentInput
+                      label={words.limitFive}
+                      value={chosen().five}
+                      disabled={props.disabled}
+                      change={(five) => props.onChange({ five })}
+                    />
+                  </Show>
+                </>
+              }
+            >
+              <PercentInput
+                first
+                label={words.limitSpare}
+                value={chosen().maximum?.max_percent ?? null}
+                disabled={props.disabled}
+                change={setMaximum}
+              />
+              <Show when={chosen().maximum && spareWindows().length > 1}>
+                <Dropdown
+                  label={text.window}
+                  value={spareWindow()}
+                  disabled={props.disabled}
+                  options={spareWindows()}
+                  onChange={(window) => {
+                    const maximum = chosen().maximum;
+                    if (maximum)
+                      props.onChange({ maximum: { ...maximum, window } });
+                  }}
+                />
+              </Show>
+            </Show>
+            <p class="muted">{words.limitNote}</p>
+            <Show when={limited()}>
+              <button
+                type="button"
+                class="ov-button quiet"
+                disabled={props.disabled}
+                onClick={() => {
+                  props.onChange(
+                    chosen().spare
+                      ? { maximum: null }
+                      : { week: null, five: null },
+                  );
+                  props.onLimit(false);
+                }}
+              >
+                {words.dropLimit}
+              </button>
+            </Show>
+          </div>
+        )}
+      </Show>
+    </ProjectLimitRow>
+  );
+}
