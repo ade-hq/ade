@@ -473,9 +473,11 @@ async fn a_replacement_after_a_limit_in_the_dialogue_leaves_that_account() {
         };
         let until = wait("the limit on the account", told).await;
         assert_eq!(until, timestamp(reset));
-        // The agent that stands at that limit stays as it is: the reading does not stop it.
+        // The agent that stands at that limit stays as it is: the reading does not stop it, also
+        // once the tab says that it is idle, which a stop at a gate waits for.
+        idle(&core, &mut role.peer, &role.terminal, &role.launch).await;
         check_gates(&core, &pair.project);
-        tokio::time::sleep(Duration::from_secs(3)).await;
+        tokio::time::sleep(Duration::from_secs(4)).await;
         assert_eq!(role.state(&core), "at_limit");
 
         let shown = replace_form(&core, &pair, &role.id).await;
