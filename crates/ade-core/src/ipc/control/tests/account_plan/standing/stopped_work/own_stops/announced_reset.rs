@@ -870,8 +870,10 @@ async fn a_try_that_runs_into_its_limit_gets_no_other_try_by_the_old_time() {
             (adapter(&core, &terminal)?["binding"]["state"] == "ended").then_some(())
         })
         .await;
-        // The recovery has judged the end of the try: until then its wait names no reason.
-        waits_for(&core, "limit").await;
+        // The recovery has judged the end of the try: until then no row waits.
+        let judged = "recovery_episodes WHERE closed_at IS NULL AND state = 'waiting'
+                      AND wait_reason = 'limit'";
+        wait("limit", || (counted_rows(&core, judged) == 1).then_some(())).await;
         under_lock(&core, || looks_again(&core));
         two_looks(&core).await;
         under_lock(&core, || looks_again(&core));
