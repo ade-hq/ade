@@ -430,7 +430,7 @@ impl Service {
         // The owner's ceiling and the project's share, with one fresh read
         // for an unknown gate, as a start has (accounts.md 4.4).
         if asks == Asks::Nothing {
-            self.plan_start_gates(id, request.project, Some(&start))?;
+            self.plan_start_gates_with_policy(id, request.project, Some(&start), !request.asked)?;
         } else {
             let gates = Gates::Strict;
             self.check_gates_on(id, request.project, Some(&start), gates)?;
