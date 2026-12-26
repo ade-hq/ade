@@ -1,0 +1,66 @@
+name: ADE probe 862 hangup busy
+
+# Probe only, never merged: the case that failed, fifty rounds with its mend and fifty without,
+# every core kept busy in both.
+on:
+  push:
+    branches: [DXVSI/probe-ade-862-hangup-busy]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  cases:
+    name: the codex case, every core busy
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      LINUX_PACKAGES: build keyring user-bus sandbox
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun, the build libraries, the keyring and a user bus
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun $LINUX_PACKAGES
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Keep the files of the Rust tests in memory
+        shell: bash
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Run the rounds
+        shell: bash
+        run: |
+          one=a_codex_agent_that_stands_idle_is_not_woken_by_the_letter
+          file=crates/ade-core/src/ipc/control/tests/account_plan/answer_letters.rs
+          test_it() { cargo test --locked -p ade-core --features ade-core/sandbox --lib "$@"; }
+          rounds() {
+            test_it --no-run
+            busy=()
+            for _ in $(seq "$(getconf _NPROCESSORS_ONLN)"); do
+              yes > /dev/null &
+              busy+=($!)
+            done
+            failed=0
+            for round in $(seq 50); do
+              echo "== $1, round $round"
+              test_it -- "$one" || failed=$((failed + 1))
+            done
+            kill "${busy[@]}"
+            echo "RESULT $1, $(getconf _NPROCESSORS_ONLN) cores busy: $failed of 50 rounds failed"
+          }
+          rounds "with the case mend on 44f81cd6"
+          mended=$failed
+          git checkout -q 95d5d53bf21a03c852e472993a4944103a1fd8f1 -- "$file"
+          rounds "without it on 95d5d53b"
+          test "$mended" -eq 0
