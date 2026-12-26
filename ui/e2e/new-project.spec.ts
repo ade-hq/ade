@@ -4786,7 +4786,13 @@ test(
     await addFixtureAccount(page);
     await expect(start).toBeEnabled();
     await page.keyboard.up("Space");
-    await expect(start).toBeFocused();
     expect(await sent(page, "agent.start")).toEqual([]);
+    await expect(start).toBeFocused();
+
+    await addFixtureAccount(page, {
+      ...account,
+      sign_in: { ...account.sign_in, state: "signed_out" },
+    });
+    await expect(signIn).toBeFocused();
   },
 );

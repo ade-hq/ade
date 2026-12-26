@@ -2,7 +2,7 @@
 set -euo pipefail
 
 report=artifacts/review
-candidate=638eff44964ec4171ed59ee3aad785ec890a81e0
+candidate=1eecffaede88ad4e74b0ee40225023a627bba3ea
 case_file=ui/e2e/start-account.spec.ts
 unit_file=ui/src/core/legacy-launch.test.ts
 mkdir -p "$report/frames"
@@ -34,6 +34,8 @@ browser webkit 'releasing Space from Sign in' ui/e2e/new-project.spec.ts \
 browser webkit 'position during refresh' 2>&1 | tee "$report/webkit-refresh.log" || checks=1
 
 trap 'git restore --source=HEAD -- ui/src "$case_file"' EXIT
+sed -i '/^    projects_root: "\/projects",$/a\    sandbox: { worktree: { available: true } },' "$case_file"
+sed -i '/^      case "terminal.list":/e cat .github/probe-913-terminal.inc' "$case_file"
 cat .github/probe-913-frames.ts >> "$case_file"
 status=0
 browser webkit 'Legacy account frames' 2>&1 | tee "$report/webkit.log" || status=$?
@@ -74,4 +76,10 @@ bun run build
 if browser chromium 'ADE-913 a .* press on Sign in' ui/e2e/new-project.spec.ts \
   2>&1 | tee "$report/red-sign-in-press.log"; then checks=1; fi
 grep -Eq '^[[:space:]]+2 failed' "$report/red-sign-in-press.log" || checks=1
+git restore --source=HEAD -- ui/src
+git restore --source=638eff44964ec4171ed59ee3aad785ec890a81e0 -- ui/src/components/ProjectPage.tsx
+bun run build
+if browser chromium 'waiting-role palette keeps its direct request' \
+  2>&1 | tee "$report/red-waiting-palette.log"; then checks=1; fi
+grep -Eq '^[[:space:]]+1 failed' "$report/red-waiting-palette.log" || checks=1
 exit "$checks"

@@ -17,7 +17,10 @@ for (const frame of frameCases) {
     { tag: "@webkit" },
     async ({ page }, info) => {
       await addLateAnswers(page, "account.resolve");
-      const title = "Разработчик международных переводов";
+      const title =
+        surface === "waiting"
+          ? "Разработчик переводов"
+          : "Разработчик международных переводов";
       const terminal: Common_Terminal = {
         ...legacyStopped(surface === "menu"),
         state: surface === "menu" ? "running" : "exited",
@@ -71,7 +74,8 @@ for (const frame of frameCases) {
         {
           previews: byPlan,
           unplanned: true,
-          terminal: attached,
+          terminal:
+            surface === "waiting" ? { ...attached, agent: null } : attached,
           accounts: [candidate, previous],
           roles: surface === "waiting" ? [waitingRole] : [savedRole],
           refusals: refuses ? [accountChanged(candidate, previous)] : [],
@@ -136,6 +140,9 @@ for (const frame of frameCases) {
           /Аккаунт платный|Сверх подписки|Аккаунт может/,
         );
       await action.scrollIntoViewIfNeeded();
+      await expect(
+        page.getByText("Не удалось подключить терминал.", { exact: true }),
+      ).toHaveCount(0);
       if (surface === "replace" && width === 390) {
         const hint = page.locator(".handover-panel .legacy-account-hint");
         await expect(hint).toBeVisible();
@@ -200,6 +207,7 @@ test(
       {
         previews: byPlan,
         unplanned: true,
+        terminal: { ...legacyStopped(false), state: "closed", agent: null },
         accounts: [legacyIncluded],
         roles: [role],
       },
