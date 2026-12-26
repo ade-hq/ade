@@ -93,7 +93,7 @@ function LaunchRefusal(props: {
         ...(effort ? { effort } : {}),
       };
     },
-    version: () => props.controls.accounts()?.list(),
+    version: () => [props.controls.accounts()?.list(), props.error],
   });
   const next = () => moved() ?? planned.preview()?.next?.account_id;
   createEffect(

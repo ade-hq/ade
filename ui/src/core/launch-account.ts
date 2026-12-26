@@ -6,6 +6,7 @@ import { clientFacts } from "../accounts/clients";
 import { paidBilling } from "../accounts/paid-billing";
 import { refusedUnasked, unmeasuredName } from "../accounts/unmeasured";
 import type { PlanAtLimit } from "../accounts/AccountPlanStatus";
+import { sameStamp } from "../data/kept";
 import type { AccountActions } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
@@ -41,8 +42,8 @@ export function accountName(actions: AccountActions | null, id: string) {
 export function createLaunchPreview(input: {
   actions: () => AccountActions | null;
   args: () => Asked | undefined;
-  /** Whatever can change the answer besides the press itself. */
-  version: () => unknown;
+  /** The values that can change the answer without changing the request. */
+  version: () => readonly unknown[];
 }) {
   const [answer, setAnswer] = createSignal<{
     key: string;
@@ -52,33 +53,34 @@ export function createLaunchPreview(input: {
     const args = input.args();
     return args && JSON.stringify(args);
   };
-  createEffect(
-    () => ({
-      actions: input.actions(),
-      key: key(),
-      version: input.version(),
-    }),
-    ({ actions, key }) => {
-      if (!actions || !key) return;
-      // An earlier lookup of this press failed, and this one may name the account after all.
-      setAnswer((held) =>
-        held?.key === key && !held.preview ? undefined : held,
-      );
-      let active = true;
-      actions.previewPlan(JSON.parse(key) as Asked).then(
-        (preview) => {
-          if (active) setAnswer({ key, preview });
-        },
-        // The press goes without the account then, and the core still picks it.
-        () => {
-          if (active) setAnswer({ key });
-        },
-      );
-      return () => {
-        active = false;
-      };
+  const request = createMemo(
+    () => {
+      const actions = input.actions();
+      const connection = actions?.shownConnection();
+      return [actions, key(), connection, ...input.version()] as const;
     },
+    { equals: sameStamp },
   );
+  createEffect(request, ([actions, key]) => {
+    if (!actions || !key) return;
+    // An earlier lookup of this press failed, and this one may name the account after all.
+    setAnswer((held) =>
+      held?.key === key && !held.preview ? undefined : held,
+    );
+    let active = true;
+    actions.previewPlan(JSON.parse(key) as Asked).then(
+      (preview) => {
+        if (active) setAnswer({ key, preview });
+      },
+      // The press goes without the account then, and the core still picks it.
+      () => {
+        if (active) setAnswer({ key });
+      },
+    );
+    return () => {
+      active = false;
+    };
+  });
   const own = () => {
     const held = answer();
     return held && held.key === key() ? held : undefined;
