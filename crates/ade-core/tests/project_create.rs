@@ -47,6 +47,8 @@ struct Setup {
     profile: Option<String>,
     /// The owner's global Git config.
     gitconfig: Option<String>,
+    /// Git variables supplied by the Windows fixture owner.
+    owner_git_paths: Option<[PathBuf; 2]>,
 }
 
 struct Client {
@@ -127,18 +129,19 @@ impl Client {
     }
 }
 
-fn spawn_windows_creation_fixture(base: &Path, suffix: &str, fault: Option<&str>) -> Child {
+fn windows_creation_fixture_command(base: &Path, suffix: &str, fault: Option<&str>) -> Command {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
         .args(["--ignored", "--exact", "run_windows_creation_fixture"])
         .env("ADE_TEST_CREATE_ROOT", base)
         .env("ADE_TEST_CREATE_INSTANCE", suffix)
         .env_remove("ADE_TEST_CREATE_FAULT")
+        .env_remove("ADE_TEST_PLAIN_OWNER_GIT")
         .stdin(Stdio::null());
     if let Some(fault) = fault {
         command.env("ADE_TEST_CREATE_FAULT", fault);
     }
-    command.spawn().unwrap()
+    command
 }
 
 #[test]
@@ -194,6 +197,21 @@ fn run_windows_creation_fixture() {
     env.set("HOME", home.as_path().as_os_str());
     env.set("USERPROFILE", home.as_path().as_os_str());
     env.set("XDG_CONFIG_HOME", home.as_path().join(".config"));
+    let owner_env = base.join("owner-git-paths.json");
+    if owner_env.is_file() {
+        let [git_dir, objects]: [PathBuf; 2] =
+            serde_json::from_slice(&fs::read(owner_env).unwrap()).unwrap();
+        env.set("GIT_DIR", git_dir);
+        env.set("GIT_OBJECT_DIRECTORY", objects);
+    }
+    if std::env::var_os("ADE_TEST_PLAIN_OWNER_GIT").is_some() {
+        let git = platform
+            .shells
+            .resolve_program(OsStr::new("git"), &env)
+            .unwrap();
+        plain_owner_git(&git, &base.join("projects"), &env);
+        return;
+    }
     platform.shells = Arc::new(FixtureShells {
         native: platform.shells,
         env,
@@ -285,6 +303,13 @@ impl Core {
         if let Some(config) = &setup.gitconfig {
             fs::write(home.join(".gitconfig"), config).unwrap();
         }
+        if let Some(paths) = &setup.owner_git_paths {
+            fs::write(
+                base.join("owner-git-paths.json"),
+                serde_json::to_vec(paths).unwrap(),
+            )
+            .unwrap();
+        }
         let state = platform.paths.dirs().state.clone();
         let child = Self::spawn(&base, &home, &xdg, &suffix, fault);
         let main = Client::connect_when_up(&platform, &child);
@@ -306,7 +331,9 @@ impl Core {
 
     fn spawn(base: &Path, home: &Path, xdg: &Path, suffix: &str, fault: Option<&str>) -> Child {
         if host_os() == HostOs::Windows {
-            return spawn_windows_creation_fixture(base, suffix, fault);
+            return windows_creation_fixture_command(base, suffix, fault)
+                .spawn()
+                .unwrap();
         }
         let mut command = Command::new(env!("CARGO_BIN_EXE_ade-core"));
         command
@@ -1571,21 +1598,33 @@ impl Owner {
             "prepare-commit-msg",
         ] {
             let hook = hooks.join(name);
-            ade_platform::fixture_fs::write_script(
-                &hook,
-                &format!("#!/bin/sh\n: > '{}'\n", marker.display()),
-                0o755,
-            )
-            .unwrap();
-            Command::new("chmod")
-                .arg("755")
-                .arg(&hook)
-                .status()
+            if host_os() == HostOs::Windows {
+                fs::write(&hook, "#!/bin/sh\n: > \"$(dirname \"$0\")/../hook-ran\"\n").unwrap();
+            } else {
+                ade_platform::fixture_fs::write_script(
+                    &hook,
+                    &format!("#!/bin/sh\n: > '{}'\n", marker.display()),
+                    0o755,
+                )
                 .unwrap();
+                Command::new("chmod")
+                    .arg("755")
+                    .arg(&hook)
+                    .status()
+                    .unwrap();
+            }
         }
         let git_dir = foreign.path().join("elsewhere.git");
         let objects = foreign.path().join("objects");
+        let hooks = if host_os() == HostOs::Windows {
+            json!(hooks).to_string()
+        } else {
+            hooks.display().to_string()
+        };
         let setup = Setup {
+            native_fixture: true,
+            owner_git_paths: (host_os() == HostOs::Windows)
+                .then(|| [git_dir.clone(), objects.clone()]),
             profile: Some(format!(
                 "export GIT_DIR='{}'\nexport GIT_OBJECT_DIRECTORY='{}'\n",
                 git_dir.display(),
@@ -1593,7 +1632,7 @@ impl Owner {
             )),
             gitconfig: Some(format!(
                 "[user]\n\tname = Owner\n\temail = owner@example.com\n\tsigningkey = nothing\n[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = /bin/false\n[core]\n\thooksPath = {}\n[init]\n\tdefaultBranch = trunk\n",
-                hooks.display()
+                hooks
             )),
             ..Setup::default()
         };
@@ -1611,6 +1650,65 @@ impl Owner {
     fn objects(&self) -> PathBuf {
         self.foreign.path().join("objects")
     }
+}
+
+fn plain_owner_git(program: &Path, worktree: &Path, env: &ade_platform::Environment) {
+    let git = |args: &[&str]| {
+        let output = Command::new(program)
+            .current_dir(worktree)
+            .env_clear()
+            .envs(env.iter())
+            .args(["-c", "maintenance.auto=false", "-c", "gc.auto=0"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "Git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    git(&["init"]);
+    git(&[
+        "commit",
+        "--allow-empty",
+        "--no-gpg-sign",
+        "-m",
+        "owner fixture",
+    ]);
+    assert_eq!(git(&["symbolic-ref", "--short", "HEAD"]).trim(), "trunk");
+    assert_eq!(
+        git(&["log", "-1", "--format=%an <%ae>"]).trim(),
+        "Owner <owner@example.com>"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn plain_git_honours_the_windows_owner_fixture() {
+    let owner = Owner::new();
+    let core = Core::start_with(&owner.setup, None).expect("Windows owner fixture core");
+    assert!(!owner.marker().exists());
+    assert!(!owner.git_dir().exists());
+    assert!(!owner.objects().exists());
+
+    let status = windows_creation_fixture_command(&core.base, &core.suffix, None)
+        .env("ADE_TEST_PLAIN_OWNER_GIT", "1")
+        .status()
+        .unwrap();
+    assert!(status.success(), "the owner Git control failed: {status}");
+    assert!(owner.marker().is_file(), "Git did not run the owner's hook");
+    assert!(owner.git_dir().join("refs/heads/trunk").is_file());
+    assert!(
+        fs::read_dir(owner.objects()).unwrap().any(|entry| {
+            let entry = entry.unwrap();
+            let name = entry.file_name();
+            name.len() == 2 && entry.file_type().unwrap().is_dir()
+        }),
+        "Git did not write the owner's object directory"
+    );
+    assert!(!core.projects.join(".git").exists());
 }
 
 #[test]
