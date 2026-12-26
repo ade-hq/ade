@@ -15,6 +15,7 @@ import {
 
 const teamRoster = `/?project=${teamId}&tab=agents`;
 const teamTab = `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`;
+const singleOverview = `/?project=${singleId}`;
 const singleTab = `/?project=${singleId}&tab=terminals&terminal=${agentTerminal}`;
 const notice = '[data-launch="unverified"]';
 const title = "Запуск не подтверждён";
@@ -118,5 +119,33 @@ test(
     });
     await expect(tabNotice).toHaveCount(0);
     await expect(page.getByText(title, { exact: true })).toHaveCount(0);
+
+    await page.goto(singleOverview);
+    const overviewNotice = page.locator(`.role-launch${notice}`);
+    await expect(
+      overviewNotice.getByRole("button", { name: openTab }),
+    ).toBeVisible();
   },
 );
+
+test.describe("compact launch notice", () => {
+  test.use({ viewport: { width: 800, height: 600 } });
+
+  test(
+    "ADE-929 the compact header keeps the no-report warning without a self-link",
+    { tag: ["@chromium", "@nightly-webkit"] },
+    async ({ page }) => {
+      await open(page, teamTab, unverified);
+      const header = page.locator(".role-tab-header").filter({ visible: true });
+      await expect(header.locator(`.role-tab-state${notice}`)).toContainText(
+        title,
+      );
+      await header.getByRole("button", { name: "Об агенте" }).click();
+      const details = header.locator(`.role-launch${notice}`);
+      await expect(details).toContainText(title);
+      await expect(details.getByRole("button", { name: openTab })).toHaveCount(
+        0,
+      );
+    },
+  );
+});
