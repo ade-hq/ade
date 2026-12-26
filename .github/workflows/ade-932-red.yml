@@ -1,0 +1,36 @@
+name: ADE-932 window refusal regression probe
+
+on:
+  push:
+    branches: ["DXVSI/probe-ade-932-refusal-red"]
+
+permissions:
+  contents: read
+
+jobs:
+  red:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Set up the runner
+        run: |
+          node scripts/check-public.mjs
+          bash scripts/ci/hosted-setup.sh bun
+          bun install --frozen-lockfile
+      - name: Prove the unfamiliar refusal reaches the window assertion
+        run: |
+          log=$(mktemp)
+          if bun run test:ui task-actions.test.ts -t '^dispatch shows the general refusal for an unfamiliar idle reason$' >"$log" 2>&1; then
+            cat "$log"
+            exit 1
+          fi
+          cat "$log"
+          grep -F 'AssertionError: dispatch did not show the general idle refusal' "$log"
