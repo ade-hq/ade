@@ -1674,7 +1674,9 @@ async fn a_key_on_both_accounts_known_only_to_the_clients_starts_nothing() {
         client_says(&pair.first, "api_key");
         client_says(&pair.second, "api_key");
         let before = admitted(&core).len();
-        let came = past_reset(&core, reset, || {}).await;
+        // Woken in the middle of its look, the recovery would look once more and ask both again.
+        let came = reset_comes(&core, reset);
+        a_whole_pass(&core).await;
         eprintln!("ran: the reset came at {came}");
         let started = judged(&core, &pair.first).await;
         let (first, second) = (questions(&pair.first), questions(&pair.second));
