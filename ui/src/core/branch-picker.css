@@ -11,6 +11,23 @@
   inline-size: 100%;
 }
 
+.merge-policy .settings-row:has(> .branch-picker) {
+  align-items: flex-start;
+}
+
+.merge-policy .settings-row:has(> .branch-picker) .settings-row-text {
+  min-block-size: var(--touch-target);
+  align-content: center;
+}
+
+.merge-policy .branch-picker > p {
+  font-size: var(--text-sm);
+}
+
+.merge-policy .branch-picker > p:not(.failure) {
+  color: var(--text-muted);
+}
+
 .branch-picker-note {
   order: -1;
   flex: none;
@@ -62,9 +79,16 @@
 
 @media (min-width: 44rem) {
   .merge-policy .branch-picker .dropdown-popup {
-    inset-inline-start: auto;
-    inset-inline-end: calc(
-      100vw - var(--dropdown-left, 0px) - var(--dropdown-width, 12rem)
+    --branch-popup-width: min(
+      28rem,
+      calc(var(--branch-row-right) - var(--branch-row-left))
+    );
+    inline-size: var(--branch-popup-width);
+    min-inline-size: 0;
+    inset-inline-start: clamp(
+      var(--branch-row-left),
+      var(--dropdown-left),
+      calc(var(--branch-row-right) - var(--branch-popup-width))
     );
   }
 

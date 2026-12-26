@@ -60,6 +60,7 @@ export function BranchPicker(props: {
   const [working, setWorking] = createSignal<Branch>();
   const [failure, setFailure] = createSignal<string>();
   const [readFailure, setReadFailure] = createSignal(false);
+  let picker: HTMLDivElement | undefined;
   let searchField: HTMLInputElement | undefined;
   const roomForRows = () => {
     const trigger = document.getElementById(props.id);
@@ -95,6 +96,19 @@ export function BranchPicker(props: {
   createEffect(open, (shown) => {
     if (!shown) return;
     const trigger = document.getElementById(props.id);
+    const row = picker?.closest(".merge-policy .settings-row");
+    const alignPopup = () => {
+      if (!row || !picker) return;
+      const { left, right } = row.getBoundingClientRect();
+      picker.style.setProperty("--branch-row-left", `${String(left)}px`);
+      picker.style.setProperty("--branch-row-right", `${String(right)}px`);
+    };
+    const observer = row ? new ResizeObserver(alignPopup) : undefined;
+    if (row) {
+      alignPopup();
+      observer?.observe(row);
+      window.addEventListener("resize", alignPopup);
+    }
     const tabToSearch = (event: KeyboardEvent) => {
       if (event.key !== "Tab" || event.shiftKey || !searchField) return;
       event.preventDefault();
@@ -102,7 +116,11 @@ export function BranchPicker(props: {
       searchField.focus();
     };
     trigger?.addEventListener("keydown", tabToSearch, true);
-    return () => trigger?.removeEventListener("keydown", tabToSearch, true);
+    return () => {
+      trigger?.removeEventListener("keydown", tabToSearch, true);
+      observer?.disconnect();
+      window.removeEventListener("resize", alignPopup);
+    };
   });
   createEffect(
     () => props.projectId,
@@ -296,7 +314,7 @@ export function BranchPicker(props: {
   };
 
   return (
-    <div class="branch-picker">
+    <div class="branch-picker" ref={(element) => (picker = element)}>
       <Dropdown
         id={props.id}
         label={props.label}
