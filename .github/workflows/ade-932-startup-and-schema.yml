@@ -1,0 +1,96 @@
+name: ADE-932 startup and schema
+
+on:
+  push:
+    branches: ["DXVSI/probe-ade-932-startup-and-schema"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  selected:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 36
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public content
+        run: node scripts/check-public.mjs
+      - name: Set up the runner
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Keep Rust test files in memory
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Verify the approved schema commit and the startup repair
+        run: |
+          schema=b37dd489575db81dd99abe14a9a50a23136627d7
+          head=$(git rev-parse HEAD)
+          failures=0
+          cargo_case() {
+            local target=$1 case=$2
+            shift 2
+            cargo test --locked -p ade-core --features test-loopback "$target" "$@" "$case" -- --exact
+          }
+          green() {
+            local target=$1 case=$2
+            shift 2
+            printf '\n%s %s\n' "$(git rev-parse --short HEAD)" "$case"
+            if ! cargo_case "$target" "$case" "$@" > "$RUNNER_TEMP/ade-932-case.log" 2>&1; then
+              failures=1
+            fi
+            tail -65 "$RUNNER_TEMP/ade-932-case.log"
+            if ! grep -F "test $case ... ok" "$RUNNER_TEMP/ade-932-case.log"; then
+              failures=1
+            fi
+          }
+          red() {
+            local case=$1 assertion=$2
+            if cargo_case --lib "$case" > "$RUNNER_TEMP/ade-932-case.log" 2>&1; then
+              failures=1
+            fi
+            tail -60 "$RUNNER_TEMP/ade-932-case.log"
+            if ! grep -F "test $case ... FAILED" "$RUNNER_TEMP/ade-932-case.log" ||
+               ! grep -F "$assertion" "$RUNNER_TEMP/ade-932-case.log"; then
+              failures=1
+            fi
+          }
+          git switch --detach "$schema"
+          bun install --frozen-lockfile
+          bun run build
+          for case in version_18_rebuild_preserves_accounts_roles_and_account_cleanup populated_v27_upgrades_through_v28_and_restores_the_v27_backup populated_v28_keeps_custom_history_and_restores_the_pre_sandbox_backup a_populated_v30_store_gains_the_introduction_and_keeps_its_rows; do
+            green --lib "store::database::tests::$case"
+          done
+          green --test populated_store_preserves_creations_and_admits_the_clone_kind project_create
+          green --test role_tabs::role_recovery::an_older_store_migrates_with_every_role_off claude_adapter
+
+          git switch --detach "$head"
+          tests=ipc::control::tests
+          wake=$tests::account_plan::dispatch_wake
+          fresh=$wake::dispatch_delivers_once_before_fresh_claude_confirms_idle
+          pending=$wake::idle_dispatch_asks_for_unknown_overage_before_stopping
+          files=(crates/ade-core/src/pty/unread.rs crates/ade-core/src/ipc/control/grants.rs)
+          git restore --source "$schema" -- "${files[@]}"
+          red "$fresh" "fresh Claude before its idle prompt must get one mail assignment with a warning"
+          red "$pending" 'String("permission_denied")'
+          git restore --source "$head" -- "${files[@]}"
+
+          green --lib "$fresh"
+          green --lib "$pending"
+          green --lib "$wake::dispatch_starts_verified_claude_after_a_resume_without_a_prompt"
+          green --lib "$wake::dispatch_checks_the_verified_claude_transcript_before_the_usage_pass"
+          green --lib "$wake::codex_resumed_without_a_brief_starts_the_task_in_the_same_thread"
+          green --lib "$tests::account_plan::forbidden::a_queued_task_goes_on_past_the_rules"
+          green --lib "$tests::account_plan::mail_wake::opencode_wakes_for_a_dispatch_without_an_unread_warning"
+          green --lib "$tests::stop_reasons::own_command::a_worker_that_hands_in_beside_a_command_is_stopped"
+          green --lib store::database::tests::a_v38_dispatch_queue_keeps_all_rows_and_can_hold_an_idle_lead
+          exit "$failures"
