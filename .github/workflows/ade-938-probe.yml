@@ -1,0 +1,67 @@
+name: ADE-938 exact-head fits and Limits regression proof
+
+on:
+  push:
+    branches:
+      - "DXVSI/probe-ade-938-*"
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus
+      - run: bun install --frozen-lockfile
+      - name: Inventory the exact product cases
+        run: node scripts/check-browser-cases.mjs bbc552b4f69b7b1eeb821f4db5ce0d6794855822 HEAD^
+      - name: Confirm the signed-out assertion fails without its guard
+        run: |
+          sed -i '/^    if (needsLogin() || props.limits.home) return null;$/d' ui/src/overview/ProjectLimitRow.tsx
+          bun run build
+          status=0
+          bun run e2e:browser --project=chromium --retries=0 --reporter=list --grep='ADE-938 legacy accounts without preferences' ui/e2e/usage.spec.ts > "$RUNNER_TEMP/ade-938-share-red.log" 2>&1 || status=$?
+          git restore ui/src/overview/ProjectLimitRow.tsx
+          cat "$RUNNER_TEMP/ade-938-share-red.log"
+          test "$status" -eq 1
+          grep -F 'Error: a signed-out account never shows the share of its last known reading' "$RUNNER_TEMP/ade-938-share-red.log"
+      - name: Build the exact product
+        if: always()
+        run: bun run build
+      - name: Check WebKit Overview fit and account cases
+        if: always()
+        run: |
+          status=0
+          sed '/grepInvert:.*@chromium/d' ui/playwright.config.ts > ui/playwright.probe.config.ts
+          ADE_PLAYWRIGHT_CONFIG=ui/playwright.probe.config.ts bun run e2e:browser --project=webkit --retries=0 --reporter=list --grep='fits when collapsed and grows when expanded|CI keeps its own height|ADE-938 offline default|ADE-938 legacy accounts without preferences' ui/e2e/shell.spec.ts ui/e2e/usage.spec.ts || status=$?
+          if [ -d artifacts/browser ]; then mv artifacts/browser artifacts/webkit-fit; fi
+          exit "$status"
+      - name: Check Chromium Overview fit, account cases and both mobile reset locators
+        if: always()
+        run: >-
+          bun run e2e:browser --project=chromium --retries=0 --reporter=list
+          --grep='fits when collapsed and grows when expanded|CI keeps its own height|ADE-938 offline default|ADE-938 legacy accounts without preferences|the pace near a limit at 390px|whose limit a row shows, (ru|en)-390|shows the PM.s week and both development windows|ADE-938 frames'
+          ui/e2e/usage.spec.ts ui/e2e/shell.spec.ts ui/e2e/approvals.spec.ts
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-938-browser
+          path: |
+            artifacts/browser/**/*.png
+            artifacts/webkit-fit/**/*.png
+          if-no-files-found: ignore
+          retention-days: 7
