@@ -4791,9 +4791,9 @@ test.describe("the client a person chose", () => {
       ru.terminal.single.clientStays("Claude Code"),
     );
     await expect(client).toHaveAccessibleDescription(await hint.innerText());
-    const [first, last, line] = await Promise.all(
-      [client, account, hint].map(async (part) => (await part.boundingBox())!),
-    );
+    const first = (await client.boundingBox())!;
+    const last = (await account.boundingBox())!;
+    const line = (await hint.boundingBox())!;
     expect(Math.abs(first.y - last.y)).toBeLessThan(2);
     expect(line.y).toBeGreaterThanOrEqual(last.y + last.height);
     expect([Math.round(line.x), Math.round(line.x + line.width)]).toEqual([
