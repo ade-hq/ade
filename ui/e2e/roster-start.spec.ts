@@ -2,6 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { en } from "../src/i18n/en";
 import { ru } from "../src/i18n/ru";
 import type {
+  Common_Account,
   Common_RoleRecovery,
   Common_Terminal,
 } from "../src/ipc/wire.generated";
@@ -103,6 +104,24 @@ const planned: Result<"account.plan.preview"> = {
   auto_move: false,
   skipped: [],
 };
+
+const includedAccount = { ...accounts[0]!, overage: "none" as const };
+
+function chosenPreview(
+  account: Common_Account,
+  plan = planned,
+): Result<"account.plan.preview"> {
+  return {
+    ...plan,
+    choice: {
+      account_id: account.id,
+      client: account.client,
+      applies: true,
+      reason: null,
+      retry_at: null,
+    },
+  };
+}
 
 const pmTab = stopped(0, "ПМ");
 const pm = {
@@ -234,7 +253,13 @@ test(
 for (const language of ["en", "ru"] as const) {
   test(
     `Start describes the cost of the preview account in the row and tab (${language})`,
-    { tag: "@chromium" },
+    {
+      tag: "@chromium",
+      annotation: {
+        type: "why-languages",
+        description: "ADE-906 calls for the warning in both shipped languages",
+      },
+    },
     async ({ page }) => {
       const copy = language === "en" ? en : ru;
       const paid = copy.core.launchAccount.paidStart;
@@ -245,6 +270,24 @@ for (const language of ["en", "ru"] as const) {
         { kind: "subscription", overage: "possible", warning: extra },
         { kind: "subscription", overage: "unknown", warning: extra },
         { kind: "subscription", overage: "none", warning: undefined },
+        {
+          kind: "subscription",
+          overage: "none",
+          warning: paid,
+          method: "api_key_helper",
+        },
+        {
+          kind: "subscription",
+          overage: "none",
+          warning: undefined,
+          method: "oauth_token",
+        },
+        {
+          kind: "subscription",
+          overage: "possible",
+          warning: extra,
+          method: "oauth_token",
+        },
       ] as const;
       const targets = cases.map((each, index) => ({
         tab: stopped(
@@ -252,12 +295,16 @@ for (const language of ["en", "ru"] as const) {
           language === "en" ? `Agent ${index + 1}` : `Агент ${index + 1}`,
         ),
         account: {
-          ...accounts[0]!,
+          ...includedAccount,
           id: id(100 + index),
           label:
             language === "en" ? `Account ${index + 1}` : `Аккаунт ${index + 1}`,
           kind: each.kind,
           overage: each.overage,
+          sign_in: {
+            ...includedAccount.sign_in,
+            method: "method" in each ? each.method : "claude.ai",
+          },
         },
         warning: each.warning,
       }));
@@ -266,29 +313,16 @@ for (const language of ["en", "ru"] as const) {
         page,
         targets.map(({ tab }) => tab),
         {
-          accounts: [...accounts, ...targets.map(({ account }) => account)],
+          accounts: [
+            includedAccount,
+            ...accounts.slice(1),
+            ...targets.map(({ account }) => account),
+          ],
           launches: ["started", "started"],
           planPreviews: Object.fromEntries(
-            targets.map(({ tab, account }, index) => [
+            targets.map(({ tab, account }) => [
               tab.agent.role_id,
-              {
-                ...planned,
-                next: {
-                  ...planned.next!,
-                  account_id: index === 0 ? mainAccount : account.id,
-                },
-                ...(index === 0
-                  ? {
-                      choice: {
-                        account_id: account.id,
-                        client: account.client,
-                        applies: true,
-                        reason: null,
-                        retry_at: null,
-                      },
-                    }
-                  : {}),
-              },
+              chosenPreview(account),
             ]),
           ),
         },
@@ -316,7 +350,7 @@ for (const language of ["en", "ru"] as const) {
         for (const words of [paid, extra])
           await expect(
             row(page, tab).getByText(words, { exact: true }),
-            "only the account in the preview decides the roster cost hint",
+            `${account.sign_in.method}, ${account.kind}, overage ${account.overage}: the row names the chosen account's cost`,
           ).toHaveCount(warning === words ? 1 : 0);
         await opener(page, tab).click();
         await expect(heading.locator("[data-launch-account]")).toContainText(
@@ -355,16 +389,20 @@ for (const language of ["en", "ru"] as const) {
       await expect(
         row(page, updated).getByText(extra, { exact: true }),
       ).toBeVisible();
-      await answerWith(page, "account.plan.preview", {
-        ...planned,
-        next: { ...planned.next!, account_id: targets[1]!.account.id },
-      });
+      await answerWith(
+        page,
+        "account.plan.preview",
+        chosenPreview(targets[1]!.account),
+      );
       await publishEvent(page, "account.project.updated", 81, {
         settings: { project_id: teamId, auto_move: false, allowed: [] },
       });
       await expect(
         row(page, updated).getByText(paid, { exact: true }),
       ).toBeVisible();
+      await expect(
+        row(page, updated).getByText(extra, { exact: true }),
+      ).toHaveCount(0);
     },
   );
 }
@@ -384,6 +422,12 @@ test(
       label: "OpenCode по ключу",
       kind: "api_key" as const,
     };
+    const byPlan = {
+      ...includedAccount,
+      id: id(102),
+      client,
+      label: "OpenCode в плане проекта",
+    };
     const subscription = {
       ...accounts[0]!,
       id: id(101),
@@ -393,7 +437,7 @@ test(
     const setups = [
       {
         title: "Свой сервер по плану",
-        account: key,
+        account: byPlan,
         previewModel: local,
         roleModel: hosted,
         chosen: false,
@@ -408,11 +452,11 @@ test(
         warning: undefined,
       },
       {
-        title: "Внешняя модель по плану",
+        title: "Внешняя модель на платном аккаунте",
         account: key,
-        previewModel: hosted,
-        roleModel: local,
-        chosen: false,
+        previewModel: local,
+        roleModel: hosted,
+        chosen: true,
         warning: words.paidStart,
       },
       {
@@ -451,34 +495,26 @@ test(
       page,
       targets.map(({ tab }) => tab),
       {
-        accounts: [...accounts, key, subscription],
+        accounts: [...accounts, byPlan, key, subscription],
         roleModels: Object.fromEntries(
           targets.map(({ tab, roleModel }) => [tab.agent.role_id, roleModel]),
         ),
         planPreviews: Object.fromEntries(
-          targets.map(({ tab, account, chosen, previewModel }) => [
-            tab.agent.role_id,
-            {
+          targets.map(({ tab, account, chosen, previewModel }) => {
+            const plan = {
               ...planned,
               next: {
                 ...planned.next!,
-                account_id: account.id,
+                account_id: byPlan.id,
                 client,
                 model: previewModel,
               },
-              ...(chosen
-                ? {
-                    choice: {
-                      account_id: account.id,
-                      client,
-                      applies: true,
-                      reason: null,
-                      retry_at: null,
-                    },
-                  }
-                : {}),
-            },
-          ]),
+            };
+            return [
+              tab.agent.role_id,
+              chosen ? chosenPreview(account, plan) : plan,
+            ];
+          }),
         ),
       },
     );
@@ -509,14 +545,10 @@ test(
 );
 
 const paidAccount = {
-  ...accounts[0]!,
+  ...includedAccount,
   id: id(102),
   kind: "prepaid" as const,
   label: "Claude, оплаченный аккаунт команды международных переводов",
-};
-const paidPreview = {
-  ...planned,
-  next: { ...planned.next!, account_id: paidAccount.id },
 };
 
 for (const [width, height] of [
@@ -534,12 +566,12 @@ for (const [width, height] of [
           "the mobile card, minimum desktop window and wide table place the Start hint differently",
       },
     },
-    async ({ page }, info) => {
+    async ({ context, page }, info) => {
       await page.setViewportSize({ width, height });
       const tab = stopped(1, longName);
       await open(page, [tab], {
-        accounts: [...accounts, paidAccount],
-        planPreviews: { [tab.agent.role_id]: paidPreview },
+        accounts: [includedAccount, ...accounts.slice(1), paidAccount],
+        planPreviews: { [tab.agent.role_id]: chosenPreview(paidAccount) },
       });
       const paid = ru.core.launchAccount.paidStart;
       const item = row(page, tab);
@@ -549,7 +581,7 @@ for (const [width, height] of [
       await expectWholeRowWords(
         item
           .locator(".roster-start")
-          .getByText(paidAccount.label, { exact: false }),
+          .getByText(ru.core.launchAccount.newChosen(paidAccount.label)),
       );
       await expectWholeRowWords(item.getByText(paid, { exact: true }));
       await item.scrollIntoViewIfNeeded();
@@ -578,6 +610,41 @@ for (const [width, height] of [
           path: info.outputPath("ade-906-ru-390-paid-start-tab.png"),
           animations: "disabled",
         });
+
+        const extraPage = await context.newPage();
+        try {
+          await extraPage.setViewportSize({ width, height });
+          const overage = {
+            ...paidAccount,
+            kind: "subscription" as const,
+            overage: "possible" as const,
+            label: "Claude, подписка команды международных переводов",
+          };
+          await open(extraPage, [tab], {
+            accounts: [includedAccount, ...accounts.slice(1), overage],
+            planPreviews: { [tab.agent.role_id]: chosenPreview(overage) },
+          });
+          const extraItem = row(extraPage, tab);
+          const extraCost = extraItem.getByText(
+            ru.core.launchAccount.overageStart,
+            { exact: true },
+          );
+          await expect(extraCost).toBeVisible();
+          await extraPage.evaluate(() =>
+            document.fonts.ready.then(() => undefined),
+          );
+          await expectWholeRowWords(
+            extraItem.getByText(ru.core.launchAccount.newChosen(overage.label)),
+          );
+          await expectWholeRowWords(extraCost);
+          await extraItem.scrollIntoViewIfNeeded();
+          await shot(extraPage, {
+            path: info.outputPath("ade-906-ru-390-overage-start.png"),
+            animations: "disabled",
+          });
+        } finally {
+          await extraPage.close();
+        }
       }
     },
   );
@@ -596,8 +663,9 @@ test(
       page,
       [tab],
       {
-        accounts: [...accounts, paidAccount],
-        planPreviews: { [tab.agent.role_id]: paidPreview },
+        accounts: [includedAccount, ...accounts.slice(1), paidAccount],
+        planPreviews: { [tab.agent.role_id]: chosenPreview(paidAccount) },
+        launches: ["no_account"],
       },
       "common list",
     );
@@ -614,9 +682,13 @@ test(
     await expect(button).toBeEnabled();
     await expect(cost, "the all-agents Start shows the cost").toBeVisible();
     await expect(button).toHaveAccessibleDescription(new RegExp(paid));
+    await expect(action.locator(".role-tab-action")).toHaveCSS(
+      "row-gap",
+      "4px",
+    );
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
     await expectWholeRowWords(
-      action.getByText(paidAccount.label, { exact: false }),
+      action.getByText(ru.core.launchAccount.newChosen(paidAccount.label)),
     );
     await expectWholeRowWords(cost);
     await item.scrollIntoViewIfNeeded();
@@ -624,6 +696,9 @@ test(
       path: info.outputPath("ade-906-ru-390-paid-start-global.png"),
       animations: "disabled",
     });
+    await button.click();
+    await expect(item.getByRole("alert")).toBeVisible();
+    await expect(cost).toHaveCount(0);
   },
 );
 

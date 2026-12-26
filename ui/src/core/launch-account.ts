@@ -3,6 +3,7 @@
 import { createEffect, createMemo, createSignal, type Signal } from "solid-js";
 import { modelName } from "../clients/model-name";
 import { clientFacts } from "../accounts/clients";
+import { usesPaidBilling } from "../accounts/paid-billing";
 import { refusedUnasked, unmeasuredName } from "../accounts/unmeasured";
 import type { PlanAtLimit } from "../accounts/AccountPlanStatus";
 import type { AccountActions } from "../data/projects-source";
@@ -108,8 +109,7 @@ export function launchCostHint(
   const accountId = shownAccount(preview);
   const account = listed?.find((entry) => entry.id === accountId);
   if (!account) return undefined;
-  if (account.kind === "api_key" || account.kind === "prepaid")
-    return text.paidStart;
+  if (usesPaidBilling(account)) return text.paidStart;
   if (account.overage === "possible" || account.overage === "unknown")
     return text.overageStart;
 }
