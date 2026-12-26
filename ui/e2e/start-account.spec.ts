@@ -700,27 +700,55 @@ test(
     },
   },
   async ({ context }, info) => {
-    const paid = {
-      ...planned,
-      label: "Codex, оплаченный аккаунт команды международных переводов",
-      kind: "api_key" as const,
+    const included = {
+      ...own,
+      overage: "none" as const,
+      sign_in: { ...own.sign_in, method: "chatgpt" },
     };
-    const included = { ...own, overage: "none" as const };
-    for (const [width, height, next, same] of [
-      [390, 844, paid, included],
-      [800, 600, included, paid],
+    for (const [width, height, appliesToResume] of [
+      [390, 844, false],
+      [800, 600, true],
     ] as const) {
+      // The same session can keep the paid choice when it already runs on it.
+      const paid = {
+        ...(appliesToResume ? own : chosen),
+        label: "Codex, оплаченный аккаунт команды международных переводов",
+        kind: "api_key" as const,
+        sign_in: { ...own.sign_in, method: "apiKey" },
+      };
+      const next = { ...included, id: planned.id, label: planned.label };
+      const withChoice = (candidate: Preview, applies: boolean): Preview => ({
+        ...candidate,
+        choice: {
+          account_id: paid.id,
+          client: paid.client,
+          applies,
+          reason: null,
+          retry_at: null,
+        },
+      });
       const page = await context.newPage();
       try {
         const view = await open(page, "ru", width, {
-          accounts: [included, paid, chosen],
+          accounts: appliesToResume ? [next, paid] : [included, next, paid],
           naming: "hold",
           previews: {
-            new: preview(next, "start"),
-            resume: preview(same, "resume"),
+            new: withChoice(preview(next, "start"), true),
+            resume: withChoice(
+              preview(appliesToResume ? next : included, "resume"),
+              appliesToResume,
+            ),
           },
         });
         await page.setViewportSize({ width, height });
+        await page
+          .locator(".role-tab-header")
+          .getByRole("button", {
+            name: ru.terminal.dialogue.dialogueView,
+            exact: true,
+          })
+          .click();
+        await expect(page.locator(".role-view-terminal")).toBeHidden();
         await view.openMenu();
         const cost = view.menu.getByText(texts.paidStart, { exact: true });
         await expect(
@@ -729,8 +757,12 @@ test(
         await expect(cost).toHaveCount(0);
         await view.nameAccounts();
         for (const [session, name, account] of [
-          ["New session", view.role.newSession, next],
-          ["Restart session", view.role.restartSession, same],
+          ["New session", view.role.newSession, paid],
+          [
+            "Restart session",
+            view.role.restartSession,
+            appliesToResume ? paid : included,
+          ],
         ] as const) {
           const button = view.menu.getByRole("button", { name, exact: true });
           const action = view.menu.locator(".role-tab-action").filter({
@@ -744,10 +776,14 @@ test(
             action.getByText(texts.paidStart, { exact: true }),
             `${session} names the cost of its own preview account`,
           ).toHaveCount(account === paid ? 1 : 0);
+          if (account === paid)
+            await expect(button).toHaveAccessibleDescription(
+              new RegExp(texts.paidStart),
+            );
         }
         await expect(view.menu).toHaveCSS("overflow-y", "auto");
         await page.evaluate(() => document.fonts.ready.then(() => undefined));
-        await cost.scrollIntoViewIfNeeded();
+        await cost.first().scrollIntoViewIfNeeded();
         for (const name of [view.role.newSession, view.role.restartSession])
           await expect(
             view.menu.getByRole("button", { name, exact: true }),
@@ -773,6 +809,58 @@ const refusedChoice: Refusal = {
     resets_at: until,
   },
 };
+
+test(
+  "the session menu still names the chosen paid account's cost after a refusal",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    const paid = {
+      ...chosen,
+      kind: "api_key" as const,
+      sign_in: { ...chosen.sign_in, method: "apiKey" },
+    };
+    const included = (entry: Common_Account): Common_Account => ({
+      ...entry,
+      overage: "none",
+      sign_in: { ...entry.sign_in, method: "chatgpt" },
+    });
+    const view = await open(page, "ru", 1440, {
+      accounts: [included(own), included(planned), paid],
+      previews: choiceStays,
+      refusals: [
+        {
+          ...refusedChoice,
+          details: { ...refusedChoice.details, reason: "signed_out" },
+        },
+      ],
+    });
+    await view.openMenu();
+    await view.press(view.role.newSession);
+    await expect(page.getByRole("alert")).toContainText(
+      texts.refusedRunning(paid.label, texts.reasons.signedOut, false),
+    );
+    await expect
+      .poll(view.relaunches)
+      .toMatchObject([{ session: "new", expect_account_id: paid.id }]);
+    // The preview is usable again, while the refusal of the previous press is still shown.
+    await view.openMenu();
+    const start = view.menu.getByRole("button", {
+      name: view.role.newSession,
+      exact: true,
+    });
+    await expect(start).toBeEnabled();
+    await expect(
+      view.menu.getByText(texts.newChosen(paid.label)),
+    ).toBeVisible();
+    await expect(
+      view.menu.getByText(texts.paidStart, { exact: true }),
+      "an enabled action still describes the cost after a previous refusal",
+    ).toBeVisible();
+    await expect(start).toHaveAccessibleDescription(
+      new RegExp(texts.paidStart),
+    );
+  },
+);
 
 function accountChanged(from: Common_Account, to: Common_Account): Refusal {
   return {

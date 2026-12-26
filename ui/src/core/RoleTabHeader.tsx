@@ -1665,13 +1665,7 @@ export function RoleTabHeader(props: {
   const startCost = () =>
     startHint() ? sessionCost(startSession()) : undefined;
   const menuCost = (session: LaunchSession) =>
-    !props.startRefused &&
-    !naming(session) &&
-    !(
-      props.controls.pageError() &&
-      props.controls.roleRefusal("agent.relaunch", agent().role_id)
-    ) &&
-    launchAccount(session)
+    !naming(session) && launchAccount(session)
       ? sessionCost(session)
       : undefined;
   const startAccountId = createUniqueId();
@@ -2660,7 +2654,7 @@ export function RoleTabHeader(props: {
       </Show>
       <Show when={startCost()}>
         {(line) => (
-          <p id={startCostId} class="role-tab-notice">
+          <p id={startCostId} class="role-tab-notice role-launch-cost">
             {line()}
           </p>
         )}
@@ -3285,7 +3279,7 @@ export function RoleAction(props: {
       </Show>
       <Show when={hintNote()}>
         {(note) => (
-          <small id={hintNoteId} class="role-action-reason">
+          <small id={hintNoteId} class="role-action-reason role-launch-cost">
             {note()}
           </small>
         )}
