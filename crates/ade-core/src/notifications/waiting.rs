@@ -221,6 +221,10 @@ impl Notifications {
         address: String,
     ) {
         service.trace(asks.stage());
+        #[cfg(test)]
+        if matches!(asks, Asks::IdleUnread) {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
         let (text, label) = asks.words(Language::chosen(service));
         self.deliver_labelled(
             service,

@@ -1,0 +1,62 @@
+name: ADE 886 notice delivery probe
+
+on:
+  push:
+    branches: ["DXVSI/probe-ade-886-notice"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  delivery:
+    name: Notice delay with the ${{ matrix.wait }} wait
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    strategy:
+      fail-fast: false
+      matrix:
+        wait: [old, revised]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Compile and run the unread notice case
+        env:
+          WAIT_VERSION: ${{ matrix.wait }}
+        run: |
+          set -euo pipefail
+          if [[ "$WAIT_VERSION" == old ]]; then
+            git restore --source=HEAD~2 -- crates/ade-core/src/ipc/control/tests/account_plan/unread_wait.rs
+          fi
+          mkdir -p ui/dist
+          printf '<!doctype html>\n<title>Core probe</title>\n' > ui/dist/index.html
+          case=ipc::control::tests::account_plan::unread_wait::one_letter_gives_one_notice_after_five_minutes_and_none_after_a_restart
+          output="$(mktemp)"
+          status=0
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$case" -- --exact --nocapture 2>&1 | tee "$output" || status=$?
+          grep -Fx 'running 1 test' "$output"
+          if [[ "$WAIT_VERSION" == old ]]; then
+            test "$status" -eq 101
+            grep -Fx "test $case ... FAILED" "$output"
+            grep -Fx '  left: []' "$output"
+            grep -Fx ' right: ["The agent is idle and has not read a message: write to it"]' "$output"
+          else
+            test "$status" -eq 0
+            grep -Fx "test $case ... ok" "$output"
+          fi
