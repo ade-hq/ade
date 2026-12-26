@@ -751,18 +751,31 @@ async fn read_dispatch_once(core: &Core, launch: &Launch, work: Work) {
 async fn room_before_the_named_reset_is_never_told_as_the_reset() {
     for named in [true, false] {
         let mut team = team().await;
-        let (role, work, mut record) = at_its_limit(&mut team, "worker").await;
-        let terminal = role.terminal["id"].as_str().unwrap();
-        if !named {
+        let (role, work) = if named {
+            let (role, work, _) = at_its_limit(&mut team, "worker").await;
+            (role, work)
+        } else {
+            // A usage limit that never named a reset: its record never had one to keep.
+            let (started, launch, work) = team.given("worker").await;
+            let role = Role::reaches_its_limit(&team.core, &started, launch).await;
             under_lock(&team.core, || {
-                let unnamed = "UPDATE generations SET launch =
-                        json_set(launch, '$.adapter.binding.limit.resets_at', NULL)
+                let undated = "UPDATE generations SET launch =
+                        json_set(launch, '$.adapter.binding.limit.kind', 'usage_limit')
                      WHERE terminal_id = ?1 AND n = 1";
-                let changed = team.core.db().execute(unnamed, params![terminal]);
+                let terminal = role.terminal["id"].as_str();
+                let changed = team.core.db().execute(undated, params![terminal]);
                 assert_eq!(changed.unwrap(), 1);
             });
-            record.as_object_mut().unwrap().remove("until");
-        }
+            wait("the limit on the work", || {
+                (work.told(&team.core).len() == 1).then_some(())
+            })
+            .await;
+            (role, work)
+        };
+        let terminal = role.terminal["id"].as_str().unwrap();
+        let record = work.ended(&team.core);
+        assert_eq!(record["reason"], "at_limit", "named: {named}: {record}");
+        assert_eq!(record["until"].is_null(), !named, "{record}");
         let proved = traced(&team.core, PROVED);
         let room = (2, now() + 300 * MINUTE);
         five_hour(&team.core, &team.pair.first, room, now());
