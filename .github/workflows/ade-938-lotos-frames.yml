@@ -1,0 +1,49 @@
+name: ADE-938 Lotos frames before the layout change
+
+on:
+  push:
+    branches:
+      - real/DXVSI/probe-ade-938-lotos-frames
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus
+      - name: Capture group 77 and main in Chromium
+        run: |
+          cp ui/e2e/ade-938-lotos-probe.spec.ts "$RUNNER_TEMP/lotos.spec.ts"
+          for revision in bdfff539d873a5181e1aed5ba8dfc73b73e1f8be 4bbca1bd30ac8c394f7f1884d707b2e89bdea531; do
+            git switch --detach "$revision"
+            cp "$RUNNER_TEMP/lotos.spec.ts" ui/e2e/ade-938-lotos-probe.spec.ts
+            bun install --frozen-lockfile
+            bun run build
+            bun run e2e:browser --project=chromium --retries=0 --reporter=list ui/e2e/ade-938-lotos-probe.spec.ts
+            destination="frames/${revision:0:8}"
+            mkdir -p "$destination"
+            find artifacts/browser -name 'ade-938-lotos-*.png' -exec cp {} "$destination" \;
+            test "$(find "$destination" -name '*.png' | wc -l)" -eq 4
+          done
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-938-lotos-baseline
+          path: frames/
+          if-no-files-found: error
+          retention-days: 7
