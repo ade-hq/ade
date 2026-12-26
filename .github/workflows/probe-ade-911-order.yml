@@ -1,0 +1,73 @@
+name: probe ADE-911 the order
+on:
+  push:
+    branches: ["DXVSI/probe-ade-911-order-a"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  cases:
+    name: ${{ matrix.part }} on ${{ matrix.os }}
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            part: "the order of one start"
+            sha: b0ebec575f4a465ddb1421fed0e70b8de18b4d95
+            patch: "order.py"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The commit under test
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/old" && cp *.py scene.rs "$RUNNER_TEMP/old/"
+          git checkout -q ${{ matrix.sha }} && git log -1 --format=%H
+          PY=python3; if [ "$RUNNER_OS" = Windows ]; then PY=python; fi
+          if [ "${{ matrix.sha }}" != 8fd0b0bb3471a4d2c62f48ae277442f0ccb96b71 ]; then "$PY" "$RUNNER_TEMP/old/scene.py"; fi
+          if [ -n "${{ matrix.patch }}" ]; then "$PY" "$RUNNER_TEMP/old/${{ matrix.patch }}"; fi
+          git diff --stat
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Build
+        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run
+      - name: The case, alone and then beside copies of itself
+        run: |
+          red=0
+          one() { REPEATS=$2 cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- --no-capture a_try_woken_before_the_announced_reset > "case-$1.log" 2>&1; }
+          one alone 30 || red=1
+          for n in 1 2 3 4; do one "four-$n" 15 & done; for n in 1 2 3 4; do wait -n || red=1; done
+          for n in 1 2 3 4 5 6 7 8 9 10; do one "ten-$n" 8 & done; for n in 1 2 3 4 5 6 7 8 9 10; do wait -n || red=1; done
+          exit $red
+      - name: What the log says
+        if: ${{ always() }}
+        run: |
+          for f in case-*.log; do echo "== $f"; grep -aE '^ran: |panicked|^error|test result' "$f" || true; done
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cases ${{ matrix.part }} ${{ matrix.os }}
+          path: case-*.log
+          retention-days: 7
