@@ -423,14 +423,95 @@ async fn going_on_by_core_after_reset_starts_once_and_tells_the_agent_to_read_it
     assert_one_dispatch_turn(&mut team, role, work, true).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resume_after_the_announced_reset_reads_the_task_without_a_limit_reading() {
+    let mut team = team().await;
+    let (role, work, _) = at_its_limit(&mut team, "worker").await;
+    stopped(&mut team.owner, &role).await;
+    fs::write(team.pair.first.home.join("remote-settings.json"), "{}").unwrap();
+    under_lock(&team.core, || {
+        let db = team.core.db();
+        let marked = "UPDATE recovery_marks SET resets_at = ?2
+                      WHERE terminal_id = ?1 AND generation = 1 AND at_limit = 1";
+        let terminal = role.terminal["id"].as_str();
+        assert_eq!(
+            db.execute(marked, params![terminal, now() - MINUTE])
+                .unwrap(),
+            1
+        );
+        db.execute(
+            "DELETE FROM account_readings WHERE account_id = ?1",
+            [&team.pair.first.id],
+        )
+        .unwrap();
+    });
+    let result = team
+        .owner
+        .mutation(
+            "agent.relaunch",
+            json!({"role_id":role.id,"expect_generation":1,"session":"resume"}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let result = ok(&result);
+    assert_eq!(result["terminal"]["generation"], 2);
+    assert_one_dispatch_turn(&mut team, role, work, false).await;
+    assert!(result.get("unread_dispatch_after_reset").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resume_on_another_account_reads_the_task_without_a_limit() {
+    let mut team = team().await;
+    let (started, launch, work) = team.given("worker").await;
+    let terminal = started["terminal"].clone();
+    let peer = verified_claude(&team.core, &terminal, &launch, false).await;
+    let source = Role {
+        id: started["role"]["id"].clone(),
+        terminal,
+        launch,
+        peer,
+    };
+    assert_ne!(source.state(&team.core), "at_limit");
+    stopped(&mut team.owner, &source).await;
+
+    let mut owner = team.core.owner().await;
+    let input = json!({"role_id":source.id,"expect_generation":1,"session":"resume",
+        "account_id":team.pair.second.id});
+    let answer = tokio::spawn(async move {
+        owner.mutation("agent.relaunch", input, Uuid::now_v7()).await
+    });
+    let launch = last_launch(&team.core);
+    assert_resume(&launch, &team.pair.second, &source.launch);
+    first_dispatch_prompt(&launch);
+    let terminal = json!({"id":source.terminal["id"], "generation":2});
+    let _peer = verified_claude(&team.core, &terminal, &launch, true).await;
+    let result = answer.await.unwrap();
+    assert_eq!(ok(&result)["terminal"]["generation"], 2);
+    assert_eq!(adapter(&team.core, &terminal).unwrap()["binding"]["state"], "running");
+    read_dispatch_once(&team.core, &launch, work).await;
+    two_looks(&team.core).await;
+    assert_no_launch(&team.core);
+}
+
+fn first_dispatch_prompt(launch: &Launch) -> &str {
+    let messages = launch.args.split(|arg| arg == "--").nth(1).unwrap_or(&[]);
+    assert_eq!(
+        messages.len(),
+        1,
+        "resume with an unread task must start with exactly one prompt: {:?}",
+        launch.args
+    );
+    let line = &messages[0];
+    assert!(line.contains("ade mail inbox"), "the first prompt must say how to read the task: {line}");
+    line
+}
+
 async fn assert_one_dispatch_turn(team: &mut Team, role: Role, work: Work, by_core: bool) {
     let launch = last_launch(&team.core);
     assert_eq!(launch.session, role.launch.session);
-    let messages = launch.args.split(|arg| arg == "--").nth(1).unwrap();
-    assert_eq!(messages.len(), 1, "{:?}", launch.args);
-    let line = &messages[0];
+    let line = first_dispatch_prompt(&launch);
     assert!(
-        line.starts_with("adehq: ") && line.contains("ade mail inbox"),
+        line.starts_with("adehq: "),
         "go on after the reset must continue the work and tell the agent to read the task: {line}"
     );
 
@@ -453,17 +534,7 @@ async fn assert_one_dispatch_turn(team: &mut Team, role: Role, work: Work, by_co
         .await;
     }
 
-    let (mut receiver, _) = team.core.capability(&launch).await;
-    let query = json!({"task_id":work.task});
-    let inbox = receiver.req("mail.inbox", query.clone()).await;
-    let messages = ok(&inbox)["messages"].as_array().unwrap();
-    assert_eq!(messages.len(), 1, "{inbox}");
-    let ack = receiver
-        .req("mail.ack", json!({"message_ids":[messages[0]["id"]]}))
-        .await;
-    ok(&ack);
-    let inbox = receiver.req("mail.inbox", query).await;
-    assert_eq!(ok(&inbox)["messages"], json!([]), "{inbox}");
+    read_dispatch_once(&team.core, &launch, work).await;
     let role = Role {
         terminal,
         launch,
@@ -476,4 +547,18 @@ async fn assert_one_dispatch_turn(team: &mut Team, role: Role, work: Work, by_co
         "limit_reset"
     );
     assert_no_launch(&team.core);
+}
+
+async fn read_dispatch_once(core: &Core, launch: &Launch, work: Work) {
+    let (mut receiver, _) = core.capability(launch).await;
+    let query = json!({"task_id":work.task});
+    let inbox = receiver.req("mail.inbox", query.clone()).await;
+    let messages = ok(&inbox)["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1, "{inbox}");
+    let ack = receiver
+        .req("mail.ack", json!({"message_ids":[messages[0]["id"]]}))
+        .await;
+    ok(&ack);
+    let inbox = receiver.req("mail.inbox", query).await;
+    assert_eq!(ok(&inbox)["messages"], json!([]), "{inbox}");
 }
