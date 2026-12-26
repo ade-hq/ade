@@ -11,13 +11,14 @@ use crate::{
     accounts::{gate, moves::metered_refusal},
     agents::turn_end::holds_until,
     notifications::Stopped,
+    pick::Hold,
     pty::same_codex_binding,
-    store::AccountRecord,
+    store::{AccountRecord, account_plan::EffectiveAccountPlan},
     supervisor::duty,
     tasks::ended::{AfterStop, after_stop},
     wire::{
-        accounts::LimitGateState,
-        agents::{AccountClient, AdapterSession},
+        accounts::{LimitGateState, LimitVerdict, SignInState},
+        agents::{AccountClient, AdapterSession, AdapterVerification, RecoveryCause},
     },
 };
 
@@ -189,6 +190,89 @@ fn allows_a_turn(checks: &[gate::Check]) -> bool {
 /// with another turn, so only on an account where that costs no money.
 fn turn_is_free(account: Option<&AccountRecord>) -> bool {
     account.is_some_and(|account| metered_refusal(account).is_none())
+}
+
+/// Whether the account could spend past its plan and the plan does not say that it may.
+fn may_spend_unasked(account: &AccountRecord, plan: Option<&EffectiveAccountPlan>) -> bool {
+    let allowed = plan.is_some_and(|plan| {
+        let mut overflow = plan.plan.overflow.iter();
+        overflow.any(|one| one.account_id == account.account.id)
+    });
+    metered_refusal(account).is_some() && !allowed
+}
+
+/// Whether another account of the plan stands ready for an agent on `own`, by what is stored
+/// alone: no client is asked and nothing is started (accounts.md 5.1). The move that follows a
+/// stop chooses as ever. It takes no account that could spend, allowed or not.
+fn ready_elsewhere(
+    service: &Service,
+    store: &Store,
+    project: &str,
+    plan: &EffectiveAccountPlan,
+    own: &AccountRecord,
+) -> Result<bool> {
+    for (id, _) in gate::managed::entries(&plan.plan) {
+        let Some(row) = store.account(id).map_err(store_failure)? else {
+            continue;
+        };
+        if id == own.account.id
+            || row.account.client != own.account.client
+            || row.account.sign_in.state != SignInState::SignedIn
+            || metered_refusal(&row).is_some()
+            || service.codex_question_ahead(&row, false)
+            || Hold::on(store, id, now()).map_err(store_failure)?.is_some()
+            || service.recovery_verdict(&row) != LimitVerdict::Room
+        {
+            continue;
+        }
+        let fresh_ms = service.accounts.limits.fresh_ms;
+        let checks = gate::checks(store, &row, Some(project), now(), fresh_ms);
+        let open = checks.map_err(store_failure)?.iter().all(|check| {
+            !matches!(
+                check.gate.state,
+                LimitGateState::At | LimitGateState::Unknown
+            )
+        });
+        if open {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether an agent goes on again once it is stopped at the vendor's full window: its switch
+/// "After limit reset" brings it back, or the project moves its agents and an account stands ready
+/// for this one. A paused project starts neither.
+fn goes_on_after_a_stop(
+    service: &Service,
+    store: &Store,
+    target: &GateTarget,
+    (role, terminal): (&str, &str),
+    plan: Option<&EffectiveAccountPlan>,
+    account: &AccountRecord,
+) -> Result<bool> {
+    if super::managed_plan::paused(service, store, &target.project)? {
+        return Ok(false);
+    }
+    let brought_back = store
+        .recovery_policy(role)
+        .map_err(store_failure)?
+        .is_some_and(|policy| policy.writer().is_some() && policy.switch(RecoveryCause::Reset))
+        && Hold::on(store, &target.account, now())
+            .map_err(store_failure)?
+            .is_none();
+    if brought_back {
+        return Ok(true);
+    }
+    // A move resumes the session, so it takes only a confirmed one.
+    let verified = store
+        .claude_generation(terminal, target.generation)
+        .map_err(store_failure)?
+        .is_some_and(|own| own.binding.session.verification == AdapterVerification::Verified);
+    match plan.filter(|plan| plan.plan.auto_move && verified) {
+        Some(plan) => ready_elsewhere(service, store, &target.project, plan, account),
+        None => Ok(false),
+    }
 }
 
 impl Manager {
@@ -534,20 +618,6 @@ impl Manager {
             let removed = plan.as_ref().is_some_and(|plan| {
                 account.is_none() || gate::managed::entry(&plan.plan, &target.account).is_none()
             });
-            // A dialogue's limit is kept as its account's reading (recovery.md, "Limits and
-            // resets") for choices and starts. It does not stop the agent that stands at that
-            // limit: the stop would not ask whether anything raises it again.
-            if !removed
-                && process.in_dialogue()
-                && account.as_ref().is_some_and(duty::cannot_be_asked)
-                && store
-                    .claude_generation(&session.id, target.generation)
-                    .map_err(store_failure)?
-                    .is_some_and(|own| own.limit_reset(now()).is_some())
-            {
-                process.show_command_wait(None);
-                return Ok(());
-            }
             let checks = if let Some(row) = &account {
                 gate::checks(
                     &store,
@@ -564,6 +634,44 @@ impl Manager {
                 process.end_command_wait();
                 return Ok(());
             }
+            // The vendor's own full window alone does not stop an agent that the stop would only
+            // take away (accounts.md 5.1): one that nothing would bring back or move, and a
+            // dialogue that stands at its own limit where nobody can ask its account. The limit
+            // of that dialogue is kept as its account's reading (recovery.md, "Limits and
+            // resets") for choices and starts. A share and a ceiling that a person set stop as
+            // ever, and so does an account that could spend unasked.
+            let vendor = |check: &gate::Check| check.kind == gate::GateKind::VendorLimit;
+            let at = |check: &gate::Check| check.gate.state == LimitGateState::At;
+            let full = checks.iter().any(|check| at(check) && vendor(check));
+            let mut own_limit = false;
+            let mut left = false;
+            if !removed
+                && let Some(row) = &account
+                && !may_spend_unasked(row, plan.as_ref())
+            {
+                own_limit = process.in_dialogue()
+                    && duty::cannot_be_asked(row)
+                    && store
+                        .claude_generation(&session.id, target.generation)
+                        .map_err(store_failure)?
+                        .is_some_and(|own| own.limit_reset(now()).is_some());
+                left = full
+                    && !own_limit
+                    && !goes_on_after_a_stop(
+                        service,
+                        &store,
+                        &target,
+                        (&role, &session.id),
+                        plan.as_ref(),
+                        row,
+                    )?;
+            }
+            let spared = own_limit || left;
+            let bound = checks.iter().any(|check| at(check) && !vendor(check));
+            if spared && !bound {
+                process.show_command_wait(None);
+                return Ok(());
+            }
             // An unknown gate never stops a running generation (accounts.md 4.4).
             let unknown = checks.iter().find_map(gate::Check::reason);
             let free = turn_is_free(account.as_ref());
@@ -571,7 +679,11 @@ impl Manager {
             // and where a turn is not free the command is asked after for the notice alone.
             let holds = !removed && free;
             let asks = !holds || allows_a_turn(&checks);
-            match (removed, gate::stopping(checks)) {
+            // Where the vendor's window spares the agent, the stop is named after the bound.
+            let checks = checks
+                .into_iter()
+                .filter(|check| !(spared && vendor(check)));
+            match (removed, gate::stopping(checks.collect())) {
                 (false, None) => unknown.map_or(Decision::Clear, Decision::Unknown),
                 (removed, check) => {
                     let reason = if removed {
