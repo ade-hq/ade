@@ -130,6 +130,7 @@ const choiceFull: Previews = {
 type Setup = FixtureBuild & {
   language: Language;
   project: Common_Project;
+  projectCount?: number;
   accounts: Common_Account[];
   roles: Common_AdapterRole[];
   terminal: Common_Terminal;
@@ -202,6 +203,22 @@ function bridge(setup: Setup) {
     projects_root: "/projects",
     ...(setup.control ? { control: { available: true } } : {}),
   };
+  const projects = [
+    setup.project,
+    ...Array.from({ length: (setup.projectCount ?? 1) - 1 }, (_, index) => {
+      const key = `synthetic-${index + 2}`;
+      const path = `/projects/${key}`;
+      return {
+        ...setup.project,
+        id: setup.project.id.slice(0, -2) + (100 + index).toString(16),
+        key,
+        name: `Synthetic project ${index + 2}`,
+        path,
+        canonical_path: path,
+        common_dir: `${path}/.git`,
+      };
+    }),
+  ];
   let previews = setup.previews;
   let naming = setup.naming;
   let planRead = false;
@@ -245,7 +262,7 @@ function bridge(setup: Setup) {
           cursor: { epoch, ev: 1 },
           snapshot: {
             core: status,
-            projects: [setup.project],
+            projects,
             accounts: setup.accounts,
             operations: [],
             terminals: [setup.terminal],
@@ -254,7 +271,7 @@ function bridge(setup: Setup) {
           },
         });
       case "project.list":
-        return result({ root: "/projects", projects: [setup.project] });
+        return result({ root: "/projects", projects });
       case "account.list":
         return result({ accounts: setup.accounts });
       case "terminal.list": {
@@ -550,7 +567,12 @@ async function open(
     Pick<Setup, "byRole" | "named" | "models" | "secondPlanRead" | "resolves"> &
     Pick<Setup, "byClient" | "past" | "unplanned" | "control" | "planOf"> &
     Pick<Setup, "planStays" | "unusable"> &
-    Partial<Pick<Setup, "project" | "accounts" | "roles" | "terminal">>,
+    Partial<
+      Pick<
+        Setup,
+        "project" | "projectCount" | "accounts" | "roles" | "terminal"
+      >
+    >,
   /** A tab of the project, or the common «Агенты». */
   tab: "terminals" | "agents" | "common list" = "terminals",
   running = true,
@@ -7129,3 +7151,82 @@ test(
     expect(args).not.toHaveProperty("expect_account_id");
   },
 );
+
+test("@chromium ADE-954 account update wire counts with five and thirty projects", async ({
+  browser,
+}) => {
+  const tally = (ops: readonly string[]) => {
+    const counts: Record<string, number> = {};
+    for (const op of ops) counts[op] = (counts[op] ?? 0) + 1;
+    return counts;
+  };
+  for (const projectCount of [5, 30]) {
+    const page = await browser.newPage();
+    try {
+      await page.clock.install();
+      await addLateAnswers(page);
+      const view = await open(
+        page,
+        "en",
+        1440,
+        { previews: byPlan, projectCount },
+        "agents",
+      );
+      await expect(page.locator("#projects [data-project-id]")).toHaveCount(
+        projectCount,
+      );
+      await page
+        .getByRole("button", { name: en.team.roster.add, exact: true })
+        .click();
+      const form = page.getByRole("form", { name: en.team.roleForm.title });
+      await form
+        .getByRole("radio", {
+          name: en.team.roleForm.areas.design,
+          exact: true,
+        })
+        .check();
+      await expect(
+        form.getByRole("combobox", {
+          name: en.terminal.single.account,
+          exact: true,
+        }),
+      ).toContainText(view.words.byPlan(planned.label));
+      await page.clock.runFor(1_200);
+      const sent = () =>
+        page.evaluate(() => {
+          const probe = window as unknown as {
+            ADE_LATE_ANSWERS: { sent: string[] };
+          };
+          return probe.ADE_LATE_ANSWERS.sent;
+        });
+      const update = (ev: number) =>
+        publishEvent(page, "account.updated", ev, {
+          account: { ...chosen, label: `Updated account ${ev}` },
+        });
+      const before = (await sent()).length;
+      await holdAnswers(page, "account.plan.preview");
+      await update(20);
+      await answerIsLate(page);
+      await page.clock.runFor(1_200);
+      const idle = await sent();
+      await update(21);
+      await page.clock.runFor(1_200);
+      const busy = await sent();
+      await releaseAnswers(page);
+      await page.clock.runFor(1_200);
+      const settled = await sent();
+      console.log(
+        "ADE-954 account update wire counts",
+        JSON.stringify({
+          projects: projectCount,
+          selectedPage: "team agents, add role form",
+          idle: tally(idle.slice(before)),
+          busy: tally(busy.slice(idle.length)),
+          afterRelease: tally(settled.slice(busy.length)),
+        }),
+      );
+    } finally {
+      await page.close();
+    }
+  }
+});
