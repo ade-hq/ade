@@ -2626,6 +2626,64 @@ fn printed_resume_delivers_the_existing_assignment(client: &str, planned: bool) 
 }
 
 #[test]
+fn fresh_claude_dispatch_tells_the_giver_to_inspect_the_agent() {
+    if !delegated("task_commands::fresh_claude_dispatch_tells_the_giver_to_inspect_the_agent") {
+        return;
+    }
+    let root = Root::new();
+    let core = start_core(&root, None);
+    let mut owner = core.owner();
+    let (_, project, account, _) = prepare(&root, &mut owner);
+    let worker = "dispatch-fresh";
+    start_owner(&mut owner, &project, &account, "pm", "pm");
+    let started = start_owner(&mut owner, &project, &account, worker, "worker");
+    poll(|| {
+        let tabs = owner.call("terminal.list", json!({"project_id":project}), None);
+        let tab = tabs["terminals"]
+            .as_array()?
+            .iter()
+            .find(|tab| tab["id"] == started["terminal"]["id"])?;
+        (tab["agent"]["state"] == "waiting_input"
+            && tab["agent"]["session"]["verification"] == "verified"
+            && tab["agent"]["session"]["resumable"] == false
+            && tab["agent"]["idle_confirmed_at"].is_null())
+        .then_some(())
+    });
+    tab(
+        &root,
+        "pm",
+        &[
+            "task",
+            "create",
+            "--title",
+            "Check a fresh start",
+            "--kind",
+            "research",
+            "--key",
+            "ALPHA-1",
+        ],
+        0,
+    );
+    let reply = tab(
+        &root,
+        "pm",
+        &["task", "dispatch", "ALPHA-1", "--to", worker, "--for", "work"],
+        0,
+    );
+    let output = reply["stdout"].as_str().unwrap();
+    assert!(
+        output.contains("Task assigned, but dispatch-fresh will not read it on its own."),
+        "the giver must hear at once that fresh Claude will not read the task: {reply}"
+    );
+    assert!(
+        output.contains("Check the agent's tab before restarting."),
+        "{reply}"
+    );
+    assert!(output.contains("ade role show dispatch-fresh"), "{reply}");
+    assert!(!output.contains("--resume"), "{reply}");
+}
+
+#[test]
 fn the_printed_claude_resume_starts_the_assignment_in_a_planned_project() {
     if delegated(
         "task_commands::the_printed_claude_resume_starts_the_assignment_in_a_planned_project",
@@ -2732,7 +2790,7 @@ fn an_idle_dispatch_reports_the_queue_before_the_worker_can_return() {
         early["stderr"]
             .as_str()
             .unwrap()
-            .contains("not_holder: The caller does not hold the task for this operation"),
+            .contains("ALPHA-1 is queued for this role. Return it after the assignment starts."),
         "{early}"
     );
 
