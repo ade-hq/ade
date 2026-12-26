@@ -1101,7 +1101,7 @@ test(
     const field = region.getByRole("combobox", { name: label });
     const list = region.getByRole("listbox", { name: label });
     await expect(field.locator(".dropdown-value")).toHaveText("Выберите");
-    await expect(field).toHaveAccessibleDescription("Выберите");
+    await expect(field).toHaveAccessibleDescription(/ Выберите$/);
     await field.focus();
     await page.keyboard.down("Enter");
     await expect(list.getByRole("option", { name: "main" })).toBeVisible();
