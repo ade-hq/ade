@@ -551,7 +551,8 @@ async fn a_late_client_answer_during_an_orderly_stop_leaves_the_episode_open() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restart_retries_an_attempt_that_had_not_proved_its_session() {
-    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    let (mut core, _vendor, mut owner, pair) =
+        with_pair(looks_often("recovery_retry_ms = 10\n")).await;
     let reset = now() + 60 * MINUTE;
     let client = Stays::install(&mut core, (30, reset), Told::Undated);
     let mut role = idle_role(
@@ -578,6 +579,16 @@ async fn a_restart_retries_an_attempt_that_had_not_proved_its_session() {
     let (_, returned) = comes_back(&core, &[role]).await;
     assert_eq!(returned.terminal["generation"], 3);
     assert_eq!(recovery::<u32>(&core, &returned, "attempts"), Some(2));
+    let written_off: u32 = core
+        .db()
+        .query_row(
+            "SELECT count(*) FROM recovery_history
+             WHERE role_id = ?1 AND kind = 'proof' AND reason = 'core_restart'",
+            [returned.id.as_str().unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(written_off, 1, "startup counted the interrupted attempt");
     client.leaves(&core);
 }
 
