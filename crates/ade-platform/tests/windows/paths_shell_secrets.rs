@@ -503,6 +503,15 @@ fn windows_shells_start() {
             .shells
             .base_environment(false)
             .expect("base environment");
+        assert_eq!(
+            (
+                base.source,
+                base.env
+                    .get("ProgramFiles".as_ref())
+                    .filter(|path| Path::new(path).is_dir()),
+            ),
+            (EnvSource::UserProfileBlock, Some(files.as_os_str()))
+        );
         for shell in &shells {
             assert!(shell.program.is_file(), "{shell:?}");
             let args: &[&str] = match shell.kind {
