@@ -25,7 +25,6 @@ use crate::{
         common::Principal,
         control::ControlApprovalLetter,
         tasks::{TaskMail, TaskRaisedTo, TaskUnreadDispatch},
-        terminals::Waits,
     },
 };
 
