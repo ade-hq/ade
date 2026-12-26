@@ -1,0 +1,225 @@
+name: probe ADE-967 core
+on:
+  push:
+    branches: ["DXVSI/probe-ade-967-core-c"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  clippy:
+    name: Clippy ${{ matrix.part }}
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: "the change"
+            ref: 812c65d199ad4942a78400809bbbb9d017cdf833
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: mkdir -p "$RUNNER_TEMP/old" && cp alone.py no_reader.py "$RUNNER_TEMP/old/"
+      - run: git checkout -q ${{ matrix.ref }} && git log -1 --format=%H
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+      - name: The probe's own change compiles as well
+        run: |
+          python3 "$RUNNER_TEMP/old/alone.py"
+          python3 "$RUNNER_TEMP/old/no_reader.py"
+          cargo check --locked -p ade-core --tests --features test-loopback,sandbox
+
+  cases:
+    name: ${{ matrix.part }} on ${{ matrix.os }}
+    if: github.repository == 'ade-hq/ade'
+    needs: clippy
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            part: "new cases, red wanted: the status alone"
+            sha: 812c65d199ad4942a78400809bbbb9d017cdf833
+            times: 3
+            copies: 1
+            patch: "alone.py"
+            target: "--test conformance"
+            cases: "accounts_registry::claude_introduction"
+          - os: ubuntu-24.04
+            part: "settings, red wanted: no reader"
+            sha: 812c65d199ad4942a78400809bbbb9d017cdf833
+            times: 3
+            copies: 1
+            patch: "no_reader.py"
+            target: "--test conformance"
+            cases: "accounts_registry::claude_introduction::settings_that"
+          - os: ubuntu-24.04
+            part: "new cases"
+            sha: 812c65d199ad4942a78400809bbbb9d017cdf833
+            times: 20
+            copies: 1
+            patch: ""
+            target: "--test conformance"
+            cases: "accounts_registry::claude_introduction"
+          - os: ubuntu-24.04
+            part: "accounts of the conformance suite"
+            sha: 812c65d199ad4942a78400809bbbb9d017cdf833
+            times: 1
+            copies: 1
+            patch: ""
+            target: "--test conformance"
+            cases: "accounts_registry"
+          - os: ubuntu-24.04
+            part: "standing and accounts"
+            sha: 812c65d199ad4942a78400809bbbb9d017cdf833
+            times: 1
+            copies: 1
+            patch: ""
+            target: "--lib"
+            cases: "account_plan accounts:: claude_answers"
+          - os: windows-2025
+            part: "new cases, red wanted: the status alone"
+            sha: 812c65d199ad4942a78400809bbbb9d017cdf833
+            times: 3
+            copies: 1
+            patch: "alone.py"
+            target: "--test conformance"
+            cases: "accounts_registry::claude_introduction"
+          - os: windows-2025
+            part: "settings, red wanted: no reader"
+            sha: 812c65d199ad4942a78400809bbbb9d017cdf833
+            times: 3
+            copies: 1
+            patch: "no_reader.py"
+            target: "--test conformance"
+            cases: "accounts_registry::claude_introduction::settings_that"
+          - os: windows-2025
+            part: "new cases"
+            sha: 812c65d199ad4942a78400809bbbb9d017cdf833
+            times: 20
+            copies: 1
+            patch: ""
+            target: "--test conformance"
+            cases: "accounts_registry::claude_introduction"
+          - os: windows-2025
+            part: "accounts of the conformance suite"
+            sha: 812c65d199ad4942a78400809bbbb9d017cdf833
+            times: 1
+            copies: 1
+            patch: ""
+            target: "--test conformance"
+            cases: "accounts_registry"
+          - os: windows-2025
+            part: "standing and accounts"
+            sha: 812c65d199ad4942a78400809bbbb9d017cdf833
+            times: 1
+            copies: 1
+            patch: ""
+            target: "--lib"
+            cases: "account_plan accounts:: claude_answers"
+          - os: ubuntu-24.04
+            part: "the rest of the core"
+            sha: 812c65d199ad4942a78400809bbbb9d017cdf833
+            times: 1
+            copies: 1
+            patch: ""
+            target: "--lib"
+            cases: "--skip account_plan --skip accounts::"
+          - os: ubuntu-24.04
+            part: "the other suites"
+            sha: 812c65d199ad4942a78400809bbbb9d017cdf833
+            times: 1
+            copies: 1
+            patch: ""
+            target: "--test ade_cli --test claude_adapter --test handover_flow --test project_create --test project_plan"
+            cases: ""
+          - os: windows-2025
+            part: "accounts of the conformance suite, before 967"
+            sha: 7d3466f6343ac44b7504b7973346231c6ac5bb36
+            times: 1
+            copies: 1
+            patch: ""
+            target: "--test conformance"
+            cases: "accounts_registry"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The commit under test
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/old" && cp alone.py no_reader.py "$RUNNER_TEMP/old/"
+          git checkout -q ${{ matrix.sha }} && git log -1 --format=%H
+          PY=python3; if [ "$RUNNER_OS" = Windows ]; then PY=python; fi
+          if [ -n "${{ matrix.patch }}" ]; then "$PY" "$RUNNER_TEMP/old/${{ matrix.patch }}"; fi
+          git diff --stat
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Mark the skipped cases
+        run: |
+          grep -rl 'if !has_a_probe() {' crates/ade-core/src/ipc/control/tests | while read -r file; do
+            perl -i.bak -pe 's/if !has_a_probe\(\) \{/$& println!("DID NOTHING");/' "$file"
+          done
+      - name: Build
+        run: cargo test --locked -p ade-core --features test-loopback,sandbox ${{ matrix.target }} --no-run
+      - name: The cases
+        run: |
+          export CARGO_TERM_COLOR=never
+          red=0
+          copy() {
+            for i in $(seq 1 ${{ matrix.times }}); do
+              echo "ROUND $i"
+              cargo test --locked -p ade-core --features test-loopback,sandbox ${{ matrix.target }} --no-fail-fast -- \
+                --no-capture ${{ matrix.cases }} || echo "RED ROUND $i"
+            done
+          }
+          for n in $(seq 1 ${{ matrix.copies }}); do copy > "part-$n.log" 2>&1 & done
+          wait
+          for n in $(seq 1 ${{ matrix.copies }}); do echo "COPY $n"; cat "part-$n.log"; done > cases.log
+          grep -q 'RED ROUND' cases.log && red=1
+          exit $red
+      - name: The two numbers
+        if: ${{ !cancelled() }}
+        run: |
+          echo "passed: $(grep -cE '^test .* \.\.\. ok' cases.log)"
+          echo "failed: $(grep -cE '^test .* \.\.\. FAILED' cases.log)"
+          echo "did nothing: $(grep -c '^DID NOTHING' cases.log)"
+      - name: One line for each core
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          grep -aE 'COPY|ROUND|^ran: |the core |waiting for |panicked|left:|right:|^error|^test |test result' cases.log || true
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cases ${{ matrix.part }} ${{ matrix.os }}
+          path: cases.log
+          retention-days: 7
