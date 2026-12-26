@@ -32,6 +32,7 @@ export const diagnosticJobs = [
   "desktop-macos",
   "history-and-dependencies",
   ...Object.keys(nativeJobs),
+  "windows-unit-tests",
 ];
 
 const browserJobs = ["browser-webkit", "browser-chromium"];

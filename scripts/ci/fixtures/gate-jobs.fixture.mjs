@@ -105,11 +105,11 @@ test("a planned job must pass and the combined cross checks must run", () => {
 // The real aggregate on a full plan in which every job passed: only the result
 // of desktop-macos changes. It is set by name here, not read from
 // diagnosticJobs, so the aggregate must know the job for these to pass.
-const macosPlan = {
+const fullPlan = {
   ...planFor(["ui/src/main.tsx"]),
   combinedCross: "success",
 };
-const otherResults = resultsFor(macosPlan);
+const otherResults = resultsFor(fullPlan);
 delete otherResults["desktop-macos"];
 
 for (const [description, changed, got] of [
@@ -120,14 +120,14 @@ for (const [description, changed, got] of [
 ]) {
   test(`a planned desktop-macos that ${description} fails the gate`, () => {
     assert.throws(
-      () => requireGateResults(macosPlan, { ...otherResults, ...changed }),
+      () => requireGateResults(fullPlan, { ...otherResults, ...changed }),
       { message: `desktop-macos: expected success, got ${got}` },
     );
   });
 }
 
 test("a planned desktop-macos that passed leaves the gate green", () => {
-  requireGateResults(macosPlan, {
+  requireGateResults(fullPlan, {
     ...otherResults,
     "desktop-macos": "success",
   });
@@ -143,13 +143,19 @@ test("a desktop-macos skipped with the desktop jobs leaves the gate green", () =
 });
 
 // Set by name, like desktop-macos above.
-for (const job of ["native", "native-macos", "native-macos-loopback"]) {
+for (const job of [
+  "native",
+  "native-macos",
+  "native-macos-loopback",
+  "native-windows-loopback",
+  "windows-unit-tests",
+]) {
   for (const got of ["failure", "skipped", "cancelled", "missing"]) {
     test(`a full gate with ${job} ${got} is red`, () => {
-      const results = resultsFor(macosPlan);
+      const results = resultsFor(fullPlan);
       if (got === "missing") delete results[job];
       else results[job] = got;
-      assert.throws(() => requireGateResults(macosPlan, results), {
+      assert.throws(() => requireGateResults(fullPlan, results), {
         message: `${job}: expected success, got ${got}`,
       });
     });
