@@ -364,6 +364,7 @@ test("a missing agent program tells the person to install it before starting", a
   const back = comesBack(stopped, ended("failed", "client_not_installed"))!;
   try {
     setLanguage("en");
+    flush();
     expect(comesBackNote(back, "claude_code")).toBe(
       "Claude Code was not found on the computer. Install it, then press Start.",
     );
@@ -371,6 +372,7 @@ test("a missing agent program tells the person to install it before starting", a
       "The agent program was not found on the computer. Install it, then press Start.",
     );
     setLanguage("ru");
+    flush();
     expect(comesBackNote(back, "claude_code")).toBe(
       "Claude Code не найден на компьютере. Установите его и нажмите «Запустить».",
     );
@@ -379,5 +381,6 @@ test("a missing agent program tells the person to install it before starting", a
     );
   } finally {
     setLanguage(previous);
+    flush();
   }
 });
