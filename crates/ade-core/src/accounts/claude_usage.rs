@@ -160,10 +160,6 @@ pub(super) fn managed(home: &Path, platform: &Platform, launch: Option<&Environm
 
 /// Why Claude Code is never asked in this folder, whoever is signed in there.
 pub(crate) fn unaskable(platform: &Platform, row: &AccountRecord) -> Option<UsageNoneWhy> {
-    // Asking on Windows is still to be built and proven (ADE-473).
-    if host_os() == HostOs::Windows {
-        return Some(UsageNoneWhy::ClaudePlatformUnsupported);
-    }
     policy_unaskable(platform, row)
 }
 

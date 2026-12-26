@@ -1,0 +1,41 @@
+name: ADE-473 Windows fixture cases
+on:
+  push:
+    branches: ["DXVSI/probe-ade-473-cases"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Run the direct idle-reading case
+        run: |
+          case_name=idle_claude_reports_control_fallback_and_unavailable_reasons
+          cargo test --locked -p ade-core --features test-loopback,sandbox --test conformance "accounts_registry::usage::$case_name" -- --exact --nocapture 2>&1 | tee claude-usage-direct.log
+          grep -F "ADE-473 finished assertions: $case_name" claude-usage-direct.log
+          grep -F "test accounts_registry::usage::$case_name ... ok" claude-usage-direct.log

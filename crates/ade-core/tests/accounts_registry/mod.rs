@@ -62,6 +62,10 @@ struct FixtureShells {
 }
 
 impl Shells for FixtureShells {
+    fn claude_registry_policy_seen(&self) -> bool {
+        self.delegate.claude_registry_policy_seen()
+    }
+
     fn base_environment(&self, refresh: bool) -> Result<BaseEnvironment, PlatformError> {
         let mut base = self.delegate.base_environment(refresh)?;
         base.env = self.environment.clone();
@@ -317,6 +321,15 @@ impl Fixture {
         let welcome = core.read(&mut *control);
         assert_eq!(welcome["features"], json!(["accounts"]), "{welcome}");
         control
+    }
+
+    fn with_claude_usage_profile(&mut self) {
+        if ade_platform::host_os() == ade_platform::HostOs::Windows {
+            let program_files = self.dir("ProgramFiles");
+            self.environment
+                .set("ProgramFiles", program_files.as_os_str());
+            self.restart();
+        }
     }
 
     fn restart(&mut self) {
