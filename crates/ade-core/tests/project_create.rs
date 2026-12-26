@@ -153,9 +153,6 @@ impl Core {
     }
 
     fn start_with(setup: &Setup, fault: Option<&str>) -> Option<Self> {
-        if std::env::consts::OS != "linux" {
-            return None;
-        }
         let scratch = tempfile::tempdir().unwrap();
         let base = scratch.path().canonicalize().unwrap();
         let home = base.join("home");
