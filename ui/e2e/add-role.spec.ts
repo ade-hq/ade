@@ -2268,7 +2268,7 @@ test("ADE-925 Worker form frames @webkit", async ({ context }, info) => {
   ]) {
     const page = await context.newPage();
     await page.setViewportSize(viewport);
-    await openProject(page, "ru");
+    await openProject(page, "ru", { singleOverview: "hand" });
     await page.getByRole("tab", { name: "Агенты", exact: true }).click();
     const panel = page.getByRole("tabpanel", { name: "Агенты", exact: true });
     await panel
