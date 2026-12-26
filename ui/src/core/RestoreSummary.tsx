@@ -23,7 +23,12 @@ export function countRestores(
   };
   for (const { state } of entries) {
     counts[
-      state === "removed" || state === "unavailable" ? "skipped" : state
+      state === "removed" ||
+      state === "unavailable" ||
+      state === "paid_key" ||
+      state === "sign_in_unknown"
+        ? "skipped"
+        : state
     ]++;
   }
   return counts;
@@ -52,6 +57,10 @@ function outcome(entry: Session_RestoreEntry): string {
       );
     case "started_new":
       return text.startedNew(clientNames[entry.client]);
+    case "paid_key":
+      return text.paidKey;
+    case "sign_in_unknown":
+      return text.signInUnknown(clientNames[entry.client]);
     case "removed":
       return text.removed;
     case "unavailable":

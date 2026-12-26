@@ -85,6 +85,19 @@ fn state(entry: &RestoreEntry, language: Language) -> (usize, String) {
                 ),
             )
         }
+        RestoreOutcome::PaidKey => (
+            4,
+            "not started: the account is now signed in with a paid key, and work on it can cost money".into(),
+            "не запущен: в аккаунт теперь вошли с платным ключом, работа на нём может стоить денег".into(),
+        ),
+        RestoreOutcome::SignInUnknown => {
+            let client = client_name(entry.client);
+            (
+                4,
+                format!("not started: {client} did not say who is signed in to the account"),
+                format!("не запущен: {client} не ответил, кто вошёл в аккаунт"),
+            )
+        }
         RestoreOutcome::Removed => (
             4,
             "role or project removed".into(),

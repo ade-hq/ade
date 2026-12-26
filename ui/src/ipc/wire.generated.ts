@@ -4319,6 +4319,8 @@ export type Session_RestoreEntry = {
     | "interrupted"
     | "waiting_limit"
     | "started_new"
+    | "paid_key"
+    | "sign_in_unknown"
     | "removed"
     | "unavailable";
   resets_at?: Common_Timestamp | null;

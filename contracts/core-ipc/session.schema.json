@@ -156,6 +156,8 @@
             "interrupted",
             "waiting_limit",
             "started_new",
+            "paid_key",
+            "sign_in_unknown",
             "removed",
             "unavailable"
           ]

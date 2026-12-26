@@ -8,7 +8,7 @@ use tokio::sync::{OwnedMutexGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard};
 use crate::{
     events::ConnectionId,
     ipc::{Receipt, error, internal, object},
-    pty::window_close::{active_limit, capture},
+    pty::window_close::{active_limit, capture, kept_by_the_payers},
     store::{
         Change, Completion, OperationProgress, Store, StoreError,
         window_close::{RestoreRole, StopState},
@@ -315,6 +315,14 @@ impl Service {
         };
         let mut summary = Vec::new();
         if cancel || list.committed {
+            // After a close that the person took back nobody is asked: the agents ran a moment ago.
+            // A question that fails keeps every agent that it was for.
+            let kept = &if cancel {
+                vec![None; list.roles.len()]
+            } else {
+                kept_by_the_payers(self, store, &list.roles)
+                    .unwrap_or_else(|_| vec![Some(RestoreOutcome::Unavailable); list.roles.len()])
+            };
             let mut projects: Vec<Vec<(usize, &RestoreRole)>> = Vec::new();
             for role in list.roles.iter().enumerate() {
                 match projects
@@ -336,7 +344,9 @@ impl Service {
                             let _entered = runtime.enter();
                             let mut restored = Vec::new();
                             for (place, entry) in roles {
-                                if let Some(line) = self.restore_from_close(store, entry, cancel)? {
+                                let kept = kept[*place].clone();
+                                let line = self.restore_from_close(store, entry, cancel, kept)?;
+                                if let Some(line) = line {
                                     restored.push((*place, line));
                                 }
                             }
@@ -379,6 +389,7 @@ impl Service {
         store: &std::sync::Arc<std::sync::Mutex<Store>>,
         entry: &RestoreRole,
         cancel: bool,
+        kept: Option<RestoreOutcome>,
     ) -> std::result::Result<Option<RestoreEntry>, StoreError> {
         // The task queue owns the next launch for a returned generation.
         if store
@@ -417,7 +428,7 @@ impl Service {
         let outcome = if left_running {
             RestoreOutcome::Interrupted
         } else {
-            match self.pty.restore_role_from_close(self, store, entry) {
+            match self.pty.restore_role_from_close(self, store, entry, kept) {
                 Ok(Some(outcome)) => outcome,
                 Ok(None) => return Ok(None),
                 Err(_) => RestoreOutcome::Unavailable,
