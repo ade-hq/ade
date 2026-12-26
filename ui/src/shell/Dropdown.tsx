@@ -209,11 +209,26 @@ export function Dropdown<T extends string>(props: {
       menuHigh *
         parseFloat(getComputedStyle(document.documentElement).fontSize),
     );
-    // A short list can use the usual space below after bringing its field up.
-    if (needed <= roomBelow && needed > below - 12) {
-      button.scrollIntoView({ block: "center", inline: "nearest" });
-      box = button.getBoundingClientRect();
-      below = window.innerHeight - box.bottom;
+    const missing = Math.ceil(needed - (below - 12));
+    // Move a short list's field only if it can stay visible and gain all the room.
+    if (
+      needed <= roomBelow &&
+      missing > 0 &&
+      box.top - ceiling(box) >= missing
+    ) {
+      for (let node = button.parentElement; node; node = node.parentElement) {
+        if (
+          node !== document.scrollingElement &&
+          !/auto|scroll/.test(getComputedStyle(node).overflowY)
+        )
+          continue;
+        if (node.scrollHeight - node.clientHeight - node.scrollTop < missing)
+          continue;
+        node.scrollBy({ top: missing, behavior: "instant" });
+        box = button.getBoundingClientRect();
+        below = window.innerHeight - box.bottom;
+        break;
+      }
     }
     return needed > below - 12 && box.top - ceiling(box) - 8 > below - 12;
   };
