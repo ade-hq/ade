@@ -33,6 +33,13 @@ impl Hung {
                         .environment()
                         .get(OsStr::new("CLAUDE_CONFIG_DIR"))
                         .map(PathBuf::from);
+                    // One account's client can hang here too, where a case says so.
+                    let hangs = home
+                        .as_ref()
+                        .is_some_and(|home| home.join("hangs").exists());
+                    if hangs && !state.lets_go(&ctx) {
+                        return;
+                    }
                     let status = json!({"authMethod": "claude.ai", "configDirectory": home});
                     ctx.write_out(status.to_string().as_bytes()).unwrap();
                     return;
@@ -499,5 +506,45 @@ async fn a_reopened_window_starts_no_key_that_only_the_client_knows() {
             assert_eq!(one["state"], state, "{summary}");
         }
         assert_eq!(questions, 1, "{method}");
+    }
+}
+
+/// Event: adehq opens again with an agent on each of two accounts, and the client of the first one
+/// hangs when it is asked who is signed in. The other agent comes back meanwhile, and the first one
+/// once its own client has answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_that_hangs_keeps_only_its_own_agents_from_coming_back() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let hung = Hung::claude(&mut core);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    // The settings of an organisation: adehq never asks there for the limits.
+    for account in [&pair.first, &pair.second] {
+        fs::write(account.home.join("remote-settings.json"), "{}").unwrap();
+    }
+    let waits = rests(&core, &mut owner, &pair.project, &pair.first, "waits").await;
+    let free = rests(&core, &mut owner, &pair.project, &pair.second, "free").await;
+    assert_stopped(&close(&mut owner).await, &[&waits, &free]);
+    fs::write(pair.first.home.join("hangs"), "").unwrap();
+    hung.holds.store(true, Ordering::Release);
+
+    core.restart();
+    let first = core.launches.recv_timeout(BOUND).expect("a launch");
+    let cut_off = hung.cut_off.load(Ordering::Acquire);
+    eprintln!("ran: one hanging client of two, cut off before the first start: {cut_off}");
+    assert!(!cut_off, "the start waited for the other account");
+    assert_resume(&first, &pair.second, &free.launch);
+    wait("the client that hangs", || {
+        hung.asked.load(Ordering::Acquire).then_some(())
+    })
+    .await;
+    assert_no_launch(&core);
+
+    hung.holds.store(false, Ordering::Release);
+    assert_back_once(&core, &waits, &pair.first);
+    let mut owner = core.owner().await;
+    let summary = summary(&mut owner).await;
+    for one in summary.as_array().unwrap() {
+        assert_eq!(one["state"], "continued", "{summary}");
     }
 }
