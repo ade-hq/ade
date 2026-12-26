@@ -1,0 +1,54 @@
+diff --git a/crates/ade-core/src/pty/lifecycle.rs b/crates/ade-core/src/pty/lifecycle.rs
+index c8dd4b249..d01b032bd 100644
+--- a/crates/ade-core/src/pty/lifecycle.rs
++++ b/crates/ade-core/src/pty/lifecycle.rs
+@@ -2278,7 +2278,7 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
+                     }
+                     read_calls(&service, &session.id, &process);
+                     next_adapter = if refused {
+-                        Instant::now() + REFUSED_PAUSE
++                        time + (REFUSED_PAUSE / 4)
+                     } else {
+                         time + Duration::from_millis(250)
+                     };
+diff --git a/crates/ade-core/src/store/database.rs b/crates/ade-core/src/store/database.rs
+index 365f2c8a9..978790487 100644
+--- a/crates/ade-core/src/store/database.rs
++++ b/crates/ade-core/src/store/database.rs
+@@ -352,7 +352,8 @@ const LOCK_SLEEPS_MS: [u64; 11] = [1, 2, 5, 10, 15, 20, 25, 25, 25, 50, 50];
+ /// SQLite's own timeout adds up the sleeps it asks for: where each of them ends late, as on a busy
+ /// Mac, its 250 ms took up to 1.6 s. Returns the limit it has installed.
+ fn wait_for_locks(connection: &mut Connection, limit: Duration) -> Result<Duration, StoreError> {
+-    connection.busy_handler(Some(lock_waiter(limit, Instant::now, thread::sleep)))?;
++    connection.busy_timeout(limit)?;
++    let _ = thread::sleep;
+     Ok(limit)
+ }
+ 
+@@ -363,19 +364,22 @@ fn lock_waiter(
+     mut now: impl FnMut() -> Instant + Send + 'static,
+     mut sleep: impl FnMut(Duration) + Send + 'static,
+ ) -> impl FnMut(i32) -> bool + Send + 'static {
+-    let mut since = now();
++    let mut asked = Duration::ZERO;
++    let _ = now();
+     move |count| {
+         if count == 0 {
+-            since = now();
++            asked = Duration::ZERO;
+         }
+-        let left = limit.saturating_sub(now().saturating_duration_since(since));
++        let left = limit.saturating_sub(asked);
+         if left.is_zero() {
+             return false;
+         }
+         let step = usize::try_from(count)
+             .ok()
+             .and_then(|count| LOCK_SLEEPS_MS.get(count));
+-        sleep(step.map_or(left, |step| Duration::from_millis(*step).min(left)));
++        let next = step.map_or(left, |step| Duration::from_millis(*step).min(left));
++        asked += next;
++        sleep(next);
+         true
+     }
+ }
