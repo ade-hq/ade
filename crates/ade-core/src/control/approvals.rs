@@ -363,9 +363,9 @@ impl Approvals {
                     .filter(|role| role.removed_at.is_none())
                     .ok_or_else(|| Fault::CapabilityRevoked.into_error())?;
                 ControlRequester::Role {
+                    title: role.shown_title().into(),
                     role_id: role.id,
                     key: role.key,
-                    title: role.shown_title().into(),
                 }
             }
             ControlReceiptRequester::Session { name, .. } => ControlRequester::Cli {

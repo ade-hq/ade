@@ -86,9 +86,8 @@ fn the_numbered_legacy_label_and_the_english_title_route_to_distinct_roles() {
             );
         }
     }
-    assert!(
-        match_role(&roles, "Reviewer", str::to_owned)
-            .unwrap()
-            .is_none()
-    );
+    assert!(matches!(
+        match_role(&roles, "Reviewer", str::to_owned),
+        Ok(None)
+    ));
 }
