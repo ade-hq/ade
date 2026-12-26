@@ -1065,10 +1065,12 @@ export function CoreRoster(props: {
       return target && goalRow(target) ? target : undefined;
     },
     (target) => {
-      const goes = target && untrack(() => goalRow(target));
-      if (!goes) return;
-      const selector = openerOf(goes);
+      if (!target) return;
       const frame = requestAnimationFrame(() => {
+        // Looked up only now: its first tab can have taken the start's place.
+        const goes = goalRow(target);
+        if (!goes) return;
+        const selector = openerOf(goes);
         const row = list()?.querySelector<HTMLElement>(selector);
         if (!row) return;
         row.scrollIntoView({ block: "nearest" });
