@@ -846,9 +846,22 @@ fn looks_again(core: &Core) {
 fn waiting(core: &Core) -> (u32, Option<String>, Option<i64>) {
     let open = "SELECT attempts, wait_reason, wait_due_at FROM recovery_episodes
                 WHERE closed_at IS NULL AND state = 'waiting'";
-    core.db()
-        .query_row(open, [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-        .unwrap()
+    let found = core
+        .db()
+        .query_row(open, [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)));
+    if found.is_err() {
+        let episodes = "SELECT ifnull(group_concat(json_object('state', state, 'reason', reason,
+                          'wait', wait_reason, 'attempts', attempts, 'cause', cause,
+                          'opened', opened_at, 'closed', closed_at, 'due', due_at), ' '), 'none')
+                        FROM recovery_episodes";
+        let history = "SELECT ifnull(group_concat(kind || ':' || ifnull(reason, '-') || '@' || at,
+                         ' '), 'none') FROM recovery_history";
+        for sql in [episodes, history] {
+            let all: String = core.db().query_row(sql, [], |row| row.get(0)).unwrap();
+            eprintln!("PROBE no waiting row at {}: {all}", now());
+        }
+    }
+    found.unwrap()
 }
 
 /// The starts that the recovery has written off.
