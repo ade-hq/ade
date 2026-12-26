@@ -3091,10 +3091,13 @@ async fn codex_launch_confirms_on_counted_usage_but_a_resume_cannot_use_old_toke
 
     append_usage("response-zero", 0);
     let response = owner
-        .req("terminal.wait", json!({
-            "watch": [{"terminal_id":terminal["id"], "generation":terminal["generation"]}],
-            "until": ["brief_running"], "wait_ms": 1000,
-        }))
+        .req(
+            "terminal.wait",
+            json!({
+                "watch": [{"terminal_id":terminal["id"], "generation":terminal["generation"]}],
+                "until": ["brief_running"], "wait_ms": 1000,
+            }),
+        )
         .await;
     let outcome = ok(&response);
     assert_eq!(outcome["met"], json!([]));
@@ -3118,26 +3121,37 @@ async fn codex_launch_confirms_on_its_own_turn_start_before_the_first_answer() {
     let terminal = &started["terminal"];
     let first = launches.recv_timeout(BOUND).unwrap();
     write_codex_rollout(&account, &first);
-    append_launch_record(&account, &first, json!({
-        "timestamp": "2026-01-01T00:00:00.000Z", "type":"event_msg",
-        "payload":{"type":"task_started","turn_id":"older"},
-    }));
+    append_launch_record(
+        &account,
+        &first,
+        json!({
+            "timestamp": "2026-01-01T00:00:00.000Z", "type":"event_msg",
+            "payload":{"type":"task_started","turn_id":"older"},
+        }),
+    );
     prove_codex(&core, terminal, &first, false).await;
 
     let response = owner
-        .req("terminal.wait", json!({
-            "watch": [{"terminal_id":terminal["id"], "generation":terminal["generation"]}],
-            "until": ["brief_running"], "wait_ms": 1000,
-        }))
+        .req(
+            "terminal.wait",
+            json!({
+                "watch": [{"terminal_id":terminal["id"], "generation":terminal["generation"]}],
+                "until": ["brief_running"], "wait_ms": 1000,
+            }),
+        )
         .await;
     let outcome = ok(&response);
     assert_eq!(outcome["met"], json!([]));
     assert_eq!(outcome["tabs"][0]["launch"]["reason"], "no_source");
 
-    append_launch_record(&account, &first, json!({
-        "timestamp": timestamp(now()),
-        "type":"event_msg", "payload":{"type":"task_started","turn_id":"first"},
-    }));
+    append_launch_record(
+        &account,
+        &first,
+        json!({
+            "timestamp": timestamp(now()),
+            "type":"event_msg", "payload":{"type":"task_started","turn_id":"first"},
+        }),
+    );
     let launch = wait_for_launch_evidence(&mut owner, terminal).await;
     assert_eq!(launch["evidence"], "turn_start");
 }
@@ -3153,10 +3167,15 @@ fn append_launch_record(account: &Account, launch: &Launch, record: Value) {
 }
 
 async fn wait_for_launch_evidence(owner: &mut Client, terminal: &Value) -> Value {
-    let response = owner.req("terminal.wait", json!({
-        "watch": [{"terminal_id":terminal["id"], "generation":terminal["generation"]}],
-        "until": ["brief_running"], "wait_ms": 4000,
-    })).await;
+    let response = owner
+        .req(
+            "terminal.wait",
+            json!({
+                "watch": [{"terminal_id":terminal["id"], "generation":terminal["generation"]}],
+                "until": ["brief_running"], "wait_ms": 4000,
+            }),
+        )
+        .await;
     let outcome = ok(&response);
     assert_eq!(outcome["met"][0]["condition"], "brief_running", "{outcome}");
     outcome["tabs"][0]["launch"].clone()
