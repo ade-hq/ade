@@ -1,0 +1,124 @@
+name: probe ADE-967 stand
+on:
+  push:
+    branches: ["DXVSI/probe-ade-967-stand-f"]
+permissions:
+  contents: read
+jobs:
+  stand:
+    name: Claude Code ${{ matrix.version }} on ${{ matrix.os }}
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, version: "2.1.358", path: linux-x64/claude, older: ae700e8ead0ca546017716bb07d708b13647de63e0cb9218eed14f3ec59139d6, sha256: b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5 }
+          - { os: macos-15, version: "2.1.358", path: darwin-arm64/claude, older: 5aa4a299fe6fc9d03003c1e98684b2f27ccb9ebf0f29fd0467e98eacd5ab737c, sha256: 82c0947e258f28cc8531d6d37fb367f06f2731c9bc06368a54038250c34b8d89 }
+          - { os: windows-2025, version: "2.1.358", path: win32-x64/claude.exe, older: 80e6fb7edc7adc550fb0845e47e0b260ab1b94bd7a32c12e501966723a0da6e2, sha256: 3aa9da6362ba934b2fd096415918aab8281aa8c9d0fd03341477de9fbfaf5454 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: The official build, by its published hash
+        run: |
+          mkdir work
+          name=$(basename "${{ matrix.path }}")
+          curl --fail --location --silent --show-error --retry 3 --proto '=https' \
+            "https://downloads.claude.ai/claude-code-releases/${{ matrix.version }}/${{ matrix.path }}" -o "work/$name"
+          have=$( (sha256sum "work/$name" 2>/dev/null || shasum -a 256 "work/$name") | cut -d' ' -f1 | tr -d '\\')
+          [ "$have" = "${{ matrix.sha256 }}" ] || { echo "another file: $have"; exit 1; }
+          chmod 755 "work/$name"
+          mkdir work/older
+          curl --fail --location --silent --show-error --retry 3 --proto '=https' \
+            "https://downloads.claude.ai/claude-code-releases/2.1.345/${{ matrix.path }}" -o "work/older/$name"
+          have=$( (sha256sum "work/older/$name" 2>/dev/null || shasum -a 256 "work/older/$name") | cut -d' ' -f1 | tr -d '\\')
+          [ "$have" = "${{ matrix.older }}" ] || { echo "another file: $have"; exit 1; }
+          chmod 755 "work/older/$name"
+          echo "OLDER=$PWD/work/older/$name" >> "$GITHUB_ENV"
+          echo "CLAUDE=$PWD/work/$name" >> "$GITHUB_ENV"
+      - name: A certificate for this machine alone
+        run: |
+          cd work
+          cat > authority.cnf <<'EOC'
+          [req]
+          prompt = no
+          distinguished_name = name
+          x509_extensions = authority
+          [name]
+          CN = stand-in of one CI run
+          [authority]
+          basicConstraints = critical, CA:TRUE, pathlen:0
+          keyUsage = critical, keyCertSign
+          subjectKeyIdentifier = hash
+          nameConstraints = critical, permitted;DNS:api.anthropic.com, permitted;DNS:platform.claude.com
+          EOC
+          cat > server.cnf <<'EOC'
+          [req]
+          prompt = no
+          distinguished_name = name
+          [name]
+          CN = api.anthropic.com
+          [server]
+          basicConstraints = critical, CA:FALSE
+          keyUsage = critical, digitalSignature
+          extendedKeyUsage = serverAuth
+          subjectAltName = DNS:api.anthropic.com, DNS:platform.claude.com
+          EOC
+          openssl ecparam -name prime256v1 -genkey -noout -out authority.key
+          openssl ecparam -name prime256v1 -genkey -noout -out server.key
+          openssl req -x509 -new -key authority.key -days 2 -config authority.cnf -out authority.crt
+          openssl req -new -key server.key -config server.cnf -out server.csr
+          openssl x509 -req -in server.csr -CA authority.crt -CAkey authority.key -CAcreateserial -days 2 \
+            -extfile server.cnf -extensions server -out server.crt
+          rm authority.key
+          # The vendor's hosts lead to this machine, so nothing made up here leaves it.
+          names='api.anthropic.com claude.ai claude.com platform.claude.com console.anthropic.com mcp-proxy.anthropic.com downloads.claude.ai statsig.anthropic.com'
+          case "$RUNNER_OS" in
+            Linux)
+              sudo install -m 644 authority.crt /usr/local/share/ca-certificates/stand-in.crt
+              sudo update-ca-certificates
+              echo "127.0.0.1 $names" | sudo tee -a /etc/hosts
+              sudo sysctl -w net.ipv4.ip_unprivileged_port_start=0 ;;
+            macOS)
+              sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain authority.crt
+              echo "127.0.0.1 $names" | sudo tee -a /etc/hosts
+              sudo dscacheutil -flushcache ;;
+            Windows)
+              powershell -NoProfile -Command "Import-Certificate -FilePath authority.crt -CertStoreLocation Cert:\\LocalMachine\\Root"
+              for name in $names; do printf '127.0.0.1 %s\r\n' "$name" >> /c/Windows/System32/drivers/etc/hosts; done
+              ipconfig //flushdns ;;
+          esac
+      - name: The scenes
+        timeout-minutes: 20
+        run: |
+          export NODE_EXTRA_CA_CERTS="$PWD/work/authority.crt"
+          node measure.mjs "$CLAUDE" "$PWD/work" serve "$OLDER" | tee scenes.log
+          grep -c '^MEASURED' scenes.log
+      - name: The scenes under an organisation's settings
+        if: ${{ !cancelled() }}
+        timeout-minutes: 12
+        run: |
+          export NODE_EXTRA_CA_CERTS="$PWD/work/authority.crt"
+          case "$RUNNER_OS" in
+            Linux) place=/etc/claude-code; root=sudo ;;
+            macOS) place='/Library/Application Support/ClaudeCode'; root=sudo ;;
+            Windows) place='/c/Program Files/ClaudeCode'; root= ;;
+          esac
+          $root mkdir -p "$place"
+          hook() { printf '"%s":[{"hooks":[{"type":"command","command":"echo %s >> \\"$STAND_CALLS\\""}]}]' "$1" "$1"; }
+          hooks="\"hooks\":{$(hook Setup),$(hook SessionStart),$(hook SessionEnd),$(hook ConfigChange)}"
+          for more in '' ',"apiKeyHelper":"echo helper >> \"$STAND_CALLS\"; echo made-up-key"'; do
+            printf '{%s%s}' "$hooks" "$more" > managed.json
+            jq -e . managed.json
+            $root cp managed.json "$place/managed-settings.json"
+            LANES=2 node measure.mjs "$CLAUDE" "$PWD/work" managed "$OLDER"
+          done
