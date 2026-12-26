@@ -962,17 +962,14 @@ export function CoreRoster(props: {
   );
   const rows = press.hold(() => ({ top: tree().top, branches: branches() }));
   /** Something about an agent waits for somebody, or it is down with its work open. */
-  const needsAttention = (row: TreeRow) => {
-    const { terminal, roleId, control: own } = row;
-    // The mark of a letter is there exactly when it is the person's to see to
-    // (`ownerTerminalMail`, `ownerStandingMail`).
-    if ((terminal ?? row.waiting)?.unread_mail) return true;
+  const needsAttention = ({ terminal, roleId, control: own }: TreeRow) => {
     if (!terminal) return false;
     const recovery = control()?.recovery(roleId);
     const task = props.taskOf?.(roleId);
     return (
       rosterTone(terminal, recovery) === "danger" ||
       comesBack(terminal, recovery)?.kind === "held" ||
+      // Also of a letter, exactly while its mark is there (`ownerTerminalMail`).
       Boolean(terminal.waits) ||
       terminal.agent?.state === "waiting_approval" ||
       terminal.agent?.state === "at_limit" ||
