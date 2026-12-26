@@ -13,6 +13,8 @@ enum Now {
     Key,
     /// The project's own settings carry one, of which the client says nothing.
     ProjectKey,
+    /// The client names the token of a subscription.
+    Token,
     /// The client gives no answer.
     Silent,
 }
@@ -38,6 +40,7 @@ impl Case {
             Now::Silent if account.client == AccountClient::Codex => None,
             Now::Silent => Some("silent"),
             Now::Key => Some(keys[0]),
+            Now::Token => Some("oauth_token"),
             Now::Plan | Now::ProjectKey => Some(by_plan),
         };
         if now_stands == Now::Key && account.client == AccountClient::Codex {
@@ -137,6 +140,59 @@ async fn a_reading_with_room_resumes_no_session_for_an_agent_where_a_key_pays_by
             }
         }
     }
+}
+
+/// Event: the person has given the account the token of their subscription since. The agent's own
+/// session goes on there as before, and no agent is brought to such an account: adehq cannot tell
+/// whose subscription the token is of (accounts.md 1.4).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_token_carries_the_agents_own_session_on_and_brings_no_agent_there() {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        // Nobody is asked there.
+        return;
+    }
+    let client = AccountClient::ClaudeCode;
+    // The token stands in the account's settings, where a person puts it, or only the client tells.
+    for in_settings in [true, false] {
+        let (case, mut lead, role) = Case::with_an_agent(client).await;
+        case.since_the_reading(&case.own, Now::Token);
+        if in_settings {
+            let settings = json!({"env": {"CLAUDE_CODE_OAUTH_TOKEN": "fixture"}});
+            fs::write(case.own.home.join("settings.json"), settings.to_string()).unwrap();
+        }
+        let press = json!({"session": "resume"});
+        let answer = role.relaunch(&mut lead, 1, press).await;
+        println!("its own session, in the settings {in_settings}: {answer}");
+        assert_account(ok(&answer), &case.own);
+        assert_eq!(case.launched().session, role.launch.session);
+    }
+
+    // At the limit of its own account the plan has the other one, with room.
+    let mut case = Case::new(client).await;
+    let role = case.working().await;
+    let both = [(&case.own, None), (&case.other, None)];
+    plan(&case.core, &case.project, &both, &[], true);
+    case.since_the_reading(&case.other, Now::Token);
+    case.own.reading(&case.core, 100, now() + HOUR);
+    check_gates(&case.core, &case.project);
+    let other = json!(case.other.id);
+    let left_out = wait("the reason why nothing moved", || {
+        let blocks = "SELECT skipped FROM account_move_blocks ORDER BY rowid DESC LIMIT 1";
+        let skipped = (case.core.db())
+            .query_row(blocks, [], |row| row.get::<_, String>(0))
+            .ok()?;
+        let skipped: Value = serde_json::from_str(&skipped).unwrap();
+        let found = skipped
+            .as_array()?
+            .iter()
+            .find(|one| one["account_id"] == other);
+        found.cloned()
+    })
+    .await;
+    println!("the other account: {left_out}");
+    assert_eq!(left_out["reason"], "billing_route_unknown", "{left_out}");
+    case.nobody_launched();
+    assert!(terminal_generation(&case.core, role.terminal(), 2).is_none());
 }
 
 /// Event: a lead starts a new worker, or a new session of the one that it has.

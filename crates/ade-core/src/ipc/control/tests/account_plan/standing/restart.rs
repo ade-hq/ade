@@ -1285,6 +1285,29 @@ async fn a_reading_with_room_restarts_no_agent_where_a_key_pays_by_now() {
     }
 }
 
+/// Event: the same with the token of the person's own subscription. It pays for the agent that is
+/// there as before, so the reset sends that agent on (docs/contracts/accounts.md 1.4).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reset_sends_an_agent_on_where_a_token_of_a_subscription_pays() {
+    if !has_a_probe() {
+        return;
+    }
+    for in_settings in [true, false] {
+        let (core, vendor, mut owner, pair) = fixture().await;
+        let reset = now() - 30 * MINUTE;
+        let role = held_after_its_reset(&core, &mut owner, &pair, reset).await;
+        vendor.says(2, now() + 300 * MINUTE);
+        *vendor.method.lock().unwrap() = Some("oauth_token");
+        if in_settings {
+            let settings = json!({"env": {"CLAUDE_CODE_OAUTH_TOKEN": "fixture"}});
+            fs::write(pair.first.home.join("settings.json"), settings.to_string()).unwrap();
+        }
+        println!("a token, in the settings {in_settings}");
+        write_hold(&store(&core), &pair.first.id, now() - 1);
+        restarted(&core, role, reset).await;
+    }
+}
+
 /// Event: Claude Code has been updated since the reading, and its sign-in has to be renewed. The bare
 /// question of who is signed in can lose it, so the one about the limits goes first
 /// (docs/contracts/accounts.md 1.5, rule 3), and a key that is named after it starts nothing.
