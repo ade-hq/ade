@@ -22,7 +22,9 @@ use super::{
 use crate::{
     store::AccountRecord,
     supervisor::{Service, now, timestamp},
-    wire::accounts::{AccountClient, AccountSignIn, SignInSource, SignInState},
+    wire::accounts::{
+        AccountClient, AccountSignIn, CheckedSettings, SettingsReason, SignInSource, SignInState,
+    },
 };
 
 const ARGS: [&str; 2] = ["mcp", "serve"];
@@ -45,6 +47,31 @@ fn answered(output: &[u8]) -> bool {
 }
 
 impl Service {
+    /// The settings file because of which a check of `row` that ended with `checked` has asked nobody.
+    pub(super) fn settings_in_the_way(
+        &self,
+        row: &AccountRecord,
+        checked: &AccountSignIn,
+    ) -> Option<CheckedSettings> {
+        if row.account.client != AccountClient::ClaudeCode {
+            return None;
+        }
+        let env = self.platform.shells.base_environment(false).ok()?.env;
+        let (file, reason) = match claude_key::settings(row.canonical.as_path(), None, &env) {
+            Settings::Key(method, file) if checked.method.as_deref() == Some(method) => {
+                (file, SettingsReason::NamesKey)
+            }
+            Settings::Unreadable(file) if checked.checked_at == row.account.sign_in.checked_at => {
+                (file, SettingsReason::Unreadable)
+            }
+            _ => return None,
+        };
+        Some(CheckedSettings {
+            path: file.to_string_lossy().into_owned(),
+            reason,
+        })
+    }
+
     /// The sign-in that `claude auth status` reports for the home of `row`, in `cwd` or in the home
     /// itself, asked beside a client that is only introduced. Nothing is stored. No client is ever cut
     /// off, since it can be renewing the sign-in. `None`: one of the two gave no answer in time, or the
@@ -61,8 +88,8 @@ impl Service {
     ) -> Option<AccountSignIn> {
         let env = self.platform.shells.base_environment(false).ok()?.env;
         match claude_key::settings(row.canonical.as_path(), cwd, &env) {
-            Settings::Key(method) => return Some(by_key(method)),
-            Settings::Unreadable => {
+            Settings::Key(method, _) => return Some(by_key(method)),
+            Settings::Unreadable(_) => {
                 self.trace("account.claude_settings_unreadable");
                 return None;
             }

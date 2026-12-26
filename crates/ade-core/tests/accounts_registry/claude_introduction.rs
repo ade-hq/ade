@@ -221,6 +221,17 @@ fn check(fx: &mut Fixture, id: &str) -> Value {
     stored(fx, id)
 }
 
+/// The settings file that such a check names, and why.
+fn in_the_way(fx: &mut Fixture, id: &str) -> Value {
+    ok(fx.read("account.check_sign_in", json!({"account_id": id})))["settings"].clone()
+}
+
+fn names(fx: &Fixture, path: &Path, reason: &str) -> Value {
+    let folder = fx.core.client.paths.canonicalize(path.parent().unwrap());
+    let path = folder.unwrap().as_path().join(path.file_name().unwrap());
+    json!({"path": path, "reason": reason})
+}
+
 /// Event: Claude Code was updated, the sign-in has run out, and the core asks who is signed in.
 #[test]
 fn a_question_who_is_signed_in_never_runs_without_an_introduced_client() {
@@ -450,6 +461,8 @@ fn settings_that_name_a_key_answer_without_a_client() {
         assert_eq!(claude.log(), [""; 0], "{file}: a client was started");
         assert_eq!(sign_in["state"], "signed_in", "{file}");
         assert_eq!(sign_in["method"], method, "{file}");
+        let named = in_the_way(&mut fx, &id);
+        assert_eq!(named, names(&fx, &home.join(file), "names_key"), "{file}");
         match before {
             Some(before) => fs::write(home.join(file), before).unwrap(),
             None => fs::remove_file(home.join(file)).unwrap(),
@@ -483,6 +496,8 @@ fn settings_that_cannot_be_read_leave_the_sign_in_unchecked() {
             println!("{file}, {way}: {:?}, {sign_in}", claude.log());
             assert_eq!(claude.log(), [""; 0], "{file}, {way}: a client was started");
             assert_eq!(sign_in, before, "{file}, {way}");
+            let named = in_the_way(&mut fx, &id);
+            assert_eq!(named, names(&fx, &path, "unreadable"), "{file}, {way}");
         }
         fs::remove_dir(&path).unwrap();
         if let Some(own) = own {
@@ -493,5 +508,6 @@ fn settings_that_cannot_be_read_leave_the_sign_in_unchecked() {
     let after = check(&mut fx, &id);
     assert_eq!(after["state"], "signed_in");
     assert_ne!(after["checked_at"], before["checked_at"]);
+    assert_eq!(in_the_way(&mut fx, &id), Value::Null);
     claude.stands(Introduced::Stays);
 }

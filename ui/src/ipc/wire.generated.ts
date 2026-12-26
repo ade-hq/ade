@@ -3022,6 +3022,10 @@ export type Common_account_check_sign_in_args = {
 
 export type Common_account_check_sign_in_result = {
   account: Common_Account;
+  settings?: {
+    path: string;
+    reason: "unreadable" | "names_key";
+  };
 };
 
 export type Common_account_read_limits_args = {

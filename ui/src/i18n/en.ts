@@ -7363,6 +7363,13 @@ export const en = {
     /** ADE-749: the check came back with the time of the one before. */
     noNewAnswer: (client: string) =>
       `${client} has not given a new answer yet. Check again in a minute.`,
+    /** ADE-967: nobody was asked who is signed in, because of this settings file. */
+    settingsInTheWay: {
+      unreadable: (path: string) =>
+        `Not checked: adehq cannot read the settings file ${path}. Mend or remove it and check again.`,
+      names_key: (path: string) =>
+        `Not checked: the settings file ${path} sets an API key, and that key pays for the work on this account.`,
+    },
     checkClientMissing: (client: string) =>
       `${client} was not found on this computer.`,
     openingSignIn: "Opening the sign-in terminal",
