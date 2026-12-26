@@ -1,31 +1,17 @@
 #!/usr/bin/env bash
-# Probe for the accounts page of ADE-946, on its own branch only.
+# Probe for the read of the plan on Overview, on its own branch only.
 set -uo pipefail
-browser() { bash scripts/browser-e2e.sh --retries=0 --reporter=list "$@"; }
 case $PART in
-rust)
-  bad=0
-  cargo test --locked -p ade-core --features test-loopback,sandbox --no-run || exit 1
-  echo "TESTS OF ade-core COMPILE"
-  cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- account_plan::all_accounts account_plan::draft store:: || bad=1
-  cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings && echo "CLIPPY of ade-core is clean" || bad=1
-  exit "$bad"
-  ;;
-unit) bun run test:ui ;;
-choice) browser --repeat-each=3 ui/e2e/account-choice.spec.ts ;;
-plan) browser ui/e2e/account-plan.spec.ts ;;
-retry) browser ui/e2e/account-plan-retry.spec.ts ;;
-import) browser ui/e2e/import-plan.spec.ts ;;
-others) browser ui/e2e/role-tab.spec.ts ui/e2e/known-at-once.spec.ts ui/e2e/who-chose.spec.ts ui/e2e/s11-settings.spec.ts ;;
-usage-*) browser --fully-parallel --shard="${PART#usage-}/3" ui/e2e/usage.spec.ts ;;
-edited) browser --repeat-each=6 --grep "An edited share keeps" ui/e2e/account-plan.spec.ts ;;
-frames) browser --workers=2 --grep "frames946" ui/e2e/account-choice-frames.spec.ts ;;
-red)
-  # The case on the row as it was before.
-  git checkout -q 75d7171c2b4c35b76b49cfe1d4074826a6866ab1 -- ui/src/accounts/AccountChoiceRow.tsx && bun run build || exit 1
-  browser --repeat-each=3 --grep "limit of five hours is named in words" ui/e2e/account-choice.spec.ts > red.log 2>&1
-  cat red.log
-  if grep -qE "^ +3 failed" red.log; then echo "HALF red: $(grep -oE "account-choice.spec.ts:[0-9]+:[0-9]+$" red.log | sort | uniq -c | tr '\n' ' ')"; else echo "HALF NOT RED"; exit 1; fi
-  ;;
-row) browser --repeat-each=4 --workers=2 --grep "row946" ui/e2e/account-plan-row.spec.ts ;;
+page) ;;
+g77) at=04f5c0a8c71306a597dff00d8f1848d269669aba ;;
+main) at=7d3466f6343ac44b7504b7973346231c6ac5bb36 ;;
 esac
+if [[ -n ${at:-} ]]; then
+  git fetch -q --depth=1 origin "$at" && git rm -rq ui contracts && git checkout -q "$at" -- ui contracts package.json bun.lock || exit 1
+  bun install --frozen-lockfile && bun run build || exit 1
+fi
+bash scripts/browser-e2e.sh --retries=0 --reporter=list --project=chromium --repeat-each=10 --grep "open stopped rows read only one project plan" ui/e2e/roster-start.spec.ts > run.log 2>&1
+status=$?
+cat run.log
+echo "HALF $PART: exit $status; $(grep -E '^ +[0-9]+ (failed|passed)' run.log | tr '\n' ' '); $(grep -oE 'roster-start.spec.ts:[0-9]+:[0-9]+$' run.log | sort | uniq -c | tr '\n' ' ')"
+exit 0
