@@ -904,7 +904,7 @@ pub(super) fn preview_launch(
             "retry_at": details.and_then(until_of),
         })
     });
-    let (mut overloaded, mut slowed) = (None, None);
+    let (mut overloaded, mut slowed, mut skipped) = (None, None, Vec::new());
     let (next, reason, retry_at) = match press.by_plan(service, db, true) {
         Ok(route) => {
             // Only a model that the person named starts anyway, and then they have to know.
@@ -932,6 +932,7 @@ pub(super) fn preview_launch(
         }
         Err(cause) if cause.code == ErrorCode::NoAccount || stands_in_the_way(&cause) => {
             slowed = cause.details.get(SLOWED_FROM).cloned();
+            skipped = passed_over(&cause);
             (None, Some(reason_of(&cause)), until_of(&cause.details))
         }
         Err(cause) => return Err(cause),
@@ -950,7 +951,7 @@ pub(super) fn preview_launch(
         None => (reason, retry_at),
     };
     let mut answer = crate::ipc::object(json!({
-        "outcome": null, "active": null, "limits": [], "skipped": [],
+        "outcome": null, "active": null, "limits": [], "skipped": skipped,
         "next": next, "reason": reason, "retry_at": retry_at,
         "auto_move": press.plan.plan.auto_move,
         "choice": choice,
@@ -959,19 +960,36 @@ pub(super) fn preview_launch(
     Ok(answer)
 }
 
-/// The reason that stands in the way, for a refusal of the plan the first of its accounts.
-pub(super) fn reason_of(cause: &super::super::Failure) -> String {
-    let first = cause
+/// The accounts that a refusal of the plan weighed, each with the first reason against it.
+fn weighed(cause: &super::super::Failure) -> impl Iterator<Item = (&str, &str)> {
+    cause
         .details
         .get("candidates")
         .and_then(serde_json::Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|item| item["account_id"].is_string())
-        .find_map(|item| {
+        .filter_map(|item| {
             let reasons = item["reasons"].as_array()?;
-            reasons.iter().find(|reason| *reason != EXCLUDED)?.as_str()
-        });
+            let reason = reasons
+                .iter()
+                .find(|reason| *reason != EXCLUDED)?
+                .as_str()?;
+            Some((item["account_id"].as_str()?, reason))
+        })
+}
+
+/// The same for a form: every account once, though it was weighed with several models.
+fn passed_over(cause: &super::super::Failure) -> Vec<serde_json::Value> {
+    let mut seen = BTreeSet::new();
+    weighed(cause)
+        .filter(|(id, _)| seen.insert(*id))
+        .map(|(id, reason)| json!({"account_id": id, "reason": reason}))
+        .collect()
+}
+
+/// The reason that stands in the way, for a refusal of the plan the first of its accounts.
+pub(super) fn reason_of(cause: &super::super::Failure) -> String {
+    let first = weighed(cause).next().map(|(_, reason)| reason);
     first
         .or_else(|| cause.details.get("reason")?.as_str())
         // A refused move target names its reason per account.

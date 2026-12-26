@@ -231,14 +231,24 @@ async fn a_list_stops_an_agent_on_an_account_that_a_person_named_outside_it() {
         account.reading(&core, 20, now() + 3_600_000);
     }
     plan(&core, &project, &[(&listed, None)], &[], false);
-    let (started, launch) = core
-        .launch(&mut owner, &project, &other.id, "other", "worker")
+    let (by_person, launch) = core
+        .launch(&mut owner, &project, &other.id, "first", "worker")
         .await;
-    assert_eq!(person_choice(&core, &started), Some(other.id.clone()));
-    let mut peer = verified_claude(&core, &started["terminal"], &launch, false).await;
-    report_idle(&mut peer, &started["terminal"], &launch).await;
+    assert_eq!(person_choice(&core, &by_person), Some(other.id.clone()));
+    let mut peer = verified_claude(&core, &by_person["terminal"], &launch, false).await;
+    report_idle(&mut peer, &by_person["terminal"], &launch).await;
+    let (_, process) = core
+        .launch(&mut owner, &project, &listed.id, "pm", "pm")
+        .await;
+    let (mut pm, _) = core.capability(&process).await;
+    let (by_agent, launch) = core
+        .launch(&mut pm, &project, &other.id, "second", "worker")
+        .await;
+    let mut peer = verified_claude(&core, &by_agent["terminal"], &launch, false).await;
+    report_idle(&mut peer, &by_agent["terminal"], &launch).await;
     check_gates(&core, &project);
-    stops(&core, &started).await;
+    stops(&core, &by_person).await;
+    stops(&core, &by_agent).await;
 }
 
 /// Event: the person unticks the account that they once named for an agent.
@@ -290,7 +300,7 @@ async fn all_accounts_are_the_subscriptions_connected_now() {
         assert_eq!(ids(store.project_accounts(&project).unwrap().allowed), read);
         read
     };
-    assert_eq!(listed(), [first.id.clone()]);
+    assert_eq!(listed(), std::slice::from_ref(&first.id));
     let later = unchecked(&core, &mut owner, "later").await;
     assert_eq!(listed(), [first.id.clone(), later.id.clone()]);
 
@@ -423,6 +433,16 @@ async fn an_answer_about_extra_charges_leaves_the_working_agent_where_it_is() {
         assert_eq!(refused["error"]["code"], "no_account", "{refused}");
         role.assert_untouched(&core, 1);
     }
+
+    // The form names the account, so the person can start there or check the charges.
+    let args = json!({"project_id":project, "role_id":role.started["role"]["id"],
+        "session":"new"});
+    let mut window = directory_test_picker(&core).await;
+    let shown = ok(&window.req("account.plan.preview", args).await).clone();
+    assert!(shown["next"].is_null(), "{shown}");
+    assert_eq!(shown["reason"], "metered", "{shown}");
+    let skipped = json!([{"account_id":only.id, "reason":"metered"}]);
+    assert_eq!(shown["skipped"], skipped, "{shown}");
 }
 
 /// Event: Claude Code is signed in with a key where a subscription was connected. Every use of the

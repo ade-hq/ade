@@ -20,7 +20,11 @@ red() {
 }
 store=crates/ade-core/src/store/account_plan.rs
 case $PART in
-library) run --features sandbox --lib -- account_plan:: store:: usage:: pick:: accounts:: wire:: ipc::tests introduction:: ;;
+library) run --features sandbox --lib -- account_plan:: ;;
+stores)
+  run --features sandbox --lib -- store:: usage:: pick:: accounts:: wire:: ipc::tests introduction:: \
+    --skip account_plan::
+  ;;
 files)
   run --features test-loopback,sandbox --no-fail-fast --test project_create --test project_plan \
     --test store_control --test store_creations --test store_database --test store_handovers \
@@ -38,6 +42,11 @@ red)
   done
   run --features sandbox --lib -- new_project::an_unchecked_account_that_cannot
   run --features sandbox --lib -- an_account_named_by_a_person_that_can_charge
+  # The preview that names the accounts, on the code just before it.
+  git checkout -q HEAD -- crates/ade-core/src
+  git checkout -q 81dc7372c -- crates/ade-core/src/pty/lifecycle/managed_plan/route.rs || exit 1
+  run --features sandbox --lib -- all_accounts::an_answer_about_extra
+  red
   failed=0
   ;;
 clippy)
