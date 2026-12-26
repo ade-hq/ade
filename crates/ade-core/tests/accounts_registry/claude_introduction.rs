@@ -238,3 +238,80 @@ fn without_the_introduced_client_nobody_says_who_is_signed_in() {
         claude.stands(Introduced::Stays);
     }
 }
+
+/// Event: settings of an organisation or of the person name a key. The answer is known, and the client
+/// would run the command that prints it, so none is started.
+#[test]
+fn settings_that_name_a_key_answer_without_a_client() {
+    let (mut fx, claude, id) = account();
+    let home = fx.dir("never-asked");
+    for (file, settings, method) in [
+        (
+            "remote-settings.json",
+            json!({"apiKeyHelper": "print a key"}),
+            "api_key_helper",
+        ),
+        (
+            "settings.json",
+            json!({"apiKeyHelper": "print a key"}),
+            "api_key_helper",
+        ),
+        (
+            "settings.json",
+            json!({"env": {"ANTHROPIC_API_KEY": "made-up"}}),
+            "api_key",
+        ),
+    ] {
+        claude.stands(Introduced::Stays);
+        let before = fs::read(home.join(file)).ok();
+        fs::write(home.join(file), settings.to_string()).unwrap();
+        let sign_in = check(&mut fx, &id);
+        println!("{file} {settings}: {:?}, {sign_in}", claude.log());
+        assert_eq!(claude.log(), [""; 0], "{file}: a client was started");
+        assert_eq!(sign_in["state"], "signed_in", "{file}");
+        assert_eq!(sign_in["method"], method, "{file}");
+        match before {
+            Some(before) => fs::write(home.join(file), before).unwrap(),
+            None => fs::remove_file(home.join(file)).unwrap(),
+        }
+    }
+    claude.stands(Introduced::Stays);
+    assert_eq!(check(&mut fx, &id)["method"], "claude.ai");
+    assert_eq!(claude.log(), ["introduced", "status"]);
+    claude.stands(Introduced::Stays);
+}
+
+/// Event: such settings are there and cannot be read. Nobody knows what they name, so no client is
+/// started, and what is stored stays with its time.
+#[test]
+fn settings_that_cannot_be_read_leave_the_sign_in_unchecked() {
+    let (mut fx, claude, id) = account();
+    let home = fx.dir("never-asked");
+    let before = stored(&mut fx, &id);
+    for file in ["remote-settings.json", "settings.json"] {
+        let path = home.join(file);
+        let own = fs::read(&path).ok();
+        for way in ["broken", "a folder"] {
+            claude.stands(Introduced::Stays);
+            if way == "broken" {
+                fs::write(&path, "{\"hooks\": ").unwrap();
+            } else {
+                fs::remove_file(&path).unwrap();
+                fs::create_dir(&path).unwrap();
+            }
+            let sign_in = check(&mut fx, &id);
+            println!("{file}, {way}: {:?}, {sign_in}", claude.log());
+            assert_eq!(claude.log(), [""; 0], "{file}, {way}: a client was started");
+            assert_eq!(sign_in, before, "{file}, {way}");
+        }
+        fs::remove_dir(&path).unwrap();
+        if let Some(own) = own {
+            fs::write(&path, own).unwrap();
+        }
+    }
+    claude.stands(Introduced::Stays);
+    let after = check(&mut fx, &id);
+    assert_eq!(after["state"], "signed_in");
+    assert_ne!(after["checked_at"], before["checked_at"]);
+    claude.stands(Introduced::Stays);
+}
