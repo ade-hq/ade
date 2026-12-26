@@ -22,6 +22,8 @@ Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
   pick history [--task ID] [--role ID] [--after SEQ] [--limit N]
   project run show | clear | set --label TEXT --command COMMAND [--cwd main|worktree]
   role list | show ROLE
+  role start ROLE --as lead [--task KEY --for lead]
+    Ask the owner to make an idle or stopped worker the lead and resume its conversation.
   role start KEY [--as SET] [--title TEXT] (--worktree WORKTREE | --main)
     [--client CLIENT] [--account LABEL_OR_ID] [--model MODEL] [--effort EFFORT] [--sandbox off|worktree]
     [--dialogue] [--brief FILE]

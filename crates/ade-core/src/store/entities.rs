@@ -454,6 +454,9 @@ pub(super) fn apply_changes(
                         to_json(&control.started_by)?, to_optional_json(control.keep.as_ref())?, to_optional_json(role.local.as_ref())?],
                 )?;
             }
+            Change::PromoteRole(id) => {
+                connection.execute("UPDATE roles SET seat = 'lead' WHERE id = ?1", [id])?;
+            }
             Change::LinkRole { terminal, role } => {
                 connection.execute(
                     "UPDATE terminals SET role_id = ?2 WHERE id = ?1",

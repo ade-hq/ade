@@ -7683,6 +7683,12 @@ export const ru: typeof en = {
       cli: "Командная строка",
       session: (name: string) => `Сессия «${name}»`,
       agent: "агента",
+      promotion: {
+        what: (role: string) => `Сделать ${role} лидом?`,
+        explanation: (task?: string) =>
+          "Лид раздаёт задачи исполнителям и проверяет их работу. Разговор продолжится в той же вкладке." +
+          (task ? ` Задача ${task} перейдёт этой роли.` : ""),
+      },
       what: {
         "agent.start": (role: string) => `Запустить «${role}»`,
         "agent.relaunch": (role: string) => `Перезапустить «${role}»`,

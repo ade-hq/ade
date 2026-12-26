@@ -27,6 +27,10 @@ pub(crate) fn single(text: &str) -> Cow<'_, str> {
     english(text, true)
 }
 
+pub(crate) fn lead() -> String {
+    ENGLISH["lead"].join("\n")
+}
+
 fn english(text: &str, single: bool) -> Cow<'_, str> {
     let hash = sha256_hex(text.as_bytes());
     for (kind, hashes) in &*RUSSIAN {

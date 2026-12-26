@@ -420,6 +420,23 @@ async fn a_pm_can_ask_to_turn_the_idle_development_worker_into_the_lead() {
         "project_id":pair.project, "role":{"key":"development","title":"Development"},
         "control":{"set":"lead"}, "task":{"task_id":task,"purpose":"lead"},
     });
+    let mut without_task = args.clone();
+    without_task.as_object_mut().unwrap().remove("task");
+    let denied = pm
+        .mutation("agent.start", without_task, Uuid::now_v7())
+        .await;
+    assert_eq!(denied["error"]["code"], "approval_required", "{denied}");
+    let decision = owner
+        .req(
+            "control.approval.decide",
+            json!({
+                "approval_id":denied["error"]["details"]["approval_id"], "decision":"deny",
+            }),
+        )
+        .await;
+    assert_eq!(ok(&decision)["approval"]["state"], "denied");
+    assert_no_launch(&core);
+
     let op_id = Uuid::now_v7();
     let requested = pm.mutation("agent.start", args.clone(), op_id).await;
     assert_eq!(
@@ -464,8 +481,12 @@ async fn a_pm_can_ask_to_turn_the_idle_development_worker_into_the_lead() {
     let task = owner
         .req("task.get", json!({"task":{"task_id":task}}))
         .await;
-    assert_eq!(
-        ok(&task)["task"]["assignments"].as_array().unwrap().len(),
-        1
-    );
+    let assignments = ok(&task)["task"]["assignments"].as_array().unwrap();
+    assert_eq!(assignments.len(), 2); // The PM's planning assignment and the lead's work.
+    let leads: Vec<_> = assignments
+        .iter()
+        .filter(|row| row["purpose"] == "lead")
+        .collect();
+    assert_eq!(leads.len(), 1);
+    assert_eq!(leads[0]["holder"]["role_id"], worker["role"]["id"]);
 }

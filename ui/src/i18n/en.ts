@@ -7644,6 +7644,12 @@ export const en = {
       cli: "Command line",
       session: (name: string) => `Session “${name}”`,
       agent: "an agent",
+      promotion: {
+        what: (role: string) => `Make ${role} the lead?`,
+        explanation: (task?: string) =>
+          "A lead gives tasks to workers and checks their work. The conversation goes on in the same tab." +
+          (task ? ` Task ${task} goes to this role.` : ""),
+      },
       what: {
         "agent.start": (role: string) => `Start “${role}”`,
         "agent.relaunch": (role: string) => `Restart “${role}”`,

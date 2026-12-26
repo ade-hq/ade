@@ -411,6 +411,16 @@ fn role_in_scope(
     }
 }
 
+pub(crate) fn asks_lead_promotion(principal: &Principal, args: &StartArgs) -> bool {
+    principal.kind == crate::wire::common::PrincipalKind::Role
+        && principal.set == Some(ControlSet::Pm)
+        && args.cwd.is_none()
+        && args
+            .control
+            .as_ref()
+            .is_some_and(|control| control.set == ControlSet::Lead)
+}
+
 pub(crate) fn start_scope(
     store: &Store,
     principal: &Principal,
@@ -448,7 +458,10 @@ pub(crate) fn start_scope(
     {
         return Err(out());
     }
-    if args.cwd.is_none() && matches!(set, ControlSet::Worker | ControlSet::Reviewer) {
+    if args.cwd.is_none()
+        && matches!(set, ControlSet::Worker | ControlSet::Reviewer)
+        && !asks_lead_promotion(principal, args)
+    {
         return Err(error(
             ErrorCode::InvalidArgument,
             "A worker or reviewer needs a working directory",

@@ -52,6 +52,7 @@ struct Key {
 pub(crate) struct Request {
     key: Option<Key>,
     id: Option<String>,
+    promotion: Option<(String, u64)>,
 }
 
 impl Request {
@@ -77,6 +78,14 @@ impl Request {
         self.key
             .as_ref()
             .is_some_and(|key| key.caller == ControlReceiptRequester::Outside)
+    }
+
+    pub(crate) fn for_promotion(&mut self, role: &str, generation: u64) {
+        self.promotion = Some((role.into(), generation));
+    }
+
+    pub(crate) fn promotes_role(&self) -> bool {
+        self.promotion.is_some()
     }
 
     pub(crate) fn cli_write(&self) -> Vec<Reason> {
@@ -110,6 +119,7 @@ impl Request {
                 args_hash,
             }),
             id: id.map(str::to_owned),
+            promotion: None,
         }
     }
 }
@@ -117,6 +127,7 @@ impl Request {
 struct Entry {
     key: Key,
     card: ControlApproval,
+    promotion: Option<(String, u64)>,
     expires: Millis,
     decided: Option<Millis>,
     /// The connections of the commands that were told to wait here. `ade` holds one for its whole
@@ -317,7 +328,10 @@ impl Approvals {
                 subject: entry.card.subject.clone(),
                 reasons: entry.card.reasons.clone(),
             };
-            let changed = approved.changed(&terms);
+            let mut changed = approved.changed(&terms);
+            if entry.promotion != request.promotion {
+                changed.push("role_generation".into());
+            }
             if !changed.is_empty() {
                 transition(service, entry, State::Expired, at);
                 return Err(invalid(id, Invalid::TermsChanged, Some(changed)));
@@ -382,6 +396,7 @@ impl Approvals {
             Entry {
                 key: key.clone(),
                 card,
+                promotion: request.promotion.clone(),
                 expires,
                 decided: None,
                 asked: Vec::new(),

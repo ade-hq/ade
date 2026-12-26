@@ -35,6 +35,7 @@ pub(super) enum Write {
         title: String,
         set: Option<ControlSet>,
         worktree: Option<String>,
+        saved_checkout: bool,
         /// Without one the project's account plan gives it.
         client: Option<AccountClient>,
         launch: Launch,
@@ -106,9 +107,6 @@ impl Write {
                 )?;
                 let key = options.one_name()?;
                 let worktree = options.value("--worktree").map(str::to_owned);
-                if worktree.is_some() == options.has("--main") {
-                    return Err(Failure::usage("Use exactly one of --main and --worktree"));
-                }
                 let client = options
                     .value("--client")
                     .map(|value| {
@@ -130,12 +128,35 @@ impl Write {
                         })
                     })
                     .transpose()?;
+                let saved_checkout =
+                    set == Some(ControlSet::Lead) && worktree.is_none() && !options.has("--main");
+                if !saved_checkout && worktree.is_some() == options.has("--main") {
+                    return Err(Failure::usage("Use exactly one of --main and --worktree"));
+                }
+                if saved_checkout
+                    && [
+                        "--title",
+                        "--client",
+                        "--account",
+                        "--model",
+                        "--effort",
+                        "--sandbox",
+                        "--brief",
+                        "--dialogue",
+                    ]
+                    .iter()
+                    .any(|flag| options.has(flag))
+                {
+                    return Err(Failure::usage(
+                        "Use role start ROLE --as lead with an optional --task KEY --for lead",
+                    ));
+                }
                 let task = options
                     .value("--task")
                     .map(|key| {
                         Ok::<_, Failure>((
                             key.to_owned(),
-                            tasks::Assignment::parse(&options, false)?,
+                            tasks::Assignment::parse(&options, saved_checkout)?,
                         ))
                     })
                     .transpose()?;
@@ -146,7 +167,7 @@ impl Write {
                 {
                     return Err(Failure::usage("Assignment flags require --task"));
                 }
-                if task.is_none() && !options.has("--brief") {
+                if !saved_checkout && task.is_none() && !options.has("--brief") {
                     return Err(Failure::usage(
                         "Role start requires --brief FILE or --brief -",
                     ));
@@ -156,6 +177,7 @@ impl Write {
                     key,
                     set,
                     worktree,
+                    saved_checkout,
                     client,
                     launch: Launch::parse(&options)?,
                     dialogue: options.has("--dialogue"),
@@ -359,19 +381,21 @@ pub(super) async fn execute(
             title,
             set,
             worktree,
+            saved_checkout,
             client: vendor,
             launch,
             dialogue,
             task,
         } => {
-            let cwd = match worktree {
-                Some(name) => {
-                    json!({"kind":"worktree","worktree_id":worktrees::lookup(client, project, name).await?["id"]})
-                }
-                None => json!({"kind":"project"}),
-            };
-            let mut input =
-                json!({"project_id":project,"role":{"key":key,"title":title},"cwd":cwd});
+            let mut input = json!({"project_id":project,"role":{"key":key,"title":title}});
+            if !saved_checkout {
+                input["cwd"] = match worktree {
+                    Some(name) => {
+                        json!({"kind":"worktree","worktree_id":worktrees::lookup(client, project, name).await?["id"]})
+                    }
+                    None => json!({"kind":"project"}),
+                };
+            }
             // The caller chose this client: the plan picks within it (pick.md). An account that
             // the caller names already belongs to its client.
             if let Some(vendor) = vendor {

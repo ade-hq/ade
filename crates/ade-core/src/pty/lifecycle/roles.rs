@@ -7,6 +7,7 @@ mod introduction_tests;
 mod launchers_in_use_tests;
 #[cfg(test)]
 mod lease_tests;
+mod promotion;
 pub(crate) mod recovery;
 pub(crate) mod window_close;
 
@@ -876,6 +877,9 @@ impl Manager {
         args: &StartArgs,
         approval_id: Option<&str>,
     ) -> Result<JsonObject> {
+        if crate::ipc::control::grants::asks_lead_promotion(&receipt.request.principal, args) {
+            return self.promote_role(service, store, receipt, caller, args, approval_id);
+        }
         let named = args.account_id.is_some();
         let choice = Choice::of(&receipt.request.principal, named, args.by_plan);
         self.start_role_choosing(service, store, receipt, caller, args, approval_id, choice)
@@ -1748,6 +1752,18 @@ impl Manager {
         args: &RelaunchArgs,
         approval_id: Option<&str>,
     ) -> Result<JsonObject> {
+        self.relaunch_role_with(service, store, receipt, args, approval_id, None)
+    }
+
+    fn relaunch_role_with(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        receipt: &Receipt,
+        args: &RelaunchArgs,
+        approval_id: Option<&str>,
+        promotion: Option<promotion::Promotion<'_>>,
+    ) -> Result<JsonObject> {
         // recovery.md: an integrated duty's recovery request goes through the
         // recovery admission of the role's open episode, never this relaunch.
         if let Some(revision) = args.recovery_revision {
@@ -1836,7 +1852,7 @@ impl Manager {
             if let Some(result) = receipt.check(&*store)? {
                 return Ok(result);
             }
-            if route::concerns(&store, args)? {
+            if promotion.is_none() && route::concerns(&store, args)? {
                 // The route asks vendors, so what no account changes is refused before it.
                 let (_, row, _) = relaunchable(service, &store, receipt, args, approval_id)?;
                 let session = self.session(&row)?;
@@ -1871,6 +1887,9 @@ impl Manager {
                 return Ok(result);
             }
             let (role, row, binding) = relaunchable(service, &store, receipt, args, approval_id)?;
+            if promotion.is_some() {
+                promotion::check_target(&store, &role, &row, self.session(&row)?.as_ref())?;
+            }
             let resume = if role.local.is_some() {
                 binding
             } else if let Some(binding) = &binding {
@@ -1993,8 +2012,23 @@ impl Manager {
         role.patch_profile(args.profile);
         let session = self.session(&row)?;
         super::moves::refuse_moving(&session)?;
+        let (task_start, task_key) = if let Some(promotion) = &promotion {
+            role.control.as_mut().ok_or_else(internal)?.set = ControlSet::Lead;
+            promotion.prepare_task(service, store, &role, &row)?
+        } else {
+            (None, None)
+        };
         let line = reset.map(|_| continuation::launch_line(RecoveryCause::Reset));
-        let prompt = args.prompt.clone().or(line);
+        let prompt = if promotion.is_some() {
+            let lead = crate::agents::introductions::lead();
+            Some(
+                task_start
+                    .as_ref()
+                    .map_or_else(|| lead.clone(), |task| format!("{lead}\n\n{}", task.prompt)),
+            )
+        } else {
+            args.prompt.clone().or(line)
+        };
         // As on a first start: an agent's authority is checked before the chosen server is asked or
         // its key read.
         if role.local.is_some() && !is_person(&receipt.request.principal) {
@@ -2018,7 +2052,7 @@ impl Manager {
                 .approvals
                 .check(service, &db, &approval.request, terms)?;
         }
-        let mut launch = plan_role(
+        let mut launch = plan_start(
             service,
             role,
             row,
@@ -2035,6 +2069,8 @@ impl Manager {
                 asked: !core,
                 codex_rights: None,
             },
+            None,
+            task_start.as_ref().map(|start| &start.args),
         )?;
         if resume.is_some() {
             launch.task_cause = crate::wire::tasks::TaskEventDataCause::Resume;
@@ -2056,8 +2092,21 @@ impl Manager {
         }
         launch.save_profile = args.profile;
         launch.sandbox_override = args.sandbox;
+        launch.task_start = task_start;
         let mut approval =
             launch.approval_check(receipt, approval_id, args.account_id.clone(), true, prompt);
+        if promotion.is_some() {
+            if launch.account.as_ref().map(|account| &account.account_id)
+                != args.account_id.as_ref()
+            {
+                return Err(not_resumable("account_mismatch"));
+            }
+            launch.saves_account = false;
+            approval
+                .request
+                .for_promotion(&args.role_id, args.expect_generation);
+            approval.prompt = Some(promotion::approval_text(task_key.as_deref()));
+        }
         let receipt = role_receipt(receipt, &launch.row, &launch.role, launch.task.clone());
         let sent = reset.map(|reset| HistoryRow {
             role_id: launch.role.id.clone(),
@@ -2149,6 +2198,14 @@ impl Manager {
                 &session,
                 args.wait_ms.unwrap_or(0),
                 |store| {
+                    if promotion.is_some() {
+                        let current = live_role(store, &args.role_id)?;
+                        let row = role_terminal(store, &current)?;
+                        promotion::check_target(store, &current, &row, &session)?;
+                        if let Some(start) = &launch.task_start {
+                            promotion::recheck_task(store, &launch, start)?;
+                        }
+                    }
                     if core {
                         let process = session.running();
                         position.set(process.map(|one| one.writer.owner_input().position));
@@ -2871,6 +2928,12 @@ impl Manager {
                 ]);
                 if let Some(profile) = new_profile {
                     changes.push(Change::SetRoleProfile(&role.id, profile, row.updated_at));
+                }
+                if approval
+                    .as_ref()
+                    .is_some_and(|approval| approval.request.promotes_role())
+                {
+                    changes.push(Change::PromoteRole(&role.id));
                 }
                 changes.extend(choice.change(&role.id, account.as_ref(), saves_account));
             }
