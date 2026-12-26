@@ -152,7 +152,7 @@ impl Stays {
 }
 
 /// An idle agent on this account that comes back by itself after these stops.
-async fn idle_role(
+pub(super) async fn idle_role(
     core: &Core,
     owner: &mut Client,
     (project, account): (&str, &Account),
@@ -176,7 +176,7 @@ async fn idle_role(
 }
 
 /// The next agent that the core brings back: which one of `roles`, and its new generation.
-async fn comes_back(core: &Core, roles: &[Role]) -> (usize, Role) {
+pub(super) async fn comes_back(core: &Core, roles: &[Role]) -> (usize, Role) {
     let launch = last_launch(core);
     let known = roles.iter().position(|role| {
         let resumed = launch.args.iter().any(|arg| arg == "--resume");
@@ -203,7 +203,7 @@ fn recovery<T: rusqlite::types::FromSql>(core: &Core, role: &Role, field: &str) 
     core.db().query_row(&open, [id], |row| row.get(0)).ok()?
 }
 
-async fn waits_with(core: &Core, role: &Role, reason: &str) {
+pub(super) async fn waits_with(core: &Core, role: &Role, reason: &str) {
     wait("the recovery to wait", || {
         (recovery::<String>(core, role, "wait_reason")? == reason).then_some(())
     })
@@ -230,7 +230,7 @@ fn figures(db: &Connection, account: &Account, reset: i64, ago: i64) {
 }
 
 /// The core stops, `change` is saved, and the core starts again.
-async fn restarts_after(core: &mut Core, change: impl FnOnce(&Connection)) -> Client {
+pub(super) async fn restarts_after(core: &mut Core, change: impl FnOnce(&Connection)) -> Client {
     let saved = core.db().path().unwrap().to_owned();
     stop_core(core);
     change(&Connection::open(saved).unwrap());

@@ -4,6 +4,7 @@ use super::*;
 use crate::ipc::control::tests::account_plan::holds::{hold, lift};
 
 mod asked;
+mod signed_outside;
 
 /// The ways in which an account cannot be asked: an organisation's settings in its folder, on every
 /// system, and Windows itself.
@@ -1059,9 +1060,9 @@ async fn signs_in(core: &Core, account: &Account, method: Option<&str>) {
 }
 
 /// The recovery has judged the agent after the announced time and started nothing: it waits for a
-/// reading or for the client's answer, or it ended at the billing route. Returns what was started
-/// instead.
-async fn judged(core: &Core, account: &Account) -> Option<Launch> {
+/// reading or for the client's answer, or, when the case names a reason, it ended with that one.
+/// Returns what was started instead.
+async fn judged(core: &Core, account: &Account, ends_with: Option<&str>) -> Option<Launch> {
     // A look that changes neither the reason nor the awaited time writes no row. So one more is
     // brought about now, after the announced time, and seen by the due time that it sets.
     let looked = under_lock(core, || {
@@ -1072,13 +1073,15 @@ async fn judged(core: &Core, account: &Account) -> Option<Launch> {
         "recovery_episodes WHERE state = 'waiting' AND due_at > {looked}
          AND wait_reason IN ('reading', 'sign_in_check')"
     );
-    let refused = "recovery_episodes WHERE state = 'failed' AND reason = 'billing_route'";
+    let judgement = ends_with.map_or(waits, |reason| {
+        format!("recovery_episodes WHERE state = 'failed' AND reason = '{reason}'")
+    });
     let until = Instant::now() + BOUND;
     loop {
         if let Ok(launch) = core.launches.try_recv() {
             return Some(launch);
         }
-        if counted_rows(core, &waits) + counted_rows(core, refused) > 0 {
+        if counted_rows(core, &judgement) > 0 {
             break;
         }
         if Instant::now() >= until {
@@ -1257,7 +1260,13 @@ async fn a_new_core_starts_no_key_by_the_time() {
                 .await;
                 continue;
             }
-            let started = judged(&core, &pair.first).await;
+            let ends_with = match method {
+                // Nobody said who pays: it waits for the client's word.
+                None => None,
+                Some("oauth_token") => Some("billing_route"),
+                Some(_) => Some("metered"),
+            };
+            let started = judged(&core, &pair.first, ends_with).await;
             tells(&core, "after");
             shows(
                 &core,
@@ -1339,7 +1348,7 @@ async fn a_new_core_starts_no_key_signed_in_outside_adehq() {
         let (core, pair, worker, reset) = waiting_in_a_new_core(way).await;
         client_says(&pair.first, "api_key");
         past_reset(&core, reset, || {}).await;
-        let started = judged(&core, &pair.first).await;
+        let started = judged(&core, &pair.first, Some("metered")).await;
         let home = started
             .as_ref()
             .and_then(|launch| launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR")));
