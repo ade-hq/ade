@@ -919,3 +919,96 @@ test.each([
     dispose();
   }
 });
+
+async function projectDefault() {
+  const fake = fixture();
+  const { picker, dispose } = fake.mount();
+  flush();
+  const known = result("a", "project-default");
+  known.default_model_source = "project_settings";
+  fake.reads[0]!.resolve(known);
+  await settle();
+  return { fake, picker, dispose, known };
+}
+
+test("a project model refresh publishes the whole scoped reply, after both calls", async () => {
+  const { fake, picker, dispose, known } = await projectDefault();
+  try {
+    const refreshed = result("a", "account-default");
+    refreshed.catalog.fetched_at = "2026-12-22T00:00:00Z";
+    refreshed.default_model_source = "account_settings";
+    const scoped = result("a", "new-project-default");
+    scoped.default_model_source = "project_settings";
+    scoped.catalog.fetched_at = refreshed.catalog.fetched_at;
+
+    picker.refresh();
+    fake.refreshes[0]!.resolve(refreshed);
+    await settle();
+    expect(fake.modelOptions.mock.calls).toEqual([[scope], [scope]]);
+    expect(picker.options()).toBe(known);
+    expect(picker.refreshing()).toBe(true);
+    expect(picker.refreshNotice()).toBeUndefined();
+
+    picker.refresh();
+    fake.reads[1]!.resolve(scoped);
+    await settle();
+    expect(fake.refreshModelOptions).toHaveBeenCalledTimes(1);
+    expect(picker.options()).toBe(scoped);
+    expect(picker.refreshing()).toBe(false);
+    expect(picker.refreshNotice()).toBe("refreshed");
+  } finally {
+    dispose();
+  }
+});
+
+test.each([
+  ["throttle", null],
+  ["replaced home", "profile_changed"],
+  ["missing home", "profile_missing"],
+] as const)(
+  "a project model refresh ends on %s with the account reply",
+  async (_, error) => {
+    const { fake, picker, dispose } = await projectDefault();
+    try {
+      const refreshed = result("a", "account-default");
+      if (error) {
+        refreshed.default_model = null;
+        refreshed.models = [];
+        refreshed.catalog.error = error;
+        refreshed.catalog.status = "unavailable";
+        refreshed.catalog.refreshable = false;
+      } else {
+        refreshed.refresh_throttled = true;
+        refreshed.default_model_source = "account_settings";
+      }
+      picker.refresh();
+      fake.refreshes[0]!.resolve(refreshed);
+      await settle();
+      expect(picker.options()).toBe(refreshed);
+      expect(picker.refreshing()).toBe(false);
+      expect(fake.modelOptions).toHaveBeenCalledTimes(1);
+    } finally {
+      dispose();
+    }
+  },
+);
+
+test("a failed project model reread keeps the old list and time and reports the failed refresh", async () => {
+  const { fake, picker, dispose, known } = await projectDefault();
+  try {
+    const refreshed = result("a", "account-default");
+    refreshed.catalog.fetched_at = "2026-12-22T00:00:00Z";
+    refreshed.default_model_source = "account_settings";
+    picker.refresh();
+    fake.refreshes[0]!.resolve(refreshed);
+    await settle();
+    fake.reads[1]!.reject(refusal("timeout", true));
+    await settle();
+    expect(picker.options()).toBe(known);
+    expect(picker.refreshing()).toBe(false);
+    expect(picker.unrefreshed()).toBe(true);
+    expect(picker.refreshNotice()).toBe("refreshFailed");
+  } finally {
+    dispose();
+  }
+});

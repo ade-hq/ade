@@ -215,7 +215,7 @@ export function createModelOptions(
     let pending: Lease | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let activity = 0;
-    let readQueued: "full" | "default" | undefined;
+    let readQueued = false;
     let forceQueued = false;
     let autoRefresh = false;
     // Without a core there is no answer; the next connection asks again.
@@ -288,9 +288,8 @@ export function createModelOptions(
         }
       }
       if (readQueued) {
-        const onlyDefault = readQueued === "default";
-        readQueued = undefined;
-        void read(false, onlyDefault);
+        readQueued = false;
+        void read(false);
       } else {
         schedule();
       }
@@ -306,7 +305,7 @@ export function createModelOptions(
       }
       stopTimer();
       autoRefresh = false;
-      readQueued = undefined;
+      readQueued = false;
       const previous = state.options;
       if (mode === "force") failedPress = undefined;
       publish({ options: previous, refreshing: true });
@@ -325,20 +324,6 @@ export function createModelOptions(
         );
         const result = verified(await pending.answer, accountId);
         if (!current()) return;
-        const scoped = Boolean(args.project_id || args.role_id);
-        // Refresh reads an account's list. Only the scoped read can name the
-        // default for this start, so keep that answer while the read follows.
-        const options =
-          scoped &&
-          (!result.catalog || result.catalog.account_id === accountId) &&
-          !saidOtherwise(result)
-            ? {
-                ...result,
-                default_model: previous?.default_model ?? null,
-                default_model_source: previous?.default_model_source,
-              }
-            : result;
-        if (scoped && !saidOtherwise(result)) readQueued ??= "default";
         const notice =
           result.refresh_throttled && mode === "force"
             ? "tryLater"
@@ -347,13 +332,35 @@ export function createModelOptions(
               : result.catalog?.status === "offline"
                 ? undefined
                 : "refreshFailed";
+        let options = result;
+        // The account refresh cannot read a project's default. Keep the
+        // refresh in progress until the scoped reply can be shown whole.
+        if (
+          previous?.default_model_source === "project_settings" &&
+          (args.project_id || args.role_id) &&
+          result.catalog?.account_id === accountId &&
+          result.catalog.status !== "unavailable" &&
+          !result.refresh_throttled &&
+          !saidOtherwise(result)
+        ) {
+          release();
+          pending = request(
+            owner,
+            key,
+            JSON.stringify([key, accountId, mode, "scoped"]),
+            retired,
+            () => foreground(args),
+          );
+          options = verified(await pending.answer, accountId);
+          if (!current()) return;
+        }
         if (notice === "refreshed") failedPress = undefined;
         else if (
           mode === "force" &&
           notice === "refreshFailed" &&
-          !saidOtherwise(result)
+          !saidOtherwise(options)
         )
-          failedPress = { listAt: result.catalog?.fetched_at };
+          failedPress = { listAt: options.catalog?.fetched_at };
         publish({ options, notice });
       } catch (error) {
         if (!current()) return;
@@ -374,13 +381,12 @@ export function createModelOptions(
       }
     }
 
-    async function read(passive: boolean, onlyDefault = false) {
+    async function read(passive: boolean) {
       if (!current() || (passive && (!modelOpen || !visible()))) return;
       const reader = passive ? pollReader() : foreground;
       if (!reader) return;
       if (pending) {
-        if (!passive)
-          readQueued = onlyDefault ? (readQueued ?? "default") : "full";
+        if (!passive) readQueued = true;
         return;
       }
       stopTimer();
@@ -395,32 +401,14 @@ export function createModelOptions(
         );
         const result = verified(await pending.answer, args.account_id);
         if (!accepted()) return;
-        const previous = state.options;
-        const keepList =
-          onlyDefault &&
-          previous?.catalog?.account_id &&
-          previous.catalog.account_id === result.catalog?.account_id &&
-          !saidOtherwise(result);
-        const options = keepList
-          ? {
-              ...previous,
-              default_model: result.default_model,
-              default_model_source: result.default_model_source,
-            }
-          : result;
         if (
-          !previous ||
-          catalogueSnapshot(previous) !== catalogueSnapshot(options)
+          !state.options ||
+          catalogueSnapshot(state.options) !== catalogueSnapshot(result)
         )
-          publish({ options, notice: keepList ? state.notice : undefined });
+          publish({ options: result });
       } catch (error) {
         if (notConnected(error)) lost = true;
-        else if (
-          accepted() &&
-          (!onlyDefault ||
-            (error instanceof CoreError && error.code === "capability_revoked"))
-        )
-          publish({ failed: true });
+        else if (accepted()) publish({ failed: true });
       } finally {
         const list = state.options?.catalog;
         const status = list?.status;
@@ -449,7 +437,7 @@ export function createModelOptions(
     const close = () => {
       activity++;
       autoRefresh = false;
-      readQueued = undefined;
+      readQueued = false;
       stopTimer();
     };
     const open = () => {
