@@ -41,6 +41,7 @@ jobs:
           sed -i 's/const WINDOWS_PROBE_ENABLED: bool = false;/const WINDOWS_PROBE_ENABLED: bool = true;/' "$source"
           grep -F 'const WINDOWS_PROBE_ENABLED: bool = true;' "$source"
           cargo test --locked -p ade-core --features test-loopback,sandbox --lib model_window::windows_policy -- --nocapture --test-threads=1
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib a_windows_policy_change_during_restart_leaves_the_agent_running -- --nocapture
       - name: Check the model and environment regressions with their fixes removed
         run: |
           source=crates/ade-core/src/accounts/claude_usage.rs
@@ -61,3 +62,20 @@ jobs:
             grep -E "test .*::$check \.\.\. FAILED" "$check.log"
             grep -F '0 passed; 1 failed;' "$check.log"
           done
+
+      - name: Check that skipping the last policy read can stop the old agent
+        run: |
+          models=crates/ade-core/src/accounts/model_catalog.rs
+          roles=crates/ade-core/src/pty/lifecycle/roles.rs
+          git restore -- "$models"
+          sed -i '/    fn wait_and_fence/,/^    }/ s/let policy = go_on_policy(service, store, go_on_account)?;/let policy = None;/' "$roles"
+          git diff --exit-code -- "$roles" && exit 1
+          name=a_windows_policy_change_during_restart_leaves_the_agent_running
+          set +e
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$name" -- --nocapture 2>&1 | tee standing-red.log
+          result=${PIPESTATUS[0]}
+          set -e
+          test "$result" -eq 101
+          grep -F "test ipc::control::tests::account_plan::standing::restart::$name ... FAILED" standing-red.log
+          grep -F 'the first process was stopped' standing-red.log
+          grep -F '0 passed; 1 failed;' standing-red.log

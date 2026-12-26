@@ -8,7 +8,7 @@ use crate::{
     wire::accounts::MoveSkipReason,
 };
 
-const ALIAS: &str = "custom-review";
+pub(in crate::ipc::control::tests::account_plan) const ALIAS: &str = "custom-review";
 
 fn core_with_no_policy() -> Core {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
@@ -21,12 +21,12 @@ fn core_with_no_policy() -> Core {
     core
 }
 
-fn registry_policy(core: &Core, managed: bool) {
+pub(in crate::ipc::control::tests::account_plan) fn registry_policy(core: &Core, managed: bool) {
     core.machine
         .set_faults(|faults| faults.claude_registry_policy_seen = managed);
 }
 
-fn keep_alias(core: &Core, account: &Account) {
+pub(in crate::ipc::control::tests::account_plan) fn keep_alias(core: &Core, account: &Account) {
     let service = core.service();
     let handle = service.store_handle().unwrap();
     let row = handle
@@ -78,7 +78,10 @@ fn move_target(core: &Core, pair: &Pair, model: Option<&str>) -> Option<Value> {
         .map(|error| json!(error))
 }
 
-fn install_client(core: &mut Core, questions: Arc<AtomicUsize>) {
+pub(in crate::ipc::control::tests::account_plan) fn install_client(
+    core: &mut Core,
+    questions: Arc<AtomicUsize>,
+) {
     let (send, launches) = mpsc::channel();
     core.launches = launches;
     core.machine.register_program(
@@ -129,7 +132,7 @@ fn install_client(core: &mut Core, questions: Arc<AtomicUsize>) {
     );
 }
 
-fn signed_in(core: &Core, account: &Account) {
+pub(in crate::ipc::control::tests::account_plan) fn signed_in(core: &Core, account: &Account) {
     let state = json!({"state":"signed_in","method":"claude.ai"});
     assert_eq!(
         core.db()

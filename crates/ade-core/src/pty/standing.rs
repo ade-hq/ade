@@ -1013,6 +1013,11 @@ impl Manager {
         self.park(role)
     }
 
+    /// Holds the probe immediately before the final standing restart check.
+    pub(crate) fn park_before_go_on_of(&self, terminal: &str) -> Arc<Gate> {
+        self.park(&format!("{terminal}/go-on"))
+    }
+
     /// Holds a move between its start of the next generation and its first look at it.
     pub(crate) fn park_check_of(&self, terminal: &str) -> Arc<Gate> {
         self.park(&format!("{terminal}/check"))

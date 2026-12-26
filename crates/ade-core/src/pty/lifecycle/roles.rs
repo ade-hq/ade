@@ -2169,6 +2169,8 @@ impl Manager {
         // What the person had typed when the last check began.
         let position = std::cell::Cell::new(None);
         let result = (|| {
+            #[cfg(test)]
+            self.pass_gate(&format!("{}/go-on", session.id));
             let _fence = self.wait_and_fence(
                 service,
                 store,
