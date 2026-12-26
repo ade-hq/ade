@@ -1,7 +1,11 @@
 // ADE-26: screenshots of the reviewed catalogue in the order by card memory, in
-// Russian at 390, 800 x 600 and 1440 px: a tight fit stands above the model the
-// page recommends. The helpers are those of local-models.spec.ts. This file only
-// takes the screenshots and is never merged.
+// Russian at 390, 800 x 600 and 1440 px with the catalogue closed. One computer
+// has a 24 GB card with 20 GB free: the 24 GB models are a tight fit and stand
+// above the recommended model. The other has the same card with 5.5 GB free:
+// no model fits with room, so none is marked. The estimates are those core
+// gives for these readings (local-models.md, Catalogue and hardware fit). The
+// helpers are those of local-models.spec.ts. This file only takes the
+// screenshots and is never merged.
 import {
   expect,
   test,
@@ -824,66 +828,140 @@ async function captureManaged(
 
 const gib = 1024 ** 3;
 
-for (const viewport of [
-  { width: 390, height: 844 },
-  { width: 800, height: 600 },
-  { width: 1440, height: 900 },
-] as const) {
-  test(`model order screenshot at ${String(viewport.width)}px`, async ({
-    page,
-  }, info) => {
-    await page.setViewportSize(viewport);
-    await addCoreBridge(page, bridge, {
-      catalogue,
-      reviewedCatalogue,
-      licenceExclusions,
-      reviewedHardware: {
-        vram_available_bytes: 13 * gib,
-        gpu_memory: [{ total_bytes: 16 * gib, available_bytes: 13 * gib }],
-        reviewed_fit: {
-          "Qwen4-35B-A3B": {
-            fit: "insufficient",
-            placements: ["insufficient", "insufficient"],
-          },
-          "Qwen3.8-27B": { fit: "tight", placements: ["tight"] },
-          "Inkling-2-Mini": {
-            fit: "unknown",
-            placements: ["insufficient", "unknown"],
-          },
-          "Gemma 4 E4B": {
-            fit: "fits",
-            placements: ["fits", "fits", "unknown"],
-          },
-          "Gemma 4 12B": { fit: "fits", placements: ["fits", "unknown"] },
-          "gpt-oss-20b": {
-            fit: "insufficient",
-            placements: ["insufficient", "unknown"],
-          },
-        },
+type Fit = "fits" | "tight" | "unknown" | "insufficient";
+const rank: Record<Fit, number> = {
+  insufficient: 0,
+  unknown: 1,
+  tight: 2,
+  fits: 3,
+};
+
+/** The reviewed fit of each model from its placements, in profile order. */
+function estimates(
+  placements: Record<string, Fit[]>,
+): NonNullable<View["reviewed_fit"]> {
+  return Object.fromEntries(
+    Object.entries(placements).map(([name, each]) => [
+      name,
+      {
+        fit: each.reduce<Fit>(
+          (best, next) => (rank[next] > rank[best] ? next : best),
+          "insufficient",
+        ),
+        placements: each,
       },
+    ]),
+  );
+}
+
+const servers = {
+  "DeepSeek-V4.1-Flash-1214": ["insufficient"],
+  "GLM-5.3-Flash": ["insufficient"],
+} satisfies Record<string, Fit[]>;
+
+/** A 24 GB card with 20 GB free. */
+const roomy = estimates({
+  "Qwen4-35B-A3B": ["insufficient", "insufficient"],
+  "Qwen3.8-27B": ["tight"],
+  "Inkling-2-Mini": ["tight", "unknown"],
+  "Apriel-Agent-26B-A4B-Preview": ["insufficient"],
+  "Qwen-AgentWorld-35B-A3B": ["insufficient"],
+  "Ornith-1.5-35B-A3B": ["insufficient"],
+  "Gemma 4 E4B": ["fits", "insufficient", "unknown"],
+  "Gemma 4 12B": ["fits", "unknown"],
+  "Gemma 4 26B-A4B": ["tight"],
+  "Devstral Small 2": ["tight"],
+  "gpt-oss-20b": ["tight", "unknown"],
+  "gpt-oss-120b": ["insufficient"],
+  "GLM-4.7-Flash": ["tight"],
+  "Qwen3.6-35B-A3B": ["insufficient"],
+  ...servers,
+});
+
+/** The same card with 5.5 GB free. */
+const busy = estimates({
+  "Qwen4-35B-A3B": ["insufficient", "insufficient"],
+  "Qwen3.8-27B": ["insufficient"],
+  "Inkling-2-Mini": ["insufficient", "unknown"],
+  "Apriel-Agent-26B-A4B-Preview": ["insufficient"],
+  "Qwen-AgentWorld-35B-A3B": ["insufficient"],
+  "Ornith-1.5-35B-A3B": ["insufficient"],
+  "Gemma 4 E4B": ["tight", "insufficient", "unknown"],
+  "Gemma 4 12B": ["insufficient", "unknown"],
+  "Gemma 4 26B-A4B": ["insufficient"],
+  "Devstral Small 2": ["insufficient"],
+  "gpt-oss-20b": ["insufficient", "unknown"],
+  "gpt-oss-120b": ["insufficient"],
+  "GLM-4.7-Flash": ["insufficient"],
+  "Qwen3.6-35B-A3B": ["insufficient"],
+  ...servers,
+});
+
+const computers = [
+  {
+    name: "recommended",
+    free: 20 * gib,
+    fit: roomy,
+    shown: ["Qwen3.8-27B", "Inkling-2-Mini", "Gemma 4 E4B"],
+    recommended: "Gemma 4 E4B",
+  },
+  {
+    name: "none-recommended",
+    free: 5.5 * gib,
+    fit: busy,
+    shown: ["Gemma 4 E4B", "Qwen4-35B-A3B", "Qwen3.8-27B"],
+    recommended: null,
+  },
+] as const;
+
+for (const computer of computers) {
+  for (const viewport of [
+    { width: 390, height: 844 },
+    { width: 800, height: 600 },
+    { width: 1440, height: 900 },
+  ] as const) {
+    test(`model order screenshot, ${computer.name}, at ${String(viewport.width)}px`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize(viewport);
+      await addCoreBridge(page, bridge, {
+        catalogue,
+        reviewedCatalogue,
+        licenceExclusions,
+        reviewedHardware: {
+          vram_available_bytes: computer.free,
+          gpu_memory: [
+            { total_bytes: 24 * gib, available_bytes: computer.free },
+          ],
+          reviewed_fit: computer.fit,
+        },
+      });
+      await page.goto("/?section=local-models");
+      const catalogueRegion = page.getByRole("region", {
+        name: "Каталог моделей",
+        exact: true,
+      });
+      const summaries = catalogueRegion.locator("#reviewed-model-list summary");
+      await expect(summaries.locator("strong")).toHaveText([...computer.shown]);
+      const marks = catalogueRegion.locator("[data-recommended]");
+      if (computer.recommended) {
+        await expect(marks).toHaveCount(1);
+        await expect(
+          summaries
+            .filter({ hasText: computer.recommended })
+            .locator("[data-recommended]"),
+        ).toHaveText("Рекомендуем для этого компьютера");
+      } else {
+        await expect(marks).toHaveCount(0);
+      }
+      await expect(
+        catalogueRegion.getByText(
+          "Первыми идут модели, которые помещаются в память этого компьютера.",
+        ),
+      ).toBeVisible();
+      await capture(page, info, `model-order-${computer.name}`);
     });
-    await page.goto("/?section=local-models");
-    const catalogueRegion = page.getByRole("region", {
-      name: "Каталог моделей",
-      exact: true,
-    });
-    const summaries = catalogueRegion.locator("#reviewed-model-list summary");
-    await expect(summaries.locator("strong")).toHaveText([
-      "Qwen3.8-27B",
-      "Gemma 4 E4B",
-      "Gemma 4 12B",
-    ]);
-    await expect(summaries.nth(1).locator("[data-recommended]")).toHaveText(
-      "Рекомендуем для этого компьютера",
-    );
-    await expect(catalogueRegion.locator("[data-recommended]")).toHaveCount(1);
-    await expect(
-      catalogueRegion.getByText(
-        "Первыми идут модели, которые помещаются в память этого компьютера.",
-      ),
-    ).toBeVisible();
-    await capture(page, info, "model-order");
-  });
+  }
 }
 
 export {
