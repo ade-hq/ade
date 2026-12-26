@@ -62,11 +62,6 @@ struct FixtureShells {
 }
 
 impl Shells for FixtureShells {
-    // Use the real reader for the process-local registry mapping in the hosted probe.
-    fn claude_registry_policy_seen(&self) -> bool {
-        ade_platform::claude_registry_policy_seen()
-    }
-
     fn base_environment(&self, refresh: bool) -> Result<BaseEnvironment, PlatformError> {
         let mut base = self.delegate.base_environment(refresh)?;
         base.env = self.environment.clone();
