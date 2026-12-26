@@ -58,16 +58,19 @@ function ahead(window: Ranked, than: Ranked): boolean {
   return (differs ?? 0) > 0;
 }
 
-/** The first of the windows by that rule; the week of the connected apps never is. */
+/**
+ * The first of the windows by that rule; the week of the connected apps never is. Of two alike, the
+ * core's `headline` leads. A core from before this rule can name a window that others are ahead of.
+ */
 export function leadingWindow<Window extends Ranked>(
   windows: readonly Window[],
+  headline?: string | null,
 ): Window | null {
-  return windows
-    .filter(({ name }) => !isAppsWeek(name))
-    .reduce<Window | null>(
-      (best, window) => (best && !ahead(window, best) ? best : window),
-      null,
-    );
+  const counting = windows.filter(({ name }) => !isAppsWeek(name));
+  return counting.reduce<Window | null>(
+    (best, window) => (best && !ahead(window, best) ? best : window),
+    counting.find(({ name }) => name === headline) ?? null,
+  );
 }
 
 /**

@@ -86,7 +86,7 @@ This covers every reader of accounts 4.1: Codex and Antigravity windows carry th
 `ends_at` and `ends_by`, the end the gates of accounts 4.4 use (`accounts/gate.rs` `windows`):
 
 - `reset`: the window has a `resets_at`; `ends_at` is that time.
-- `length`: no `resets_at`, but a length is known (`window_minutes`, or the length accounts 4.4 gives a Claude name); `ends_at` is `read_at` plus the length. The window has reset by then at the latest. That is an inference, so the text says «сброс не позже».
+- `length`: no `resets_at`, but a length is known (`window_minutes`, or the length accounts 4.4 gives a Claude name); `ends_at` is the time at which the window was read plus the length: its own `read_at` where it has one, else the reading's. The window has reset by then at the latest. That is an inference, so the text says «сброс не позже».
 - `none`: neither; `ends_at` is null and the window never ends by the clock (Qwen's quota, which a successful turn clears).
 
 `state`: `reset` when `ends_by` is `reset` and `ends_at ≤ as_of`; `ended` when `ends_by` is `length` and `ends_at ≤ as_of`; otherwise `current`. A `reset` or `ended` window's percent belongs to the window before. The row shows «лимит сброшен в HH:MM, новых данных нет» or «лимит сброшен не позже HH:MM, новых данных нет» in place of the bar. The gates count such a window as 0% (accounts 4.4); the view shows that as reset, never as 0% (2.5).
@@ -135,7 +135,7 @@ A gate's percent is not always an observed use. Each `ceiling` and `share` carri
 | `no_current_window` | The gate has a percent and no `window`: every window of the reading has reset or ended (2.3), and the gate counts that as 0%. | «лимиты сброшены, новых данных нет», for a share «лимит сброшен, новых данных нет», never «0%» |
 | `unknown` | Anything else: the gate is `unknown`, or `none` without a percent. | «нет данных» |
 
-An `at` gate shows when it lifts only when its `resets_at` is not null: «до HH:MM» for a vendor's reset. `inferred_end` is true exactly when the gate is `at`, its `resets_at` is not null, and its named window has no `resets_at` but a known length (`ends_by: length`, 2.3); the gate's `resets_at` is then `read_at` plus that length (`gate.rs` `windows`), and the text says «сброс не позже HH:MM». A window with neither, Qwen's quota, gives an `at` gate with `resets_at` null and `inferred_end` false, and the text names no time.
+An `at` gate shows when it lifts only when its `resets_at` is not null: «до HH:MM» for a vendor's reset. `inferred_end` is true exactly when the gate is `at`, its `resets_at` is not null, and its named window has no `resets_at` but a known length (`ends_by: length`, 2.3); the gate's `resets_at` is then that window's `ends_at` (`gate.rs` `windows`), and the text says «сброс не позже HH:MM». A window with neither, Qwen's quota, gives an `at` gate with `resets_at` null and `inferred_end` false, and the text names no time.
 
 Qwen Code's quota window (2.3) is its own case, since it has no reset, no length and so no start:
 
@@ -486,7 +486,7 @@ Limits need no new event: a new reading publishes `account.updated` (accounts 4.
       "resets_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
       "window_minutes": { "type": ["integer", "null"], "minimum": 1 },
       "ends_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
-      "ends_by": { "description": "reset: resets_at; length: read_at plus the window's length, inferred; none: no known end.", "enum": ["reset", "length", "none"] },
+      "ends_by": { "description": "reset: resets_at; length: the time at which the window was read (its own read_at, else the reading's) plus its length, inferred; none: no known end.", "enum": ["reset", "length", "none"] },
       "state": { "enum": ["current", "reset", "ended"] },
       "forecast": { "$ref": "#/$defs/UsageForecast" },
       "read_at": { "description": "When this window was read, where that was before the reading's read_at (usage.md 2.3). Absent otherwise.", "$ref": "#/$defs/Timestamp" },

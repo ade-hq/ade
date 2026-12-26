@@ -193,9 +193,10 @@ async fn an_agent_moves_to_an_account_where_only_another_model_is_used_up() {
 /// other account has no room, so only its own can bring it back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recovery_goes_on_beside_the_used_up_week_of_another_model() {
-    let mut core = Core::start_with_config(
+    let mut core = Core::start_fixture(
         FakeContainment::Cgroup,
         "recovery_confirm_ms = 5000\nrecovery_watch_ms = 200\nrecovery_retry_ms = 10\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
     );
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
@@ -414,6 +415,31 @@ async fn no_other_model_is_promised_while_the_five_hours_are_used_up() {
     let details = &refused["error"]["details"];
     assert_eq!(details["reason"], "vendor_limit_reached", "{refused}");
     assert_no_launch(&core);
+}
+
+/// Event: other projects have used up the five hours of the account. This one has no plan, so no
+/// gate of its own looks at the vendor's limit, and still no model can start there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_used_up_window_of_all_models_holds_the_others_without_a_plan() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let service = core.service();
+    let others = || {
+        let handle = service.store_handle().unwrap();
+        let store = handle.lock().unwrap();
+        let row = store.account(&pair.first.id).unwrap().unwrap();
+        let limits = &service.accounts.limits;
+        crate::accounts::gate::other_models(limits, &store, &row, "Fable", None, now()).unwrap()
+    };
+    fable_week(&core, &pair.first, (100, now() + 48 * HOUR), None);
+    assert!(others());
+    change(&core, &pair.first, "$.windows[0].used_percent", json!(100));
+    assert!(!others());
+    // Its reset has passed, and nobody has read the account since: the window is empty.
+    let passed = json!(timestamp(now() - MINUTE));
+    change(&core, &pair.first, "$.windows[0].resets_at", passed);
+    assert!(others());
 }
 
 /// Event: Fable's week is not used up, but it has reached the ceiling that a person set, or the

@@ -729,17 +729,20 @@ pub(crate) fn other_models(
         return Ok(false);
     };
     let read = parse_limit_timestamp(&reading.read_at);
-    let over = |window: &AccountLimitWindow| {
-        of_one_model(window) && duty::window_end(window, read).is_some_and(|end| end <= at)
-    };
+    let over =
+        |window: &AccountLimitWindow| duty::window_end(window, read).is_some_and(|end| end <= at);
     let windows: Vec<_> = (reading.windows.iter().chain(&reading.set_aside))
         .filter(|window| {
-            window.model.as_deref() != Some(model) && !of_apps(window) && !over(window)
+            window.model.as_deref() != Some(model)
+                && !of_apps(window)
+                && !(of_one_model(window) && over(window))
         })
         .cloned()
         .collect();
-    // Without a plan no gate looks at the vendor's own limit.
-    let open = |window: &AccountLimitWindow| percent(window).is_some_and(|used| used < 100.0);
+    // Without a plan no gate looks at the vendor's own limit. A window that has ended is empty.
+    let open = |window: &AccountLimitWindow| {
+        over(window) || percent(window).is_some_and(|used| used < 100.0)
+    };
     if windows.is_empty() || !windows.iter().all(open) {
         return Ok(false);
     }

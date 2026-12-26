@@ -89,6 +89,15 @@ describe("the window that speaks for an account", () => {
     expect(named([week("a", 40), week("b", 40)])).toBe("a");
   });
 
+  test("leads the phone's row also where an old core names another one, or none", () => {
+    for (const headline of [fable.name, apps.name, "gone", null])
+      expect(rowWindow(reading([fable, apps, common], headline))?.name).toBe(
+        "seven_day",
+      );
+    // Where the others say nothing, the week of one model leads, with its name.
+    expect(rowWindow(reading([apps, fable], apps.name))?.name).toBe(fable.name);
+  });
+
   test("gives the week's column and the project's card the same answer", () => {
     expect(classWindow(reading([fable, common]), "week")?.name).toBe(
       "seven_day",

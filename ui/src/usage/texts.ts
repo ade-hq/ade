@@ -156,14 +156,10 @@ export function classWindow(
   );
 }
 
-/** The one window of a phone's row: the core's headline, or the first one. */
+/** The one window of a phone's row: the one that leads, by the core's headline among equals. */
 export function rowWindow(reading: Reading): LimitWindow | null {
   if (!("windows" in reading)) return null;
-  return (
-    reading.windows.find((window) => window.name === reading.headline) ??
-    reading.windows.find(({ name }) => !isAppsWeek(name)) ??
-    null
-  );
+  return leadingWindow(reading.windows, reading.headline);
 }
 
 /** «Fable исчерпан» for each model whose own week is used up, beside the windows that are shown. */

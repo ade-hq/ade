@@ -115,16 +115,29 @@ function isPreview(value: unknown): value is Preview {
   );
 }
 
-/** «Лимит: 40%» for an account, from its last reading (accounts.md 4.1). */
-function limitLine(account: Common_Account, now: number): string | undefined {
+/**
+ * «Лимит: 40%» for an account, from its last reading (accounts.md 4.1). Where only the week of one
+ * model has a number, the line names the model; a number that names none is not the account's.
+ */
+export function limitLine(
+  account: Common_Account,
+  now: number,
+): string | undefined {
   const windows = (account.limits?.windows ?? []).filter(
     (window) => !window.resets_at || Date.parse(window.resets_at) > now,
   );
   const leading = leadingWindow(windows);
   if (leading?.reached && !isOfOneModel(leading)) return text.limitUsedUp;
-  const percent = leading?.reached ? null : (leading?.used_percent ?? null);
+  const percent =
+    leading && !leading.reached && leading.used_percent !== null
+      ? strings.percentOf(leading.used_percent)
+      : null;
   const said = [
-    percent === null ? null : strings.percentOf(percent),
+    percent && leading && isOfOneModel(leading)
+      ? leading.model
+        ? `${leading.model} ${percent}`
+        : null
+      : percent,
     ...modelsUsedUp(windows).map(strings.usage.limits.modelUsedUp),
   ].filter((part) => part !== null);
   return said.length > 0 ? text.limitLine(strings.usage.list(said)) : undefined;
