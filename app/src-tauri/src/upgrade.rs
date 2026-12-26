@@ -8,6 +8,8 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+#[cfg(not(feature = "e2e"))]
+use ade_platform::ShutdownReady;
 use ade_platform::portable::names::CORE_EXE;
 use ade_platform::{Platform, without_console};
 use serde::Serialize;
@@ -126,9 +128,11 @@ fn restart(
 #[cfg(not(feature = "e2e"))]
 #[tauri::command]
 pub async fn core_restart(
+    webview: tauri::Webview,
     bridge: tauri::State<'_, Bridge>,
-    progress: Option<tauri::ipc::Channel<Option<ade_platform::ShutdownReady>>>,
+    progress: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<(), BridgeError> {
+    let progress = progress.map(|id| id.channel_on::<_, Option<ShutdownReady>>(webview));
     let platform = bridge.platform()?;
     let lifetime = platform.lifetime.clone();
     let starts = bridge.core_starts.clone();
