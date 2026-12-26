@@ -1,0 +1,231 @@
+name: probe ADE-911 scenes
+on:
+  push:
+    branches: ["DXVSI/probe-ade-911-scenes-a"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  clippy:
+    name: Clippy ${{ matrix.part }}
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: "the scenes on 75"
+            ref: 143ae23804e5eb4183d1fd2c7ea27dbc49e9234e
+            patches: "slow_answer.py late_pass.py"
+          - part: "the change"
+            ref: 4a5e93dc3e2237774895e5dc7dbd6034ea7022cc
+            patches: "no_notes.py"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: mkdir -p "$RUNNER_TEMP/old" && cp *.py "$RUNNER_TEMP/old/"
+      - run: git checkout -q ${{ matrix.ref }} && git log -1 --format=%H
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+      - name: The probe's own changes compile as well
+        run: |
+          for patch in ${{ matrix.patches }}; do
+            python3 "$RUNNER_TEMP/old/$patch"
+            cargo check --locked -p ade-core --tests --features test-loopback,sandbox
+          done
+
+  cases:
+    name: ${{ matrix.part }} on ${{ matrix.os }}
+    if: github.repository == 'ade-hq/ade'
+    needs: clippy
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            part: "two keys, slow answer, old scene, red wanted"
+            sha: 954a216ec86fee36d568deb74a2e7e69d0010f47
+            times: 3
+            copies: 1
+            patch: "slow_answer.py"
+            cases: "a_key_on_both_accounts_known_only_to_the_clients_starts_nothing"
+          - os: windows-2025
+            part: "two keys, slow answer, old scene, red wanted"
+            sha: 954a216ec86fee36d568deb74a2e7e69d0010f47
+            times: 3
+            copies: 1
+            patch: "slow_answer.py"
+            cases: "a_key_on_both_accounts_known_only_to_the_clients_starts_nothing"
+          - os: ubuntu-24.04
+            part: "two keys, slow answer, mended"
+            sha: 143ae23804e5eb4183d1fd2c7ea27dbc49e9234e
+            times: 20
+            copies: 1
+            patch: "slow_answer.py"
+            cases: "a_key_on_both_accounts_known_only_to_the_clients_starts_nothing"
+          - os: windows-2025
+            part: "two keys, slow answer, mended"
+            sha: 143ae23804e5eb4183d1fd2c7ea27dbc49e9234e
+            times: 20
+            copies: 1
+            patch: "slow_answer.py"
+            cases: "a_key_on_both_accounts_known_only_to_the_clients_starts_nothing"
+          - os: macos-15
+            part: "two keys, slow answer, mended"
+            sha: 143ae23804e5eb4183d1fd2c7ea27dbc49e9234e
+            times: 20
+            copies: 1
+            patch: "slow_answer.py"
+            cases: "a_key_on_both_accounts_known_only_to_the_clients_starts_nothing"
+          - os: ubuntu-24.04
+            part: "own account, slow answer, not mended"
+            sha: 143ae23804e5eb4183d1fd2c7ea27dbc49e9234e
+            times: 3
+            copies: 1
+            patch: "slow_answer.py"
+            cases: "a_new_core_starts_no_key_signed_in_outside_adehq"
+          - os: ubuntu-24.04
+            part: "comes back, late pass, old scene, red wanted"
+            sha: 7d3466f6343ac44b7504b7973346231c6ac5bb36
+            times: 3
+            copies: 1
+            patch: "late_pass.py"
+            cases: "an_agent_stopped_at_the_share_with_nowhere_to_go_comes_back_after_the_reset an_agent_whose_move_finds_no_account_comes_back_after_the_reset an_agent_whose_new_session_finds_no_account_comes_back_after_the_reset"
+          - os: windows-2025
+            part: "comes back, late pass, old scene, red wanted"
+            sha: 7d3466f6343ac44b7504b7973346231c6ac5bb36
+            times: 3
+            copies: 1
+            patch: "late_pass.py"
+            cases: "an_agent_stopped_at_the_share_with_nowhere_to_go_comes_back_after_the_reset an_agent_whose_move_finds_no_account_comes_back_after_the_reset an_agent_whose_new_session_finds_no_account_comes_back_after_the_reset"
+          - os: ubuntu-24.04
+            part: "comes back, late pass, mended"
+            sha: 143ae23804e5eb4183d1fd2c7ea27dbc49e9234e
+            times: 10
+            copies: 1
+            patch: "late_pass.py"
+            cases: "an_agent_stopped_at_the_share_with_nowhere_to_go_comes_back_after_the_reset an_agent_whose_move_finds_no_account_comes_back_after_the_reset an_agent_whose_new_session_finds_no_account_comes_back_after_the_reset"
+          - os: windows-2025
+            part: "comes back, late pass, mended"
+            sha: 143ae23804e5eb4183d1fd2c7ea27dbc49e9234e
+            times: 10
+            copies: 1
+            patch: "late_pass.py"
+            cases: "an_agent_stopped_at_the_share_with_nowhere_to_go_comes_back_after_the_reset an_agent_whose_move_finds_no_account_comes_back_after_the_reset an_agent_whose_new_session_finds_no_account_comes_back_after_the_reset"
+          - os: macos-15
+            part: "comes back, late pass, mended"
+            sha: 143ae23804e5eb4183d1fd2c7ea27dbc49e9234e
+            times: 10
+            copies: 1
+            patch: "late_pass.py"
+            cases: "an_agent_stopped_at_the_share_with_nowhere_to_go_comes_back_after_the_reset an_agent_whose_move_finds_no_account_comes_back_after_the_reset an_agent_whose_new_session_finds_no_account_comes_back_after_the_reset"
+          - os: ubuntu-24.04
+            part: "beside in any folder, red wanted"
+            sha: 4a5e93dc3e2237774895e5dc7dbd6034ea7022cc
+            times: 5
+            copies: 1
+            patch: "no_notes.py"
+            cases: "in_a_folder_without_the_clients_notes"
+          - os: macos-15
+            part: "beside in any folder, red wanted"
+            sha: 4a5e93dc3e2237774895e5dc7dbd6034ea7022cc
+            times: 5
+            copies: 1
+            patch: "no_notes.py"
+            cases: "in_a_folder_without_the_clients_notes"
+          - os: ubuntu-24.04
+            part: "only in a folder with notes"
+            sha: 4a5e93dc3e2237774895e5dc7dbd6034ea7022cc
+            times: 10
+            copies: 1
+            patch: ""
+            cases: "in_a_folder_without_the_clients_notes"
+          - os: macos-15
+            part: "only in a folder with notes"
+            sha: 4a5e93dc3e2237774895e5dc7dbd6034ea7022cc
+            times: 10
+            copies: 1
+            patch: ""
+            cases: "in_a_folder_without_the_clients_notes"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The commit under test
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/old" && cp *.py "$RUNNER_TEMP/old/"
+          git checkout -q ${{ matrix.sha }} && git log -1 --format=%H
+          PY=python3; if [ "$RUNNER_OS" = Windows ]; then PY=python; fi
+          if [ -n "${{ matrix.patch }}" ]; then "$PY" "$RUNNER_TEMP/old/${{ matrix.patch }}"; fi
+          git diff --stat
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Mark the skipped cases
+        run: |
+          grep -rl 'if !has_a_probe() {' crates/ade-core/src/ipc/control/tests | while read -r file; do
+            perl -i.bak -pe 's/if !has_a_probe\(\) \{/$& println!("DID NOTHING");/' "$file"
+          done
+      - name: Build
+        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run
+      - name: The cases
+        run: |
+          export CARGO_TERM_COLOR=never
+          red=0
+          copy() {
+            for i in $(seq 1 ${{ matrix.times }}); do
+              echo "ROUND $i"
+              cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-fail-fast -- \
+                --no-capture ${{ matrix.cases }} || echo "RED ROUND $i"
+            done
+          }
+          for n in $(seq 1 ${{ matrix.copies }}); do copy > "part-$n.log" 2>&1 & done
+          wait
+          for n in $(seq 1 ${{ matrix.copies }}); do echo "COPY $n"; cat "part-$n.log"; done > cases.log
+          grep -q 'RED ROUND' cases.log && red=1
+          exit $red
+      - name: The two numbers
+        if: ${{ !cancelled() }}
+        run: |
+          echo "passed: $(grep -cE '^test .* \.\.\. ok' cases.log)"
+          echo "failed: $(grep -cE '^test .* \.\.\. FAILED' cases.log)"
+          echo "did nothing: $(grep -c '^DID NOTHING' cases.log)"
+      - name: One line for each core
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          grep -aE 'COPY|ROUND|^ran: |the core |waiting for |panicked|left:|right:|^error|^test |test result' cases.log || true
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cases ${{ matrix.part }} ${{ matrix.os }}
+          path: cases.log
+          retention-days: 7
