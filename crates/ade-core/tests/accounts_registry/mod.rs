@@ -4352,3 +4352,57 @@ fn remove_link(link: &Path) -> std::io::Result<()> {
         fs::remove_file(link)
     }
 }
+
+#[test]
+fn generator_finds_the_same_rulesync_source_in_mixed_windows_spelling() {
+    let mut fx = Fixture::new();
+    let home = fx.dir(".qwen");
+    let parent = fx.dir("owner-sources");
+    let source = parent.join("team");
+    let rules = source.join(".rulesync").join("rules");
+    fs::create_dir_all(&rules).unwrap();
+    fs::write(
+        source.join("rulesync.jsonc"),
+        r#"{"targets":["qwencode"],"features":["rules"]}"#,
+    )
+    .unwrap();
+    fs::write(rules.join("team.md"), "fixture source").unwrap();
+    let mut args = register_args("qwen_code", &home);
+    args["projection"] = json!("none");
+    let account = ok(fx.write("account.register", args))["account"].clone();
+    let id = account_id(&account);
+    let mixed = |folder: &Path| {
+        let parent = folder.parent().unwrap().canonicalize().unwrap();
+        format!(
+            "{}/{}",
+            parent.display(),
+            folder.file_name().unwrap().display()
+        )
+    };
+
+    let nested = home.join("inside");
+    fs::create_dir(&nested).unwrap();
+    for path in [nested.to_string_lossy().into_owned(), mixed(&nested)] {
+        assert_eq!(
+            refusal(
+                fx.read(
+                    "account.generator.get",
+                    json!({"account_id":id,"source":path})
+                ),
+                "invalid_argument",
+            )["reason"],
+            "rulesync_source_inside_account"
+        );
+    }
+
+    let native = ok(fx.read(
+        "account.generator.get",
+        json!({"account_id":id,"source":source}),
+    ));
+    assert!(native["layer"].is_object(), "{native}");
+    let selected = ok(fx.read(
+        "account.generator.get",
+        json!({"account_id":id,"source":mixed(&source)}),
+    ));
+    assert_eq!(selected["layer"], native["layer"]);
+}
