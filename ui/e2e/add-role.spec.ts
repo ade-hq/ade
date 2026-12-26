@@ -2191,3 +2191,27 @@ for (const language of ["ru", "en"] as const) {
     }
   }
 }
+
+test(
+  "the PM form opens with an editable English first task in the Russian interface",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "The brief requires the editable first task in Chromium and in the WebKit engine used by the desktop shell.",
+    },
+  },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 800, height: 600 });
+    await openProject(page, "ru", { singleOverview: "hand" });
+    await page
+      .getByRole("button", { name: "Добавить ПМ", exact: true })
+      .click();
+    const form = page.getByRole("form", { name: "Добавить роль", exact: true });
+    const task = form.getByLabel("Первое задание", { exact: true });
+    await expect(task).toHaveValue(/^You are this project's PM in adehq/);
+    await expect(task).not.toHaveValue(/\p{Script=Cyrillic}/u);
+    await task.fill("  Проверьте эту форму.  ");
+    await expect(task).toHaveValue("  Проверьте эту форму.  ");
+  },
+);

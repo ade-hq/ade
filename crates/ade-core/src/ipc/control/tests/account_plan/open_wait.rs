@@ -345,3 +345,31 @@ fn a_later_launch_knows_the_line_with_and_without_the_addition() {
         assert!(!arrived(&format!("{line} And more.")));
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_russian_interface_sends_the_english_recovery_message() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let settings = core
+        .service()
+        .platform
+        .paths
+        .dirs()
+        .state
+        .join("ui-settings.json");
+    fs::write(settings, r#"{"language":"ru"}"#).unwrap();
+    assert_eq!(Language::chosen(&core.service()), Language::Russian);
+
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (started, source) = start_role(&core, &mut owner, &pair, "lead", None).await;
+    let terminal = &started["terminal"];
+    let mut peer = verified_claude(&core, terminal, &source, false).await;
+    reboot_policy(&mut owner, &started).await;
+    turn(&mut peer, terminal, &source, Some(WAIT)).await;
+    ended(&core, terminal, 1).await;
+
+    let (launch, message) = brought_back(&mut core, peer).await;
+    assert_resume(&launch, &pair.first, &source);
+    let line = continuation::line(RecoveryCause::Reboot, Language::English);
+    assert_eq!(message.unwrap(), format!("{line} {ENGLISH}"));
+}
