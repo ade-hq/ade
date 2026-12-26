@@ -70,10 +70,10 @@ import {
   RoleAction,
   RoleTabHeader,
   TerminalDialogueButton,
-  UnreadMail,
   accountLimitLabel,
   roleStateLabel,
 } from "./RoleTabHeader";
+import { UnreadMail } from "./UnreadMail";
 import type { RoleTask } from "./CoreRoster";
 import type { RolePlaces } from "./RolePlace";
 import type { AttemptedLaunch } from "./launch-account";
@@ -1696,6 +1696,8 @@ export function ProjectTerminals(props: {
               <UnreadMail
                 shown={item().unread_mail && !(selected() && item().agent)}
                 count={item().unread_mail_count}
+                roleId={item().agent?.role_id}
+                terminalState={item().state}
               />
             </button>
           );

@@ -706,5 +706,8 @@ mod task_commands;
 #[path = "fixtures/cli_cleanup.rs"]
 mod cleanup;
 
+#[path = "fixtures/cli_worktree_create.rs"]
+mod worktree_create;
+
 #[path = "fixtures/cli_strictness.rs"]
 mod strictness;

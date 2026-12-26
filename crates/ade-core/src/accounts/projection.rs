@@ -678,6 +678,15 @@ pub(super) mod fixture {
         pub world: FakeHandle,
     }
 
+    impl Created {
+        pub(in crate::accounts) fn set_runtime_finder(
+            &self,
+            finder: impl RulesyncFinder + 'static,
+        ) {
+            *self.service.accounts.projections.finder.write().unwrap() = Some(Arc::new(finder));
+        }
+    }
+
     pub(in crate::accounts) fn created(ids: &[&str]) -> Created {
         let scratch = tempfile::tempdir().unwrap();
         let (platform, world) = platform(FakeConfig::new(scratch.path())).unwrap();

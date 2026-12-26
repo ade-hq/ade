@@ -4,7 +4,7 @@
 // also opens in a new tab. The project page takes the role once, when it
 // mounts, and drops it from the address: a reload or a later tab change
 // leaves the role alone.
-import { createEffect, onSettled } from "solid-js";
+import { createEffect, createMemo, onSettled } from "solid-js";
 import type { CoreProjectRoster } from "../core/CoreRoster";
 import { isRendered } from "../format";
 import { dropUsageParams } from "../usage/address";
@@ -127,10 +127,10 @@ export function showRosterTarget(
     return;
   }
   let shown = false;
-  // The core's roles can come a moment after the page: the row is looked
-  // for whenever they change, until it has been shown once.
+  // A refresh of the same selector must keep the resize observer attached
+  // while the account controls settle.
   createEffect(
-    () => {
+    createMemo(() => {
       const tab = roster
         .terminals()
         .find((terminal) => terminal.agent?.role_id === roleId);
@@ -139,7 +139,7 @@ export function showRosterTarget(
       return waiting
         ? `[data-role-key="${CSS.escape(waiting.key)}"] [data-waiting-start]`
         : null;
-    },
+    }),
     (found) => {
       if (!found || shown) return;
       let release: (() => void) | undefined;

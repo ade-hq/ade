@@ -537,6 +537,17 @@ impl Service {
         self.route(row, cwd, billing, Start::Again)
     }
 
+    /// `recovery_route` for a start that rests on an announced time alone: the client is asked who
+    /// is signed in right before it.
+    pub(crate) fn time_route(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        billing: BillingCheck<'_>,
+    ) -> std::result::Result<(), (bool, &'static str)> {
+        self.route(row, cwd, billing, Start::ByTime)
+    }
+
     fn route(
         &self,
         row: &AccountRecord,
@@ -549,8 +560,16 @@ impl Service {
             AccountClient::ClaudeCode => match self.live_claude_sign_in(row, cwd, start) {
                 Ok(Live::SignIn(live)) => Some((live, "claude.ai")),
                 Ok(Live::Nobody) => return Err((false, "sign_in")),
-                // No answer from the client: ask again at the next check.
-                Ok(Live::NoAnswer) | Err(_) => return Err((true, "sign_in_check")),
+                Ok(Live::NoAnswer) | Err(_) => {
+                    // A program that is not there gives no answer either, and no later check
+                    // brings one: a launch would be refused for good, and so is this.
+                    return Err(if self.claude_missing() {
+                        (false, "client_not_installed")
+                    } else {
+                        // No answer from the client: ask again at the next check.
+                        (true, "sign_in_check")
+                    });
+                }
             },
             AccountClient::Codex => Some((
                 super::codex::sign_in_at(

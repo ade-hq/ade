@@ -1684,6 +1684,10 @@ export const en = {
     defaultFromAccount: (account: string) => `from the settings of ${account}`,
     defaultFromProject: "from the project settings",
     defaultFromEnvironment: "from the launch environment",
+    defaultAccountSentence: (model: string, account: string) =>
+      `${model}, from the settings of the account “${account}”.`,
+    defaultProjectSentence: (model: string) =>
+      `${model}, from the project's settings.`,
     launchOrderDefault: "The default model may differ on another account.",
     defaultModelAndEffort: "Default model and effort",
     other: "Other model…",
@@ -1770,6 +1774,8 @@ export const en = {
       /** Under that mark in the role's own tab: what to do. */
       deafAdvice: `The role is not waiting for team messages. Write to it in the terminal: after its answer ${appName} reminds it to listen.`,
       unreadMail: "Unread mail",
+      unreadWaitMark: (count: number) =>
+        `has not read ${numbers.format(count)} ${count === 1 ? "message" : "messages"}`,
       /** The mark by a role's name; its label names what is counted. */
       unreadMailCount: (count: number) =>
         counted(count, {
@@ -2346,6 +2352,7 @@ export const en = {
       terminalView: "Terminal",
       dialogueView: "Dialogue",
       readOnly: "Read only. Talk to the agent in the terminal.",
+      readOnlyStopped: "Read only.",
       loading: "Reading the dialogue…",
       noRecord: "There is no session record yet.",
       empty: "The session's record has no messages yet.",
@@ -4798,16 +4805,12 @@ export const en = {
       chosenShort: (iso: string) => `you chose it ${at(iso)}`,
       fromStart: "Every new project starts this way",
       fromStartShort: "every new project starts this way",
-      unread: (names: string, count: number) =>
-        count === 1
-          ? `Does not know of the change yet: ${names}. It will after its turn or with the next message.`
-          : `Do not know of the change yet: ${names}. They will after their turn or with the next message.`,
-      unreadMore: (names: string, rest: number) =>
-        `${names} and ${numbers.format(rest)} more`,
-      unreadAgent:
-        "The agent does not know of the change yet. Tell it yourself or start it again.",
-      unreadShort: (count: number) =>
-        `${count === 1 ? "does not know yet" : "do not know yet"}: ${numbers.format(count)}`,
+      changeAfterTurn: (names: string, count: number) =>
+        `${names} ${count === 1 ? "is" : "are"} working by the previous strictness. The new one applies after the current turn.`,
+      changeWhenWorking: (names: string, count: number) =>
+        `${names} will learn about the new strictness when ${count === 1 ? "it starts" : "they start"} working again.`,
+      changeAfterRestart: (name: string) =>
+        `${name} still works by the previous strictness. Restart the agent or tell it about the new one.`,
       noCi: "CI is not connected, so the agent runs all tests itself.",
       lost: "Nobody can review: the project no longer has a model from another provider. Tasks are not merged.",
       lostShort: "needs another provider",
@@ -6174,6 +6177,14 @@ export const en = {
       conflict:
         "This plan changed in another settings view. Reload it and review your changes before saving.",
       loading: "Reading account plan…",
+      emptySave: "Add an account to save the plan.",
+      addFromEmpty: "Add an account",
+      noProjectAccount:
+        "This project's agents have no available account. Add one for them to work on.",
+      retrying: "Trying to read the account plan again…",
+      readTooLarge: "The account plan is too large for the core to send.",
+      readRefused: (code: string) =>
+        `The core refused to read the account plan (${code}).`,
       checking: "Checking account eligibility…",
       unknown: "No data",
       unavailable: "Account unavailable",
@@ -6725,6 +6736,7 @@ export const en = {
         checked: "Layer check complete.",
       },
       checkLayer: "Check program folders",
+      layerNodeDownloadFailed: `${appName} couldn’t check the program folders because it couldn’t download Node.`,
       itemState: {
         present: "Present",
         owner: "Your item takes precedence",
@@ -7018,8 +7030,15 @@ export const en = {
     details: (label: string) => `Details: ${label}`,
     addMenu: (client: string) => `Add ${withArticle(client)} account`,
     confirmRemove: (label: string, path: string) =>
-      `Remove “${label}” from adehq? The folder ${path}, its history and its sign-in stay. You can add it again.`,
+      `Remove “${label}” from adehq? The folder ${path}, its history and its sign-in stay. You can add the account again.`,
     confirmRemoveButton: "Yes, remove",
+    removeImpact: {
+      single: (project: string) => `Agents of ${project} will have no account.`,
+      multiple: "These projects will have no account for their agents:",
+      more: (count: number) => `and ${numbers.format(count)} more`,
+      checking: "Checking which projects use this account…",
+      incomplete: "Could not check all projects that use this account.",
+    },
     cancel: "Cancel",
     removing: "Removing the account",
     settingDefault: "Changing the default account",

@@ -1683,6 +1683,9 @@ export const ru: typeof en = {
     defaultFromAccount: (account: string) => `из настроек аккаунта ${account}`,
     defaultFromProject: "из настроек проекта",
     defaultFromEnvironment: "из среды запуска",
+    defaultAccountSentence: (model: string, account: string) =>
+      `${model}, из настроек аккаунта «${account}».`,
+    defaultProjectSentence: (model: string) => `${model}, из настроек проекта.`,
     launchOrderDefault:
       "На другом аккаунте модель по умолчанию может отличаться.",
     defaultModelAndEffort: "Модель и усилие по умолчанию",
@@ -1772,6 +1775,8 @@ export const ru: typeof en = {
       /** Under that mark in the role's own tab: what to do. */
       deafAdvice: `Роль не ждёт сообщений команды. Напишите ей в терминале: после ответа ${appName} напомнит ей слушать.`,
       unreadMail: "Непрочитанные сообщения",
+      unreadWaitMark: (count: number) =>
+        `не прочитал писем: ${numbers.format(count)}`,
       /** The mark by a role's name; its label names what is counted. */
       unreadMailCount: (count: number) =>
         counted(count, {
@@ -2345,6 +2350,7 @@ export const ru: typeof en = {
       terminalView: "Терминал",
       dialogueView: "Диалог",
       readOnly: "Только чтение. Писать агенту нужно в терминале.",
+      readOnlyStopped: "Только чтение.",
       loading: "Читаем диалог…",
       noRecord: "Записи сессии пока нет.",
       empty: "В записи сессии пока нет сообщений.",
@@ -4844,16 +4850,14 @@ export const ru: typeof en = {
       chosenShort: (iso: string) => `выбрали вы ${at(iso)}`,
       fromStart: "Так начинает каждый новый проект",
       fromStartShort: "так начинает каждый новый проект",
-      unread: (names: string, count: number) =>
+      changeAfterTurn: (names: string, count: number) =>
+        `${names} сейчас ${count === 1 ? "работает" : "работают"} по прежней строгости. Новая начнёт действовать после текущего хода.`,
+      changeWhenWorking: (names: string, count: number) =>
         count === 1
-          ? `Ещё не знает о смене: ${names}. Узнает после своего хода или со следующим сообщением.`
-          : `Ещё не знают о смене: ${names}. Узнают после своего хода или со следующим сообщением.`,
-      unreadMore: (names: string, rest: number) =>
-        `${names} и ещё ${numbers.format(rest)}`,
-      unreadAgent:
-        "Агент ещё не знает о смене. Скажите ему сами или запустите его заново.",
-      unreadShort: (count: number) =>
-        `${count === 1 ? "ещё не знает" : "ещё не знают"}: ${numbers.format(count)}`,
+          ? `${names} узнает о новой строгости, когда снова начнёт работу.`
+          : `${names} узнают о новой строгости, когда снова начнут работу.`,
+      changeAfterRestart: (name: string) =>
+        `${name} работает по прежней строгости. Перезапустите агента или напишите ему о новой.`,
       noCi: "CI не подключён, поэтому все тесты агент запускает сам.",
       lost: "Проверять некому: модели другого поставщика в проекте больше нет. Задачи не вливаются.",
       lostShort: "нужен второй поставщик",
@@ -6229,6 +6233,15 @@ export const ru: typeof en = {
       conflict:
         "План изменился в другом окне настроек. Загрузите его заново и проверьте изменения перед сохранением.",
       loading: "Загрузка плана аккаунтов…",
+      emptySave: "Добавьте аккаунт, чтобы сохранить план.",
+      addFromEmpty: "Добавить аккаунт",
+      noProjectAccount:
+        "У агентов проекта нет доступного аккаунта. Добавьте аккаунт, на котором они будут работать.",
+      retrying: "Повторяем загрузку плана аккаунтов…",
+      readTooLarge:
+        "План аккаунтов слишком большой, ядро не может его передать.",
+      readRefused: (code: string) =>
+        `Ядро отказало в загрузке плана аккаунтов (${code}).`,
       checking: "Проверяем доступность аккаунтов…",
       unknown: "Нет данных",
       unavailable: "Аккаунт недоступен",
@@ -6770,6 +6783,7 @@ export const ru: typeof en = {
         checked: "Проверка слоя завершена.",
       },
       checkLayer: "Проверить папки программ",
+      layerNodeDownloadFailed: `${appName} не смог проверить папки программ, потому что не удалось скачать Node.`,
       itemState: {
         present: "На месте",
         owner: "Используется ваш файл",
@@ -7066,8 +7080,17 @@ export const ru: typeof en = {
     details: (label: string) => `Подробнее: ${label}`,
     addMenu: (client: string) => `Добавить аккаунт ${client}`,
     confirmRemove: (label: string, path: string) =>
-      `Убрать «${label}» из adehq? Папка ${path}, история и вход в ней останутся. Добавить её можно снова.`,
+      `Убрать «${label}» из adehq? Папка ${path}, история и вход в ней останутся. Аккаунт можно будет добавить снова.`,
     confirmRemoveButton: "Да, убрать",
+    removeImpact: {
+      single: (project: string) =>
+        `Агенты проекта «${project}» останутся без аккаунта.`,
+      multiple: "Агенты останутся без аккаунта в этих проектах:",
+      more: (count: number) => `и ещё ${numbers.format(count)}`,
+      checking: "Проверяем, в каких проектах используется этот аккаунт…",
+      incomplete:
+        "Не удалось проверить все проекты, где используется этот аккаунт.",
+    },
     cancel: "Отмена",
     removing: "Убираем аккаунт",
     settingDefault: "Меняем аккаунт по умолчанию",

@@ -10,6 +10,7 @@ pub(crate) const FILE_FEATURE: &str = "terminal_files";
 pub(crate) const FILE_OP: &str = "terminal.file";
 /// A tab can wait with the reason `unread` (docs/contracts/waiting.md 2).
 pub(crate) const UNREAD_WAIT_FEATURE: &str = "unread_wait";
+pub(crate) const UNREAD_WAIT_ROUTING_FEATURE: &str = "unread_wait_routing";
 pub(crate) const TRY_FAILED_WAIT_FEATURE: &str = "try_failed_wait";
 
 /// The reasons of `Waits` that came after the first list, and which of them a connection knows. A
@@ -17,6 +18,7 @@ pub(crate) const TRY_FAILED_WAIT_FEATURE: &str = "try_failed_wait";
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct LateWaits {
     pub unread: bool,
+    pub unread_routing: bool,
     pub try_failed: bool,
 }
 

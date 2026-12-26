@@ -2831,6 +2831,7 @@ export type Common_account_generator_layer_result = {
     "written" | "shown" | "other_source" | "remove_line" | "off" | "checked";
   paths: Common_DisplayPath[];
   items: Common_GeneratorLayerItem[];
+  node_download_failed?: boolean;
 };
 
 export type Common_account_detect_args = {

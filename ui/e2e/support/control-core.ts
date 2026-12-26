@@ -624,6 +624,7 @@ type ClientsProbe = (clients: Common_AccountClientInfo[]) => void;
 type AccountProbe = (account: Common_Account) => void;
 
 export type ControlSetup = {
+  unreadWait?: "unread_wait" | "unread_wait_routing";
   branchPicker?: {
     offered?: boolean;
     manualRead?: boolean;
@@ -691,6 +692,8 @@ export type ControlSetup = {
   )[];
   /** Hold relaunch requests until the case lets the core answer. */
   holdRelaunch?: true;
+  /** Hold the role snapshot until the case lets the core answer. */
+  holdRoleList?: boolean;
   /** The files of the role's pack: the core answers `agent.handover_pack`. */
   handoverFiles?: Common_AdapterHandoverFile[];
   /** The turn a tab in «Писать в диалоге» shows; `null` for none. */
@@ -906,6 +909,19 @@ function controlBridge(setup: BridgeSetup) {
   // While true the window's reconnects fail.
   let offline = false;
   const requests: { op: string; args: unknown }[] = [];
+  let holdRoleList = setup.holdRoleList;
+  const heldLists: (() => void)[] = [];
+  if (holdRoleList)
+    Object.assign(window, {
+      ADE_RELEASE_ROLE_LIST: (release: boolean) => {
+        const count = heldLists.length;
+        if (release) {
+          holdRoleList = false;
+          for (const answer of heldLists.splice(0)) answer();
+        }
+        return count;
+      },
+    });
   const heldRelaunches: (() => void)[] = [];
   if (setup.holdRelaunch)
     Object.assign(window, {
@@ -1091,6 +1107,8 @@ function controlBridge(setup: BridgeSetup) {
   const features = [
     "agents",
     "accounts",
+    ...(setup.unreadWait ? ["unread_wait"] : []),
+    ...(setup.unreadWait === "unread_wait_routing" ? [setup.unreadWait] : []),
     ...(setup.available ? ["control"] : []),
     ...(setup.ownerPages || waiting ? ["owner_pages"] : []),
     ...(waiting ? ["tasks"] : []),
@@ -2224,6 +2242,10 @@ function controlBridge(setup: BridgeSetup) {
                   },
                 ],
               });
+            if (holdRoleList && frame.t === "req" && frame.op === "role.list") {
+              heldLists.push(() => answer(frame.id, frame.op, frame.args));
+              return null;
+            }
             if (
               setup.holdRelaunch &&
               frame.t === "req" &&
@@ -2283,6 +2305,18 @@ export function heldRelaunches(page: Page, release = false) {
           ADE_RELEASE_RELAUNCH: (release: boolean) => number;
         }
       ).ADE_RELEASE_RELAUNCH(shouldRelease),
+    release,
+  );
+}
+
+export function heldRoleLists(page: Page, release = false) {
+  return page.evaluate(
+    (release) =>
+      (
+        window as unknown as {
+          ADE_RELEASE_ROLE_LIST: (release: boolean) => number;
+        }
+      ).ADE_RELEASE_ROLE_LIST(release),
     release,
   );
 }
