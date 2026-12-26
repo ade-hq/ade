@@ -1,0 +1,40 @@
+name: ADE-924 sketch in Chromium
+
+# Probe branch only: draws the sketch of the own-key screens and photographs it.
+on:
+  push:
+    branches: ["DXVSI/probe-ade-924-boards"]
+
+permissions:
+  contents: read
+
+jobs:
+  boards:
+    name: 16 screens, 800 and 390, ru and en
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Chromium of the project's Playwright version
+        working-directory: .github/probe-924
+        run: |
+          npm install --no-save --no-package-lock playwright@1.65.2
+          npx playwright install --with-deps chromium
+      - name: Draw and photograph
+        run: |
+          python3 -I .github/probe-924/sketch.py "$PWD" "$RUNNER_TEMP/sketch"
+          node .github/probe-924/shots.mjs "$RUNNER_TEMP/sketch" "$RUNNER_TEMP/shots"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-924-boards
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: error
+          retention-days: 7
