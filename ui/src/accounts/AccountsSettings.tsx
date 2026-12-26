@@ -83,6 +83,39 @@ function signInScrollports(heading: HTMLElement): HTMLElement[] {
   return ports;
 }
 
+function desktopRevealTrace(
+  phase: string,
+  title: HTMLElement,
+  ports: HTMLElement[],
+  extra: object = {},
+) {
+  const trace = Reflect.get(window, "ade885DesktopTrace") ?? [];
+  Reflect.set(window, "ade885DesktopTrace", trace);
+  const rect = (element: HTMLElement) => {
+    const { top, bottom, left, right } = element.getBoundingClientRect();
+    return { top, bottom, left, right };
+  };
+  const screen = title
+    .closest("section")
+    ?.querySelector<HTMLElement>(".terminal-screen");
+  trace.push({
+    phase,
+    focused: document.activeElement === title,
+    title: rect(title),
+    screen: screen && { ...rect(screen), status: screen.dataset.attachment },
+    ports: ports.map((port) => ({
+      name: port.tagName + "." + port.getAttribute("class"),
+      scroll: port.scrollTop,
+      clientTop: port.clientTop,
+      height: port.clientHeight,
+      scrollHeight: port.scrollHeight,
+      rect: rect(port),
+      padding: getComputedStyle(port).scrollPaddingBlockStart,
+    })),
+    ...extra,
+  });
+}
+
 function revealSignInScreen(
   heading: HTMLElement,
   screen: HTMLElement,
@@ -107,6 +140,7 @@ function revealSignInScreen(
     );
   }
   const rect = screen.getBoundingClientRect();
+  desktopRevealTrace("visible edges", heading, ports, { top, bottom });
   if (rect.top >= top && rect.bottom <= bottom) return;
 
   const available = bottom - top;
@@ -114,6 +148,10 @@ function revealSignInScreen(
     rect.bottom - heading.getBoundingClientRect().top <= available;
   const target = headingFits || rect.height > available ? heading : screen;
   target.scrollIntoView({ block: "start", inline: "nearest" });
+  desktopRevealTrace("reveal after scrollIntoView", heading, ports, {
+    target: target === heading ? "heading" : "screen",
+    headingFits,
+  });
 }
 
 /** All clients in a detection have the same observation time. */
@@ -745,8 +783,10 @@ function AccountItem(props: {
   createEffect(tabToFocus, (tab) => {
     const title = heading;
     if (!tab || !title) return;
+    desktopRevealTrace("before focus", title, signInScrollports(title));
     title.focus();
     const ports = signInScrollports(title);
+    desktopRevealTrace("after focus", title, ports);
     const positions = ports.map((port) => port.scrollTop);
     const moved = () =>
       ports.some((port, index) => port.scrollTop !== positions[index]);
@@ -757,13 +797,28 @@ function AccountItem(props: {
     };
     document.addEventListener(
       "scroll",
-      () => {
+      (event) => {
+        desktopRevealTrace("scroll event", title, ports, {
+          eventTarget:
+            event.target instanceof Element
+              ? event.target.className
+              : "document",
+          moved: moved(),
+        });
         if (moved()) stop();
       },
       { capture: true, signal: listeners.signal },
     );
-    title.addEventListener("blur", stop, { signal: listeners.signal });
+    title.addEventListener(
+      "blur",
+      () => {
+        desktopRevealTrace("blur", title, ports);
+        stop();
+      },
+      { signal: listeners.signal },
+    );
     revealWhenReady = (screen) => {
+      desktopRevealTrace("reveal callback", title, ports, { moved: moved() });
       stop();
       if (document.activeElement === title && !moved())
         revealSignInScreen(title, screen, ports);
@@ -1348,6 +1403,15 @@ function AccountItem(props: {
                   agentRuns
                   label={strings.terminal.screen}
                   onScreenReady={(screen) => {
+                    if (heading)
+                      desktopRevealTrace(
+                        "screen ready",
+                        heading,
+                        signInScrollports(heading),
+                        {
+                          stillArmed: Boolean(revealWhenReady),
+                        },
+                      );
                     readySignInScreen = screen;
                     revealWhenReady?.(screen);
                   }}

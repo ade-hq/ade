@@ -683,6 +683,39 @@ for (const [width, height] of [
         await openSignInForViewport(page, width, height);
       releaseTerminal();
       await expect(screen).toHaveAttribute("data-attachment", "attached");
+      if (width === 800) {
+        const geometry = await heading.evaluate(async (element) => {
+          const terminal = element
+            .closest("section")!
+            .querySelector(".terminal-screen")!;
+          const observe = (target: Element) =>
+            new Promise((resolve) => {
+              const observer = new IntersectionObserver(([entry]) => {
+                observer.disconnect();
+                resolve({
+                  bounding: entry.boundingClientRect.toJSON(),
+                  intersection: entry.intersectionRect.toJSON(),
+                  root: entry.rootBounds?.toJSON(),
+                  ratio: entry.intersectionRatio,
+                });
+              });
+              observer.observe(target);
+            });
+          const [heading, screen] = await Promise.all([
+            observe(element),
+            observe(terminal),
+          ]);
+          return {
+            trace: Reflect.get(window, "ade885DesktopTrace"),
+            heading,
+            screen,
+          };
+        });
+        console.log("ADE-885 desktop reveal trace", JSON.stringify(geometry));
+        await shot(page, {
+          path: info.outputPath("ade-885-800-diagnostic.png"),
+        });
+      }
       await expect(screen).toBeInViewport({ ratio: 0.99 });
       await expect(heading).toBeInViewport({ ratio: 1 });
       await expect(heading).toBeFocused();
