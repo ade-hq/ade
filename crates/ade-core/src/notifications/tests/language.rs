@@ -619,10 +619,6 @@ fn every_named_recovery_end_reason_has_words_in_both_languages() {
     for (locale, language, dictionary, _) in languages {
         save(&core.service, locale);
         let window = window_reasons(dictionary);
-        let letter_prefix = match language {
-            Language::English => "Role was not recovered after a crash:",
-            Language::Russian => "Role: восстановление после сбоя не удалось. Причина:",
-        };
         for (reason, sends_notice) in RecoveryEndReason::NAMED {
             let code = reason.code();
             let screen = window
@@ -654,32 +650,7 @@ fn every_named_recovery_end_reason_has_words_in_both_languages() {
             } else if crate::notifications::recovery_words(code, language, Some(client)).is_none() {
                 missing.push(format!("{code} missing in notice in {language:?}"));
             }
-            let letter =
-                failed_recovery_letter("Role", RecoveryCause::Crash, code, Some(client), language);
-            assert!(
-                !letter.contains('{'),
-                "{code} in letters in {locale}: {letter}"
-            );
-            if let Some(screen) = &screen {
-                assert_eq!(
-                    letter,
-                    format!("{letter_prefix} {screen}."),
-                    "{code} in {locale}"
-                );
-            }
         }
-        let forwarded = RecoveryEndReason::from_error_code("internal");
-        assert!(matches!(&forwarded, RecoveryEndReason::Forwarded(_)));
-        assert_eq!(
-            failed_recovery_letter(
-                "Role",
-                RecoveryCause::Crash,
-                forwarded.code(),
-                None,
-                language
-            ),
-            "Role was not recovered after a crash: internal."
-        );
     }
     assert!(missing.is_empty(), "{}", missing.join("\n"));
 
@@ -697,12 +668,35 @@ fn every_named_recovery_end_reason_has_words_in_both_languages() {
             }
         };
         assert_eq!(message, expected);
-        let letter = failed_recovery_letter("Role", RecoveryCause::Crash, code, None, language);
-        assert!(
-            letter.contains(fallback) && !letter.contains('{'),
-            "{letter}"
+    }
+
+    assert_eq!(Language::chosen(&core.service), Language::Russian);
+    let english_window = window_reasons(languages[0].2);
+    for (reason, sends_notice) in RecoveryEndReason::NAMED {
+        if !*sends_notice {
+            continue;
+        }
+        let code = reason.code();
+        let words = english_window[code].replace("{client}", client_name(client));
+        let letter = failed_recovery_letter("Role", RecoveryCause::Crash, code, Some(client));
+        assert!(!letter.contains('{'), "{code} in letters: {letter}");
+        assert_eq!(
+            letter,
+            format!("Role was not recovered after a crash: {words}."),
+            "{code}"
         );
     }
+
+    let forwarded = RecoveryEndReason::from_error_code("internal");
+    assert!(matches!(&forwarded, RecoveryEndReason::Forwarded(_)));
+    assert_eq!(
+        failed_recovery_letter("Role", RecoveryCause::Crash, forwarded.code(), None),
+        "Role was not recovered after a crash: internal."
+    );
+    assert_eq!(
+        failed_recovery_letter("Role", RecoveryCause::Crash, "client_not_installed", None),
+        "Role was not recovered after a crash: the agent program was not found on the computer."
+    );
 }
 
 #[test]
