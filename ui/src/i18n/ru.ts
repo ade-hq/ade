@@ -6334,7 +6334,7 @@ export const ru: typeof en = {
       showAll: (count: number) => `Показать все (${numbers.format(count)})`,
       showLess: "Показать только нужные",
       moves: (names: readonly string[]) =>
-        `Закончат ход и перейдут на другой отмеченный аккаунт: ${firstNames(names)}. Если места нет, остановятся.`,
+        `Эти агенты закончат ход и перейдут на другой отмеченный аккаунт, а если места нет, остановятся: ${firstNames(names)}.`,
       movesAll: (names: readonly string[]) =>
         `Эти агенты закончат ход и перейдут на другую подписку, а если места нет, остановятся: ${firstNames(names)}.`,
       stops: (names: readonly string[]) =>
@@ -6426,16 +6426,14 @@ export const ru: typeof en = {
       retrying: "Повторяем загрузку аккаунтов проекта…",
       readTooLarge:
         "Список аккаунтов проекта слишком большой, adehq не может его показать.",
-      readRefused: (code: string) =>
-        `Не удалось загрузить аккаунты проекта (${code}).`,
+      readRefused: "Не удалось загрузить аккаунты проекта.",
       /** The same lines where the list is the one that new projects start with. */
       forNew: {
         loading: "Загружаем аккаунты для новых проектов…",
         retrying: "Повторяем загрузку аккаунтов для новых проектов…",
         readTooLarge:
           "Список аккаунтов для новых проектов слишком большой, adehq не может его показать.",
-        readRefused: (code: string) =>
-          `Не удалось загрузить аккаунты для новых проектов (${code}).`,
+        readRefused: "Не удалось загрузить аккаунты для новых проектов.",
       },
       checking: "Проверяем доступность аккаунтов…",
       unknown: "Нет данных",

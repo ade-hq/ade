@@ -155,9 +155,11 @@ export function AccountChoiceRow(props: {
       return [strings.accounts.gate.shareUnknown(percent)];
     return [words.limitIs(percent, name.toLowerCase())];
   };
+  const leftOut = () => !!props.heldUntil || signedOut() || !!chargeLine();
   const limitLines = () => {
     const row = props.chosen;
-    if (!row) return [];
+    // A reason against the account stands alone: when a spare one is taken is no news then.
+    if (!row || (row.spare && leftOut())) return [];
     if (!row.spare)
       return [
         ...share("project_share", row.week, text.weekWindow),

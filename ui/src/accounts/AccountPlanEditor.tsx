@@ -152,6 +152,15 @@ export function AccountPlanEditor(props: {
   const accounts = () => props.actions.list();
   const accountById = (id: string) => accounts().find((row) => row.id === id);
   const read = () => (projectId() ? text : text.forNew);
+  /** A refusal without words of its own says nothing beside the line that the read repeats. */
+  const shownError = () => {
+    const error = loadError();
+    if (!error || !retrying()) return error;
+    const { code, details } = error.payload;
+    return planReadRefusal(code, details, read()) === read().readRefused
+      ? undefined
+      : error;
+  };
   const legacy = () => saved()?.mode === "legacy";
   /** The accounts that the project had chosen before there was this choice, in their order. */
   const oldList = createMemo(
@@ -674,7 +683,7 @@ export function AccountPlanEditor(props: {
       ref={(element) => (section = element)}
     >
       <h4 id={title}>{projectId() ? words.title : words.template}</h4>
-      <Show when={loadError()}>
+      <Show when={shownError()}>
         {(error) => (
           <div>
             <ErrorMessage
@@ -691,7 +700,7 @@ export function AccountPlanEditor(props: {
       <Show
         when={
           retrying() &&
-          (saved() || loadError()) &&
+          (saved() || shownError()) &&
           props.core.connection().state === "live"
         }
       >
@@ -702,7 +711,7 @@ export function AccountPlanEditor(props: {
       <Show
         when={saved()}
         fallback={
-          <Show when={!loadError()}>
+          <Show when={!shownError()}>
             <p role="status">
               {props.core.connection().state === "live"
                 ? retrying()
@@ -805,10 +814,10 @@ export function AccountPlanEditor(props: {
               <label class="settings-switch">
                 <span class="settings-switch-text">
                   <span>{words.move}</span>
-                  <span class="muted">{moveHint()}</span>
                   <Show when={dirty() && choice().autoMove && !movesNow()}>
                     <span class="muted">{words.moveUnsaved}</span>
                   </Show>
+                  <span class="muted">{moveHint()}</span>
                   <Show when={choice().autoMove && staysWithClient()}>
                     <span class="muted">{text.staysWithClient}</span>
                   </Show>

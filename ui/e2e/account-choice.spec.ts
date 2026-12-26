@@ -556,12 +556,15 @@ test("@chromium a project without a choice shows the new block alone, and its ol
   await expect(mode(block, words.chosen)).toBeFocused();
   // Agents do not move yet; the switch is on for what the save will bring.
   await expect(block.getByRole("switch")).toBeChecked();
-  await expect(block.getByText(words.moveUnsaved)).toBeVisible();
+  // What the switch does now stands before what it will do.
+  await expect(
+    block.locator(".settings-switch-text .muted").first(),
+  ).toHaveText(words.moveUnsaved);
   // The list starts with the accounts where the agents work, so nobody stops.
   await expect(block.getByRole("checkbox", { checked: true })).toHaveCount(2);
   await expect(tick(block, work)).toBeChecked();
   await expect(tick(block, studio)).toBeChecked();
-  await expect(block).not.toContainText(/Остановятся|Закончат ход/);
+  await expect(block).not.toContainText(/остановятся|закончат ход/i);
   await tick(block, home).check();
   await expect(
     block.getByText(words.limitIs(40, "неделя"), { exact: true }),
@@ -674,7 +677,7 @@ test("@chromium an agent on a paid key keeps it only where a person named it", a
   });
   await mode(byPerson, words.all).check();
   await expect(save(byPerson)).toBeEnabled();
-  await expect(byPerson).not.toContainText(/Остановятся|Закончат ход/);
+  await expect(byPerson).not.toContainText(/остановятся|закончат ход/i);
   await byPerson
     .getByRole("button", { name: words.cancel, exact: true })
     .click();
@@ -743,10 +746,50 @@ test("@chromium a choice of another window stops the save and is shown on reques
   expect(await saves(page)).toEqual([]);
 });
 
+test("@chromium a spare account that adehq does not take by itself says only why, until it is checked", async ({
+  page,
+}) => {
+  const maximum = { window: "seven_day", max_percent: 80 };
+  const spares = [home, night].map(({ id, client }) => ({
+    account_id: id,
+    client,
+    maximum,
+  }));
+  const block = await open(page, {
+    plan: list([row(work), row(studio)], { overflow: spares }),
+  });
+  const spare = block.locator(`li[data-account="${home.id}"]`);
+  const charged = block.locator(`li[data-account="${night.id}"]`);
+  await expect(spare).toContainText(words.unchecked);
+  await expect(charged).toContainText(words.possible);
+  for (const one of [spare, charged]) {
+    await expect(one).toContainText(words.spare);
+    await expect(one).not.toContainText("Берётся");
+  }
+  await block
+    .getByRole("button", { name: ru.accounts.extraCharges.check, exact: true })
+    .click();
+  const dialog = page.getByRole("dialog");
+  await dialog
+    .getByRole("group", { name: home.label })
+    .getByRole("radio", { name: ru.accounts.extraCharges.answers.none })
+    .check();
+  await dialog
+    .getByRole("button", { name: ru.accounts.extraCharges.save })
+    .click();
+  await expect(dialog).toBeHidden();
+  await expect(spare).not.toContainText(words.unchecked);
+  await expect(spare).toContainText(words.spareNote);
+  await expect(spare).toContainText(words.spareIs(80, "неделя"));
+  await expect(charged).not.toContainText("Берётся");
+});
+
 test("@chromium a spare account past its limit says why it is not used now", async ({
   page,
 }) => {
+  const checked: Common_Account = { ...home, overage: "none" };
   const block = await open(page, {
+    accounts: [work, studio, checked],
     plan: list([row(work), row(studio)], {
       overflow: [
         {
@@ -794,4 +837,22 @@ test("@chromium the list for new projects that cannot be read speaks of new proj
   await expect(
     block.getByRole("button", { name: ru.accounts.plan.reload, exact: true }),
   ).toBeVisible();
+});
+
+test("@chromium a list that adehq reads again by itself shows no error beside that", async ({
+  page,
+}) => {
+  await prepare(page, { unread: { code: "read_failed", retryable: true } });
+  const block = page.locator(".account-plan");
+  for (const [address, said] of [
+    [`/?project=${teamProject.id}&tab=settings`, ru.accounts.plan],
+    ["/?section=settings&settings=accounts", ru.accounts.plan.forNew],
+  ] as const) {
+    await page.goto(address);
+    await expect(block.getByText(said.retrying, { exact: true })).toBeVisible();
+    await expect(block.getByRole("alert")).toHaveCount(0);
+    await expect(
+      block.getByRole("button", { name: ru.accounts.plan.reload, exact: true }),
+    ).toHaveCount(0);
+  }
 });
