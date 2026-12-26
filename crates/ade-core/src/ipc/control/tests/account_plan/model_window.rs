@@ -139,9 +139,58 @@ async fn a_start_without_a_model_goes_by_the_settings_and_else_is_not_held() {
         assert_home(&last_launch(&core), &pair.first);
     }
     fs::write(&settings, r#"{"model":"fable"}"#).unwrap();
-    let refused = start_on(&mut owner, &pair.project, "fable", None, account).await;
-    let details = &refused["error"]["details"];
-    assert_eq!(details["model"], "Fable", "{refused}");
+    let answer = start_on(&mut owner, &pair.project, "fable", None, account).await;
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        // The settings are not read there, so nobody knows that it is the used-up one.
+        assert_account(ok(&answer), &pair.first);
+        assert_home(&last_launch(&core), &pair.first);
+        return;
+    }
+    let details = &answer["error"]["details"];
+    assert_eq!(details["model"], "Fable", "{answer}");
+    assert_no_launch(&core);
+}
+
+/// Event: a role names no model, and adehq does not read the settings that do: on Windows, and
+/// elsewhere where an organisation manages them. A person starts it although Fable's week is used
+/// up. After a restart of the computer the core does not bring it back there before the reset.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn where_the_settings_are_not_read_only_the_core_holds_a_start_without_a_model() {
+    let mut core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_confirm_ms = 5000\nrecovery_watch_ms = 200\nrecovery_retry_ms = 10\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    plan(&core, &pair.project, &[(&pair.first, None)], &[], false);
+    if ade_platform::host_os() != ade_platform::HostOs::Windows {
+        nobody_can_ask(&pair.first);
+    }
+    let reset = now() + 48 * HOUR;
+    fable_week(&core, &pair.first, (100, reset), None);
+    let settings = pair.first.home.join("settings.json");
+    fs::write(&settings, r#"{"model":"fable"}"#).unwrap();
+    let account = Some(&pair.first);
+    let started = start_on(&mut owner, &pair.project, "worker", None, account).await;
+    let started = ok(&started).clone();
+    assert_account(&started, &pair.first);
+    let source = last_launch(&core);
+    assert_home(&source, &pair.first);
+
+    // Were they read, this one would bring it back at once.
+    fs::write(&settings, r#"{"model":"opus"}"#).unwrap();
+    let peer = verified_claude(&core, &started["terminal"], &source, false).await;
+    reboot_policy(&mut owner, &started).await;
+    drop(peer);
+    core.restart();
+    let until: Option<i64> = wait("the recovery to wait for the limit", || {
+        let open = "SELECT wait_due_at FROM recovery_episodes
+                    WHERE closed_at IS NULL AND state = 'waiting' AND wait_reason = 'limit'";
+        core.db().query_row(open, [], |row| row.get(0)).ok()
+    })
+    .await;
+    assert_eq!(until, Some(reset));
     assert_no_launch(&core);
 }
 
