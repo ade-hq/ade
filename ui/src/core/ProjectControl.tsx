@@ -413,7 +413,7 @@ function ConsentItem(props: {
   );
 }
 
-/** «Траты сверх плана»: the project's consents, read each time the tab opens. */
+/** The project's paid-work permissions, read each time the tab opens. */
 export function ProjectConsents(props: {
   projectId: string;
   actions: ControlActions;

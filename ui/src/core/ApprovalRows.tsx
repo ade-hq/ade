@@ -329,6 +329,8 @@ function ApprovalFacts(props: {
   const facts = text.facts;
   const subject = () => props.approval.subject;
   const terms = () => subject().terms;
+  const subscriptionOverage = () =>
+    terms().account_kind === "subscription" ? terms().overage : undefined;
   const program = () => {
     const client = terms().client;
     return client && strings.accounts.clients[client];
@@ -408,27 +410,21 @@ function ApprovalFacts(props: {
           </Fact>
         )}
       </Show>
-      <Show when={terms().overage}>
+      <Show when={subscriptionOverage()}>
         {(overage) => (
-          <Fact
-            label={
-              props.approval.reasons.includes("overage_account")
-                ? paidWork.title
-                : facts.overage
-            }
-          >
-            {props.approval.reasons.includes("overage_account")
-              ? paidWork[overage()]
-              : strings.accounts.overage[overage()]}
-            <Show when={now()?.overage !== overage() && now()}>
+          <Fact label={paidWork.title}>
+            {paidWork[overage()]}
+            <Show
+              when={
+                now()?.kind === "subscription" &&
+                now()?.overage !== overage() &&
+                now()
+              }
+            >
               {(current) => (
                 <span class="approval-now">
                   {" · "}
-                  {text.now(
-                    props.approval.reasons.includes("overage_account")
-                      ? paidWork[current().overage]
-                      : strings.accounts.overage[current().overage],
-                  )}
+                  {text.now(paidWork[current().overage])}
                 </span>
               )}
             </Show>
@@ -818,7 +814,8 @@ function ApprovalRow(props: {
             <p class="approval-changed">
               {text.termsChanged(
                 accountLabel(),
-                props.approval.reasons.includes("overage_account")
+                current().kind === "subscription" ||
+                  props.approval.reasons.includes("overage_account")
                   ? paidWork[current().overage]
                   : strings.accounts.overage[current().overage],
               )}

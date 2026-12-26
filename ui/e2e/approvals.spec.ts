@@ -1931,3 +1931,26 @@ for (const language of ["ru", "en"] as const) {
     });
   }
 }
+
+test(
+  "ADE-938 paid work terms also appear on another subscription approval",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    const approval = eachReason().standing_role;
+    approval.subject.terms.overage = "possible";
+    await open(page, 390, `/?project=${teamId}`, { approvals: [approval] });
+    const card = waitingCard(page);
+    await approvalRow(card, approval.id).click();
+    const item = approvalItem(card, approval.id);
+    const fact = item.locator("dt").filter({
+      hasText: /^Платная работа после лимита$/,
+    });
+    await expect(
+      fact,
+      "subscription uses the same paid-work label",
+    ).toBeVisible();
+    await expect(fact.locator("..").locator("dd")).toContainText(
+      "Возможна доплата после лимита",
+    );
+  },
+);

@@ -61,7 +61,9 @@ export function ProjectLimitRow(props: {
     working().length > 0 || project()?.relations.includes("bound");
   const projectShare = () => {
     if (!props.limits) return null;
-    if (!project()?.relations.includes("used")) return text.noProjectUsage;
+    if (!project()?.relations.includes("used")) {
+      return hasAgent() ? null : text.noProjectUsage;
+    }
     const share = project()?.share;
     const current = reading();
     if (

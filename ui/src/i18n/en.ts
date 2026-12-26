@@ -154,8 +154,6 @@ const paidWork = {
   title: "Paid work after the limit",
   explanation:
     "When the subscription limit runs out, the agent can keep working for an extra charge if the account has enabled it.",
-  settings:
-    "These are the accounts you have allowed to do this in this project.",
   revokeHint:
     "You can turn it off in project settings under “Paid work after the limit”.",
   none: "Extra charges after the limit are off",
@@ -7757,7 +7755,6 @@ export const en = {
         client: "Agent program",
         account: "Account",
         kind: "Billing",
-        overage: "Past the plan",
         model: "Model",
         effort: "Effort",
         folder: "Folder",
