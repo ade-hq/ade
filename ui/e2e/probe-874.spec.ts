@@ -53,8 +53,24 @@ for (const [width, height] of [
     await item(named.id)
       .getByRole("button", { name: "Отклонить" })
       .evaluate((button) => button.scrollIntoView({ block: "center" }));
+    const ci = () =>
+      page.locator('.ov-cell[data-block="ci"]').evaluate((cell) => ({
+        opacity: getComputedStyle(cell).opacity,
+        top: Math.round(cell.getBoundingClientRect().top),
+        height: Math.round(cell.getBoundingClientRect().height),
+        playing: cell
+          .getAnimations()
+          .map((one) => [one.playState, Number(one.currentTime)]),
+      }));
+    console.log(width, "before the shot", JSON.stringify(await ci()));
     await page.screenshot({
       path: `artifacts/probe-874/${String(width)}-3-long-open.png`,
+    });
+    console.log(width, "after the shot", JSON.stringify(await ci()));
+    await page.waitForTimeout(500);
+    console.log(width, "500 ms later", JSON.stringify(await ci()));
+    await page.screenshot({
+      path: `artifacts/probe-874/${String(width)}-3c-long-open-settled.png`,
     });
     await item(named.id).locator(".approval-row").click();
     await item(short.id).locator(".approval-row").click();
