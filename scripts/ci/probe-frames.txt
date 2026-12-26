@@ -1,0 +1,87 @@
+
+const shot946 = async (page: Page, name: string, place?: Locator) => {
+  await place?.scrollIntoViewIfNeeded();
+  await page.evaluate(() => document.fonts.ready);
+  await page.screenshot({ path: `artifacts/browser/frames/${name}-window.png` });
+  if (place)
+    await place.screenshot({ path: `artifacts/browser/frames/${name}-block.png` });
+};
+for (const [width, height] of [[390, 844], [800, 600], [1200, 900], [1440, 900]] as const) {
+  const open = async (page: Page, scenario: Scenario, listed: Common_Account[]) => {
+    await openCore(page, width, { noAccounts: true, waitingPlan: true, ...scenario });
+    await page.setViewportSize({ width, height });
+    for (const each of listed) await addFixtureAccount(page, each);
+    await start(page);
+    await answer(page, { title: "Склад" });
+    return wizard(page).locator(".wizard-problems");
+  };
+  const pm = async (page: Page) => {
+    await deferCreation(wizard(page));
+    await expect(page.locator("#project-title")).toHaveText("Склад");
+    return agentsPanel(page).getByRole("group", { name: "PM", exact: true });
+  };
+  const second = { ...charging, id: spare, label: "Claude 2", is_default: false };
+  test(`frames946 one ${width}`, async ({ page }) => {
+    const problems = await open(page, { charges: true }, [charging]);
+    await expect(problems).toContainText(chargeLine);
+    await shot946(page, `wizard-one-${width}`, problems);
+    const row = await pm(page);
+    await expect(row).toContainText(chargeLine);
+    await shot946(page, `pm-one-${width}`, row);
+    await row.getByRole("button", { name: "Проверить", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Возможна ли доплата после лимита?" });
+    await expect(dialog).toBeVisible();
+    await shot946(page, `check-${width}`);
+    await dialog.getByRole("radio", { name: "Доплаты нет" }).check();
+    await dialog.getByRole("button", { name: "Сохранить ответы" }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(row.getByRole("button", { name: "Запустить «PM»" })).toBeEnabled();
+    await shot946(page, `pm-after-check-${width}`, row);
+  });
+  test(`frames946 started ${width}`, async ({ page }) => {
+    const problems = await open(page, { charges: true }, [charging]);
+    await problems.getByRole("button", { name: "Запустить на «Claude 1»" }).click();
+    await expect(problems).toHaveCount(0);
+    await shot946(page, `wizard-named-${width}`, wizard(page).locator(".wizard-plan"));
+  });
+  test(`frames946 two ${width}`, async ({ page }) => {
+    const problems = await open(page, { charges: true }, [charging, second]);
+    await expect(problems).toContainText("Claude 2");
+    await shot946(page, `wizard-two-${width}`, problems);
+    const row = await pm(page);
+    await expect(row).toContainText("Claude 2");
+    await shot946(page, `pm-two-${width}`, row);
+  });
+  test(`frames946 nobody ${width}`, async ({ page }) => {
+    const problems = await open(page, { charges: true }, [
+      { ...charging, label: "Ключ", kind: "api_key" },
+    ]);
+    await expect(problems).toContainText("нет доступного");
+    await shot946(page, `wizard-nobody-${width}`, problems);
+  });
+  test(`frames946 nobody-card ${width}`, async ({ page }) => {
+    await openCore(page, width, { noAccounts: true, waitingPlan: true });
+    await page.setViewportSize({ width, height });
+    await start(page);
+    await answer(page, { title: "Склад" });
+    const row = await pm(page);
+    await addFixtureAccount(page, account);
+    await expect(row).toContainText("нет доступного для Claude Code");
+    await shot946(page, `pm-nobody-${width}`, row);
+  });
+  test(`frames946 full ${width}`, async ({ page }) => {
+    const problems = await open(page, { fullUntil: "2027-01-04T02:00:00.000Z" }, [account]);
+    await expect(problems).toContainText("лимит аккаунтов для новых проектов закончился");
+    await shot946(page, `wizard-full-${width}`, problems);
+    const row = await pm(page);
+    await expect(row).toContainText("лимит аккаунтов проекта закончился");
+    await shot946(page, `pm-full-${width}`, row);
+  });
+  test(`frames946 single ${width}`, async ({ page }) => {
+    const card = await openWaitingAgent(page, width, { waitingPlan: true, charges: true });
+    await page.setViewportSize({ width, height });
+    await addFixtureAccount(page, charging);
+    await expect(card).toContainText(chargeLine);
+    await shot946(page, `single-one-${width}`, card);
+  });
+}
