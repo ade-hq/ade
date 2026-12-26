@@ -450,3 +450,53 @@ async fn a_codex_agent_that_stands_idle_is_not_woken_by_the_letter() {
     assert_eq!(decided["letter"], "unwoken", "{decided}");
     told(&core, started["role"]["id"].as_str().unwrap(), 1).await;
 }
+
+/// A second writer holds the database: the core still reads, and its inserts are refused.
+fn holds(core: &Core) -> Connection {
+    let held = core.db();
+    held.execute_batch("BEGIN IMMEDIATE;").unwrap();
+    held
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_letter_the_store_refuses_is_not_claimed_and_arrives_once_the_store_writes_again() {
+    let mut team = Team::new().await;
+    let (command, approval) = team.asks("lead").await;
+    drop(command);
+    // The core has seen the closed connection before the press.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let held = holds(&team.core);
+    let decided = team.decides(&approval, "approve").await;
+    assert!(decided.get("letter").is_none(), "{decided}");
+    team.silent().await;
+    held.execute_batch("ROLLBACK;").unwrap();
+    team.told(1).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    team.told(1).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_yes_whose_letter_was_never_written_is_told_once_that_it_expired() {
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "approval_pending_ms = 4000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut team = Team::on(core).await;
+    let (command, approval) = team.asks("lead").await;
+    drop(command);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let held = holds(&team.core);
+    team.decides(&approval, "approve").await;
+    // Past the end of the yes.
+    tokio::time::sleep(Duration::from_millis(4500)).await;
+    team.silent().await;
+    held.execute_batch("ROLLBACK;").unwrap();
+    let letter = team.told(1).await.remove(0);
+    assert!(
+        letter.starts_with("The owner's yes for agent.start (lead) expired unused."),
+        "{letter}"
+    );
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    team.told(1).await;
+}

@@ -46,6 +46,15 @@ test(
         "later",
         "Разрешено. Агент прочитает письмо, когда продолжит работу.",
       ],
+      // The same sentence as the press before it.
+      [
+        {
+          ...reasons.ignored_files,
+          id: "01a254bc-f780-7002-8002-5eed000000f1",
+        },
+        "later",
+        "Разрешено. Агент прочитает письмо, когда продолжит работу.",
+      ],
     ] as const;
     await page.setViewportSize({ width: 390, height: 844 });
     await addControlCore(page, {
@@ -59,6 +68,17 @@ test(
     });
     await page.goto(`/?project=${teamId}`);
     const card = page.getByRole("region", { name: "Ждёт вас" });
+    await expect(card.locator(`[data-approval]`).first()).toBeVisible();
+    // A screen reader follows the region that stands before the first press.
+    await page.locator(".notice-region").evaluate((region) => {
+      const heard: string[] = [];
+      new MutationObserver((changes) => {
+        for (const node of changes.flatMap((change) => [...change.addedNodes]))
+          if (node instanceof HTMLElement && "announced" in node.dataset)
+            heard.push(node.textContent ?? "");
+      }).observe(region, { childList: true });
+      Object.assign(window, { heard });
+    });
     for (const [approval] of answers) {
       const item = card.locator(`[data-approval="${approval.id}"]`);
       await item.locator(".approval-row").click();
@@ -68,12 +88,21 @@ test(
       await expect(item).toHaveCount(0);
     }
 
-    // The rows are gone and the four lines stand, each with who asked.
+    // Each press was said once, the last two with the same words.
+    await expect
+      .poll(() =>
+        page.evaluate(() => (window as unknown as { heard: string[] }).heard),
+      )
+      .toEqual(answers.map(([, , sentence]) => sentence));
+    await expect(card.getByRole("heading", { name: "Ждёт вас" })).toBeFocused();
+
+    // The rows are gone and the lines stand, each with who asked, none live.
     const kept = card.locator(".approval-kept");
     await expect(kept).toHaveCount(answers.length);
     for (const [index, [, letter, sentence]] of answers.entries()) {
       await expect(kept.nth(index)).toHaveAttribute("data-letter", letter);
-      await expect(kept.nth(index).getByRole("status")).toContainText(sentence);
+      await expect(kept.nth(index)).toContainText(sentence);
+      await expect(kept.nth(index).getByRole("status")).toHaveCount(0);
       await expect(kept.nth(index)).toContainText("Лид");
     }
     // The lead that asked has no tab here, so no sentence offers one.
@@ -147,6 +176,11 @@ for (const [from, url] of [
           .click();
         await expect(item).toHaveCount(0);
       }
+      await expect(
+        from === "the project"
+          ? page.getByRole("heading", { name: "Ждёт вас" })
+          : page.locator("#section-title"),
+      ).toBeFocused();
       // Both sentences that leave the person something to do have the button.
       const open = page
         .locator(".approval-kept")
