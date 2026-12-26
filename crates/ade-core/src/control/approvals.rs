@@ -402,15 +402,6 @@ impl Approvals {
                     let _ = tokio::task::spawn_blocking(move || {
                         if let Some(store) = service.store_handle() {
                             let store = store.lock().expect("store poisoned");
-                            refresh(
-                                &service,
-                                &mut service
-                                    .approvals
-                                    .entries
-                                    .lock()
-                                    .expect("approvals poisoned"),
-                                now(),
-                            );
                             service.approvals.post(&service, &store, false);
                         }
                     })
@@ -563,9 +554,9 @@ impl Approvals {
         // Read before the letter is written: an open wait takes it at once.
         let letter = told.map(|role| service.pty.letter_reader(service, &store, &role));
         // The window says its sentence only of a letter that stands.
-        let written = self.post(service, &store, false);
+        let answered = self.post(service, &store, false);
         Ok(ApprovalDecideResult {
-            letter: letter.filter(|_| written.contains(&card.id)),
+            letter: letter.filter(|_| answered.contains(&card.id)),
             approval: card,
         })
     }
@@ -644,18 +635,24 @@ impl Approvals {
         }
     }
 
-    /// Writes the letters that are due and names the requests whose letter now stands in the
-    /// mailbox. The caller holds the store lock, so no other post runs beside this one. A letter
-    /// the store refused stays owed to the next post.
+    /// Writes the letters that are due and names the requests whose letter of the answer now
+    /// stands in the mailbox; that of a yes which ran out is not one. The caller holds the store
+    /// lock, so no other post runs beside this one. A letter the store refused stays owed to the
+    /// next post.
+    ///
+    /// A yes whose end has passed is ended here first. Its timer needs the store lock too, and a
+    /// tick or a press may get that before it.
     ///
     /// Where another connection holds the store, each insert waits for it under that lock, so the
     /// post ends at the first one it refuses for this, whether the tick or a person's press
     /// brought it. The post at the core's stop is the last, and tries them all.
     fn post(&self, service: &Service, store: &Store, stopping: bool) -> Vec<String> {
         let open = |id| !stopping && service.hub.is_open(id);
-        let mut written = Vec::new();
+        let mut answered = Vec::new();
+        let mut wrote = false;
         let mut refused = false;
         let mut entries = self.entries.lock().expect("approvals poisoned");
+        refresh(service, &mut entries, now());
         let mut due = entries
             .values_mut()
             .filter_map(|entry| entry.due(open).map(|letter| (letter, entry)))
@@ -683,20 +680,23 @@ impl Approvals {
                     continue;
                 }
             };
-            if stands {
-                written.push(entry.card.id.clone());
-            }
+            wrote |= stands;
             match letter {
                 Letter::Lapsed => entry.lapse_written = true,
-                _ => entry.written = true,
+                _ => {
+                    entry.written = true;
+                    if stands {
+                        answered.push(entry.card.id.clone());
+                    }
+                }
             }
         }
         self.refused.store(refused, Ordering::Relaxed);
         drop(entries);
-        if !written.is_empty() {
+        if wrote {
             crate::tasks::mail::flush(service, store);
         }
-        written
+        answered
     }
 
     fn status(
