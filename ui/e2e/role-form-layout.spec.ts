@@ -177,6 +177,27 @@ async function measure(
   ).toBeVisible();
 }
 
+test("@webkit the local server inputs and button have touch targets on a phone", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const { form, server, words } = await openForm(page, "en");
+  await server.click();
+  const local = words.terminal.single.local;
+  const address = form.getByLabel(local.address, { exact: true });
+  await expect(address).toHaveAccessibleDescription(local.example);
+  for (const field of [
+    address,
+    form.getByLabel(local.key, { exact: true }),
+    form.getByRole("button", { name: local.check, exact: true }),
+  ]) {
+    const bounds = await box(field);
+    expect(bounds.height).toBeGreaterThanOrEqual(44);
+    expect(bounds.x).toBeGreaterThanOrEqual(0);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(390);
+  }
+});
+
 test("@webkit the role form aligns its controls and keeps a changing hint under its field", async ({
   page,
 }) => {

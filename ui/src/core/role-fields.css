@@ -35,7 +35,8 @@
   grid-column: 1 / -1;
 }
 
-.role-field-row :is(.dropdown-button, input.role-input) {
+.role-field-row :is(.dropdown-button, input.role-input),
+.role-fields .local-server-fields :is(button, input.role-input) {
   min-block-size: var(--touch-target);
 }
 
