@@ -32,6 +32,7 @@ impl Asked {
                                             "configDirectory": home});
                         ctx.write_out(status.to_string().as_bytes()).unwrap();
                     }
+                    ["mcp", "serve"] => claude_answers::answer(&ctx),
                     ["--safe-mode", ..] => {
                         double.asked.fetch_add(1, Ordering::AcqRel);
                         while double.silent.load(Ordering::Acquire) {

@@ -80,6 +80,7 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                                         "configDirectory": home.map(PathBuf::from)});
                     ctx.write_out(status.to_string().as_bytes()).unwrap();
                 }
+                ["mcp", "serve"] => claude_answers::answer(&ctx),
                 ["--safe-mode", ..] if registrations.open(&ctx) => claude_answers::answer(&ctx),
                 ["--safe-mode", ..] => {
                     let request = protocol_line(&ctx, &mut Vec::new()).unwrap();
