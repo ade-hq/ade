@@ -2247,7 +2247,7 @@ setInterval(() => {}, 30_000);
     }
 }
 
-/// Event: the agent forgets the answer, and quoting its own summary again is where it would fail.
+/// Dispatch to a running turn keeps its generation and tells the caller it is waiting.
 #[test]
 fn dispatch_during_a_turn_prints_that_the_task_is_waiting() {
     if !delegated("task_commands::dispatch_during_a_turn_prints_that_the_task_is_waiting") {
@@ -2258,7 +2258,7 @@ fn dispatch_during_a_turn_prints_that_the_task_is_waiting() {
     let mut owner = core.owner();
     let (_, project, account, _) = prepare(&root, &mut owner);
     start_owner(&mut owner, &project, &account, "pm", "pm");
-    let worker = start_owner(&mut owner, &project, &account, "working", "worker");
+    let worker = start_owner(&mut owner, &project, &account, "dispatch-in-turn", "worker");
     let terminal = &worker["terminal"]["id"];
     poll(|| {
         let list = owner.call("terminal.list", json!({"project_id":project}), None);
@@ -2292,7 +2292,7 @@ fn dispatch_during_a_turn_prints_that_the_task_is_waiting() {
             "dispatch",
             "ALPHA-1",
             "--to",
-            "working",
+            "dispatch-in-turn",
             "--for",
             "work",
             "--note",
@@ -2301,20 +2301,26 @@ fn dispatch_during_a_turn_prints_that_the_task_is_waiting() {
         0,
     );
     assert!(
-        output["stdout"]
-            .as_str()
-            .unwrap()
-            .contains("Dispatched ALPHA-1 to working. Waiting for its current turn to finish."),
+        output["stdout"].as_str().unwrap().contains(
+            "Dispatched ALPHA-1 to dispatch-in-turn. Waiting for its current turn to finish."
+        ),
         "dispatch did not say that the task is waiting: {output}"
     );
-    let inbox = tab_json(&root, "working", &["mail", "inbox"], 0);
-    assert_eq!(inbox["messages"][0]["kind"], "dispatched", "{inbox}");
-    assert!(
-        inbox["messages"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("Check the example")
-    );
+    let inbox = tab_json(&root, "dispatch-in-turn", &["mail", "inbox"], 0);
+    let dispatched = inbox["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|mail| {
+            mail["notice"]["event"] == "dispatched"
+                && mail["text"].as_str().unwrap().contains("Check the example")
+        })
+        .count();
+    assert_eq!(dispatched, 1, "{inbox}");
+    let list = owner.call("terminal.list", json!({"project_id":project}), None);
+    assert!(list["terminals"].as_array().unwrap().iter().any(|tab| {
+        &tab["id"] == terminal && tab["generation"] == worker["terminal"]["generation"]
+    }));
 }
 
 /// Event: the agent forgets the answer, and quoting its own summary again is where it would fail.

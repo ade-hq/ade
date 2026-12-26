@@ -17,7 +17,15 @@ impl Team {
     async fn start(core: &Core) -> Self {
         let mut owner = core.owner().await;
         let project = core.project("team");
-        let claude = core.account(&mut owner).await;
+        let claude = Account::register(
+            core,
+            &mut owner,
+            "claude-subscription",
+            AccountClient::ClaudeCode,
+            false,
+        )
+        .await
+        .id;
         core.launch(&mut owner, &project, &claude, "pm", "pm").await;
         let (lead, lead_launch) = core
             .launch(&mut owner, &project, &claude, "planner", "lead")
@@ -155,7 +163,7 @@ async fn codex_resumed_without_a_brief_starts_the_task_in_the_same_thread() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let launches = fake_codex(&core);
     let mut team = Team::start(&core).await;
-    let (_account, first, launch) = team.codex(&core, &launches).await;
+    let (account, first, launch) = team.codex(&core, &launches).await;
     let (idle, resumed) = team.resume(&first, &launches).await;
     assert_eq!(resumed.session, launch.session);
     let args = team.assignment(&idle, "Pristine resume").await;
@@ -171,6 +179,9 @@ async fn codex_resumed_without_a_brief_starts_the_task_in_the_same_thread() {
         "{response}"
     );
     assert_no_letter(&core, &idle);
+    let latest = json!({"terminal":{"id":idle["terminal"]["id"],"generation":3}});
+    prove_codex(&core, &latest["terminal"], &next, true).await;
+    codex_turn(&core, &account, &latest, &next, "task_started").await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
