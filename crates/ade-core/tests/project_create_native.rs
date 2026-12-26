@@ -424,9 +424,9 @@ fn assert_config_problem(
     assert_eq!(problem["code"], "git_failed", "{plan}");
     assert_eq!(problem["details"]["reason"], "git_config_unreadable");
     let file = Path::new(problem["details"]["file"].as_str().unwrap());
-    let relative = file
-        .strip_prefix("~")
-        .expect("expected a home-relative path");
+    let Ok(relative) = file.strip_prefix("~") else {
+        panic!("expected a home-relative path, got {file:?}");
+    };
     let file = paths.home().join(relative);
     assert_eq!(
         paths.canonicalize(&file).unwrap(),

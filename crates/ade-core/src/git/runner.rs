@@ -857,7 +857,7 @@ fn sanitize_stderr(bytes: &[u8], paths: &dyn ade_platform::Paths, mode: GitMode<
     };
     let home = paths.home();
     if let Some(home_text) = home.to_str().filter(|value| !value.is_empty())
-        && cleaned.contains(home_text)
+        && !cleaned.is_empty()
     {
         let physical = paths.canonicalize(home).ok();
         let physical = physical.as_ref().and_then(|path| path.as_path().to_str());
@@ -872,15 +872,36 @@ fn sanitize_stderr(bytes: &[u8], paths: &dyn ade_platform::Paths, mode: GitMode<
 
 /// The physical home can include the lexical alias as a suffix on macOS.
 fn shorten_home(text: &mut String, home: &str, physical: Option<&str>) {
-    let spellings = physical
-        .filter(|path| *path != home)
-        .into_iter()
-        .chain(std::iter::once(home));
-    for path in spellings {
+    let (first, second) = match physical {
+        Some(path) if path.len() > home.len() => (path, Some(home)),
+        Some(path) if path != home => (home, Some(path)),
+        _ => (home, None),
+    };
+    let windows = ade_platform::host_os() == ade_platform::HostOs::Windows;
+    for path in std::iter::once(first).chain(second) {
+        // Git for Windows can report the same home with different separators.
+        let prefix = if windows {
+            path.split(['/', '\\'])
+                .next()
+                .filter(|part| !part.is_empty())
+                .unwrap_or(path)
+        } else {
+            path
+        };
         let ranges = text
-            .match_indices(path)
-            .filter_map(|(start, matched)| {
-                let end = start + matched.len();
+            .match_indices(prefix)
+            .filter_map(|(start, _)| {
+                let end = start + path.len();
+                let matched = text.get(start..end)?;
+                let separator = |byte| matches!(byte, b'/' | b'\\');
+                let same_path = matched == path
+                    || (windows
+                        && matched.bytes().zip(path.bytes()).all(|(actual, expected)| {
+                            actual == expected || (separator(actual) && separator(expected))
+                        }));
+                if !same_path {
+                    return None;
+                }
                 let at_start = text[..start].chars().next_back().is_none_or(|before| {
                     before.is_whitespace()
                         || matches!(before, '\'' | '"' | '(' | '[' | '=' | ':' | ',' | ';')
@@ -973,7 +994,51 @@ pub(crate) fn redact_url_userinfo(mut rest: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::shorten_home;
+    use super::{GitMode, sanitize_stderr, shorten_home};
+
+    #[test]
+    fn home_redaction_finds_the_physical_directory_behind_a_link() {
+        let folder = tempfile::tempdir().unwrap();
+        let paths = ade_platform::fake::test_paths(folder.path(), "homeredaction").unwrap();
+        let physical = folder.path().join("owner-files");
+        std::fs::create_dir(&physical).unwrap();
+        ade_platform::fixture_fs::link_directory(&physical, paths.home()).unwrap();
+        let resolved = paths.canonicalize(paths.home()).unwrap();
+        let physical_config = resolved.as_path().join(".gitconfig");
+        let diagnostic = format!(
+            "fatal: bad config line 1 in file {}",
+            physical_config.display()
+        );
+        assert!(!diagnostic.contains(&*paths.home().to_string_lossy()));
+        let expected = std::path::Path::new("~").join(".gitconfig");
+        assert_eq!(
+            sanitize_stderr(diagnostic.as_bytes(), paths.as_ref(), GitMode::Normal),
+            format!("fatal: bad config line 1 in file {}", expected.display())
+        );
+    }
+
+    #[test]
+    fn home_redaction_prefers_a_longer_alias_over_its_physical_prefix() {
+        let mut diagnostic =
+            "fatal: bad config line 1 in file /tmp/owner/alias/.gitconfig".to_owned();
+        shorten_home(&mut diagnostic, "/tmp/owner/alias", Some("/tmp/owner"));
+        assert_eq!(diagnostic, "fatal: bad config line 1 in file ~/.gitconfig");
+    }
+
+    #[test]
+    fn home_redaction_keeps_the_reported_windows_filename_spelling() {
+        if ade_platform::host_os() != ade_platform::HostOs::Windows {
+            return;
+        }
+        let mut diagnostic =
+            r"fatal: bad config line 1 in file Q:/owner\fixture/settings\included.gitconfig"
+                .to_owned();
+        shorten_home(&mut diagnostic, r"Q:\owner\fixture", None);
+        assert_eq!(
+            diagnostic,
+            r"fatal: bad config line 1 in file ~/settings\included.gitconfig"
+        );
+    }
 
     #[test]
     fn home_redaction_does_not_shorten_neighbouring_paths() {
