@@ -1919,6 +1919,7 @@ export type Common_Terminal = {
   created_at: Common_Timestamp;
   return_stop_pending?: boolean;
   unsent_line?: boolean;
+  limit_try?: boolean;
   unread_mail?: boolean;
   unread_mail_count?: number;
   deaf?: true;
@@ -8424,6 +8425,8 @@ export type Common_TaskWorkerEnded = {
   goes_on?: boolean;
   wait_over?: boolean;
   try_failed?: boolean;
+  gave_up?: boolean;
+  bound_holds?: boolean;
   at_limit?: boolean;
   error?: string;
 };

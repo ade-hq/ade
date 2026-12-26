@@ -365,6 +365,7 @@ impl Manager {
             ..reset
         });
         asked.obstacle = self.obstacle(terminal, generation);
+        asked.by_time = self.tries_by_time(terminal, generation);
         asked.limit_of = self.limit_of(terminal, generation);
         let open_wait = process.open_wait.lock().expect("open wait poisoned");
         asked.unwoken = open_wait.unwoken.idle();
