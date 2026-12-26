@@ -21,7 +21,11 @@ jobs:
         with:
           persist-credentials: false
       - name: Install build libraries
-        run: bash scripts/ci/hosted-setup.sh build
+        run: bash scripts/ci/hosted-setup.sh bun build
+      - name: Build web assets embedded by core
+        run: |
+          bun install --frozen-lockfile
+          bun run build
       - name: Compile core
         run: cargo check --locked -p ade-core --lib
       - name: Clippy
