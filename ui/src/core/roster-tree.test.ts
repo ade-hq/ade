@@ -5,6 +5,8 @@ import type {
   Common_ControlSet,
   Common_Terminal,
 } from "../ipc/wire.generated";
+import { en } from "../i18n/en";
+import { ru } from "../i18n/ru";
 import {
   branchNumbers,
   openBranches,
@@ -178,4 +180,18 @@ test("the starter's row counts each agent once, and first whether it needs someb
     stopped: 1,
     attention: 1,
   });
+});
+
+test("a folded branch counts its agents in the words of their rows", () => {
+  for (const { terminal, team } of [en, ru]) {
+    const { state, idle } = terminal.role;
+    const { working, free, stopped } = team.roster.live.branch;
+    for (const [counted, word] of [
+      [working(5), state.running],
+      [free(5), idle],
+      [stopped(5), state.ended],
+    ] as const)
+      // Russian counts in another form: «Свободен», «свободно: 5».
+      expect(counted.toLowerCase()).toContain(word.toLowerCase().slice(0, -2));
+  }
 });
