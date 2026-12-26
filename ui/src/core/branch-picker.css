@@ -78,6 +78,10 @@
   color: var(--text);
 }
 
+.branch-picker .branch-picker-tools input[type="search"] {
+  font: 1rem var(--font-ui);
+}
+
 .branch-picker p {
   margin-block: 0.25rem 0;
 }
