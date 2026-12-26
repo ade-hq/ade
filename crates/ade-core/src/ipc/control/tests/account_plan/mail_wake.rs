@@ -771,27 +771,28 @@ async fn opencode_wakes_for_a_dispatch_without_an_unread_warning() {
     if !starts() {
         return;
     }
-    let mut lead = Lead::idle().await;
-    lead.later(QUIET);
-    let created = lead
+    let mut worker = Lead::of("worker").await;
+    worker.turn("succeeded").await;
+    worker.later(QUIET);
+    let created = worker
         .owner
         .mutation(
             "task.create",
-            json!({"project_id":lead.project,"title":"A task that wakes OpenCode","kind":"research"}),
+            json!({"project_id":worker.project,"title":"A task that wakes OpenCode","kind":"research"}),
             Uuid::now_v7(),
         )
         .await;
-    let assigned = lead
+    let assigned = worker
         .owner
         .mutation(
             "task.dispatch",
             json!({"task_id":ok(&created)["task"]["id"],
-                "to":{"kind":"role","role_id":lead.role},"purpose":"lead"}),
+                "to":{"kind":"role","role_id":worker.role},"purpose":"work"}),
             Uuid::now_v7(),
         )
         .await;
     let result = ok(&assigned);
     assert!(result["assignment_id"].is_string());
     assert!(result["unread_dispatch"].is_null(), "{assigned}");
-    lead.hears(1).await;
+    worker.hears(1).await;
 }
