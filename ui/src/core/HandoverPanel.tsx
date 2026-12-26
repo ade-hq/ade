@@ -56,6 +56,7 @@ import {
   shownArgs,
   startsNobody,
   unnamedReason,
+  usesAccountLaunchOrder,
   type LaunchPreview,
 } from "./launch-account";
 import {
@@ -1034,8 +1035,8 @@ export function HandoverPanel(props: {
                     onChange={chooseClient}
                   />
                 </div>
-                <ClientStays id={ids.clientStays} line={clientLine()} />
               </div>
+              <ClientStays id={ids.clientStays} line={clientLine()} />
               <Show when={!props.sandbox && props.controls.accounts()}>
                 <div class="single-agent-field">
                   <label for={ids.account}>{text.account}</label>
@@ -1066,7 +1067,11 @@ export function HandoverPanel(props: {
               <RoleFieldRow class="handover-model">
                 <ModelPicker
                   roleLayout
-                  launchOrder={!planned() && !account()}
+                  launchOrder={usesAccountLaunchOrder(accounts(), {
+                    mode: planMode(),
+                    account: account(),
+                    requiresChoice: Boolean(toName()),
+                  })}
                   live={modelOptions}
                   model={model()}
                   effort={effort()}

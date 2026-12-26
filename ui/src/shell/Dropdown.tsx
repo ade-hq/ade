@@ -199,8 +199,8 @@ export function Dropdown<T extends string>(props: {
   const fitsAbove = () => {
     if (props.anchored || !props.footer || !button || !list || !popup)
       return false;
-    const box = button.getBoundingClientRect();
-    const below = window.innerHeight - box.bottom;
+    let box = button.getBoundingClientRect();
+    let below = window.innerHeight - box.bottom;
     // The rows wrap as they will in a menu as wide as its field.
     popup.style.setProperty("--dropdown-width", `${String(box.width)}px`);
     const needed = Math.min(
@@ -209,6 +209,27 @@ export function Dropdown<T extends string>(props: {
       menuHigh *
         parseFloat(getComputedStyle(document.documentElement).fontSize),
     );
+    const missing = Math.ceil(needed - (below - 12));
+    // Move a short list's field only if it can stay visible and gain all the room.
+    if (
+      needed <= roomBelow &&
+      missing > 0 &&
+      box.top - ceiling(box) >= missing
+    ) {
+      for (let node = button.parentElement; node; node = node.parentElement) {
+        if (
+          node !== document.scrollingElement &&
+          !/auto|scroll/.test(getComputedStyle(node).overflowY)
+        )
+          continue;
+        if (node.scrollHeight - node.clientHeight - node.scrollTop < missing)
+          continue;
+        node.scrollBy({ top: missing, behavior: "instant" });
+        box = button.getBoundingClientRect();
+        below = window.innerHeight - box.bottom;
+        break;
+      }
+    }
     return needed > below - 12 && box.top - ceiling(box) - 8 > below - 12;
   };
 

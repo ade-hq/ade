@@ -786,8 +786,12 @@ impl Service {
                 )
             }
         };
-        if args.client == AccountClient::ClaudeCode && catalogue.error != Some(Why::AuthRequired) {
-            default = self.claude_default(args, &row, cwd)?;
+        if args.client == AccountClient::ClaudeCode {
+            default = if catalogue.error == Some(Why::AuthRequired) {
+                None
+            } else {
+                self.claude_default(args, &row, cwd)?
+            };
         }
         // It can wait for a version check, so the selection is checked after it.
         let mut asks = self.codex_question_ahead(&row, probe);

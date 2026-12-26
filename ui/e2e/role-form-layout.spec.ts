@@ -14,8 +14,11 @@ import {
 } from "./support/control-core";
 import {
   addLateAnswers,
+  answerIsLate,
   answerWith,
+  holdAnswers,
   publishEvent,
+  releaseAnswers,
 } from "./support/late-answer";
 import { shot } from "./support/core-build";
 
@@ -135,25 +138,13 @@ async function measure(
   expect
     .soft(serverBox.x + serverBox.width, "the switch is at the right edge")
     .toBeCloseTo(Math.max(...all.map((field) => field.x + field.width)), 0);
-  if (width === 390) {
-    for (const [index, current] of all.entries()) {
-      expect.soft(current.x).toBeCloseTo(first.x, 0);
-      expect.soft(current.width).toBeCloseTo(first.width, 0);
-      if (index > 0)
+  for (const row of boxes) {
+    for (const [index, current] of row.entries()) {
+      expect.soft(current.y, "row controls line up").toBeCloseTo(row[0]!.y, 0);
+      if (index > 0) {
         expect
-          .soft(current.y)
-          .toBeGreaterThanOrEqual(all[index - 1]!.y + all[index - 1]!.height);
-    }
-  } else {
-    for (const row of boxes) {
-      for (const [index, current] of row.entries()) {
-        expect
-          .soft(current.y, "row controls line up")
-          .toBeCloseTo(row[0]!.y, 0);
-        if (index > 0)
-          expect
-            .soft(current.x, "the row has no stranded control")
-            .toBeGreaterThan(row[index - 1]!.x);
+          .soft(current.x, "the row has no stranded control")
+          .toBeGreaterThan(row[index - 1]!.x);
       }
     }
   }
@@ -191,16 +182,14 @@ async function measure(
   await expect(
     form.form.getByText(words.modelPicker.offline, { exact: true }),
   ).toBeVisible();
+  await expect(modelField).toHaveAccessibleDescription(
+    new RegExp(words.modelPicker.offline),
+  );
   const after = await Promise.all(rows[1]!.map(box));
   expect.soft(after[0]!.height).toBe(before[0]!.height);
-  if (width !== 390) {
-    expect
-      .soft(
-        after[1]!.y - after[0]!.y,
-        "the model's hint leaves effort in place",
-      )
-      .toBeCloseTo(before[1]!.y - before[0]!.y, 0);
-  }
+  expect
+    .soft(after[1]!.y - after[0]!.y, "the model's hint leaves effort in place")
+    .toBeCloseTo(before[1]!.y - before[0]!.y, 0);
   await expect
     .soft(modelField.locator(".dropdown-value"))
     .toHaveAttribute("title", words.modelPicker.namedDefault(modelLabel));
@@ -261,6 +250,9 @@ test("@webkit the default model's account and launch-order warning are readable 
   await expect(view.form.getByText(origin, { exact: true })).toBeVisible();
   await expect(view.modelField).toHaveAccessibleDescription(new RegExp(origin));
   await expect(view.form.getByText(warning, { exact: true })).toBeVisible();
+  await expect(view.modelField).toHaveAccessibleDescription(
+    new RegExp(warning),
+  );
   await view.modelField.scrollIntoViewIfNeeded();
   await shot(page, { path: info.outputPath("en-390-default-source.png") });
   await view.modelField.click();
@@ -278,6 +270,65 @@ test("@webkit the default model's account and launch-order warning are readable 
     .click();
   await expect(view.form.getByText(warning, { exact: true })).toHaveCount(0);
   await expect(view.form.getByText(origin, { exact: true })).toBeVisible();
+});
+
+test("@webkit a closed model field keeps its project default during a catalogue refresh", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 800, height: 600 });
+  const projectOptions = {
+    ...options,
+    default_model_source: "project_settings",
+  } as const;
+  const { form, modelField, words } = await openForm(
+    page,
+    "en",
+    projectOptions,
+  );
+  const origin = form.getByText(words.modelPicker.defaultFromProject, {
+    exact: true,
+  });
+  const refresh = form.getByRole("button", {
+    name: words.modelPicker.refresh,
+    exact: true,
+  });
+  const status = form.locator(".model-catalog-status > [role=status]").first();
+  const oldTime = (await status.textContent())!;
+  const check = async () => {
+    await expect(modelField).toHaveAttribute("aria-expanded", "false");
+    await expect(modelField).toHaveText(
+      words.modelPicker.namedDefault(modelLabel),
+    );
+    await expect(origin).toBeVisible();
+  };
+
+  await check();
+  await refresh.scrollIntoViewIfNeeded();
+  await shot(page, {
+    path: info.outputPath("en-800-project-default-before-refresh.png"),
+  });
+  const catalog = { ...options.catalog!, fetched_at: ago(1) };
+  await answerWith(page, "account.model_options_refresh", {
+    ...options,
+    default_model: "claude-haiku-5-5",
+    default_model_source: "account_settings",
+    catalog,
+  });
+  await answerWith(page, "account.model_options", {
+    ...projectOptions,
+    catalog,
+  });
+  await holdAnswers(page, "account.model_options");
+  await refresh.click();
+
+  await expect(status).not.toHaveText(oldTime);
+  await check();
+  await answerIsLate(page);
+  await releaseAnswers(page);
+  await check();
+  await shot(page, {
+    path: info.outputPath("en-800-project-default-after-refresh.png"),
+  });
 });
 
 test("@webkit a running tab shows its reported model and effort on a phone", async ({
