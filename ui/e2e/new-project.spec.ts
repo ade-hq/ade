@@ -4772,7 +4772,7 @@ for (const language of ["en", "ru"] as const) {
             expect(await horizontalOverflow(page)).toEqual([]);
             await shot(page, {
               path: info.outputPath(
-                `chromium-${width}-git-config-${language}-${shape}.png`,
+                `${info.project.name}-${width}-git-config-${language}-${shape}.png`,
               ),
               animations: "disabled",
             });
@@ -4822,14 +4822,7 @@ async function gitPlanControl(page: Page, op: "hold" | "release" | "repair") {
 
 test(
   "unreadable Git configuration can be checked again without losing the draft",
-  {
-    tag: "@nightly-webkit",
-    annotation: {
-      type: "why-engines",
-      description:
-        "Chromium covers retry on each change. WebKit checks focus when the pressed button is disabled or removed.",
-    },
-  },
+  { tag: "@webkit" },
   async ({ page }, info) => {
     const { box, button, words, field } = await openSingleAgent(
       page,
@@ -4851,7 +4844,9 @@ test(
     await expect(retry).toBeInViewport({ ratio: 1 });
     await expect(create).toBeDisabled();
     await shot(page, {
-      path: info.outputPath("chromium-390-git-config-check-again.png"),
+      path: info.outputPath(
+        `${info.project.name}-390-git-config-check-again.png`,
+      ),
       animations: "disabled",
     });
     const original = (await sent(page, "project.plan")).at(-1)?.args;
@@ -4861,7 +4856,8 @@ test(
     const first = (await sent(page, "project.plan")).length;
 
     await gitPlanControl(page, "hold");
-    await retry.click();
+    await retry.focus();
+    await retry.press("Enter");
     await expect(waiting).toBeDisabled();
     await expect(waiting).toBeFocused();
     await waiting.press("Enter");
@@ -4876,7 +4872,7 @@ test(
     expect(await sent(page, "project.create")).toHaveLength(0);
 
     await gitPlanControl(page, "repair");
-    await retry.click();
+    await retry.press("Enter");
     await expect(create).toBeFocused();
     await expect(create).toBeEnabled();
     await expect(card).toHaveCount(0);
@@ -4891,14 +4887,7 @@ test(
 
 test(
   "unreadable Git configuration reply does not reopen the plan after Back",
-  {
-    tag: "@nightly-webkit",
-    annotation: {
-      type: "why-engines",
-      description:
-        "Chromium covers the late reply on each change. WebKit checks focus stays on the earlier step.",
-    },
-  },
+  { tag: "@webkit" },
   async ({ page }) => {
     const { box, button, words, own, field } = await openSingleAgent(
       page,
@@ -4916,7 +4905,8 @@ test(
       box.getByText(unreadableGitWords.ru.generic, { exact: true }),
     ).toBeVisible();
     await gitPlanControl(page, "hold");
-    await retry.click();
+    await retry.focus();
+    await retry.press("Enter");
     await expect(button("Проверяем…")).toBeFocused();
     await button(words.back).click();
     const next = button(words.next);
