@@ -725,8 +725,12 @@ async fn a_remote_answer_reaches_only_the_subscribed_window_with_branch_capabili
     let first = repo.list(&mut reader, "open", "").await;
     assert_eq!(first["remotes"][0]["checking"], true);
     assert_eq!(first["branches"].as_array().unwrap().len(), 1);
-    let started = window.read().await;
-    let complete = window.read().await;
+    let started = tokio::time::timeout(Duration::from_secs(8), window.read())
+        .await
+        .expect("the subscribed window receives the first branch refresh event");
+    let complete = tokio::time::timeout(Duration::from_secs(8), window.read())
+        .await
+        .expect("the subscribed window receives the branch refresh result");
     for event in [&started, &complete] {
         assert_eq!(event["sub"], sub);
         assert_eq!(event["name"], "project.branches.updated");
@@ -844,6 +848,14 @@ async fn real_git_lists_and_fetches_one_branch_from_a_detached_checkout() {
     assert_eq!(local["branches"][0]["name"], "main");
     assert_eq!(local["branches"][0]["remote"], Value::Null);
     assert_eq!(local["branches"][0]["on_disk"], true);
+    assert!(
+        !local["branches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["name"] == "HEAD"),
+        "symbolic refs are excluded from the local answer"
+    );
     let advertised = repo.completed(&mut window).await;
     let branches = advertised["branches"].as_array().unwrap();
     assert!(

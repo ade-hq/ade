@@ -254,11 +254,10 @@ export function BranchPicker(props: {
         clearTimeout(searchTimer);
         if (refresh === "none") {
           ++searchSeq;
-          if (searchText())
-            searchTimer = setTimeout(
-              () => void receive("none", searchText()),
-              120,
-            );
+          searchTimer = setTimeout(() => {
+            const search = searchText();
+            if (search) void receive("none", search);
+          }, 120);
         } else void receive(refresh);
       };
       void subscribe();
@@ -394,6 +393,7 @@ export function BranchPicker(props: {
         disabled={props.disabled}
         busy={!!working()}
         cutRow
+        allowEmpty
         minRoomBelow={roomForRows()}
         renderLabel={(option, place) => (
           <BranchLabel name={option.label} place={place} />

@@ -5,6 +5,7 @@ import {
   addControlCore,
   controlRequests,
   teamId,
+  teamProject,
 } from "./support/control-core";
 import { nothingWaits } from "./support/waiting-core";
 
@@ -583,6 +584,37 @@ test(
 );
 
 test(
+  "the first typed letter sends a branch search",
+  {
+    tag: ["@chromium", "@nightly-webkit"],
+  },
+  async ({ page }) => {
+    await openTarget(page, {
+      revision: 1,
+      cut: false,
+      remotes: [],
+      branches: [branch("main", "origin"), branch("release", null)],
+    });
+    await expect(
+      targetList(page).getByRole("option", { name: "release" }),
+    ).toBeVisible();
+    const search = branchSearch(page);
+    await search.focus();
+    await search.press("r");
+    await expect(search).toHaveValue("r");
+    await expect
+      .poll(async () =>
+        (await controlRequests(page))
+          .filter(
+            ({ op, args }) => op === "project.branches" && args.search === "r",
+          )
+          .map(({ args }) => args.refresh),
+      )
+      .toEqual(["none"]);
+  },
+);
+
+test(
   "the gone target notice survives a search reply and Escape",
   {
     tag: ["@chromium", "@nightly-webkit"],
@@ -1010,6 +1042,117 @@ test(
         await expect(step).toBeVisible();
       }
     }
+  },
+);
+
+test(
+  "strictness opens the empty add field without selecting the first branch",
+  {
+    tag: "@webkit",
+  },
+  async ({ page }) => {
+    const { waiting, approvals } = nothingWaits();
+    await addControlCore(page, {
+      available: true,
+      waiting,
+      approvals,
+      sessions: [],
+      consents: [],
+      branchPicker: {
+        reading: {
+          revision: 1,
+          cut: false,
+          remotes: [],
+          branches: [branch("main", null)],
+        },
+        policy,
+      },
+    });
+    await page.setViewportSize({ width: 800, height: 600 });
+    await page.goto(`/?project=${teamId}`);
+    const region = page.getByRole("region", { name: "Строгость" });
+    await region
+      .getByRole("button", { name: "Строгость" })
+      .click({ position: { x: 24, y: 24 } });
+    const label = "Ветка со своей строгостью";
+    const field = region.getByRole("combobox", { name: label });
+    const list = region.getByRole("listbox", { name: label });
+    await expect(field.locator(".dropdown-value")).toBeEmpty();
+    await field.focus();
+    await page.keyboard.down("Enter");
+    await expect(list.getByRole("option", { name: "main" })).toBeVisible();
+    await expect(list.getByRole("option", { selected: true })).toHaveCount(0);
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    await expect(field).toHaveAttribute("aria-expanded", "true");
+    await expect(list.getByRole("option", { selected: true })).toHaveCount(0);
+    await expect(field.locator(".dropdown-value")).toBeEmpty();
+    expect(
+      (await controlRequests(page)).filter(
+        ({ op }) => op === "project.branch.prepare",
+      ),
+    ).toHaveLength(0);
+    await field.press("Escape");
+    await expect(field).toHaveAttribute("aria-expanded", "false");
+    await expect(field.locator(".dropdown-value")).toBeEmpty();
+    await field.press("Enter");
+    await expect(list.getByRole("option", { name: "main" })).toBeVisible();
+    await field.press("Enter");
+    await expect(
+      region.getByRole("combobox", { name: "main", exact: true }),
+    ).toBeVisible();
+  },
+);
+
+test(
+  "new worktree without a default branch keeps its unpicked field empty",
+  {
+    tag: "@webkit",
+  },
+  async ({ page }) => {
+    const { waiting, approvals } = nothingWaits();
+    await addControlCore(page, {
+      available: true,
+      waiting: {
+        ...waiting,
+        projects: [{ ...teamProject, default_branch: null }],
+      },
+      approvals,
+      sessions: [],
+      consents: [],
+      branchPicker: {
+        reading: {
+          revision: 1,
+          cut: false,
+          remotes: [],
+          branches: [branch("available", null)],
+        },
+        policy,
+      },
+    });
+    await page.setViewportSize({ width: 800, height: 600 });
+    await page.goto(`/?project=${teamId}&tab=worktree`);
+    await page
+      .getByRole("button", { name: "Новый worktree", exact: true })
+      .click();
+    const form = page.getByRole("form", { name: "Новый worktree" });
+    const field = form.getByRole("combobox", { name: "От ветки" });
+    await expect(field.locator(".dropdown-value")).toBeEmpty();
+    await field.click();
+    const list = form.getByRole("listbox", { name: "От ветки" });
+    await expect(list.getByRole("option", { name: "available" })).toBeVisible();
+    await expect(list.getByRole("option", { selected: true })).toHaveCount(0);
+    await page
+      .getByRole("heading", { name: "Платёжный шлюз", exact: true })
+      .click();
+    await expect(field).toHaveAttribute("aria-expanded", "false");
+    await expect(field.locator(".dropdown-value")).toBeEmpty();
+    await form
+      .getByRole("textbox", { name: "Папка задачи" })
+      .fill("branch-required");
+    await form.getByRole("button", { name: "Создать", exact: true }).click();
+    await expect(form.getByRole("alert")).toHaveText("Ветка не найдена");
+    await expect(field).toBeFocused();
   },
 );
 
