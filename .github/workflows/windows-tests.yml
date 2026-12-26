@@ -12,11 +12,14 @@ env:
 
 jobs:
   windows-tests:
-    name: ADE-901 isolated loopback listener
+    name: ADE-901 owned loopback listener on ${{ matrix.runner }}
     if: github.repository == 'ade-hq/ade'
-    runs-on: windows-2025
-    # The four parts may take 140; the rest is for the setup and the comparison.
-    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2025, ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 70
     defaults:
       run:
         shell: bash
@@ -46,10 +49,11 @@ jobs:
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - name: Build web assets
         run: bun run build
-      - name: Check the cloned listener before and after accept
-        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib ipc::websocket::tests::a_real_test_service_answers_on_its_recorded_loopback_port -- --exact --nocapture
-      - name: Give Tokio sole ownership of the nonblocking listener
-        if: ${{ !cancelled() }}
-        env:
-          ADE_PROBE_OWN_LISTENER: "1"
-        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib ipc::websocket::tests::a_real_test_service_answers_on_its_recorded_loopback_port -- --exact --nocapture
+      - name: Run Windows loopback WebSocket and router cases
+        if: runner.os == 'Windows'
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib ipc::websocket::tests -- --show-output
+          cargo test --locked -p ade-core --features test-loopback,sandbox --test router_import remote_owner_transport_cannot_open_an_import_preview -- --exact --show-output
+      - name: Run the entire loopback suite on Linux and macOS
+        if: runner.os != 'Windows'
+        run: bun run test:rust:loopback --no-fail-fast

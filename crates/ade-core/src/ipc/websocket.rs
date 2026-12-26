@@ -38,7 +38,6 @@ use crate::supervisor::Service;
 
 #[cfg(feature = "test-loopback")]
 pub(crate) struct Listener {
-    socket: std::sync::Mutex<Option<StdListener>>,
     authority: String,
     origin: String,
     token: Arc<str>,
@@ -50,7 +49,7 @@ impl Listener {
     pub(crate) fn bind(
         options: &crate::supervisor::LoopbackOptions,
         paths: &dyn ade_platform::Paths,
-    ) -> io::Result<Self> {
+    ) -> io::Result<(Self, TcpListener)> {
         let directory = options
             .port_file
             .parent()
@@ -71,7 +70,8 @@ impl Listener {
         let socket = StdListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))?;
         socket.set_nonblocking(true)?;
         let address = socket.local_addr()?;
-        eprintln!("core published test loopback: {address}");
+        // Tokio owns the original socket. A duplicated Windows socket can block its next accept.
+        let socket = TcpListener::from_std(socket)?;
         let mut proof = [0; 32];
         getrandom::fill(&mut proof).map_err(|error| io::Error::other(error.to_string()))?;
         let token: Arc<str> = STANDARD.encode(proof).into();
@@ -80,7 +80,6 @@ impl Listener {
             .create_new(true)
             .open(&options.port_file)?;
         let listener = Self {
-            socket: std::sync::Mutex::new(Some(socket)),
             authority: address.to_string(),
             origin: options.origin.clone(),
             token,
@@ -91,17 +90,7 @@ impl Listener {
             &serde_json::json!({"port": address.port(), "token": &*listener.token}),
         )?;
         file.write_all(b"\n")?;
-        Ok(listener)
-    }
-
-    pub(crate) fn socket(&self) -> io::Result<TcpListener> {
-        let mut socket = self.socket.lock().unwrap();
-        let socket = if std::env::var_os("ADE_PROBE_OWN_LISTENER").is_some() {
-            socket.take().unwrap()
-        } else {
-            socket.as_ref().unwrap().try_clone()?
-        };
-        TcpListener::from_std(socket)
+        Ok((listener, socket))
     }
 
     pub(crate) fn spawn(
@@ -116,26 +105,13 @@ impl Listener {
         let hello_time = Duration::from_millis(service.limits.hello_timeout_ms);
         let accepted = Instant::now();
         tasks.spawn(async move {
-            eprintln!("test loopback upgrade task started");
             let allowed = move |headers: &HeaderMap| {
                 exact_header(headers, header::HOST) == Some(authority.as_str())
                     && exact_header(headers, header::ORIGIN) == Some(origin.as_str())
             };
-            let address = stream.local_addr();
-            eprintln!("core polling test loopback upgrade: {address:?}");
-            let socket = match timeout(hello_time, upgrade(stream, Vec::new(), allowed)).await {
-                Ok(Ok(socket)) => {
-                    eprintln!("core completed test loopback upgrade: {address:?}");
-                    socket
-                }
-                Ok(Err(error)) => {
-                    eprintln!("core test loopback handshake error: {error}");
-                    return;
-                }
-                Err(_) => {
-                    eprintln!("core test loopback handshake expired: {address:?}");
-                    return;
-                }
+            let Ok(Ok(socket)) = timeout(hello_time, upgrade(stream, Vec::new(), allowed)).await
+            else {
+                return;
             };
             connection(
                 service,

@@ -1106,24 +1106,17 @@ pub(crate) fn run_service(
         platform.ipc.bind(&guard).map_err(StartError::endpoint)?
     };
     #[cfg(feature = "test-loopback")]
-    let loopback = options
-        .loopback
-        .as_ref()
-        .map(|settings| ipc::websocket::Listener::bind(settings, platform.paths.as_ref()))
-        .transpose()
-        .map_err(StartError::endpoint)?;
-    #[cfg(not(feature = "test-loopback"))]
-    let _ = options;
-
-    #[cfg(feature = "test-loopback")]
-    let sockets = {
+    let loopback = {
         let _context = runtime.enter();
-        loopback
+        options
+            .loopback
             .as_ref()
-            .map(ipc::websocket::Listener::socket)
+            .map(|settings| ipc::websocket::Listener::bind(settings, platform.paths.as_ref()))
             .transpose()
             .map_err(StartError::endpoint)?
     };
+    #[cfg(not(feature = "test-loopback"))]
+    let _ = options;
 
     let user = platform.processes.current_user();
     let pty = Manager::new(config.ring_bytes, config.snapshot_lines, config.stop_grace);
@@ -1187,7 +1180,7 @@ pub(crate) fn run_service(
         local: endpoint,
         user,
         #[cfg(feature = "test-loopback")]
-        loopback: loopback.zip(sockets),
+        loopback,
     };
     let result = runtime.block_on(supervise(service, io));
     // Dropping a Tokio runtime waits without a deadline for blocking tasks.
@@ -1334,12 +1327,8 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
             ) => {
                 #[cfg(feature = "test-loopback")]
                 match stream {
-                    Ok(stream) => {
-                        eprintln!("core accepted test loopback: {:?}", stream.local_addr());
-                        io.loopback.as_ref().expect("bound loopback").0
-                            .spawn(service.clone(), stream, &mut clients);
-                        eprintln!("core scheduled test loopback upgrade task");
-                    }
+                    Ok(stream) => io.loopback.as_ref().expect("bound loopback").0
+                        .spawn(service.clone(), stream, &mut clients),
                     Err(error) => break Err(StartError::endpoint(error)),
                 }
                 #[cfg(not(feature = "test-loopback"))]
@@ -1518,15 +1507,7 @@ async fn accept_websocket(
     listener: Option<&tokio::net::TcpListener>,
 ) -> std::io::Result<tokio::net::TcpStream> {
     match listener {
-        Some(listener) => {
-            std::future::poll_fn(|cx| {
-                eprintln!("enter test loopback accept poll");
-                let result = listener.poll_accept(cx);
-                eprintln!("return test loopback accept poll: {}", result.is_ready());
-                result.map(|result| result.map(|(stream, _)| stream))
-            })
-            .await
-        }
+        Some(listener) => listener.accept().await.map(|(stream, _)| stream),
         None => std::future::pending().await,
     }
 }
