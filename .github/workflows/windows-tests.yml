@@ -55,3 +55,6 @@ jobs:
       - name: Verify Git diagnostic home path shortening and component boundaries
         if: ${{ !cancelled() }}
         run: cargo test --locked -p ade-core --features sandbox --lib git::runner::tests::home_redaction -- --show-output
+      - name: Check the existing native Git locale and redaction contract
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
+        run: cargo test --locked -p ade-core --features sandbox --lib git::tests::native_git_forces_locale_and_redacts_stderr -- --exact --show-output

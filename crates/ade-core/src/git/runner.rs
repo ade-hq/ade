@@ -885,13 +885,28 @@ fn shorten_home(text: &mut String, home: &str, physical: Option<&str>) {
                     before.is_whitespace()
                         || matches!(before, '\'' | '"' | '(' | '[' | '=' | ':' | ',' | ';')
                 });
-                // A space after the home can continue a longer directory name.
-                let at_end = text[end..].chars().next().is_none_or(|after| {
-                    matches!(
-                        after,
-                        '/' | '\\' | '\'' | '"' | ')' | ']' | '=' | ':' | ',' | ';' | '\r' | '\n'
-                    )
-                });
+                // A space can continue a directory name. A separated URL starts a new item.
+                let tail = &text[end..];
+                let next_item = tail.trim_start_matches([' ', '\t']);
+                let before_url = next_item.len() < tail.len()
+                    && (next_item.starts_with("https://") || next_item.starts_with("http://"));
+                let at_end = before_url
+                    || tail.chars().next().is_none_or(|after| {
+                        matches!(
+                            after,
+                            '/' | '\\'
+                                | '\''
+                                | '"'
+                                | ')'
+                                | ']'
+                                | '='
+                                | ':'
+                                | ','
+                                | ';'
+                                | '\r'
+                                | '\n'
+                        )
+                    });
                 (at_start && at_end).then_some(start..end)
             })
             .collect::<Vec<_>>();
