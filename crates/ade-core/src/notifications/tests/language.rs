@@ -535,6 +535,11 @@ fn a_failed_recovery_gives_the_reason_in_the_words_of_the_window_and_never_a_cod
                 "Restart the agent with a new session.",
                 "Перезапустите агента с новой сессией.",
             )
+        } else if *code == "client_not_installed" {
+            (
+                "Install it, then press Start.",
+                "Установите его и нажмите «Запустить».",
+            )
         } else {
             ("Resume it when ready.", "Возобновите его, когда нужно.")
         };
@@ -668,10 +673,15 @@ fn every_named_recovery_end_reason_has_words_in_both_languages() {
         assert!(dictionary.contains(&format!("missingAgentProgram: \"{fallback}\"")));
         let code = "client_not_installed";
         let message = notice(code, None);
-        assert!(
-            message.contains(fallback) && !message.contains('{'),
-            "{message}"
-        );
+        let expected = match language {
+            Language::English => {
+                "Not recovered: The agent program was not found on the computer. Install it, then press Start."
+            }
+            Language::Russian => {
+                "Не восстановлен: Программа агента не найдена на компьютере. Установите её и нажмите «Запустить»."
+            }
+        };
+        assert_eq!(message, expected);
         let letter = failed_recovery_letter("Role", RecoveryCause::Crash, code, None, language);
         assert!(
             letter.contains(fallback) && !letter.contains('{'),

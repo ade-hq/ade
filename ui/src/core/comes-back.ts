@@ -210,6 +210,12 @@ export function comesBackNote(
         ? words.comesBack.signInTo(back.account)
         : act[back.reason];
     default: {
+      if (back.reason === "client_not_installed") {
+        return words.comesBack.installMissingProgram(
+          client && clientNames[client],
+          strings.terminal.role.start,
+        );
+      }
       const why = recoveryReasonWords(back.reason, client);
       const todo = [
         back.reason ? act[back.reason] : undefined,

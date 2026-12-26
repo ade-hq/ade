@@ -7968,6 +7968,10 @@ export const ru: typeof en = {
         /** `act.sign_in` with the name of the account. */
         signInTo: (account: string) =>
           `Войдите в аккаунт «${account}»: «Настройки», «Аккаунты».`,
+        installMissingProgram: (name: string | undefined, button: string) =>
+          name
+            ? `${name} не найден на компьютере. Установите его и нажмите «${button}».`
+            : `Программа агента не найдена на компьютере. Установите её и нажмите «${button}».`,
         /** `button` is the name of the tab's own button. */
         press: (button: string) => `Нажмите «${button}».`,
       },

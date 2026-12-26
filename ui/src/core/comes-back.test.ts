@@ -357,3 +357,27 @@ test.each(["ru", "en"] as const)(
     );
   },
 );
+
+test("a missing agent program tells the person to install it before starting", async () => {
+  const { language, setLanguage } = await import("../strings");
+  const previous = language();
+  const back = comesBack(stopped, ended("failed", "client_not_installed"))!;
+  try {
+    setLanguage("en");
+    expect(comesBackNote(back, "claude_code")).toBe(
+      "Claude Code was not found on the computer. Install it, then press Start.",
+    );
+    expect(comesBackNote(back)).toBe(
+      "The agent program was not found on the computer. Install it, then press Start.",
+    );
+    setLanguage("ru");
+    expect(comesBackNote(back, "claude_code")).toBe(
+      "Claude Code не найден на компьютере. Установите его и нажмите «Запустить».",
+    );
+    expect(comesBackNote(back)).toBe(
+      "Программа агента не найдена на компьютере. Установите её и нажмите «Запустить».",
+    );
+  } finally {
+    setLanguage(previous);
+  }
+});

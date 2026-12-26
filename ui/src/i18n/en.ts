@@ -7928,6 +7928,8 @@ export const en = {
         /** `act.sign_in` with the name of the account. */
         signInTo: (account: string) =>
           `Sign in to the account “${account}”: Settings, Accounts.`,
+        installMissingProgram: (name: string | undefined, button: string) =>
+          `${name ?? "The agent program"} was not found on the computer. Install it, then press ${button}.`,
         /** `button` is the name of the tab's own button. */
         press: (button: string) => `Press ${button}.`,
       },

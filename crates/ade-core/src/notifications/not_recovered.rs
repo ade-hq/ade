@@ -20,11 +20,19 @@ impl Notifications {
         let why = reason
             .and_then(|code| words(code, language, client))
             .map_or_else(String::new, |why| format!(": {why}"));
+        let missing_program = reason == Some("client_not_installed");
         let needs_new_session = matches!(reason, Some("not_resumable" | "unsupported_resume"));
         let (unnamed, text) = match language {
             Language::English => (
                 "A role",
-                if needs_new_session {
+                if missing_program {
+                    let why = if client.is_some() {
+                        why.as_str()
+                    } else {
+                        ": The agent program was not found on the computer"
+                    };
+                    format!("Not recovered{why}. Install it, then press Start.")
+                } else if needs_new_session {
                     format!("Not recovered{why}. Restart the agent with a new session.")
                 } else {
                     format!("Not recovered{why}. Resume it when ready.")
@@ -32,7 +40,13 @@ impl Notifications {
             ),
             Language::Russian => (
                 "Роль",
-                if needs_new_session {
+                if missing_program {
+                    if client.is_some() {
+                        format!("Не восстановлен{why}. Установите его и нажмите «Запустить».")
+                    } else {
+                        "Не восстановлен: Программа агента не найдена на компьютере. Установите её и нажмите «Запустить».".into()
+                    }
+                } else if needs_new_session {
                     format!("Не восстановлен{why}. Перезапустите агента с новой сессией.")
                 } else {
                     format!("Не восстановлен{why}. Возобновите его, когда нужно.")
