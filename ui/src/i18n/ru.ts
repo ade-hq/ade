@@ -1875,7 +1875,7 @@ export const ru: typeof en = {
         reading_full: "У этого аккаунта нет запаса по лимиту.",
         reading_unknown:
           "Не удалось узнать, сколько лимита осталось у этого аккаунта.",
-        metered: "У этого аккаунта возможна доплата за превышение лимита.",
+        metered: "Работа на этом аккаунте может стоить денег.",
       } as Partial<Record<string, string>>,
       autoMoveSkipped: {
         billing_route_unknown: "Не удалось подтвердить оплату по подписке.",

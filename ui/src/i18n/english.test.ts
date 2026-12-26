@@ -41,7 +41,7 @@ test("self-restart: each reason why adehq did not restart a role", () => {
     other_authority: "adehq is not the one who brings this role back",
     unsupported: "the agent program cannot be restarted with a message",
     unverified: "the session is not confirmed",
-    metered: "the account can spend past its plan",
+    metered: "work on this account can cost money",
     account_held: "the account is on hold",
     home: "the account's folder is not usable",
     already_restarted: "it was already restarted after this reset",
