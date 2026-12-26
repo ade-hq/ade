@@ -1,54 +1,90 @@
 #!/usr/bin/env bash
-# Probe for ADE-969, on its own branch only: the row with fresh numbers, on the join and on main's product.
+# Probe for ADE-969, on its own branch only: why a Codex agent stands without a reset to wait for.
 set -uo pipefail
-CASE=a_restart_of_the_computer_starts_nobody_where_a_key_pays
-FILE=crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in.rs
-MAIN=7d3466f6343ac44b7504b7973346231c6ac5bb36
-PART_ONE=9effe42ed7c1322e11d530828f7acaa6e5a195ba
-bad=0
-run() {
-  cargo test --locked -p ade-core --features sandbox --lib --no-fail-fast -- "$@" > run.log 2>&1
-  echo "exit $?"
-  echo "--- run.log whole"; cat run.log; echo "--- run.log ends"
-  # Cargo writes "error: test failed" for a red test too, so only these two mean a failed build.
-  if grep -aqE '^error(\[|: could not compile)|could not compile' run.log; then echo "BUILD FAILED"; exit 1; fi
+CASE=a_reset_sends_no_codex_agent_on_where_a_key_pays
+FILE=crates/ade-core/src/ipc/control/tests/account_plan/standing/restart.rs
+python3 - <<'P' || exit 1
+p = "crates/ade-core/src/pty/standing.rs"
+s = open(p).read()
+a = '''            let _ = service.read_limits_beside_session(&role.account);
+'''
+assert s.count(a) == 1
+s = s.replace(a, '''            let stored = || {
+                let store = store.lock().expect("store poisoned");
+                let row = store.account(&role.account).ok().flatten();
+                row.and_then(|row| row.account.limits)
+            };
+            let line = |reading: &Option<AccountLimitReading>| {
+                let reading = reading.as_ref();
+                reading.map(|one| format!("{:?} of {}, {:?}", one.verdict, one.read_at, one.windows.iter().map(|w| w.resets_at.clone()).collect::<Vec<_>>()))
+            };
+            let judged = line(&reading);
+            // The scene: this question is on its way while the case turns the clock back.
+            if std::env::var_os("ADE_FORCE").is_some() && now() - role.since < 60 * 60_000 {
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+                while std::time::Instant::now() < until
+                    && stored().is_some_and(|one| one.verdict != LimitVerdict::Full)
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            }
+            let begun = now();
+            let before = line(&stored());
+            let answer = service.read_limits_beside_session(&role.account).ok().and_then(|one| one.reading);
+            eprintln!("ASKED {} for the stop of {}: judged by {judged:?}; stored when it asked {before:?}; answer {:?}", crate::supervisor::timestamp(begun), crate::supervisor::timestamp(role.since), line(&answer));
+''')
+open(p, "w").write(s)
+P
+build() {
+  cargo test --locked -p ade-core --features sandbox --lib --no-run --message-format=json > build.json 2> build.log ||
+    { grep -aA14 '^error' build.log | head -80; tail -5 build.log; echo "BUILD FAILED"; exit 1; }
+  cp "$(python3 - <<'P'
+import json
+for line in open("build.json"):
+    row = json.loads(line)
+    if row.get("reason") == "compiler-artifact" and row.get("executable") and row["target"]["name"] == "ade_core":
+        print(row["executable"])
+P
+)" "$PWD/$1"
 }
-places() { grep -aE -A1 "^thread '.*' (\([0-9]+\) )?panicked at " run.log | sed 's/^/PLACE /'; }
-case $PART in
-join)
-  for round in 1 2 3 4 5; do
-    echo "=== the join, round $round"
-    run "$CASE"
-    if grep -aqE "^test result: ok\. 1 passed" run.log; then echo "JOIN green $CASE, round $round"
-    else echo "JOIN RED $CASE, round $round"; places; bad=1; fi
+build mended
+python3 - "$FILE" <<'P' || exit 1
+import sys
+p = sys.argv[1]
+s = open(p).read()
+a = '''    // or no look would see a reset to wait for.
+    two_looks(&core).await;
+'''
+assert s.count(a) == 1
+open(p, "w").write(s.replace(a, "    // or no look would see a reset to wait for.\n"))
+P
+git --no-pager diff --stat
+build before
+mkdir -p logs
+root=$PWD
+one() { # <binary> <name>
+  (cd "$root/crates/ade-core" && timeout 120 "$root/$1" "$CASE" --nocapture --test-threads=1) > "$root/logs/$2.log" 2>&1
+  echo "$?" > "$root/logs/$2.exit"
+}
+rounds() { # <title> <binary> <rounds of 24>
+  local round copy file red=0 all=0 ran=0
+  for round in $(seq "$3"); do
+    for copy in $(seq 24); do one "$2" "$1-$round-$copy" & done
+    wait
   done
-  echo "=== every case of the file on the join"
-  run paid_sign_in::
-  places; grep -a "^test result" run.log | sed 's/^/JOIN file: /'
-  grep -aqE "^test result: ok\." run.log || bad=1
-  ;;
-main)
-  cp "$FILE" "$RUNNER_TEMP/case.rs"
-  git fetch -q --depth 1 origin $PART_ONE && git fetch -q --depth 1 origin $MAIN || exit 1
-  # The cases of part one and the new row, on the product of main.
-  git read-tree -u --reset $PART_ONE || exit 1
-  git diff --name-only $MAIN $PART_ONE -- crates/ade-core/src | grep -vE '/tests/|/tests\.rs' > product.txt
-  while read -r file; do
-    if git cat-file -e "$MAIN:$file" 2>/dev/null; then git checkout -q $MAIN -- "$file" || exit 1; fi
-  done < product.txt
-  cp "$RUNNER_TEMP/case.rs" "$FILE"
-  echo "=== product files that still differ from main"
-  git diff --name-status $MAIN -- $(cat product.txt)
-  echo "=== the case against part one's"
-  git --no-pager diff --stat $PART_ONE -- "$FILE"
-  for round in 1 2 3; do
-    echo "=== main's product, round $round"
-    run "$CASE"
-    places
-    if grep -aqE "^test .*::$CASE \.\.\. FAILED|^test result: FAILED\. 0 passed; 1 failed" run.log &&
-      places | grep -aq "the core started .* where a key pays"; then echo "MAIN red at the start: $CASE, round $round"
-    else echo "MAIN NOT RED AT THE START: $CASE, round $round"; bad=1; fi
+  for file in logs/"$1"-*.exit; do
+    all=$((all + 1)); [[ $(cat "$file") == 0 ]] || red=$((red + 1))
+    grep -aqE "^running 1 test" "${file%.exit}.log" && ran=$((ran + 1))
   done
-  ;;
-esac
-exit "$bad"
+  echo "COUNT $1: $red red of $all, $ran ran the case"
+  grep -ahoE "panicked at [^ ]+" logs/"$1"-*.log | sort | uniq -c
+  file=$(grep -LxE 0 logs/"$1"-*.exit | head -1); [[ -n $file ]] || file=logs/$1-1-1.exit
+  echo "=== one of $1: ${file%.exit}, exit $(cat "$file")"
+  grep -aE "ASKED|first look is over|before the failure|  reading:|awaited reset|the tab waits|limit_reset_proved|panicked|names no reason|test result" "${file%.exit}.log" | cut -c1-700 | head -40
+}
+export ADE_FORCE=1
+rounds forced-before before 2
+rounds forced-mended mended 2
+unset ADE_FORCE
+rounds free-before before 10
+rounds free-mended mended 10
