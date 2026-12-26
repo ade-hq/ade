@@ -35,3 +35,9 @@ Columns, groups and counts that split one filtered list take it in one pass and 
 ### 3.3 Long lists
 
 A list shows a page of its rows (the board: 50 per column, 12 in the sprint's backlog) and «Показать ещё» for the next. `content-visibility: auto` and virtualisation come only when the numbers show a list that has to render more than 200 rows at once.
+
+### 3.4 A choice and the core's answer about it
+
+A choice (a picked option, a selected tab) is drawn in the frame of the press. What the core says about the choice comes later into a value of its own and never holds the choice back: an async memo over the chosen value would keep the whole update, the choice included, until the core answers. Until the answer comes the earlier one stands, and an action that needs the answer about this choice waits for it.
+
+Event: in the role's «Перенести на другой аккаунт» form, a picked account was drawn only once the billing preview for it had come back from the core (ADE-77).
