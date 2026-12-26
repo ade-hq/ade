@@ -1969,3 +1969,34 @@ async fn a_reading_with_room_takes_no_agent_to_an_account_that_a_key_pays() {
     }
     assert_eq!(all, expected);
 }
+
+/// Event: the same agent, and the client of the other account says nothing of who is signed in. The
+/// agent is not started there, its tab says that a sign-in is waited for, and the known reset of its
+/// own account keeps the day from running in which nothing is known. The next look asks again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_other_account_is_asked_again_and_never_ends_the_recovery() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, pair, worker, _) = stopped_with_nowhere_to_go(false).await;
+    client_says(&pair.second, "silent");
+    under_lock(&core, || {
+        pair.second.reading(&core, 20, far_reset());
+        looks_again(&core);
+    });
+    wait("the wait for the sign-in", || {
+        let (attempts, reason, due) = waiting_now(&core)?;
+        (reason.as_deref() == Some("sign_in_check")).then(|| assert_eq!((attempts, due), (0, None)))
+    })
+    .await;
+    assert!(questions(&pair.second) > 0);
+    let day = "SELECT wait_started_at FROM recovery_episodes WHERE closed_at IS NULL";
+    let day = (core.db()).query_row(day, [], |row| row.get::<_, Option<i64>>(0));
+    assert_eq!(day.unwrap(), None, "the day in which nothing is known runs");
+    assert!(core.launches.try_recv().is_err());
+
+    client_says(&pair.second, "claude.ai");
+    under_lock(&core, || looks_again(&core));
+    let launch = (core.launches.recv_timeout(BOUND)).expect("the agent goes on");
+    assert_resume(&launch, &pair.second, &worker.launch);
+}

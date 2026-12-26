@@ -265,6 +265,10 @@ const UNREAD: &str = "unread ";
 /// In the account's folder: this Claude was asked for its limits and gave an answer nobody can read.
 const GAVE_UNREAD: &str = "claude-gave-unread-limits";
 
+/// The answer of a client on a plan of an organisation, and the mark that it was given.
+const ORGANISATION: &str = "organisation";
+const GAVE_AN_ORGANISATION: &str = "claude-named-an-organisation";
+
 /// A Claude whose sign-in is `answer`.
 fn fake_claude(core: &mut Core, answer: Answer) {
     let (send, launches) = mpsc::channel();
@@ -290,6 +294,16 @@ fn fake_claude(core: &mut Core, answer: Answer) {
                     ctx.write_out(status.to_string().as_bytes()).unwrap();
                 }
                 _ if claude_answers::asked(&args) => match told {
+                    Some(ORGANISATION) => {
+                        if let Some(request) = claude_answers::request(&ctx) {
+                            let (mut plan, _) = claude_answers::Limits::recorded(now()).told();
+                            plan["response"]["response"]["subscription_type"] = json!("team");
+                            let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+                            let mark = Path::new(home.unwrap()).join(GAVE_AN_ORGANISATION);
+                            fs::write(mark, "").unwrap();
+                            claude_answers::reply(&ctx, &request, plan);
+                        }
+                    }
                     Some(_) if !unread => claude_answers::answer_with(
                         &ctx,
                         claude_answers::Limits {
