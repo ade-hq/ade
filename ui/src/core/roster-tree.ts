@@ -12,6 +12,8 @@ export interface TreeRow {
   /** The tab's id, or the role's own while it waits for its first start. */
   key: string;
   roleId: string;
+  /** The role's own name in the project, as `pm` or `dev-2`. */
+  roleKey?: string;
   /** When the role was made; the order never follows its state. */
   at?: string;
   control?: Common_ControlRole;
@@ -69,6 +71,7 @@ export function treeRows(
       return {
         key: terminal.id,
         roleId,
+        roleKey: role?.key,
         at: role?.created_at,
         control: role?.control,
         terminal,
@@ -77,6 +80,7 @@ export function treeRows(
     ...waiting.map((role) => ({
       key: role.id,
       roleId: role.id,
+      roleKey: role.key,
       at: role.created_at,
       control: role.control,
       waiting: role,

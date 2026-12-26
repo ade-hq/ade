@@ -280,7 +280,7 @@ for (const width of [390, 1024, 1200, 1440] as const)
       ],
       [
         `/?project=${teamId}&tab=agents`,
-        `.project-body [data-opener="roster:${workerTerminal}"] .agent-row-state`,
+        `.project-body [data-role-key="${roles.find(({ id }) => id === workerRole)!.key}"] .agent-row-state`,
       ],
     ] as const;
     const notice = (page: Page) =>

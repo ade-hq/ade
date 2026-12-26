@@ -23,6 +23,7 @@ import {
   teamId,
   terminals,
   unverified,
+  type ControlSetup,
 } from "./support/control-core";
 import { everythingWaits, nothingWaits } from "./support/waiting-core";
 
@@ -31,6 +32,7 @@ const id = (kind: number, n: number) =>
   `01a254bc-f780-7${String(kind).padStart(3, "0")}-8003-${String(n).padStart(12, "0")}`;
 
 interface Member {
+  /** A role that waits for its first start keeps it to itself (`waiting`). */
   terminal: Common_Terminal;
   role: Common_AdapterRole;
 }
@@ -83,6 +85,27 @@ const lead = member(2, "Лид", "lead", {
 const byLead = { kind: "role", role_id: lead.role.id } as const;
 const maker = (n: number, state: "running" | "waiting_input" = "running") =>
   member(n, `Агент номер ${String(n)}`, "worker", byLead, state);
+/** The same role before its first start: it has no tab yet. */
+const waiting = (each: Member): Member => ({
+  ...each,
+  role: { ...each.role, terminal_id: null, state: "never_started" },
+});
+/** The account and the model that the plan gives a start. */
+const planned: Result<"account.plan.preview"> = {
+  outcome: null,
+  active: null,
+  next: {
+    account_id: mainAccount,
+    client: "claude_code",
+    model: "claude-opus-5-5",
+    transition: "start",
+  },
+  reason: null,
+  retry_at: null,
+  limits: [],
+  auto_move: false,
+  skipped: [],
+};
 /** Made after the lead's agents, so its row stands below their branch. */
 const design = member(40, "Дизайн", "worker");
 
@@ -109,7 +132,11 @@ async function open(
   tasks: Common_TaskDetail[] = [],
   planPreviews?: Record<string, Result<"account.plan.preview">>,
   recovery?: Record<string, Common_RoleRecovery>,
+  launches?: ControlSetup["launches"],
 ) {
+  const tabs = team
+    .filter(({ role }) => role.terminal_id)
+    .map(({ terminal }) => terminal);
   await page.setViewportSize({ width, height });
   await page.addInitScript(() =>
     localStorage.setItem("ade.ui.language.v1", "ru"),
@@ -119,13 +146,14 @@ async function open(
     approvals: [],
     sessions: [],
     consents: [],
-    terminals: team.map(({ terminal }) => terminal),
+    terminals: tabs,
     roles: team.map(({ role }) => role),
     ...(planPreviews ? { planPreviews } : {}),
     ...(recovery ? { recovery } : {}),
+    ...(launches ? { launches } : {}),
     waiting: {
       ...nothingWaits().waiting,
-      terminals: team.map(({ terminal }) => terminal),
+      terminals: tabs,
       tasks,
     },
   });
@@ -410,21 +438,6 @@ test(
     });
     const [waits, changes] = [stopped(design), stopped(development)];
     const running = maker(3);
-    const planned: Result<"account.plan.preview"> = {
-      outcome: null,
-      active: null,
-      next: {
-        account_id: mainAccount,
-        client: "claude_code",
-        model: "claude-opus-5-5",
-        transition: "start",
-      },
-      reason: null,
-      retry_at: null,
-      limits: [],
-      auto_move: false,
-      skipped: [],
-    };
     await open(page, [pm, lead, running, waits, changes], 1400, 1200, [], {
       [waits.role.id]: planned,
       [changes.role.id]: planned,
@@ -489,6 +502,49 @@ test(
     await expect(row(page, lost)).toBeInViewport();
     await expect(fold(page)).toHaveAttribute("aria-expanded", "false");
     await expect(row(page, works)).toHaveCount(0);
+  },
+);
+
+test(
+  "the press goes on from a first start that was refused to the next that needs the person, and round again",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const refused = waiting(maker(3));
+    const lost = maker(5);
+    const works = maker(4);
+    await open(
+      page,
+      [pm, lead, refused, works, { ...lost, terminal: ended(lost, "lost") }],
+      1400,
+      1200,
+      [],
+      { [refused.role.id]: planned },
+      undefined,
+      ["package_unavailable"],
+    );
+    const asks = (count: number) =>
+      line(page).getByRole("button", { name: words.attention(count) });
+    const start = page.getByRole("button", {
+      name: ru.team.roster.live.start(refused.role.title),
+      exact: true,
+    });
+    // One that only waits for its start asks for nothing.
+    await expect(asks(1)).toBeVisible();
+    await expect(start).toHaveCount(0);
+    await fold(page).click();
+    await expect(start).toBeEnabled();
+    await start.click();
+    await expect(
+      page.locator(".roster-branch").getByRole("alert"),
+    ).toBeVisible();
+    await fold(page).click();
+    await expect(row(page, works)).toHaveCount(0);
+    await expect(start).toBeVisible();
+    for (const goal of [start, row(page, lost), start]) {
+      await asks(2).click();
+      await expect(goal).toBeFocused();
+    }
+    await expect(fold(page)).toHaveAttribute("aria-expanded", "false");
   },
 );
 
@@ -590,7 +646,7 @@ test(
       last: null,
       ...own,
     });
-    const silent = agent("Не подтверждён", () => ({
+    const silent = agent("Не подтверждён у доставки", () => ({
       generation: unverified.generation,
     }));
     silent.role.control!.launch = unverified;
@@ -674,6 +730,13 @@ test(
           ]),
           `${each.role.title} at ${String(width)}`,
         ).toEqual([]);
+      // Whom the row calls the person to, to the last letter.
+      expect(
+        await row(page, silent)
+          .locator(".agent-row-name-text")
+          .evaluate((each) => each.scrollWidth - each.clientWidth),
+        `the name at ${String(width)}`,
+      ).toBeLessThanOrEqual(1);
     }
     // The row is one button: who hears it instead of seeing it hears the notice.
     await expect(row(page, silent)).toContainText(ru.control.role.unverified);

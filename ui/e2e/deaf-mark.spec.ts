@@ -234,6 +234,33 @@ test(
     await expect(nested).toBeVisible();
     await expect(attention(page)).toBeVisible();
     await expectMark(page, "amber");
+    // The mark, the reason and the name: none gives way to another.
+    for (const width of [390, 800]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect(mark(page)).toBeVisible();
+      await expect(nested.locator(".roster-task-ended")).toBeVisible();
+      const cut = await nested.evaluate((row) =>
+        [".deaf-mark", ".agent-row-name", ".roster-task-key"].filter((part) => {
+          const { right } = row.querySelector(part)!.getBoundingClientRect();
+          const room = row.querySelector(
+            part === ".roster-task-key"
+              ? ".agent-row-note"
+              : ".agent-row-title",
+          )!;
+          return right > room.getBoundingClientRect().right + 0.5;
+        }),
+      );
+      expect(cut, `cut off at ${String(width)}`).toEqual([]);
+      const reason = (await nested
+        .locator(".roster-task-ended")
+        .boundingBox())!;
+      const note = (await nested.locator(".agent-row-note").boundingBox())!;
+      expect(reason.x + 72).toBeLessThanOrEqual(note.x + note.width);
+      expect((await nested.boundingBox())!.height).toBeLessThanOrEqual(
+        width === 390 ? 84 : 56,
+      );
+    }
+    await page.setViewportSize({ width: 1200, height: 900 });
     await nested.click();
     await expect(header(page).getByText(words.deafAdvice)).toBeVisible();
   },
