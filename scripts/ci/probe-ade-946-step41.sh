@@ -20,6 +20,8 @@ rest_files)
   run --no-fail-fast "${names[@]}" ;;
 plan) run --lib -- account_plan:: ;;
 rest) run --lib -- --skip account_plan:: --skip store:: --skip role_titles:: ;;
+compile)
+  cargo clippy --locked --workspace --all-targets -- -D warnings && cargo clippy --locked -p ade-core --all-targets $F -- -D warnings && echo "CLIPPY clean" || failed=1 ;;
 clippy) cargo clippy --locked --workspace --all-targets -- -D warnings && cargo clippy --locked -p ade-core --all-targets $F -- -D warnings && echo "CLIPPY clean" || failed=1 ;;
 unit) bun run test:ui || failed=1 ;;
 red)

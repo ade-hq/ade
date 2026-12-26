@@ -22,8 +22,8 @@ use crate::{
     supervisor::{Service, now, recovery_reason::RecoveryEndReason},
     wire::{
         accounts::{
-            AccountClient, AccountKind, AccountLimitReading, AccountSignIn, HomeLocation,
-            HomeState, LimitSource, LimitVerdict, MoveSkipReason, Payer, SignInState,
+            AccountClient, AccountKind, AccountLimitReading, AccountOverage, AccountSignIn,
+            HomeLocation, HomeState, LimitSource, LimitVerdict, MoveSkipReason, Payer, SignInState,
             parse_limit_timestamp,
         },
         agents::RolePermission,

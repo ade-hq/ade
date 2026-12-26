@@ -483,6 +483,100 @@ test(
 );
 
 test(
+  "a role before its first start that a link opened in a folded branch stays in view when the pane clamps",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "The browser clamps its own scroll during the temporary height change.",
+    },
+  },
+  async ({ page }) => {
+    const first = waiting(maker(9));
+    // No account of its client is here, so its card stands in the row.
+    const target: Member = {
+      ...first,
+      role: {
+        ...first.role,
+        client: "qwen_code",
+        model: "qwen3-coder-plus",
+      },
+    };
+    const others = [3, 4, 5, 6, 7, 8].map((n) => maker(n));
+    await open(page, [pm, lead, ...others, target], 600, 800);
+    await expect(fold(page)).toHaveAttribute("aria-expanded", "false");
+    // The core still looks for the account, so the rows do not settle.
+    await page.addInitScript(() => {
+      const bridge = (
+        window as unknown as {
+          __TAURI_INTERNALS__: {
+            invoke(command: string, args: unknown): Promise<unknown>;
+          };
+        }
+      ).__TAURI_INTERNALS__;
+      const invoke = bridge.invoke.bind(bridge);
+      bridge.invoke = (command, args) =>
+        command === "core_send" &&
+        new TextDecoder()
+          .decode((args as Uint8Array).subarray(1))
+          .includes('"account.resolve"')
+          ? Promise.resolve(null)
+          : invoke(command, args);
+    });
+    await page.goto(
+      `/?project=${teamId}&tab=agents&role=${encodeURIComponent(target.role.id)}`,
+    );
+    await page.addStyleTag({
+      content: "* { overflow-anchor: none !important }",
+    });
+    const card = page.locator(
+      `.roster-branch [data-role-key="${target.role.key}"] .saved-role-start`,
+    );
+    await expect(card).toBeFocused();
+    await expect(card).toHaveAttribute("data-settling", "");
+    await expect(fold(page)).toHaveAttribute("aria-expanded", "true");
+    await expect(page.locator(".roster[data-keeping]")).toHaveCount(1);
+
+    const clamp = await card.evaluate(async (element) => {
+      await document.fonts.ready;
+      const frame = () =>
+        new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      const pane = element.closest<HTMLElement>(".pane")!;
+      const list = element.closest(".roster[data-keeping]")!;
+      pane.scrollTop = pane.scrollHeight;
+      await frame();
+      await frame();
+      const before = list.getBoundingClientRect().height;
+      const from = pane.scrollTop;
+      const children = element.querySelectorAll<HTMLElement>(":scope > *");
+      // The contents go and come back in one task: no observer sees a new size.
+      for (const child of children) child.style.display = "none";
+      const clamped = pane.scrollTop;
+      for (const child of children) child.style.removeProperty("display");
+      return {
+        before,
+        after: list.getBoundingClientRect().height,
+        from,
+        clamped,
+        clipped:
+          element.getBoundingClientRect().bottom -
+          pane.getBoundingClientRect().bottom,
+      };
+    });
+    expect(clamp.clamped).toBeLessThan(clamp.from);
+    expect(clamp.after).toBe(clamp.before);
+    expect(clamp.clipped).toBeGreaterThan(0);
+
+    await expect(card).toBeFocused();
+    await expect(fold(page)).toHaveAttribute("aria-expanded", "true");
+    await expect(
+      card,
+      "the scroll clamp leaves the card of the branch in view",
+    ).toBeInViewport({ ratio: 1 });
+  },
+);
+
+test(
   "a press on who needs attention goes to that row and unfolds nothing",
   { tag: "@webkit" },
   async ({ page }) => {

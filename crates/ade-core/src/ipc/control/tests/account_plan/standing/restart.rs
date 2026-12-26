@@ -1194,6 +1194,9 @@ async fn a_codex_agent_stands_on(method: &str) {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    // The first look asks Codex. Its answer has room and must not come over the full reading below,
+    // or no look would see a reset to wait for.
+    two_looks(&core).await;
     // Codex answers at once that there is room, so the proof can be there before the case's own.
     two_hours_ago(&core, &pair, &[&role], now() - 30 * MINUTE);
     two_looks(&core).await;
