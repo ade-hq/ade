@@ -1247,6 +1247,37 @@ async fn numbers_without_the_window_of_a_share_are_no_late_answer() {
     let held = first.parks_within(BOUND);
     let next = core.service().pty.park_left_out_of(&terminal);
     first.open();
+    eprintln!(
+        "WORDS held={held} first={} second={}",
+        pair.first.id, pair.second.id
+    );
+    eprintln!(
+        "WORDS homes first={:?} second={:?}",
+        pair.first.home, pair.second.home
+    );
+    eprintln!("WORDS blocks={:?}", blocks(&core, &role));
+    while let Ok(launch) = core.launches.try_recv() {
+        let home = launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR"));
+        eprintln!("WORDS launch home={home:?}");
+    }
+    for account in [&pair.first, &pair.second] {
+        let read = "SELECT reading FROM account_readings WHERE account_id = ?1";
+        let row = core
+            .db()
+            .query_row(read, [&account.id], |row| row.get::<_, String>(0));
+        eprintln!("WORDS reading {} {row:?}", account.id);
+    }
+    let picks: Vec<String> = {
+        let db = core.db();
+        let mut rows = db
+            .prepare("SELECT data FROM pick_history ORDER BY seq")
+            .unwrap();
+        let found = rows.query_map([], |row| row.get(0)).unwrap();
+        found.collect::<Result<_, _>>().unwrap()
+    };
+    for pick in picks {
+        eprintln!("WORDS pick {pick}");
+    }
     assert!(held, "the choice left no account out");
     let unknown = (json!(pair.second.id), json!("reading_unknown"));
     let skipped = left_out(&core, &role).await;
