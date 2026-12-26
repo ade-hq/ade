@@ -318,7 +318,7 @@ const counts = (page: Page) =>
 const answer = (page: Page, code?: Wire["error"]["code"]) =>
   page.evaluate((code) => window.ADE_PLAN_READ_PROBE.answer(code), code);
 
-test("@chromium @nightly-webkit ADE-944 slow reads coalesce team events and show an answer while events continue", async ({
+test("@webkit ADE-944 slow reads coalesce team events and show an answer while events continue", async ({
   page,
 }, info) => {
   const plan = await open(page);
