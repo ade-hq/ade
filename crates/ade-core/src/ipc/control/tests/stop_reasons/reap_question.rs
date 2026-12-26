@@ -35,13 +35,17 @@ async fn a_reap_from_outside_names_only_those_it_may_take() {
     let (done, work) = at_work(&core, &mut team, &mut lead, "done").await;
     let recall = json!({"assignment_id": work.assignment, "why": "Counted"});
     lead.does("task.recall", recall).await;
-    let db = core.db();
-    let closed = "UPDATE tasks SET state = 'closed' WHERE id = ?1";
-    assert_eq!(db.execute(closed, [&work.task]).unwrap(), 1);
-    let started = r#"UPDATE roles SET started_by = '{"kind":"cli"}' WHERE id = ?1"#;
-    let role = done.started["role"]["id"].as_str();
-    assert_eq!(db.execute(started, [role]).unwrap(), 1);
-    drop(db);
+    {
+        // The core writes nothing over these edits while its store is held.
+        let shared = core.service().store_handle().unwrap();
+        let _held = shared.lock().unwrap();
+        let db = core.db();
+        let closed = "UPDATE tasks SET state = 'closed' WHERE id = ?1";
+        assert_eq!(db.execute(closed, [&work.task]).unwrap(), 1);
+        let started = r#"UPDATE roles SET started_by = '{"kind":"cli"}' WHERE id = ?1"#;
+        let role = done.started["role"]["id"].as_str();
+        assert_eq!(db.execute(started, [role]).unwrap(), 1);
+    }
 
     let args = json!({"project_id": team.project, "dry_run": true});
     let card = asks(&mut outside, &mut team.owner, &args).await;

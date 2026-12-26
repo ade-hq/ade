@@ -81,8 +81,8 @@ export function proposedStep(approval: Common_ControlApproval): {
   };
 }
 
-/** What for, in the owner's words; an operation without words keeps its name. */
 /**
+ * What for, in the owner's words; an operation without words keeps its name.
  * `roleTitle` names the agents of a `role.reap`, which the core lists by key
  * in the request's text; without it they stay keys.
  */
