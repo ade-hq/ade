@@ -1,0 +1,39 @@
+diff --git a/crates/ade-core/src/ipc/dispatch.rs b/crates/ade-core/src/ipc/dispatch.rs
+index fa5974250..f11558e0e 100644
+--- a/crates/ade-core/src/ipc/dispatch.rs
++++ b/crates/ade-core/src/ipc/dispatch.rs
+@@ -294,7 +294,7 @@ impl Call {
+     }
+ 
+     pub(super) fn was_tried(&self) -> bool {
+-        self.tried
++        self.tried || self.refused_since.is_some()
+     }
+ 
+     /// The word stands behind an earlier press on its agent, so its time counts until it is sent on.
+diff --git a/crates/ade-core/src/ipc/turns.rs b/crates/ade-core/src/ipc/turns.rs
+index cef84a09a..8a0b9a294 100644
+--- a/crates/ade-core/src/ipc/turns.rs
++++ b/crates/ade-core/src/ipc/turns.rs
+@@ -109,7 +109,7 @@ pub(super) async fn take(
+                 let (turn, request) = (call.turn(), call.id);
+                 // Its time can have ended since it left its row: in the lane, or while the core
+                 // looked up its agent.
+-                let left = if call.stood_behind() && is_late(&call) {
++                let left = if false && call.stood_behind() && is_late(&call) {
+                     service.refuse_unheard(id, &principal, call);
+                     None
+                 } else {
+diff --git a/crates/ade-core/src/pty/lifecycle.rs b/crates/ade-core/src/pty/lifecycle.rs
+index 8d8babf1e..4eeb183c0 100644
+--- a/crates/ade-core/src/pty/lifecycle.rs
++++ b/crates/ade-core/src/pty/lifecycle.rs
+@@ -1961,7 +1961,7 @@ fn stands_at_limit(
+         adapter.binding.client,
+         AccountClient::ClaudeCode | AccountClient::QwenCode | AccountClient::Antigravity
+     );
+-    for (report, _, at) in owed.reports.iter().filter(|_| counts) {
++    for (report, _, at) in owed.reports.iter().filter(|_| false && counts) {
+         if adapter.binding.session.verification == AdapterVerification::Unverified {
+             break;
+         }
