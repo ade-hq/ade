@@ -3,6 +3,7 @@
 //! (docs/contracts/tasks.md 2.4).
 use super::super::super::resumed::{is_proved, resumed, stopped, used_up};
 use super::*;
+use crate::ipc::control::tests::account_plan::model_window::{OPUS, fable_week};
 
 mod by_person;
 
@@ -247,6 +248,34 @@ async fn an_agent_that_is_down_after_its_reset_is_told_as_one_that_does_not_run(
             says(&team, &work, record, 2, what).await;
         }
     }
+}
+
+/// Event: the five hours of an Opus agent have reset while its process is down, and Fable's week on
+/// that account is used up. That week is not the agent's, so the reading proves its reset.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_used_up_week_of_another_model_does_not_hide_the_reset_of_an_agent_that_is_down() {
+    let mut team = team().await;
+    let (role, work, _) = at_its_limit(&mut team, "worker").await;
+    let reset = now() - 5 * MINUTE;
+    team.restarts_after(|saved| {
+        let named = "UPDATE roles SET model = ?1 WHERE id = ?2";
+        let named = saved.execute(named, params![OPUS, role.id.as_str()]);
+        assert_eq!(named.unwrap(), 1);
+        let moved = "UPDATE task_assignments
+             SET worker_ended = json_set(worker_ended, '$.until', ?2) WHERE task_id = ?1 AND purpose = 'work'";
+        let moved = saved.execute(moved, params![work.task, timestamp(reset)]);
+        assert_eq!(moved.unwrap(), 1);
+    })
+    .await;
+    two_looks(&team.core).await;
+    assert_eq!(work.told(&team.core).len(), 1, "it is not known yet");
+    under_lock(&team.core, || {
+        let week = now() + 48 * 60 * MINUTE;
+        fable_week(&team.core, &team.pair.first, (100, week), None);
+    });
+    let known = json!({"reason": "limit_reset", "evidence": "process_exit"});
+    says(&team, &work, &known, 2, RESET_DOWN).await;
+    assert_no_launch(&team.core);
 }
 
 /// Event: a person stops the agent at its limit and adehq runs on past the reset. The stop is told as

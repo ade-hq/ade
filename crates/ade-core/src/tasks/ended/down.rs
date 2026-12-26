@@ -36,7 +36,8 @@ impl Down {
         let reading = match store.claude_account(terminal, ended.n)? {
             Some(bound) => match store.account(&bound.account_id)? {
                 Some(row) => {
-                    let row = service.for_role(store, &row, &role, Unsure::Counts)?;
+                    let stop = store.recovery_mark(terminal, ended.n)?.resets_at;
+                    let row = service.for_ended_role(store, &row, &role, Unsure::Counts, stop)?;
                     row.account.limits
                 }
                 None => None,
