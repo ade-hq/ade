@@ -1489,3 +1489,167 @@ for (const language of ["ru", "en"] as const)
       },
     );
   }
+
+// ADE-835 where it meets ADE-851: the longest words a project's card says.
+for (const [width, height] of [
+  [390, 844],
+  [1440, 900],
+] as const)
+  test(
+    `the card keeps the branch above the words of a failed try, ${String(width)}`,
+    {
+      tag: "@chromium",
+      annotation: {
+        type: "why-widths",
+        description: "a phone shows the list alone, a desktop a narrow rail",
+      },
+    },
+    async ({ page }, info) => {
+      const branch = "payments/f-412-card-form";
+      const words = "попытка после сброса лимита не удалась, запустите агента";
+      await page.setViewportSize({ width, height });
+      await page.addInitScript(() =>
+        localStorage.setItem("ade.ui.language.v1", "ru"),
+      );
+      const { setup, listed } = world("ru", [
+        {
+          reason: "gate_stop",
+          record: {
+            evidence: "adapter_state",
+            gate: "five_hour_share",
+            try_failed: true,
+          },
+          state: "ended",
+          waits: {
+            id: "try_failed:1",
+            reason: "try_failed",
+            since: stoppedAt,
+          },
+          words: { ru: words, en: words },
+        },
+      ]);
+      // The fake core's main folder is on the project's default branch.
+      setup.waiting.projects = setup.waiting.projects!.map((project) =>
+        project.id === teamId
+          ? { ...project, default_branch: branch }
+          : project,
+      );
+      await addControlCore(page, {
+        available: true,
+        sessions: [],
+        consents: [],
+        roles: listed,
+        ...setup,
+      });
+      await page.goto("/");
+      const card = page.locator(
+        `#projects .project-item[data-project-id="${teamId}"]`,
+      );
+      await expect(card.locator(".project-item-state")).toContainText(
+        "попытка не удалась, запустите агента",
+      );
+      await expect(card.locator(".project-item-branch")).toHaveText(branch);
+      // `toHaveText` also reads words that the card does not draw.
+      await expect
+        .poll(() =>
+          card.evaluate((item) => {
+            const name = item.querySelector(".project-item-branch")!;
+            const said = item.querySelector(".project-item-state")!;
+            const line = name.closest(".project-item-line")!;
+            const end = line.getBoundingClientRect().bottom + 0.5;
+            return {
+              whole: name.scrollWidth <= name.clientWidth,
+              drawn:
+                name.getClientRects().length > 0 &&
+                name.getBoundingClientRect().bottom <= end,
+              above:
+                name.getBoundingClientRect().bottom <=
+                said.getBoundingClientRect().top + 1,
+              said: said.getBoundingClientRect().bottom <= end,
+            };
+          }),
+        )
+        .toEqual({ whole: true, drawn: true, above: true, said: true });
+      await frame(page, info, `835-card-${String(width)}`);
+    },
+  );
+
+// Probe only: the five places of ADE-835, and the tab, for the PM.
+test("probe-835 frames", async ({ page }) => {
+  const words = "попытка после сброса лимита не удалась, запустите агента";
+  const branch = "payments/f-412-card-form";
+  const { setup, listed } = world("ru", [
+    {
+      reason: "gate_stop",
+      record: {
+        evidence: "adapter_state",
+        gate: "five_hour_share",
+        try_failed: true,
+      },
+      state: "ended",
+      waits: { id: "try_failed:1", reason: "try_failed", since: stoppedAt },
+      words: { ru: words, en: words },
+    },
+  ]);
+  setup.waiting.projects = setup.waiting.projects!.map((project) =>
+    project.id === teamId ? { ...project, default_branch: branch } : project,
+  );
+  await page.addInitScript(() =>
+    localStorage.setItem("ade.ui.language.v1", "ru"),
+  );
+  await addControlCore(page, {
+    available: true,
+    sessions: [],
+    consents: [],
+    roles: listed,
+    recovery: {
+      [roleId(0)]: {
+        on_reboot: true,
+        on_reset: true,
+        on_crash: true,
+        pm_role_id: null,
+        authority: "ade",
+        revision: 1,
+        duty_role_id: null,
+        state: "waiting",
+        cause: "reset",
+        attempts: 1,
+        waiting: "try_failed",
+        next_check_at: null,
+        deadline_at: null,
+        last: null,
+      },
+    },
+    ...setup,
+  });
+  const pages = [
+    ["list", "/?section=overview"],
+    ["card", "/"],
+    ["agents", `/?project=${teamId}&tab=agents`],
+    ["tasks", `/?project=${teamId}&tab=tasks`],
+    ["overview", `/?project=${teamId}&tab=overview`],
+    ["tab", `/?project=${teamId}&tab=terminals&terminal=${tabId(0)}`],
+  ] as const;
+  for (const [width, height] of [
+    [390, 844],
+    [1440, 900],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    for (const [name, url] of pages) {
+      await page.goto(url);
+      await expect(page.locator("[data-ui-ready]")).toBeVisible();
+      await page.waitForTimeout(1500);
+      const seen = await page.getByText("не удалась").count();
+      const said = await page
+        .getByText("не удалась")
+        .allInnerTexts()
+        .catch(() => []);
+      console.log(
+        `probe-835 ${name} ${width}: ${seen} ${JSON.stringify(said)}`,
+      );
+      await page.screenshot({
+        path: `artifacts/probe-835/${name}-${width}.png`,
+      });
+    }
+  }
+});
