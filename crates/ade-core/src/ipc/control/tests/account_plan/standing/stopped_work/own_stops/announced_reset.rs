@@ -216,6 +216,7 @@ async fn the_notice_names_the_command_that_the_lead_may_send() {
             (!work.told(&core).is_empty()).then_some(())
         })
         .await;
+        under_lock(&core, || full_with_no_reset(&core, &pair.second));
         let starts = ends_at_its_start(&core, Some(2));
         past_reset(&core, reset, || {}).await;
         one_try(&core, &starts, &pair.first).await;
@@ -266,6 +267,7 @@ async fn went_on(
 /// The one try did not start and nothing was read since: the record of the stop says so.
 async fn the_one_try_failed(settings: bool, silent: Option<usize>) -> (Core, Pair, Worker, Starts) {
     let (core, pair, worker, reset) = stopped_with_nowhere_to_go(settings).await;
+    under_lock(&core, || full_with_no_reset(&core, &pair.second));
     let starts = ends_at_its_start(&core, silent);
     past_reset(&core, reset, || {}).await;
     one_try(&core, &starts, &pair.first).await;
@@ -454,6 +456,7 @@ impl Lone {
         check_gates(&core, &pair.project);
         stopped(&core, &terminal).await;
         two_looks(&core).await;
+        under_lock(&core, || full_with_no_reset(&core, &pair.second));
         let starts = ends_at_its_start(&core, Some(2));
         past_reset(&core, reset, || {}).await;
         one_try(&core, &starts, &pair.first).await;
