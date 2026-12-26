@@ -146,12 +146,29 @@ export type EventFrame =
   Wire["streamEvent"] | Wire["subscriptionEvent"] | Wire["lagged"];
 type Response = Extract<ServerFrame, { t: "res" }>;
 type Pending = {
-  settle: (response: Response) => void;
+  op: Operation;
+  settle: (response: Response, pending: number) => void;
   reject: (error: Error) => void;
   /** Handed to the carrier, so the core may have it. */
   sent: boolean;
 };
 type Listener<T> = (frame: T) => void;
+
+export type RequestProblem = {
+  operation: Operation;
+  pending: number;
+} & (
+  | { kind: "core_error"; error: CoreError }
+  | {
+      kind:
+        | "before_welcome"
+        | "request_limit"
+        | "request_id_in_use"
+        | "request_frame"
+        | "reply_handler"
+        | "core_bye";
+    }
+);
 
 function listen<T>(
   listeners: Set<Listener<T>>,
@@ -232,7 +249,10 @@ export class CoreClient {
     frame: (message: Incoming) => this.receive(message),
     closed: (error: Error) => this.fail(error),
   };
-  private constructor(private readonly carrier: Carrier) {}
+  private constructor(
+    private readonly carrier: Carrier,
+    private readonly report?: Listener<RequestProblem>,
+  ) {}
 
   /** Take over an open carrier after a welcome and before any requests. */
   static adopt(carrier: HandoffCarrier, welcome: Wire["welcome"]): CoreClient {
@@ -246,8 +266,9 @@ export class CoreClient {
     carrier: Carrier,
     auth?: Wire["hello"]["auth"],
     early?: EarlyReads,
+    report?: Listener<RequestProblem>,
   ): Promise<CoreClient> {
-    const client = new CoreClient(carrier);
+    const client = new CoreClient(carrier, report);
     client.early = early;
     const signal = deferred<Wire["welcome"]>();
     client.handshake = signal;
@@ -385,23 +406,49 @@ export class CoreClient {
     if (this.failure) return Promise.reject(unanswered(this.failure, false));
     if (this.held && (opId !== undefined || ACTS.has(op)))
       return Promise.reject(new ClosedHere("The core does not answer"));
-    if (!this.negotiated && (opId !== undefined || !EARLY.has(op)))
+    if (!this.negotiated && (opId !== undefined || !EARLY.has(op))) {
+      this.report?.({
+        operation: op,
+        kind: "before_welcome",
+        pending: this.pending.size,
+      });
       return Promise.reject(
         new Error(`${op} has to wait for the core's welcome`),
       );
-    if (this.pending.size >= this.welcome.limits.max_inflight)
+    }
+    if (this.pending.size >= this.welcome.limits.max_inflight) {
+      this.report?.({
+        operation: op,
+        kind: "request_limit",
+        pending: this.pending.size,
+      });
       return Promise.reject(new Error("Core request limit reached"));
+    }
     const id = this.nextId;
     this.nextId = (id + 1) >>> 0;
-    if (this.pending.has(id))
+    if (this.pending.has(id)) {
+      this.report?.({
+        operation: op,
+        kind: "request_id_in_use",
+        pending: this.pending.size,
+      });
       return Promise.reject(new Error("Core request id still in use"));
+    }
 
     const signal = deferred<Result<K>>();
     const request: Pending = {
+      op,
       sent: false,
-      settle(response) {
+      settle: (response, pending) => {
         if (!response.ok) {
-          signal.reject(new CoreError(response.error));
+          const error = new CoreError(response.error);
+          this.report?.({
+            operation: op,
+            kind: "core_error",
+            error,
+            pending,
+          });
+          signal.reject(error);
           return;
         }
         // The envelope is checked at ingress. The operation schema determines
@@ -411,6 +458,11 @@ export class CoreClient {
           accept?.(result);
           signal.resolve(result);
         } catch (error) {
+          this.report?.({
+            operation: op,
+            kind: "reply_handler",
+            pending,
+          });
           signal.reject(error);
         }
       },
@@ -429,6 +481,12 @@ export class CoreClient {
         request.sent = true;
       },
     ).catch((error: unknown) => {
+      if (this.pending.has(id) && !this.failure)
+        this.report?.({
+          operation: op,
+          kind: "request_frame",
+          pending: this.pending.size,
+        });
       this.pending.delete(id);
       signal.reject(error);
     });
@@ -478,11 +536,22 @@ export class CoreClient {
       } else if (frame.t === "res") {
         const request = this.pending.get(frame.id);
         if (!request) throw new Error("Core response for unknown request id");
+        const pending = this.pending.size;
         this.pending.delete(frame.id);
         // A response fences subscriptions active before that response. A
         // subscription created by this same response starts at its own cursor.
-        for (const listener of this.responses) listener(frame.ev);
-        request.settle(frame);
+        try {
+          for (const listener of this.responses) listener(frame.ev);
+        } catch (error) {
+          this.report?.({
+            operation: request.op,
+            kind: "reply_handler",
+            pending,
+          });
+          request.reject(asError(error));
+          throw error;
+        }
+        request.settle(frame, pending);
       } else if (frame.t === "evt") {
         for (const listener of this.events) listener(frame);
       } else {
@@ -498,8 +567,15 @@ export class CoreClient {
     this.failure = error;
     this.handshake?.reject(error);
     this.handshake = undefined;
-    for (const request of this.pending.values())
+    for (const request of this.pending.values()) {
+      if (error instanceof CoreBye)
+        this.report?.({
+          operation: request.op,
+          kind: "core_bye",
+          pending: this.pending.size,
+        });
       request.reject(unanswered(error, request.sent));
+    }
     this.pending.clear();
     this.carrier.close();
     for (const listener of this.closures) listener(error);

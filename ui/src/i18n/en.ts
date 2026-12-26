@@ -6166,6 +6166,14 @@ export const en = {
       conflict:
         "This plan changed in another settings view. Reload it and review your changes before saving.",
       loading: "Reading account plan…",
+      emptySave: "Add an account to save the plan.",
+      addFromEmpty: "Add an account",
+      noProjectAccount:
+        "This project's agents have no available account. Add one for them to work on.",
+      retrying: "Trying to read the account plan again…",
+      readTooLarge: "The account plan is too large for the core to send.",
+      readRefused: (code: string) =>
+        `The core refused to read the account plan (${code}).`,
       checking: "Checking account eligibility…",
       unknown: "No data",
       unavailable: "Account unavailable",
@@ -7011,8 +7019,15 @@ export const en = {
     details: (label: string) => `Details: ${label}`,
     addMenu: (client: string) => `Add ${withArticle(client)} account`,
     confirmRemove: (label: string, path: string) =>
-      `Remove “${label}” from adehq? The folder ${path}, its history and its sign-in stay. You can add it again.`,
+      `Remove “${label}” from adehq? The folder ${path}, its history and its sign-in stay. You can add the account again.`,
     confirmRemoveButton: "Yes, remove",
+    removeImpact: {
+      single: (project: string) => `Agents of ${project} will have no account.`,
+      multiple: "These projects will have no account for their agents:",
+      more: (count: number) => `and ${numbers.format(count)} more`,
+      checking: "Checking which projects use this account…",
+      incomplete: "Could not check all projects that use this account.",
+    },
     cancel: "Cancel",
     removing: "Removing the account",
     settingDefault: "Changing the default account",

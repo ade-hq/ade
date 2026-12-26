@@ -2379,6 +2379,54 @@ for (const kind of ["new role", "project agent"] as const) {
     });
 }
 
+test(
+  "Full access waits for a press after the plan mode answers late, new role",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const form = await openPlanForm(page, "new role", "ru", {
+      previews: byPlan,
+      naming: "refuse",
+    });
+    const { start, view } = form;
+    const note = form.note(ru.terminal.single.limitsUnavailable);
+    await form.chooseFullAccess();
+    await expect(form.model).toBeDisabled();
+    await expect(form.lines).toHaveCount(0);
+    await expect(form.warning).not.toContainText(codexNote);
+    await expect(start).toBeEnabled();
+
+    await holdAnswers(page, "account.plan.get");
+    await start.click();
+    await expect(note).toBeInViewport();
+    expect(await view.changed()).toEqual([]);
+    await answerIsLate(page);
+
+    // The preview has already refused. The delayed mode read still says managed.
+    await view.nameAccounts();
+    await releaseAnswers(page);
+    await page.evaluate(async () => {
+      for (let frame = 0; frame < 10; frame++)
+        await new Promise((done) => requestAnimationFrame(done));
+    });
+
+    await start.click();
+    expect(await view.changed(), "the second press only asks").toEqual([]);
+    await expect(form.line("Codex", "GPT-5.6")).toBeVisible();
+    await expect(form.warning).toContainText(codexNote);
+    await expect(note).toHaveCount(0);
+
+    await start.click();
+    await expect.poll(view.changed).toEqual(["agent.start"]);
+    expect(await form.asked()).toMatchObject([
+      {
+        client: "codex",
+        expect_account_id: planned.id,
+        profile: { permission: "full" },
+      },
+    ]);
+  },
+);
+
 // ADE-567: the agent's form reads the plan twice, for the account it names and for whether the plan
 // picks. With the second read lost it still starts what its account field names.
 test(

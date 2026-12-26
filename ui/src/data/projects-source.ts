@@ -691,6 +691,8 @@ export interface AccountActions {
   refreshModelOptions(
     args: Args<"account.model_options_refresh">,
   ): Promise<Result<"account.model_options_refresh">>;
+  /** Changes when the window shows a new connection, even if the account list is the same. */
+  shownConnection(): unknown;
   planAvailable(): boolean;
   getPlan(projectId?: string): Promise<Result<"account.plan.get">>;
   savePlan(args: Args<"account.plan.set">): Promise<Result<"account.plan.set">>;
