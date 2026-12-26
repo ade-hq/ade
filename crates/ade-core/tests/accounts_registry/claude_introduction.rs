@@ -462,7 +462,11 @@ fn settings_that_name_a_key_answer_without_a_client() {
         assert_eq!(sign_in["state"], "signed_in", "{file}");
         assert_eq!(sign_in["method"], method, "{file}");
         let named = in_the_way(&mut fx, &id);
-        assert_eq!(named, names(&fx, &home.join(file), "names_key"), "{file}");
+        let reason = match method {
+            "api_key" => "names_key",
+            _ => "names_key_command",
+        };
+        assert_eq!(named, names(&fx, &home.join(file), reason), "{file}");
         match before {
             Some(before) => fs::write(home.join(file), before).unwrap(),
             None => fs::remove_file(home.join(file)).unwrap(),
@@ -471,6 +475,40 @@ fn settings_that_name_a_key_answer_without_a_client() {
     claude.stands(Introduced::Stays);
     assert_eq!(check(&mut fx, &id)["method"], "claude.ai");
     assert_eq!(claude.log(), ["introduced", "status"]);
+    claude.stands(Introduced::Stays);
+}
+
+/// Event: the same in a folder that gets the question about the limits. That question reads no
+/// settings and would name the plan, so the settings are read before it. The key itself is told to
+/// nobody.
+#[test]
+fn a_key_in_the_settings_is_found_before_the_question_about_the_limits() {
+    let (mut fx, claude, id) = account();
+    let home = fx.dir("never-asked");
+    fs::remove_file(home.join("remote-settings.json")).unwrap();
+    let file = home.join("settings.json");
+    for (settings, method, reason) in [
+        (
+            json!({"env": {"ANTHROPIC_API_KEY": "made-up-key"}}),
+            "api_key",
+            "names_key",
+        ),
+        (
+            json!({"apiKeyHelper": "print made-up-key"}),
+            "api_key_helper",
+            "names_key_command",
+        ),
+    ] {
+        claude.stands(Introduced::Stays);
+        fs::write(&file, settings.to_string()).unwrap();
+        let answer = fx.read("account.check_sign_in", json!({"account_id": id}));
+        println!("{method}: {:?}, {answer}", claude.log());
+        assert!(!answer.to_string().contains("made-up"), "{answer}");
+        let told = ok(answer);
+        assert_eq!(told["account"]["sign_in"]["method"], method);
+        assert_eq!(told["settings"], names(&fx, &file, reason));
+        assert_eq!(claude.log(), [""; 0], "{method}: a client was started");
+    }
     claude.stands(Introduced::Stays);
 }
 

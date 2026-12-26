@@ -842,6 +842,10 @@ impl Service {
         signed_in: bool,
     ) -> Result<Option<AccountSignIn>> {
         let at = now();
+        // The question about the limits reads no settings, so it would not know of a key there.
+        if !signed_in && let Some(told) = self.told_by_settings(row, None) {
+            return Ok(told);
+        }
         // A client that is held can still lose the sign-in whose plan it has just named, so its word
         // replaces nothing that is known.
         let counts = signed_in || row.account.sign_in.state == SignInState::Unknown;
