@@ -975,7 +975,10 @@ export function RoleTabHeader(props: {
       if (current.outcome === "old_lost") {
         const why = notReturned(current);
         return why
-          ? text.moveNotReturned[why](clientNames[current.client])
+          ? text.moveNotReturned[why](
+              accountLabel(current.from_account_id),
+              clientNames[current.client],
+            )
           : text.moveOldLost;
       }
       if (current.failure?.code === "interrupted") return text.moveInterrupted;

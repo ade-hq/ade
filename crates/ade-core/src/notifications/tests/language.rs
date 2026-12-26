@@ -416,6 +416,56 @@ fn restored_agents_are_counted_in_the_forms_of_each_language() {
     }
 }
 
+/// Three agents of one project stand for one reason: one notice with one line for them. Another
+/// reason, another account and another project have lines of their own.
+#[test]
+fn agents_that_stand_for_one_reason_are_told_in_one_line_of_one_notice() {
+    let core = Core::start(|_| {});
+    let kept = |title: &str, project: &str, account: &str, outcome: RestoreOutcome| RestoreEntry {
+        project_id: project.into(),
+        client: AccountClient::ClaudeCode,
+        ..back(title, Some(account), outcome)
+    };
+    let (here, there) = (
+        uuid::Uuid::now_v7().to_string(),
+        uuid::Uuid::now_v7().to_string(),
+    );
+    let entries = [
+        kept("One", &here, "Main", RestoreOutcome::PaidKey),
+        kept("Two", &here, "Spare", RestoreOutcome::SignInUnknown),
+        kept("Three", &here, "Main", RestoreOutcome::PaidKey),
+        kept("Four", &there, "Main", RestoreOutcome::PaidKey),
+        kept("Five", &here, "Main", RestoreOutcome::PaidKey),
+    ];
+    let key = "in with a paid key. Work on it is paid for through that key.";
+    let english = format!(
+        "One, Three, Five: not started: the account “Main” is now signed {key}\n\
+         Two: not started: Claude Code did not say who is signed in to the account “Spare”.\n\
+         Four: not started: the account “Main” is now signed {key}"
+    );
+    let key = "теперь вошли с платным ключом. Работа на нём оплачивается по этому ключу.";
+    let russian = format!(
+        "One, Three, Five: не запущены: в аккаунт «Main» {key}\n\
+         Two: не запущен: Claude Code не ответил, кто вошёл в аккаунт «Spare».\n\
+         Four: не запущен: в аккаунт «Main» {key}"
+    );
+    for (language, title, text) in [
+        ("en", "Restored 0 agents: 5 skipped", english),
+        ("ru", "Восстановлено 0 агентов: пропущено 5", russian),
+    ] {
+        save(&core.service, language);
+        core.service
+            .notifications
+            .window_restored(&core.service, &entries);
+        let shown = core.shown();
+        assert_eq!(shown.len(), 1, "one notice");
+        assert_eq!(
+            (shown[0].0.as_str(), shown[0].1.as_str()),
+            (title, text.as_str())
+        );
+    }
+}
+
 #[test]
 fn each_restored_agent_has_a_line_with_what_became_of_it() {
     let core = Core::start(|_| {});
