@@ -51,6 +51,8 @@ export function silent(why: HolderStop | null | undefined): boolean {
  * person stopped it.
  */
 export function stopTone(why: HolderStop | null): StopTone {
+  // Only a person starts the agent now.
+  if (why?.gave_up) return "danger";
   if (why?.reason === "at_limit") {
     if (why.wait_over) return "danger";
     return why.until || why.goes_on ? "warn" : "danger";
@@ -90,6 +92,13 @@ export function stopWords(
   const words = strings.team.stop;
   if (!why) return words.unknown;
   const until = why.until ? strings.team.at(why.until) : null;
+  if (why.gave_up) {
+    if (!why.bound_holds) return words.gaveUp;
+    // The limit would refuse the press that the first line asks for.
+    const bound = stopWords({ ...why, gave_up: undefined }, now, review);
+    const sentence = bound.charAt(0).toLocaleUpperCase() + bound.slice(1);
+    return `${words.gaveUp}\n${sentence}`;
+  }
   if (why.try_failed) return words.tryFailed;
   switch (why.reason) {
     case "turn_ended": {
@@ -145,8 +154,11 @@ export function stopLine(stopped: Stopped, now: number): string {
   const { at, why } = stopped;
   const words = stopWords(why, now);
   if (silent(why)) return words;
-  return why?.until && words.includes(strings.team.at(why.until))
-    ? strings.team.stop.stoppedSince(words, at)
+  // Words that name another time, or that are sentences, say what this time is.
+  const says =
+    why?.gave_up || (why?.until && words.includes(strings.team.at(why.until)));
+  return says
+    ? strings.team.stop.stoppedSince(words.replace(/\.$/, ""), at)
     : `${words} · ${at}`;
 }
 

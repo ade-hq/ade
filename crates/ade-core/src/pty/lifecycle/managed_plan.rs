@@ -186,6 +186,8 @@ struct Criteria {
     proven: Option<Proven>,
     /// Accounts that nobody can ask and that this choice judges so (`Snapshot::waive`).
     unasked: Vec<Proven>,
+    /// Accounts whose reading `ready_account` counts at any age.
+    any_age: Vec<Proven>,
 }
 
 /// An account that nobody can ask and whose reset is proven by time, for the one choice that
@@ -214,8 +216,8 @@ impl Proven {
         }))
     }
 
-    /// The record as a start that somebody asked for judges an account that nobody can ask.
-    /// `at` is the time of the choice that uses it: a reading dated after that is not fresh.
+    /// The record judged at any age (`gate::judged`), as a start that somebody asked for judges
+    /// an account that nobody can ask. `at` is the time of the choice that uses it: a reading dated after that is not fresh.
     fn unasked(service: &Service, row: AccountRecord, at: i64) -> Self {
         let judged = gate::judged(&service.accounts.limits, &row, at);
         Self {
@@ -354,28 +356,29 @@ impl Criteria {
     ) -> Result<Decision> {
         let (at, fresh_ms) = (inputs.at, inputs.fresh_ms);
         let mut snapshot = Snapshot::read(store, inputs).map_err(store_failure)?;
-        if let Some(proven) = &self.proven
-            && let Some(account) = snapshot
+        for proven in self.proven.iter().chain(&self.any_age) {
+            if let Some(account) = snapshot
                 .accounts
                 .iter_mut()
                 .find(|row| row.id == proven.account)
-            && let Some(mut row) = store.account(&proven.account).map_err(store_failure)?
-            && row.account.limits.as_ref().map(|reading| &reading.read_at)
-                == proven.read_at.as_ref()
-        {
-            row.account.limits.clone_from(&proven.reading);
-            let project = Some(self.request.project_id.as_str());
-            account.gates = gate::checks(store, &row, project, at, fresh_ms)
-                .map_err(store_failure)?
-                .into_iter()
-                .map(|check| AccountPlanGate {
-                    kind: check.kind,
-                    limit_percent: Some(check.limit),
-                    gate: check.gate,
-                    vendor_percent: None,
-                })
-                .collect();
-            account.reading = row.account.limits;
+                && let Some(mut row) = store.account(&proven.account).map_err(store_failure)?
+                && row.account.limits.as_ref().map(|reading| &reading.read_at)
+                    == proven.read_at.as_ref()
+            {
+                row.account.limits.clone_from(&proven.reading);
+                let project = Some(self.request.project_id.as_str());
+                account.gates = gate::checks(store, &row, project, at, fresh_ms)
+                    .map_err(store_failure)?
+                    .into_iter()
+                    .map(|check| AccountPlanGate {
+                        kind: check.kind,
+                        limit_percent: Some(check.limit),
+                        gate: check.gate,
+                        vendor_percent: None,
+                    })
+                    .collect();
+                account.reading = row.account.limits;
+            }
         }
         self.waive(store, &mut snapshot, false)?;
         if let Some(at) = admitted_at
@@ -1302,6 +1305,47 @@ fn choose_with(
     }
 }
 
+/// The account that the plan's own choice would take for this agent once it stands at its full
+/// window, by what is stored alone: the move's request, and no question. With `any_age` the
+/// reading of an account that can be asked counts however old it is, since the move asks it anew,
+/// and a window that has ended is empty there. One that nobody can ask counts only as the move
+/// takes it. Nothing is written.
+pub(super) fn ready_account(
+    service: &Service,
+    db: &SharedStore,
+    plan: &EffectiveAccountPlan,
+    role: &AdapterRole,
+    cwd: &Path,
+    (from, any_age): (&str, bool),
+) -> Result<Option<String>> {
+    let mut excluded = BTreeSet::from([from.to_owned()]);
+    excluded.extend(needing_person(service, db, plan)?);
+    let (kind, review) = active_route(db, role)?;
+    let request = successor(&db.lock().expect("store poisoned"), role, kind, from)?;
+    let scan = Scan {
+        excluded,
+        refresh: false,
+        own: None,
+        proven: None,
+        unasked: false,
+    };
+    let (policy, mut criteria) = prepare(service, db, plan.clone(), request, review, cwd, scan)?;
+    let store = db.lock().expect("store poisoned");
+    let inputs = criteria.inputs_now(&store)?;
+    for (id, _) in gate::managed::entries(&plan.plan) {
+        let row = store.account(id).map_err(store_failure)?;
+        if let Some(row) = row.filter(|row| any_age && !duty::cannot_be_asked(row)) {
+            let judged = Proven::unasked(service, row, inputs.at);
+            criteria.any_age.push(judged);
+        }
+    }
+    let decision = criteria.evaluate(&store, &policy, inputs, None, None)?;
+    Ok(match decision.outcome {
+        pick::Outcome::Selected(selected) => Some(selected.account_id),
+        pick::Outcome::Refused { .. } => None,
+    })
+}
+
 struct Scan {
     excluded: BTreeSet<String>,
     refresh: bool,
@@ -1553,6 +1597,7 @@ fn prepare(
         excluded: scan.excluded,
         proven: None,
         unasked: Vec::new(),
+        any_age: Vec::new(),
     };
     Ok((policy, criteria))
 }

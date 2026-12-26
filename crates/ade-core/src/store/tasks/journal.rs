@@ -790,6 +790,7 @@ pub(in crate::store) fn end_generation(
                 ended: &ended,
                 since: at,
                 overloaded: false,
+                not_tried: None,
                 review,
             }
             .text();
@@ -837,6 +838,8 @@ fn exited(at: Millis, goes_on: bool) -> TaskWorkerEnded {
         goes_on: goes_on.then_some(true),
         wait_over: None,
         try_failed: None,
+        gave_up: None,
+        bound_holds: None,
         at_limit: None,
         error: None,
     }

@@ -1039,6 +1039,10 @@ export const en = {
         limit: "its subscription limit is used up",
         ceiling: "it reached the ceiling set for the subscription",
         share: "the project used up its limit on this subscription",
+        ceilingUntil: (until: string) =>
+          `it reached the ceiling set for the subscription and stays there until ${moment(until)}`,
+        shareUntil: (until: string) =>
+          `the project used up its limit on this subscription until ${moment(until)}`,
         reserve: "it reached the limit set for the reserve list",
         unread: "its remaining limit could not be read",
         held: (until: string) => `it is on hold until ${moment(until)}`,
@@ -1734,6 +1738,8 @@ export const en = {
       /** The limit has reset and the agent stands (docs/contracts/recovery.md). */
       limitReset: (account: string | null, restart: boolean) =>
         `The limit of ${account ? `account “${account}”` : "the account"} has reset, but the agent has not gone on yet. ${restart ? "Write to it or press “Restart and go on”." : "Write to it."}`,
+      /** The one try after an announced time that no reading can prove (recovery.md). */
+      limitTry: "The announced reset time has passed. Trying to go on.",
       notRestarted: (reason: string) =>
         `adehq did not restart it by itself: ${reason}.`,
       goOn: "Restart and go on",
@@ -3092,6 +3098,9 @@ export const en = {
         `no free account, ${appName} will try again${time ? ` after ${time}` : ""}`,
       waitOver: "the wait is over, start the agent again",
       tryFailed: "the try after the limit reset failed, start the agent",
+      /** The recovery gave up after its three tries. */
+      gaveUp:
+        "Not recovered: three attempts failed. Start the agent when ready.",
       ceiling: "subscription ceiling reached",
       share: "the project used up its limit on the account",
       overflow: "overflow account over its maximum",
@@ -7906,7 +7915,7 @@ export const en = {
       waitingSignIn: (account: string) =>
         `for a sign-in to the account “${account}”`,
       /** The one try by time failed: nothing is waited for. */
-      tryFailed: "the try failed, start the agent",
+      tryFailed: "The try failed, start the agent",
       /** In place of a stopped agent's state (ADE-750). */
       comesBack: {
         starting: "adehq is starting the agent again",
