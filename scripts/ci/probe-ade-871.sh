@@ -58,8 +58,6 @@ run no-refusal "$reset"
 git checkout -q HEAD -- "$duty"
 
 # The product as it was: the schema step, the fields and the cases stay.
-ended="$src/tasks/ended.rs"
-
 # No dated letter: the words of the failed try are said instead.
 perl -pi -e 's/\Qif episode.names_reset(at).is_some() {\E/if false {/' "$duty"
 grep -qF 'if episode.names_reset(at).is_some() {' "$duty" && exit 1
@@ -74,12 +72,27 @@ build
 run no-once "$reset"
 git checkout -q HEAD -- "$duty"
 
-# The record of the stop names no account.
-perl -pi -e 's/\Q.map(|next| next.account_id);\E/.and(None);/' "$ended"
-grep -qF '.map(|next| next.account_id);' "$ended" && exit 1
+# The task names no other account.
+record="$src/tasks/record.rs"
+perl -pi -e 's/\Q(!same).then(|| next.account_id.clone())\E/None/' "$record"
+grep -qF '(!same).then' "$record" && exit 1
 build
 run no-account "$reset"
-git checkout -q HEAD -- "$ended"
+git checkout -q HEAD -- "$record"
+
+# The task is read as the stop wrote it.
+perl -pi -e 's/\Qreads_as_the_row(store, assignment)?;\E//' "$record"
+grep -qF 'reads_as_the_row(store, assignment)?;' "$record" && exit 1
+build
+run no-read "$reset"
+git checkout -q HEAD -- "$record"
+
+# A failed try keeps the reset that its wait named.
+perl -pi -e 's/^    episode\.next_reset = None;\n//' "$duty"
+grep -q '^    episode\.next_reset = None;' "$duty" && exit 1
+build
+run no-clear "$reset"
+git checkout -q HEAD -- "$duty"
 
 git fetch -q --depth=1 origin "$base" || exit 1
 for file in "${product[@]}"; do
