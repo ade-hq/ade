@@ -54,7 +54,7 @@ const labels = {
     openStart: "Запустить агента",
     startClaude: "Запустить Claude Code",
     more: "Ещё действия",
-    replace: "Заменить агента…",
+    replace: "Заменить агента, модель или аккаунт…",
     replaceForm: "Заменить агента",
     submit: "Заменить",
     review: "Проверить и запустить",

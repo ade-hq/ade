@@ -3,6 +3,7 @@
 // palette and the registry test read the same entries. Ids are stable and
 // never reused.
 import type { ClientIconId } from "../clients/marks";
+import { replacementLabel } from "../core/handover";
 import { strings } from "../strings";
 import { agentPrograms, agents } from "../terminal/agents";
 import type {
@@ -181,6 +182,7 @@ function roleTitle(target: TargetOf<"role">, ctx: ActionContext) {
 function roleEntry(entry: {
   id: RoleActionId;
   label: (target: TargetOf<"role">, ctx: ActionContext) => string;
+  stepLabel?: () => string;
   keywords?: () => readonly string[];
   effect: "run" | "open";
   keep?: (role: RoleItem, ctx: ActionContext) => boolean;
@@ -193,6 +195,7 @@ function roleEntry(entry: {
     group: "agent",
     target: "role",
     step: true,
+    stepLabel: entry.stepLabel,
     label: entry.label,
     paletteLabel: entry.label,
     keywords: entry.keywords,
@@ -798,25 +801,26 @@ export const actionRegistry: readonly ActionEntry[] = [
     own: busyOnly,
     ops: ["agent.relaunch"],
   }),
-  // PM read (b): one «Сменить аккаунт…». The header moves the session when
-  // it is idle at its limit (accounts.md 5.2), else restarts the agent with
-  // the new account through the handover.
-  roleEntry({
-    id: "role.changeAccount",
-    label: () => text.labels.roleAccount,
-    keywords: () => text.keywords.account,
-    effect: "open",
-    keep: (role) => !role.sandbox,
-    own: busyOnly,
-    ops: ["account.move", "agent.relaunch"],
-  }),
   roleEntry({
     id: "role.replace",
-    label: () => strings.handover.menu,
-    keywords: () => text.keywords.replace,
+    stepLabel: () => strings.handover.menu,
+    label: (target, ctx) => {
+      const role = roleOf(ctx, target.roleId);
+      return replacementLabel(role?.client, role?.sandbox);
+    },
+    keywords: () => [...text.keywords.replace, text.labels.roleAccount],
     effect: "open",
     own: busyOnly,
     ops: ["agent.relaunch", "agent.handover_pack", "agent.handover_confirm"],
+  }),
+  roleEntry({
+    id: "role.changeAccount",
+    label: () => strings.terminal.role.moveMenu,
+    keywords: () => text.keywords.account,
+    effect: "open",
+    keep: (role) => role.canMoveSession === true,
+    own: busyOnly,
+    ops: ["account.move", "agent.relaunch"],
   }),
   roleEntry({
     id: "role.changeSet",

@@ -739,7 +739,9 @@ test("@webkit the replacement keeps its place for the own server's switch", asyn
     .getByRole("region", { name: "Агент проекта" })
     .getByRole("region", { name: "Агент", exact: true });
   await header.getByRole("button", { name: "Ещё действия" }).click();
-  await header.getByRole("button", { name: "Заменить агента…" }).click();
+  await header
+    .getByRole("button", { name: "Заменить агента, модель или аккаунт…" })
+    .click();
   const form = header.getByRole("form", { name: "Заменить агента" });
   await chooses(page, form, { listed: true });
   await expect(form.locator('button[type="submit"]')).toBeEnabled();

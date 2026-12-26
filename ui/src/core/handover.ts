@@ -16,6 +16,14 @@ import { strings } from "../strings";
 
 const text = strings.handover;
 
+export function replacementLabel(
+  client: string | null | undefined,
+  sandbox: boolean | undefined,
+): string {
+  if (sandbox) return text.menuSandbox;
+  return client === "antigravity" ? text.menuWithoutAccount : text.menu;
+}
+
 /** How long «Дождаться паузы» waits for the agent (handover.md 5.1). */
 export const WAIT_MS = 600_000;
 /** The owner's own words for the incoming agent (handover.md 4.1). */

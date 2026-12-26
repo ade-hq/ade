@@ -170,7 +170,12 @@ export function Palette(props: {
 
   const openActions = (row: Row) => {
     if (row.kind === "step" && row.id)
-      reset({ kind: "step", id: row.id, label: row.label });
+      reset({
+        kind: "step",
+        id: row.id,
+        label: row.label,
+        focusAccount: row.focusAccount,
+      });
     else if (row.target && (row.kind === "action" || row.kind === "all"))
       reset({ kind: "actions", noun: row.target });
     input?.focus();
@@ -182,7 +187,7 @@ export function Palette(props: {
     queueMicrotask(() => setAnnounced(line));
   };
 
-  const run = (id: ActionId, target: Target) => {
+  const run = (id: ActionId, target: Target, focusAccount?: true) => {
     const entry = actionEntry(id);
     if (!entry) return;
     close();
@@ -190,7 +195,15 @@ export function Palette(props: {
     // What the action opens on another tab is the palette's arrival: it
     // takes the focus there without a scroll, and what the action started
     // carries its ticket (arrival.ts).
-    beginArrival().act(() => entry.run(props.ctx, target));
+    beginArrival().act(() => {
+      if (focusAccount && target.kind === "role")
+        props.ctx.do.roleAction(
+          target.projectId,
+          target.roleId,
+          "role.changeAccount",
+        );
+      else entry.run(props.ctx, target);
+    });
   };
 
   const choose = (row: Row | undefined) => {
@@ -219,7 +232,7 @@ export function Palette(props: {
       else say(row.state.reason);
       return;
     }
-    run(row.id, row.target);
+    run(row.id, row.target, row.focusAccount);
   };
 
   const back = () => {

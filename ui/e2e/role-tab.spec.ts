@@ -1874,7 +1874,9 @@ for (const width of [390, 1440]) {
     ).toBeVisible();
     await expect(header.getByText("12 500", { exact: true })).toBeVisible();
     await expect(
-      header.getByRole("button", { name: "Заменить агента…" }),
+      header.getByRole("button", {
+        name: "Заменить агента, модель или аккаунт…",
+      }),
     ).toBeEnabled();
     await expect(menu.getByRole("button", { name: "Остановить" })).toHaveCount(
       0,
@@ -2014,7 +2016,7 @@ test.describe("role menu during a state change", () => {
     ).toBeVisible();
   });
 
-  test("«Сменить аккаунт…» in a menu opened during a start runs once the agent does (review B14)", async ({
+  test("«Заменить агента, модель или аккаунт…» in a menu opened during a start runs once the agent does (review B14)", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
@@ -2057,7 +2059,9 @@ test.describe("role menu during a state change", () => {
       .getByRole("region", { name: "Агент", exact: true });
     await header.getByRole("button", { name: "Ещё действия" }).click();
     const menu = header.getByRole("group", { name: "Ещё действия" });
-    const account = menu.getByRole("button", { name: "Сменить аккаунт…" });
+    const account = menu.getByRole("button", {
+      name: "Заменить агента, модель или аккаунт…",
+    });
     const recovery = menu.getByRole("button", {
       name: "Восстановление",
       exact: true,
@@ -2074,8 +2078,7 @@ test.describe("role menu during a state change", () => {
       if (!box) throw new Error("No «Восстановление» in the menu");
       return box;
     };
-    const does =
-      "Сессию можно перенести, только когда она остановилась на лимите. Аккаунт сменится заменой агента с передачей контекста.";
+    const does = "Новая сессия получит контекст прежней.";
     // In view and disabled while it starts, saying why in words a
     // sighted touch user reads, not only to a screen reader.
     const starts =
@@ -2121,7 +2124,7 @@ test.describe("role menu during a state change", () => {
     const tone = (target: typeof line) =>
       target.evaluate((element) => getComputedStyle(element).color);
     expect(await tone(line)).not.toBe(await tone(account));
-    // Not at its limit: the handover form opens at its account.
+    // The replacement row opens the handover form.
     await account.click();
     await expect(
       header.getByRole("button", { name: "Заменить", exact: true }),
@@ -2138,7 +2141,7 @@ test.describe("role menu during a state change", () => {
     },
     {
       name: "opens the replace panel while Resume becomes available",
-      action: "Заменить агента…",
+      action: "Заменить агента, модель или аккаунт…",
       before: working,
       after: resumable,
       outcome: "settings",
@@ -2362,18 +2365,23 @@ test.describe("actions that wait", () => {
             ? [
                 "Перезапустить ту же сессию",
                 "Перезапустить с новой сессией",
-                "Заменить агента…",
-                "Сменить аккаунт…",
+                "Заменить агента, модель или аккаунт…",
                 "Удалить роль",
               ]
             : [
                 "Restart the same session",
                 "Restart with a new session",
-                "Replace agent…",
-                "Change account…",
+                "Replace agent, model, or account…",
                 "Remove role",
               ]
         ).map((name) => menu.getByRole("button", { name, exact: true }));
+        const move = menu.getByRole("button", {
+          name: ru
+            ? "Перенести сессию на другой аккаунт…"
+            : "Move session to another account…",
+          exact: true,
+        });
+        await expect(move).toHaveCount(0);
         for (const item of items) await expect(item).toBeEnabled();
         await expect(line).toHaveCount(0);
         const { rows } = await actionMenuLayout(menu);
@@ -2384,6 +2392,7 @@ test.describe("actions that wait", () => {
         );
 
         const expectBusy = async () => {
+          await expect(move).toHaveCount(0);
           await expect(line).toBeInViewport({ ratio: 1 });
           for (const [index, item] of items.entries()) {
             await expect(item).toBeVisible();
@@ -2410,6 +2419,7 @@ test.describe("actions that wait", () => {
         const busy = await actionMenuLayout(menu);
         await update(page, running);
         await expect(line).toHaveCount(0);
+        await expect(move).toHaveCount(0);
         for (const item of items) await expect(item).toBeEnabled();
         expect((await actionMenuLayout(menu)).rows).toEqual(busy.rows);
         await frame(page, info, "menu-became-free");
@@ -2645,7 +2655,7 @@ test.describe("starting a stopped role", () => {
       );
     });
 
-    test(`a stopped role at its account's limit says when it resets and offers «Сменить аккаунт» at ${width}px`, async ({
+    test(`a stopped role at its account's limit says when it resets and offers «Заменить агента, модель или аккаунт…» at ${width}px`, async ({
       page,
     }, info) => {
       await page.clock.setFixedTime(now);
@@ -2689,7 +2699,9 @@ test.describe("starting a stopped role", () => {
 
       // A stopped session cannot move by itself, so the account choice is
       // «Заменить агента»'s, with its account field focused (S3-H5).
-      const change = header.getByRole("button", { name: "Сменить аккаунт" });
+      const change = header.getByRole("button", {
+        name: "Заменить агента, модель или аккаунт…",
+      });
       await change.click();
       const form = header.getByRole("form", { name: "Заменить агента" });
       const account = form.getByRole("combobox", { name: "Аккаунт" });
@@ -3158,7 +3170,10 @@ test.describe("account move", () => {
     await answerWith(page, movePreview, { billing_route_verified: true });
     await page
       .locator(".role-tab-limit")
-      .getByRole("button", { name: "Сменить аккаунт", exact: true })
+      .getByRole("button", {
+        name: "Перенести сессию на другой аккаунт…",
+        exact: true,
+      })
       .click();
     const form = page.getByRole("form", {
       name: "Перенести на другой аккаунт",
@@ -3310,9 +3325,20 @@ test.describe("account move", () => {
     const again = { name: "Повторить", exact: true };
     await expect(accounts).toBeVisible();
     await head.getByRole("button", { name: "Ещё действия" }).click();
+    const menu = head.getByRole("group", { name: "Ещё действия" });
+    const replacement = menu.getByRole("button", {
+      name: "Заменить агента, модель или аккаунт…",
+    });
+    await expect(replacement).toBeVisible();
+    await expect(replacement).toHaveAccessibleDescription(
+      "Не удалось загрузить аккаунты. Новая сессия получит контекст прежней.",
+    );
     await expect(
-      head.getByRole("button", { name: "Сменить аккаунт…" }),
-    ).toBeVisible();
+      menu.getByRole("button", {
+        name: "Перенести сессию на другой аккаунт…",
+        exact: true,
+      }),
+    ).toHaveCount(0);
     await expect(head).not.toContainText("Нет другого аккаунта");
     await page.keyboard.press("Escape");
     await shot(page, {
@@ -3327,7 +3353,10 @@ test.describe("account move", () => {
     await answerWith(page, movePreview, { billing_route_verified: true });
     await page
       .locator(".role-tab-limit")
-      .getByRole("button", { name: "Сменить аккаунт", exact: true })
+      .getByRole("button", {
+        name: "Перенести сессию на другой аккаунт…",
+        exact: true,
+      })
       .click();
     const form = page.getByRole("form", {
       name: "Перенести на другой аккаунт",
@@ -3364,9 +3393,9 @@ test.describe("account move", () => {
   // confirms the billing, it refuses, and only a press under the warning counts.
   const billingWords = {
     ru: {
-      open: "Сменить аккаунт",
+      open: "Перенести сессию на другой аккаунт…",
       more: "Ещё действия",
-      menu: "Сменить аккаунт…",
+      menu: "Перенести сессию на другой аккаунт…",
       form: "Перенести на другой аккаунт",
       picker: "Аккаунт",
       move: "Перенести",
@@ -3379,9 +3408,9 @@ test.describe("account move", () => {
       moved: `Сессия перенесена на «${second.label}».`,
     },
     en: {
-      open: "Switch account",
+      open: "Move session to another account…",
       more: "More actions",
-      menu: "Change account…",
+      menu: "Move session to another account…",
       form: "Move to another account",
       picker: "Account",
       move: "Move",
@@ -3428,7 +3457,10 @@ test.describe("account move", () => {
     if (from.state === "running") {
       const head = page.locator(".terminal-head");
       await head.getByRole("button", { name: words.more }).click();
-      await head.getByRole("button", { name: words.menu }).click();
+      await head
+        .getByRole("group", { name: words.more })
+        .getByRole("button", { name: words.menu })
+        .click();
     } else {
       await page
         .locator(".role-tab-limit")
@@ -3823,7 +3855,10 @@ test.describe("account move", () => {
           });
           await header.getByRole("button", { name: "Ещё действия" }).click();
           await header
-            .getByRole("button", { name: "Заменить агента…", exact: true })
+            .getByRole("button", {
+              name: "Заменить агента, модель или аккаунт…",
+              exact: true,
+            })
             .click();
           const form = header.getByRole("form", { name: "Заменить агента" });
           const effort = form.getByRole("combobox", { name: "Усилие" });
@@ -3900,7 +3935,10 @@ test.describe("account move", () => {
         };
         await more.click();
         await header
-          .getByRole("button", { name: "Заменить агента…", exact: true })
+          .getByRole("button", {
+            name: "Заменить агента, модель или аккаунт…",
+            exact: true,
+          })
           .click();
         await expect(form.getByRole("combobox", { name: "Усилие" })).toHaveText(
           "Максимальное",
@@ -3933,7 +3971,10 @@ test.describe("account move", () => {
         await expect(more).toBeFocused();
         await more.click();
         await header
-          .getByRole("button", { name: "Заменить агента…", exact: true })
+          .getByRole("button", {
+            name: "Заменить агента, модель или аккаунт…",
+            exact: true,
+          })
           .click();
         await replaceNow();
         await expect(form).toHaveCount(0);
@@ -3942,7 +3983,10 @@ test.describe("account move", () => {
         ).toBeVisible();
         await more.click();
         await header
-          .getByRole("button", { name: "Заменить агента…", exact: true })
+          .getByRole("button", {
+            name: "Заменить агента, модель или аккаунт…",
+            exact: true,
+          })
           .click();
         await form.getByRole("combobox", { name: "Модель" }).click();
         await form.getByRole("option", { name: /^Claude Sonnet 5\.5/ }).click();
@@ -3993,11 +4037,14 @@ test.describe("account move", () => {
         .getByRole("tabpanel")
         .getByRole("region", { name: "Агент", exact: true });
       for (const [action, name] of [
-        ["Заменить агента…", "Заменить агента"],
-        ["Сменить аккаунт…", "Перенести на другой аккаунт"],
+        ["Заменить агента, модель или аккаунт…", "Заменить агента"],
+        ["Перенести сессию на другой аккаунт…", "Перенести на другой аккаунт"],
       ]) {
         await header.getByRole("button", { name: "Ещё действия" }).click();
-        await header.getByRole("button", { name: action, exact: true }).click();
+        await header
+          .getByRole("group", { name: "Ещё действия" })
+          .getByRole("button", { name: action, exact: true })
+          .click();
         const form = header.getByRole("form", { name, exact: true });
         await expect(form).toBeVisible();
         // On a phone the replacement's sheet covers the tabs (ADE-478).
@@ -4012,7 +4059,10 @@ test.describe("account move", () => {
 
         // By touch: the cross closes the panel, then both are in reach.
         await header.getByRole("button", { name: "Ещё действия" }).click();
-        await header.getByRole("button", { name: action, exact: true }).click();
+        await header
+          .getByRole("group", { name: "Ещё действия" })
+          .getByRole("button", { name: action, exact: true })
+          .click();
         await form.getByRole("button", { name: "Закрыть параметры" }).click();
         await expect(form).toHaveCount(0);
         await other.click();
@@ -4048,8 +4098,8 @@ test.describe("account move", () => {
       const more = header.getByRole("button", { name: "Ещё действия" });
       const menu = header.getByRole("group", { name: "Ещё действия" });
       for (const [action, name] of [
-        ["Заменить агента…", "Заменить агента"],
-        ["Сменить аккаунт…", "Перенести на другой аккаунт"],
+        ["Заменить агента, модель или аккаунт…", "Заменить агента"],
+        ["Перенести сессию на другой аккаунт…", "Перенести на другой аккаунт"],
       ]) {
         const form = header.getByRole("form", { name, exact: true });
         const dismiss = [
@@ -4072,7 +4122,9 @@ test.describe("account move", () => {
       }
 
       await more.click();
-      await menu.getByRole("button", { name: "Заменить агента…" }).click();
+      await menu
+        .getByRole("button", { name: "Заменить агента, модель или аккаунт…" })
+        .click();
       const restart = header.getByRole("form", {
         name: "Заменить агента",
       });
@@ -4135,15 +4187,19 @@ test.describe("account move", () => {
       const header = page.getByRole("region", { name: "Агент", exact: true });
       // ADE-73: the header shows one action; the move is under «⋯».
       const more = header.getByRole("button", { name: "Ещё действия" });
-      const move = header.getByRole("button", { name: "Сменить аккаунт…" });
+      const move = header
+        .getByRole("group", { name: "Ещё действия" })
+        .getByRole("button", { name: "Перенести сессию на другой аккаунт…" });
       await more.click();
       await expect(move).toBeVisible();
       // ADE-281: the item says under it that the session moves, and that
       // line describes it.
       const moveLine = move.locator("xpath=..").locator(".role-action-reason");
-      await expect(moveLine).toHaveText("Перенесёт сессию на другой аккаунт");
+      await expect(moveLine).toHaveText(
+        "Разговор продолжится с того же места.",
+      );
       await expect(move).toHaveAccessibleDescription(
-        "Перенесёт сессию на другой аккаунт",
+        "Разговор продолжится с того же места.",
       );
       const headerHeight = await header.evaluate(
         (element) => element.getBoundingClientRect().height,
@@ -4311,7 +4367,7 @@ test.describe("account move", () => {
         animations: "disabled",
       });
       await held.limit
-        .getByRole("button", { name: "Перенести на другой аккаунт" })
+        .getByRole("button", { name: "Перенести сессию на другой аккаунт…" })
         .click();
       await expect(held.form.getByText(loss)).toBeVisible();
       expect(
@@ -4327,7 +4383,10 @@ test.describe("account move", () => {
       for (const unsent of [true, false]) {
         const other = await open(unsent, !unsent);
         await other.limit
-          .getByRole("button", { name: "Сменить аккаунт", exact: true })
+          .getByRole("button", {
+            name: "Перенести сессию на другой аккаунт…",
+            exact: true,
+          })
           .click();
         await expect(other.form).toBeVisible();
         await expect(other.form.getByText(loss)).toHaveCount(unsent ? 1 : 0);
@@ -4363,11 +4422,13 @@ test.describe("account move", () => {
               exact: true,
             });
             await header.getByRole("button", { name: "Ещё действия" }).click();
-            const change = header.getByRole("button", {
-              name: "Сменить аккаунт…",
-            });
+            const change = header
+              .getByRole("group", { name: "Ещё действия" })
+              .getByRole("button", {
+                name: "Перенести сессию на другой аккаунт…",
+              });
             await expect(change).toHaveAccessibleDescription(
-              "Перенесёт сессию на другой аккаунт",
+              "Разговор продолжится с того же места.",
             );
             await change.click();
             await header
@@ -4438,11 +4499,20 @@ test.describe("account move", () => {
             exact: true,
           });
           await header.getByRole("button", { name: "Ещё действия" }).click();
-          const move = header.getByRole("button", { name: "Сменить аккаунт…" });
+          const menu = header.getByRole("group", { name: "Ещё действия" });
+          const move = menu.getByRole("button", {
+            name: "Заменить агента, модель или аккаунт…",
+          });
+          await expect(
+            menu.getByRole("button", {
+              name: "Перенести сессию на другой аккаунт…",
+              exact: true,
+            }),
+          ).toHaveCount(0);
           // ADE-281: the account still changes, by the handover; the item says why.
           await expect(move).toBeEnabled();
           await expect(move).toHaveAccessibleDescription(
-            "Файл сессии недоступен. Аккаунт сменится заменой агента с передачей контекста.",
+            "Файл сессии недоступен. Новая сессия получит контекст прежней.",
           );
           await page.evaluate(() => document.fonts.ready);
           await shot(page, {
@@ -4475,7 +4545,10 @@ test.describe("account move", () => {
         );
         const header = page.getByRole("region", { name: "Агент", exact: true });
         await header.getByRole("button", { name: "Ещё действия" }).click();
-        await header.getByRole("button", { name: "Сменить аккаунт…" }).click();
+        await header
+          .getByRole("group", { name: "Ещё действия" })
+          .getByRole("button", { name: "Перенести сессию на другой аккаунт…" })
+          .click();
         await header
           .getByRole("button", { name: "Перенести", exact: true })
           .click();
@@ -4568,7 +4641,9 @@ test.describe("account move", () => {
       );
       const header = page.getByRole("region", { name: "Агент", exact: true });
       await header.getByRole("button", { name: "Ещё действия" }).click();
-      const action = header.getByRole("button", { name: "Сменить аккаунт…" });
+      const action = header
+        .getByRole("group", { name: "Ещё действия" })
+        .getByRole("button", { name: "Перенести сессию на другой аккаунт…" });
       // No confirmed idle and no wait to cancel: the action is open.
       await expect(action).toBeEnabled();
       await action.click();
@@ -4660,7 +4735,10 @@ test.describe("account move", () => {
       );
       const header = page.getByRole("region", { name: "Агент", exact: true });
       await header.getByRole("button", { name: "Ещё действия" }).click();
-      await header.getByRole("button", { name: "Сменить аккаунт…" }).click();
+      await header
+        .getByRole("group", { name: "Ещё действия" })
+        .getByRole("button", { name: "Перенести сессию на другой аккаунт…" })
+        .click();
       await header.getByRole("combobox", { name: "Аккаунт" }).click();
       await expect(
         header.getByRole("listbox", { name: "Аккаунт" }).getByRole("option"),
@@ -4691,10 +4769,19 @@ test.describe("account move", () => {
       );
       const header = page.getByRole("region", { name: "Агент", exact: true });
       await header.getByRole("button", { name: "Ещё действия" }).click();
-      const action = header.getByRole("button", { name: "Сменить аккаунт…" });
+      const menu = header.getByRole("group", { name: "Ещё действия" });
+      const action = menu.getByRole("button", {
+        name: "Заменить агента, модель или аккаунт…",
+      });
+      await expect(
+        menu.getByRole("button", {
+          name: "Перенести сессию на другой аккаунт…",
+          exact: true,
+        }),
+      ).toHaveCount(0);
       await expect(action).toBeEnabled();
       await expect(action).toHaveAccessibleDescription(
-        "Эту сессию нельзя перенести: её аккаунт создан не в adehq и хранит сессии в своей папке. Аккаунт сменится заменой агента с передачей контекста.",
+        "Эту сессию нельзя перенести: её аккаунт создан не в adehq и хранит сессии в своей папке. Новая сессия получит контекст прежней.",
       );
     },
   );
@@ -4721,10 +4808,19 @@ test.describe("account move", () => {
       );
       const header = page.getByRole("region", { name: "Агент", exact: true });
       await header.getByRole("button", { name: "Ещё действия" }).click();
-      const action = header.getByRole("button", { name: "Сменить аккаунт…" });
+      const menu = header.getByRole("group", { name: "Ещё действия" });
+      const action = menu.getByRole("button", {
+        name: "Заменить агента, модель или аккаунт…",
+      });
+      await expect(
+        menu.getByRole("button", {
+          name: "Перенести сессию на другой аккаунт…",
+          exact: true,
+        }),
+      ).toHaveCount(0);
       await expect(action).toBeEnabled();
       await expect(action).toHaveAccessibleDescription(
-        "Сессию можно перенести, только когда она остановилась на лимите. Аккаунт сменится заменой агента с передачей контекста.",
+        "Новая сессия получит контекст прежней.",
       );
     },
   );
@@ -4759,7 +4855,9 @@ test.describe("account move", () => {
       );
       const header = page.getByRole("region", { name: "Агент", exact: true });
       await header.getByRole("button", { name: "Ещё действия" }).click();
-      const action = header.getByRole("button", { name: "Сменить аккаунт…" });
+      const action = header
+        .getByRole("group", { name: "Ещё действия" })
+        .getByRole("button", { name: "Перенести сессию на другой аккаунт…" });
       await expect(action).toBeEnabled();
       await action.click();
       await expect(
@@ -4785,7 +4883,10 @@ test.describe("account move", () => {
       );
       const header = page.getByRole("region", { name: "Агент", exact: true });
       await header.getByRole("button", { name: "Ещё действия" }).click();
-      await header.getByRole("button", { name: "Сменить аккаунт…" }).click();
+      await header
+        .getByRole("group", { name: "Ещё действия" })
+        .getByRole("button", { name: "Перенести сессию на другой аккаунт…" })
+        .click();
       await header
         .getByRole("button", { name: "Перенести", exact: true })
         .click();
@@ -4998,14 +5099,16 @@ for (const language of ["ru", "en"] as const) {
         const remove = ru ? "Удалить роль" : "Remove role";
         const stop = ru ? "Остановить" : "Stop";
         const move = ru
-          ? "Перенести на другой аккаунт"
-          : "Move to another account";
-        const account = ru ? "Сменить аккаунт…" : "Change account…";
+          ? "Перенести сессию на другой аккаунт…"
+          : "Move session to another account…";
+        const account = ru
+          ? "Заменить агента, модель или аккаунт…"
+          : "Replace agent, model, or account…";
         // Neither state can move the session: the account changes by the
         // handover, and the item says so (ADE-281, review B20).
         const handover = ru
-          ? "Сессию можно перенести, только когда она остановилась на лимите. Аккаунт сменится заменой агента с передачей контекста."
-          : "The session can move only once it has stopped at its limit. The account changes by replacing the agent with a handover.";
+          ? "Новая сессия получит контекст прежней."
+          : "The new session will receive the previous session’s context.";
         const restart = ru
           ? "Перезапустить ту же сессию"
           : "Restart the same session";
@@ -5286,7 +5389,9 @@ for (const language of ["ru", "en"] as const) {
             .click();
           await header
             .getByRole("button", {
-              name: ru ? "Заменить агента…" : "Replace agent…",
+              name: ru
+                ? "Заменить агента, модель или аккаунт…"
+                : "Replace agent, model, or account…",
             })
             .click();
           const form = page.getByRole("form", {
@@ -5498,7 +5603,9 @@ test("keeps the model menu aligned after a held press", async ({
     exact: true,
   });
   await header.getByRole("button", { name: "More actions" }).click();
-  await header.getByRole("button", { name: "Replace agent…" }).click();
+  await header
+    .getByRole("button", { name: "Replace agent, model, or account…" })
+    .click();
   const form = page.getByRole("form", { name: "Replace agent", exact: true });
   const picker = form.getByRole("combobox", { name: "Model", exact: true });
   const list = form.getByRole("listbox", { name: "Model", exact: true });
@@ -5571,7 +5678,10 @@ for (const field of ["effort", "refresh button"] as const)
       const header = page.getByRole("region", { name: "Агент", exact: true });
       await header.getByRole("button", { name: "Ещё действия" }).click();
       await header
-        .getByRole("button", { name: "Заменить агента…", exact: true })
+        .getByRole("button", {
+          name: "Заменить агента, модель или аккаунт…",
+          exact: true,
+        })
         .click();
       const form = header.getByRole("form", { name: "Заменить агента" });
       const fresh = form.getByRole("radio", {
@@ -5674,7 +5784,10 @@ test(
     const header = page.getByRole("region", { name: "Агент", exact: true });
     await header.getByRole("button", { name: "Ещё действия" }).click();
     await header
-      .getByRole("button", { name: "Заменить агента…", exact: true })
+      .getByRole("button", {
+        name: "Заменить агента, модель или аккаунт…",
+        exact: true,
+      })
       .click();
     const form = header.getByRole("form", { name: "Заменить агента" });
     const time = form.getByText(/^Список на /);
@@ -5731,7 +5844,9 @@ for (const width of [390, 1024, 1200, 1440, 1974]) {
     await page.evaluate(() => document.fonts.ready);
     const before = await body.boundingBox();
     await header.getByRole("button", { name: "Ещё действия" }).click();
-    await header.getByRole("button", { name: "Заменить агента…" }).click();
+    await header
+      .getByRole("button", { name: "Заменить агента, модель или аккаунт…" })
+      .click();
     const popover = header.getByRole("dialog", { name: "Заменить агента" });
     await expect(popover).toBeVisible();
     expect(await body.boundingBox()).toEqual(before);

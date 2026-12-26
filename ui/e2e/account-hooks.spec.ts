@@ -521,7 +521,8 @@ for (const language of ["ru", "en"] as const) {
 const moveLabels = {
   ru: {
     more: "Ещё действия",
-    change: "Сменить аккаунт…",
+    moveMenu: "Перенести сессию на другой аккаунт…",
+    replaceMenu: "Заменить агента, модель или аккаунт…",
     move: "Перенести на другой аккаунт",
     replace: "Заменить агента",
     account: "Аккаунт",
@@ -529,16 +530,17 @@ const moveLabels = {
     created: "Codex, резервный",
     adopted: "Codex, прежний",
     plain:
-      "Эту сессию нельзя перенести: её аккаунт создан не в adehq и хранит сессии в своей папке. Аккаунт сменится заменой агента с передачей контекста.",
-    moves: "Перенесёт сессию на другой аккаунт",
+      "Эту сессию нельзя перенести: её аккаунт создан не в adehq и хранит сессии в своей папке. Новая сессия получит контекст прежней.",
+    moves: "Разговор продолжится с того же места.",
     signedOut:
-      "Перенести сессию пока некуда: в другие аккаунты без доплаты нужно сначала войти. Аккаунт сменится заменой агента с передачей контекста.",
+      "Перенести сессию пока некуда: в другие аккаунты без доплаты нужно сначала войти. Новая сессия получит контекст прежней.",
     onlyCreated:
-      "Перенести сессию некуда: она переносится только между аккаунтами, созданными в adehq. Аккаунт сменится заменой агента с передачей контекста.",
+      "Перенести сессию некуда: она переносится только между аккаунтами, созданными в adehq. Новая сессия получит контекст прежней.",
   },
   en: {
     more: "More actions",
-    change: "Change account…",
+    moveMenu: "Move session to another account…",
+    replaceMenu: "Replace agent, model, or account…",
     move: "Move to another account",
     replace: "Replace agent",
     account: "Account",
@@ -546,12 +548,12 @@ const moveLabels = {
     created: "Codex, spare",
     adopted: "Codex, earlier",
     plain:
-      "This session cannot move: its account was not created in adehq and keeps its sessions in its own folder. The account changes by replacing the agent with a handover.",
-    moves: "Moves the session to another account",
+      "This session cannot move: its account was not created in adehq and keeps its sessions in its own folder. The new session will receive the previous session’s context.",
+    moves: "The conversation will continue where it left off.",
     signedOut:
-      "No other account can take this session yet: sign in to one of those without extra charges first. The account changes by replacing the agent with a handover.",
+      "No other account can take this session yet: sign in to one of those without extra charges first. The new session will receive the previous session’s context.",
     onlyCreated:
-      "No other account can take this session: it moves only between accounts created in adehq. The account changes by replacing the agent with a handover.",
+      "No other account can take this session: it moves only between accounts created in adehq. The new session will receive the previous session’s context.",
   },
 } as const;
 
@@ -623,19 +625,25 @@ for (const language of ["ru", "en"] as const) {
         await header
           .getByRole("button", { name: text.more, exact: true })
           .click();
-        return {
-          header,
-          change: header.getByRole("button", {
-            name: text.change,
-            exact: true,
-          }),
-        };
+        const menu = header.getByRole("group", {
+          name: text.more,
+          exact: true,
+        });
+        const move = menu.getByRole("button", {
+          name: text.moveMenu,
+          exact: true,
+        });
+        const replace = menu.getByRole("button", {
+          name: text.replaceMenu,
+          exact: true,
+        });
+        return { header, move, replace };
       };
 
       test("the move offers only the account created in the app", async ({
         page,
       }, info) => {
-        const { header, change } = await openMenu(page, [
+        const { header, move: change } = await openMenu(page, [
           codex(keyAccount, text.current, "created"),
           codex(adoptedTarget, text.adopted, "adopted"),
           codex(createdTarget, text.created, "created"),
@@ -656,12 +664,17 @@ for (const language of ["ru", "en"] as const) {
       test("a session on an account not created in the app says it cannot move", async ({
         page,
       }, info) => {
-        const { header, change } = await openMenu(page, [
+        const {
+          header,
+          move,
+          replace: change,
+        } = await openMenu(page, [
           codex(keyAccount, text.current, "adopted"),
           codex(createdTarget, text.created, "created"),
         ]);
         await expect(change).toBeEnabled();
         await expect(change).toHaveAccessibleDescription(text.plain);
+        await expect(move).toHaveCount(0);
         await frame(page, info, "plain-source");
         await change.click();
         // No targets to move to: the item opens the handover instead.
@@ -678,11 +691,12 @@ for (const language of ["ru", "en"] as const) {
           page,
         }) => {
           const adopted = codex(adoptedTarget, text.adopted, "adopted");
-          const { change } = await openMenu(page, [
+          const { move, replace: change } = await openMenu(page, [
             codex(keyAccount, text.current, "created"),
             { ...adopted, sign_in: { ...adopted.sign_in, state } },
           ]);
           await expect(change).toHaveAccessibleDescription(text.onlyCreated);
+          await expect(move).toHaveCount(0);
         });
 
       // ADE-482: the line under the item is in view, whole and heard once.
@@ -694,13 +708,14 @@ for (const language of ["ru", "en"] as const) {
           page,
         }, info) => {
           const target = codex(createdTarget, text.created, "created");
-          const { header, change } = await openMenu(page, [
+          const { header, move, replace } = await openMenu(page, [
             codex(keyAccount, text.current, "created"),
             // Its origin bars this one; the sign-in is the reason to name.
             codex(adoptedTarget, text.adopted, "adopted"),
             { ...target, sign_in: { ...target.sign_in, state } },
           ]);
           const menu = header.locator(".role-tab-menu");
+          const change = name === "long" ? replace : move;
           const line = change
             .locator("xpath=..")
             .locator(".role-action-reason");

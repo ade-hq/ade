@@ -1251,11 +1251,12 @@ async function singleAgent(page: Page) {
   return header;
 }
 
-async function openPanel(header: Locator) {
+async function openPanel(
+  header: Locator,
+  label = "Заменить агента, модель или аккаунт…",
+) {
   await header.getByRole("button", { name: "Ещё действия" }).click();
-  await header
-    .getByRole("button", { name: "Заменить агента…", exact: true })
-    .click();
+  await header.getByRole("button", { name: label, exact: true }).click();
   const form = header.getByRole("form", { name: "Заменить агента" });
   await expect(form).toBeVisible();
   return form;
@@ -1510,7 +1511,7 @@ for (const width of [390, 1440]) {
       exact: true,
     });
     await expect(stand).toBeVisible();
-    const sandboxForm = await openPanel(stand);
+    const sandboxForm = await openPanel(stand, "Заменить агента…");
     await expect(
       sandboxForm.getByRole("combobox", { name: "Аккаунт" }),
     ).toHaveCount(0);
@@ -1632,7 +1633,10 @@ for (const width of [390, 1440]) {
     await more.click();
     // ADE-483: in its place, grey, with the reason above the items.
     await expect(
-      header.getByRole("button", { name: "Заменить агента…", exact: true }),
+      header.getByRole("button", {
+        name: "Заменить агента, модель или аккаунт…",
+        exact: true,
+      }),
     ).toBeDisabled();
     await expect(
       header.getByText(
@@ -2148,7 +2152,7 @@ for (const width of [390, 1440]) {
     await more.focus();
     await page.keyboard.press("Enter");
     const item = header.getByRole("button", {
-      name: "Заменить агента…",
+      name: "Заменить агента, модель или аккаунт…",
       exact: true,
     });
     await item.focus();
@@ -2342,7 +2346,7 @@ const refusalWords = {
   ru: {
     card: "Агент проекта",
     more: "Ещё действия",
-    menu: "Заменить агента…",
+    menu: "Заменить агента, модель или аккаунт…",
     title: "Заменить агента",
     fresh: "Новая сессия с передачей контекста",
     submit: "Заменить",
@@ -2365,7 +2369,7 @@ const refusalWords = {
   en: {
     card: "Project agent",
     more: "More actions",
-    menu: "Replace agent…",
+    menu: "Replace agent, model, or account…",
     title: "Replace agent",
     fresh: "New session with the context handed over",
     submit: "Replace",
@@ -3297,7 +3301,10 @@ for (const width of [390, 1024, 1200, 1440]) {
       await expect(page.locator("nav.rail .project-list")).toBeVisible();
     await header.getByRole("button", { name: "More actions" }).click();
     await header
-      .getByRole("button", { name: "Replace agent…", exact: true })
+      .getByRole("button", {
+        name: "Replace agent, model, or account…",
+        exact: true,
+      })
       .click();
     const form = header.getByRole("form", {
       name: "Replace agent",
