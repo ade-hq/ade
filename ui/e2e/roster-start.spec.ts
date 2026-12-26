@@ -161,6 +161,15 @@ async function open(
   await page.goto(
     tab === "agents" ? rosterUrl : `/?project=${teamId}&tab=${tab}`,
   );
+  if (removal === "mixed-name-room")
+    await page.addStyleTag({
+      content: [
+        ".roster-table[data-live][data-standalone]:has(.roster-start) :is(.roster-columns, .agent-row) {",
+        "grid-template-columns: 2rem minmax(6rem, 1.4fr) minmax(9rem, 1.15fr) minmax(7.25rem, 0.6fr)",
+        "minmax(8.25rem, 0.9fr) minmax(3.5rem, 0.7fr) 9rem;",
+        "}",
+      ].join("\n"),
+    });
   if (removal === "mixed-grid")
     await page.addStyleTag({
       content: `
@@ -819,15 +828,22 @@ async function expectWholeRowWords(shown: Locator) {
   );
 }
 
-for (const [requestedWidth, requestedHeight] of [
-  [390, 844],
-  [800, 600],
-  [1440, 900],
-] as const)
+const extraWidth = removal === "capture-widths";
+for (const [width, height] of extraWidth
+  ? ([
+      [960, 900],
+      [1200, 900],
+      [1440, 900],
+    ] as const)
+  : ([
+      [390, 844],
+      [800, 600],
+      [1440, 900],
+    ] as const))
   test(
-    `the stopped row keeps its long name, stop reason and Start whole at ${requestedWidth}px`,
+    `the stopped row keeps its long name, stop reason and Start whole at ${width}px`,
     {
-      tag: "@webkit",
+      tag: extraWidth ? [] : "@webkit",
       annotation: {
         type: "why-widths",
         description:
@@ -835,13 +851,6 @@ for (const [requestedWidth, requestedHeight] of [
       },
     },
     async ({ page }, info) => {
-      const extraWidth = removal === "capture-widths";
-      const width = extraWidth
-        ? requestedWidth === 390
-          ? 960
-          : 1200
-        : requestedWidth;
-      const height = extraWidth ? 900 : requestedHeight;
       await page.setViewportSize({ width, height });
       const long = {
         ...stopped(1, longName),
@@ -934,9 +943,30 @@ for (const [requestedWidth, requestedHeight] of [
           const rosterWidth = item
             .closest(".roster-table")!
             .getBoundingClientRect().width;
-          return { grid, headings, rosterWidth };
+          const table = item.closest(".roster-table")!;
+          const bounds = [
+            document.documentElement,
+            table.closest(".pane")!,
+            table,
+          ].map((element) => {
+            const { overflowX } = getComputedStyle(element);
+            return {
+              overflowX,
+              client: element.clientWidth,
+              scroll: element.scrollWidth,
+            };
+          });
+          return { grid, headings, rosterWidth, bounds };
         });
-        console.log(`Window ${width}, roster layout`, layout);
+        console.log(`Window ${width}, roster layout ${JSON.stringify(layout)}`);
+        for (const box of layout.bounds)
+          expect(
+            box.scroll,
+            "the page and roster fit without horizontal scrolling",
+          ).toBeLessThanOrEqual(box.client + 1);
+        await expectWholeRowWords(
+          row(page, long).locator(".roster-start .role-action-reason"),
+        );
         return;
       }
       await start(page, long).click();
@@ -968,11 +998,12 @@ for (const [requestedWidth, requestedHeight] of [
     },
   );
 
-for (const width of [1024, 1200, 1440]) {
+const mixedCapture = removal === "mixed-capture";
+for (const width of mixedCapture ? [960, 1200, 1440] : [1024, 1200, 1440]) {
   test(
     `a hand-started agent leaves room for the stopped row and Start at ${width}px`,
     {
-      tag: "@webkit",
+      tag: mixedCapture ? [] : "@webkit",
       annotation: {
         type: "why-widths",
         description:
@@ -1038,7 +1069,12 @@ for (const width of [1024, 1200, 1440]) {
             adoption.right <= standalone.right + 0.5,
         };
       });
-      if (width === 1440)
+      if (width === 960)
+        expect(layout, "Start fits beneath the mixed card").toMatchObject({
+          below: true,
+          adoptionFits: true,
+        });
+      else if (width === 1440)
         expect(
           layout,
           "the mixed table keeps its columns aligned above Start",
@@ -1055,6 +1091,61 @@ for (const width of [1024, 1200, 1440]) {
           beside: true,
           adoptionFits: true,
         });
+      if (removal === "mixed-name-room" || mixedCapture) {
+        await item.scrollIntoViewIfNeeded();
+        await shot(page, {
+          path: info.outputPath(`ade-887-ru-mixed-${width}-${removal}.png`),
+          animations: "disabled",
+        });
+        const reading = await item.evaluate((item) => {
+          const name = item.querySelector(".agent-row-name-text")!;
+          const row = item.querySelector(".agent-row")!;
+          const table = item.closest(".roster-table")!;
+          const pane = table.closest(".pane")!;
+          const viewport = document.documentElement;
+          const nameStyle = getComputedStyle(name);
+          const columns = getComputedStyle(row).gridTemplateColumns;
+          const bounds = [viewport, pane, table].map((element) => {
+            const { overflowX } = getComputedStyle(element);
+            return {
+              overflowX,
+              client: element.clientWidth,
+              scroll: element.scrollWidth,
+            };
+          });
+          const word = "международных";
+          const walker = document.createTreeWalker(name, NodeFilter.SHOW_TEXT);
+          let node = walker.nextNode();
+          while (node && !node.textContent?.includes(word))
+            node = walker.nextNode();
+          const offset = node!.textContent!.indexOf(word);
+          const range = new Range();
+          range.setStart(node!, offset);
+          range.setEnd(node!, offset + word.length);
+          return {
+            columns,
+            nameWidth: name.getBoundingClientRect().width,
+            wrap: nameStyle.overflowWrap,
+            ranges: Array.from(range.getClientRects(), ({ x, y, width }) => ({
+              x,
+              y,
+              width,
+            })),
+            bounds,
+          };
+        });
+        console.log(`Mixed roster at ${width}: ${JSON.stringify(reading)}`);
+        if (mixedCapture) {
+          for (const box of reading.bounds)
+            expect(
+              box.scroll,
+              "the page and roster fit without horizontal scrolling",
+            ).toBeLessThanOrEqual(box.client + 1);
+          await expectWholeRowWords(
+            item.locator(".roster-start .role-action-reason"),
+          );
+        }
+      }
       await expectWholeRowWords(item.locator(".agent-row-name-text"));
       await expectWholeRowWords(
         state(page, long).locator(":scope > span:last-child"),
