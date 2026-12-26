@@ -173,12 +173,13 @@ fn run(
 }
 
 fn native_target(text: &str) -> (PathBuf, Option<String>) {
+    if let Some(key) = text.strip_prefix('[').and_then(|key| key.strip_suffix(']')) {
+        return (PathBuf::new(), Some(key.to_owned()));
+    }
     let text = text.trim_start_matches('/');
-    let (path, key) = text
-        .split_once(" [")
-        .map_or((text, None), |(path, key)| {
-            (path, Some(key.strip_suffix(']').unwrap().to_owned()))
-        });
+    let (path, key) = text.split_once(" [").map_or((text, None), |(path, key)| {
+        (path, Some(key.strip_suffix(']').unwrap().to_owned()))
+    });
     (PathBuf::from(path), key)
 }
 
@@ -251,6 +252,7 @@ fn a_claude_created_home_gets_exactly_the_rows_of_2_1() {
         .iter()
         .find(|target| target.kind == TargetKind::Dir)
         .unwrap();
+    // homes.md §1.6 includes each file mode in the hash. permission_bits returns 0 on Windows.
     let file_mode = if ade_platform::host_os() == ade_platform::HostOs::Windows {
         0
     } else {

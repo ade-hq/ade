@@ -51,3 +51,16 @@ jobs:
         run: bun run build
       - name: Homes engine cases
         run: cargo test --locked -p ade-core --features sandbox --test homes_engine
+      - name: Prove wrong names and keys fail their assertions
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        run: |
+          sed -i '0,\|"/CLAUDE.md",|s||"/WRONG.md",|' crates/ade-core/tests/homes_engine.rs
+          sed -i '0,\|"/config.toml \[mcp_servers.alpha\]",|s||"/config.toml [mcp_servers.wrong]",|' crates/ade-core/tests/homes_engine.rs
+          for name in a_claude_created_home_gets_exactly_the_rows_of_2_1 a_whole_mcp_servers_key_in_the_plan_becomes_one_target_per_server; do
+            if cargo test --locked -p ade-core --features sandbox --test homes_engine "$name" -- --exact >"out/$name.log" 2>&1; then
+              cat "out/$name.log"
+              exit 1
+            fi
+            cat "out/$name.log"
+            grep -F "test $name ... FAILED" "out/$name.log"
+          done
