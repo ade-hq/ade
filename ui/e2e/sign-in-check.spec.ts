@@ -76,7 +76,11 @@ interface Bridge {
   reportVersion(version: string): void;
 }
 
-type Setup = FixtureBuild & { account: Common_Account; epoch: string };
+type Setup = FixtureBuild & {
+  account: Common_Account;
+  epoch: string;
+  acceptTerminalResize?: boolean;
+};
 
 /** How often the page asked the core for a check. */
 const checksOf = (page: Page) =>
@@ -201,7 +205,7 @@ function coreBridge(setup: Setup) {
   };
   const answer = (
     op: string,
-    args: { topics?: string[] },
+    args: { topics?: string[]; cols?: number; rows?: number },
   ): object | undefined => {
     switch (op) {
       case "core.status":
@@ -263,6 +267,10 @@ function coreBridge(setup: Setup) {
           seq_head: 0,
           size_owner: false,
         };
+      case "terminal.resize":
+        if (setup.acceptTerminalResize && args.cols && args.rows)
+          return { size: { cols: args.cols, rows: args.rows } };
+        return undefined;
       case "terminal.detach":
         return { stream: 1 };
       case "terminal.close":
@@ -600,6 +608,7 @@ async function openSignInForViewport(
       sign_in: { ...account.sign_in, state: "signed_out" },
     },
     epoch,
+    acceptTerminalResize: true,
   });
   await page.goto("/?section=settings&settings=accounts");
   const row = page.locator("#account-" + account.id);
