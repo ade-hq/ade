@@ -108,6 +108,8 @@ interface Scenario {
   fullUntil?: string;
   /** The core leaves an account that can charge extra to the person (accounts.md 3.4). */
   charges?: boolean;
+  /** The core takes the account only when the person chooses it (accounts.md 3.4). */
+  byHand?: boolean;
   /** The core's plan previews wait until the test answers them. */
   holdPreviews?: boolean;
   desktopFolder?: string;
@@ -438,7 +440,7 @@ function coreBridge(setup: Setup) {
       ...(role.model ? { model: role.model } : {}),
       account_id:
         role.account_id ??
-        (role.start === "now" && !scenario.fullUntil
+        (role.start === "now" && !scenario.fullUntil && !scenario.byHand
           ? (accounts.find(
               (item) =>
                 item.client === role.client &&
@@ -542,7 +544,20 @@ function coreBridge(setup: Setup) {
                       reasons: ["metered"],
                     })),
                   }
-                : {}),
+                : scenario.byHand
+                  ? {
+                      reason: "no_eligible_option",
+                      retry_at: null,
+                      by_hand: accounts[0]?.id,
+                      candidates: accounts.map((item) => ({
+                        account_id: item.id,
+                        client: item.client,
+                        model: "sonnet",
+                        effort: null,
+                        reasons: ["billing_unverified"],
+                      })),
+                    }
+                  : {}),
           },
         });
     return checkedOut({
@@ -2108,6 +2123,39 @@ test("@chromium the wizard names the only account that can charge extra and star
     account_id: work,
   });
 });
+
+for (const width of [390, 1200])
+  test(
+    `the wizard names the account to choose by hand, ${width}`,
+    {
+      tag: "@webkit",
+      annotation: {
+        type: "why-widths",
+        description: "the sentence wraps on the phone, and the PM reads both",
+      },
+    },
+    async ({ page }, info) => {
+      await openCore(page, width, {
+        noAccounts: true,
+        waitingPlan: true,
+        byHand: true,
+      });
+      await addFixtureAccount(page, {
+        ...account,
+        label: "Claude 1",
+        sign_in: { ...account.sign_in, method: "oauth_token" },
+      });
+      await start(page);
+      await answer(page, { title: "Склад" });
+      const line = wizard(page)
+        .locator(".wizard-problems")
+        .getByText(
+          "Агента можно запустить на «Claude 1», если выбрать этот аккаунт вручную.",
+        );
+      await expect(line).toBeVisible();
+      await capture(page, info, "by-hand");
+    },
+  );
 
 test("@chromium a waiting PM starts on the account that can charge extra only by its name", async ({
   page,
