@@ -28,6 +28,7 @@ mod compaction;
 mod listening;
 mod own_command;
 mod raised;
+mod reap_question;
 mod unread;
 mod warnings;
 
