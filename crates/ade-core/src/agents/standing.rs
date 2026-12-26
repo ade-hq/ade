@@ -32,7 +32,11 @@ const GIVE_UP_MS: i64 = 24 * 60 * 60 * 1000;
 pub(crate) struct Standings {
     pub roles: Mutex<HashMap<String, Standing>>,
     pub lines: Mutex<Vec<Line>>,
+    /// The terminals whose one try by time is on its way, with the generation that carries it.
+    pub trying: Mutex<HashMap<String, u64>>,
     pub looking: Mutex<()>,
+    /// By task whose recovery gave up: whether a limit refused a start when it was last judged.
+    pub bounds: Mutex<HashMap<String, bool>>,
     /// No ended agent waits for the reset of its limit. Unknown at the start and after each end.
     pub none_ended: std::sync::atomic::AtomicBool,
     /// The finished passes, so that a test knows when what it wrote has been looked at.
@@ -45,7 +49,21 @@ pub(crate) struct Standings {
 }
 
 impl Standings {
+    /// The line of a try by time has its outcome, or its process is gone.
+    pub(crate) fn tried(&self, terminal: &str) {
+        self.trying
+            .lock()
+            .expect("standing tries poisoned")
+            .remove(terminal);
+    }
+
     pub(crate) fn follow(&self, line: Line) {
+        if let Some(generation) = line.sent.to_generation.filter(|_| line.by_time) {
+            self.trying
+                .lock()
+                .expect("standing tries poisoned")
+                .insert(line.terminal.clone(), generation);
+        }
         self.lines
             .lock()
             .expect("standing lines poisoned")
@@ -59,6 +77,8 @@ pub(crate) struct Line {
     pub terminal: String,
     /// The turn of a dialogue; a restart has none.
     pub turn: Option<Uuid>,
+    /// It is the one try after an announced time that no reading could prove.
+    pub by_time: bool,
     /// The client's own record of a restarted session, once it is found.
     pub record: Option<PathBuf>,
     /// The row `sent`; the second row repeats it with what became of the line.
@@ -223,6 +243,8 @@ pub(crate) struct Standing {
     nothing_awaited: bool,
     /// When the reading that shows room was taken.
     proved_at: Option<i64>,
+    /// No reading proved it: the account cannot be asked and the announced time has passed.
+    by_time: bool,
     due: i64,
     asked: usize,
     asked_since: Option<i64>,
@@ -249,6 +271,7 @@ impl Standing {
             awaited: None,
             nothing_awaited: false,
             proved_at: None,
+            by_time: false,
             due: since,
             asked: 0,
             asked_since: None,
@@ -281,9 +304,51 @@ impl Standing {
         self.proved_at.is_some()
     }
 
+    /// Proven by a reading, which a time that has passed is not.
+    pub(crate) fn proved_by_reading(&self) -> bool {
+        self.proved() && !self.by_time
+    }
+
+    pub(crate) fn by_time(&self) -> bool {
+        self.by_time
+    }
+
+    /// When the second look found it still standing.
+    pub(crate) fn stood_at(&self) -> Option<i64> {
+        self.stands_at
+    }
+
+    /// Takes the awaited reset as come by its time alone, for an account that cannot be asked
+    /// (recovery.md). A reading taken since that time decides instead. Says whether it was taken.
+    pub(crate) fn time_passed(&mut self, reading: Option<&AccountLimitReading>, at: i64) -> bool {
+        let read = reading.and_then(|reading| parse_limit_timestamp(&reading.read_at));
+        let due = self.proved_at.is_none()
+            && self
+                .resets_at()
+                .is_some_and(|reset| reset <= at && read.is_none_or(|read| read < reset));
+        if due {
+            self.proved_at = Some(at);
+            self.by_time = true;
+        }
+        due
+    }
+
     /// Takes in the account's stored reading. Says whether the account has to be read now.
     pub(crate) fn look(&mut self, reading: Option<&AccountLimitReading>, at: i64) -> bool {
         if self.proved_at.is_some() {
+            // A time that has passed is no proof: a reading taken after it, with room, is.
+            let after = reading.filter(|reading| {
+                let read = parse_limit_timestamp(&reading.read_at);
+                let reset = self.resets_at();
+                read.zip(reset).is_some_and(|(read, reset)| read >= reset)
+            });
+            if self.by_time
+                && after.is_some_and(|reading| {
+                    self.awaited.as_ref().is_some_and(|one| one.over(reading))
+                })
+            {
+                self.by_time = false;
+            }
             return false;
         }
         // An older reading knows nothing of this limit.

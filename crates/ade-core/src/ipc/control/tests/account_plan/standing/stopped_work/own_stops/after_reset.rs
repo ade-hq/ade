@@ -10,6 +10,11 @@ async fn an_agent_that_adehq_stopped_at_a_full_account_is_told_after_its_reset()
     let pair = Pair::claude(&core, &mut owner, false).await;
     let worker = Worker::idle(&core, &mut owner, &pair).await;
     nowhere_to_go(&core, &pair, false, None);
+    // The account can charge past its plan, so the full window still stops the agent.
+    under_lock(&core, || {
+        let paid = "UPDATE accounts SET overage = 'possible' WHERE id = ?1";
+        assert_eq!(core.db().execute(paid, [&pair.first.id]).unwrap(), 1);
+    });
     two_looks(&core).await;
     pair.first.reading(&core, 100, now() + 60 * MINUTE);
     check_gates(&core, &pair.project);
@@ -40,4 +45,21 @@ async fn an_agent_that_adehq_stopped_at_a_full_account_is_told_after_its_reset()
     let what = "Its limit was due to reset, but it did not go on: its process is not running.";
     assert!(told[1].1.contains(what), "{}", told[1].1);
     assert_eq!(work.ended(&core)["wait_over"], true);
+}
+
+/// The same scene on an account that cannot charge: the agent is not stopped, and the reset passes
+/// with nothing to tell.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_left_at_work_at_a_full_account_is_told_nothing_after_its_reset() {
+    let core = looks_often("");
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let worker = Worker::idle(&core, &mut owner, &pair).await;
+    nowhere_to_go(&core, &pair, false, None);
+    let reset = now() + 5_000;
+    pair.first.reading(&core, 100, reset);
+    works_on(&core, &pair, &worker.terminal, &worker.work).await;
+    let left = u64::try_from(reset - now()).unwrap_or(0);
+    tokio::time::sleep(Duration::from_millis(left)).await;
+    works_on(&core, &pair, &worker.terminal, &worker.work).await;
 }

@@ -779,6 +779,10 @@ impl Store {
                 // The mark says the Resume preflight will find the file, so it holds only for
                 // a file under the root the preflight looks in.
                 state.binding.session.resumable = state.resumes_from(&main);
+                eprintln!(
+                    "PROBE transcript resumes={} path={:?} home={:?}",
+                    state.binding.session.resumable, main.path, state.home
+                );
                 let (mut paths, failed) = match main.subagents(client) {
                     Ok(paths) => (paths, false),
                     Err(_) => (Vec::new(), true),
@@ -787,6 +791,7 @@ impl Store {
                 (paths, failed)
             }
             Ok(None) => {
+                eprintln!("PROBE transcript none cached={}", cached.is_some());
                 state.binding.session.resumable = false;
                 // Codex creates a new rollout when the first turn begins.
                 (

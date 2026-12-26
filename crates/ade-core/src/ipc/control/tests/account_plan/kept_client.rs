@@ -202,6 +202,12 @@ async fn an_agent_at_its_limit_goes_on_at_once_when_the_plan_has_its_client_agai
         let mut owner = core.owner().await;
         let agent = Agent::start(&core, &mut owner, true).await;
         let (mixed, started) = (&agent.mixed, &agent.started);
+        // The person's ceiling stops the agent here: the full window alone would not.
+        let bound = "UPDATE accounts SET limit_ceiling_percent = 100 WHERE id = ?1";
+        assert_eq!(
+            core.db().execute(bound, [&mixed.claude.first.id]).unwrap(),
+            1
+        );
         if recovers {
             recovers_after_a_reset(&mut owner, started).await;
         }

@@ -23,6 +23,8 @@ const MINUTE: i64 = 60_000;
 #[derive(Default)]
 struct Vendor {
     five_hour: Mutex<Option<(u8, i64)>>,
+    /// The method that `auth status` tells, `claude.ai` where a case names none.
+    method: Mutex<Option<&'static str>>,
     /// The folder of each question.
     asked: Mutex<Vec<PathBuf>>,
     /// It is asked and says nothing until this ends.
@@ -76,7 +78,8 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                 ["auth", "status"] | ["--safe-mode", "auth", "status"] => {
                     registrations.status(&ctx);
                     let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
-                    let status = json!({"authMethod": "claude.ai", "subscriptionType": "pro",
+                    let method = double.method.lock().unwrap().unwrap_or("claude.ai");
+                    let status = json!({"authMethod": method, "subscriptionType": "pro",
                                         "configDirectory": home.map(PathBuf::from)});
                     ctx.write_out(status.to_string().as_bytes()).unwrap();
                 }

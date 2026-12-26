@@ -12,6 +12,7 @@ use crate::{
             TaskSubject, TaskSubjectRef, TaskWorkerEnded, TaskWorkerEndedEvidence,
             TaskWorkerEndedReason,
         },
+        terminals::RestartObstacle,
     },
 };
 
@@ -23,6 +24,8 @@ pub(crate) struct StopText<'a> {
     pub(crate) since: Millis,
     /// `no_account`: a model without capacity keeps the accounts away, and no hold does.
     pub(crate) overloaded: bool,
+    /// `at_limit` once its wait is over: what kept back the one try after an announced time.
+    pub(crate) not_tried: Option<RestartObstacle>,
     /// The round and the subject, when the stopped work is a review.
     pub(crate) review: Option<(u64, Option<&'a TaskSubject>)>,
 }
@@ -94,7 +97,10 @@ impl StopText<'_> {
                     .into()
             }
             Reason::AtLimit if self.ended.wait_over == Some(true) => {
-                format!("Its limit was due to reset, but it did not go on{gone}.")
+                let why = self.not_tried.map_or_else(String::new, |obstacle| {
+                    format!(" adehq did not try: {}.", obstacle_words(obstacle))
+                });
+                format!("Its limit was due to reset, but it did not go on{gone}.{why}")
             }
             // Whoever may go on with it, nobody can promise that it will.
             Reason::AtLimit => "Its usage limit is used up.".into(),
@@ -178,5 +184,67 @@ pub(crate) fn clock(at: Millis, today: Millis) -> String {
         }
         (Some(at), _) => at.format("%Y-%m-%d %H:%M").to_string(),
         (None, _) => crate::supervisor::timestamp(at),
+    }
+}
+
+/// Why adehq did not restart an agent by itself, in the words of the window: the same as
+/// `restartObstacle` in ui/src/i18n/en.ts, which the test below holds them to.
+fn obstacle_words(obstacle: RestartObstacle) -> &'static str {
+    use RestartObstacle as Why;
+    match obstacle {
+        Why::Off => "restart after a limit reset is off in the role's settings",
+        Why::OtherAuthority => "adehq is not the one who brings this role back",
+        Why::Unsupported => "the agent program cannot be restarted with a message",
+        Why::Unverified => "the session is not confirmed",
+        Why::Metered => "the account can spend past its plan",
+        Why::AccountHeld => "the account is on hold",
+        Why::Home => "the account's folder is not usable",
+        Why::AlreadyRestarted => "it was already restarted after this reset",
+        Why::Typed => "someone typed in the terminal after the agent stopped",
+        Why::Unsent => "the terminal may hold unsent text or a queued message",
+        Why::Background => "the agent's background command is still running",
+        Why::BackgroundUnknown => "it is not known whether background commands are left",
+        Why::LimitAgain => "the account's limit is used up again",
+        Why::NoReading => "there is no fresh limit reading",
+        Why::Gate => "the account's ceiling or the project's limit is reached",
+        Why::Paused => "the project is paused",
+        Why::Refused => "a start is not allowed right now",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RestartObstacle as Why, obstacle_words};
+
+    #[test]
+    fn the_reasons_read_as_in_the_window() {
+        let window = include_str!("../../../../ui/src/i18n/en.ts");
+        let start = window
+            .find("restartObstacle: {")
+            .expect("the window's reasons");
+        let length = window[start..].find("satisfies").expect("their end");
+        let reasons = &window[start..start + length];
+        for obstacle in [
+            Why::Off,
+            Why::OtherAuthority,
+            Why::Unsupported,
+            Why::Unverified,
+            Why::Metered,
+            Why::AccountHeld,
+            Why::Home,
+            Why::AlreadyRestarted,
+            Why::Typed,
+            Why::Unsent,
+            Why::Background,
+            Why::BackgroundUnknown,
+            Why::LimitAgain,
+            Why::NoReading,
+            Why::Gate,
+            Why::Paused,
+            Why::Refused,
+        ] {
+            let words = obstacle_words(obstacle);
+            assert!(reasons.contains(&format!("\"{words}\"")), "{words}");
+        }
     }
 }

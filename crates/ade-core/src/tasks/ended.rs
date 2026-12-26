@@ -20,7 +20,7 @@ use crate::{
         common::Timestamp,
         events::SubscriptionData,
         tasks::*,
-        terminals::{WaitReason, Waits},
+        terminals::{RestartObstacle, WaitReason, Waits},
     },
 };
 
@@ -32,8 +32,8 @@ mod way_on;
 pub(crate) use again::started_again;
 pub(crate) use down::resets_due;
 pub(crate) use own::{
-    AfterStop, after_stop, failed_try, failed_try_waits, one_try_failed, own_stop, reset_follows,
-    untold,
+    AfterStop, after_stop, failed_try, failed_try_waits, follow_bounds, gave_up, judge_bounds,
+    one_try_failed, own_stop, reset_follows, untold,
 };
 use way_on::WayOn;
 pub(crate) use way_on::account_follows;
@@ -109,6 +109,8 @@ struct Stop {
     /// `no_account`: a hold or an overload is over, and nobody goes on. `at_limit`: the reset was
     /// due, nothing proves that it came, and the agent did not go on.
     wait_over: bool,
+    /// `at_limit`: what kept back the one try after an announced time. Only the notice says it.
+    not_tried: Option<RestartObstacle>,
     /// `stopped_by_person`: it stood at its limit then.
     at_limit: bool,
 }
@@ -132,6 +134,7 @@ impl Stop {
             error: None,
             overloaded: false,
             wait_over: false,
+            not_tried: None,
             at_limit: false,
         }
     }
@@ -148,6 +151,8 @@ impl Stop {
             goes_on: self.goes_on.then_some(true),
             wait_over: self.wait_over.then_some(true),
             try_failed: None,
+            gave_up: None,
+            bound_holds: None,
             at_limit: self.at_limit.then_some(true),
             error: self.error.clone(),
         }
@@ -318,6 +323,9 @@ impl Look<'_> {
             until: until.map(timestamp),
             goes_on: by_core,
             wait_over: decides.is_some_and(|bound| bound <= self.at),
+            not_tried: self.asked.obstacle.filter(|obstacle| {
+                self.asked.by_time && *obstacle != RestartObstacle::AlreadyRestarted
+            }),
             ..Stop::new(
                 TaskWorkerEndedReason::AtLimit,
                 TaskWorkerEndedEvidence::AdapterState,
@@ -688,6 +696,9 @@ fn write(
 ) -> Result<(), TaskFault> {
     // A record with a time to come has not failed, and a failed one promises nothing.
     let ended = ended.map(|mut ended| {
+        if ended.goes_on == Some(true) {
+            ended.gave_up = None;
+        }
         if ended.try_failed == Some(true) {
             match ended.until {
                 Some(_) => ended.try_failed = None,
@@ -752,6 +763,7 @@ fn tell(
         ended: &ended,
         since: stop.since,
         overloaded: stop.overloaded,
+        not_tried: stop.not_tried,
         review,
     }
     .text();
