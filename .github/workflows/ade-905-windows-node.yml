@@ -1,0 +1,53 @@
+name: ADE-905 Windows Node probe
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-905-windows-node]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  windows-node:
+    name: Download, verify and start pinned Windows Node
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies and build the embedded web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Probe the upstream ZIPs and start the installed x64 executable
+        run: |
+          set -o pipefail
+          cargo test --locked -p ade-core --lib homes::provision::tests::windows_node_zip_matches_published_exe_and_x64_runs -- --exact --ignored --nocapture | tee "$RUNNER_TEMP/windows-node.log"
+          grep -F 'x86_64 ZIP node.exe SHA-256' "$RUNNER_TEMP/windows-node.log"
+          grep -F 'aarch64 ZIP node.exe SHA-256' "$RUNNER_TEMP/windows-node.log"
+          grep -F 'x86_64 node.exe --version: v24.24.0' "$RUNNER_TEMP/windows-node.log"

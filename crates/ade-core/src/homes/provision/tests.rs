@@ -926,3 +926,73 @@ async fn real_upstream_provisioning_matches_the_pins_and_runs() {
         rulesync::PINNED_VERSION
     );
 }
+
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "downloads both Windows ZIPs from nodejs.org"]
+async fn windows_node_zip_matches_published_exe_and_x64_runs() {
+    use std::time::Duration;
+
+    use ade_platform::{LaunchSpec, PlatformConfig};
+
+    use super::{archive::file_sha256, fetch::Fetcher, find_node, install_node};
+    use crate::accounts::probe::capture_vendor_output;
+
+    assert_eq!(std::env::consts::ARCH, "x86_64");
+    let root = tempfile::tempdir().unwrap();
+    let root_path = root.path().canonicalize().unwrap();
+    let platform = ade_platform::native(PlatformConfig {
+        root_override: Some(root_path.clone()),
+        instance_suffix: Some("node905".into()),
+        ..PlatformConfig::default()
+    })
+    .unwrap();
+    let fetcher = Fetcher::new(Sources::upstream()).unwrap();
+    let mut pins = Pins::pinned().unwrap();
+    for (arch, published_exe_sha256) in [
+        (
+            "x86_64",
+            "48d1892809ac34d21aed7b21b3fbf6d6a4273b34a6637215e02f2d8fcefcb38e",
+        ),
+        (
+            "aarch64",
+            "d195496fd982b3eb399836039a4e94a110c887aa500d33ac3e4c0a4f347de096",
+        ),
+    ] {
+        pins.node = node_pin(HostOs::Windows, arch).unwrap();
+        let data = root_path.join(arch);
+        assert!(!node_dir(&data, NODE_VERSION).exists());
+        println!(
+            "Downloading and installing {} through adehq",
+            pins.node.archive
+        );
+        let installed = install_node(&data, &pins, &fetcher)
+            .await
+            .unwrap_or_else(|error| panic!("{}: {error}", pins.node.archive));
+        let dir = node_dir(&data, NODE_VERSION);
+        assert_eq!(installed, dir.join("node.exe"));
+        assert!(dir.join("LICENSE").is_file());
+        assert_eq!(find_node(&data, &pins).unwrap(), installed);
+        let digest = file_sha256(&installed).unwrap();
+        assert_eq!(digest, published_exe_sha256, "{arch}");
+        println!("{arch} ZIP node.exe SHA-256 {digest} matches the published digest");
+        if arch == "x86_64" {
+            let spec = LaunchSpec {
+                program: installed,
+                args: vec!["--version".into()],
+                cwd: root_path.clone(),
+                env: rulesync::environment(&root_path),
+                tag: "probe:ade-905".into(),
+                sandbox: None,
+            };
+            let (code, output) =
+                capture_vendor_output(&platform, &spec, Duration::from_secs(15), 4096)
+                    .expect("the installed node.exe starts via adehq");
+            assert_eq!(code, Some(0));
+            let version = std::str::from_utf8(&output).unwrap().trim();
+            println!("x86_64 node.exe --version: {version}");
+            assert_eq!(version, format!("v{NODE_VERSION}"));
+        }
+    }
+    println!("aarch64 executable digest checked on x86_64; execution requires Windows arm64");
+}
