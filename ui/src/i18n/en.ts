@@ -1685,6 +1685,10 @@ export const en = {
     defaultFromAccount: (account: string) => `from the settings of ${account}`,
     defaultFromProject: "from the project settings",
     defaultFromEnvironment: "from the launch environment",
+    defaultAccountSentence: (model: string, account: string) =>
+      `${model}, from the settings of the account “${account}”.`,
+    defaultProjectSentence: (model: string) =>
+      `${model}, from the project's settings.`,
     launchOrderDefault: "The default model may differ on another account.",
     defaultModelAndEffort: "Default model and effort",
     other: "Other model…",
