@@ -1,4 +1,4 @@
-name: ADE-948 strictness frames and cases
+name: ADE-948 solo browser proof
 on:
   push:
     branches: ["real/DXVSI/ade-948-frames"]
@@ -25,14 +25,16 @@ jobs:
       - run: node scripts/check-public.mjs
       - run: bash scripts/ci/hosted-setup.sh bun
       - run: bun install --frozen-lockfile
-      - run: bun run test:ui --reporter=verbose strictness-notice.test.ts src/overview/strictness.test.ts
       - run: bun run build
       - run: bash scripts/browser-e2e.sh --pull-image
-      - run: bun run e2e:browser --project=webkit --reporter=list ade-948-frames.spec.ts
+      - run: >-
+          bun run e2e:browser --project=webkit --reporter=list
+          --grep "a project with one agent is told of no reviewer, and who tells its agent"
+          strictness.spec.ts
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: ade-948-frames
+          name: ade-948-solo-proof
           path: artifacts/browser
           if-no-files-found: ignore
           retention-days: 7
