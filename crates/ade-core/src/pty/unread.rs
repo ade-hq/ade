@@ -16,7 +16,7 @@ use crate::{
     store::{Store, TerminalRecord},
     supervisor::Service,
     wire::{
-        accounts::parse_limit_timestamp,
+        accounts::{MoveState, parse_limit_timestamp},
         agents::{
             AccountClient, AdapterRole, AdapterSession, AdapterSessionMode, AdapterState,
             AdapterVerification,
@@ -356,9 +356,19 @@ impl Manager {
         {
             let rest = match self.role_rest(&row.id, &adapter) {
                 rest::Rest::Ready { last_write, .. } => Some(last_write),
-                // SessionStart verifies the session, but a fresh launch has not proved rest.
+                // A bare explicit resume may report nothing more before its first turn.
+                // A generation moved by the core needs its own report of idle.
                 _ if verified_resume_source(&adapter).is_some()
-                    && before_first_turn(&process, &adapter) =>
+                    && before_first_turn(&process, &adapter)
+                    && session.moving().is_none()
+                    && !store
+                        .latest_account_move(&row.id)
+                        .map_err(store_failure)?
+                        .is_some_and(|moved| {
+                            moved.op_id.is_none()
+                                && moved.state == MoveState::Done
+                                && moved.generation + 1 == row.generation
+                        }) =>
                 {
                     Some(None)
                 }

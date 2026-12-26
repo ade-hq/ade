@@ -76,6 +76,10 @@ pub(crate) struct SessionLease {
 }
 
 impl PreparedLaunch {
+    pub(crate) fn carried_limit(&self) -> Option<&CarriedLimit> {
+        self.state.carried_limit.as_ref()
+    }
+
     /// Adds a note found after the launch was prepared and before it is written.
     pub(crate) fn add_note(&mut self, note: AdapterNote) -> Result<(), StoreError> {
         self.state.binding.notes.push(note);
@@ -386,24 +390,37 @@ impl Store {
         launch: &Generation,
         account: Option<&str>,
     ) -> Result<Option<CarriedLimit>, StoreError> {
-        let binding = &launch.binding;
-        if binding.client != AccountClient::ClaudeCode
-            || binding.session_mode != AdapterSessionMode::Resume
-        {
+        if launch.binding.session_mode != AdapterSessionMode::Resume {
+            return Ok(None);
+        }
+        self.limit_left_by_session(
+            terminal,
+            launch.generation,
+            &launch.binding.session,
+            account,
+        )
+    }
+
+    pub(crate) fn limit_left_by_session(
+        &self,
+        terminal: &str,
+        generation: u64,
+        binding: &AdapterSession,
+        account: Option<&str>,
+    ) -> Result<Option<CarriedLimit>, StoreError> {
+        if binding.client != AccountClient::ClaudeCode {
             return Ok(None);
         }
         let mut by_person = false;
         let mut resets_at = None;
-        for n in (1..launch.generation).rev() {
+        for n in (1..generation).rev() {
             let (Some(row), Some(past)) = (
                 self.generation(terminal, n)?,
                 self.claude_generation(terminal, n)?,
             ) else {
                 return Ok(None);
             };
-            if past.binding.client != binding.client
-                || past.binding.session.id != binding.session.id
-            {
+            if past.binding.client != binding.client || past.binding.session.id != binding.id {
                 return Ok(None);
             }
             // The same that keeps the recovery away (duty.rs, `classify`).
@@ -414,6 +431,25 @@ impl Store {
                     && !self.ended_by_move(&row)?);
             let bound = self.claude_account(terminal, n)?;
             let same = bound.is_some_and(|bound| Some(bound.account_id.as_str()) == account);
+            if n + 1 == generation
+                && same
+                && row.ended_at.is_none()
+                && past.binding.state == AdapterState::AtLimit
+            {
+                if let Some(carried) = past.carried() {
+                    return Ok(Some(carried.clone()));
+                }
+                let since = crate::wire::accounts::parse_limit_timestamp(&past.binding.state_since);
+                return Ok(past
+                    .limit_reset(i64::MIN)
+                    .zip(since)
+                    .map(|(resets_at, since)| CarriedLimit {
+                        generation: n,
+                        since,
+                        resets_at,
+                        by_person,
+                    }));
+            }
             if same {
                 resets_at = resets_at.or(mark.resets_at);
             }

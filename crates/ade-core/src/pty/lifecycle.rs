@@ -124,6 +124,7 @@ struct Spawn {
     save_profile: Option<crate::wire::agents::RoleProfileInput>,
     trust_project: Option<CanonicalPath>,
     assignment_id: Option<String>,
+    unread_dispatch_after_reset: Option<crate::wire::agents::UnreadDispatchAfterReset>,
     sign_in_account: Option<String>,
     handover: Option<handovers::SpawnCommit>,
     recovery: Option<roles::recovery::Admission>,
@@ -527,6 +528,7 @@ impl Manager {
                 save_profile: None,
                 trust_project: None,
                 assignment_id: None,
+                unread_dispatch_after_reset: None,
                 sign_in_account: sign_in.map(|binding| binding.account_id.clone()),
                 handover: None,
                 recovery: None,
@@ -555,6 +557,7 @@ impl Manager {
             save_profile,
             trust_project,
             assignment_id,
+            unread_dispatch_after_reset,
             sign_in_account,
             mut handover,
             recovery,
@@ -1171,6 +1174,7 @@ impl Manager {
                         handover: None,
                         r#move: None,
                         assignment_id,
+                        unread_dispatch_after_reset,
                     })
                 } else {
                     object(TerminalResult { terminal: view })
@@ -1338,6 +1342,7 @@ impl Manager {
                 handover: Some(handover),
                 r#move: None,
                 assignment_id: None,
+                unread_dispatch_after_reset: None,
             }))
         };
         if let Some(receipt) = receipt {
