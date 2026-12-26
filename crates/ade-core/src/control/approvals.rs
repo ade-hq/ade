@@ -638,6 +638,7 @@ impl Approvals {
     }
 
     /// The mail tick: writes again what the store refused.
+    #[allow(dead_code)]
     pub(crate) fn retry(&self, service: &Service, store: &Store) {
         if self.refused.load(Ordering::Relaxed) {
             self.post(service, store, false);
