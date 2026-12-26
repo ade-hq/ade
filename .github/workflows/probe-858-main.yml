@@ -14,7 +14,7 @@ env:
 
 jobs:
   kept:
-    name: change before the reset, ubuntu-24.04
+    name: kept try on main, ubuntu-24.04
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -44,17 +44,17 @@ jobs:
       - name: Build
         timeout-minutes: 30
         run: cargo test --locked -p ade-core --features sandbox --lib --no-run
-      - name: The case on the product as it is
+      - name: The kept cases on the product as it is
         timeout-minutes: 15
         run: |
           set +o pipefail
           export CARGO_TERM_COLOR=never
           cargo test --locked -p ade-core --features sandbox --lib --no-fail-fast -- --nocapture --test-threads=1 \
-            a_change_of_the_left_account_before_its_reset_leaves_the_kept_try > kept.log 2>&1 && code=0 || code=$?
+            own_stops::kept_try:: > kept.log 2>&1 && code=0 || code=$?
           grep -a "^test \|^test result\|panicked at\|^waiting\|^assertion\|^  left\|^ right\|^WAY \|^ran:\|^NOTHING" kept.log | cut -c1-500 | head -150
           exit "$code"
       - if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: before-the-reset
+          name: kept-on-main
           path: '*.log'

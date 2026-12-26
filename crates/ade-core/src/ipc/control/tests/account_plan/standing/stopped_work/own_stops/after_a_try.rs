@@ -419,9 +419,7 @@ async fn a_recovery_that_gives_up_says_the_stop_and_promises_nothing() {
         under_lock(&at.core, || looks_again(&at.core));
     }
     ends_for_its_tries(&at.core).await;
-    let mut record = at.without(&["until", "goes_on"]);
-    record["gave_up"] = json!(true);
-    at.says(&record);
+    at.says(&at.without(&["until", "goes_on"]));
 }
 
 /// Event: a try fails, and the client's program is gone before the next one.

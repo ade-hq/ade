@@ -2,8 +2,6 @@
 //! stands in the way (docs/contracts/recovery.md, a terminal: a restart).
 use ade_platform::Signal;
 
-mod announced;
-
 use super::*;
 use crate::{
     agents::{continuation, open_wait},

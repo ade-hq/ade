@@ -505,24 +505,6 @@ impl Store {
         )?)
     }
 
-    /// Whether a standing agent was told on this account to go on after the reset at `reset`. No
-    /// episode holds such a line, and no start of a generation need record it. The line of an
-    /// episode belongs to a start, and says nothing of another account.
-    pub(crate) fn told_standing_after(
-        &self,
-        role: &str,
-        account: &str,
-        reset: Millis,
-    ) -> Result<bool, StoreError> {
-        Ok(self.connection.query_row(
-            "SELECT EXISTS (SELECT 1 FROM recovery_history
-             WHERE role_id = ?1 AND kind = 'continuation' AND reason = 'sent' AND cause = 'reset'
-               AND episode_id IS NULL AND account_id = ?2 AND at >= ?3)",
-            params![role, account, reset],
-            |row| row.get(0),
-        )?)
-    }
-
     /// Whether this episode has waited for a sign-in, when the record of its stop had no time.
     pub(crate) fn waited_for_sign_in(&self, role: &str, episode: &str) -> Result<bool, StoreError> {
         let waited = read_one(

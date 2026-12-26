@@ -416,9 +416,9 @@ export function choiceReason(
     case "left_on_limit":
       return at ? words.limitUntil(at) : words.limit;
     case "ceiling_reached":
-      return at ? words.ceilingUntil(at) : words.ceiling;
+      return words.ceiling;
     case "share_reached":
-      return at ? words.shareUntil(at) : words.share;
+      return words.share;
     case "overflow_maximum_exceeded":
       return words.reserve;
     case "vendor_limit_unknown":

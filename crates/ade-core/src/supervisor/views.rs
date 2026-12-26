@@ -303,7 +303,6 @@ pub(crate) fn terminal(
         restore_limit: None,
         return_stop_pending: false,
         unsent_line: false,
-        limit_try: false,
         unread_mail: false,
         unread_mail_count: None,
         deaf: false,

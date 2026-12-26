@@ -32,9 +32,7 @@ use crate::{
     },
     supervisor::{Service, duty, now},
     wire::{
-        accounts::{
-            AccountKind, AccountLimitReading, LimitVerdict, ResolveArgs, parse_limit_timestamp,
-        },
+        accounts::{AccountLimitReading, LimitVerdict, ResolveArgs, parse_limit_timestamp},
         agents::{
             AccountClient, AdapterSessionMode, AdapterState, AdapterVerification,
             RecoveryAuthority, RecoveryCause, RecoveryHistoryKind, RecoverySource, RelaunchArgs,
@@ -166,13 +164,6 @@ impl Manager {
             let none = !crate::tasks::ended::resets_due(service, &mut store);
             self.standing.none_ended.store(none, Ordering::Release);
         }
-        {
-            let store = store.lock().expect("store poisoned");
-            let mut seen = self.standing.bounds.lock().expect("bounds poisoned");
-            if crate::tasks::ended::follow_bounds(service, &store, &mut seen).is_err() {
-                service.trace("recovery.limit_look_failed");
-            }
-        }
         let found = self.at_limit(&store.lock().expect("store poisoned"));
         let Ok(found) = found else {
             service.trace("recovery.limit_look_failed");
@@ -206,31 +197,21 @@ impl Manager {
         store: &SharedStore,
         role: &AtLimit,
     ) -> Result<()> {
-        let (reading, held, unaskable) = {
+        let (reading, held) = {
             let store = store.lock().expect("store poisoned");
-            let row = store.account(&role.account).map_err(store_failure)?;
-            // Only its announced time can say that such an account has room again. A paid API has
-            // no window of a plan to wait for, though it cannot be asked either.
-            let unaskable = row.as_ref().is_some_and(|row| {
-                row.account.kind == AccountKind::Subscription && duty::may_start_by_time(row)
-            });
-            let reading = row.and_then(|row| row.account.limits);
+            let reading = store
+                .account(&role.account)
+                .map_err(store_failure)?
+                .and_then(|account| account.account.limits);
             let hold = Hold::on(&store, &role.account, now()).map_err(store_failure)?;
-            (reading, hold.is_some(), unaskable)
+            (reading, hold.is_some())
         };
-        if !unaskable && self.with_standing(role, Standing::revoke_time) {
-            self.wait_changed(&role.terminal, role.generation);
-        }
         let (mut read, proved, stands, undecided) = self.with_standing(role, |one| {
             let at = now();
-            let before = one.proved_by_reading();
+            let before = one.proved();
             let read = one.look(reading.as_ref(), at);
-            if unaskable {
-                one.time_passed(reading.as_ref(), at);
-            }
             let stands = one.still_stands(role.busy, at);
-            let proved = !before && one.proved_by_reading();
-            (read, proved, stands, one.undecided(held))
+            (read, !before && one.proved(), stands, one.undecided(held))
         });
         if proved {
             service.trace("recovery.limit_reset_proved");
@@ -238,8 +219,7 @@ impl Manager {
         if stands {
             service.trace("recovery.stands_after_reset");
         }
-        // A try by time is held back by the same obstacles in a dialogue, and follows them too.
-        if !role.dialogue || self.with_standing(role, |one| one.by_time()) {
+        if !role.dialogue {
             read |= self.restart(service, store, role, reading.as_ref())?;
         } else if let Some(reset) = undecided {
             let outcome = self.tell(service, store, role, reset)?;
@@ -281,11 +261,9 @@ impl Manager {
         reading: Option<&AccountLimitReading>,
     ) -> Result<bool> {
         let at = now();
-        let (stood, refused, by_time) = self.with_standing(role, |one| {
+        let (stood, refused) = self.with_standing(role, |one| {
             let waits = one.retry_at.is_some_and(|retry_at| at < retry_at);
-            // A dialogue that was told waits for its turn.
-            let stood = one.stood().filter(|_| one.outcome != Some(Outcome::Told));
-            (stood, one.obstacle.filter(|_| waits), one.by_time())
+            (one.stood(), one.obstacle.filter(|_| waits))
         });
         let Some(reset) = stood.filter(|_| !role.busy) else {
             return Ok(false);
@@ -310,7 +288,7 @@ impl Manager {
             Some(_) => return Ok(false),
             None => {
                 let store = store.lock().expect("store poisoned");
-                self.find_obstacle(service, &store, target, (reset, by_time), &role.account)?
+                self.find_obstacle(service, &store, target, reset, &role.account)?
             }
         };
         let read = self.with_standing(role, |one| {
@@ -325,32 +303,6 @@ impl Manager {
         }
         let obstacle = match obstacle {
             Some(obstacle) => obstacle,
-            None if role.dialogue => {
-                let Some(stands_at) = self.with_standing(role, |one| one.stood_at()) else {
-                    return Ok(false);
-                };
-                match self.tell(service, store, role, (reset, stands_at))? {
-                    Some(Outcome::Told) => {
-                        self.with_standing(role, |one| {
-                            one.outcome = Some(Outcome::Told);
-                            one.obstacle = None;
-                            one.submissions = role.submissions;
-                        });
-                        self.wait_changed(&role.terminal, role.generation);
-                        return Ok(false);
-                    }
-                    // A line that was kept is offered again after a while, not every second.
-                    Some(Outcome::Held) => {
-                        retry_at = Some(at.saturating_add(RETRY_MS));
-                        Obstacle::AccountHeld
-                    }
-                    Some(Outcome::Waits) => {
-                        retry_at = Some(at.saturating_add(RETRY_MS));
-                        Obstacle::Refused
-                    }
-                    None => return Ok(false),
-                }
-            }
             None => match self.press(service, store, role) {
                 Ok(()) => {
                     service.trace("recovery.standing_restart");
@@ -445,13 +397,7 @@ impl Manager {
                 core_instance: service.status_data().core.instance_id,
             },
         };
-        let by_time = self.with_standing(role, |one| {
-            one.restarting = true;
-            one.by_time()
-        });
-        if by_time {
-            self.wait_changed(&role.terminal, role.generation);
-        }
+        self.with_standing(role, |one| one.restarting = true);
         let restarted = self.relaunch_role(service, store, &receipt, &args, None);
         self.with_standing(role, |one| one.restarting = false);
         restarted.map(drop)
@@ -467,23 +413,6 @@ impl Manager {
             .is_some_and(|one| one.restarting)
     }
 
-    /// Whether the one try after an announced time is at work: from its start to its outcome.
-    pub(super) fn limit_try(&self, terminal: &str, generation: u64) -> bool {
-        let tries = self
-            .standing
-            .trying
-            .lock()
-            .expect("standing tries poisoned");
-        if tries.get(terminal) == Some(&generation) {
-            return true;
-        }
-        drop(tries);
-        let roles = self.standing.roles.lock().expect("standing roles poisoned");
-        roles
-            .get(terminal)
-            .is_some_and(|one| one.generation == generation && one.restarting && one.by_time())
-    }
-
     /// Why the core does not restart this generation by itself: the first thing that holds. What
     /// cannot be told holds too.
     fn find_obstacle(
@@ -491,7 +420,7 @@ impl Manager {
         service: &Service,
         store: &Store,
         (terminal, generation): (&str, u64),
-        (reset, by_time): (i64, bool),
+        reset: i64,
         account: &str,
     ) -> Result<Option<Obstacle>> {
         let process = self
@@ -536,9 +465,6 @@ impl Manager {
         if metered_refusal(&record).is_some() {
             return Ok(Some(Obstacle::Metered));
         }
-        // Read again here, which is also right before the spawn: a time starts only the account that
-        // may be started by one now.
-        let by_time = by_time && duty::may_start_by_time(&record);
         if Hold::on(store, account, now())
             .map_err(store_failure)?
             .is_some()
@@ -568,20 +494,6 @@ impl Manager {
         // Figures without room hold until their reset, however old they are. Only room has to be
         // fresh.
         let at = now();
-        if by_time {
-            // No reading will come: the record is judged as it stands after the time, as the
-            // admission of the try judges it.
-            if used_up_until(service, record.account.limits.as_ref(), at).is_some() {
-                return Ok(Some(Obstacle::LimitAgain));
-            }
-            let project = terminal_row(store, terminal)?.project_id;
-            let (limits, fresh_ms) = (&service.accounts.limits, service.accounts.limits.fresh_ms);
-            let project = project.as_deref();
-            let judged = duty::as_after_reset(limits, &record, at);
-            let closed = gate::start_refusal(store, &judged, project, at, fresh_ms)
-                .map_err(store_failure)?;
-            return Ok(closed.map(|_| Obstacle::Gate));
-        }
         let verdict = service.start_verdict(&record);
         if verdict == LimitVerdict::Full
             || used_up_until(service, record.account.limits.as_ref(), at).is_some()
@@ -635,10 +547,6 @@ impl Manager {
         (resets_at, stands_at): (i64, i64),
     ) -> Result<Option<Outcome>> {
         let offline = || conflict("managed_dialogue_offline");
-        // A try by time that was kept back writes that down once.
-        let (by_time, said) = self.with_standing(role, |one| {
-            (one.by_time(), one.by_time() && one.obstacle.is_some())
-        });
         let session = self.get(&role.terminal).ok_or_else(offline)?;
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
         let process = session
@@ -656,16 +564,6 @@ impl Manager {
             || parse_limit_timestamp(&binding.state_since) != Some(role.since)
         {
             // A turn began after this pass had read the state.
-            return Ok(None);
-        }
-        // Asked again right before the line: the account can have changed since the look, and the
-        // next look takes the time back.
-        if by_time
-            && !guard
-                .account(&role.account)
-                .map_err(store_failure)?
-                .is_some_and(|account| duty::may_start_by_time(&account))
-        {
             return Ok(None);
         }
         let project = guard
@@ -694,7 +592,6 @@ impl Manager {
                         project_id: Some(project.clone()),
                     },
                     false,
-                    by_time,
                 )
                 .map_err(store_failure)?
         {
@@ -753,7 +650,6 @@ impl Manager {
                 self.standing.follow(Line {
                     terminal: role.terminal.clone(),
                     turn: Some(turn),
-                    by_time,
                     record: None,
                     sent,
                     until: at.saturating_add(until),
@@ -766,7 +662,7 @@ impl Manager {
             // The person's message, a request or a turn has the dialogue.
             GoOn::Kept(_) | GoOn::Later => return Ok(None),
         };
-        if let Some(reason) = kept.filter(|_| allowed && !said) {
+        if let Some(reason) = kept.filter(|_| allowed) {
             put(&mut guard, row(reason, None)).map_err(store_failure)?;
         }
         Ok(Some(match kept {
@@ -789,7 +685,6 @@ impl Manager {
                 .and_then(|session| session.running())
                 .filter(|process| Some(process.generation) == generation);
             let Some(process) = process else {
-                self.standing.tried(&line.terminal);
                 continue;
             };
             let at = now();
@@ -829,7 +724,6 @@ impl Manager {
             {
                 one.outcome = Some(Outcome::Waits);
             }
-            self.standing.tried(&line.terminal);
             self.wait_changed(&line.terminal, process.generation);
             duty::publish_roles(service, store, [(line.sent.project_id, line.sent.role_id)]);
         }
@@ -960,14 +854,6 @@ impl Manager {
             .obstacle
     }
 
-    /// Whether this generation stands at a limit whose time has passed without a reading.
-    pub(super) fn tries_by_time(&self, terminal: &str, generation: u64) -> bool {
-        let roles = self.standing.roles.lock().expect("standing roles poisoned");
-        roles
-            .get(terminal)
-            .is_some_and(|one| one.generation == generation && one.by_time())
-    }
-
     /// The earlier generation that came to the limit this one stands at.
     pub(super) fn limit_of(&self, terminal: &str, generation: u64) -> Option<u64> {
         let roles = self.standing.roles.lock().expect("standing roles poisoned");
@@ -1043,12 +929,7 @@ impl Manager {
             let project = terminal_row(store, terminal)?.project_id;
             let (project, limits) = (project.as_deref(), &service.accounts.limits);
             let fresh_ms = limits.fresh_ms;
-            let by_time =
-                self.tries_by_time(terminal, generation) && duty::may_start_by_time(&record);
-            let refused = if core && by_time {
-                let judged = duty::as_after_reset(limits, &record, now());
-                gate::start_refusal(store, &judged, project, now(), fresh_ms)
-            } else if core {
+            let refused = if core {
                 gate::start_refusal(store, &record, project, now(), fresh_ms)
             } else {
                 gate::asked_refusal(limits, store, &record, project, now(), fresh_ms)
@@ -1059,7 +940,7 @@ impl Manager {
             let target = (terminal, generation);
             if core
                 && let Some(obstacle) =
-                    self.find_obstacle(service, store, target, (reset, by_time), account)?
+                    self.find_obstacle(service, store, target, reset, account)?
             {
                 return Err(error(
                     ErrorCode::Conflict,
