@@ -72,7 +72,7 @@ told() {
     cargo test --locked -p ade-core --features sandbox --lib -- --nocapture --test-threads=1 "$name" > run.log 2>&1
     status=$?; echo "exit $status"; if ((status)); then failed=1; fi
     grep -aA14 -E '^error(\[|: could not compile)' run.log | head -60
-    grep -aE "ran: body|in the settings|a stored token,|the account stands as|^test result|^running" run.log | cut -c1-400
+    grep -aE "another agent:|a new session began|ran: body|in the settings|a stored token,|the account stands as|^test result|^running" run.log | cut -c1-400
     grep -aA6 "panicked at" run.log | cut -c1-1500
   done
 }
@@ -107,6 +107,23 @@ token_red2)
   without "$own" 'Some(live) if whose == Whose::AgentsOwn && names_a_token(row, &live) => Ok(()),' 'Some(live) if names_a_token(row, &live) => Ok(()),'
   told a_token_carries_the_agents_own_session an_automatic_move_takes_nobody
   echo "ANYONE failed=$failed"; failed=0
+  ;;
+tokens)
+  cases=(a_lead_starts_no_other_agent_where_a_token no_session_begins_after_a_stop_where_a_token)
+  for round in 1 2 3; do echo "=== round $round"; told "${cases[@]}"; done
+  echo "HEAD failed=$failed"
+  echo "=== the two rules opened to every account"
+  without "$own" '_ if whose == Whose::AgentsOwn && names_a_token(row, &live) => {}' '_ if names_a_token(row, &live) => {}'
+  without "$own" 'Some(live) if whose == Whose::AgentsOwn && names_a_token(row, &live) => Ok(()),' 'Some(live) if names_a_token(row, &live) => Ok(()),'
+  failed=0; told "${cases[@]}"; echo "ANYONE failed=$failed"
+  git checkout -q HEAD -- crates
+  echo "=== the product of main"
+  main=7d3466f6343ac44b7504b7973346231c6ac5bb36
+  tests=crates/ade-core/src/ipc/control/tests/account_plan
+  git rm -rq crates && git checkout -q $main -- crates contracts ui docs || exit 1
+  git checkout -q HEAD -- $tests.rs $tests/choice.rs $tests/standing.rs $tests/paid_sign_in.rs $tests/paid_sign_in/unpressed.rs || exit 1
+  python3 scripts/ci/trim969.py || exit 1
+  failed=0; told "${cases[@]}"; echo "MAIN failed=$failed"; failed=0
   ;;
 token_red)
   echo "=== RED 1: a token stops the agent's own session"

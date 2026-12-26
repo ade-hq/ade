@@ -22,10 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {part: ended_head, runner: ubuntu-24.04}
-          - {part: ended_red, runner: ubuntu-24.04}
-          - {part: ended_main, runner: ubuntu-24.04}
-          - {part: token_red2, runner: ubuntu-24.04}
+          - {part: tokens, runner: ubuntu-24.04}
     defaults:
       run:
         shell: bash

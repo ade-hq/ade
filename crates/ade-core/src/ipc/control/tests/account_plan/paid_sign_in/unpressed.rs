@@ -189,6 +189,77 @@ async fn a_token_carries_the_agents_own_session_on_and_brings_no_agent_there() {
     assert!(terminal_generation(&case.core, role.terminal(), 2).is_none());
 }
 
+/// Event: the same account, and a lead starts another agent there. The plan has no other account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lead_starts_no_other_agent_where_a_token_pays_by_now() {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        // Nobody is asked there.
+        return;
+    }
+    let client = AccountClient::ClaudeCode;
+    for now_stands in [Now::Token, Now::Plan] {
+        let (case, mut lead, _role) = Case::with_an_agent(client).await;
+        case.since_the_reading(&case.own, now_stands);
+        let args = json!({"project_id": case.project, "client": client,
+            "role": {"key": "another", "title": "another"}, "cwd": {"kind": "project"},
+            "control": {"set": "worker"}});
+        let answer = lead.mutation("agent.start", args, Uuid::now_v7()).await;
+        println!("{now_stands:?}, another agent: {answer}");
+        if now_stands == Now::Plan {
+            assert_account(ok(&answer), &case.own);
+            assert_home(&case.launched(), &case.own);
+            continue;
+        }
+        let started = &answer["result"]["terminal"];
+        assert!(started.is_null(), "nobody was started there: {started}");
+        case.refused(&answer, now_stands);
+    }
+}
+
+/// Event: an agent comes to the limit of its account, and its session cannot go to the other one,
+/// so the plan would begin a new session there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_session_begins_after_a_stop_where_a_token_pays_by_now() {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        // Nobody is asked there.
+        return;
+    }
+    for now_stands in [Now::Token, Now::Plan] {
+        let mut case = Case::new(AccountClient::ClaudeCode).await;
+        pack_git(&case.core, true);
+        let role = case.working().await;
+        let both = [(&case.own, None), (&case.other, None)];
+        plan(&case.core, &case.project, &both, &[], true);
+        let folder = case.other.home.join("projects/team-fixture");
+        fs::create_dir_all(&folder).unwrap();
+        let history = folder.join(format!("{}.jsonl", role.launch.session));
+        fs::write(history, b"another history\n").unwrap();
+        case.since_the_reading(&case.other, now_stands);
+        case.own.reading(&case.core, 100, now() + HOUR);
+        check_gates(&case.core, &case.project);
+        if now_stands == Now::Plan {
+            let next = case.launched();
+            assert_home(&next, &case.other);
+            assert_ne!(next.session, role.launch.session);
+            continue;
+        }
+        wait("the stop at the limit", || {
+            let ended = "SELECT end_reason FROM generations WHERE terminal_id = ?1 AND n = 1";
+            let terminal = [role.terminal()["id"].as_str()];
+            (case.core.db())
+                .query_row(ended, terminal, |row| row.get::<_, Option<String>>(0))
+                .unwrap()
+        })
+        .await;
+        // Time for the start that would follow the stop.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let next = terminal_generation(&case.core, role.terminal(), 2);
+        println!("{now_stands:?}, a new session began: {}", next.is_some());
+        assert!(next.is_none(), "nobody was started there");
+        case.nobody_launched();
+    }
+}
+
 /// Event: the computer restarts, and the agent's own account has the token of the person's
 /// subscription. The agent comes back there by itself, as by the plan's own sign-in, where the client
 /// names the token now. Where it names a key, or gives no answer, the stored token starts nobody, and
