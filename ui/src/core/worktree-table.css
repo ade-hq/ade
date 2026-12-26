@@ -182,15 +182,18 @@
   gap: var(--space-3);
 }
 
-/* The text keeps its step, and what is pressed its height for a finger. */
+/* The text keeps its step, and what is pressed its height for a finger: an area
+   under its own text and box, which stay what is pressed. */
 .wt-panel :is(.team-link, .wt-more, .wt-pin > label) {
   position: relative;
+  isolation: isolate;
   min-block-size: 0;
   padding-block: 0;
 }
 
 .wt-panel :is(.team-link, .wt-more, .wt-pin > label)::after {
   position: absolute;
+  z-index: -1;
   inset: 50% 0 auto;
   block-size: max(100%, var(--touch-target));
   content: "";
