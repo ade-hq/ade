@@ -415,7 +415,9 @@ pub(crate) fn one_try_waits(service: &Service, store: &mut Store, episode: &Epis
 
 fn marks_waiting(service: &Service, store: &mut Store, episode: &Episode) -> Result<(), TaskFault> {
     use TaskWorkerEndedReason as Reason;
-    let Some(next) = episode.names_reset(now()) else {
+    let Some((at, account)) =
+        record::rows_reset(store, &episode.role_id).map_err(|_| internal())?
+    else {
         return Ok(());
     };
     let (terminal, n) = (&episode.terminal_id, episode.current_generation);
@@ -438,8 +440,8 @@ fn marks_waiting(service: &Service, store: &mut Store, episode: &Episode) -> Res
             continue;
         };
         let waits = TaskWorkerEnded {
-            until: Some(timestamp(next.at)),
-            until_account_id: Some(next.account_id.clone()),
+            until: Some(timestamp(at)),
+            until_account_id: account.clone(),
             goes_on: Some(true),
             wait_over: None,
             try_failed: None,
@@ -555,19 +557,15 @@ fn waits_for_sign_in(store: &Store, role: &str, n: u64) -> Result<bool, StoreErr
     }))
 }
 
-/// The reset that the recovery of the agent which ended as generation `n` waits for: the one that
-/// its row names, else the time of a wait for a limit or a bound.
+/// The reset that the recovery of the agent which ended as generation `n` waits for.
 fn next_reset(store: &Store, role: &str, n: u64) -> Result<Option<Timestamp>, StoreError> {
-    let episode = store
-        .open_episode(role)?
-        .filter(|episode| episode.current_generation == n);
+    let episode = store.open_episode(role)?.filter(|episode| {
+        episode.current_generation == n
+            && matches!(episode.wait_reason.as_deref(), Some("limit" | "gate"))
+    });
     Ok(episode
-        .and_then(|episode| match episode.names_reset(now()) {
-            Some(next) => Some(next.at),
-            None => episode.wait_due_at.filter(|until| {
-                matches!(episode.wait_reason.as_deref(), Some("limit" | "gate")) && *until > now()
-            }),
-        })
+        .and_then(|episode| episode.wait_due_at)
+        .filter(|until| *until > now())
         .map(timestamp))
 }
 
@@ -593,10 +591,6 @@ fn follow_reset(service: &Service, store: &mut Store, terminal: &str) -> Result<
     if until.is_none() && !timeless {
         return Ok(());
     }
-    let named = store
-        .open_episode(&role)
-        .map_err(|_| internal())?
-        .and_then(|episode| episode.names_reset(now()).cloned());
     // After the sign-in the time comes back to the record that gave it up.
     let signed_in_again = !timeless
         && match store.open_episode(&role).map_err(|_| internal())? {
@@ -616,15 +610,7 @@ fn follow_reset(service: &Service, store: &mut Store, terminal: &str) -> Result<
             let passed = ended.until.as_deref().and_then(|until| millis(until).ok());
             let follows = match passed {
                 _ if timeless => passed.is_some() || promises(ended),
-                // One that the row no longer names has passed or gives way to an earlier one.
-                Some(passed) => {
-                    ended.reason == TaskWorkerEndedReason::GateStop
-                        && (passed <= now()
-                            || named.as_ref().is_some_and(|next| {
-                                passed != next.at
-                                    || ended.until_account_id.as_ref() != Some(&next.account_id)
-                            }))
-                }
+                Some(passed) => ended.reason == TaskWorkerEndedReason::GateStop && passed <= now(),
                 // One without a time lost it to a try that failed or to a wait for a sign-in. A
                 // limit of the vendor's own takes it back after the latter: without a time its
                 // notice would never come.

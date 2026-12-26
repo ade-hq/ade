@@ -1181,6 +1181,7 @@ fn schedule_wait(
         reason,
         "busy" | "transition_in_progress" | "repository" | "plan_changed"
     );
+    let named = episode.next_reset.clone();
     episode.next_reset = next.or_else(|| {
         let known = episode.next_reset.take();
         known.filter(|known| unheard && known.at > began)
@@ -1216,6 +1217,12 @@ fn schedule_wait(
     write(store, &episode, history)?;
     account_follows(service, store, &episode.terminal_id);
     reset_follows(service, store, &episode.terminal_id);
+    // The task reads what the row names, so a window hears when that changes.
+    if episode.next_reset != named
+        && let Some((task, _)) = open_work(store, &episode.role_id)?
+    {
+        crate::tasks::ended::show(service, store, &task);
+    }
     leave_the_start_for_later(service, store, &episode)?;
     if timed || was_held && changed {
         publish_tab(service, store, &episode.terminal_id);

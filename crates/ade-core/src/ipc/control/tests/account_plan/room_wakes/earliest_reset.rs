@@ -384,7 +384,7 @@ async fn the_pm_is_told_once_when_the_agent_starts_again_and_on_which_account() 
             "pm: worker was not started again after the limit reset: the one try failed. adehq \
              will start it again {when} on the account “second”."
         );
-        assert_eq!(letters_reach(&core, 1).await, [dated.clone()]);
+        assert_eq!(letters_reach(&core, 1).await, std::slice::from_ref(&dated));
         let named = json!([timestamp(far), pair.second.id, null]);
         assert_eq!(record_of(&core, &task), named);
 
@@ -393,7 +393,7 @@ async fn the_pm_is_told_once_when_the_agent_starts_again_and_on_which_account() 
         let owner = core.owner().await;
         looks_now(&core);
         tokio::time::sleep(Duration::from_secs(1)).await;
-        assert_eq!(failure_letters(&core), [dated.clone()]);
+        assert_eq!(failure_letters(&core), std::slice::from_ref(&dated));
         assert_eq!(record_of(&core, &task), named);
 
         date_goes(&core, &pair.second, far);

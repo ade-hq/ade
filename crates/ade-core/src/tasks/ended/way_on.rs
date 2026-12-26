@@ -77,10 +77,9 @@ impl WayOn {
         ]);
         let next = first([overload.clone(), kept.clone()]);
         let (until, goes_on) = if recovers {
-            let wait = open.filter(|_| ended.is_some()).and_then(|episode| {
-                let named = episode.names_reset(now()).map(|next| next.at);
-                Some((episode.wait_reason?, named.or(episode.wait_due_at)))
-            });
+            let wait = open
+                .filter(|_| ended.is_some())
+                .and_then(|episode| Some((episode.wait_reason?, episode.wait_due_at)));
             let own = match wait {
                 Some((reason, _)) if reason == HELD => None,
                 Some((_, due)) => due.map(timestamp),

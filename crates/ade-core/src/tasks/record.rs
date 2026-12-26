@@ -9,13 +9,13 @@ use super::{
 use crate::{
     ipc::{Caller, error, internal},
     store::{
-        EpisodeState, Millis, Store,
+        EpisodeState, Millis, Store, StoreError,
         tasks::{TaskJournalEntry, TaskRecord, step},
     },
     strictness::{self, Link, Steps},
     supervisor::timestamp,
     wire::{
-        common::ErrorCode,
+        common::{ErrorCode, Uuid7},
         control::ControlSet,
         tasks::{
             TaskActor, TaskAssignment, TaskAssignmentState, TaskBoard, TaskCiState, TaskCreateArgs,
@@ -51,28 +51,65 @@ pub(crate) fn find(
     Ok(task)
 }
 
-/// The record of a stop at the vendor's own limit keeps that limit's reset, which the notice after
-/// it is told from. Whoever reads the task gets the time and the account that the agent's row names
-/// while adehq brings the agent back (recovery.md, "Limits and resets").
-fn reads_the_rows_reset(store: &Store, assignment: &mut TaskAssignment) -> Result<(), TaskFault> {
+/// What the row of the role's waiting agent names, for the record of its stop: the time, and the
+/// account where that is another one than the stopped agent's (recovery.md, "Limits and resets").
+pub(crate) fn rows_reset(
+    store: &Store,
+    role: &str,
+) -> Result<Option<(Millis, Option<Uuid7>)>, StoreError> {
+    let Some(episode) = store
+        .open_episode(role)?
+        .filter(|episode| episode.state == EpisodeState::Waiting)
+    else {
+        return Ok(None);
+    };
+    let Some(next) = episode.names_reset(crate::supervisor::now()) else {
+        return Ok(None);
+    };
+    let stopped = store.claude_account(&episode.terminal_id, episode.generation)?;
+    let same = stopped.is_some_and(|stopped| stopped.account_id == next.account_id);
+    Ok(Some((next.at, (!same).then(|| next.account_id.clone()))))
+}
+
+/// Whoever reads the task of an agent that a limit or a bound holds gets what its row says while
+/// adehq brings it back. The stored record keeps its own reset, which the later notice is told from.
+fn reads_as_the_row(store: &Store, assignment: &mut TaskAssignment) -> Result<(), TaskFault> {
+    use TaskWorkerEndedReason as Reason;
     let TaskHolder::Role { role_id } = &assignment.holder else {
         return Ok(());
     };
     let open = assignment.state == TaskAssignmentState::Open;
     let Some(ended) = assignment.worker_ended.as_mut().filter(|ended| {
-        open && ended.reason == TaskWorkerEndedReason::AtLimit && ended.goes_on == Some(true)
+        open && ended.goes_on == Some(true)
+            && matches!(
+                ended.reason,
+                Reason::AtLimit | Reason::GateStop | Reason::NoAccount
+            )
     }) else {
         return Ok(());
     };
-    let named = store
+    let waits = store
         .open_episode(role_id)
         .map_err(|_| internal())?
-        .filter(|episode| episode.state == EpisodeState::Waiting)
-        .and_then(|episode| episode.names_reset(crate::supervisor::now()).cloned());
-    if let Some(next) = named {
-        ended.until = Some(crate::supervisor::timestamp(next.at));
-        ended.until_account_id = Some(next.account_id);
-        ended.wait_over = None;
+        .is_some_and(|episode| episode.state == EpisodeState::Waiting);
+    if !waits {
+        return Ok(());
+    }
+    let now = crate::supervisor::timestamp(crate::supervisor::now());
+    match rows_reset(store, role_id).map_err(|_| internal())? {
+        Some((at, account)) => {
+            ended.until = Some(timestamp(at));
+            ended.until_account_id = account;
+            ended.wait_over = None;
+        }
+        // The row names no time: neither one that has passed nor another account's stands.
+        None if ended.until_account_id.is_some()
+            || ended.until.as_ref().is_some_and(|until| *until <= now) =>
+        {
+            ended.until = None;
+            ended.until_account_id = None;
+        }
+        None => {}
     }
     Ok(())
 }
@@ -92,7 +129,7 @@ pub(crate) fn detail(store: &Store, task: TaskRecord) -> Result<TaskDetail, Task
         .task_assignments(&task.summary.id)
         .map_err(|_| internal())?;
     for assignment in &mut assignments {
-        reads_the_rows_reset(store, assignment)?;
+        reads_as_the_row(store, assignment)?;
     }
     Ok(TaskDetail {
         max_review_rounds: task.max_review_rounds.unwrap_or(policy.max_review_rounds),

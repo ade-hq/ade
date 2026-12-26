@@ -1,5 +1,5 @@
 use super::{
-    TaskFault, chain,
+    TaskFault, chain, record,
     stop_text::{StopText, reason_name, subject_ref},
 };
 use crate::{
@@ -687,19 +687,18 @@ fn write(
     assignment: &TaskAssignment,
     ended: Option<TaskWorkerEnded>,
 ) -> Result<(), TaskFault> {
-    // The account stands beside the time only where the row of the agent names the two together.
+    // An account stands beside the time only where the row of the agent names the two together.
     let named = match &assignment.holder {
-        TaskHolder::Role { role_id } => store
-            .open_episode(role_id)
-            .map_err(|_| internal())?
-            .and_then(|episode| episode.names_reset(crate::supervisor::now()).cloned()),
+        TaskHolder::Role { role_id } => {
+            record::rows_reset(store, role_id).map_err(|_| internal())?
+        }
         _ => None,
     };
     // A record with a time to come has not failed, and a failed one promises nothing.
     let ended = ended.map(|mut ended| {
         ended.until_account_id = named
-            .filter(|next| ended.until == Some(timestamp(next.at)))
-            .map(|next| next.account_id);
+            .filter(|(at, _)| ended.until == Some(timestamp(*at)))
+            .and_then(|(_, account)| account);
         if ended.try_failed == Some(true) {
             match ended.until {
                 Some(_) => ended.try_failed = None,
