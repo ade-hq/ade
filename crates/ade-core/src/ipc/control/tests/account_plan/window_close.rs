@@ -451,3 +451,53 @@ async fn the_request_right_after_a_cancelled_close_is_admitted() {
     ok(&owner.req("core.cancel_window_close", json!({})).await);
     ok(&owner.req("terminal.list", json!({})).await);
 }
+
+/// Event: adehq was closed with its agents, and somebody has signed the account in with a key
+/// outside it since. With its window open again no agent comes back on that key, nor while the
+/// client does not say who is signed in. With the plan every agent does, after one question.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reopened_window_starts_no_key_that_only_the_client_knows() {
+    for (method, state) in [
+        ("api_key", "paid_key"),
+        ("silent", "sign_in_unknown"),
+        ("claude.ai", "continued"),
+    ] {
+        let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        // The settings of an organisation: adehq never asks there for the limits.
+        fs::write(pair.first.home.join("remote-settings.json"), "{}").unwrap();
+        let mut workers = Vec::new();
+        for key in ["one", "two"] {
+            workers.push(rests(&core, &mut owner, &pair.project, &pair.first, key).await);
+        }
+        let closed = close(&mut owner).await;
+        assert_stopped(&closed, &workers.iter().collect::<Vec<_>>());
+        assert_no_launch(&core);
+        fs::write(pair.first.home.join("auth-method"), method).unwrap();
+        let asked = pair.first.home.join("asked");
+        fs::write(&asked, "").unwrap();
+
+        core.restart();
+        let mut owner = core.owner().await;
+        let summary = summary(&mut owner).await;
+        // The new core has settled the list once it answers, and a start is told right away.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let started = core.launches.try_iter().count();
+        let questions = fs::read(&asked).unwrap().len();
+        eprintln!(
+            "ran: a reopened window, the client says {method}: {started} started, \
+             asked {questions}, {summary}"
+        );
+        assert_eq!(
+            started,
+            if method == "claude.ai" { 2 } else { 0 },
+            "{method}"
+        );
+        assert_eq!(summary.as_array().unwrap().len(), 2, "{summary}");
+        for one in summary.as_array().unwrap() {
+            assert_eq!(one["state"], state, "{summary}");
+        }
+        assert_eq!(questions, 1, "{method}");
+    }
+}
