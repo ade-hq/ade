@@ -7,7 +7,7 @@ import {
   teamProject,
   terminals,
 } from "./support/control-core";
-import { addCoreBridge, type FixtureBuild } from "./support/core-build";
+import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 
 type PlanScenario =
   | "empty"
@@ -27,6 +27,7 @@ type Setup = FixtureBuild & {
   terminals: typeof terminals;
   accounts: typeof accounts;
   scenario?: PlanScenario;
+  language?: "en" | "ru";
 };
 
 type Probe = {
@@ -48,7 +49,7 @@ type Probe = {
 };
 
 function bridge(setup: Setup) {
-  localStorage.setItem("ade.ui.language.v1", "en");
+  localStorage.setItem("ade.ui.language.v1", setup.language ?? "en");
   const core = {
     build: setup.build,
     version: "0.1.0",
@@ -426,8 +427,13 @@ declare global {
   }
 }
 
-async function fixture(page: Page, scenario?: PlanScenario) {
-  await page.setViewportSize({ width: 800, height: 900 });
+async function fixture(
+  page: Page,
+  scenario?: PlanScenario,
+  language: "en" | "ru" = "en",
+  width = 800,
+) {
+  await page.setViewportSize({ width, height: 900 });
   await addCoreBridge<Setup>(page, bridge, {
     project: teamProject,
     terminals: terminals.filter(
@@ -436,13 +442,22 @@ async function fixture(page: Page, scenario?: PlanScenario) {
     roles: roles.filter((role) => role.project_id === teamProject.id),
     accounts,
     scenario,
+    language,
   });
 }
 
-async function open(page: Page, scenario?: PlanScenario) {
-  await fixture(page, scenario);
+async function open(
+  page: Page,
+  scenario?: PlanScenario,
+  language: "en" | "ru" = "en",
+  width = 800,
+) {
+  await fixture(page, scenario, language, width);
   await page.goto(`/?project=${teamProject.id}&tab=overview`);
-  const settings = page.getByRole("tab", { name: "Settings", exact: true });
+  const settings = page.getByRole("tab", {
+    name: language === "ru" ? "Настройки" : "Settings",
+    exact: true,
+  });
   await expect(settings).toBeEnabled();
   await page.evaluate(() => window.ADE_PLAN_READ_PROBE.arm());
   await settings.click();
@@ -882,4 +897,79 @@ test("@chromium @nightly-webkit ADE-945 a reopened removal check can answer whil
   await expect(
     question.getByText(`Agents of ${teamProject.name} will have no account.`),
   ).toBeVisible({ timeout: 3_000 });
+});
+test("@webkit ADE-944 final account plan frames", async ({ browser }, info) => {
+  test.setTimeout(150_000);
+  for (const language of ["en", "ru"] as const) {
+    for (const width of [800, 390, 1024, 1200, 1440]) {
+      for (const state of ["retry", "refusal"] as const) {
+        const page = await browser.newPage();
+        try {
+          const plan = await open(page, undefined, language, width);
+          const edit = plan.getByRole("button", {
+            name:
+              language === "ru"
+                ? "Настроить план аккаунтов"
+                : "Set up account plan",
+          });
+          if (state === "retry") {
+            await answer(page);
+            await expect(edit).toBeVisible();
+            await page.evaluate(() =>
+              window.ADE_PLAN_READ_PROBE.event("account", 1),
+            );
+            await expect
+              .poll(() => counts(page))
+              .toMatchObject({ asks: 2, open: 1 });
+            await answer(page, "store_unavailable");
+            await expect
+              .poll(() => counts(page))
+              .toMatchObject({ asks: 3, open: 1 });
+            await expect(edit).toBeVisible();
+            await expect(plan.getByRole("alert")).toHaveCount(0);
+            await expect(plan.getByRole("status")).toContainText(
+              language === "ru" ? "Повторяем загрузку" : "Trying to read",
+            );
+          } else {
+            await page.evaluate(() =>
+              window.ADE_PLAN_READ_PROBE.answer(
+                "response_too_large",
+                undefined,
+                false,
+              ),
+            );
+            await expect(plan.getByRole("alert")).toContainText(
+              language === "ru"
+                ? "План аккаунтов слишком большой"
+                : "The account plan is too large",
+            );
+            await expect(
+              plan.getByRole("button", {
+                name:
+                  language === "ru" ? "Загрузить план заново" : "Reload plan",
+              }),
+            ).toBeVisible();
+            await expect(plan.getByRole("status")).toHaveCount(0);
+          }
+          await plan.evaluate((element) =>
+            element.scrollIntoView({ block: "center" }),
+          );
+          await page.evaluate(() => document.fonts.ready);
+          const overflow = await plan.evaluate(
+            (element) => element.scrollWidth - element.clientWidth,
+          );
+          expect(
+            overflow,
+            `${language} ${width} ${state} horizontal overflow`,
+          ).toBeLessThanOrEqual(1);
+          await shot(page, {
+            animations: "disabled",
+            path: info.outputPath(`${language}-${width}-${state}.png`),
+          });
+        } finally {
+          await page.close();
+        }
+      }
+    }
+  }
 });
