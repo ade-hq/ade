@@ -11,7 +11,10 @@ use super::{Result, get, store_error};
 use crate::{
     ipc::error,
     pick::Hold,
-    store::{AccountRecord, Store, StoreError},
+    store::{
+        AccountRecord, Store, StoreError,
+        account_plan::{AccountPlan, AccountPlanSource},
+    },
     supervisor::{Service, duty, now, timestamp},
     wire::{
         accounts::{
@@ -448,6 +451,17 @@ pub(crate) fn checks(
     at: i64,
     fresh_ms: i64,
 ) -> std::result::Result<Vec<Check>, StoreError> {
+    checks_by(store, row, (project, None), at, fresh_ms)
+}
+
+/// `checks` by a plan of the project that is not saved yet, or by the saved one.
+fn checks_by(
+    store: &Store,
+    row: &AccountRecord,
+    (project, draft): (Option<&str>, Option<&AccountPlan>),
+    at: i64,
+    fresh_ms: i64,
+) -> std::result::Result<Vec<Check>, StoreError> {
     let mut checks = Vec::new();
     if row.account.kind != AccountKind::Subscription {
         return Ok(checks);
@@ -464,19 +478,21 @@ pub(crate) fn checks(
             .as_ref()
             .is_some_and(|row| row.removed_at.is_none())
     }) {
-        Some(project) => {
-            let plan = store.effective_account_plan(project)?;
-            (plan.source == crate::store::account_plan::AccountPlanSource::Project)
-                .then_some((project, plan))
-        }
+        Some(project) => match draft {
+            Some(draft) => Some((project, draft.clone())),
+            None => {
+                let saved = store.effective_account_plan(project)?;
+                (saved.source == AccountPlanSource::Project).then_some((project, saved.plan))
+            }
+        },
         _ => None,
     };
-    if let Some((project, saved)) = &managed
-        && let Some(entry) = managed::entry(&saved.plan, &row.account.id)
+    if let Some((project, plan)) = &managed
+        && let Some(entry) = managed::entry(plan, &row.account.id)
     {
         // On all accounts, one that nobody has checked for extra charges starts as in a project
         // without a plan, where a limit that nobody has read refuses nothing (accounts.md 3.4).
-        let open = saved.plan.accounts.is_some() && super::moves::metered_refusal(row).is_some();
+        let open = plan.accounts.is_some() && super::moves::metered_refusal(row).is_some();
         return Ok(listed_checks(store, row, (project, entry), at, fresh_ms)?
             .into_iter()
             .filter(|check| !(open && check.reason() == Some(VENDOR_UNKNOWN)))
@@ -583,12 +599,23 @@ pub(crate) fn asked_checks(
     at: i64,
     fresh_ms: i64,
 ) -> std::result::Result<Vec<Check>, StoreError> {
+    asked_checks_by(limits, store, row, (project, None), at, fresh_ms)
+}
+
+fn asked_checks_by(
+    limits: &super::limits::Policy,
+    store: &Store,
+    row: &AccountRecord,
+    plan: (Option<&str>, Option<&AccountPlan>),
+    at: i64,
+    fresh_ms: i64,
+) -> std::result::Result<Vec<Check>, StoreError> {
     if !duty::cannot_be_asked(row) {
-        return checks(store, row, project, at, fresh_ms);
+        return checks_by(store, row, plan, at, fresh_ms);
     }
     let judged = judged(limits, row, at);
     let held = used_up(&judged, at);
-    let mut found = checks(store, &judged, project, at, fresh_ms)?;
+    let mut found = checks_by(store, &judged, plan, at, fresh_ms)?;
     found.retain_mut(|check| {
         if check.kind != GateKind::VendorLimit || check.gate.state != LimitGateState::Unknown {
             return true;
@@ -782,6 +809,26 @@ impl Service {
             .filter(|check| check.gate.state != LimitGateState::Unknown)
             .find_map(|check| check.refusal(id));
         refusal.map_or(Ok(()), Err)
+    }
+
+    /// The gates of a start that somebody would ask for once this draft is saved. As in
+    /// `plan_start_gates`, what the press can still learn by asking refuses nothing here.
+    pub(crate) fn draft_start_gates(
+        &self,
+        id: &str,
+        (project, draft): (&str, &AccountPlan),
+    ) -> Result<()> {
+        let handle = self.store_handle().ok_or_else(crate::ipc::internal)?;
+        let store = handle.lock().expect("store poisoned");
+        let row = get(&store, id)?;
+        let unaskable = duty::cannot_be_asked(&row);
+        let (limits, plan) = (&self.accounts.limits, (Some(project), Some(draft)));
+        let refusal = asked_checks_by(limits, &store, &row, plan, now(), limits.fresh_ms)
+            .map_err(store_error)?
+            .into_iter()
+            .filter(|check| unaskable || check.gate.state != LimitGateState::Unknown)
+            .find_map(|check| check.refusal(id));
+        refusal.map_or(Ok(()), |refusal| Err(says_unaskable(&row, refusal)))
     }
 
     /// The project's current share of every live subscription (accounts.md 4.4).
