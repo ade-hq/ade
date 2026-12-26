@@ -143,7 +143,6 @@ export interface PlacedBlock {
   row: number;
   columns: number;
   rows: number;
-  fillTrack?: boolean;
 }
 
 /**
@@ -202,11 +201,10 @@ const rowsBesideLimits = 3;
  * taller than CI beside it. When CI starts the row at the left edge, the
  * limits fill the rest of it, and the next three blocks are one-line rows the
  * width of the grid (Worktree, Нагрузка, Деплой by default), those rows move
- * up into CI's columns and the limits run down beside them, so neither column
- * ends in empty space. The last of the three rows becomes a flexible track:
+ * up into CI's columns and the limits run down beside them.
+ * The last of the three rows becomes a flexible track:
  * when the limits need more height than CI and the three rows, only that row
- * takes it. Its card fills the track to meet the lower edge of the limits.
- * CI and the preceding compact cards keep their own height.
+ * takes it below its card. CI and the compact cards keep their own height.
  * Any other arrangement stays as placed.
  */
 export function besideLimits(placed: {
@@ -246,13 +244,12 @@ export function besideLimits(placed: {
     under.push(row);
   }
   const moved = new Set(under.map((block) => block.id));
-  const last = under.at(-1)?.id;
   return {
     blocks: placed.blocks.map((block) =>
       block.id === "limits"
         ? { ...block, rows: 1 + rowsBesideLimits }
         : moved.has(block.id)
-          ? { ...block, columns: ci.columns, fillTrack: block.id === last }
+          ? { ...block, columns: ci.columns }
           : block,
     ),
     rows: placed.rows.map((track, index) =>

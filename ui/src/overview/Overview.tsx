@@ -348,7 +348,6 @@ function Blocks(props: {
             class="ov-cell"
             data-block={props.teamless && id === "limits" ? "agent-limits" : id}
             data-tall={tall(id) ? "" : undefined}
-            data-fill-track={placement(id)?.fillTrack ? "" : undefined}
             style={{
               "--ov-column": area(id, "column"),
               "--ov-row": area(id, "row"),

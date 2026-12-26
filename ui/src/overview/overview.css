@@ -40,10 +40,9 @@
   }
 
   /* A block that spans rows (the limits beside CI and the rows under it)
-     runs down to the last of them, so both columns end level. */
+     runs down to the last of them. */
   .ov-cell[data-block="waiting"],
   .ov-cell[data-block="ci"],
-  .ov-cell[data-fill-track],
   .ov-cell[data-tall]:not([data-block="agent-limits"]) {
     align-self: stretch;
   }

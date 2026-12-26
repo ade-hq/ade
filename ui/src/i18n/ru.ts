@@ -8109,8 +8109,8 @@ export const ru: typeof en = {
         "Разрешений нет. Перед запуском на аккаунте, где такая оплата включена или adehq этого не знает, adehq спросит вас.",
       since: (at: string, active: boolean) =>
         active
-          ? `Разрешено с ${datedMoment(at)}`
-          : `Было разрешено с ${datedMoment(at)}`,
+          ? `Разрешено с\u00a0${datedMoment(at)}`
+          : `Было разрешено с\u00a0${datedMoment(at)}`,
       notInForceBadge: "Не действует",
       notInForceWhy: "Условия аккаунта изменились после разрешения.",
       removedAccount: "Аккаунт удалён",

@@ -8066,8 +8066,8 @@ export const en = {
         "No permissions. Before a start on an account where such payment is on or unknown to adehq, adehq asks you.",
       since: (at: string, active: boolean) =>
         active
-          ? `Allowed since ${datedMoment(at)}`
-          : `Was allowed from ${datedMoment(at)}`,
+          ? `Allowed since\u00a0${datedMoment(at)}`
+          : `Was allowed from\u00a0${datedMoment(at)}`,
       notInForceBadge: "Not in force",
       notInForceWhy: "The account terms changed after you gave permission.",
       removedAccount: "Account removed",
