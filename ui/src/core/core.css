@@ -1276,6 +1276,10 @@
   }
 }
 
+.role-tab-menu-at-limit {
+  inline-size: min(23rem, calc(100vw - 1rem));
+}
+
 .role-tab-menu .role-tab-action {
   justify-items: stretch;
 }

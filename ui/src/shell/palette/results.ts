@@ -96,6 +96,10 @@ const accountQuery = (query: string) =>
   Boolean(query.trim()) &&
   matchScore(query, text.labels.roleAccount, [], "") >= 60;
 
+/** Match the shortcut as a phrase so it does not also match “Change model”. */
+const accountAliasScore = (id: ActionId, query: string) =>
+  id === "role.replace" && accountQuery(query) ? 40 : 0;
+
 function replacementAccount(ctx: ActionContext, target: Target) {
   if (target.kind !== "role") return false;
   const role = roleOf(ctx, target.roleId);
@@ -218,11 +222,9 @@ function actionRow(
     noun: entry.noun === true,
     shortcut: entry.shortcut?.(target),
     client: entry.client?.(target, ctx) ?? null,
-    score: matchScore(
-      query,
-      label,
-      entry.keywords?.() ?? [],
-      chipOf(ctx, target),
+    score: Math.max(
+      matchScore(query, label, entry.keywords?.() ?? [], chipOf(ctx, target)),
+      accountAliasScore(entry.id, query),
     ),
   };
 }
@@ -249,11 +251,9 @@ function stepRow(
     state: { kind: "ready" },
     noun: true,
     client: null,
-    score: matchScore(
-      query,
-      label,
-      [...(entry.keywords?.() ?? []), ...also],
-      "",
+    score: Math.max(
+      matchScore(query, label, [...(entry.keywords?.() ?? []), ...also], ""),
+      accountAliasScore(entry.id, query),
     ),
   };
 }

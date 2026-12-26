@@ -3869,7 +3869,7 @@ function recordPlacementPress(model: Locator) {
         return { events, overflow, leftSearch, clearedRefusalAt };
       },
     };
-  }, accountStepLabel);
+  }, accountQuery);
 }
 
 function capturedPress<T extends { type: string; phase: string; id: number }>(

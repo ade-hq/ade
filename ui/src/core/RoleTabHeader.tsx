@@ -1085,11 +1085,6 @@ export function RoleTabHeader(props: {
     moveReason() ? "replace" : "move";
   const replaceAccountId = createUniqueId();
   const replaceLabel = () => replacementLabel(agent().client, props.sandbox);
-  const moveChoiceInMenu = press.hold(() => {
-    if (props.sandbox || (!atMoveLimit(props.terminal) && !reachedLimit()))
-      return undefined;
-    return { blocked: moveBlock() };
-  });
   /** The actions this opening shows; they change state in it, not place. */
   const [menu, setMenu] = createSignal<{
     resume: boolean;
@@ -1456,6 +1451,15 @@ export function RoleTabHeader(props: {
     }
     openMenu();
   };
+  const moveChoiceInMenu = press.hold(() => {
+    if (
+      !menuOpen() ||
+      props.sandbox ||
+      (!atMoveLimit(props.terminal) && !reachedLimit())
+    )
+      return undefined;
+    return { blocked: moveBlock() };
+  });
   // The line above the actions comes and goes in an open menu; the actions
   // stay where they are, under the pointer too.
   let rowsAt: number | undefined;
@@ -2354,7 +2358,11 @@ export function RoleTabHeader(props: {
           <div
             id={menuId}
             ref={(element) => (menuPanel = element)}
-            class="role-tab-menu"
+            class={
+              atMoveLimit(props.terminal)
+                ? "role-tab-menu role-tab-menu-at-limit"
+                : "role-tab-menu"
+            }
             role="group"
             aria-label={text.more}
             hidden={!menuOpen()}

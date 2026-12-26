@@ -124,15 +124,16 @@ test("@webkit role menu shows the blocked move reason above the new-session line
 }, info) => {
   const { menu } = await openRoleMenu(page, "file-unavailable");
   const reason = "Файл сессии недоступен.";
-  const why = menu.getByText(reason, { exact: true });
-  await expect(why).toBeVisible();
   const choices = menu.getByRole("button", { name: transferActions });
   await expect(choices).toHaveCount(1);
   await expect(choices.first()).toHaveAccessibleName(replace);
   await expect(choices.first()).toHaveAccessibleDescription(
     `${reason} ${newSession}`,
   );
-  const consequence = menu.getByText(newSession, { exact: true });
+  const description = choices.first().locator("..");
+  const why = description.getByText(reason, { exact: true });
+  await expect(why).toBeVisible();
+  const consequence = description.getByText(newSession, { exact: true });
   await expect(consequence).toBeVisible();
   const reasonBox = await why.boundingBox();
   const lineBox = await consequence.boundingBox();

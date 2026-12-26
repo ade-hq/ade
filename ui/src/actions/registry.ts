@@ -808,7 +808,7 @@ export const actionRegistry: readonly ActionEntry[] = [
       const role = roleOf(ctx, target.roleId);
       return replacementLabel(role?.client, role?.sandbox);
     },
-    keywords: () => [...text.keywords.replace, text.labels.roleAccount],
+    keywords: () => text.keywords.replace,
     effect: "open",
     own: busyOnly,
     ops: ["agent.relaunch", "agent.handover_pack", "agent.handover_confirm"],
