@@ -290,7 +290,13 @@ function RoleRow(props: {
   );
   const stateCell = () => (
     <span id={stateId} class="agent-row-state">
-      <span class="agent-state" data-tone={tone()}>
+      <span
+        class="agent-state"
+        data-tone={tone()}
+        data-ended={
+          stateWords() === strings.terminal.role.state.ended ? "" : undefined
+        }
+      >
         <span class="state-dot" aria-hidden="true" />
         <span title={props.under ? stateWords() : undefined}>
           {stateWords()}
@@ -335,6 +341,7 @@ function RoleRow(props: {
       data-roster-start={showStart() || running() ? "" : undefined}
       data-gone={props.gone ? "" : undefined}
       data-under={props.under ? "" : undefined}
+      data-background={props.terminal.background ? "" : undefined}
       disabled={Boolean(props.gone)}
       aria-labelledby={showStart() ? undefined : nameId}
       aria-label={
@@ -1040,7 +1047,8 @@ export function CoreRoster(props: {
   };
   /** A role with a tab: its row, and under it what is said of its launch and its task. */
   const roleItem = (row: () => TreeRow, under?: string) => {
-    const item = () => row().terminal!;
+    // The tree makes its rows anew: only a change of this agent is one here.
+    const item = createMemo(() => row().terminal!);
     const task = () =>
       row().gone ? null : (props.taskOf?.(row().roleId) ?? null);
     return (
@@ -1129,7 +1137,7 @@ export function CoreRoster(props: {
   const treeRow = (row: () => TreeRow, under?: string) => (
     <Show
       when={row().terminal !== undefined}
-      fallback={waitingItem(() => row().waiting!)}
+      fallback={waitingItem(createMemo(() => row().waiting!))}
     >
       {roleItem(row, under)}
     </Show>

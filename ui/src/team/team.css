@@ -3069,7 +3069,7 @@ button.quiet.row-fold-toggle:not(:disabled):hover {
 }
 
 .roster-table[data-live] .roster-branch .agent-row-line .agent-row-name {
-  min-inline-size: 4rem;
+  min-inline-size: 4.75rem;
   font-weight: 550;
 }
 
@@ -3163,6 +3163,7 @@ button.quiet.row-fold-toggle:not(:disabled):hover {
 .roster-table[data-live] .roster-branch .agent-row-more {
   grid-area: more;
   display: flex;
+  align-items: baseline;
   gap: var(--space-3);
   min-inline-size: 0;
   color: var(--text-muted);
@@ -3235,6 +3236,25 @@ button.quiet.row-fold-toggle:not(:disabled):hover {
     order: 1;
   }
 
+  /* The reason says that the agent stopped: the word leaves it its room, and
+     stays for a screen reader. */
+  .roster-table[data-live]
+    .roster-branch
+    .agent-row[data-under]:has(.roster-task-ended)
+    .agent-state[data-ended]
+    > span:last-child {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    clip-path: inset(50%);
+  }
+
+  /* The widest mark stays whole beside a name that is still to be read. */
+  .roster-table[data-live] .roster-branch .unread-mail-mark {
+    padding-inline: 0.375rem;
+    font-size: 0.6875rem;
+  }
+
   /* The task's key stands above and the folder on the agent's own page: the
      model and the account have the line to themselves, up to the arrow. */
   .roster-table[data-live] .roster-branch .agent-row-more {
@@ -3294,7 +3314,8 @@ button.quiet.row-fold-toggle:not(:disabled):hover {
     .roster-branch
     .agent-row[data-under]
     > .agent-row-state {
-    max-inline-size: 14rem;
+    /* The longest words, of an agent that waits for its own command, whole. */
+    max-inline-size: 20rem;
     font-size: var(--text-sm);
   }
 }
@@ -3306,6 +3327,12 @@ button.quiet.row-fold-toggle:not(:disabled):hover {
     flex-wrap: wrap;
     align-items: center;
     gap: 0 var(--space-3);
+  }
+
+  /* Whole pixels: the page scrolls by them, and a row that ends between two
+     leaves what it scrolls to a part of one short. */
+  .roster-table[data-live] .agent-row-identity .agent-row-name {
+    line-height: 1.5rem;
   }
 
   .roster-table[data-live] .agent-row-details > .agent-row-task {
@@ -3434,6 +3461,25 @@ button.quiet.row-fold-toggle:not(:disabled):hover {
     padding-inline: var(--space-3);
   }
 
+  /* An agent that waits for its own command says so in two lines under the
+     state's name, and the folder steps aside. */
+  .roster-table[data-live]
+    .roster-branch
+    .agent-row[data-under][data-background] {
+    grid-template-areas:
+      "mark line line line state state open"
+      "mark more more folder state state open";
+  }
+
+  .roster-table[data-live]
+    .roster-branch
+    .agent-row[data-under][data-background]
+    .agent-state
+    > span:last-child {
+    line-height: 1.25rem;
+    white-space: normal;
+  }
+
   .roster-table[data-live] .roster-branch .agent-row[data-under] > .agent-mark {
     margin-inline-start: 1.25rem;
   }
@@ -3445,6 +3491,7 @@ button.quiet.row-fold-toggle:not(:disabled):hover {
   .roster-table[data-live] .roster-branch .agent-row-runs {
     grid-area: more;
     display: flex;
+    align-items: baseline;
     gap: var(--space-3);
   }
 

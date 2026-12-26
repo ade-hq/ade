@@ -548,11 +548,17 @@ test(
         },
       ],
     };
-    await open(page, [pm, lead, stopped], 900, 1200, [task]);
+    const other = maker(4);
+    const idle: Member = { ...other, terminal: ended(other, "exited") };
+    await open(page, [pm, lead, stopped, idle], 900, 1200, [task]);
     await expect(line(page)).toContainText(words.attention(1));
     await fold(page).click();
     const shown = row(page, stopped);
     const reason = shown.locator(".roster-task-ended");
+    const word = (member: Member) =>
+      row(page, member).locator(".agent-state > span:last-child");
+    const wide = (member: Member) =>
+      word(member).evaluate((each) => each.getBoundingClientRect().width);
     for (const [width, most] of [
       [1200, 56],
       [390, 84],
@@ -574,6 +580,11 @@ test(
       expect(title).toBe(text);
       if (cut) expect(free).toBeLessThanOrEqual(1);
       expect((await shown.boundingBox())!.height).toBeLessThanOrEqual(most);
+      // On a phone the word gives its room to the reason, but not to a reader.
+      if (width === 390) expect(await wide(stopped)).toBeLessThanOrEqual(1);
+      else expect(await wide(stopped)).toBeGreaterThan(40);
+      expect(await wide(idle)).toBeGreaterThan(40);
+      await expect(shown).toHaveAccessibleDescription(/Остановлен/);
     }
   },
 );
