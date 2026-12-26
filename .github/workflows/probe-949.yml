@@ -2,7 +2,7 @@ name: ADE-949 Stop during a wait
 
 on:
   push:
-    branches: [DXVSI/probe-ade-949-linux]
+    branches: [DXVSI/probe-ade-949-macos]
 
 permissions:
   contents: read
@@ -15,7 +15,7 @@ jobs:
   probe:
     name: Stop during a wait
     if: github.repository == 'ade-hq/ade'
-    runs-on: ubuntu-24.04
+    runs-on: macos-15
     timeout-minutes: 50
     defaults:
       run:
