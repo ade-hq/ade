@@ -16,6 +16,7 @@ import type {
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import { chosenClientLine, endsWithReset } from "./holds";
+import { isOwnServerModel } from "./roster-model";
 
 const text = strings.core.launchAccount;
 const paused = strings.core.paused;
@@ -99,9 +100,11 @@ export function shownAccount(
 /** What use of the account named for this start may cost. */
 export function launchCostHint(
   preview: LaunchPreview | undefined,
+  role: LaunchPair,
   listed: readonly Common_Account[] | undefined,
 ): string | undefined {
   if (preview?.choice?.applies && preview.choice.reason) return undefined;
+  if (isOwnServerModel(newSessionPair(preview, role)?.model)) return undefined;
   const accountId = shownAccount(preview);
   const account = listed?.find((entry) => entry.id === accountId);
   if (!account) return undefined;

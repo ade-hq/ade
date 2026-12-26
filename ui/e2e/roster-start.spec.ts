@@ -125,7 +125,11 @@ async function open(
     | "accountMove"
     | "handoverFiles"
     | "holdRelaunch"
-  > & { localRole?: string; standalone?: Common_Terminal } = {},
+  > & {
+    localRole?: string;
+    roleModels?: Record<string, string | null>;
+    standalone?: Common_Terminal;
+  } = {},
   tab = "agents",
   language: "ru" | "en" = "ru",
 ) {
@@ -133,7 +137,7 @@ async function open(
     (language) => localStorage.setItem("ade.ui.language.v1", language),
     language,
   );
-  const { localRole, standalone, ...coreSetup } = setup;
+  const { localRole, roleModels, standalone, ...coreSetup } = setup;
   const listed = [pm, ...agents].map((terminal) => {
     const agent = terminal.agent!;
     return {
@@ -144,6 +148,9 @@ async function open(
       terminal_id: terminal.id,
       client: agent.client,
       state: agent.state,
+      ...(roleModels && agent.role_id in roleModels
+        ? { model: roleModels[agent.role_id] }
+        : {}),
       ...(agent.role_id === localRole
         ? { local: { address: "http://localhost:11434/v1", model: "work" } }
         : {}),
@@ -357,6 +364,145 @@ for (const language of ["en", "ru"] as const) {
   );
 }
 
+test(
+  "the OpenCode cost hint uses the model for the next launch on the row and tab",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const client = "open_code2" as const;
+    const local = "ade-local/team-model";
+    const hosted = "provider/hosted-model";
+    const words = ru.core.launchAccount;
+    const key = {
+      ...accounts[0]!,
+      id: id(100),
+      client,
+      label: "OpenCode по ключу",
+      kind: "api_key" as const,
+    };
+    const subscription = {
+      ...accounts[0]!,
+      id: id(101),
+      client,
+      label: "OpenCode по подписке",
+    };
+    const setups = [
+      {
+        title: "Свой сервер по плану",
+        account: key,
+        previewModel: local,
+        roleModel: hosted,
+        chosen: false,
+        warning: undefined,
+      },
+      {
+        title: "Свой сервер в роли",
+        account: subscription,
+        previewModel: hosted,
+        roleModel: local,
+        chosen: true,
+        warning: undefined,
+      },
+      {
+        title: "Внешняя модель по плану",
+        account: key,
+        previewModel: hosted,
+        roleModel: local,
+        chosen: false,
+        warning: words.paidStart,
+      },
+      {
+        title: "Внешняя модель в роли",
+        account: subscription,
+        previewModel: local,
+        roleModel: hosted,
+        chosen: true,
+        warning: words.overageStart,
+      },
+      {
+        title: "Модель не указана",
+        account: subscription,
+        previewModel: local,
+        roleModel: null,
+        chosen: true,
+        warning: words.overageStart,
+      },
+    ];
+    const targets = setups.map((setup, index) => {
+      const tab = stopped(index + 1, setup.title);
+      return {
+        ...setup,
+        tab: {
+          ...tab,
+          agent: {
+            ...tab.agent,
+            client,
+            model: setup.roleModel === local ? hosted : local,
+            session: { ...tab.agent.session, client },
+          },
+        } satisfies Common_Terminal,
+      };
+    });
+    await open(
+      page,
+      targets.map(({ tab }) => tab),
+      {
+        accounts: [...accounts, key, subscription],
+        roleModels: Object.fromEntries(
+          targets.map(({ tab, roleModel }) => [tab.agent.role_id, roleModel]),
+        ),
+        planPreviews: Object.fromEntries(
+          targets.map(({ tab, account, chosen, previewModel }) => [
+            tab.agent.role_id,
+            {
+              ...planned,
+              next: {
+                ...planned.next!,
+                account_id: account.id,
+                client,
+                model: previewModel,
+              },
+              ...(chosen
+                ? {
+                    choice: {
+                      account_id: account.id,
+                      client,
+                      applies: true,
+                      reason: null,
+                      retry_at: null,
+                    },
+                  }
+                : {}),
+            },
+          ]),
+        ),
+      },
+    );
+    const header = page.locator(".role-tab-header");
+    for (const { tab, account, warning } of targets) {
+      await expect(start(page, tab)).toHaveAccessibleDescription(
+        new RegExp(account.label),
+      );
+      for (const line of [words.paidStart, words.overageStart]) {
+        await expect(
+          row(page, tab).getByText(line, { exact: true }),
+          `${tab.title}: the row uses the model for the next launch`,
+        ).toHaveCount(line === warning ? 1 : 0);
+      }
+      await opener(page, tab).click();
+      await expect(header.locator("[data-launch-account]")).toContainText(
+        account.label,
+      );
+      for (const line of [words.paidStart, words.overageStart]) {
+        await expect(
+          header.getByText(line, { exact: true }),
+          `${tab.title}: the tab uses the model for the next launch`,
+        ).toHaveCount(line === warning ? 1 : 0);
+      }
+      await projectTab(page, ru.team.roster.title).click();
+    }
+  },
+);
+
 for (const [width, height] of [
   [390, 844],
   [800, 600],
@@ -400,6 +546,19 @@ for (const [width, height] of [
         path: info.outputPath(`ade-906-ru-${width}-paid-start.png`),
         animations: "disabled",
       });
+      if (width === 390) {
+        await opener(page, tab).click();
+        const heading = page.locator(".role-tab-header");
+        const cost = heading.getByText(paid, { exact: true });
+        await expect(cost).toBeVisible();
+        await expectWholeRowWords(heading.locator("[data-launch-account]"));
+        await expectWholeRowWords(cost);
+        await cost.scrollIntoViewIfNeeded();
+        await shot(page, {
+          path: info.outputPath("ade-906-ru-390-paid-start-tab.png"),
+          animations: "disabled",
+        });
+      }
     },
   );
 }

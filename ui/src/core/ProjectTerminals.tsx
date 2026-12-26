@@ -1015,6 +1015,7 @@ export function createProjectTerminals(
         (each) => each.key === key || each.id === key,
       );
       return {
+        client: role?.client,
         model: role?.model ?? null,
         effort: role?.effort ?? null,
         local: role?.local,

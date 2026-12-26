@@ -1654,13 +1654,15 @@ export function RoleTabHeader(props: {
   };
   const startHint = () =>
     props.startRefused || startProgress() ? undefined : startAccount();
-  const startCost = () =>
-    startHint()
-      ? launchCostHint(
-          launchPreviews[startSession()].preview(),
-          props.controls.accounts()?.list(),
-        )
-      : undefined;
+  const startCost = () => {
+    if (!startHint()) return undefined;
+    const role = props.controls.savedModel(agent().role_id);
+    return launchCostHint(
+      launchPreviews[startSession()].preview(),
+      { client: role.client ?? agent().client, model: role.model },
+      props.controls.accounts()?.list(),
+    );
+  };
   const startAccountId = createUniqueId();
   const startCostId = createUniqueId();
   const startAction = () => (
