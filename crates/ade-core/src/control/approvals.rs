@@ -677,7 +677,7 @@ impl Approvals {
                     });
                     refused = true;
                     // Any other failure is this letter's own, and shuts out none behind it.
-                    if error.busy() && !stopping {
+                    if error.busy() {
                         break;
                     }
                     continue;
