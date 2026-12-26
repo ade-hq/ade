@@ -1,0 +1,710 @@
+diff --git a/ui/src/core/ProjectControl.tsx b/ui/src/core/ProjectControl.tsx
+index 323f62f16..4ccfa8209 100644
+--- a/ui/src/core/ProjectControl.tsx
++++ b/ui/src/core/ProjectControl.tsx
+@@ -295,7 +295,6 @@ export function ProjectMode(props: {
+             describedBy={hintId}
+             value={mode()}
+             disabled={busy()}
+-            saving={busy()}
+             options={(["single", "team"] as const).map((value) => ({
+               value,
+               label: text.mode[value],
+diff --git a/ui/src/core/RoleControl.tsx b/ui/src/core/RoleControl.tsx
+index cf949ab18..da4668d2e 100644
+--- a/ui/src/core/RoleControl.tsx
++++ b/ui/src/core/RoleControl.tsx
+@@ -71,7 +71,6 @@ export function WorktreeSandboxField(props: {
+         anchored={props.anchored}
+         value={props.value}
+         busy={props.busy}
+-        saving={props.busy}
+         describedBy={hint() ? `${id}-hint` : undefined}
+         options={[
+           { value: "off", label: words.off },
+@@ -121,7 +120,6 @@ export function AnswerLanguageField(props: {
+         anchored={props.anchored}
+         value={props.value ?? "client"}
+         busy={props.busy}
+-        saving={props.busy}
+         describedBy={hint() ? `${id}-note` : undefined}
+         options={[
+           { value: "client", label: languageName(null) },
+@@ -182,7 +180,6 @@ export function RoleClientField(props: {
+         anchored
+         value={props.chosen ? "own" : "plan"}
+         busy={props.busy}
+-        saving={props.busy}
+         describedBy={line() ? `${id}-stays` : undefined}
+         options={[
+           { value: "plan", label: words.clientByPlan },
+@@ -290,7 +287,6 @@ export function PermissionField(props: {
+         anchored={props.anchored}
+         value={props.value}
+         busy={props.busy}
+-        saving={props.busy}
+         describedBy={
+           [
+             ...(warned() ? [warningId()] : []),
+diff --git a/ui/src/core/RoleTabHeader.tsx b/ui/src/core/RoleTabHeader.tsx
+index 45c077283..efaaa65e0 100644
+--- a/ui/src/core/RoleTabHeader.tsx
++++ b/ui/src/core/RoleTabHeader.tsx
+@@ -479,9 +479,6 @@ export function RoleTabHeader(props: {
+   const optionsOpen = () => panel() !== undefined;
+   const replacing = () => panel() === "replace";
+   const moving = () => panel() === "move";
+-  /** A panel of one switch, which saves at once and stands over the page like the large form. */
+-  const oneSwitch = () =>
+-    ["sandbox", "language", "permission", "client"].includes(panel() ?? "");
+   const optionsTitle = () => {
+     switch (panel()) {
+       case "replace":
+@@ -1375,23 +1372,9 @@ export function RoleTabHeader(props: {
+   };
+   const pressedForm = () =>
+     replacing() && props.controls.pressedForm() === agent().role_id;
+-  createEffect(
+-    () => (replacing() || oneSwitch() ? panel() : undefined),
+-    (open) =>
+-      open ? () => props.controls.setPressedForm(undefined) : undefined,
+-  );
+-  /** ADE-918: the refusal of a switch stands under it: the open panel would cover it on the page. */
+-  const switchRefusal = () =>
+-    oneSwitch() && props.controls.pressedForm() === agent().role_id
+-      ? props.controls.operationError()
+-      : null;
+-  const switchAnswer = createAnswerView(switchRefusal, () =>
+-    props.controls.action.running(),
++  createEffect(replacing, (open) =>
++    open ? () => props.controls.setPressedForm(undefined) : undefined,
+   );
+-  const pressSwitch = (save: () => void) => {
+-    props.controls.setPressedForm(agent().role_id);
+-    save();
+-  };
+   const replace = (request: HandoverSubmit) => {
+     const sandbox = replacementSandbox();
+     if (replaceSandboxBlock()) return;
+@@ -1510,11 +1493,7 @@ export function RoleTabHeader(props: {
+     },
+   );
+   placeUnder(
+-    () => {
+-      // Read here so that the panel is placed again: the refusal makes it taller.
+-      switchRefusal();
+-      return optionsOpen();
+-    },
++    optionsOpen,
+     // A form that comes back with the header has no button that opened it.
+     () => optionsAnchor ?? menuButton,
+     () => optionsPanel,
+@@ -2692,9 +2671,7 @@ export function RoleTabHeader(props: {
+                 busy={props.controls.busy()}
+                 capability={props.controls.worktreeSandbox()}
+                 change={(mode) =>
+-                  pressSwitch(() =>
+-                    props.controls.setSandbox(agent().role_id, mode),
+-                  )
++                  props.controls.setSandbox(agent().role_id, mode)
+                 }
+               />
+             </Match>
+@@ -2706,11 +2683,9 @@ export function RoleTabHeader(props: {
+                 busy={props.controls.busy()}
+                 note={languageNote()}
+                 change={(language) =>
+-                  pressSwitch(() =>
+-                    props.controls.setProfile(agent().role_id, {
+-                      answer_language: language,
+-                    }),
+-                  )
++                  props.controls.setProfile(agent().role_id, {
++                    answer_language: language,
++                  })
+                 }
+               />
+             </Match>
+@@ -2724,9 +2699,7 @@ export function RoleTabHeader(props: {
+                 folderTrustOff={props.controls.folderTrustOff()}
+                 clientPrompts={clientPrompts()}
+                 change={(permission) =>
+-                  pressSwitch(() =>
+-                    props.controls.setProfile(agent().role_id, { permission }),
+-                  )
++                  props.controls.setProfile(agent().role_id, { permission })
+                 }
+               />
+             </Match>
+@@ -2737,11 +2710,9 @@ export function RoleTabHeader(props: {
+                 planAtLimit={accountPlan.atLimit()}
+                 busy={props.controls.busy()}
+                 change={(chosen) =>
+-                  pressSwitch(() =>
+-                    props.controls.setProfile(agent().role_id, {
+-                      client_chosen: chosen,
+-                    }),
+-                  )
++                  props.controls.setProfile(agent().role_id, {
++                    client_chosen: chosen,
++                  })
+                 }
+               />
+             </Match>
+@@ -2955,16 +2926,6 @@ export function RoleTabHeader(props: {
+               </form>
+             </Match>
+           </Switch>
+-          <Show when={switchRefusal()}>
+-            {(error) => (
+-              <StartError
+-                controls={props.controls}
+-                error={error()}
+-                texts={moveErrorText}
+-                place={switchAnswer.place}
+-              />
+-            )}
+-          </Show>
+           {confirmation()}
+         </div>
+       </Show>
+diff --git a/ui/src/core/WorktreeCleanup.tsx b/ui/src/core/WorktreeCleanup.tsx
+index c2173aca4..60863407f 100644
+--- a/ui/src/core/WorktreeCleanup.tsx
++++ b/ui/src/core/WorktreeCleanup.tsx
+@@ -15,7 +15,6 @@ import { CoreError, type CoreClient } from "../ipc/client";
+ import type { Worktrees_CleanupLogEntry } from "../ipc/wire.generated";
+ import { createChangeEffect } from "../on-change";
+ import { ChevronDown } from "../shell/icons";
+-import { Saving } from "../shell/Saving";
+ import { language, strings } from "../strings";
+ import { terminalName } from "../terminal/agents";
+ import { formatDecimalSize } from "../usage/local-model-size";
+@@ -65,8 +64,6 @@ export function WorktreePin(props: { core: CoreActions; worktree: Worktree }) {
+   const action = createAction(props.core);
+   const answer = createAnswerView(action.error, action.running);
+   const offered = createOffer(props.core);
+-  // Drawn while it is saved: Solid writes `checked` anew when another attribute of the box changes.
+-  const [chosen, setChosen] = createSignal<boolean>();
+   let sending = false;
+   const pin = async (input: HTMLInputElement) => {
+     const pinned = input.checked;
+@@ -74,7 +71,6 @@ export function WorktreePin(props: { core: CoreActions; worktree: Worktree }) {
+     let done = false;
+     if (client && !sending) {
+       sending = true;
+-      setChosen(pinned);
+       done = await action.run(
+         () =>
+           client.request("worktree.pin", {
+@@ -83,7 +79,6 @@ export function WorktreePin(props: { core: CoreActions; worktree: Worktree }) {
+           }),
+         "shown",
+       );
+-      setChosen(undefined);
+       sending = false;
+     }
+     // The core's own event changes the row; a refusal leaves it as it was.
+@@ -95,17 +90,12 @@ export function WorktreePin(props: { core: CoreActions; worktree: Worktree }) {
+         <label>
+           <input
+             type="checkbox"
+-            checked={chosen() ?? props.worktree.pinned === true}
++            checked={props.worktree.pinned === true}
+             disabled={!live(props.core)}
+-            aria-disabled={action.running() ? "true" : undefined}
+-            onClick={(event) => {
+-              if (action.running()) event.preventDefault();
+-            }}
+             onChange={(event) => void pin(event.currentTarget)}
+           />
+           <span>{text.pin}</span>
+         </label>
+-        <Saving now={action.running()} />
+         <Show when={props.worktree.pinned}>
+           <span class="badge">{text.pinned}</span>
+         </Show>
+diff --git a/ui/src/core/core.css b/ui/src/core/core.css
+index d04ba1ab6..1302cdfe3 100644
+--- a/ui/src/core/core.css
++++ b/ui/src/core/core.css
+@@ -1421,11 +1421,6 @@
+   box-shadow: var(--shadow-menu);
+ }
+ 
+-/* Why the switch above it was not saved. */
+-.role-options-popover > .core-error {
+-  margin-block-start: var(--space-2);
+-}
+-
+ .role-options-popover[data-wide] {
+   inline-size: min(52rem, calc(100vw - 1rem));
+ }
+diff --git a/ui/src/core/errors.ts b/ui/src/core/errors.ts
+index a9ac29321..64d3989fe 100644
+--- a/ui/src/core/errors.ts
++++ b/ui/src/core/errors.ts
+@@ -237,12 +237,6 @@ export function coreDetail(
+     .join(" · ");
+ }
+ 
+-/** An answer to an agent whose stop did not end in time: the agent has not got it. */
+-export const isStillStopping = (
+-  code: string,
+-  details: Record<string, unknown>,
+-): boolean => code === "timeout" && details.what === "stop";
+-
+ /** A screen's own line for a code, before the general ones. */
+ export type ErrorTexts = (
+   code: string,
+@@ -259,14 +253,6 @@ export function describeError(
+   const own = (code: string, of: Record<string, unknown>) =>
+     texts?.(code, of) ??
+     reasonText(code, of) ??
+-    // A core that has not opened its store says `locked` too, and there a press does not help.
+-    (code === "store_unavailable" &&
+-    of.state === "locked" &&
+-    error instanceof CoreError &&
+-    error.payload.retryable
+-      ? text.storeHeld
+-      : undefined) ??
+-    (isStillStopping(code, of) ? text.answerUnheard : undefined) ??
+     (code === "unsupported" &&
+     of.what === "managed_dialogue" &&
+     of.reason === undefined
+diff --git a/ui/src/core/held-store.test.ts b/ui/src/core/held-store.test.ts
+deleted file mode 100644
+index 2563ae13e..000000000
+--- a/ui/src/core/held-store.test.ts
++++ /dev/null
+@@ -1,86 +0,0 @@
+-// ADE-918: what the person reads after the core has tried a press again beside a database that
+-// another program holds, and gave it up.
+-import { afterEach, expect, test, vi } from "vitest";
+-
+-import type { CoreError } from "../ipc/client";
+-
+-async function told(
+-  language: "ru" | "en",
+-  payload: Omit<CoreError["payload"], "admitted">,
+-) {
+-  vi.resetModules();
+-  vi.stubGlobal("localStorage", {
+-    getItem: (key: string) => (key === "ade.ui.language.v1" ? language : null),
+-    setItem: () => undefined,
+-    removeItem: () => undefined,
+-  });
+-  const [errors, client] = await Promise.all([
+-    import("./errors"),
+-    import("../ipc/client"),
+-  ]);
+-  return errors.describeError(
+-    new client.CoreError({ ...payload, admitted: false }),
+-  );
+-}
+-
+-const said = (language: "ru" | "en", state: string, retryable = true) =>
+-  told(language, {
+-    code: "store_unavailable",
+-    message: "Another program holds the store",
+-    retryable,
+-    details: { state },
+-  });
+-
+-afterEach(() => vi.unstubAllGlobals());
+-
+-test.each([
+-  [
+-    "ru",
+-    "База данных adehq сейчас занята. Ничего не изменилось. Нажмите ещё раз.",
+-  ],
+-  [
+-    "en",
+-    "The adehq database is busy right now. Nothing has changed. Press again.",
+-  ],
+-] as const)(
+-  "a press that a held database refused, %s",
+-  async (language, words) => {
+-    const { text, detail } = await said(language, "locked");
+-    expect(text).toBe(words);
+-    // The words name the cause, so the core's own message is not repeated under them.
+-    expect(detail).not.toContain("Another program");
+-  },
+-);
+-
+-test.each([
+-  [
+-    "ru",
+-    "Агент ещё останавливается и не получил ваш ответ. Нажмите ещё раз позже.",
+-  ],
+-  [
+-    "en",
+-    "The agent is still being stopped, so it did not get your answer. Press again later.",
+-  ],
+-] as const)(
+-  "an answer behind a stop that has not ended, %s",
+-  async (language, words) => {
+-    const { text } = await told(language, {
+-      code: "timeout",
+-      message: "The agent is still being stopped",
+-      retryable: true,
+-      details: { what: "stop", after_ms: 15_000 },
+-    });
+-    expect(text).toBe(words);
+-  },
+-);
+-
+-test("a core without its database does not ask for another press", async () => {
+-  // Another cause, and a core that waits for a held database before it opens it.
+-  for (const [state, retryable] of [
+-    ["unavailable", true],
+-    ["locked", false],
+-  ] as const) {
+-    const { text } = await said("en", state, retryable);
+-    expect(text).toBe("The core store is unavailable");
+-  }
+-});
+diff --git a/ui/src/core/worktree-cleanup.css b/ui/src/core/worktree-cleanup.css
+index 300492ea1..a6c4fe8f7 100644
+--- a/ui/src/core/worktree-cleanup.css
++++ b/ui/src/core/worktree-cleanup.css
+@@ -119,7 +119,6 @@ label.wt-cleanup-name,
+ }
+ 
+ .wt-pin {
+-  position: relative;
+   grid-column: 1 / -1;
+   display: flex;
+   flex-wrap: wrap;
+@@ -127,20 +126,6 @@ label.wt-cleanup-name,
+   gap: 0 var(--space-3);
+ }
+ 
+-/* On the line of the checkbox, also where the badge stands under it. */
+-.wt-pin > .saving-mark {
+-  inset-block-start: calc(var(--touch-target) / 2);
+-}
+-
+-/* On a phone the line would lie over the badge, which says what was saved before. */
+-.wt-pin:has(> .saving-mark) > .badge {
+-  visibility: hidden;
+-}
+-
+-.wt-pin > label:has(> [aria-disabled="true"]) {
+-  opacity: 0.6;
+-}
+-
+ .wt-pin > label {
+   display: flex;
+   align-items: center;
+diff --git a/ui/src/i18n/en.ts b/ui/src/i18n/en.ts
+index 64434e6ea..079da8171 100644
+--- a/ui/src/i18n/en.ts
++++ b/ui/src/i18n/en.ts
+@@ -1121,14 +1121,6 @@ export const en = {
+     },
+     /** The refusal of a restart after a limit whose wait is over (ADE-484). */
+     waitOver: "The agent is no longer waiting, no restart is needed.",
+-    /** Another program holds the store, and the core has given the press up (core-ipc.md 2.9). */
+-    storeHeld:
+-      "The adehq database is busy right now. Nothing has changed. Press again.",
+-    /** An answer to an agent whose stop has not ended in time (core-ipc.md 2.9). */
+-    answerUnheard:
+-      "The agent is still being stopped, so it did not get your answer. Press again later.",
+-    /** A switch while the core saves what was just chosen. */
+-    saving: "Saving…",
+     unusableFix: {
+       install: "How to install the program",
+       missing: (path: string) => `There is no folder at ${path}`,
+@@ -2429,9 +2421,6 @@ export const en = {
+       others: (count: number) => `Deny also refuses other requests: ${count}`,
+       inTerminal: "Answer this question in the terminal.",
+       silent: "OpenCode did not answer. Try again.",
+-      /** Its stop has not ended in time, and the question ends with this run (core-ipc.md 2.9). */
+-      stopping:
+-        "The agent is being stopped and did not get your answer. Answer when it runs again.",
+       sent: "Answer sent",
+       late: "This question is already answered",
+       /** The client can go on showing one of several closed requests. */
+diff --git a/ui/src/i18n/ru.ts b/ui/src/i18n/ru.ts
+index 978f85836..131fac535 100644
+--- a/ui/src/i18n/ru.ts
++++ b/ui/src/i18n/ru.ts
+@@ -1128,14 +1128,6 @@ export const ru: typeof en = {
+     },
+     /** The refusal of a restart after a limit whose wait is over (ADE-484). */
+     waitOver: "Агент уже не ждёт, перезапуск не нужен.",
+-    /** Другая программа держит базу, и ядро больше не повторяет нажатие (core-ipc.md 2.9). */
+-    storeHeld:
+-      "База данных adehq сейчас занята. Ничего не изменилось. Нажмите ещё раз.",
+-    /** Ответ агенту, остановка которого не закончилась вовремя (core-ipc.md 2.9). */
+-    answerUnheard:
+-      "Агент ещё останавливается и не получил ваш ответ. Нажмите ещё раз позже.",
+-    /** Переключатель, пока ядро сохраняет выбранное. */
+-    saving: "Сохраняем…",
+     unusableFix: {
+       install: "Как установить программу",
+       missing: (path: string) => `Папки нет по пути ${path}`,
+@@ -2423,9 +2415,6 @@ export const ru: typeof en = {
+       others: (count: number) => `Отказ закроет и другие запросы: ${count}`,
+       inTerminal: "Ответьте на этот вопрос в терминале.",
+       silent: "OpenCode не ответил. Попробуйте ещё раз.",
+-      /** Остановка не закончилась вовремя, а вопрос кончается вместе с этим запуском (core-ipc.md 2.9). */
+-      stopping:
+-        "Агент останавливается и ваш ответ не получил. Ответьте, когда он снова запустится.",
+       sent: "Ответ отправлен",
+       late: "На этот вопрос уже ответили",
+       /** The client can go on showing one of several closed requests. */
+diff --git a/ui/src/overview/MergePolicy.tsx b/ui/src/overview/MergePolicy.tsx
+index cfb7264eb..ba46ea7d4 100644
+--- a/ui/src/overview/MergePolicy.tsx
++++ b/ui/src/overview/MergePolicy.tsx
+@@ -155,7 +155,6 @@ export function MergePolicySettings(props: {
+                   labelledBy={reviewId}
+                   value={current().independence}
+                   disabled={locked()}
+-                  saving={busy()}
+                   options={independences.map((value) => ({
+                     value,
+                     label: text.independence[value],
+@@ -177,7 +176,6 @@ export function MergePolicySettings(props: {
+                   labelledBy={roundsId}
+                   value={String(current().maxRounds)}
+                   disabled={locked()}
+-                  saving={busy()}
+                   options={[
+                     ...new Set([...roundChoices, String(current().maxRounds)]),
+                   ].map((value) => ({
+@@ -200,7 +198,6 @@ export function MergePolicySettings(props: {
+                   labelledBy={ciId}
+                   value={current().ci.mode}
+                   disabled={locked()}
+-                  saving={busy()}
+                   options={ciModes.map((value) => ({
+                     value,
+                     label: text.ci[value],
+diff --git a/ui/src/shell/Dropdown.tsx b/ui/src/shell/Dropdown.tsx
+index 48af1c4de..2dbcd3712 100644
+--- a/ui/src/shell/Dropdown.tsx
++++ b/ui/src/shell/Dropdown.tsx
+@@ -18,7 +18,6 @@ import type { JSX } from "@solidjs/web";
+ import { strings } from "../strings";
+ import { ChevronDown } from "./icons";
+ import { pointerMoved } from "./pointer-moved";
+-import { Saving } from "./Saving";
+ import "./dropdown.css";
+ 
+ export interface DropdownOption<T extends string> {
+@@ -69,11 +68,6 @@ export function Dropdown<T extends string>(props: {
+    * the focus, which a disabled one loses together with its panel's keys.
+    */
+   busy?: boolean;
+-  /**
+-   * What was just chosen here is on its way to the core. The field shows it, and goes back to
+-   * `value` when this ends; `value` alone would look as if the choice had not been taken.
+-   */
+-  saving?: boolean;
+   describedBy?: string;
+   class?: string;
+   onOpen?: () => void;
+@@ -116,20 +110,10 @@ export function Dropdown<T extends string>(props: {
+   let typed = "";
+   let typedAt = 0;
+ 
+-  const [chosen, setChosen] = createSignal<{ value: T }>();
+-  const value = () => {
+-    const made = props.saving ? chosen() : undefined;
+-    return made ? made.value : props.value;
+-  };
+-  createEffect(
+-    () => chosen() !== undefined && !props.saving,
+-    (over) => {
+-      if (over) setChosen(undefined);
+-    },
+-  );
+-
+   const selectedIndex = createMemo(() => {
+-    const index = props.options.findIndex((option) => option.value === value());
++    const index = props.options.findIndex(
++      (option) => option.value === props.value,
++    );
+     return props.allowEmpty ? index : Math.max(0, index);
+   });
+   const active = () => {
+@@ -463,9 +447,7 @@ export function Dropdown<T extends string>(props: {
+     const option = props.options[index];
+     if (!option || option.disabled || props.busy) return;
+     close();
+-    if (option.value === props.value) return;
+-    setChosen({ value: option.value });
+-    props.onChange(option.value);
++    if (option.value !== props.value) props.onChange(option.value);
+   };
+ 
+   /** Typing a label's start moves to it, as in a native select. */
+@@ -671,7 +653,6 @@ export function Dropdown<T extends string>(props: {
+         </span>
+         <ChevronDown />
+       </button>
+-      <Saving now={!!props.saving && chosen() !== undefined} />
+       <Show when={description()}>
+         {(value) => (
+           <span id={descriptionId} hidden>
+diff --git a/ui/src/shell/Saving.tsx b/ui/src/shell/Saving.tsx
+deleted file mode 100644
+index 2ed62c7bd..000000000
+--- a/ui/src/shell/Saving.tsx
++++ /dev/null
+@@ -1,28 +0,0 @@
+-// «Сохраняем…» in a control whose choice is on its way to the core. It appears after a second,
+-// since most saves are over by then, and takes no room of its own, so nothing moves.
+-import { Show, createEffect, createSignal } from "solid-js";
+-import { strings } from "../strings";
+-import "./saving.css";
+-
+-const SLOW_MS = 1_000;
+-
+-/** The control stands in the nearest positioned box. */
+-export function Saving(props: { now: boolean }) {
+-  const [slow, setSlow] = createSignal(false);
+-  createEffect(
+-    () => props.now,
+-    (now) => {
+-      setSlow(false);
+-      if (!now) return;
+-      const timer = setTimeout(() => setSlow(true), SLOW_MS);
+-      return () => clearTimeout(timer);
+-    },
+-  );
+-  return (
+-    <Show when={props.now && slow()}>
+-      <span class="saving-mark" role="status">
+-        {strings.core.saving}
+-      </span>
+-    </Show>
+-  );
+-}
+diff --git a/ui/src/shell/dropdown.css b/ui/src/shell/dropdown.css
+index 4c914e0db..8c72fc97b 100644
+--- a/ui/src/shell/dropdown.css
++++ b/ui/src/shell/dropdown.css
+@@ -51,15 +51,6 @@
+   border-color: color-mix(in srgb, var(--accent) 65%, var(--border));
+ }
+ 
+-/* Inside the field, before the arrow. A long value gives way to it, and the field keeps its width. */
+-.dropdown > .saving-mark {
+-  inset-inline-end: calc(2 * var(--space-2) + 1.125rem + 1px);
+-}
+-
+-.dropdown:has(> .saving-mark) .dropdown-value {
+-  margin-inline-end: 5.5rem;
+-}
+-
+ .dropdown-value {
+   flex: 0 1 auto;
+   min-inline-size: 0;
+diff --git a/ui/src/shell/saving.css b/ui/src/shell/saving.css
+deleted file mode 100644
+index 31ccda44d..000000000
+--- a/ui/src/shell/saving.css
++++ /dev/null
+@@ -1,13 +0,0 @@
+-/* Saving.tsx: on the middle line of its control, at the end, and out of the flow, so nothing moves. */
+-.saving-mark {
+-  position: absolute;
+-  z-index: 1;
+-  inset-block-start: 50%;
+-  inset-inline-end: 0;
+-  color: var(--text-muted);
+-  font-size: var(--text-xs);
+-  line-height: 1rem;
+-  white-space: nowrap;
+-  pointer-events: none;
+-  translate: 0 -50%;
+-}
+diff --git a/ui/src/terminal/AnswerStrip.tsx b/ui/src/terminal/AnswerStrip.tsx
+index 67fd5b9a7..290cf92c3 100644
+--- a/ui/src/terminal/AnswerStrip.tsx
++++ b/ui/src/terminal/AnswerStrip.tsx
+@@ -12,7 +12,6 @@ import {
+   onSettled,
+ } from "solid-js";
+ import { revealQuietly } from "../actions/arrival";
+-import { isStillStopping } from "../core/errors";
+ import { notConnected } from "../data/start-reason";
+ import { CoreError, type CoreClient } from "../ipc/client";
+ import type {
+@@ -43,17 +42,6 @@ const isAnswered = (error: unknown) =>
+   error.code === "conflict" &&
+   error.payload.details.reason === "question_answered";
+ 
+-/** Why an answer did not reach the agent, as the card says it. */
+-type Unsent = "silent" | "stopping";
+-const unsent = (error: unknown): Unsent =>
+-  error instanceof CoreError &&
+-  isStillStopping(error.code, error.payload.details)
+-    ? "stopping"
+-    : "silent";
+-
+-const noteText = (note: "openFirst" | Unsent) =>
+-  note === "openFirst" ? words.openFirst : text[note];
+-
+ function heading({ kind, tool = "" }: Common_AgentQuestion): string {
+   if (kind === "question") return words.asksQuestion;
+   return Object.hasOwn(text.asks, tool)
+@@ -75,11 +63,11 @@ function QuestionCard(props: {
+   id: string;
+   question: Common_AgentQuestion;
+   taps: Taps;
+-  /** Sends the answer, and says why it did not reach the agent. */
++  /** Sends the answer; `silent` when nothing came back, so it can be repeated. */
+   onAnswer: (
+     question: Common_AgentQuestion,
+     choice: string,
+-  ) => Promise<Unsent | undefined>;
++  ) => Promise<"silent" | undefined>;
+ }) {
+   const headingId = createUniqueId();
+   /** The text the person has opened: another one of this question is folded. */
+@@ -87,7 +75,7 @@ function QuestionCard(props: {
+   const opened = () => openedText() === props.question.text;
+   const [cut, setCut] = createSignal(false);
+   const [sending, setSending] = createSignal(false);
+-  const [note, setNote] = createSignal<"openFirst" | Unsent>();
++  const [note, setNote] = createSignal<"openFirst" | "silent">();
+   let card!: HTMLDivElement;
+   let asked!: HTMLPreElement;
+   /** As in the dialogue: Deny, then Allow. */
+@@ -189,7 +177,11 @@ function QuestionCard(props: {
+         </div>
+       </Show>
+       <Show when={note()}>
+-        {(kind) => <p role="alert">{noteText(kind())}</p>}
++        {(kind) => (
++          <p role="alert">
++            {kind() === "silent" ? text.silent : words.openFirst}
++          </p>
++        )}
+       </Show>
+     </div>
+   );
+@@ -269,7 +261,7 @@ export function AnswerStrip(props: {
+   async function answer(
+     asked: Common_AgentQuestion,
+     choice: string,
+-  ): Promise<Unsent | undefined> {
++  ): Promise<"silent" | undefined> {
+     const { client, terminalId: terminal_id } = props;
+     const close = () =>
+       setQuestion((now) => (now?.id === asked.id ? null : now));
+@@ -280,8 +272,7 @@ export function AnswerStrip(props: {
+         choice,
+       });
+     } catch (error) {
+-      if (!isAnswered(error))
+-        return notConnected(error) ? undefined : unsent(error);
++      if (!isAnswered(error)) return notConnected(error) ? undefined : "silent";
+       if (!shownNow) return undefined;
+       tell("late");
+       close();

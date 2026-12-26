@@ -1,0 +1,52 @@
+name: ADE-918 the box that keeps a folder
+on:
+  push:
+    branches: [DXVSI/probe-ade-918-pin]
+permissions:
+  contents: read
+jobs:
+  pin:
+    name: The box on three pages in WebKit
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - name: The types of the page
+        run: bun run types
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: The box with the change, before it and on the base of the card
+        run: |
+          mkdir -p out
+          for tree in with before base; do
+            [[ $tree == with ]] || git apply ".github/probe-918/$tree.patch"
+            bun run build > /dev/null
+            code=0
+            bun run e2e:browser --project=webkit --workers=1 --retries=0 --grep "probe pin" ui/e2e/worktree-cleanup.spec.ts > out.txt 2>&1 || code=$?
+            cat out.txt
+            grep -q "Running 2 tests" out.txt || { echo "VERDICT nothing proved: not two cases"; exit 1; }
+            echo "VERDICT $tree exit $code"
+            mv artifacts/browser "out/$tree"
+            git checkout -q -- ui/src && git clean -fdq ui/src
+            if [[ $tree == with ]]; then [[ $code == 0 ]]; fi
+            if [[ $tree == before ]]; then [[ $code != 0 ]]; fi
+          done
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pin
+          path: out/
+          retention-days: 7

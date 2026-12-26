@@ -523,8 +523,11 @@ function bridge(setup: Setup) {
         const folder = judged(found.id);
         folder.reason = pinned ? "pinned" : null;
         folder.holds = pinned ? "all" : null;
-        publish("worktree.updated", { worktree: found });
-        return reply({ worktree: found });
+        setTimeout(() => {
+          publish("worktree.updated", { worktree: found });
+          reply({ worktree: found });
+        }, 2500);
+        return;
       }
       case "worktree.remove": {
         const folder = judged(args.worktree_id);
@@ -1031,6 +1034,52 @@ test.describe("The cleanup of task folders", () => {
     await button(page, say.yes).click();
     await expect(listed(page, "card-form")).toHaveCount(0);
   });
+
+  for (const width of [390, 1440])
+    test(`probe pin ${String(width)}`, async ({ page }, info) => {
+      await page.setViewportSize({ width, height: 900 });
+      await open(page, "ru");
+      const own = ownRow(page, "card-form");
+      const box = own.locator(".wt-pin input");
+      const height = async () => (await own.boundingBox())!.height;
+      for (const wanted of [true, false]) {
+        const before = await height();
+        await box.click();
+        await page.waitForTimeout(1_500);
+        const seen = await own.locator(".wt-pin").evaluate((pin) => {
+          const mark = pin.querySelector(".saving-mark");
+          const badge = pin.querySelector(".badge");
+          const a = mark?.getBoundingClientRect();
+          const b = badge?.getBoundingClientRect();
+          return {
+            checked: pin.querySelector("input")!.checked,
+            mark: Boolean(mark),
+            overlap: Boolean(
+              a &&
+              b &&
+              getComputedStyle(badge!).visibility !== "hidden" &&
+              a.left < b.right &&
+              b.left < a.right &&
+              a.top < b.bottom &&
+              b.top < a.bottom,
+            ),
+          };
+        });
+        console.log(
+          `SEEN ${String(width)} wanted ${String(wanted)} ${JSON.stringify(seen)}`,
+        );
+        await own.screenshot({
+          path: info.outputPath(
+            `ade-918-pin-${wanted ? "on" : "off"}-${String(width)}.png`,
+          ),
+        });
+        expect.soft(seen.checked).toBe(wanted);
+        expect.soft(seen.overlap).toBe(false);
+        expect.soft(await height()).toBe(before);
+        await expect(own.locator(".wt-pin .badge")).toHaveCount(wanted ? 1 : 0);
+        await expect(box).toBeChecked({ checked: wanted });
+      }
+    });
 
   test("names no check of its own before there was one", async ({ page }) => {
     await open(page, "en");

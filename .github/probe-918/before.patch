@@ -1,0 +1,57 @@
+diff --git a/ui/src/core/WorktreeCleanup.tsx b/ui/src/core/WorktreeCleanup.tsx
+index c2173aca4..906dc8bbf 100644
+--- a/ui/src/core/WorktreeCleanup.tsx
++++ b/ui/src/core/WorktreeCleanup.tsx
+@@ -65,8 +65,6 @@ export function WorktreePin(props: { core: CoreActions; worktree: Worktree }) {
+   const action = createAction(props.core);
+   const answer = createAnswerView(action.error, action.running);
+   const offered = createOffer(props.core);
+-  // Drawn while it is saved: Solid writes `checked` anew when another attribute of the box changes.
+-  const [chosen, setChosen] = createSignal<boolean>();
+   let sending = false;
+   const pin = async (input: HTMLInputElement) => {
+     const pinned = input.checked;
+@@ -74,7 +72,6 @@ export function WorktreePin(props: { core: CoreActions; worktree: Worktree }) {
+     let done = false;
+     if (client && !sending) {
+       sending = true;
+-      setChosen(pinned);
+       done = await action.run(
+         () =>
+           client.request("worktree.pin", {
+@@ -83,7 +80,6 @@ export function WorktreePin(props: { core: CoreActions; worktree: Worktree }) {
+           }),
+         "shown",
+       );
+-      setChosen(undefined);
+       sending = false;
+     }
+     // The core's own event changes the row; a refusal leaves it as it was.
+@@ -95,9 +91,10 @@ export function WorktreePin(props: { core: CoreActions; worktree: Worktree }) {
+         <label>
+           <input
+             type="checkbox"
+-            checked={chosen() ?? props.worktree.pinned === true}
++            checked={props.worktree.pinned === true}
+             disabled={!live(props.core)}
+             aria-disabled={action.running() ? "true" : undefined}
++            // What was just chosen stays shown until the core has answered.
+             onClick={(event) => {
+               if (action.running()) event.preventDefault();
+             }}
+diff --git a/ui/src/core/worktree-cleanup.css b/ui/src/core/worktree-cleanup.css
+index 300492ea1..7ca48cd9e 100644
+--- a/ui/src/core/worktree-cleanup.css
++++ b/ui/src/core/worktree-cleanup.css
+@@ -132,11 +132,6 @@ label.wt-cleanup-name,
+   inset-block-start: calc(var(--touch-target) / 2);
+ }
+ 
+-/* On a phone the line would lie over the badge, which says what was saved before. */
+-.wt-pin:has(> .saving-mark) > .badge {
+-  visibility: hidden;
+-}
+-
+ .wt-pin > label:has(> [aria-disabled="true"]) {
+   opacity: 0.6;
+ }
