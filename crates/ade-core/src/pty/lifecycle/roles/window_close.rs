@@ -7,6 +7,7 @@ use std::{
 };
 
 use crate::{
+    accounts::moves::KeptBack,
     store::{
         AccountRecord, StoreError,
         window_close::{RestoreList, RestoreRole, StopState},
@@ -547,8 +548,7 @@ pub(in crate::pty::lifecycle) fn check_resume_limit(
 /// key can have been signed in outside adehq while it was closed, and only the client knows
 /// (accounts.md 5.3). The accounts are asked beside each other, under no lock and once for each
 /// folder of work, and an account whose client gives no answer is not asked for its next folder: the
-/// core is not ready before that. An account that the core knows as paid was the person's choice
-/// before the close.
+/// core is not ready before that.
 pub(crate) fn kept_by_the_payers(
     service: &Service,
     store: &SharedStore,
@@ -596,16 +596,12 @@ pub(crate) fn kept_by_the_payers(
                             if silent {
                                 return Some(RestoreOutcome::SignInUnknown);
                             }
-                            match service.plan_pays_now(row, folder) {
-                                Err((true, _)) => {
-                                    silent = true;
-                                    Some(RestoreOutcome::SignInUnknown)
-                                }
-                                Err((false, "metered")) => Some(RestoreOutcome::PaidKey),
-                                // With nobody signed in the client says so itself, and a token is
-                                // of a plan.
-                                Ok(()) | Err(_) => None,
-                            }
+                            let kept = service.kept_from_return(row, folder)?;
+                            silent = kept == KeptBack::SignInUnknown;
+                            Some(match kept {
+                                KeptBack::PaidKey => RestoreOutcome::PaidKey,
+                                KeptBack::SignInUnknown => RestoreOutcome::SignInUnknown,
+                            })
                         });
                         answers.push((*place, answer.clone()));
                     }

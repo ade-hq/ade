@@ -1910,6 +1910,12 @@ export const en = {
         "The move was cancelled: subscription billing was no longer verified right before the start. The agent is back on the previous account.",
       moveOldLost:
         "The move failed and the session did not come back on the previous account either. Start it with Continue.",
+      moveNotReturned: {
+        paid_key: () =>
+          "The move failed and the agent was not started: the previous account is now signed in with a paid key. Work on this account can cost money.",
+        sign_in_unknown: (client: string) =>
+          `The move failed and the agent was not started: ${client} did not say who is signed in to the previous account.`,
+      },
       moveInterrupted: "The move was interrupted.",
       moveFailed:
         "The move failed and the agent is stopped. Start it with Continue.",
