@@ -513,8 +513,10 @@ impl Approvals {
         principal: &Principal,
         args: &ApprovalDecideArgs,
     ) -> Result<ApprovalDecideResult> {
+        crate::press_log::stamp("asks for the store");
         let store = service.store_handle().ok_or_else(internal)?;
         let mut store = store.lock().expect("store poisoned");
+        crate::press_log::stamp("has the store");
         let _pass = service
             .lan
             .fence
@@ -554,7 +556,9 @@ impl Approvals {
         // Read before the letter is written: an open wait takes it at once.
         let letter = told.map(|role| service.pty.letter_reader(service, &store, &role));
         // The window says its sentence only of a letter that stands.
+        crate::press_log::stamp("its letter");
         let answered = self.post(service, &store, false);
+        crate::press_log::stamp("decided");
         Ok(ApprovalDecideResult {
             letter: letter.filter(|_| answered.contains(&card.id)),
             approval: card,

@@ -1048,6 +1048,7 @@ pub(crate) async fn connection(
             let principal = worker_principal.clone();
             let binding = worker_binding.clone();
             if tokio::task::spawn_blocking(move || {
+                crate::press_log::stamp("thread");
                 service.dispatch(id, &principal, &binding, message)
             })
             .await
@@ -1163,6 +1164,9 @@ pub(crate) async fn connection(
                 }
             }
             Some("req") => {
+                if message.get("op").and_then(Value::as_str) == Some(crate::press_log::PRESS) {
+                    crate::press_log::stamp("arrived");
+                }
                 let mut call = match service.decode_call(message, features, sandbox) {
                     Ok(call) => call,
                     Err(fault) => {

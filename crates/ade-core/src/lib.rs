@@ -22,6 +22,7 @@ pub mod pick;
 pub mod project_run;
 pub mod projects;
 pub mod pty;
+mod press_log;
 mod remote;
 pub mod runtime_packages;
 mod search;

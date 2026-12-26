@@ -564,8 +564,12 @@ async fn a_held_store_is_tried_with_one_letter_and_at_the_stop_with_all() {
     cut_off(&team.core, second).await;
     cut_off(&team.core, first).await;
     let held = holds(&team.core);
+    let shared = team.core.service().store_handle().unwrap();
+    let waits = shared.lock().unwrap().note_waits();
     team.decides(&one, "approve").await;
     team.decides(&two, "approve").await;
+    say("old case, first", 0, &waits);
+    say("old case, second", 1, &waits);
     let service = team.core.service();
     {
         let shared = service.store_handle().unwrap();
@@ -678,44 +682,74 @@ impl Team {
     }
 }
 
-/// Probe: every wait of the core's connection between a press and its answer, by its holder.
-fn say(case: &str, pressed: Instant, waits: &crate::store::NotedWaits) {
-    let answered = Instant::now();
-    let took = answered.duration_since(pressed).as_millis();
-    let mut line = format!("\nPROBE {case} press {took} ms");
-    let mut covered = Duration::ZERO;
-    for (from, to, asked, by) in waits.lock().unwrap().iter() {
-        if *to <= pressed || *from >= answered {
+/// Probe: the press of this number, step by step, and every wait of the core's connection beside it.
+fn say(case: &str, press: usize, waits: &crate::store::NotedWaits) {
+    let steps = crate::press_log::steps();
+    let nth = |name: &str| {
+        let mut seen = (0..steps.len()).filter(|at| steps[*at].1 == name);
+        seen.nth(press).unwrap()
+    };
+    let (sent, read) = (nth("sent"), nth("read"));
+    let (pressed, answered) = (steps[sent].0, steps[read].0);
+    let since = |at: Instant| {
+        let early = pressed.saturating_duration_since(at).as_millis();
+        i128::try_from(at.saturating_duration_since(pressed).as_millis()).unwrap()
+            - i128::try_from(early).unwrap()
+    };
+    let way: Vec<_> = steps[sent..=read]
+        .iter()
+        .map(|(at, step)| format!("{step} {}", since(*at)))
+        .collect();
+    let mut line = format!(
+        "\nPROBE {case} press {} ms: {}",
+        since(answered),
+        way.join(", ")
+    );
+    for wait in waits.lock().unwrap().iter() {
+        if wait.to <= pressed || wait.from >= answered {
             continue;
         }
-        covered += (*to).min(answered) - (*from).max(pressed);
-        let by = by.to_string();
+        let by = wait.by.to_string();
+        let has = |part: &str| by.contains(part);
+        let who = if has("Approvals::decide") || has("Approvals>::decide") {
+            "press"
+        } else if has("mail_tick") && has("approvals") {
+            "mail pass, letter"
+        } else if has("mail_tick") {
+            "mail pass"
+        } else if has("store_cursor") {
+            "tab pass, cursor"
+        } else {
+            "other"
+        };
         let mut names: Vec<&str> = Vec::new();
         for frame in by.lines().filter(|line| line.contains("ade_core::")) {
             let name = frame.rsplit("ade_core::").next().unwrap();
-            let own = !name.contains("note_waits")
-                && !name.contains("{closure")
-                && !name.contains("{{closure");
-            if own && !names.contains(&name) && names.len() < 14 {
+            let own = !name.contains("note_waits") && !name.contains("closure");
+            if own && !names.contains(&name) && names.len() < 8 {
                 names.push(name);
             }
         }
+        let sleeps: Vec<_> = wait
+            .sleeps
+            .iter()
+            .map(|(asked, real)| format!("{asked}:{}", real.as_millis()))
+            .collect();
+        let asked: u64 = wait.sleeps.iter().map(|(asked, _)| asked).sum();
+        let slept: Duration = wait.sleeps.iter().map(|(_, real)| real).sum();
         line += &format!(
-            "\nPROBE-WAIT {case} began {} ms {} the press, {} ms for {asked} asked: {}",
-            pressed
-                .max(*from)
-                .duration_since(pressed.min(*from))
-                .as_millis(),
-            if *from < pressed { "before" } else { "after" },
-            to.duration_since(*from).as_millis(),
+            "\nPROBE-WAIT {case} {who} from {} to {}: {} ms for {asked} asked, {} sleeps took {} ms, processor {} us [{}] {}",
+            since(wait.from),
+            since(wait.to),
+            wait.to.duration_since(wait.from).as_millis(),
+            wait.sleeps.len(),
+            slept.as_millis(),
+            wait.cpu.1 - wait.cpu.0,
+            sleeps.join(" "),
             names.join(" < "),
         );
     }
-    let covered = covered.as_millis();
-    line += &format!(
-        "\nPROBE-REST {case} {} ms of {took} in no wait\n",
-        took.saturating_sub(covered)
-    );
+    line.push('\n');
     std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes()).unwrap();
 }
 
@@ -772,9 +806,8 @@ async fn a_held_store_gathers_no_mail_passes_before_a_press() {
     });
     has_it.await.unwrap();
     let decided = team.decides(&two, "approve").await;
-    let freed = pass.await.unwrap();
-    let took = Instant::now().saturating_duration_since(freed);
-    say("count", freed, &waits);
+    let took = Instant::now().saturating_duration_since(pass.await.unwrap());
+    say("count", 0, &waits);
     assert!(took < PRESS_BOUND, "the press took {took:?}");
     assert!(decided.get("letter").is_none(), "{decided}");
     team.silent().await;
@@ -804,7 +837,7 @@ async fn a_press_is_answered_in_time_while_another_program_holds_the_store() {
     let pressed = Instant::now();
     let decided = team.decides(&two, "approve").await;
     let took = pressed.elapsed();
-    say("timed", pressed, &waits);
+    say("timed", 1, &waits);
     assert!(took < PRESS_BOUND, "the press took {took:?}");
     assert!(decided.get("letter").is_none(), "{decided}");
     team.silent().await;

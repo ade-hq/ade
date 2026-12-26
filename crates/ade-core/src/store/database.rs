@@ -115,32 +115,43 @@ impl Store {
             .expect("the busy timeout")
     }
 
-    /// Probe: waits as `busy_timeout` does, with SQLite's own steps, and notes each wait: when it
-    /// began and ended, the sleep it asked for, and who waited.
+    /// Probe: waits as `busy_timeout` does, with SQLite's own steps, and notes each wait.
     #[cfg(test)]
     pub(crate) fn note_waits(&mut self) -> NotedWaits {
+        use std::time::Instant;
+
         let noted = NotedWaits::default();
         let notes = noted.clone();
         self.connection
             .busy_handler(Some(move |count: i32| {
-                let mut asked = [1_u64, 2, 5, 10, 15, 20, 25, 25, 25, 50, 50]
+                let mut steps = [1_u64, 2, 5, 10, 15, 20, 25, 25, 25, 50, 50]
                     .into_iter()
                     .chain(std::iter::repeat(100));
                 let count = usize::try_from(count).unwrap();
-                let prior: u64 = asked.clone().take(count).sum();
-                let step = asked.nth(count).unwrap().min(250_u64.saturating_sub(prior));
+                let prior: u64 = steps.clone().take(count).sum();
+                let step = steps.nth(count).unwrap().min(250_u64.saturating_sub(prior));
+                let cpu = crate::press_log::cpu();
                 if count == 0 {
-                    let from = std::time::Instant::now();
-                    let by = std::backtrace::Backtrace::force_capture();
-                    notes.lock().unwrap().push((from, from, 0, by));
+                    let from = Instant::now();
+                    notes.lock().unwrap().push(NotedWait {
+                        from,
+                        to: from,
+                        sleeps: Vec::new(),
+                        cpu: (cpu, cpu),
+                        by: std::backtrace::Backtrace::force_capture(),
+                    });
                 }
+                let slept = Instant::now();
                 if step > 0 {
                     std::thread::sleep(Duration::from_millis(step));
                 }
                 let mut notes = notes.lock().unwrap();
                 let last = notes.last_mut().unwrap();
-                last.1 = std::time::Instant::now();
-                last.2 = prior + step;
+                last.to = Instant::now();
+                last.cpu.1 = crate::press_log::cpu();
+                if step > 0 {
+                    last.sleeps.push((step, slept.elapsed()));
+                }
                 step > 0
             }))
             .expect("a busy handler");
@@ -168,18 +179,19 @@ impl Store {
     }
 }
 
-/// Probe: from, to, the milliseconds asked for, and who waited.
+/// Probe: one refused write, from SQLite's first question to its last.
 #[cfg(test)]
-pub(crate) type NotedWaits = std::sync::Arc<
-    std::sync::Mutex<
-        Vec<(
-            std::time::Instant,
-            std::time::Instant,
-            u64,
-            std::backtrace::Backtrace,
-        )>,
-    >,
->;
+pub(crate) struct NotedWait {
+    pub(crate) from: std::time::Instant,
+    pub(crate) to: std::time::Instant,
+    /// Asked for in milliseconds, and how long it lasted.
+    pub(crate) sleeps: Vec<(u64, Duration)>,
+    pub(crate) cpu: (i64, i64),
+    pub(crate) by: std::backtrace::Backtrace,
+}
+
+#[cfg(test)]
+pub(crate) type NotedWaits = std::sync::Arc<std::sync::Mutex<Vec<NotedWait>>>;
 
 fn open(
     paths: &dyn Paths,
