@@ -205,6 +205,7 @@ function WorktreeRow(
   const panelId = createUniqueId();
   const title = () =>
     folderTitle(props.worktree, tasksOf(props.people, props.worktree.id));
+  const cleans = createOffer(props.core);
   const kept = () => props.cleanup.row(props.worktree.id);
   const why = () => {
     const row = kept();
@@ -274,6 +275,9 @@ function WorktreeRow(
       data-location={props.worktree.location}
       data-path={props.worktree.path}
       data-worktree={props.worktree.id}
+      // Only a link that leads to this folder gives the row itself the focus
+      // (ProjectPage): then the path and who was here are what it came for.
+      onFocus={() => setOpen(true)}
     >
       <button
         type="button"
@@ -315,11 +319,18 @@ function WorktreeRow(
               </span>
             </Show>
           </span>
-          <span class="wt-row-why" title={why().join(" ")}>
-            {why()[0] ?? "\u00a0"}
-          </span>
+          {/* Its place is kept until the core has judged the folder. */}
+          <Show when={cleans() && props.worktree.location !== "main"}>
+            <span class="wt-row-why" title={why().join(" ")}>
+              {why().join(" ") || "\u00a0"}
+            </span>
+          </Show>
         </span>
-        <span class="wt-row-branch" title={props.worktree.branch ?? undefined}>
+        <span
+          class="wt-row-branch"
+          title={props.worktree.branch ?? undefined}
+          data-named={title().words === props.worktree.branch ? "" : undefined}
+        >
           <Show
             when={props.worktree.branch}
             fallback={
@@ -338,7 +349,16 @@ function WorktreeRow(
         <span class="wt-path" translate="no">
           {props.worktree.path}
         </span>
-        <For each={why()}>{(line) => <p class="wt-panel-why">{line}</p>}</For>
+        <Show when={props.worktree.branch}>
+          {(branch) => (
+            <div class="wt-line wt-panel-branch">
+              <span class="wt-label">{table.columns.branch}</span>
+              <span class="wt-text" translate="no">
+                {branch()}
+              </span>
+            </div>
+          )}
+        </Show>
         <Show when={kept()}>
           {(row) => (
             <FinishRemoval
