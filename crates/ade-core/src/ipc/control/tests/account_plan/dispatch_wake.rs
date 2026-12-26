@@ -302,9 +302,7 @@ async fn idle_dispatch_spawn_failure_returns_the_task_and_tells_its_dispatcher()
     wait("the next generation failed to start", || {
         let store = shared.lock().unwrap();
         let failed = store.generation(terminal, 3).unwrap()?;
-        if failed.ended_at.is_none() {
-            return None;
-        }
+        failed.ended_at?;
         let stopped = store.generation(terminal, 2).unwrap().unwrap();
         assert_eq!(stopped.state, crate::store::GenerationState::Ended);
         assert_eq!(stopped.end_reason, Some(crate::store::EndReason::Closed));

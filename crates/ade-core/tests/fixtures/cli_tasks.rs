@@ -2690,8 +2690,7 @@ fn an_idle_dispatch_reports_the_queue_before_the_worker_can_return() {
     let queued = tab_json(&root, "pm", &request, 0);
     let operation = &queued["queued_dispatch"]["op_id"];
     assert_eq!(
-        queued["queued_dispatch"]["state"],
-        "queued",
+        queued["queued_dispatch"]["state"], "queued",
         "idle dispatch must return a pending operation: {queued}"
     );
     assert!(operation.is_string(), "{queued}");
