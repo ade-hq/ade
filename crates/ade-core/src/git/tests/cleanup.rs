@@ -1,6 +1,7 @@
 //! Which task folders may go (core-ipc.md 4.4.9), judged on real repositories.
 
 use std::process::{Child, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub(super) use ade_platform::fixture_fs::left_out;
 use rusqlite::{Connection, params, types::Value as Sql};
