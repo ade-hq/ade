@@ -1,0 +1,78 @@
+name: probe ADE-881 rules
+on:
+  push:
+    branches: ["DXVSI/probe-ade-881-red5"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  rules:
+    name: The new code without one rule
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 27
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/ci/tests-in-memory.sh
+      - name: The page, one rule out at a time, each must be red
+        run: |
+          file=ui/src/core/launch-account.ts
+          without() {
+            echo "=== without: $1"
+            sed -i "$2" "$file"
+            if git diff --exit-code -- "$file"; then echo "nothing was taken out"; exit 1; fi
+            if node node_modules/vitest/vitest.mjs run --config ui/vite.config.ts \
+              ui/src/core/launch-account.test.ts -t "$3"; then echo "STAYS GREEN: $3"; exit 1; fi
+            git checkout -- "$file"
+          }
+          without "the name of the model" 's/if (typeof model !== "string") return/if (typeof model !== "number") return/' "the used-up week of one model is said with its name"
+          without "the question whether others can start" 's/return own.other_models === true ?/return own.other_models !== null ?/' "other models are promised only where nothing else holds the account"
+          without "the model of the preview" '/^      \.\.\.(model ? { model } : {}),$/d' "a refusal before the press names the model that the preview names"
+      - name: The core without two rules, each has its own case, both must be red
+        if: ${{ !cancelled() }}
+        run: |
+          sed -i 's/if metered_refusal(&row).is_some() {/if false \&\& metered_refusal(\&row).is_some() {/' crates/ade-core/src/accounts/limits.rs
+          sed -i 's/if windows.is_empty() || !windows.iter().all(open) {/if windows.is_empty() || (false \&\& !windows.iter().all(open)) {/' crates/ade-core/src/accounts/gate.rs
+          git diff -- crates
+          test "$(git diff --numstat -- crates | wc -l)" = 2
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- \
+            model_window::an_answer_that_can_be_billed_ends_no_week \
+            model_window::no_other_model_is_promised_while_the_five_hours_are_used_up
+  lines:
+    name: The timeouts over the old code, with their lines
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 27
+    env:
+      RUST_BACKTRACE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: 61be22881eced83325235bf749b745a26a64be99
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/ci/tests-in-memory.sh
+      - run: >-
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --
+          model_window::an_agent_moves_to_an_account_where_only_another_model_is_used_up
+          model_window::a_recovery_goes_on_beside_the_used_up_week_of_another_model
+          model_window::the_opened_window_brings_back_the_agents_of_the_other_models
+          model_week::an_agent_waits_for_the_reset_of_its_own_model
+          model_week::a_tab_names_the_models_whose_weeks_count_for_its_agent
