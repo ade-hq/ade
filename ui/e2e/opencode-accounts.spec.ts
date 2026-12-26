@@ -288,9 +288,15 @@ for (const width of [390, 1024, 1200, 1440]) {
       .click();
     const form = page.getByRole("form", { name: "Добавить роль", exact: true });
     await expect(form).toBeVisible();
-    const client = form.getByRole("combobox", { name: "Клиент", exact: true });
+    const client = form.getByRole("combobox", {
+      name: "Программа агента",
+      exact: true,
+    });
     await client.click();
-    const choices = form.getByRole("listbox", { name: "Клиент", exact: true });
+    const choices = form.getByRole("listbox", {
+      name: "Программа агента",
+      exact: true,
+    });
     await expect(
       choices.getByRole("option", { name: "Claude", exact: true }),
     ).toBeVisible();

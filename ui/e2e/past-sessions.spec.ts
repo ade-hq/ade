@@ -548,7 +548,7 @@ for (const locale of ["ru", "en"] as const) {
           .getByRole("button", { name: /Studio/ })
           .filter({ hasText: "Скопировать" })
           .click();
-        await form.getByRole("combobox", { name: "Клиент" }).click();
+        await form.getByRole("combobox", { name: "Программа агента" }).click();
         await page.getByRole("option", { name: "Codex", exact: true }).click();
         await expect(
           form.getByText(
@@ -748,7 +748,7 @@ test(
   async ({ page }) => {
     await open(page, "terminals", "en", false, "sharedCodex");
     const form = await startForm(page);
-    await form.getByRole("combobox", { name: "Client" }).click();
+    await form.getByRole("combobox", { name: "Agent program" }).click();
     await page.getByRole("option", { name: "Codex", exact: true }).click();
     await expect(
       form.getByRole("button", { name: /Import markdown.*Home/ }),

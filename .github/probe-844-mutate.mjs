@@ -49,10 +49,13 @@ switch (process.argv[2]) {
     replace(picker, '<p role="status">{text.cut}</p>', "");
     break;
   case "remote-limit-copy":
+    replace(picker, "{remote.cut && ` · ${text.remoteCut(remote.name)}`}", "");
+    break;
+  case "touch-scroll":
     replace(
-      picker,
-      "                    {remote.cut && ` · ${text.remoteCut(remote.name)}`}",
-      "",
+      "ui/src/core/branch-picker.css",
+      "touch-action: pan-y;",
+      "touch-action: none;",
     );
     break;
   case "core": {

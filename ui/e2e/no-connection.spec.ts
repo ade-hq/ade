@@ -722,7 +722,7 @@ for (const [language, width] of [
         });
         await expect(form).toHaveCount(0);
         await toggle.click();
-        await expect(language).toHaveText("Как у клиента");
+        await expect(language).toHaveText("Как у агента");
       });
 
       test("the start form says that the chosen session is gone", async ({
@@ -837,7 +837,10 @@ for (const [language, width] of [
           .getByRole("region", { name: "Агент", exact: true });
         await header.getByRole("button", { name: "Ещё действия" }).click();
         await header
-          .getByRole("button", { name: "Заменить агента…", exact: true })
+          .getByRole("button", {
+            name: "Заменить агента, модель или аккаунт…",
+            exact: true,
+          })
           .click();
         const form = header.getByRole("form", { name: "Заменить агента" });
         const account = form.getByRole("combobox", {

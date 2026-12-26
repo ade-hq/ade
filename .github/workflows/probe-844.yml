@@ -29,6 +29,7 @@ jobs:
         run: git config --global core.autocrlf false
       - uses: &checkout actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: &node actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -49,6 +50,9 @@ jobs:
       - name: Green on the unmodified source
         run: |
           cargo test --locked -p ade-core --features test-loopback,sandbox --lib ipc::control::tests::project_branches:: -- --test-threads=1
+      - name: Validate the branch wire examples
+        if: runner.os == 'Linux'
+        run: cargo test --locked -p ade-core --features test-loopback,sandbox --test conformance core_ipc_conformance
       - name: Require red evidence
         if: always() && runner.os == 'Linux'
         env:
@@ -74,6 +78,7 @@ jobs:
     steps:
       - uses: *checkout
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: *node
         with:

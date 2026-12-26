@@ -107,7 +107,7 @@ test("a named account that the form does not offer any more stays named, with it
   // The plan was switched off: the form is on its own client again.
   expect(goneAccount(choice, listed, own)).toEqual({
     ...choice,
-    why: strings.handover.resumeReasons.client_mismatch,
+    why: strings.handover.program.clientMismatch("Codex"),
   });
   // The plan still gives the client, and this one cannot be started any more.
   expect(

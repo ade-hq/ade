@@ -15,6 +15,7 @@ red() {
     return 1
   fi
   grep -F "test $name ... FAILED" "$log" || return 1
+  grep -F 'panicked at crates/ade-core/src/ipc/control/tests/project_branches.rs:' "$log" || return 1
   echo "::endgroup::"
 }
 

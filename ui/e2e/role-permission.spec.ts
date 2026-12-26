@@ -36,15 +36,16 @@ const labels = {
     locale: "ru-RU",
     label: "Доступ к компьютеру",
     language: "Язык ответов",
-    client: "Как у клиента",
+    client: "Как у агента",
     full: "Полный доступ",
     russian: "Русский",
-    note: "Клиент будет выполнять команды и менять файлы без вопросов. Без песочницы рабочей копии ему доступны все файлы, доступные вам на этом компьютере.",
+    note: (program: string) =>
+      `${program} будет выполнять команды и менять файлы без вопросов. Без песочницы рабочей копии программе доступны все файлы, к которым у вас есть доступ на этом компьютере.`,
     codex:
       "Полный доступ в Codex отключает и его собственную песочницу: команды выполняются без ограничений и без запросов.",
     next: "Применится при следующем запуске",
     qwen: "Qwen Code будет спрашивать разрешение, пока не доверяет этой папке.",
-    clientField: "Клиент",
+    clientField: "Программа агента",
     agents: "Агенты",
     add: "Добавить роль",
     name: "Название роли",
@@ -53,7 +54,7 @@ const labels = {
     openStart: "Запустить агента",
     startClaude: "Запустить Claude Code",
     more: "Ещё действия",
-    replace: "Заменить агента…",
+    replace: "Заменить агента, модель или аккаунт…",
     replaceForm: "Заменить агента",
     submit: "Заменить",
     review: "Проверить и запустить",
@@ -63,15 +64,16 @@ const labels = {
     locale: "en-US",
     label: "Access to this computer",
     language: "Answer language",
-    client: "As the client",
+    client: "As the agent has it",
     full: "Full access",
     russian: "Russian",
-    note: "The client will run commands and edit files without asking. With the worktree sandbox off, that reaches everything this user can reach.",
+    note: (program: string) =>
+      `${program} will run commands and edit files without asking. With the worktree sandbox off, it can access every file you can access on this computer.`,
     codex:
       "Full access also removes Codex's own sandbox: commands run with no sandbox and no approvals.",
     next: "Applies on next start",
     qwen: "Qwen Code will ask for permission until it trusts this folder.",
-    clientField: "Client",
+    clientField: "Agent program",
     agents: "Agents",
     add: "Add role",
     name: "Role name",
@@ -294,8 +296,10 @@ for (const language of ["ru", "en"] as const) {
         const warning = form.locator(".role-permission-warning");
         await expect(warning).toHaveCount(0);
         await choose(field, text.full);
-        await expect(choice).toHaveAccessibleDescription(text.note);
-        await expect(warning).toHaveText(text.note);
+        await expect(choice).toHaveAccessibleDescription(
+          text.note("Claude Code"),
+        );
+        await expect(warning).toHaveText(text.note("Claude Code"));
         await expect(warning).toHaveCSS("border-inline-start-width", "3px");
         await field.scrollIntoViewIfNeeded();
         await expect(field).toBeInViewport({ ratio: 1 });
@@ -362,7 +366,7 @@ for (const language of ["ru", "en"] as const) {
         await choose(field, text.full);
         // Codex loses its own sandbox as well.
         await expect(choice).toHaveAccessibleDescription(
-          `${text.note} ${text.codex} ${text.next}`,
+          `${text.note("Codex")} ${text.codex} ${text.next}`,
         );
         expect(await sent(page, "role.set_profile")).toEqual([
           { role_id: workerRole, permission: "full" },
@@ -425,13 +429,15 @@ for (const language of ["ru", "en"] as const) {
             await expect(choice).toHaveAccessibleDescription("");
             await choose(field, text.full);
             await expect(choice).toHaveAccessibleDescription(
-              skipFolderTrust ? text.note : `${text.note} ${text.qwen}`,
+              skipFolderTrust
+                ? text.note("Qwen Code")
+                : `${text.note("Qwen Code")} ${text.qwen}`,
             );
             await field.scrollIntoViewIfNeeded();
             if (!skipFolderTrust) await frame(page, info, "qwen-start");
             for (const [name, description] of [
-              ["Claude Code", text.note],
-              ["Codex", `${text.note} ${text.codex}`],
+              ["Claude Code", text.note("Claude Code")],
+              ["Codex", `${text.note("Codex")} ${text.codex}`],
             ] as const) {
               await pick(name);
               await expect(choice).toHaveText(text.full);
@@ -478,7 +484,9 @@ for (const language of ["ru", "en"] as const) {
         });
         await expect(choice).toBeEnabled();
         await expect(choice).toHaveText(text.full);
-        await expect(choice).toHaveAccessibleDescription(text.note);
+        await expect(choice).toHaveAccessibleDescription(
+          text.note("OpenCode 2"),
+        );
         await frame(page, info, "opencode");
         await choose(field, text.client);
         await expect(choice).toHaveAccessibleDescription(text.next);
@@ -594,10 +602,10 @@ for (const language of ["ru", "en"] as const) {
               ).toHaveAccessibleDescription(
                 saved === launched
                   ? saved === "full"
-                    ? `${text.note} ${text.codex}`
+                    ? `${text.note("Codex")} ${text.codex}`
                     : ""
                   : saved === "full"
-                    ? `${text.note} ${text.codex} ${text.next}`
+                    ? `${text.note("Codex")} ${text.codex} ${text.next}`
                     : text.next,
               );
               await marks(launched);

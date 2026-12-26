@@ -22,21 +22,21 @@ afterEach(() => vi.unstubAllGlobals());
 
 const texts = {
   ru: {
-    client: "Как у клиента",
+    client: "Как у агента",
     ru: "Русский",
     en: "Английский",
     next: "Применится при следующем запуске",
     notApplied:
-      "При этом запуске язык ответов не задан. Агент отвечает так, как настроен его клиент.",
+      "При этом запуске язык ответов не задан. Агент отвечает на языке из настроек Qwen Code.",
     willBe: "Язык ответов: ",
   },
   en: {
-    client: "As the client",
+    client: "As the agent has it",
     ru: "Russian",
     en: "English",
     next: "Applies on next start",
     notApplied:
-      "This launch did not set the answer language. The agent answers as its client is set up.",
+      "This launch did not set the reply language. The agent uses the language set in Qwen Code.",
     willBe: "Answer language: ",
   },
 };

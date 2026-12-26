@@ -2,7 +2,7 @@
 set -euo pipefail
 
 restore() {
-  git restore -- ui/src/core/BranchPicker.tsx ui/src/core/branch-choice.ts
+  git restore -- ui/src/core/BranchPicker.tsx ui/src/core/branch-choice.ts ui/src/core/branch-picker.css
 }
 trap restore EXIT
 
@@ -19,6 +19,9 @@ red() {
     return 1
   fi
   grep -E "✘.*$case_name" "$log" || return 1
+  if [[ $mutation == failed-fetch-ui ]]; then
+    grep -F 'Ветка refused не загружена' "$log" || return 1
+  fi
   echo "::endgroup::"
 }
 
@@ -28,6 +31,7 @@ if [[ $PLAYWRIGHT_PROJECT = chromium ]]; then
   red local-not-found 'a deleted local target and a vanished local choice say branch not found' || status=1
   red row-limit-copy 'a branch response capped at two hundred points to search' || status=1
   red remote-limit-copy 'a partial remote answer names that remote without suggesting search' || status=1
+  red touch-scroll 'a finger scrolls the branch rows while search stays in view' || status=1
 else
   red failed-fetch-ui 'branch picker keeps the target through a refused fetch and saves the chosen remote' || status=1
 fi

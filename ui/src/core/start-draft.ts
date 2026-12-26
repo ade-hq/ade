@@ -99,6 +99,8 @@ export const createStartDraft = (saved?: Partial<StartValues>) =>
 export type StartDraft = ReturnType<typeof createStartDraft>;
 
 type RoleValues = {
+  local: boolean;
+  destination: Common_LocalDestination | undefined;
   /** «Добавить роль» is open for a new session, not for one that runs already. */
   opened: boolean;
   /** The role's key once it was sent: the same role again, when the answer is lost. */
@@ -119,6 +121,8 @@ type RoleValues = {
 };
 
 const newRole: RoleValues = {
+  local: false,
+  destination: undefined,
   opened: false,
   key: undefined,
   area: "other",
@@ -422,7 +426,9 @@ export function goneAccount(
     ...choice,
     why: offer.byPlan
       ? strings.accounts.plan.clientUnavailable
-      : strings.handover.resumeReasons.client_mismatch,
+      : strings.handover.program.clientMismatch(
+          strings.accounts.clients[account.client],
+        ),
   };
 }
 

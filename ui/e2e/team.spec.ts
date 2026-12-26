@@ -1253,7 +1253,10 @@ for (const { width, height } of [
           name: "Заменить агента «Воркер 1»?",
         });
         await expect(
-          replace.getByRole("combobox", { name: "Клиент", exact: true }),
+          replace.getByRole("combobox", {
+            name: "Программа агента",
+            exact: true,
+          }),
         ).toHaveText("Claude");
         await expect(
           replace.getByRole("combobox", { name: "Модель", exact: true }),

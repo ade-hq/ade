@@ -2065,7 +2065,7 @@ for (const kind of ["new role", "project agent"] as const) {
       await expect(form.line("Codex", "GPT-5.6")).toBeVisible();
       await expect(form.dialogue).toHaveCount(0);
       await form.chooseFullAccess();
-      await expect(form.warning).toContainText(fullNote);
+      await expect(form.warning).toContainText(fullNote("Codex"));
       await expect(form.warning).toContainText(codexNote);
       await form.start.click();
       await expect.poll(form.view.changed).toHaveLength(1);
@@ -2079,7 +2079,7 @@ for (const kind of ["new role", "project agent"] as const) {
 
       // An account picked by name brings the field's client back.
       await form.pick(form.account, claude.label);
-      await expect(form.warning).toContainText(fullNote);
+      await expect(form.warning).toContainText(fullNote("Claude Code"));
       await expect(form.warning).not.toContainText(codexNote);
       await form.dialogue.click();
       await expect(form.dialogue).toBeChecked();
@@ -2142,7 +2142,7 @@ for (const kind of ["new role", "project agent"] as const) {
     await expect(form.account).toContainText(view.words.byPlan(claude.label));
     await expect(after).toBeVisible();
     await expect(before).toHaveCount(0);
-    await expect(warning).toContainText(fullNote);
+    await expect(warning).toContainText(fullNote("Claude Code"));
     await expect(warning).not.toContainText(codexNote);
 
     await start.click();
@@ -2230,7 +2230,7 @@ test(
     await expect.soft(form.line("Codex", "GPT-5.6")).toBeVisible();
     await expect.soft(form.model).toBeDisabled();
     await form.chooseFullAccess();
-    await expect(form.warning).toContainText(fullNote);
+    await expect(form.warning).toContainText(fullNote("Codex"));
     await expect.soft(form.warning).toContainText(codexNote);
     await form.start.click();
     await expect.poll(view.changed).toHaveLength(1);
@@ -4518,7 +4518,7 @@ test.describe("the client a person chose", () => {
       await expect(
         page.locator(".role-tab-limit").getByRole("button"),
       ).toHaveText([
-        catalogs[language].terminal.role.changeAccount,
+        catalogs[language].handover.menu,
         catalogs[language].terminal.role.changeClient,
       ]);
       await fits(page, width);
@@ -4671,7 +4671,8 @@ test.describe("the client a person chose", () => {
     async ({ page }) => {
       await addLateAnswers(page, "role.list");
       await open(page, "ru", 1440, waits("claude_code"));
-      const { changeAccount, changeClient } = ru.terminal.role;
+      const { changeClient } = ru.terminal.role;
+      const changeAccount = ru.handover.menu;
       const buttons = page.locator(".role-tab-limit").getByRole("button");
       await answerIsLate(page);
       await expect(buttons).toHaveText([changeAccount]);
@@ -4702,7 +4703,7 @@ test.describe("the client a person chose", () => {
         await expect(
           view.menu.getByRole("button", { name: ru.answerLanguage.label }),
         ).toHaveAccessibleDescription(new RegExp(ru.answerLanguage.names.en));
-        await expect(line).toHaveText([ru.terminal.role.changeAccount]);
+        await expect(line).toHaveText([ru.handover.menu]);
         await expect(
           view.menu.getByRole("button", {
             name: ru.terminal.single.client,
@@ -5056,7 +5057,7 @@ test.describe("the client a person chose", () => {
     await expect(lost).toHaveCount(0);
 
     await expect(field).toHaveAccessibleDescription(
-      ru.handover.resumeReasons.client_mismatch,
+      ru.handover.program.clientMismatch("Codex"),
     );
     await expect(field).toContainText(chosen.label);
     await expect(submit).toBeDisabled();
@@ -5433,7 +5434,7 @@ async function openSmallList(
   page: Page,
   language: Language,
   options: Result<"account.model_options">,
-  width: 800 | 390 = 800,
+  width: 1440 | 800 | 390 = 800,
 ) {
   const form = await openPlanForm(
     page,
@@ -5445,7 +5446,8 @@ async function openSmallList(
     },
     width,
   );
-  await page.setViewportSize({ width, height: width === 800 ? 600 : 844 });
+  const height = { 1440: 900, 800: 600, 390: 844 }[width];
+  await page.setViewportSize({ width, height });
   // The plan's own item names the account too and stands above it.
   await form.account.click();
   await page.getByRole("option", { name: claude.label }).last().click();
@@ -5551,15 +5553,29 @@ for (const language of ["ru", "en"] as const)
         page,
       }) => {
         const list = await openSmallList(page, language, options(), width);
+        // Under a listed default, two lines high, the smallest window shows two
+        // rows whole and ends in the middle of the next (ADE-884).
+        const whole = width === 800 && held !== "the documented names" ? 2 : 3;
         await expect
           .poll(() => list.evaluate(wholeRows))
-          .toBeGreaterThanOrEqual(3);
+          .toBeGreaterThanOrEqual(whole);
         expect(await refused(page, language), "in the open menu").toBeLessThan(
           1,
         );
         await expect
           .poll(() => list.evaluate(wholeRows))
-          .toBeGreaterThanOrEqual(3);
+          .toBeGreaterThanOrEqual(whole);
+        // The footer with the sentence and the chosen row are whole.
+        await expect(page.locator(".model-catalog-footer")).toBeInViewport({
+          ratio: 1,
+        });
+        expect(
+          await list.evaluate(
+            standsWhole,
+            '[role="option"][aria-selected="true"]',
+          ),
+        ).toBe(true);
+        if (width === 800) await endsMidRow(list);
         await page.keyboard.press("Escape");
         await expect(list).toBeHidden();
         await expect(
@@ -5591,3 +5607,177 @@ for (const language of ["ru", "en"] as const)
           .evaluate((button) => button.scrollIntoView({ block: "center" }));
         expect(await refused(page, language)).toBeLessThan(1);
       });
+
+/** A list with more rows than its menu has room for. */
+const long = (): Result<"account.model_options"> => {
+  const list = kept(60_000);
+  const older = ["claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"];
+  return {
+    ...list,
+    models: [
+      ...list.models,
+      ...older.map((id) => ({
+        id,
+        resolved_id: id,
+        output_micros_per_mtok: null,
+        efforts: null,
+      })),
+    ],
+  };
+};
+
+/** How much of the row on the lower edge of the list is seen, from 0 to 1. */
+function shareOnEdge(box: Element): number {
+  const edge =
+    box.getBoundingClientRect().top + box.clientTop + box.clientHeight;
+  for (const row of box.querySelectorAll('[role="option"]')) {
+    const place = row.getBoundingClientRect();
+    if (place.top < edge && place.bottom > edge)
+      return (edge - place.top) / place.height;
+  }
+  return 0;
+}
+
+/** Whether the row of `selector` stands whole inside the list. */
+function standsWhole(box: Element, selector: string): boolean {
+  const shown = box.getBoundingClientRect();
+  const place = box.querySelector(selector)!.getBoundingClientRect();
+  return place.top >= shown.top - 1 && place.bottom <= shown.bottom + 1;
+}
+
+async function endsMidRow(list: Locator) {
+  await expect
+    .poll(async () => {
+      const share = await list.evaluate(shareOnEdge);
+      return share > 0.33 && share < 0.67 ? "mid row" : share;
+    })
+    .toBe("mid row");
+}
+
+for (const width of [800, 1440] as const)
+  test(
+    `A model list with rows below ends in the middle of one at ${width}`,
+    {
+      tag: "@webkit",
+      annotation: {
+        type: "why-widths",
+        description:
+          "the window's height bounds the menu at 800, its own cap at 1440",
+      },
+    },
+    async ({ page }) => {
+      const list = await openSmallList(page, "ru", long(), width);
+      await endsMidRow(list);
+      await expect(list).toBeInViewport({ ratio: 1 });
+      await list.evaluate((box) => (box.scrollTop = box.scrollHeight));
+      expect(
+        await list.evaluate(standsWhole, '[role="option"]:last-of-type'),
+      ).toBe(true);
+    },
+  );
+
+test(
+  "A model list is cut when rows come while it is open, and not before",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const rows = long();
+    const one = { ...rows, models: rows.models.slice(0, 1) };
+    const list = await openSmallList(page, "ru", one);
+    // The default, the one model and «Другая модель…», with no limit of its own.
+    await expect(list.getByRole("option")).toHaveCount(3);
+    expect(await list.evaluate((box) => box.style.maxBlockSize)).toBe("");
+    // The page's next look at the list, and the press below, bring them all.
+    await answerWith(page, "account.model_options", rows);
+    await answerWith(page, "account.model_options_refresh", rows);
+    await expect(list.getByRole("option")).toHaveCount(9);
+    await endsMidRow(list);
+    // A refresh that brings nothing adds a sentence under the list.
+    await refused(page, "ru");
+    await endsMidRow(list);
+  },
+);
+
+test(
+  "The chosen model and each row the keys mark stand whole in a cut list",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const list = await openSmallList(page, "ru", long());
+    // The keyboard stays on the field, which `press` focuses.
+    const field = page.getByRole("combobox", {
+      name: catalogs.ru.modelPicker.model,
+      exact: true,
+    });
+    for (let row = 0; row < 4; row += 1) await field.press("ArrowDown");
+    await field.press("Enter");
+    await expect(list).toBeHidden();
+    await field.press("Enter");
+    const chosen = '[role="option"][aria-selected="true"]';
+    await expect.poll(() => list.evaluate(standsWhole, chosen)).toBe(true);
+    await endsMidRow(list);
+    const marked = '[role="option"][data-active]';
+    for (const key of ["ArrowDown", "ArrowUp"])
+      for (let row = 0; row < 9; row += 1) {
+        await field.press(key);
+        expect(await list.evaluate(standsWhole, marked)).toBe(true);
+      }
+  },
+);
+
+/** The first row that stands whole in the list, and where. */
+function firstWhole(box: Element) {
+  const top = box.getBoundingClientRect().top;
+  const row = [...box.querySelectorAll('[role="option"]')].find(
+    (option) => option.getBoundingClientRect().top >= top - 1,
+  )!;
+  return {
+    name: row.textContent,
+    at: Math.round(row.getBoundingClientRect().top - top),
+  };
+}
+
+/** Waits out the frames in which an open list takes its new rows and room. */
+const framesPassed = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<void>((done) => {
+        let frames = 8;
+        const next = () =>
+          frames-- ? requestAnimationFrame(next) : void done();
+        next();
+      }),
+  );
+
+test(
+  "A refresh leaves a scrolled model list where the person looks",
+  {
+    annotation: {
+      type: "why-engines",
+      description: "each engine moves a scrolled list its own way",
+    },
+  },
+  async ({ page }) => {
+    const rows = long();
+    const list = await openSmallList(page, "ru", rows);
+    await endsMidRow(list);
+    // The marked row, the default, goes out of sight above.
+    await list.evaluate((box) => (box.scrollTop = 120));
+    await framesPassed(page);
+    const place = await list.evaluate(firstWhole);
+    // New rows above the place, and a default row of one line.
+    const model = { ...rows.models[0]!, id: "claude-opus-4-8" };
+    const more = {
+      ...rows,
+      default_model: null,
+      models: [{ ...model, resolved_id: model.id }, ...rows.models],
+    };
+    await answerWith(page, "account.model_options", more);
+    await expect(list.getByRole("option")).toHaveCount(10);
+    await framesPassed(page);
+    expect(await list.evaluate(firstWhole)).toEqual(place);
+    // A refresh that is refused adds its sentence, which takes the list's room.
+    await answerWith(page, "account.model_options_refresh", more);
+    await refused(page, "ru");
+    await framesPassed(page);
+    expect(await list.evaluate(firstWhole)).toEqual(place);
+  },
+);

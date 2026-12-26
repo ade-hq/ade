@@ -60,6 +60,30 @@ export function BranchPicker(props: {
   const [working, setWorking] = createSignal<Branch>();
   const [failure, setFailure] = createSignal<string>();
   const [readFailure, setReadFailure] = createSignal(false);
+  let searchField: HTMLInputElement | undefined;
+  const positionTrigger = () => {
+    if (window.matchMedia("(min-width: 44rem)").matches) {
+      document
+        .getElementById(props.id)
+        ?.scrollIntoView({ block: "center", inline: "nearest" });
+    }
+  };
+  createEffect(open, (shown) => {
+    if (!shown) return;
+    const trigger = document.getElementById(props.id);
+    const tabToSearch = (event: KeyboardEvent) => {
+      if (event.key !== "Tab" || event.shiftKey || !searchField) return;
+      event.preventDefault();
+      event.stopPropagation();
+      searchField.focus();
+    };
+    trigger?.addEventListener("keydown", tabToSearch, true);
+    window.addEventListener("resize", positionTrigger);
+    return () => {
+      trigger?.removeEventListener("keydown", tabToSearch, true);
+      window.removeEventListener("resize", positionTrigger);
+    };
+  });
   createEffect(
     () => props.projectId,
     () => {
@@ -178,17 +202,16 @@ export function BranchPicker(props: {
   const options = createMemo(() => {
     const rows: DropdownOption<string>[] = filtered().map((row) => ({
       value: branchKey(row),
-      label: branchKey(row) === selectedKey() ? label(row) : row.name,
+      label:
+        !open() && branchKey(row) === selectedKey() ? label(row) : row.name,
       title: label(row),
       description: gone(row),
       hint:
-        [
-          row.remote,
-          gone(row) ??
-            (row.remote && !row.on_disk ? text.fetchOnPick : undefined),
-        ]
+        gone(row) ??
+        ([row.remote, row.remote && !row.on_disk && text.fetchOnPick]
           .filter(Boolean)
-          .join(" · ") || undefined,
+          .join(" · ") ||
+          undefined),
       disabled: row.gone || !canPrepare(props.client),
     }));
     if (props.value && !rows.some(({ value }) => value === selectedKey())) {
@@ -256,7 +279,9 @@ export function BranchPicker(props: {
         options={options()}
         disabled={props.disabled}
         busy={!!working()}
+        cutRow
         onOpen={() => {
+          positionTrigger();
           setQuery("");
           setInvalid(false);
           setOpen(true);
@@ -269,6 +294,7 @@ export function BranchPicker(props: {
           <div class="branch-picker-note">
             <div class="branch-picker-tools">
               <input
+                ref={(element) => (searchField = element)}
                 type="search"
                 aria-label={text.search}
                 placeholder={text.search}
@@ -294,8 +320,9 @@ export function BranchPicker(props: {
                     return;
                   }
                   if (!canPrepare(props.client)) return;
-                  event.currentTarget.blur();
-                  document.getElementById(props.id)?.focus();
+                  const trigger = document.getElementById(props.id);
+                  trigger?.click();
+                  trigger?.focus();
                   void choose(exact[0]);
                 }}
               />
@@ -320,19 +347,21 @@ export function BranchPicker(props: {
             <Show when={reading()?.cut}>
               <p role="status">{text.cut}</p>
             </Show>
-            <For each={reading()?.remotes ?? []}>
-              {(remote) => (
-                <Show when={remote.asked_at !== null}>
-                  <p class="branch-picker-remote" role="status" translate="no">
-                    {remote.answered === false &&
-                      `${text.remoteRefused(remote.name)} · `}
-                    {text.listAt(remote.name, listTime(remote.asked_at!))}
-                    {remote.cut && ` · ${text.remoteCut(remote.name)}`}
-                  </p>
-                </Show>
-              )}
-            </For>
           </div>
+        )}
+        tail={() => (
+          <For each={reading()?.remotes ?? []}>
+            {(remote) => (
+              <Show when={remote.asked_at !== null}>
+                <p class="branch-picker-remote" role="status" translate="no">
+                  {remote.answered === false &&
+                    `${text.remoteRefused(remote.name)} · `}
+                  {text.listAt(remote.name, listTime(remote.asked_at!))}
+                  {remote.cut && ` · ${text.remoteCut(remote.name)}`}
+                </p>
+              </Show>
+            )}
+          </For>
         )}
       />
       <Show when={selectedGone()}>

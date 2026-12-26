@@ -30,6 +30,7 @@ import type {
 } from "../../actions/types";
 import { teamClientIcon } from "../../clients/marks";
 import { unfinished } from "../../core/handover";
+import { atMoveLimit, moveSessionBlock } from "../../core/moves";
 import { editorSupported } from "../../core/Editor";
 import { compactionEditable, roleSetsOf } from "../../core/RoleControl";
 import { roleStateLabel } from "../../core/RoleTabHeader";
@@ -393,6 +394,18 @@ export function createPaletteContext(deps: {
           sandbox: project.sandbox,
           managed: agent.notes.includes("managed_dialogue") ? true : undefined,
           handingOver: handover(agent.role_id),
+          canMoveSession:
+            !project.sandbox &&
+            atMoveLimit(terminal) &&
+            !moveSessionBlock(
+              terminal,
+              core
+                .accounts()
+                ?.list()
+                .filter(({ client }) => client === agent.client),
+            )
+              ? true
+              : undefined,
         };
       }),
       ...live

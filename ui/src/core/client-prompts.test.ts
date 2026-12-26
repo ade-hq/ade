@@ -1,4 +1,4 @@
-// ADE-550: what stands beside «Как у клиента» for each answer of the core.
+// ADE-550: what stands beside «Как у агента» for each answer of the core.
 import { expect, test } from "vitest";
 import { CoreError } from "../ipc/client";
 import type { Wire } from "../ipc/wire.generated";
@@ -12,17 +12,25 @@ import {
 const text = strings.rolePermission;
 
 test("only a client that asks has no line", () => {
-  expect(clientPromptsLine("does_not_ask")).toBe(text.clientDoesNotAsk);
-  expect(clientPromptsLine("reviews")).toBe(text.clientReviews);
-  expect(clientPromptsLine("unknown")).toBe(text.clientUnknown);
-  expect(clientPromptsLine("asks")).toBeUndefined();
-  expect(clientPromptsLine(undefined)).toBeUndefined();
+  expect(clientPromptsLine("does_not_ask", "claude_code")).toBe(
+    text.clientDoesNotAsk("Claude Code"),
+  );
+  expect(clientPromptsLine("reviews", "claude_code")).toBe(
+    text.clientReviews("Claude Code"),
+  );
+  expect(clientPromptsLine("unknown", "claude_code")).toBe(
+    text.clientUnknown("Claude Code"),
+  );
+  expect(clientPromptsLine("asks", "claude_code")).toBeUndefined();
+  expect(clientPromptsLine(undefined, "claude_code")).toBeUndefined();
 });
 
 test("the room kept for a line is enough for each of them", () => {
-  const room = longestClientPromptsLine().length;
+  const room = longestClientPromptsLine("claude_code").length;
   for (const prompts of ["does_not_ask", "reviews", "unknown"] as const)
-    expect(clientPromptsLine(prompts)?.length).toBeLessThanOrEqual(room);
+    expect(
+      clientPromptsLine(prompts, "claude_code")?.length,
+    ).toBeLessThanOrEqual(room);
 });
 
 function refusal(code: Wire["error"]["code"]) {

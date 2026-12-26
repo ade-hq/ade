@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { Result } from "../src/ipc/wire";
 import { shot } from "./support/core-build";
 import {
@@ -7,6 +7,8 @@ import {
   teamId,
 } from "./support/control-core";
 import { nothingWaits } from "./support/waiting-core";
+
+test.use({ trace: "retain-on-failure" });
 
 type Branch = Result<"project.branches">["branches"][number];
 const branch = (
@@ -45,7 +47,7 @@ test(
     annotation: {
       type: "why-widths",
       description:
-        "Behaviour is tested at 800x600. The same case captures the phone sheet and the wide desktop popup for the PM.",
+        "The phone sheet and compact desktop popup scroll in different viewport layouts. The desktop frame is for review.",
     },
   },
   async ({ page }, info) => {
@@ -66,13 +68,13 @@ test(
           branches: [
             branch("main", null),
             branch("removed", "origin", true, true),
-            branch("release", "origin"),
-            branch("release", "gitlab", false),
-            branch("refused", "gitlab", false),
             branch(long, "gitlab"),
+            branch("release", "origin"),
             ...Array.from({ length: 14 }, (_, index) =>
               branch(`topic-${String(index).padStart(3, "0")}`, "origin"),
             ),
+            branch("release", "gitlab", false),
+            branch("refused", "gitlab", false),
           ],
           remotes: [
             {
@@ -84,6 +86,13 @@ test(
             },
             {
               name: "gitlab",
+              asked_at: now,
+              answered: true,
+              checking: false,
+              cut: false,
+            },
+            {
+              name: "backup",
               asked_at: now,
               answered: true,
               checking: false,
@@ -111,15 +120,25 @@ test(
         path: info.outputPath(`${name}.png`),
         animations: "disabled",
       });
+    const openAt = async (width: number, height: number) => {
+      if ((await picker.getAttribute("aria-expanded")) === "true")
+        await picker.press("Escape");
+      await page.setViewportSize({ width, height });
+      await picker.click();
+      await expect(search).toBeInViewport();
+    };
+    const offline = page.getByText(
+      /silent не ответил, показаны ветки с этого компьютера/,
+    );
+    const refused = list.getByRole("option", { name: /refused.*gitlab/ });
     await expect(picker).toContainText("removed · origin");
     await picker.click();
+    await picker.press("Tab");
+    await expect(search).toBeFocused();
     await expect(list.getByRole("option").first()).toContainText("main");
     await expect(list.getByRole("option", { selected: true })).toContainText(
       "На origin этой ветки больше нет",
     );
-    await expect(
-      page.getByText(/silent не ответил, показаны ветки с этого компьютера/),
-    ).toBeVisible();
     await search.fill("topic-013");
     await expect(list.getByRole("option", { name: /topic-013/ })).toBeVisible();
     await search.fill("release");
@@ -136,49 +155,64 @@ test(
       ),
     ).toHaveLength(0);
 
-    await search.fill("");
     for (const [width, height] of reviewSizes) {
-      await page.setViewportSize({ width, height });
+      await openAt(width, height);
       await expect(
         list.getByRole("option", { name: new RegExp(long) }),
-      ).toBeVisible();
-      await frame(
-        `branches-offline-and-gone-${String(width)}x${String(height)}`,
-      );
+      ).toBeInViewport({ ratio: 0.99 });
+      await frame(`branches-open-${String(width)}x${String(height)}`);
+
+      await list.hover();
+      await page.mouse.wheel(0, 2_000);
+      await expect(offline).toBeInViewport();
+      await expect(search).toBeInViewport();
+      await frame(`branches-offline-${String(width)}x${String(height)}`);
+      if (width === 390 || width === 800) {
+        await picker.press("End");
+        await picker.press("ArrowUp");
+        await picker.press("ArrowDown");
+        await expect(refused).toBeInViewport();
+        await expect(refused).toHaveAttribute("data-active", "");
+      }
     }
     await page.setViewportSize({ width: 800, height: 600 });
-    await list.getByRole("option", { name: /refused.*gitlab/ }).click();
-    await expect(
-      page
-        .getByRole("status")
-        .filter({ hasText: "Загружаем ветку refused с gitlab" }),
-    ).toBeVisible();
-    for (const [width, height] of reviewSizes) {
-      await page.setViewportSize({ width, height });
-      await frame(`fetch-working-${String(width)}x${String(height)}`);
-    }
+    await expect(picker).toBeInViewport();
+    await expect(search).toBeInViewport();
+    await openAt(800, 600);
+    await picker.press("End");
+    await expect(refused).toBeInViewport();
+    await refused.click();
+    const working = page
+      .getByRole("status")
+      .filter({ hasText: "Загружаем ветку refused с gitlab" });
+    const stateFrames = async (line: Locator, name: string) => {
+      for (const [width, height] of reviewSizes) {
+        await page.setViewportSize({ width, height });
+        await line.scrollIntoViewIfNeeded();
+        await expect(line).toBeInViewport();
+        await frame(`${name}-${String(width)}x${String(height)}`);
+      }
+    };
+    await stateFrames(working, "fetch-working");
     await page.evaluate(() => {
       const finish: unknown = Reflect.get(window, "ADE_BRANCH_FINISH");
       if (typeof finish === "function") finish();
     });
-    await expect(
-      page.getByRole("alert").filter({
-        hasText: "Ветка refused не загружена: gitlab требует вход",
-      }),
-    ).toBeVisible();
+    const failure = page.getByRole("alert").filter({
+      hasText: "Ветка refused не загружена: gitlab требует вход",
+    });
+    await expect(failure).toBeVisible();
     await expect(picker).toContainText("removed · origin");
     expect(
       (await controlRequests(page)).filter(
         ({ op }) => op === "task.policy.set",
       ),
     ).toHaveLength(0);
-    for (const [width, height] of reviewSizes) {
-      await page.setViewportSize({ width, height });
-      await frame(`fetch-refused-${String(width)}x${String(height)}`);
-    }
+    await stateFrames(failure, "fetch-refused");
 
     await page.setViewportSize({ width: 800, height: 600 });
-    await picker.click();
+    await openAt(800, 600);
+    await search.fill("release");
     await list.getByRole("option", { name: /release.*gitlab/ }).click();
     await page.waitForFunction(() => {
       const finish: unknown = Reflect.get(window, "ADE_BRANCH_FINISH");
@@ -246,6 +280,69 @@ async function openTarget(
   await picker.click();
   return picker;
 }
+
+test.describe("the branch list on a touch screen", () => {
+  test.use({ hasTouch: true });
+
+  test(
+    "a finger scrolls the branch rows while search stays in view",
+    {
+      // CDP generates touch gestures in Chromium.
+      tag: "@chromium",
+      annotation: {
+        type: "why-widths",
+        description:
+          "Touch scroll in the phone sheet and the compact desktop popup.",
+      },
+    },
+    async ({ page }) => {
+      const cdp = await page.context().newCDPSession(page);
+      await page.setViewportSize({ width: 390, height: 844 });
+      const picker = await openTarget(page, {
+        revision: 0,
+        branches: Array.from({ length: 20 }, (_, index) =>
+          branch(`topic-${String(index).padStart(3, "0")}`, null),
+        ),
+        remotes: [],
+        cut: false,
+      });
+      for (const [width, height] of reviewSizes.slice(0, 2)) {
+        if (width === 800) {
+          await picker.press("Escape");
+          await page.setViewportSize({ width, height });
+          await picker.click();
+        }
+        const list = page.getByRole("listbox", { name: "Целевая ветка" });
+        const search = page.getByRole("searchbox", { name: "Поиск ветки" });
+        const first = list.getByRole("option", { name: "topic-000" });
+        await expect(first).toBeInViewport();
+        const box = await list.boundingBox();
+        if (!box) throw new Error("The branch list has no box");
+        const x = Math.round(box.x + box.width / 2);
+        const start = Math.round(box.y + 0.8 * box.height);
+        const distance = Math.round(box.height * 0.65);
+        await cdp.send("Input.dispatchTouchEvent", {
+          type: "touchStart",
+          touchPoints: [{ x, y: start }],
+        });
+        for (let step = 1; step <= 4; step++) {
+          await cdp.send("Input.dispatchTouchEvent", {
+            type: "touchMove",
+            touchPoints: [{ x, y: start - Math.round((step / 4) * distance) }],
+          });
+        }
+        await cdp.send("Input.dispatchTouchEvent", {
+          type: "touchEnd",
+          touchPoints: [],
+        });
+        await expect
+          .poll(() => list.evaluate((element) => element.scrollTop))
+          .toBeGreaterThan(0);
+        await expect(search).toBeInViewport();
+      }
+    },
+  );
+});
 
 test(
   "a deleted local target and a vanished local choice say branch not found",

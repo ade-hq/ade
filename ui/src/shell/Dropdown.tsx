@@ -80,6 +80,8 @@ export function Dropdown<T extends string>(props: {
   tail?: () => JSX.Element;
   /** Open below the field at its exact width, including on phones. */
   anchored?: boolean;
+  /** While rows lie below, the open list ends in the middle of one. */
+  cutRow?: boolean;
 }) {
   const ownId = createUniqueId();
   const buttonId = () => props.id ?? ownId;
@@ -161,10 +163,38 @@ export function Dropdown<T extends string>(props: {
     });
   };
 
-  const reveal = (index: number) => {
-    const option = list?.querySelector<HTMLElement>(
-      `#${CSS.escape(optionId(index))}`,
+  const rowAt = (index: number) =>
+    list?.querySelector<HTMLElement>(`#${CSS.escape(optionId(index))}`);
+
+  const middle = (row: Element) => {
+    const box = row.getBoundingClientRect();
+    return box.top + box.height / 2;
+  };
+
+  /**
+   * A list that ends after a whole row is not seen to go on, so one with rows
+   * below is shortened to the middle of a row.
+   */
+  const cut = () => {
+    if (!list || !props.cutRow) return;
+    // The rows are measured without the limit, from the list's first one.
+    const scrolled = list.scrollTop;
+    list.style.maxBlockSize = "";
+    list.scrollTop = 0;
+    const box = list.getBoundingClientRect();
+    const rows = [...list.querySelectorAll('[role="option"]')].map(
+      (row) => middle(row) - box.top,
     );
+    // A list that shows half of its last row or more is left whole.
+    if ((rows.at(-1) ?? 0) > box.height) {
+      const end = rows.filter((row) => row < box.height).at(-1);
+      if (end !== undefined) list.style.maxBlockSize = `${String(end)}px`;
+    }
+    list.scrollTop = scrolled;
+  };
+
+  const reveal = (index: number) => {
+    const option = rowAt(index);
     if (!list || !option) return;
     // Revealing a row must leave the form and its scroll containers in place.
     const top = list.getBoundingClientRect().top + list.clientTop;
@@ -177,8 +207,52 @@ export function Dropdown<T extends string>(props: {
       group && row.bottom - group.top <= list.clientHeight
         ? group.top
         : row.top;
+    // Where the list cuts a row, the one after the revealed row shows its half.
+    const after = props.cutRow ? rowAt(index + 1) : undefined;
+    const half = after ? middle(after) : row.bottom;
+    const end = half - start <= list.clientHeight ? half : row.bottom;
     if (start < top) list.scrollTop += start - top;
-    else if (row.bottom > bottom) list.scrollTop += row.bottom - bottom;
+    else if (end > bottom) list.scrollTop += end - bottom;
+  };
+  // The rows that stand whole in a list that cuts a row, with their place in it.
+  let seen = new Map<string, number>();
+  // Read from the page alone: it is also taken before new rows are drawn.
+  const look = () => {
+    if (!list || !props.cutRow) return;
+    const box = list.getBoundingClientRect();
+    seen = new Map(
+      [...list.querySelectorAll<HTMLElement>('[role="option"]')].flatMap(
+        (option) => {
+          const row = option.getBoundingClientRect();
+          return row.top >= box.top - 1 && row.bottom <= box.bottom + 1
+            ? [[option.dataset.value ?? "", row.top - box.top] as const]
+            : [];
+        },
+      ),
+    );
+  };
+  /**
+   * The rows or their room changed under an open list, and nobody asked for it:
+   * what the person looks at stays where it was.
+   */
+  const refit = () => {
+    if (!list || !props.cutRow) return;
+    cut();
+    for (const [value, top] of seen) {
+      const at = props.options.findIndex((option) => option.value === value);
+      const row = rowAt(at)?.getBoundingClientRect();
+      if (!row) continue;
+      list.scrollTop += row.top - list.getBoundingClientRect().top - top;
+      break;
+    }
+    // The marked row is brought back only if the change took it out of sight.
+    const marked = props.options[active()]?.value;
+    const whole = marked !== undefined && seen.has(marked);
+    look();
+    if (whole && !seen.has(marked)) {
+      reveal(active());
+      look();
+    }
   };
   const moveTo = (index: number) => {
     setActive(index);
@@ -188,6 +262,7 @@ export function Dropdown<T extends string>(props: {
   const show = (at = selectedIndex()) => {
     if (props.disabled || props.busy || open()) return;
     setActive(usable(at) ? at : first());
+    seen = new Map();
     if (root) setClosedHeight(root.getBoundingClientRect().height);
     setOpen(true);
     props.onOpen?.();
@@ -203,7 +278,11 @@ export function Dropdown<T extends string>(props: {
       button.scrollIntoView({ block: "center", inline: "nearest" });
     }
     position();
-    const revealFrame = requestAnimationFrame(() => reveal(active()));
+    const revealFrame = requestAnimationFrame(() => {
+      cut();
+      reveal(active());
+      look();
+    });
     let positionFrame: number | undefined;
     const schedulePosition = () => {
       if (positionFrame !== undefined) return;
@@ -216,6 +295,8 @@ export function Dropdown<T extends string>(props: {
     observer.observe(root);
     observer.observe(button);
     observer.observe(popup);
+    // A footer that grows takes its room from the list alone.
+    if (list && props.cutRow) observer.observe(list);
     // Font swaps can also move the field without resizing it.
     document.fonts.addEventListener("loadingdone", schedulePosition);
     const follow = (event: Event) => {
@@ -233,6 +314,19 @@ export function Dropdown<T extends string>(props: {
       window.removeEventListener("scroll", follow, true);
     };
   });
+  // The rows and the room for them can change while the list is open.
+  createEffect(
+    (before?: readonly [boolean, unknown, unknown]) => {
+      const now = [open(), place(), groups()] as const;
+      // New rows are not drawn yet: the old ones still say where the person is.
+      if (before?.[0] && before[2] !== now[2]) look();
+      return now;
+    },
+    ([shown]) => {
+      // In the same turn: a scroll the new rows made is heard after this.
+      if (shown) refit();
+    },
+  );
   const close = (focus = true) => {
     if (!open()) return;
     setOpen(false);
@@ -464,6 +558,7 @@ export function Dropdown<T extends string>(props: {
           role="listbox"
           aria-label={props.label}
           tabindex="-1"
+          onScroll={look}
         >
           <For each={groups()}>
             {(group) => {
@@ -472,6 +567,7 @@ export function Dropdown<T extends string>(props: {
                   {({ option, index }) => (
                     <div
                       id={optionId(index)}
+                      data-value={option.value}
                       class="dropdown-option"
                       role="option"
                       title={option.title ?? option.description}

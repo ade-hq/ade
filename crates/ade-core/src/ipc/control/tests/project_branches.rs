@@ -6,6 +6,7 @@ use std::time::Duration;
 use ade_platform::fake::{Event, ProcCtx};
 use serde_json::{Value, json};
 
+use super::account_plan::SAFE_CLAUDE_MANAGED_SETTINGS;
 use super::{Client, Core, FEATURES, ok};
 use crate::ipc::{Features, owner_principal, welcome_with};
 use crate::wire::common::{AuthScheme, Principal, PrincipalKind};
@@ -41,8 +42,9 @@ struct Repo {
 }
 
 impl Repo {
-    fn new() -> Self {
-        let core = Core::start_with_claude_managed_settings(r#"{"disableAllHooks":false}"#);
+    async fn new() -> Self {
+        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        drop(core.owner().await);
         let id = core.project("team");
         let home = core.root.path().canonicalize().unwrap();
         let project = home.join("team");
@@ -191,7 +193,7 @@ impl Repo {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn duplicate_remote_branches_fetch_one_ref() {
-    let repo = Repo::new();
+    let repo = Repo::new().await;
     repo.remote("origin", Remote::Names(vec!["release".into()]));
     repo.remote("gitlab", Remote::Names(vec!["release".into()]));
     let mut window = repo.window().await;
@@ -239,7 +241,7 @@ async fn duplicate_remote_branches_fetch_one_ref() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_target_round_trips_with_its_remote() {
-    let repo = Repo::new();
+    let repo = Repo::new().await;
     let mut window = repo.window().await;
     let mut policy = repo.policy(&mut window).await;
     policy["target"] = json!({"branch":"release","remote":"gitlab"});
@@ -255,7 +257,7 @@ async fn the_target_round_trips_with_its_remote() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn branch_search_reaches_long_names_beyond_the_first_two_hundred() {
-    let repo = Repo::new();
+    let repo = Repo::new().await;
     let needle = format!("z/{}", "long-branch-name-".repeat(12));
     repo.remote(
         "origin",
@@ -278,7 +280,7 @@ async fn branch_search_reaches_long_names_beyond_the_first_two_hundred() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_silent_remote_does_not_hide_local_refs_or_a_remote_that_answered() {
-    let repo = Repo::new();
+    let repo = Repo::new().await;
     repo.remote("silent", Remote::Silent);
     repo.remote("origin", Remote::Refused);
     repo.remote("gitlab", Remote::Names(vec!["branch".into()]));
@@ -315,7 +317,7 @@ async fn a_silent_remote_does_not_hide_local_refs_or_a_remote_that_answered() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_offline_project_keeps_its_local_and_tracking_branches() {
-    let repo = Repo::new();
+    let repo = Repo::new().await;
     repo.remote("origin", Remote::Refused);
     repo.git
         .lock()
@@ -338,7 +340,7 @@ async fn an_offline_project_keeps_its_local_and_tracking_branches() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn git_uses_the_configured_ssh_command_without_password_prompts() {
-    let repo = Repo::new();
+    let repo = Repo::new().await;
     repo.remote("sign-in", Remote::Refused);
     let mut window = repo.window().await;
     repo.list(&mut window, "open", "").await;
@@ -358,7 +360,7 @@ async fn git_uses_the_configured_ssh_command_without_password_prompts() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_checkout_without_remotes_lists_local_branches() {
-    let repo = Repo::new();
+    let repo = Repo::new().await;
     let mut window = repo.window().await;
     let read = repo.list(&mut window, "open", "").await;
     assert_eq!(read["remotes"], json!([]));
@@ -371,7 +373,7 @@ async fn a_checkout_without_remotes_lists_local_branches() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_detached_checkout_lists_local_branches() {
-    let repo = Repo::new();
+    let repo = Repo::new().await;
     std::fs::write(
         repo.core.root.path().join("team/.git/HEAD"),
         format!("{OID}\n"),
@@ -388,7 +390,7 @@ async fn a_detached_checkout_lists_local_branches() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn preparation_needs_a_complete_answer_to_say_a_remote_branch_is_gone() {
-    let repo = Repo::new();
+    let repo = Repo::new().await;
     repo.remote("origin", Remote::Partial);
     let mut window = repo.window().await;
     let args = json!({"project_id":repo.id,"name":"unseen","remote":"origin"});
@@ -414,7 +416,7 @@ async fn preparation_needs_a_complete_answer_to_say_a_remote_branch_is_gone() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failed_preparation_leaves_the_old_target_and_creates_no_tracking_ref() {
-    let repo = Repo::new();
+    let repo = Repo::new().await;
     repo.remote("gitlab", Remote::Names(vec!["release".into()]));
     let mut window = repo.window().await;
     let old = repo.policy(&mut window).await["target"].clone();
@@ -441,7 +443,7 @@ async fn failed_preparation_leaves_the_old_target_and_creates_no_tracking_ref() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn branch_catalogue_requires_hello_and_phone_fetch_requires_policy_write() {
-    let repo = Repo::new();
+    let repo = Repo::new().await;
     let (mut old, _) = repo.core.hello(repo.core.owner_pid, None, FEATURES).await;
     assert_eq!(
         old.req(READ, json!({"project_id":repo.id})).await["error"]["code"],

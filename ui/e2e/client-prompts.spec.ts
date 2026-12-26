@@ -1,4 +1,4 @@
-// ADE-550 (adapters.md 2.1.3): beside «Как у клиента» both start forms, the role's menu and the
+// ADE-550 (adapters.md 2.1.3): beside «Как у агента» both start forms, the role's menu and the
 // replacement say that the client will not ask, that its own model decides, or that adehq cannot
 // tell. A client that asks has no line. The core's answers come through the late answers, so the
 // fake core stays as it is: by itself it does not know the question, like an older core.
@@ -169,9 +169,9 @@ for (const language of ["ru", "en"] as const) {
   const { locale, all } = words[language];
   const text = all.rolePermission;
   const lines = {
-    does_not_ask: text.clientDoesNotAsk,
-    reviews: text.clientReviews,
-    unknown: text.clientUnknown,
+    does_not_ask: text.clientDoesNotAsk("Claude Code"),
+    reviews: text.clientReviews("Claude Code"),
+    unknown: text.clientUnknown("Claude Code"),
   };
 
   const openTeamForm = async (page: Page) => {
@@ -338,10 +338,14 @@ test.describe("what the client will ask, the rules of the line", () => {
     const form = await openForm(page);
     const choice = choiceIn(form);
     await answerNow(page, "does_not_ask");
-    await expect(choice).toHaveAccessibleDescription(text.clientDoesNotAsk);
+    await expect(choice).toHaveAccessibleDescription(
+      text.clientDoesNotAsk("Claude Code"),
+    );
     await choice.click();
     await form.getByRole("option", { name: text.full, exact: true }).click();
-    await expect(choice).toHaveAccessibleDescription(text.fullNote);
+    await expect(choice).toHaveAccessibleDescription(
+      text.fullNote("Claude Code"),
+    );
     await form.locator(".start-account").getByRole("combobox").click();
     await form.getByRole("option").nth(1).click();
     await expect
@@ -425,9 +429,9 @@ test.describe("what the client will ask, the rules of the line", () => {
     for (const prompts of [...said, "asks"] as const) {
       await answerNow(page, prompts);
       const line = {
-        does_not_ask: text.clientDoesNotAsk,
-        reviews: text.clientReviews,
-        unknown: text.clientUnknown,
+        does_not_ask: text.clientDoesNotAsk("Claude Code"),
+        reviews: text.clientReviews("Claude Code"),
+        unknown: text.clientUnknown("Claude Code"),
         asks: undefined,
       }[prompts];
       await expect(row).toHaveAccessibleDescription(
@@ -447,7 +451,7 @@ test.describe("what the client will ask, the rules of the line", () => {
     // Closed, the settings change, opened again: the old line is not said while the core reads.
     await answerNow(page, "reviews");
     await expect(row).toHaveAccessibleDescription(
-      `${text.asClient}. ${text.clientReviews}`,
+      `${text.asClient}. ${text.clientReviews("Claude Code")}`,
     );
     await more.click();
     await expect(menu).toBeHidden();
@@ -458,7 +462,7 @@ test.describe("what the client will ask, the rules of the line", () => {
     await expect(row).toHaveAccessibleDescription(text.asClient);
     await releaseAnswers(page);
     await expect(row).toHaveAccessibleDescription(
-      `${text.asClient}. ${text.clientDoesNotAsk}`,
+      `${text.asClient}. ${text.clientDoesNotAsk("Claude Code")}`,
     );
   });
 

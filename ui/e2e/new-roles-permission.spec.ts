@@ -32,22 +32,22 @@ const labels = {
   ru: {
     locale: "ru-RU",
     row: "Права новых ролей",
-    client: "Как у клиента",
+    client: "Как у агента",
     full: "Полный доступ",
     apply: "Применить к существующим ролям",
     toFull: "Права изменятся на «Полный доступ» у 2 ролей.",
     allToFull: "Права изменятся на «Полный доступ» у 3 ролей.",
-    toClient: "Права изменятся на «Как у клиента» у 3 ролей.",
+    toClient: "Права изменятся на «Как у агента» у 3 ролей.",
     next: "Вступит в силу при следующем запуске каждой роли.",
     means:
-      "Клиент будет выполнять команды и менять файлы без вопросов. Без песочницы рабочей копии ему доступны все файлы, доступные вам на этом компьютере.",
+      "Программа агента будет выполнять команды и менять файлы без вопросов. Без песочницы рабочей копии программе доступны все файлы, к которым у вас есть доступ на этом компьютере.",
     confirm: "Применить",
     notNow: "Не сейчас",
     done: "Права изменены у 2 ролей.",
     lowered: "Права изменены у 3 ролей.",
     none: "Ролей, которым нужно изменить права, нет.",
     stale: "Состояние изменилось",
-    chip: "Права как у клиента",
+    chip: "Права как у агента",
     permission: "Доступ к компьютеру",
     agents: "Агенты",
     add: "Добавить роль",
@@ -55,30 +55,30 @@ const labels = {
     role: "Ревьюер",
     start: "Запустить",
     openStart: "Запустить агента",
-    clientField: "Клиент",
+    clientField: "Программа агента",
   },
   en: {
     locale: "en-US",
     row: "Permissions of new roles",
-    client: "As the client",
+    client: "As the agent has it",
     full: "Full access",
     apply: "Apply to existing roles",
     toFull: "Permissions will change to “Full access” for 2 roles.",
     next: "Takes effect from each role's next start.",
     means:
-      "The client will run commands and edit files without asking. With the worktree sandbox off, that reaches everything this user can reach.",
+      "The agent program will run commands and edit files without asking. With the worktree sandbox off, it can access every file you can access on this computer.",
     confirm: "Apply",
     notNow: "Not now",
     done: "Permissions changed for 2 roles.",
     none: "There are no roles to change.",
-    chip: "Permissions as the client",
+    chip: "Permissions as the agent has them",
     permission: "Access to this computer",
     agents: "Agents",
     add: "Add role",
     name: "Role name",
     role: "Reviewer",
     start: "Start",
-    clientField: "Client",
+    clientField: "Agent program",
   },
 } as const;
 
@@ -338,7 +338,7 @@ for (const language of ["ru", "en"] as const) {
           .click();
         await expect(row.getByRole("alert")).toContainText(labels.ru.stale);
         await expect(value).toHaveText(text.client);
-        // The three roles are as they were: none differs from «Как у клиента», and all would change
+        // The three roles are as they were: none differs from «Как у агента», and all would change
         // to full access.
         await button.click();
         await expect(row.getByRole("status")).toHaveText(text.none);

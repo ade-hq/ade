@@ -1,6 +1,16 @@
 {
   "$comment": "Conformance cases for docs/contracts/core-ipc.md, family projects. Each case must validate against its ref and the base envelope (section 2.10).",
   "cases": [
+    {"name": "project.branches opens the catalogue", "ref": "projects.schema.json#/$defs/branches_request",
+     "message": { "t": "req", "id": 10, "op": "project.branches", "args": { "project_id": "01a254bc-f780-7001-8001-5eed00000001", "refresh": "open", "search": "main" } }},
+    {"name": "project.branches returns local rows while a remote is checking", "ref": "projects.schema.json#/$defs/branches_response",
+     "message": { "t": "res", "id": 10, "ok": true, "ev": 51, "result": { "revision": 1, "cut": false, "branches": [{ "name": "main", "remote": null, "last_commit_at": 1798250000000, "is_main": true, "on_disk": true, "gone": false }], "remotes": [{ "name": "origin", "asked_at": 1798250000000, "answered": null, "checking": true, "cut": false }] } }},
+    {"name": "project.branch.prepare names a remote and branch", "ref": "projects.schema.json#/$defs/branch_prepare_request",
+     "message": { "t": "req", "id": 11, "op": "project.branch.prepare", "args": { "project_id": "01a254bc-f780-7001-8001-5eed00000001", "name": "release", "remote": "origin" } }},
+    {"name": "project.branch.prepare returns the exact ref", "ref": "projects.schema.json#/$defs/branch_prepare_response",
+     "message": { "t": "res", "id": 11, "ok": true, "ev": 52, "result": { "ref": "refs/remotes/origin/release" } }},
+    {"name": "project.branch.prepare times out", "ref": "projects.schema.json#/$defs/branch_prepare_response",
+     "message": { "t": "res", "id": 11, "ok": true, "ev": 52, "result": { "reason": "timeout" } }},
     {"name": "project.ci request", "ref": "projects.schema.json#/$defs/ci_request",
      "message": { "t": "req", "id": 10, "op": "project.ci", "args": { "project_id": "01a254bc-f780-7001-8001-5eed00000001" } }},
     {"name": "project.ci runs", "ref": "projects.schema.json#/$defs/ci_response",

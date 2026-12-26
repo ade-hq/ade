@@ -859,6 +859,73 @@ async function openAgentsAt(
   });
 }
 
+test("@webkit adopting a running agent keeps the separate role draft", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openProject(page, "ru", { adoption: "resume", singleOverview: "hand" });
+  await page.getByRole("tab", { name: "Агенты", exact: true }).click();
+  const panel = page.getByRole("tabpanel", { name: "Агенты", exact: true });
+  const overview = page.getByRole("tabpanel", { name: "Обзор", exact: true });
+  const addRole = panel.getByRole("button", {
+    name: "Добавить роль",
+    exact: true,
+  });
+  const roleForm = panel.getByRole("form", {
+    name: "Добавить роль",
+    exact: true,
+  });
+  const name = roleForm.getByRole("textbox", {
+    name: "Название роли",
+    exact: true,
+  });
+  const task = roleForm.getByLabel("Первое задание", { exact: true });
+  const adopt = panel.locator(".roster-standalone").getByRole("button", {
+    name: "Сделать ролью",
+    exact: true,
+  });
+  const adoption = panel.getByRole("form", {
+    name: "Сделать ролью",
+    exact: true,
+  });
+  const cancelRoleForm = roleForm.getByRole("button", {
+    name: "Отмена",
+    exact: true,
+  });
+  const openPm = async () => {
+    await page.getByRole("tab", { name: "Обзор", exact: true }).click();
+    await overview
+      .getByRole("button", { name: "Добавить ПМ", exact: true })
+      .click();
+    await expect(name).toHaveValue("ПМ");
+  };
+
+  await addRole.click();
+  await name.fill("Дизайнер интерфейса");
+  await task.fill("Проверьте форму запуска.");
+  await openPm();
+  await cancelRoleForm.click();
+
+  await expect(adopt).toBeEnabled();
+  await adopt.click();
+  await adoption.getByRole("button", { name: "Отмена", exact: true }).click();
+  await expect(adopt).toBeFocused();
+  await addRole.click();
+  await expect(name).toHaveValue("Дизайнер интерфейса");
+  await expect(task).toHaveValue("Проверьте форму запуска.");
+
+  await openPm();
+  await cancelRoleForm.click();
+  await expect(adopt).toBeEnabled();
+  await adopt.click();
+  await expect(adoption).toBeVisible();
+  await openPm();
+  await addRole.click();
+  await expect(adoption).toHaveCount(0);
+  await expect(name).toHaveValue("Дизайнер интерфейса");
+  await expect(task).toHaveValue("Проверьте форму запуска.");
+});
+
 test(
   "adds a Claude role beside a Codex role from Agents",
   { tag: "@nightly-webkit" },
@@ -1744,7 +1811,10 @@ test(
       .getByRole("button", { name: "Start the agent", exact: true })
       .click();
     const form = page.locator(".single-agent-start");
-    const client = form.getByRole("combobox", { name: "Client", exact: true });
+    const client = form.getByRole("combobox", {
+      name: "Agent program",
+      exact: true,
+    });
     await expect(client).toHaveText("By the plan");
     await client.click();
     await page
@@ -1802,7 +1872,9 @@ for (const width of [390, 1024, 1200, 1440]) {
       const form = panel.locator(".single-agent-start");
       await expect(form).toBeVisible();
       await expect(
-        form.getByRole("combobox", { name: ru ? "Клиент" : "Client" }),
+        form.getByRole("combobox", {
+          name: ru ? "Программа агента" : "Agent program",
+        }),
       ).toBeVisible();
       await expect(
         form.getByRole("combobox", { name: ru ? "Аккаунт" : "Account" }),
