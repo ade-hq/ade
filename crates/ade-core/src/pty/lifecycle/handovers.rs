@@ -452,6 +452,7 @@ impl Manager {
                 outgoing(service, &db, &project, &args)?
             };
             let deadline = Instant::now() + service.handover_build;
+            eprintln!("STEP {} handover reads the talk {}", crate::supervisor::now(), terminal.id);
             if !has_conversation(&snapshot.pack(service, id, None, None, false, deadline)) {
                 return Err(missing_conversation());
             }
@@ -463,6 +464,7 @@ impl Manager {
                 deadline,
             )?;
             let pack_dir = pack_paths.pack.to_str().ok_or_else(internal)?.to_owned();
+            eprintln!("STEP {} handover has read the talk {}", crate::supervisor::now(), terminal.id);
             let session = self.session(&terminal)?;
             let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
             super::moves::refuse_moving(&session)?;
@@ -1580,6 +1582,7 @@ impl Flow<'_> {
         launch.handover = Some(self.row.clone());
         launch.recovery = self.recovery.take();
         launch.task_cause = crate::wire::tasks::TaskEventDataCause::Handover;
+        eprintln!("STEP {} handover launches {}", crate::supervisor::now(), session.id);
         let result = self.service.pty.launch_role(
             self.service,
             self.store,

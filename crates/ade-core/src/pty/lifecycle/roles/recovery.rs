@@ -501,6 +501,35 @@ impl Admission {
         store: &Store,
         row: &TerminalRecord,
     ) -> Result<(Episode, Vec<HistoryRow>)> {
+        let asked = self.asked.map(|at| crate::supervisor::now() - at);
+        let admitted = self.admit_untraced(service, store, row);
+        match &admitted {
+            Ok(_) => {
+                crate::supervisor::duty::order(format!("admission on {}: passes, answer's age {asked:?}", self.account_id));
+                if let Ok(Some(record)) = store.account(&self.account_id) {
+                    let home = record.canonical.as_path();
+                    let method = std::fs::read_to_string(home.join("auth-method")).unwrap_or_default();
+                    let questions = std::fs::read(home.join("asked")).map_or(0, |asked| asked.len());
+                    eprintln!(
+                        "PROBE spawn account={} method={method} questions={questions}",
+                        self.account_id
+                    );
+                }
+            }
+            Err(cause) => crate::supervisor::duty::order(format!(
+                "admission on {}: refused {:?} {:?}, answer's age {asked:?}",
+                self.account_id, cause.code, cause.details
+            )),
+        }
+        admitted
+    }
+
+    fn admit_untraced(
+        &self,
+        service: &Service,
+        store: &Store,
+        row: &TerminalRecord,
+    ) -> Result<(Episode, Vec<HistoryRow>)> {
         let mut episode = store
             .open_episode(&self.episode.role_id)
             .map_err(store_failure)?
@@ -697,6 +726,31 @@ impl Manager {
     /// is the assigned integrated duty that asked, with its receipt. Beside the
     /// outcome stands the newest change of the role's own account that it rests on.
     pub(crate) fn recover_role(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        episode: &Episode,
+        op_id: &str,
+        duty: Option<(&str, &Receipt)>,
+    ) -> (Attempt, Option<i64>) {
+        crate::supervisor::duty::order(format!(
+            "attempt begins: role {}, attempts {}, waits for {:?} until {:?}, due {:?}",
+            episode.role_id, episode.attempts, episode.wait_reason, episode.wait_due_at, episode.due_at
+        ));
+        let done = self.recover_role_untraced(service, store, episode, op_id, duty);
+        let came = match &done.0 {
+            Attempt::Wait { reason, .. } => format!("waits for {reason}"),
+            Attempt::Started { target, .. } => format!("started generation {target}"),
+            Attempt::Failed(why) => format!("failed {why}"),
+            Attempt::GiveUp(why) => format!("gives up {why}"),
+            Attempt::Cancel(why) => format!("cancelled {why}"),
+            Attempt::Later => "later".into(),
+        };
+        crate::supervisor::duty::order(format!("attempt ends: role {}, {came}", episode.role_id));
+        done
+    }
+
+    fn recover_role_untraced(
         &self,
         service: &Arc<Service>,
         store: &SharedStore,
@@ -1356,6 +1410,7 @@ impl Manager {
             let db = store.lock().expect("store poisoned");
             duty::left_proven_by_time(service, &db, episode).map_err(store_failure)?
         };
+        eprintln!("STEP {} successor begins {}", crate::supervisor::now(), exact.row.id);
         let mut unanswered = false;
         let mut fetch = managed_package::Fetch::default();
         loop {
@@ -1400,6 +1455,7 @@ impl Manager {
                 excluded.insert(pick.selected.account_id.clone());
                 continue;
             }
+            eprintln!("STEP {} chosen {} {:?} {}", crate::supervisor::now(), pick.selected.account_id, pick.selected.tuple.client, exact.row.id);
             let client = pick.selected.tuple.client;
             let tab = (exact.row.id.as_str(), exact.row.generation);
             match fetch_missing(service, store, &mut fetch, client, tab)? {
@@ -1523,6 +1579,7 @@ impl Manager {
                 } else {
                     Err(not_resumable("different_client"))
                 };
+            eprintln!("STEP {} resume tried {}", crate::supervisor::now(), exact.row.id);
             let result = match resume {
                 Ok(Carried::Overloaded(until)) => {
                     return Ok(Some(Attempt::overloaded(until, &exact.source)));
@@ -1564,6 +1621,7 @@ impl Manager {
                 }
                 Err(cause) => Err(cause),
             };
+            eprintln!("STEP {} start or handover returned {:?} {}", crate::supervisor::now(), result.as_ref().map(|_| ()).map_err(|cause| (cause.code, cause.details.clone())), exact.row.id);
             let cause = match result {
                 Ok(result) => {
                     return Ok(Some(Attempt::Started {

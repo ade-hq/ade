@@ -673,6 +673,31 @@ impl Service {
         cwd: &Path,
         start: Start,
     ) -> Result<Live> {
+        let how = match start {
+            Start::ByHand => "by hand",
+            Start::Automatic => "automatic",
+            Start::Again => "again",
+            Start::ByTime => "by time",
+        };
+        let id = row.account.id.clone();
+        crate::supervisor::duty::order(format!("sign-in wanted for {id}, {how}"));
+        let told = self.live_claude_sign_in_untraced(row, cwd, start);
+        let said = match &told {
+            Ok(Live::SignIn(sign_in)) => format!("{:?} {:?}", sign_in.state, sign_in.method),
+            Ok(Live::Nobody) => "nobody".into(),
+            Ok(Live::NoAnswer) => "no answer".into(),
+            Err(cause) => format!("error {:?}", cause.code),
+        };
+        crate::supervisor::duty::order(format!("sign-in answered for {id}: {said}"));
+        told
+    }
+
+    fn live_claude_sign_in_untraced(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        start: Start,
+    ) -> Result<Live> {
         let stored = || Live::SignIn(row.account.sign_in.clone());
         if start == Start::ByTime || start != Start::ByHand && claude_usage::told_since_refused(row)
         {
