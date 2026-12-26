@@ -906,6 +906,15 @@ test.describe("The cleanup of task folders", () => {
     await choose(page, "en");
     await expect(button(page, say.remove(4))).toBeEnabled();
     await onlyRemovableIsOffered(page, staying);
+    // All of the list, ticked or not.
+    await expect(question(page, "en").locator(".wt-cleanup-name")).toHaveText([
+      "WEB-1 Card form",
+      "WEB-2 Receipts",
+      "feature/old-copy",
+      "feature/refund-note",
+      "WEB-3 Repeat charge",
+      "feature/try-sandbox",
+    ]);
     await expect(
       question(page, "en")
         .getByRole("listitem")
