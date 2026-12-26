@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { flush } from "solid-js";
 import { CoreError } from "../ipc/client";
 import type { Common_Account } from "../ipc/wire.generated";
 import { strings } from "../strings";
@@ -72,9 +73,11 @@ test("ADE-913 refreshing a second role keeps the first role's refusal and accoun
   const secondError = conflict();
   refresh(firstError, previous("first-role"));
   refresh(secondError, previous("second-role"));
+  flush();
   expect(retry(firstError)?.previous.request.role_id).toBe("first-role");
   expect(retry(secondError)?.previous.request.role_id).toBe("second-role");
   await Promise.resolve();
+  flush();
   expect(retry(firstError)?.next).toEqual(newAccount);
   expect(retry(secondError)?.next).toEqual(newAccount);
 });

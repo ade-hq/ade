@@ -122,7 +122,7 @@ export function createResolutionRetry(
     if (!id || !previous || !role) return;
     const pending: Retry = { error, previous };
     remember(role, pending);
-    if (!accounts || previous.session === "resume") return;
+    if (!accounts) return;
     const finish = (next?: AccountResolution) => {
       if (retries().get(role) !== pending) return;
       const matches =

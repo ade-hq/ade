@@ -519,6 +519,13 @@ export function ProjectPage(props: {
           host.openRole(roleId);
           return;
         }
+        const start = article?.querySelector<HTMLButtonElement>(
+          `[data-role-key="${CSS.escape(role.key)}"] button[data-waiting-start]`,
+        );
+        if (start && isRendered(start)) {
+          start.click();
+          return;
+        }
         // The row becomes the agent's row once its tab comes.
         const cancelFocus = focusWhen(() => {
           const tab = roster

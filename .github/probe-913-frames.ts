@@ -24,8 +24,20 @@ for (const frame of frameCases) {
         title,
         title_user: title,
       };
+      const agent = terminal.agent!;
+      terminal.agent = {
+        ...agent,
+        model: "gpt-5.6",
+        state: "waiting_input",
+      };
       const candidate: Common_Account = paid
-        ? { ...legacyKey, label: "Ключ для международных переводов и расчётов" }
+        ? {
+            ...legacyKey,
+            label:
+              surface === "replace" && width === 390
+                ? "КлючМеждународныхПереводовДляОбработкиПлатежейИРасчётовКоманды"
+                : "Ключ для международных переводов и расчётов",
+          }
         : {
             ...legacyIncluded,
             label: "Подписка команды международных расчётов",
@@ -40,6 +52,7 @@ for (const frame of frameCases) {
       const refuses = "refuse" in frame;
       const attached = {
         ...terminal,
+        state: surface === "waiting" ? ("closed" as const) : terminal.state,
         accounts: [resolvedLaunch(candidate, "role").binding],
       };
       const savedRole = savedLegacyRole(attached);
@@ -67,6 +80,15 @@ for (const frame of frameCases) {
         surface === "menu",
       );
       await page.setViewportSize({ width, height });
+      if (surface === "menu") {
+        await page
+          .locator("button.role-tab-dialog")
+          .filter({ visible: true })
+          .click();
+        await expect(
+          page.getByText("В записи сессии пока нет сообщений."),
+        ).toBeVisible();
+      }
       if (surface === "menu" || surface === "replace") await view.openMenu();
       if (surface === "replace") {
         await view.menu
@@ -114,6 +136,23 @@ for (const frame of frameCases) {
           /Аккаунт платный|Сверх подписки|Аккаунт может/,
         );
       await action.scrollIntoViewIfNeeded();
+      if (surface === "replace" && width === 390) {
+        const hint = page.locator(".handover-panel .legacy-account-hint");
+        await expect(hint).toBeVisible();
+        await expect
+          .poll(() =>
+            hint.evaluate((element) => {
+              const style = getComputedStyle(element);
+              if (
+                style.overflowWrap !== "break-word" ||
+                style.minInlineSize !== "0px"
+              )
+                throw new Error("The account line does not wrap in its grid");
+              return element.scrollWidth - element.clientWidth;
+            }),
+          )
+          .toBe(0);
+      }
       if (!refuses)
         await shot(page, {
           path: info.outputPath(`ade-913-ru-${width}-${surface}.png`),

@@ -1322,7 +1322,7 @@ export function HandoverPanel(props: {
       {props.refusal}
       <Show when={legacyWords()}>
         {(words) => (
-          <div id={accountHintId}>
+          <div class="legacy-account-hint" id={accountHintId}>
             <p class="muted">{words().line}</p>
             <Show when={words().cost}>
               {(cost) => <p class="role-launch-cost">{cost()}</p>}

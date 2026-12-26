@@ -1376,6 +1376,11 @@
   overflow-wrap: break-word;
 }
 
+.legacy-account-hint {
+  min-inline-size: 0;
+  overflow-wrap: break-word;
+}
+
 .role-launch-cost,
 .role-tab-menu .role-tab-action > .role-launch-cost {
   color: var(--warn);

@@ -1771,6 +1771,9 @@ export function RoleTabHeader(props: {
     (props.startRefused && !resolutions[startSession()].retrying())
       ? undefined
       : startAccount();
+  const shownForResume = () =>
+    startSession() === "resume" && Boolean(startHint());
+  const shownForNew = () => startSession() === "new" && Boolean(startHint());
   const sessionCost = (session: LaunchSession) => {
     if (accountPlan.mode() === "none") return legacyAccount(session)?.cost;
     const role = props.controls.savedModel(agent().role_id);
@@ -2249,11 +2252,11 @@ export function RoleTabHeader(props: {
         case "role.resume": {
           // A working agent's «⋯» names this «Перезапустить ту же сессию».
           const label = lead() === "stop" ? text.restartSession : text.resume;
-          relaunches(label, "resume")();
+          relaunches(label, "resume", undefined, shownForResume)();
           return asks;
         }
         case "role.restart":
-          relaunches(text.newSession, "new")();
+          relaunches(text.newSession, "new", undefined, shownForNew)();
           return asks;
         case "role.changeModel":
           if (!replacing()) toggleOptions("replace");
@@ -3217,7 +3220,12 @@ export function RoleTabHeader(props: {
             terminal={props.terminal}
             controls={props.controls}
             resumeReason={resumeReason}
-            onResume={relaunches(text.resume, "resume")}
+            onResume={relaunches(
+              text.resume,
+              "resume",
+              undefined,
+              shownForResume,
+            )}
           />
         )}
       </Show>

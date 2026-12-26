@@ -6,6 +6,7 @@ import {
   createMemo,
   createSignal,
   createUniqueId,
+  onCleanup,
   onSettled,
 } from "solid-js";
 import { createModelOptions, ModelPicker } from "../clients/ModelPicker";
@@ -347,7 +348,7 @@ export function SavedRoleStart(props: {
             <p class="muted" role="status">
               {strings.accounts.plan.checking}
             </p>
-            <Show when={!launch.planned()}>
+            <Show when={props.open && !launch.planned()}>
               <button type="button" class="ov-button" onClick={review}>
                 {strings.wizard.agents.retry}
               </button>
@@ -373,83 +374,87 @@ export function SavedRoleStart(props: {
             </>
           )}
         </Match>
-        <Match when={Boolean(stopped() || ready())}>
+        <Match when={stopped()}>
+          {(blocked) => (
+            <>
+              <p class="muted">{blocked().line}</p>
+              <button
+                ref={(element) => {
+                  button = element;
+                  onCleanup(() => {
+                    if (document.activeElement === element)
+                      onSettled(() => {
+                        if (button?.isConnected)
+                          button.focus({ preventScroll: true });
+                      });
+                  });
+                }}
+                type="button"
+                class="ov-button"
+                aria-expanded={setup() ? "true" : "false"}
+                aria-controls={setup() ? id : undefined}
+                onClick={() => {
+                  if (needsSetup()) openSetup();
+                }}
+              >
+                {blocked().label}
+              </button>
+            </>
+          )}
+        </Match>
+        <Match when={ready()}>
           <>
             <Show
-              when={stopped()}
+              when={legacy()}
               fallback={
-                <Show
-                  when={legacy()}
-                  fallback={
-                    <Show when={launch.planned() && ready()?.label}>
-                      {(label) => (
-                        <p class="muted" translate="no">
-                          {label()}
-                        </p>
-                      )}
-                    </Show>
-                  }
-                >
-                  {(shown) => {
-                    const slot = "\uFFFC";
-                    const parts = () =>
-                      resolutionLine(shown().resolution, "new", slot).split(
-                        slot,
-                      );
-                    return (
-                      <div id={accountHintId}>
-                        <p class="muted">
-                          {parts()[0]}
-                          <span translate="no">
-                            {shown().resolution.account.label}
-                          </span>
-                          {parts()[1]}
-                        </p>
-                        <Show when={legacyWords()?.cost}>
-                          {(cost) => <p class="role-launch-cost">{cost()}</p>}
-                        </Show>
-                      </div>
-                    );
-                  }}
+                <Show when={launch.planned() && ready()?.label}>
+                  {(label) => (
+                    <p class="muted" translate="no">
+                      {label()}
+                    </p>
+                  )}
                 </Show>
               }
             >
-              {(blocked) => <p class="muted">{blocked().line}</p>}
+              {(shown) => {
+                const slot = "\uFFFC";
+                const parts = () =>
+                  resolutionLine(shown().resolution, "new", slot).split(slot);
+                return (
+                  <div class="legacy-account-hint" id={accountHintId}>
+                    <p class="muted">
+                      {parts()[0]}
+                      <span translate="no">
+                        {shown().resolution.account.label}
+                      </span>
+                      {parts()[1]}
+                    </p>
+                    <Show when={legacyWords()?.cost}>
+                      {(cost) => <p class="role-launch-cost">{cost()}</p>}
+                    </Show>
+                  </div>
+                );
+              }}
             </Show>
             <button
               ref={(element) => (button = element)}
               type="button"
               class="ov-button"
               disabled={
-                !stopped() &&
-                (controls.busy() ||
-                  (!accountChoice() && launch.naming()) ||
-                  unchosen())
+                controls.busy() ||
+                (!accountChoice() && launch.naming()) ||
+                unchosen()
               }
-              aria-expanded={
-                stopped() ? (setup() ? "true" : "false") : undefined
-              }
-              aria-controls={stopped() && setup() ? id : undefined}
-              aria-label={
-                stopped()
-                  ? undefined
-                  : strings.team.roster.live.start(props.role.title)
-              }
+              aria-label={strings.team.roster.live.start(props.role.title)}
               aria-describedby={
-                stopped()
-                  ? undefined
-                  : [
-                      legacyWords() ? accountHintId : undefined,
-                      empty() ? whyId : undefined,
-                    ]
-                      .filter(Boolean)
-                      .join(" ") || undefined
+                [
+                  legacyWords() ? accountHintId : undefined,
+                  empty() ? whyId : undefined,
+                ]
+                  .filter(Boolean)
+                  .join(" ") || undefined
               }
               onClick={() => {
-                if (stopped()) {
-                  if (needsSetup()) openSetup();
-                  return;
-                }
                 launch.start(
                   accountChoice(),
                   needsModel() ? model().trim() : undefined,
@@ -457,9 +462,9 @@ export function SavedRoleStart(props: {
                 );
               }}
             >
-              {stopped()?.label ?? strings.team.roster.live.startShort}
+              {strings.team.roster.live.startShort}
             </button>
-            <Show when={!stopped() && empty()}>
+            <Show when={empty()}>
               <p id={whyId} class="muted">
                 {strings.core.pickPolicy.chooseModel}
               </p>
