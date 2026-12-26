@@ -211,7 +211,10 @@ impl Core {
                         .environment()
                         .get(OsStr::new("CLAUDE_CONFIG_DIR"))
                         .map(PathBuf::from);
-                    let status = json!({"authMethod": "claude.ai", "configDirectory": home});
+                    let named = home.as_ref().map(|home| home.join("auth-method"));
+                    let method = named.and_then(|named| fs::read_to_string(named).ok());
+                    let method = method.as_deref().unwrap_or("claude.ai");
+                    let status = json!({"authMethod": method, "configDirectory": home});
                     ctx.write_out(status.to_string().as_bytes()).unwrap();
                     return;
                 }

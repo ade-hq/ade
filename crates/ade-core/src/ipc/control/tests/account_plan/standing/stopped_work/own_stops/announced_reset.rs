@@ -1010,3 +1010,164 @@ async fn waits_for(core: &Core, reason: &str) {
     })
     .await;
 }
+
+/// Every way of signing in that Claude Code tells, and one that nobody told. `claude.ai` is the plan's
+/// own.
+const METHODS: [Option<&str>; 6] = [
+    Some("claude.ai"),
+    Some("api_key"),
+    Some("api_key_helper"),
+    Some("third_party"),
+    Some("oauth_token"),
+    None,
+];
+
+/// What Claude Code answers from here on when it is asked who is signed in to the account, and the
+/// check that hears it. `None`: a stored sign-in whose method nobody told.
+async fn signs_in(core: &Core, account: &Account, method: Option<&str>) {
+    if let Some(method) = method {
+        fs::write(account.home.join("auth-method"), method).unwrap();
+        let mut owner = core.owner().await;
+        let asked = json!({"account_id": account.id});
+        ok(&owner.req("account.check_sign_in", asked).await);
+    } else {
+        under_lock(core, || {
+            let untold = "UPDATE accounts SET sign_in = json_remove(sign_in, '$.method')
+                          WHERE id = ?1";
+            assert_eq!(core.db().execute(untold, [&account.id]).unwrap(), 1);
+        });
+    }
+    let asked = "SELECT kind, overage, json_extract(sign_in, '$.method')
+                 FROM accounts WHERE id = ?1";
+    let found: (String, String, Option<String>) = core
+        .db()
+        .query_row(asked, [&account.id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .unwrap();
+    eprintln!("ran: the account stands as {found:?}");
+    let expected = (
+        "subscription".into(),
+        "none".into(),
+        method.map(String::from),
+    );
+    assert_eq!(found, expected);
+}
+
+/// The recovery has judged since `since`, and had the time to start what it would.
+async fn has_judged(core: &Core, since: i64) {
+    let judged = format!("recovery_episodes WHERE checked_at >= {since} OR state <> 'waiting'");
+    wait("the judgement", || {
+        (counted_rows(core, &judged) > 0).then_some(())
+    })
+    .await;
+    two_looks(core).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+}
+
+/// Prints what a person sees of the agent, and how its recovery stands.
+async fn shows(core: &Core, pair: &Pair, worker: &Worker, what: &str) {
+    let mut owner = core.owner().await;
+    let listed = owner
+        .req("terminal.list", json!({"project_id": pair.project}))
+        .await;
+    let tabs = ok(&listed)["terminals"].as_array().unwrap();
+    let tab = tabs.iter().find(|tab| tab["id"] == worker.terminal["id"]);
+    let asked = "SELECT state, reason, wait_reason, attempts FROM recovery_episodes";
+    let episode: (String, Option<String>, Option<String>, i64) = core
+        .db()
+        .query_row(asked, [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .unwrap();
+    eprintln!(
+        "ran: {what}: episode={episode:?} waits={} record={}",
+        tab.unwrap()["waits"],
+        worker.work.ended(core)
+    );
+}
+
+/// The starts of this agent's tab so far.
+fn generations(core: &Core, worker: &Worker) -> i64 {
+    let id = worker.terminal["id"].as_str().unwrap();
+    counted_rows(core, &format!("generations WHERE terminal_id = '{id}'"))
+}
+
+/// Event: the core starts again while a stopped agent waits for the reset of an account that cannot
+/// be asked. By the announced time only the plan's own sign-in is started.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_core_starts_no_key_by_the_time() {
+    for &settings in ways() {
+        for method in METHODS {
+            eprintln!("ran: body of the new core, settings {settings}, {method:?}");
+            let (mut core, pair, worker, reset) = stopped_with_nowhere_to_go(settings).await;
+            signs_in(&core, &pair.first, method).await;
+            let before = generations(&core, &worker);
+            core.restart();
+            let since = now();
+            past_reset(&core, reset, || {}).await;
+            if method == Some("claude.ai") {
+                assert_resume(&last_launch(&core), &pair.first, &worker.launch);
+                shows(
+                    &core,
+                    &pair,
+                    &worker,
+                    &format!("settings {settings}, started"),
+                )
+                .await;
+                continue;
+            }
+            has_judged(&core, since).await;
+            shows(
+                &core,
+                &pair,
+                &worker,
+                &format!("settings {settings}, {method:?}"),
+            )
+            .await;
+            assert!(core.launches.try_recv().is_err(), "{method:?}");
+            assert_eq!(generations(&core, &worker), before, "{method:?}");
+        }
+    }
+}
+
+/// Event: the agent was moved away, its tries there are used up, and the announced time of the
+/// account that was left passes. Only the plan's own sign-in takes it back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_is_no_way_back_by_the_time() {
+    for &settings in ways() {
+        for method in METHODS {
+            eprintln!("ran: body of the way back, settings {settings}, {method:?}");
+            let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
+            of_an_organisation(&pair.first, settings);
+            works_again(&core);
+            signs_in(&core, &pair.first, method).await;
+            let since = now();
+            past_reset(&core, reset, || {}).await;
+            if method == Some("claude.ai") {
+                assert_resume(&last_launch(&core), &pair.first, &worker.launch);
+                shows(
+                    &core,
+                    &pair,
+                    &worker,
+                    &format!("settings {settings}, taken back"),
+                )
+                .await;
+                continue;
+            }
+            has_judged(&core, since).await;
+            shows(
+                &core,
+                &pair,
+                &worker,
+                &format!("settings {settings}, {method:?}"),
+            )
+            .await;
+            while let Ok(launch) = core.launches.try_recv() {
+                let home = launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR"));
+                eprintln!("ran: a start on {home:?}");
+                assert_ne!(home, Some(pair.first.home.as_os_str()), "{method:?}");
+            }
+        }
+    }
+}
