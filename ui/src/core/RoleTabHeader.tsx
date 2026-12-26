@@ -367,8 +367,9 @@ function FailedRead(props: { text: string; again?: () => void }) {
 }
 
 export function RoleTabHeader(props: {
-  /** The global roster shows only the stopped role's start action. */
+  /** The rosters show only the stopped role's start action. */
   startOnly?: boolean;
+  rosterStart?: string;
   terminal: Common_Terminal;
   controls: ProjectTerminalActions;
   sandbox?: true;
@@ -418,7 +419,10 @@ export function RoleTabHeader(props: {
     props.accountPlan ??
     useRoleAccountPlan({
       actions: props.controls.accounts,
-      terminal: () => (props.sandbox || local() ? undefined : props.terminal),
+      terminal: () =>
+        props.rosterStart || props.sandbox || local()
+          ? undefined
+          : props.terminal,
       refusal: () => props.controls.operationError(),
     });
   const planHref = () =>
@@ -696,7 +700,8 @@ export function RoleTabHeader(props: {
     const actions = props.controls.accounts();
     const project = props.terminal.project_id;
     const id = currentAccount();
-    if (props.sandbox || !actions || !project || !id) return null;
+    if (props.rosterStart || props.sandbox || !actions || !project || !id)
+      return null;
     liveAccount();
     clock();
     actions.projectRevision(project);
@@ -713,7 +718,9 @@ export function RoleTabHeader(props: {
       const project = props.terminal.project_id;
       return {
         actions:
-          props.terminal.unsent_line && agent().state === "at_limit"
+          !props.rosterStart &&
+          props.terminal.unsent_line &&
+          agent().state === "at_limit"
             ? actions
             : null,
         project,
@@ -1108,6 +1115,8 @@ export function RoleTabHeader(props: {
       args: () =>
         !local() &&
         accountPlan.enabled() &&
+        (!props.rosterStart ||
+          (!busyReason() && startsResume() === (session === "resume"))) &&
         (session === "new" || !resumeReason())
           ? {
               project_id: props.controls.projectId(),
@@ -1601,12 +1610,13 @@ export function RoleTabHeader(props: {
   const startAction = () => (
     <RoleAction
       label={
-        props.startOnly
+        props.startOnly && !props.rosterStart
           ? startsResume()
             ? text.resume
             : text.newSession
           : text.start
       }
+      accessibleName={props.rosterStart}
       icon={<PlayIcon />}
       hint={props.startOnly ? startAccount() : undefined}
       reason={managedFallback() ? undefined : startReason()}
@@ -3086,6 +3096,7 @@ export function UnreadMail(props: { shown?: boolean; count?: number }) {
 
 export function RoleAction(props: {
   label: string;
+  accessibleName?: string;
   shortLabel?: string;
   reason?: string;
   /** Greyed for a reason said elsewhere, which `describedBy` names. */
@@ -3127,7 +3138,10 @@ export function RoleAction(props: {
     ),
   );
   const accessibleLabel = () =>
-    props.shortLabel || (props.compact && props.icon) ? props.label : undefined;
+    props.accessibleName ??
+    (props.shortLabel || (props.compact && props.icon)
+      ? props.label
+      : undefined);
   const description = () =>
     [line() ? reason : undefined, props.describedBy]
       .filter(Boolean)

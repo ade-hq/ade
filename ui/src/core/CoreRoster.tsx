@@ -12,6 +12,7 @@ import {
   onSettled,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { useRoleAccountPlan } from "../accounts/AccountPlanStatus";
 import { ClientName } from "../clients/ClientMark";
 import { HooksQuestion } from "../clients/HooksQuestion";
 import { createModelOptions, heldModelOptions } from "../clients/ModelPicker";
@@ -44,9 +45,17 @@ import {
   useRoleRecovery,
 } from "./RoleControl";
 import { comesBack } from "./comes-back";
-import { DeafMark, roleStateLabel, UnreadMail } from "./RoleTabHeader";
+import {
+  DeafMark,
+  ManagedLaunchNotice,
+  RoleTabHeader,
+  roleStateLabel,
+  UnreadMail,
+} from "./RoleTabHeader";
+import { useControlActions } from "./ApprovalRows";
 import { explainsLaunch, HookStatusChip } from "./HookStatusLine";
-import { createAnswerView, ErrorMessage, PressNote } from "./parts";
+import { createAnswerView, ErrorMessage, PressNote, Progress } from "./parts";
+import { moveErrorText } from "./moves";
 import { plainModel, roleModel, rosterModel } from "./roster-model";
 import { hasSet, onlyPm } from "./sent-role";
 import { StartError } from "./StartError";
@@ -115,9 +124,22 @@ export function createRoleAccount(
   return { bound, account };
 }
 
+/** The row offers the tab's action only while the agent is down and needs a press. */
+function offersStart(
+  terminal: Common_Terminal,
+  recovery?: Common_RoleRecovery,
+) {
+  if (terminal.state !== "exited" && terminal.state !== "lost") return false;
+  const back = comesBack(terminal, recovery);
+  return back?.kind !== "waiting" && back?.kind !== "starting";
+}
+
 function RoleRow(props: {
   controls: ProjectTerminalActions;
   terminal: Common_Terminal;
+  open: boolean;
+  accountPlan: ReturnType<typeof useRoleAccountPlan>;
+  hold: Hold;
   sandbox?: true;
   onOpen: (terminalId: string) => void;
 }) {
@@ -135,19 +157,45 @@ function RoleRow(props: {
   );
   const recovery = useRoleRecovery(() => agent().role_id);
   const tone = () => rosterTone(props.terminal, recovery());
+  const showStart = createMemo(
+    () => props.open && offersStart(props.terminal, recovery()),
+  );
+  const controls = props.controls;
+  const requestedHere = () => {
+    const launch = controls.attemptedLaunch();
+    return (
+      launch?.op === "agent.relaunch" && launch.args.role_id === agent().role_id
+    );
+  };
+  const running = () => requestedHere() && controls.action.running();
+  const refusal = props.hold(() =>
+    controls.operationError()
+      ? controls.roleRefusal("agent.relaunch", agent().role_id)
+      : undefined,
+  );
+  const answer = createAnswerView(refusal, running, {
+    error: controls.action.error,
+  });
+  const managed = () => controls.managedLaunchFor(props.terminal);
   const local = () => Boolean(props.controls.savedModel(agent().role_id).local);
   /** The account, or that the role runs on a person's own server. */
   const runsOn = () =>
     local()
       ? strings.terminal.single.local.source
       : (account() ?? text.noAccount);
-  return (
+  const opener = () => (
     <button
       type="button"
       class="agent-row"
       data-opener={`roster:${props.terminal.id}`}
       data-state={agent().state}
-      aria-labelledby={nameId}
+      data-roster-start={
+        showStart() || (props.open && requestedHere()) ? "" : undefined
+      }
+      aria-labelledby={showStart() ? undefined : nameId}
+      aria-label={
+        showStart() ? strings.control.role.openTabLabel(title()) : undefined
+      }
       aria-describedby={`${controlId} ${detailsId}${agent().model ? ` ${modelId}` : ""}`}
       onClick={() => props.onOpen(props.terminal.id)}
     >
@@ -221,6 +269,47 @@ function RoleRow(props: {
         )}
       </Show>
     </button>
+  );
+  return (
+    <>
+      {opener()}
+      <Show when={showStart()}>
+        <div class="roster-start">
+          <RoleTabHeader
+            terminal={props.terminal}
+            controls={controls}
+            sandbox={props.sandbox}
+            accountPlan={props.accountPlan}
+            startOnly
+            rosterStart={text.roster.live.start(title())}
+          />
+        </div>
+      </Show>
+      <Show when={managed() || running() || refusal()}>
+        <div class="press-answer" ref={answer.place}>
+          <ManagedLaunchNotice controls={controls} terminal={props.terminal} />
+          <Show when={running() && !managed()}>
+            <Progress
+              action={controls.action}
+              what={strings.terminal[controls.activity()]}
+            />
+          </Show>
+          <Show when={refusal()}>
+            {(error) => (
+              <StartError
+                controls={controls}
+                error={error()}
+                texts={moveErrorText}
+                chooseAccount={(roleId) => {
+                  props.onOpen(props.terminal.id);
+                  controls.askAccount(roleId);
+                }}
+              />
+            )}
+          </Show>
+        </div>
+      </Show>
+    </>
   );
 }
 
@@ -634,6 +723,21 @@ export function CoreRoster(props: {
   const titleId = createUniqueId();
   const columns = text.roster.columns;
   const { terminals, waiting, failed, count } = props.roster;
+  const control = useControlActions();
+  const planProject = createMemo(() => {
+    if (!props.open || props.sandbox) return undefined;
+    return terminals().some((terminal) =>
+      offersStart(terminal, control()?.recovery(terminal.agent!.role_id)),
+    )
+      ? props.controls.projectId()
+      : undefined;
+  });
+  const startPlan = useRoleAccountPlan({
+    actions: props.controls.accounts,
+    projectId: planProject,
+    terminal: () => undefined,
+    refusal: () => undefined,
+  });
   const standalone = createMemo(() =>
     props.controls.terminals().flatMap((terminal) => {
       if (terminal.agent || terminal.state !== "running") return [];
@@ -745,6 +849,9 @@ export function CoreRoster(props: {
                   <RoleRow
                     controls={props.controls}
                     terminal={item()}
+                    open={props.open}
+                    accountPlan={startPlan}
+                    hold={press.hold}
                     sandbox={props.sandbox}
                     onOpen={props.onOpen}
                   />
