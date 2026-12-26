@@ -1,0 +1,65 @@
+name: ADE-938 folded and expanded previews
+
+on:
+  push:
+    branches:
+      - DXVSI/probe-ade-938-preview-layout
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus
+      - run: bun install --frozen-lockfile
+      - name: Prove that removing the fill breaks the short folded preview
+        run: |
+          git restore --source=85fdf5ef14ec2e84df631dfb1b44868ec6b4d5e4 -- ui/src/overview
+          bun run build
+          status=0
+          bun run e2e:browser --project=webkit --retries=0 --reporter=list --grep='ADE-938 preview layout: short' ui/e2e/usage.spec.ts > "$RUNNER_TEMP/preview-short.log" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/preview-short.log"
+          test "$status" -eq 1
+          grep -F '1 failed' "$RUNNER_TEMP/preview-short.log"
+          grep -F 'Error: Short folded preview ends level with the CI column' "$RUNNER_TEMP/preview-short.log"
+      - name: Prove that unconditional fill stretches Models next to the long previews
+        if: always()
+        run: |
+          git restore --source=823170399c39bb95fc16f5ff9de9d3dab5a114d7 -- ui/src/overview
+          bun run build
+          status=0
+          bun run e2e:browser --project=webkit --retries=0 --reporter=list --grep='ADE-938 preview layout: (worst|expanded)' ui/e2e/usage.spec.ts > "$RUNNER_TEMP/preview-long.log" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/preview-long.log"
+          test "$status" -eq 1
+          grep -F '2 failed' "$RUNNER_TEMP/preview-long.log"
+          grep -F 'Error: worst preview keeps Models at its content height' "$RUNNER_TEMP/preview-long.log"
+          grep -F 'Error: expanded preview keeps Models at its content height' "$RUNNER_TEMP/preview-long.log"
+      - name: Run the new previews and the old alignment cases in both engines
+        if: always()
+        run: |
+          git restore --source=HEAD -- ui/src/overview
+          bun run build
+          bun run e2e:browser --project=chromium --project=webkit --retries=0 --reporter=list             --grep='ADE-938 preview layout|heads with main.s latest run and opens in place|shows the PM.s week and both development windows on first open'             ui/e2e/usage.spec.ts ui/e2e/shell.spec.ts
+          test "$(find artifacts/browser -name 'ade-938-preview-ru-*.png' | wc -l)" -eq 6
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-938-preview-frames
+          path: artifacts/browser/**/ade-938-preview-ru-*.png
+          if-no-files-found: error
+          retention-days: 7

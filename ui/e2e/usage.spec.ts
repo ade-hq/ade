@@ -4796,3 +4796,133 @@ test.describe("ADE-938 review plan and limits timing", () => {
     },
   );
 });
+
+type PreviewScene = "short" | "worst" | "expanded";
+
+function previewLayoutFixture(scene: PreviewScene) {
+  const fixture = overviewFixture();
+  if (scene === "short") return fixture;
+  const [initial] = fixture.limits.accounts;
+  if (!initial || initial.reading.state !== "fresh")
+    throw new Error("Missing account reading");
+  const reading = initial.reading;
+  fixture.roles = [];
+  fixture.terminals = [];
+  fixture.limits.accounts = [96, 86, 79, 63, 43, 32, 22, 12].map(
+    (used, index) => ({
+      ...initial,
+      account_id: `01a254bc-f780-7004-8004-13300000300${index + 1}`,
+      label: `Account ${index + 1}`,
+      place: "other",
+      projects: [],
+      is_default: index === 0,
+      sign_in: index === 7 ? "signed_out" : "configured",
+      reading: {
+        ...reading,
+        no_new_data: scene === "worst",
+        windows:
+          scene === "worst"
+            ? [overviewWindow("five_hour", used), overviewWindow("week", used)]
+            : [overviewWindow("week", used)],
+      },
+    }),
+  );
+  fixture.accounts = fixture.limits.accounts.map((row) => ({
+    ...account(row.account_id, row.client, row.label),
+    is_default: row.is_default,
+  }));
+  return fixture;
+}
+
+for (const scene of ["short", "worst", "expanded"] as const) {
+  test(`ADE-938 preview layout: ${scene}`, async ({ context }, info) => {
+    for (const width of [1200, 1440]) {
+      const page = await context.newPage();
+      try {
+        await page.setViewportSize({ width, height: 900 });
+        await page.addInitScript(() => {
+          localStorage.setItem("ade.ui.language.v1", "ru");
+        });
+        await addCoreBridge(page, coreBridge, previewLayoutFixture(scene));
+        await page.goto(`/?project=${projectId}`);
+        const limits = page.getByRole("region", { name: "Лимиты проекта" });
+        const rows = limits.locator("[data-account]:visible");
+        const models = page.locator('[data-block="models"] > .ov-card');
+        await expect(models).toBeVisible();
+        await expect(rows).toHaveCount(scene === "short" ? 2 : 3);
+        if (scene === "worst") {
+          const notes = rows.getByText(/новых данных нет/);
+          await expect(notes).toHaveCount(3);
+          for (const note of await notes.all())
+            await expect(note).toBeVisible();
+        }
+        if (scene === "expanded") {
+          await limits
+            .getByRole("button", { name: "Показать все (8)" })
+            .click();
+          await expect(rows).toHaveCount(8);
+          await expect(rows.last()).toContainText(
+            "Аккаунт не вошёл: лимиты появятся после входа",
+          );
+        }
+        await page.evaluate(() => document.fonts.ready);
+        const layout = await models.evaluate((card) => {
+          const content = card.querySelector(".ov-row-head")!;
+          const title = content.querySelector("h3")!;
+          const style = getComputedStyle(card);
+          const natural =
+            content.getBoundingClientRect().height +
+            Number.parseFloat(style.paddingBlockStart) +
+            Number.parseFloat(style.paddingBlockEnd) +
+            Number.parseFloat(style.borderBlockStartWidth) +
+            Number.parseFloat(style.borderBlockEndWidth);
+          return {
+            height: card.getBoundingClientRect().height,
+            bottom: card.getBoundingClientRect().bottom,
+            natural,
+            line: title.getBoundingClientRect().height,
+          };
+        });
+        const limitsBottom = await limits.evaluate(
+          (card) => card.getBoundingClientRect().bottom,
+        );
+        const extra = layout.height - layout.natural;
+        console.log(
+          `ADE-938 preview ${info.project.name} ${scene} ${width}: Models ${layout.height} px, content ${layout.natural} px, extra ${extra} px, line ${layout.line} px, bottom gap ${limitsBottom - layout.bottom} px`,
+        );
+        if (scene === "short") {
+          expect
+            .soft(
+              Math.abs(limitsBottom - layout.bottom),
+              "Short folded preview ends level with the CI column",
+            )
+            .toBeLessThanOrEqual(1);
+          expect
+            .soft(extra, "Short folded preview adds at most a line to Models")
+            .toBeLessThanOrEqual(layout.line + 1);
+        } else {
+          expect
+            .soft(extra, `${scene} preview keeps Models at its content height`)
+            .toBeLessThanOrEqual(1);
+        }
+        if (info.project.name === "webkit" && info.errors.length === 0) {
+          await limits.evaluate(
+            (card, block: ScrollLogicalPosition) =>
+              card.scrollIntoView({ block, behavior: "instant" }),
+            scene === "expanded" ? "end" : "nearest",
+          );
+          await expect(rows.first()).toBeInViewport({ ratio: 1 });
+          await expect(rows.last()).toBeInViewport({ ratio: 1 });
+          await shot(page, {
+            path: info.outputPath(
+              `ade-938-preview-ru-${width}x900-${scene}.png`,
+            ),
+            animations: "disabled",
+          });
+        }
+      } finally {
+        await page.close();
+      }
+    }
+  });
+}
