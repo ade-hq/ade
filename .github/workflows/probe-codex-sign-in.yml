@@ -1,0 +1,48 @@
+name: Codex sign-in in the browser set-ups
+on:
+  push:
+    branches: [real/DXVSI/probe-ade-77-codex-sign-in]
+permissions:
+  contents: read
+jobs:
+  browser:
+    name: Chromium part ${{ matrix.shard }}/4
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: The specs whose set-up changed
+        timeout-minutes: 18
+        run: |
+          files=()
+          for name in account-hooks role-tab account-plan chosen-account import-plan known-at-once new-project opencode-start past-sessions start-account strictness-overview; do
+            files+=("ui/e2e/$name\\.spec\\.ts")
+          done
+          bun run e2e:browser --project=chromium --workers="$(nproc)" --reporter=list --shard=${{ matrix.shard }}/4 "${files[@]}"
+      - name: Keep the pictures and traces
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: codex-sign-in-${{ matrix.shard }}
+          path: artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
