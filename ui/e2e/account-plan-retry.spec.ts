@@ -22,7 +22,7 @@ type Probe = {
     kind: "account" | "role" | "terminal" | "usage",
     turn: number,
   ) => void;
-  answer: (code?: Wire["error"]["code"]) => void;
+  answer: (code?: Wire["error"]["code"], revision?: number) => void;
   counts: () => { asks: number; open: number; peak: number };
   log: unknown[];
 };
@@ -100,9 +100,30 @@ function bridge(setup: Setup) {
       hold = true;
     },
     counts: () => ({ asks, open: pending.length, peak }),
-    answer(code) {
+    answer(code, revision) {
       const id = pending.shift();
       if (id === undefined) throw new Error("No pending plan read");
+      if (revision !== undefined) {
+        const account = setup.accounts[0]!;
+        return reply(id, {
+          ...plan,
+          revision,
+          mode: "managed",
+          plan: {
+            auto_move: revision % 2 === 1,
+            allowed: [
+              {
+                account_id: account.id,
+                client: account.client,
+                spend_cap: null,
+                limit_share_percent: null,
+                five_hour_share_percent: null,
+              },
+            ],
+            overflow: [],
+          },
+        });
+      }
       if (code === undefined) return reply(id, plan);
       send({
         t: "res",
@@ -331,11 +352,38 @@ test("@chromium @nightly-webkit ADE-944 slow reads coalesce team events and show
     trace.peak,
     "unanswered account.plan.get requests after normal team events",
   ).toBe(1);
-  await answer(page);
-  await expect(
-    plan.getByRole("button", { name: "Set up account plan" }),
-  ).toBeVisible();
-  await expect.poll(() => counts(page)).toEqual({ asks: 2, open: 1, peak: 1 });
+  const clock = await page.evaluate(() => {
+    let turn = 100;
+    return window.setInterval(() => {
+      const probe = window.ADE_PLAN_READ_PROBE;
+      probe.event("terminal", turn);
+      probe.event("role", turn);
+      probe.event("usage", turn);
+      probe.event("account", turn++);
+    }, 30);
+  });
+  try {
+    const switching = plan.getByRole("checkbox", {
+      name: "Switch when the project limit or account limit is reached",
+    });
+    for (const revision of [1, 2, 3]) {
+      await page.evaluate(async (revision) => {
+        const probe = window.ADE_PLAN_READ_PROBE;
+        probe.event("account", 500 + revision);
+        await new Promise(requestAnimationFrame);
+        probe.answer(undefined, revision);
+      }, revision);
+      await expect(switching).toBeChecked({ checked: revision % 2 === 1 });
+      await expect(
+        plan.getByText(accounts[0]!.label, { exact: true }),
+      ).toBeVisible();
+      await expect
+        .poll(() => counts(page))
+        .toEqual({ asks: revision + 1, open: 1, peak: 1 });
+    }
+  } finally {
+    await page.evaluate((handle) => window.clearInterval(handle), clock);
+  }
 });
 
 test("@chromium @nightly-webkit ADE-944 a refused plan read retries with the previous answer on screen", async ({
