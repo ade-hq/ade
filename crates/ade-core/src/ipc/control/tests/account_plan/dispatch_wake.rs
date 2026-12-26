@@ -331,3 +331,34 @@ async fn two_dispatches_to_a_pristine_resume_launch_only_once() {
     );
     assert!(launches.recv_timeout(Duration::from_secs(1)).is_err());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_explicit_resume_reads_the_unread_dispatch_of_its_open_assignment() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut team = Team::start(&core).await;
+    let (account, worker, first) = team.codex(&core, &launches).await;
+    codex_turn(&core, &account, &worker, &first, "task_started").await;
+    let args = team.assignment(&worker, "Existing assignment").await;
+    let response = dispatch(&mut team.owner, args).await;
+    let assignment = &ok(&response)["assignment_id"];
+    assert!(assignment.is_string(), "{response}");
+    codex_turn(&core, &account, &worker, &first, "task_complete").await;
+    let stuck = stop(&worker);
+    let stopped = team
+        .owner
+        .mutation("agent.stop", stuck, Uuid::now_v7())
+        .await;
+    ok(&stopped);
+    let (_, resumed) = team.resume(&worker, &launches).await;
+    assert_eq!(resumed.session, first.session);
+    assert!(
+        resumed
+            .args
+            .last()
+            .unwrap()
+            .contains(&crate::agents::open_wait::read_mail(1)),
+        "resume did not tell Codex to read the dispatch of its open assignment: {:?}",
+        resumed.args
+    );
+}
