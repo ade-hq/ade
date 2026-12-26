@@ -607,3 +607,45 @@ async fn a_recovery_that_waits_for_a_sign_in_after_a_failed_try_promises_nothing
     })
     .await;
 }
+
+/// Events: the three tries on the second account fail before the first one resets. The try that is
+/// kept belongs to that reset: the row names the first account and that time, and the task and the
+/// notice of the stop name the same time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_try_kept_for_a_reset_is_named_alike_by_row_task_and_notice() {
+    let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
+    wait("the kept wait", || {
+        (waiting(&core).2 == Some(reset)).then_some(())
+    })
+    .await;
+    let mut owner = core.owner().await;
+
+    let listed = owner
+        .req("role.list", json!({"project_id": pair.project}))
+        .await;
+    let roles = ok(&listed)["roles"].as_array().unwrap();
+    let id = &worker.started["role"]["id"];
+    let role = roles.iter().find(|role| role["id"] == *id).unwrap();
+    let row = &role["recovery"];
+    assert_eq!(row["reset_at"], json!(timestamp(reset)), "{row}");
+    assert_eq!(row["reset_account_id"], json!(pair.first.id), "{row}");
+
+    let asked = json!({"task": {"task_id": worker.work.task}});
+    let read = owner.req("task.get", asked).await;
+    let assignments = ok(&read)["task"]["assignments"].as_array().unwrap();
+    let work = assignments.iter().find(|one| one["purpose"] == "work");
+    let ended = &work.unwrap()["worker_ended"];
+    assert_eq!(ended["until"], row["reset_at"], "{ended}");
+    // The tries ran on the second account, so the task names the first one, as the row does.
+    assert_eq!(
+        ended["until_account_id"], row["reset_account_id"],
+        "{ended}"
+    );
+
+    let (_, at) = recorded(&core, &worker.work);
+    let what = format!("{SHARE} It goes on by itself after the reset.");
+    let notice = worker.work.notice("worker", &what, at, Some(reset), at);
+    let told = worker.work.told(&core);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].1, notice);
+}

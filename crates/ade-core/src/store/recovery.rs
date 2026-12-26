@@ -659,10 +659,7 @@ impl Store {
             return Ok(None);
         };
         // While some account of the plan has a time to come, the wait says that and not the failure.
-        let dated = episode
-            .next_reset
-            .as_ref()
-            .is_some_and(|next| next.at > crate::supervisor::now());
+        let dated = episode.names_reset(crate::supervisor::now()).is_some();
         let failed = !dated
             && !episode.says_its_own_wait()
             && self
@@ -695,10 +692,11 @@ impl Store {
             .flatten();
         // The look that follows a failed try brings no start by itself, so no time is shown for it.
         let timeless = waiting.as_deref() == Some("try_failed");
+        let at = crate::supervisor::now();
         let next_reset = open
             .as_ref()
             .filter(|episode| episode.state == EpisodeState::Waiting && !for_sign_in(episode))
-            .and_then(|episode| episode.next_reset.clone());
+            .and_then(|episode| episode.names_reset(at).cloned());
         Ok(Some(RoleRecovery {
             on_reboot: policy.on_reboot,
             on_reset: policy.on_reset,

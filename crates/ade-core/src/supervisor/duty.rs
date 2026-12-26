@@ -897,7 +897,7 @@ fn advance(
     };
     let (result, seen, next) = service
         .pty
-        .recover_role(service, store, &episode, &op_id, duty);
+        .recover_role(service, store, &episode, &op_id, duty, began);
     if matches!(result, Attempt::Later) {
         return Ok(result);
     }
@@ -1189,6 +1189,11 @@ fn schedule_wait(
         Some(next) if next.at > began => due.min(next.at),
         _ => due,
     };
+    // While another agent has the account's turn the wait says no time (recovery.md), since the
+    // agent can go on long before the reset that another account names. It still looks by it.
+    if service.recovery.queued(&episode.id).is_some() {
+        episode.next_reset = None;
+    }
     episode.wait_reason = Some(reason.into());
     episode.wait_due_at = shown(until).or(behind);
     // What the attempt saw, not when it ended: a reading can come in between.

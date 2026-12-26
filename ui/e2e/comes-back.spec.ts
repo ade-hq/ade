@@ -377,6 +377,20 @@ test(
   },
 );
 
+/** The page's own words for a day and a time, as the app writes a time of another day. */
+const dayAndTime = (page: Page, at: Date, language: "ru" | "en") =>
+  page.evaluate(
+    ([iso, locale]) =>
+      new Intl.DateTimeFormat(locale, {
+        day: "numeric",
+        month: "short",
+        hour: "2-digit",
+        minute: "2-digit",
+        hourCycle: "h23",
+      }).format(new Date(iso!)),
+    [at.toISOString(), language === "ru" ? "ru-RU" : "en-US"],
+  );
+
 /**
  * Whether the line is whole on the screen up to the end of its time. Its clamp and ellipsis are
  * taken away while it is measured: WebKit reports what an ellipsis hides as if it stood inside the
@@ -472,9 +486,12 @@ for (const size of [
       async ({ context }, info) => {
         const words = catalogs[language];
         const folded = size.height === 600;
-        for (const [day, minutes] of [
-          ["today", 2],
-          ["another-day", 60 * 48],
+        // The page reads at noon, so a reset at 14:35 is today's and one two days on is not.
+        const read = new Date();
+        read.setHours(12, 0, 0, 0);
+        for (const [day, days] of [
+          ["today", 0],
+          ["another-day", 2],
         ] as const)
           for (const named of [true, false]) {
             // A page of its own: what stands in for the core is set once on a page.
@@ -484,16 +501,19 @@ for (const size of [
               (value) => localStorage.setItem("ade.ui.language.v1", value),
               language,
             );
-            // From now, not from when the fixtures were loaded: a worker runs for minutes, and a
-            // reset that has passed is not named.
-            const from = (after: number) =>
-              new Date(Date.now() + after * 60_000).toISOString();
+            await page.clock.setFixedTime(read);
+            const reset = new Date(read);
+            reset.setDate(reset.getDate() + days);
+            reset.setHours(14, 35);
+            // The next look comes before the reset and is not the time that the row says.
             await openCore(
               page,
               recovery({
                 waiting: "limit",
-                next_check_at: from(1),
-                reset_at: from(minutes),
+                next_check_at: new Date(
+                  read.getTime() + 5 * 60_000,
+                ).toISOString(),
+                reset_at: reset.toISOString(),
                 ...(named && { reset_account_id: longName.id }),
               }),
               `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
@@ -503,8 +523,20 @@ for (const size of [
             const state = panel
               .locator(".role-tab-header .role-tab-state")
               .filter({ visible: true });
-            await expect(state).toContainText(/\d{1,2}:\d{2}/);
-            if (named) await expect(state).toContainText(longName.label);
+            const time = days
+              ? await dayAndTime(page, reset, language)
+              : "14:35";
+            const sentence = {
+              ru: `adehq запустит агента снова ${days ? "" : "в "}${time}`,
+              en: `adehq will start the agent again ${days ? "on " : "at "}${time}`,
+            }[language];
+            const account = {
+              ru: ` на аккаунте «${longName.label}»`,
+              en: ` on the account “${longName.label}”`,
+            }[language];
+            await expect(state).toHaveText(
+              named ? `${sentence}${account}` : sentence,
+            );
             const name = `${day}-${named ? "named" : "unnamed"}-${language}-${String(size.width)}`;
             await shot(page, {
               path: info.outputPath(`ade-871-${name}.png`),

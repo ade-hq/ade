@@ -1594,10 +1594,12 @@ const spare = {
   ...accounts[accounts.length - 1]!,
   label: "Claude, резервный для ночных смен и выходных дней",
 };
-const another: Record<Language, RegExp> = {
-  ru: /^adehq запустит агента снова .*\d{2}:\d{2} на аккаунте «Claude, резервный для ночных смен и выходных дней», стоит с .*\d{2}:\d{2}$/,
-  en: /^adehq will start the agent again .*\d{2}:\d{2} on the account “Claude, резервный для ночных смен и выходных дней”, stopped since .*\d{2}:\d{2}$/,
-};
+/** The reset's day and time, then the account, then when the agent stopped. */
+const another = (language: Language, reset: string, stopped: string) =>
+  ({
+    ru: `adehq запустит агента снова ${reset} на аккаунте «${spare.label}», стоит с ${stopped}`,
+    en: `adehq will start the agent again on ${reset} on the account “${spare.label}”, stopped since ${stopped}`,
+  })[language];
 const startsAgain: Text = {
   ru: "лимит исчерпан, adehq запустит агента снова",
   en: "limit used up, adehq will start the agent again",
@@ -1635,8 +1637,14 @@ for (const size of [
             (value) => localStorage.setItem("ade.ui.language.v1", value),
             language,
           );
+          // Read at the moment of the stop, so its time is today's; the reset is two days on.
+          const read = new Date(stoppedAt);
+          await page.clock.setFixedTime(read);
+          const at = new Date(read);
+          at.setDate(at.getDate() + 2);
+          at.setHours(14, 35, 0, 0);
           const reset = dated
-            ? { until: ahead(150), until_account_id: spare.id }
+            ? { until: at.toISOString(), until_account_id: spare.id }
             : { starts_again: true };
           const { setup, listed } = world(language, [
             {
@@ -1668,8 +1676,35 @@ for (const size of [
             exact: true,
           });
           const line = path.locator(".task-ended .team-badge");
-          if (dated) await expect(line).toHaveText(another[language]);
-          else await expect(line).toHaveText(startsAgain[language]);
+          const [resetSaid, stoppedSaid] = await page.evaluate(
+            ([first, second, locale]) => {
+              const time = {
+                hour: "2-digit",
+                minute: "2-digit",
+                hourCycle: "h23",
+              } as const;
+              const day = { day: "numeric", month: "short", ...time } as const;
+              return [
+                new Intl.DateTimeFormat(locale, day).format(new Date(first!)),
+                new Intl.DateTimeFormat(locale, time).format(new Date(second!)),
+              ];
+            },
+            [
+              at.toISOString(),
+              read.toISOString(),
+              language === "ru" ? "ru-RU" : "en-US",
+            ],
+          );
+          if (dated)
+            await expect(line).toHaveText(
+              another(language, resetSaid!, stoppedSaid!),
+            );
+          else {
+            await expect(line).toHaveText(startsAgain[language]);
+            await expect(path.locator(".task-ended .muted")).toHaveText(
+              stoppedSaid!,
+            );
+          }
           // The sentence with a time holds the time of the stop too, and says which it is.
           await expect(path.locator(".task-ended .muted")).toHaveCount(
             dated ? 0 : 1,
