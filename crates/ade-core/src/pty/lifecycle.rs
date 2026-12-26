@@ -1639,14 +1639,15 @@ impl Manager {
                 .is_ok_and(|state| state.is_some_and(|state| state.profile.current()))
         };
         // Check before taking the monitor lock. Its writers run under the store lock.
-        if opencode_current()
-            && let Some(monitor) = process
-                .opencode
-                .lock()
-                .expect("OpenCode monitor poisoned")
-                .as_ref()
-        {
-            monitor.reconcile_at_exit();
+        if opencode_current() {
+            let mut monitor = process.opencode.lock().expect("OpenCode monitor poisoned");
+            let last_look = monitor
+                .as_mut()
+                .and_then(crate::agents::opencode::monitor::Monitor::reconcile_at_exit);
+            drop(monitor);
+            if let Some(look) = last_look {
+                look.wait();
+            }
         }
         end_server(process, &mut end);
         service.control_roles.end(

@@ -332,6 +332,24 @@ pub(crate) struct Monitor {
 /// The person's answer from the page, and who hears what came of it.
 type Answer = (Reply, tokio::sync::oneshot::Sender<Answered>);
 
+/// A look that the end of a generation still waits for.
+pub(crate) struct LastLook {
+    drain: tokio::sync::mpsc::UnboundedSender<mpsc::SyncSender<()>>,
+    snapshot: Arc<Mutex<Snapshot>>,
+}
+
+impl LastLook {
+    pub(crate) fn wait(self) {
+        let (result, receive) = mpsc::sync_channel(1);
+        if self.drain.send(result).is_err() || receive.recv_timeout(DRAIN_BOUND).is_err() {
+            self.snapshot
+                .lock()
+                .expect("OpenCode reports poisoned")
+                .incomplete = true;
+        }
+    }
+}
+
 impl Drop for Monitor {
     fn drop(&mut self) {
         if let Some(stop) = self.stop.take() {
@@ -431,17 +449,17 @@ impl Monitor {
         snapshot.taken.take()
     }
 
-    pub(crate) fn reconcile_at_exit(&self) {
-        if self.stop.is_none() {
-            return;
-        }
-        let (result, receive) = mpsc::sync_channel(1);
-        if self.drain.send(result).is_err() || receive.recv_timeout(DRAIN_BOUND).is_err() {
-            self.snapshot
-                .lock()
-                .expect("OpenCode reports poisoned")
-                .incomplete = true;
-        }
+    /// The last look at the session once its tab has ended, for the caller to wait for without the
+    /// monitor: a server that says nothing takes `DRAIN_BOUND`, and whoever holds the store can
+    /// come here meanwhile. They find what was read last. An answer of the person that comes from
+    /// now on is not sent, as after the end.
+    pub(crate) fn reconcile_at_exit(&mut self) -> Option<LastLook> {
+        self.stop.as_ref()?;
+        self.answers = tokio::sync::mpsc::unbounded_channel().0;
+        Some(LastLook {
+            drain: self.drain.clone(),
+            snapshot: Arc::clone(&self.snapshot),
+        })
     }
 
     /// Stop reading before the server is told to end: what its end does to the stream says nothing
