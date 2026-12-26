@@ -41,12 +41,27 @@ jobs:
           grep -F "1 passed; 0 failed;" claude-usage-direct.log
       - name: Run the 23 usage-question cases
         run: |
-          count=0
+          ran=0
+          finished=0
+          failed=0
+          did_nothing=0
           while IFS= read -r case_name; do
-            cargo test --locked -p ade-core --features test-loopback,sandbox --test conformance "accounts_registry::claude_question::$case_name" -- --exact --nocapture 2>&1 | tee claude-usage-question.log
-            grep -F "ADE-473 finished assertions: $case_name" claude-usage-question.log
-            grep -F "1 passed; 0 failed;" claude-usage-question.log
-            count=$((count + 1))
+            if cargo test --locked -p ade-core --features test-loopback,sandbox --test conformance "accounts_registry::claude_question::$case_name" -- --exact --nocapture 2>&1 | tee claude-usage-question.log; then
+              if grep -F "ADE-473 finished assertions: $case_name" claude-usage-question.log &&
+                grep -F "1 passed; 0 failed;" claude-usage-question.log; then
+                ran=$((ran + 1))
+                finished=$((finished + 1))
+              else
+                did_nothing=$((did_nothing + 1))
+                echo "ADE-473 no assertion marker: $case_name"
+              fi
+            else
+              if grep -Fq "running 1 test" claude-usage-question.log; then
+                ran=$((ran + 1))
+              fi
+              failed=$((failed + 1))
+              echo "ADE-473 failed: $case_name"
+            fi
           done < scripts/ci/windows/ade-473-usage-questions.txt
-          test "$count" -eq 23
-          echo "ADE-473 usage-question cases ran=$count did_nothing=0"
+          echo "ADE-473 usage-question cases ran=$ran did_nothing=$did_nothing finished=$finished failed=$failed"
+          test "$finished" -eq 23
