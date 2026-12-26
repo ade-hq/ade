@@ -107,7 +107,12 @@ struct Case {
 impl Case {
     /// Two accounts of the client with room, in a project of their own.
     async fn new(client: AccountClient) -> Self {
-        let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        Self::configured(client, "").await
+    }
+
+    async fn configured(client: AccountClient, config: &str) -> Self {
+        let settings = Some(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let mut core = Core::start_fixture(FakeContainment::Cgroup, config, settings);
         let answer: Answer = Arc::new(Mutex::new(Some(methods(client).0)));
         if client == AccountClient::ClaudeCode {
             fake_claude(&mut core, answer.clone());

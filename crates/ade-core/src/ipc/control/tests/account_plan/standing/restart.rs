@@ -1363,8 +1363,11 @@ async fn a_reset_sends_an_agent_in_the_persons_codex_folder_on_but_not_where_a_k
             held_back(&core, &mut owner, &pair, &role, "metered").await;
             assert!(launches.try_recv().is_err());
         } else {
-            let again = launches.recv_timeout(BOUND).expect("the agent goes on");
-            assert_eq!(again.session, role.launch.session);
+            let again = launches.recv_timeout(BOUND);
+            if again.is_err() {
+                print_seen(&core, &mut owner, &pair, &role, "nobody went on").await;
+            }
+            assert_eq!(again.unwrap().session, role.launch.session);
         }
     }
 }

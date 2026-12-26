@@ -289,13 +289,15 @@ async fn an_old_reading_beside_a_silent_client_is_asked_for_again() {
         // No question about the limits is put there.
         return;
     }
-    let mut case = Case::new(AccountClient::ClaudeCode).await;
+    // The limits are asked for once a minute at most, and the case asks again after three seconds.
+    let often = "reading_min_interval_ms = 1000\n";
+    let mut case = Case::configured(AccountClient::ClaudeCode, often).await;
     let role = case.working().await;
     let both = [(&case.own, None), (&case.other, None)];
     plan(&case.core, &case.project, &both, &[], true);
     case.core.service().accounts.proofs.age(MINUTE);
-    (case.other).reading_at(&case.core, 20, now() + HOUR, now() - 3 * HOUR);
     *case.answer.lock().unwrap() = Some(OLD_NUMBERS);
+    (case.other).reading_at(&case.core, 20, now() + HOUR, now() - 3 * HOUR);
     case.own.reading(&case.core, 100, now() + HOUR);
     check_gates(&case.core, &case.project);
     let skip = wait("the wait for the client", || {
