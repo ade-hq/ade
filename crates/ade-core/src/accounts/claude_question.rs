@@ -674,7 +674,8 @@ impl Service {
         start: Start,
     ) -> Result<Live> {
         let stored = || Live::SignIn(row.account.sign_in.clone());
-        if start == Start::ByTime {
+        if start == Start::ByTime || start != Start::ByHand && claude_usage::told_since_refused(row)
+        {
             let turn = self.claude_turn(row).or_else(|| {
                 let gone = !self.holds_claude(row, HELD);
                 gone.then(|| self.claude_turn(row))?
