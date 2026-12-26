@@ -159,6 +159,9 @@ async function measure(
   await expect(
     form.form.getByText(words.modelPicker.offline, { exact: true }),
   ).toBeVisible();
+  await expect(modelField).toHaveAccessibleDescription(
+    new RegExp(words.modelPicker.offline),
+  );
   const after = await Promise.all(rows[1]!.map(box));
   expect.soft(after[0]!.height).toBe(before[0]!.height);
   if (width !== 390) {

@@ -4912,7 +4912,13 @@ test.describe("the client a person chose", () => {
       else {
         expect(Math.abs(account!.y - client!.y)).toBeLessThan(2);
         expect(line!.y).toBeGreaterThan(account!.y + account!.height);
-        expect(line!.width).toBeGreaterThan(client!.width * 3);
+        expect([
+          Math.round(line!.x),
+          Math.round(line!.x + line!.width),
+        ]).toEqual([
+          Math.round(client!.x),
+          Math.round(account!.x + account!.width),
+        ]);
       }
       // The account that starts is read whole, however narrow its field is.
       await expect(form.account).toHaveText(
@@ -7176,7 +7182,7 @@ for (const frame of [
         previews: byPlan,
         unplanned: true,
         terminal: waiting
-          ? { ...terminal, state: "closed", agent: null }
+          ? { ...terminal, state: "closed", agent: undefined }
           : { ...terminal, state: "exited", agent },
         accounts: [candidate, chosen],
         roles: [role],
@@ -7244,3 +7250,58 @@ for (const frame of [
     });
   });
 }
+
+test("@webkit ADE-926 records room around the short model list", async ({
+  page,
+}, info) => {
+  const rows = long();
+  const options = { ...rows, models: rows.models.slice(0, 1) };
+  const form = await openPlanForm(
+    page,
+    "new role",
+    "ru",
+    {
+      previews: { new: claudeByPlan, resume: claudeByPlan },
+      models: { ...models, [claude.id]: options },
+    },
+    1440,
+  );
+  await form.account.click();
+  await page.getByRole("option", { name: claude.label }).last().click();
+  await expect(form.model).toBeEnabled();
+  const fieldBefore = await form.model.boundingBox();
+  await form.model.click();
+  await framesPassed(page);
+  const geometry = await form.model.evaluate((button) => {
+    const dropdown = button.closest(".dropdown")!;
+    const list = dropdown.querySelector<HTMLElement>(".dropdown-list")!;
+    const footer = dropdown.querySelector(".model-catalog-footer")!;
+    const popup = dropdown.querySelector(".dropdown-popup")!;
+    const scroll = [];
+    for (let node = button.parentElement; node; node = node.parentElement) {
+      if (/auto|scroll/.test(getComputedStyle(node).overflowY)) {
+        scroll.push({
+          current: node.scrollTop,
+          height: node.clientHeight,
+          content: node.scrollHeight,
+          top: node.getBoundingClientRect().top,
+        });
+      }
+    }
+    return {
+      height: innerHeight,
+      field: button.getBoundingClientRect().toJSON(),
+      above: dropdown.hasAttribute("data-up"),
+      list: list.getBoundingClientRect().toJSON(),
+      listContent: list.scrollHeight,
+      popup: popup.getBoundingClientRect().toJSON(),
+      footer: footer.getBoundingClientRect().toJSON(),
+      scroll,
+    };
+  });
+  console.log(
+    "ADE-926 short model menu",
+    JSON.stringify({ fieldBefore, geometry }),
+  );
+  await shot(page, { path: info.outputPath("ade-926-short-model-menu.png") });
+});

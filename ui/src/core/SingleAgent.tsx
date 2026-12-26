@@ -1574,8 +1574,8 @@ export function StartForm(props: {
                     }}
                   />
                 </div>
-                <ClientStays id={ids.clientStays} line={clientLine()} />
               </div>
+              <ClientStays id={ids.clientStays} line={clientLine()} />
               <Show when={ownClient() && !past.selected()}>
                 <div class="single-agent-field">
                   <label for={ids.account}>{text.account}</label>
