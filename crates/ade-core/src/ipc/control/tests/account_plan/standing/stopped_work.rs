@@ -6,6 +6,7 @@ use crate::ipc::control::tests::stop_reasons::{Lead, Mortal, Work, millis};
 mod no_account;
 mod orderly_stop;
 mod own_stops;
+mod spared;
 
 /// The lead has its own account, so that the worker's limit is not its own.
 async fn lead(core: &Core, owner: &mut Client, pair: &Pair, seat: &str) -> Lead {
@@ -106,6 +107,9 @@ async fn an_agent_whose_only_other_account_is_on_hold_is_told_with_the_end_of_th
         )
         .await;
     let work = lead.gives(&started).await;
+    // The person's ceiling stops the agent here: the full window alone would not.
+    let bound = "UPDATE accounts SET limit_ceiling_percent = 100 WHERE id = ?1";
+    assert_eq!(core.db().execute(bound, [&pair.first.id]).unwrap(), 1);
     let terminal = &started["terminal"];
     let mut peer = verified_claude(&core, terminal, &launch, false).await;
     idle(&core, &mut peer, terminal, &launch).await;
@@ -215,6 +219,11 @@ async fn an_agent_that_the_plan_stops_at_a_full_account_is_told_when_no_other_ha
     let terminal = &started["terminal"];
     let mut peer = verified_claude(&core, terminal, &launch, false).await;
     idle(&core, &mut peer, terminal, &launch).await;
+    // The account can charge past its plan, so the full window still stops the agent.
+    under_lock(&core, || {
+        let paid = "UPDATE accounts SET overage = 'possible' WHERE id = ?1";
+        assert_eq!(core.db().execute(paid, [&pair.first.id]).unwrap(), 1);
+    });
     for account in [&pair.second, &pair.first] {
         account.reading(&core, 100, now() + 60 * MINUTE);
     }
@@ -429,4 +438,48 @@ async fn a_failed_recovery_is_told_once_to_whoever_gave_out_the_work_and_once_to
         }
         assert_no_launch(&core);
     }
+}
+
+/// The gates are looked at, and the agent works on: no end, no record and no letter.
+async fn works_on(core: &Core, pair: &Pair, terminal: &Value, work: &Work) {
+    let service = core.service();
+    let scope = GateScope::Project(pair.project.clone());
+    let look = move || service.pty.test_enforce_gate_scope(&service, scope);
+    tokio::task::spawn_blocking(look).await.unwrap();
+    two_looks(core).await;
+    let ended = "SELECT end_reason FROM generations WHERE terminal_id = ?1 AND n = 1";
+    let reason: Option<String> = core
+        .db()
+        .query_row(ended, [terminal["id"].as_str()], |row| row.get(0))
+        .unwrap();
+    assert_eq!(reason, None);
+    assert_eq!(work.ended(core), Value::Null);
+    assert_eq!(work.told(core).len(), 0);
+}
+
+/// The plan moves the agents, every account is full and none of them can charge: nothing would bring
+/// this agent back, so it is not stopped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_at_a_full_account_works_on_when_no_other_has_room() {
+    let core = looks_often("");
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let mut lead = lead(&core, &mut owner, &pair, "lead").await;
+    let (started, launch) = core
+        .launch(
+            &mut owner,
+            &pair.project,
+            &pair.first.id,
+            "worker",
+            "worker",
+        )
+        .await;
+    let work = lead.gives(&started).await;
+    let terminal = &started["terminal"];
+    let mut peer = verified_claude(&core, terminal, &launch, false).await;
+    idle(&core, &mut peer, terminal, &launch).await;
+    for account in [&pair.second, &pair.first] {
+        account.reading(&core, 100, now() + 60 * MINUTE);
+    }
+    works_on(&core, &pair, terminal, &work).await;
 }

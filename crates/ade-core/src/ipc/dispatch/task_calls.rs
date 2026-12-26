@@ -403,6 +403,12 @@ impl Service {
                     review_inputs(&store, &task, &journal)?
                 };
                 let mut detail = record::detail(&store, task.clone())?;
+                crate::tasks::ended::judge_bounds(
+                    self,
+                    &store,
+                    &detail.summary.project_id,
+                    &mut detail.assignments,
+                );
                 drop(store);
                 for assignment in &mut detail.assignments {
                     if assignment.state == TaskAssignmentState::Open {

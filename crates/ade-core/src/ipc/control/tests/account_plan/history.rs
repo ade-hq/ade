@@ -545,6 +545,9 @@ async fn a_move_with_nowhere_to_go_is_kept_as_a_refusal_of_the_role() {
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let (started, _, _peer) = working(&core, &mut owner, &pair).await;
+    // The person's ceiling stops the agent here: the full window alone would not.
+    let bound = "UPDATE accounts SET limit_ceiling_percent = 100 WHERE id = ?1";
+    assert_eq!(core.db().execute(bound, [&pair.first.id]).unwrap(), 1);
     super::holds::hold(&core, &pair.project, &pair.second).await;
     pair.first.reading(&core, 100, now() + HOUR);
     check_gates(&core, &pair.project);

@@ -143,6 +143,9 @@ impl Agent {
         let pair = Pair::claude(core, owner, false).await;
         let response = start(owner, &pair.project, "worker").await;
         let started = ok(&response).clone();
+        // The person's ceiling stops the agent here: the full window alone would not.
+        let bound = "UPDATE accounts SET limit_ceiling_percent = 100 WHERE id = ?1";
+        assert_eq!(core.db().execute(bound, [&pair.first.id]).unwrap(), 1);
         let launch = last_launch(core);
         assert_home(&launch, &pair.first);
         let mut peer = verified_claude(core, &started["terminal"], &launch, false).await;
@@ -482,6 +485,12 @@ async fn an_account_of_another_client_is_no_way_on_for_the_client_a_person_chose
             second.reading(&core, 100, until);
             nearly_used(&core, &mixed.codex, 99, now() + HOUR);
         }
+        // The person's ceiling stops the agent here: the full window alone would not.
+        let bound = "UPDATE accounts SET limit_ceiling_percent = 100 WHERE id = ?1";
+        assert_eq!(
+            core.db().execute(bound, [&mixed.claude.first.id]).unwrap(),
+            1
+        );
         mixed.claude.first.reading(&core, 100, now() + 3 * HOUR);
         check_gates(&core, project);
         wait("the message about the stop", || {
@@ -561,6 +570,9 @@ async fn an_account_whose_model_is_overloaded_too_is_tried_after_the_later_end()
         }
         let reserve = now() + reserve;
         nearly_used(&core, &codex, 99, reserve);
+        // The person's ceiling stops the agent here: the full window alone would not.
+        let bound = "UPDATE accounts SET limit_ceiling_percent = 100 WHERE id = ?1";
+        assert_eq!(core.db().execute(bound, [&claude.id]).unwrap(), 1);
         claude.reading(&core, 100, now() + 3 * HOUR);
         check_gates(&core, &project);
         let later = slowed(&codex, reserve.max(at + BLOCK));
