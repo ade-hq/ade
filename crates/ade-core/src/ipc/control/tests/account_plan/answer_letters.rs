@@ -618,6 +618,9 @@ async fn a_letter_that_fails_by_itself_does_not_hold_back_the_next() {
 /// Six ticks of the mail fall due in it.
 const TICKS_FALL_DUE: Duration = Duration::from_secs(3);
 
+/// A tab looks at its agent every 250 ms.
+const FOUR_LOOKS: Duration = Duration::from_secs(1);
+
 /// How long a press may take while another program holds the database. Three writes can each wait
 /// for that program before the answer, 250 ms at a time: the mail pass that has the core's store,
 /// one pass of a tab that owes a write, and the press's own letter. SQLite counts the sleeps it
@@ -633,16 +636,45 @@ fn traces(core: &Core, marker: &str) -> Vec<Duration> {
 }
 
 impl Team {
-    /// The tab has stored that it read its whole transcript, and owes the database nothing.
+    /// The tab owes the database nothing: it has stored how far it read, and nobody has written for
+    /// four of its looks. That is enough, since a look writes only what has changed. The end of the
+    /// transcript is no sign of it: the fixture's second line names no usage, so the reader stops
+    /// before it for good.
     async fn tab_is_through(&self) {
         let length = fs::metadata(transcript(&self.launch)).unwrap().len();
-        let read = "SELECT read_bytes FROM adapter_cursors WHERE terminal_id = ?1";
+        let cursor = "SELECT read_bytes FROM adapter_cursors WHERE terminal_id = ?1";
         let id = self.pm["terminal"]["id"].as_str();
-        wait("the tab to store how far it read", || {
-            let read = self.core.db().query_row(read, [id], |row| row.get(0));
-            (read == Ok(i64::try_from(length).unwrap())).then_some(())
-        })
-        .await;
+        let db = self.core.db();
+        let until = Instant::now() + BOUND;
+        let (mut last, mut since) = (None, Instant::now());
+        loop {
+            let read: rusqlite::Result<i64> = db.query_row(cursor, [id], |row| row.get(0));
+            // It changes with each commit of another connection.
+            let version: i64 = db
+                .query_row("PRAGMA data_version", [], |row| row.get(0))
+                .unwrap();
+            if last.replace(version) != Some(version) {
+                since = Instant::now();
+            }
+            let quiet = since.elapsed();
+            if quiet >= FOUR_LOOKS && read.as_ref().is_ok_and(|read| *read > 0) {
+                return;
+            }
+            assert!(
+                Instant::now() < until,
+                "the tab stored {read:?} of {length} bytes, and nobody wrote for {quiet:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Both letters were still owed, and come once each, in the order of their requests.
+    async fn told_both_once(&self) {
+        self.told(2).await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let letters = self.told(2).await;
+        assert!(letters[0].contains("agent.start (first)"), "{letters:?}");
+        assert!(letters[1].contains("agent.start (second)"), "{letters:?}");
     }
 }
 
@@ -703,11 +735,33 @@ async fn a_held_store_gathers_no_mail_passes_before_a_press() {
     assert!(decided.get("letter").is_none(), "{decided}");
     team.silent().await;
 
-    // Both letters are still owed, each once and in the order of their requests.
     held.execute_batch("COMMIT;").unwrap();
-    team.told(2).await;
-    tokio::time::sleep(Duration::from_millis(1500)).await;
-    let letters = team.told(2).await;
-    assert!(letters[0].contains("agent.start (first)"), "{letters:?}");
-    assert!(letters[1].contains("agent.start (second)"), "{letters:?}");
+    team.told_both_once().await;
+}
+
+/// Event: the same, as the person feels it. Only the other program holds the database here, the
+/// case takes no lock of the core, and the clock runs from before the press to its answer. This
+/// holds the bound of the answer; that passes do not queue up is held by the case above and by the
+/// one of the timer, since a fast machine can answer in time in spite of a queue.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_press_is_answered_in_time_while_another_program_holds_the_store() {
+    let mut team = Team::new().await;
+    let (first, one) = team.asks("first").await;
+    let (second, two) = team.asks("second").await;
+    cut_off(&team.core, second).await;
+    cut_off(&team.core, first).await;
+    team.tab_is_through().await;
+    let held = holds(&team.core);
+    // Its letter is owed from here on, so each pass of the mail waits for the other program.
+    team.decides(&one, "approve").await;
+    tokio::time::sleep(TICKS_FALL_DUE).await;
+    let pressed = Instant::now();
+    let decided = team.decides(&two, "approve").await;
+    let took = pressed.elapsed();
+    assert!(took < PRESS_BOUND, "the press took {took:?}");
+    assert!(decided.get("letter").is_none(), "{decided}");
+    team.silent().await;
+
+    held.execute_batch("ROLLBACK;").unwrap();
+    team.told_both_once().await;
 }
