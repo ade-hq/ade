@@ -100,6 +100,34 @@ const cases = [
   },
 ] as const;
 
+/**
+ * The words of a menu's line that leave its chip, its list or the window. The list is fixed on the
+ * window, so the boxes around its button do not clip it, and `cutWords` would count them.
+ */
+function cutInMenu(shown: Locator) {
+  return shown.evaluate((element) => {
+    const list = element.closest(".more-menu-list");
+    if (!list) return ["no menu list"];
+    const found: string[] = [];
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      for (const word of (node.textContent ?? "").matchAll(/\p{L}+/gu)) {
+        const range = new Range();
+        range.setStart(node, word.index);
+        range.setEnd(node, word.index + word[0].length);
+        for (const part of range.getClientRects())
+          for (const box of [element, list, document.documentElement]) {
+            const room = box.getBoundingClientRect();
+            if (part.left < room.left - 0.5 || part.right > room.right + 0.5)
+              found.push(`cut off: ${word[0]}`);
+          }
+      }
+    }
+    return found;
+  });
+}
+
 /** The words that leave the window or a box that clips them, and those broken inside. */
 function cutWords(shown: Locator) {
   return shown.evaluate((element) => {
@@ -505,7 +533,11 @@ for (const size of [
             const inMenu = page.locator(".role-details .role-tab-state");
             await expect(inMenu).toHaveText(line);
             await expect(inMenu).toBeInViewport();
-            expect(await cutWords(inMenu)).toEqual([]);
+            await shot(page, {
+              path: info.outputPath(`ade-871-menu-${name}.png`),
+              animations: "disabled",
+            });
+            expect(await cutInMenu(inMenu)).toEqual([]);
             await page.close();
           }
       },
