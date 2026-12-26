@@ -1,8 +1,8 @@
-name: ADE-944 account plan proof
+name: ADE-945 empty plan proof
 
 on:
   push:
-    branches: ["DXVSI/probe-ade-944-*"]
+    branches: ["DXVSI/probe-ade-945-*"]
 
 permissions:
   contents: read
@@ -11,7 +11,7 @@ jobs:
   browser:
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 25
     env:
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
@@ -28,11 +28,15 @@ jobs:
       - run: bun run build
       - run: >
           bun run e2e:browser --project=chromium --retries=0
-          --reporter=list ui/e2e/account-plan-retry.spec.ts
+          --reporter=list --grep=ADE-945 ui/e2e/account-plan-retry.spec.ts
+      - if: always() && !cancelled()
+        run: cargo test --locked -p ade-core --lib ade_945_ -- --nocapture
+      - if: always() && !cancelled()
+        run: cargo test --locked -p ade-core --test router_import requires_explicit_choices_for_pauses_and_reserved_seats -- --exact
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ade-944-browser
+          name: ade-945-browser
           path: artifacts/browser/
           if-no-files-found: ignore
           retention-days: 7
