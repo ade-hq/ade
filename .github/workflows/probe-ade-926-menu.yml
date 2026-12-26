@@ -1,0 +1,46 @@
+name: ADE-926 model menu geometry
+on:
+  push:
+    branches: ["DXVSI/probe-ade-926-menu-position"]
+permissions:
+  contents: read
+jobs:
+  webkit-proof:
+    name: WebKit menu geometry
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install tools
+        run: |
+          bash scripts/ci/hosted-setup.sh bun
+          bash scripts/browser-e2e.sh --pull-image
+      - name: Trace the two existing menu cases
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/menu" d27f380afb2235b5c7ae990cf097c2e8cbec70c6
+          node scripts/ci/probe-ade-926-menu.mjs "$RUNNER_TEMP/menu"
+          cd "$RUNNER_TEMP/menu"
+          bun install --frozen-lockfile
+          bun run build
+          bun run e2e:browser --project=webkit --workers=1 --reporter=list --grep "A model menu that fits under its field|A short model menu opens above without moving" ui/e2e/start-account.spec.ts
+      - name: Upload menu traces
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-926-menu-geometry
+          path: ${{ runner.temp }}/menu/artifacts/
+          if-no-files-found: error
+          retention-days: 7
