@@ -29,7 +29,7 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
           terminals: "Терминалы",
           modelRanking: "Рейтинг моделей",
           settings: "Настройки",
-          pm: "ПМ",
+          pm: "PM",
           holder: "Сейчас у",
           boardAssignees: "Исполнители на доске",
           unassigned: "Не назначены",

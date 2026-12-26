@@ -551,7 +551,7 @@ export function RoleSetOptions(props: {
     setError(null);
     try {
       await control.setRoleControl({ role_id: props.roleId, set: choice() });
-      notice.say(text.setChanged(props.title, strings.control.sets[choice()]));
+      notice.say(text.setChanged(props.title, en.control.sets[choice()]));
       props.onClose();
     } catch (cause) {
       setError({ cause });
@@ -587,7 +587,7 @@ export function RoleSetOptions(props: {
                 onChange={() => setChoice(set)}
               />
               <span>
-                {strings.control.sets[set]}
+                {en.control.sets[set]}
                 <small>{strings.control.setHints[set]}</small>
               </span>
             </label>

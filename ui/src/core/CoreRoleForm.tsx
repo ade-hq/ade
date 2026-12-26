@@ -37,6 +37,7 @@ import { clientNames } from "../terminal/agents";
 import { ClientSetup } from "../wizard/ClientSetup";
 import {
   problemText,
+  roleTitle,
   setupLabel,
   setupNeed,
   signedIn,
@@ -230,7 +231,7 @@ export function CoreRoleForm(props: {
       draft.name[1](
         availableRoleName(
           "PM",
-          (roles() ?? []).map(({ title }) => title),
+          team().map(({ title }) => title),
         ),
       );
   };
@@ -540,7 +541,7 @@ export function CoreRoleForm(props: {
         labelledBy={title}
         team={teamAround(sentKey(), roles() ?? [], props.controls.terminals())}
         busy={busy()}
-        fixedName={props.single ? strings.terminal.role.title : undefined}
+        fixedName={props.single ? roleTitle("agent") : undefined}
         submitLabel={submitLabel()}
         submitDisabled={
           sandboxBlocked() ||

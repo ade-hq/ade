@@ -204,7 +204,10 @@ export function leadingAgent(
  * and nothing of a team. In S2 every project on a real core is in it, except
  * the sandbox, which keeps its five roles. The demo source shows a team.
  */
-export function singleAgentMode(project: Project, core: boolean): boolean {
+export function singleAgentMode(
+  project: Pick<Project, "agent_mode" | "sandbox">,
+  core: boolean,
+): boolean {
   return (
     core && !project.sandbox && (project.agent_mode ?? "single") === "single"
   );
@@ -531,6 +534,11 @@ export interface CoreActions {
   dialogueSnapshots(): number;
   terminal(id: string): Common_Terminal | undefined;
   terminals(projectId: string): Common_Terminal[];
+  /** Whether a role's unread badge describes an idle wait. */
+  unreadMailUsesWait(
+    roleId?: string,
+    state?: Common_Terminal["state"],
+  ): boolean;
   createTerminal(
     input: Args<"terminal.create">,
     track?: (opId: string) => void,

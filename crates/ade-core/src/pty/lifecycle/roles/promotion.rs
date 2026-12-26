@@ -62,9 +62,10 @@ impl Manager {
                 .into_iter()
                 .find(|role| role.key == args.role.key)
                 .ok_or_else(|| not_found("role", &args.role.key))?;
+            let binding = verified_binding(&role)?;
             let row = role_terminal(&store, &role)?;
             check_target(&store, &role, &row, self.session(&row)?.as_ref())?;
-            let account = resume_source(&store, &row, verified_binding(&role)?)?;
+            let account = resume_source(&store, &row, binding)?;
             RelaunchArgs {
                 role_id: role.id,
                 expect_generation: row.generation,

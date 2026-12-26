@@ -1,5 +1,5 @@
 // The first message of a role that a person makes (projects.md 1.1): the wizard's roles and
-// «Добавить роль» start from the same introductions and send the text by the same rule.
+// "Add role" start from the same introductions and send the text by the same rule.
 import { introductions } from "../i18n/introductions/en";
 
 /** The kinds of role that have an introduction. */

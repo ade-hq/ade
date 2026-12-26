@@ -1683,6 +1683,9 @@ export const ru: typeof en = {
     defaultFromAccount: (account: string) => `из настроек аккаунта ${account}`,
     defaultFromProject: "из настроек проекта",
     defaultFromEnvironment: "из среды запуска",
+    defaultAccountSentence: (model: string, account: string) =>
+      `${model}, из настроек аккаунта «${account}».`,
+    defaultProjectSentence: (model: string) => `${model}, из настроек проекта.`,
     launchOrderDefault:
       "На другом аккаунте модель по умолчанию может отличаться.",
     defaultModelAndEffort: "Модель и усилие по умолчанию",
@@ -4346,7 +4349,7 @@ export const ru: typeof en = {
       removed: (name: string) => `Роль «${name}» убрана из команды.`,
       joined: (name: string) => `Роль «${name}» добавлена в команду.`,
       workers:
-        "Воркеров для задач запускает лид, когда задачи появятся: их здесь нет.",
+        "Исполнителей для задач запускает лид, когда задачи появятся: их здесь нет.",
       cost: (usd: number) => `около ${dollars.format(usd)} за 7 дней`,
       total: (roles: number, usd: number) =>
         `${counted(roles, {
@@ -4393,7 +4396,7 @@ export const ru: typeof en = {
         "Клонируйте репозиторий во вкладке терминала, затем выберите его папку.",
       mode: "Как работать",
       team: "Команда",
-      teamHint: "ПМ начнёт сразу, Разработка подождёт вашего запуска",
+      teamHint: "PM начнёт сразу, Development подождёт вашего запуска",
       single: "Один агент",
       singleHint: "Один агент без команды",
       nobody: "Пока никого не запускать",
