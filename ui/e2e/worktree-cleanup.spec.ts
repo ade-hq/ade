@@ -1504,6 +1504,31 @@ test.describe("A folder's own row", () => {
     );
 
     test(
+      "keeps the focus on the block when the pressed button goes (ADE-935)",
+      { tag: "@webkit" },
+      async ({ page }) => {
+        await open(page, "en", (setup) => {
+          for (const folder of setup.plan)
+            if (folder.holds === "all") folder.partly_removed = true;
+            else if (folder.worktree_id !== folderId("card-form"))
+              Object.assign(folder, newFile);
+        });
+        await named(page, "cut-off").last().focus();
+        await expect(named(page, "cut-off")).toHaveCount(4);
+        await page.keyboard.press("Enter");
+        await expect(named(page, "cut-off").nth(3)).toBeFocused();
+
+        await choose(page, "en");
+        await change(page, "card-form", newFile);
+        await passed(page, []);
+        await expect(listed(page, "card-form")).toHaveCount(0);
+        await button(question(page, "en"), say.cancel).focus();
+        await page.keyboard.press("Enter");
+        await expect(block(page).locator(".wt-cleanup-summary")).toBeFocused();
+      },
+    );
+
+    test(
       "is named on top once, and the fourth and later ones on a press (ADE-935)",
       { tag: "@nightly-webkit" },
       async ({ page }) => {

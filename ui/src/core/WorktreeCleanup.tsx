@@ -563,6 +563,7 @@ export function CleanupLine(props: {
     { shown: string; ticked: boolean }
   > | null>(null);
   let openButton: HTMLButtonElement | undefined;
+  let summary: HTMLParagraphElement | undefined;
   const { cleanup } = props;
   const removable = createMemo(() =>
     cleanup.rows().filter((row) => groupOf(row.folder) !== "stays"),
@@ -644,7 +645,12 @@ export function CleanupLine(props: {
       aria-busy={cleanup.checked() !== null ? "true" : undefined}
     >
       <div class="wt-cleanup-line">
-        <p class="wt-cleanup-summary" role="status">
+        <p
+          class="wt-cleanup-summary"
+          role="status"
+          tabindex="-1"
+          ref={(line) => (summary = line)}
+        >
           <Show when={cleanup.removing()} fallback={line()}>
             {(run) => text.removing(run().done, run().total)}
           </Show>
@@ -752,7 +758,13 @@ export function CleanupLine(props: {
             class="quiet"
             onClick={() => {
               setAsked(null);
-              queueMicrotask(() => openButton?.focus());
+              // Nothing may be left to remove, and then no button is.
+              queueMicrotask(() =>
+                (openButton?.isConnected && !openButton.disabled
+                  ? openButton
+                  : summary
+                )?.focus(),
+              );
             }}
           >
             {words.cancel}
@@ -770,9 +782,10 @@ function FolderLinksList(props: {
   onFolder: (worktree: Worktree) => void;
 }) {
   const [all, setAll] = createSignal(false);
+  let list: HTMLUListElement | undefined;
   const shown = () => (all() ? props.rows : props.rows.slice(0, LINKED));
   return (
-    <ul class="wt-cleanup-links">
+    <ul class="wt-cleanup-links" ref={(links) => (list = links)}>
       <For each={shown()} keyed={(row) => row.worktree.id}>
         {(row) => (
           <li>
@@ -788,7 +801,17 @@ function FolderLinksList(props: {
       </For>
       <Show when={props.rows.length > shown().length}>
         <li>
-          <button type="button" class="team-link" onClick={() => setAll(true)}>
+          <button
+            type="button"
+            class="team-link"
+            onClick={() => {
+              setAll(true);
+              // The pressed button is gone: on to the first one that came.
+              queueMicrotask(() =>
+                list?.querySelectorAll("button").item(LINKED).focus(),
+              );
+            }}
+          >
             {words.table.more(props.rows.length - LINKED)}
           </button>
         </li>
