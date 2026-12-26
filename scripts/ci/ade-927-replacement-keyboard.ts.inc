@@ -1,50 +1,72 @@
 
-test("ADE-927 phone replacement stays above the keyboard after a late catalogue", async ({
-  page,
-}, info) => {
-  let releaseCatalogue: (() => void) | undefined;
-  const catalogueGate = new Promise<void>((resolve) => {
-    releaseCatalogue = resolve;
-  });
-  const backend = await fixture(page, { catalogueGate });
-  const { form } = await open(page, "en", 390);
-  await form.getByRole("radio", { name: labels.en.fresh }).check();
-  const noteField = form.getByRole("textbox", { name: labels.en.note });
-  await noteField.click();
-  await expect.poll(backend.catalogueReads).toBeGreaterThan(0);
-
-  const measure = () =>
-    noteField.evaluate((field) => {
-      const scroller = field.closest(".handover-columns")!;
-      const form = field.closest("form")!;
-      const footer = form.querySelector(".handover-actions")!;
-      const box = (node: Element) => node.getBoundingClientRect().toJSON();
+for (const locale of ["en", "ru"] as const) {
+  test(`ADE-927 keyboard frame ${locale}`, async ({ page }, info) => {
+    let releaseCatalogue: (() => void) | undefined;
+    const catalogueGate = new Promise<void>((resolve) => {
+      releaseCatalogue = resolve;
+    });
+    const backend = await fixture(page, { catalogueGate });
+    const { form } = await open(page, locale, 390);
+    const text = labels[locale];
+    await form.getByRole("radio", { name: text.fresh }).check();
+    const noteField = form.getByRole("textbox", { name: text.note });
+    await noteField.click();
+    await expect.poll(backend.catalogueReads).toBeGreaterThan(0);
+    await page.evaluate(() => {
+      const viewport = window.visualViewport!;
+      Object.defineProperty(viewport, "height", { configurable: true, get: () => 508 });
+      viewport.dispatchEvent(new Event("resize"));
+    });
+    await expectClearOfFooter(noteField);
+    releaseCatalogue!();
+    await expect(form.locator(".model-catalog-footer")).toBeVisible();
+    await expect(form.locator(".legacy-account-hint")).toBeVisible();
+    await expect(
+      form.getByRole("button", { name: text.replace, exact: true }),
+    ).toBeEnabled();
+    await page.evaluate(
+      () => new Promise<void>((settled) => requestAnimationFrame(() => requestAnimationFrame(() => settled()))),
+    );
+    console.log(locale, await noteField.evaluate((note) => {
+      const fields = note.closest(".handover-columns")!;
       return {
-        focused: document.activeElement === field,
-        note: box(field),
-        scroller: box(scroller),
-        footer: box(footer),
-        scrollTop: scroller.scrollTop,
-        scrollHeight: scroller.scrollHeight,
-        catalogues: Array.from(form.querySelectorAll(".model-catalog-footer"), (row) => ({
-          text: row.textContent,
-          box: box(row),
-        })),
+        focused: document.activeElement === note,
+        note: [note.getBoundingClientRect().top, note.getBoundingClientRect().bottom],
+        scrollport: [fields.getBoundingClientRect().top, fields.getBoundingClientRect().bottom],
+        scrollTop: fields.scrollTop,
+      };
+    }));
+    await shot(page, {
+      path: info.outputPath(`ade-927-keyboard-${locale}-390.png`),
+      animations: "disabled",
+    });
+    await expectClearOfFooter(noteField);
+
+    const noteBox = (await noteField.boundingBox())!;
+    await page.mouse.move(noteBox.x + noteBox.width / 2, noteBox.y + noteBox.height / 2);
+    await page.mouse.wheel(0, -2400);
+    await expect(noteField).not.toBeInViewport();
+    await noteField.evaluate((note) => {
+      const scrollIntoView = note.scrollIntoView.bind(note);
+      note.scrollIntoView = (options) => {
+        note.setAttribute("data-probe-scroll-called", "");
+        scrollIntoView(options);
       };
     });
-  await page.evaluate(() => {
-    const viewport = window.visualViewport!;
-    Object.defineProperty(viewport, "height", { configurable: true, get: () => 508 });
-    Object.defineProperty(viewport, "offsetTop", { configurable: true, get: () => 0 });
-    viewport.dispatchEvent(new Event("resize"));
+    const scroll = () => noteField.evaluate((note) => ({
+      page: window.scrollY,
+      sheet: note.closest(".handover-columns")!.scrollTop,
+      called: note.hasAttribute("data-probe-scroll-called"),
+    }));
+    const beforeTyping = await scroll();
+    await page.keyboard.type("Keep");
+    await expect(noteField).toHaveValue("Keep");
+    await page.evaluate(
+      () => new Promise<void>((settled) => requestAnimationFrame(() => requestAnimationFrame(() => settled()))),
+    );
+    const afterTyping = await scroll();
+    console.log(locale, "typing scroll", { beforeTyping, afterTyping });
+    expect(afterTyping.page).toBe(beforeTyping.page);
+    expect(afterTyping.called).toBe(false);
   });
-  await expectClearOfFooter(noteField);
-  console.log("before catalogue", JSON.stringify(await measure()));
-  await shot(page, { path: info.outputPath("before-late-catalogue.png") });
-  releaseCatalogue!();
-  await expect(form.locator(".model-catalog-footer")).toBeVisible();
-  console.log("after catalogue", JSON.stringify(await measure()));
-  await shot(page, { path: info.outputPath("after-late-catalogue.png") });
-  await expect(noteField).toBeFocused();
-  await expectClearOfFooter(noteField);
-});
+}
