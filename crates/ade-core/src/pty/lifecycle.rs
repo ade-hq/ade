@@ -57,7 +57,8 @@ use crate::{
         JsonObject,
         accounts::{AccountBinding, ResolvedBy, SignInResult},
         agents::{
-            AdapterNote, DialogueUpdated, LaunchResult, SandboxMode, StopOutcome, StopResult,
+            AdapterNote, AdapterVerification, DialogueUpdated, LaunchResult, SandboxMode,
+            StopOutcome, StopResult,
         },
         common::{ErrorCode, Size},
         events::{StreamEndReason, SubscriptionData},

@@ -385,10 +385,9 @@ export function rosterTitle(
 }
 
 /**
- * control.md 6.4: the launch of this generation that nothing confirmed. An agent
- * at its limit has started, whatever its client reported: Codex reports only a
- * finished turn, and its first one may end at the limit. The state stays
- * `at_limit` after the reset, until the agent goes on.
+ * control.md 6.4: a launch that should have reported but has no confirmation yet.
+ * An agent at its limit has started. Its state stays `at_limit` after the reset
+ * until it goes on.
  */
 export function unverifiedLaunch(
   control: Common_ControlRole | undefined,

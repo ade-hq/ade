@@ -383,6 +383,7 @@ pub(crate) fn follow_rollout(state: &mut Generation, at: i64) -> Option<i64> {
         return None;
     }
     let rollout = bound_rollout(state)?;
+    // A start timestamp equal to the binding cannot establish which happened first.
     let began = rollout
         .began
         .filter(|began| bound_at(state).is_some_and(|bound| *began > bound) && *began <= at);
