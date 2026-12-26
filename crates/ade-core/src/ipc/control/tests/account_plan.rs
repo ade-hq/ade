@@ -3043,3 +3043,121 @@ async fn a_plan_edit_during_billing_preflight_refuses_before_admission() {
         .unwrap();
     assert_eq!(generations, 0);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_launch_confirms_on_counted_usage_but_a_resume_cannot_use_old_tokens() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::create_codex(&mut owner, "codex-one").await;
+    account.catalogue(&["gpt-6.2-sol"]);
+    let started = start_codex(&mut owner, &project, &account, "worker").await;
+    let first = launches.recv_timeout(BOUND).unwrap();
+    write_codex_rollout(&account, &first);
+    prove_codex(&core, &started["terminal"], &first, false).await;
+
+    let append_usage = |response, tokens| {
+        let row = json!({
+            "type": "token_usage_record",
+            "payload": {
+                "thread_id": first.session,
+                "response_id": response,
+                "model": "gpt-6.2-sol",
+                "usage": {
+                    "input_tokens": tokens, "cached_input_tokens": 0,
+                    "output_tokens": 0, "reasoning_output_tokens": 0,
+                }
+            }
+        });
+        append_launch_record(&account, &first, row);
+    };
+    append_usage("response-first", 5);
+    let launch = wait_for_launch_evidence(&mut owner, &started["terminal"]).await;
+    assert_eq!(launch["evidence"], "usage");
+
+    ok(&owner
+        .mutation("agent.stop", stop(&started), Uuid::now_v7())
+        .await);
+    let mut args = stop(&started);
+    args["session"] = json!("resume");
+    args["prompt"] = json!("Fixture resumed brief");
+    let response = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    let terminal = &ok(&response)["terminal"];
+    let resumed = launches.recv_timeout(BOUND).unwrap();
+    assert_eq!(terminal["generation"], 2);
+    assert_eq!(resumed.session, first.session);
+    prove_codex(&core, terminal, &resumed, true).await;
+
+    append_usage("response-zero", 0);
+    let response = owner
+        .req("terminal.wait", json!({
+            "watch": [{"terminal_id":terminal["id"], "generation":terminal["generation"]}],
+            "until": ["brief_running"], "wait_ms": 1000,
+        }))
+        .await;
+    let outcome = ok(&response);
+    assert_eq!(outcome["met"], json!([]));
+    assert_eq!(outcome["tabs"][0]["launch"]["state"], "unverified");
+    assert_eq!(outcome["tabs"][0]["launch"]["reason"], "no_source");
+
+    append_usage("response-resumed", 3);
+    let launch = wait_for_launch_evidence(&mut owner, terminal).await;
+    assert_eq!(launch["evidence"], "usage");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_launch_confirms_on_its_own_turn_start_before_the_first_answer() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::create_codex(&mut owner, "codex-one").await;
+    account.catalogue(&["gpt-6.2-sol"]);
+    let started = start_codex(&mut owner, &project, &account, "worker").await;
+    let terminal = &started["terminal"];
+    let first = launches.recv_timeout(BOUND).unwrap();
+    write_codex_rollout(&account, &first);
+    append_launch_record(&account, &first, json!({
+        "timestamp": "2026-01-01T00:00:00.000Z", "type":"event_msg",
+        "payload":{"type":"task_started","turn_id":"older"},
+    }));
+    prove_codex(&core, terminal, &first, false).await;
+
+    let response = owner
+        .req("terminal.wait", json!({
+            "watch": [{"terminal_id":terminal["id"], "generation":terminal["generation"]}],
+            "until": ["brief_running"], "wait_ms": 1000,
+        }))
+        .await;
+    let outcome = ok(&response);
+    assert_eq!(outcome["met"], json!([]));
+    assert_eq!(outcome["tabs"][0]["launch"]["reason"], "no_source");
+
+    append_launch_record(&account, &first, json!({
+        "timestamp": timestamp(now()),
+        "type":"event_msg", "payload":{"type":"task_started","turn_id":"first"},
+    }));
+    let launch = wait_for_launch_evidence(&mut owner, terminal).await;
+    assert_eq!(launch["evidence"], "turn_start");
+}
+
+fn append_launch_record(account: &Account, launch: &Launch, record: Value) {
+    use std::io::Write as _;
+    let path = account.home.join(format!(
+        "sessions/2026/12/18/rollout-2026-12-18T00-00-00-{}.jsonl",
+        launch.session
+    ));
+    let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+    writeln!(file, "{record}").unwrap();
+}
+
+async fn wait_for_launch_evidence(owner: &mut Client, terminal: &Value) -> Value {
+    let response = owner.req("terminal.wait", json!({
+        "watch": [{"terminal_id":terminal["id"], "generation":terminal["generation"]}],
+        "until": ["brief_running"], "wait_ms": 4000,
+    })).await;
+    let outcome = ok(&response);
+    assert_eq!(outcome["met"][0]["condition"], "brief_running", "{outcome}");
+    outcome["tabs"][0]["launch"].clone()
+}
