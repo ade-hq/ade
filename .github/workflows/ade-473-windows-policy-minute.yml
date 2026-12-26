@@ -1,0 +1,60 @@
+name: ADE-473 Windows policy minute
+on:
+  push:
+    branches: ["DXVSI/probe-ade-473-policy-minute"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Run account policy checks with the release switch closed
+        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib accounts::claude_usage::windows_tests -- --nocapture
+      - name: Ask once on a manual start after policy removal
+        run: |
+          source=crates/ade-core/src/accounts/claude_usage.rs
+          sed -i 's/const WINDOWS_PROBE_ENABLED: bool = false;/const WINDOWS_PROBE_ENABLED: bool = true;/' "$source"
+          grep -F 'const WINDOWS_PROBE_ENABLED: bool = true;' "$source"
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib windows_policy_read_clears_kept_absence_without_throttling_a_manual_start -- --nocapture
+      - name: Confirm the fixture rejects a kept absence that survives discovery
+        run: |
+          catalogue=crates/ade-core/src/accounts/model_catalog.rs
+          marker='^                        cache\.forget(row);$'
+          test "$(grep -c "$marker" "$catalogue")" -eq 1
+          sed -i '/^                    if managed {$/,+2d' "$catalogue"
+          test "$(git diff --numstat -- "$catalogue" | cut -f1,2)" = $'0\t3'
+          git diff --check
+          name=windows_policy_read_clears_kept_absence_without_throttling_a_manual_start
+          set +e
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$name" -- --nocapture 2>&1 | tee minute-red.log
+          result=${PIPESTATUS[0]}
+          set -e
+          test "$result" -eq 101
+          grep -F 'assertion failed: !cache.kept_absence(&row)' minute-red.log
+          grep -E "test .*::$name \.\.\. FAILED" minute-red.log
+          grep -F '0 passed; 1 failed;' minute-red.log
