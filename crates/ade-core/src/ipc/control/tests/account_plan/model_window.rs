@@ -4,15 +4,20 @@ use std::io::Write as _;
 
 use super::*;
 
-const FABLE: &str = "claude-fable-5-2";
+pub(super) const FABLE: &str = "claude-fable-5-2";
 const OPUS: &str = "claude-opus-5-5";
 const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
 const FABLE_WEEK: &str = "seven_day_scoped.1";
 
 /// A reading of the client's own with Fable's week beside the windows of all models. `kept`: the
-/// time at which that week was read, where the rest is newer.
-fn fable_week(core: &Core, account: &Account, (used, reset): (u8, i64), kept: Option<i64>) {
+/// time at which that week was read, where a status line told the rest later.
+pub(super) fn fable_week(
+    core: &Core,
+    account: &Account,
+    (used, reset): (u8, i64),
+    kept: Option<i64>,
+) {
     let window = |name: &str, used: u8, reset: i64, minutes: u32| {
         json!({"name": name, "used_percent": used, "resets_at": timestamp(reset),
                "window_minutes": minutes, "reached": used == 100})
@@ -24,7 +29,8 @@ fn fable_week(core: &Core, account: &Account, (used, reset): (u8, i64), kept: Op
     }
     let at = now();
     let reading = json!({
-        "source": "claude_usage_control", "read_at": timestamp(at),
+        "source": if kept.is_some() { "claude_statusline" } else { "claude_usage_control" },
+        "read_at": timestamp(at),
         "verdict": if used > 90 { "full" } else { "room" },
         "windows": [window("five_hour", 20, at + HOUR, 300),
                     window("seven_day", 30, at + 72 * HOUR, 10_080), fable],
@@ -65,7 +71,7 @@ fn nobody_can_ask(account: &Account) {
     fs::write(account.home.join("remote-settings.json"), "{}").unwrap();
 }
 
-async fn start_on(
+pub(super) async fn start_on(
     owner: &mut Client,
     project: &str,
     key: &str,
@@ -145,6 +151,7 @@ async fn the_plan_leaves_the_account_only_for_the_used_up_model() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
+    super::keep_model::policy(&core, |policy| policy["owner"]["allow_fable"] = json!(true));
     fable_week(&core, &pair.first, (100, now() + 48 * HOUR), None);
     for (model, account) in [(OPUS, &pair.first), (FABLE, &pair.second)] {
         let started = start_on(&mut owner, &pair.project, model, Some(model), None).await;
@@ -250,31 +257,6 @@ async fn the_opened_window_brings_back_the_agents_of_the_other_models() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_no_launch(&core);
-}
-
-/// Event: the vendor resets the week of the model ahead of time. The status line has no such window,
-/// so the core still keeps the old number. It asks once before it refuses.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_used_up_week_that_was_only_kept_is_asked_about_before_a_refusal() {
-    // It never asks Claude Code without a session there (usage.md 2.2).
-    if ade_platform::host_os() == ade_platform::HostOs::Windows {
-        return;
-    }
-    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
-    let mut owner = core.owner().await;
-    let pair = Pair::claude(&core, &mut owner, false).await;
-    fable_week(
-        &core,
-        &pair.first,
-        (100, now() + 48 * HOUR),
-        Some(now() - 30 * MINUTE),
-    );
-    let account = Some(&pair.first);
-    let started = start_on(&mut owner, &pair.project, "worker", Some(FABLE), account).await;
-    assert_account(ok(&started), &pair.first);
-    assert_home(&last_launch(&core), &pair.first);
-    // The answer shows the weeks of single models, so the kept one is over.
-    assert!(!week_stands(&core, &pair.first));
 }
 
 /// Event: nobody can ask the account any more, and the vendor gave no reset for the used-up week.

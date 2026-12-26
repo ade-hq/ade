@@ -1,4 +1,5 @@
 //! An agent stands at a limit on an account where a model has used up its own week (ADE-881).
+use super::super::model_window::{FABLE, fable_week, start_on};
 use super::*;
 
 /// Fable's week is full, and so is the five-hour window.
@@ -63,4 +64,34 @@ async fn a_status_line_leaves_the_used_up_week_of_a_model() {
     assert_eq!(kept["resets_at"], json!(timestamp(week)), "{told}");
     let session = windows.iter().find(|one| one["name"] == "five_hour");
     assert!(session.unwrap().get("read_at").is_none(), "{told}");
+}
+
+/// Event: the vendor resets the week of the model ahead of time. The status line has no such window,
+/// so the core still keeps the old number. It asks once before it refuses.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_used_up_week_that_was_only_kept_is_asked_about_before_a_refusal() {
+    // It never asks Claude Code without a session there (usage.md 2.2).
+    if !has_a_probe() {
+        return;
+    }
+    let (core, vendor, mut owner, pair) = fixture().await;
+    // The answer at the registration would count for a minute.
+    core.service().accounts.proofs.age(2 * MINUTE);
+    vendor.says(20, now() + 60 * MINUTE);
+    *vendor.seven_day.lock().unwrap() = Some((30, now() + 72 * 60 * MINUTE));
+    let (week, read) = (now() + 48 * 60 * MINUTE, now() - 30 * MINUTE);
+    under_lock(&core, || {
+        fable_week(&core, &pair.first, (100, week), Some(read));
+    });
+    let account = Some(&pair.first);
+    let started = start_on(&mut owner, &pair.project, "worker", Some(FABLE), account).await;
+    // The question first, then its answer, then the start: a red names the part that failed.
+    let after = stored(&core, &pair.first);
+    let seen = format!("asked {}, stored {after}, {started}", vendor.asked());
+    assert_eq!(vendor.asked(), 1, "{seen}");
+    // The answer shows the weeks of single models, so the kept one is over.
+    let mut windows = after["windows"].as_array().unwrap().iter();
+    assert!(windows.all(|window| window["model"].is_null()), "{seen}");
+    assert_account(ok(&started), &pair.first);
+    assert_home(&last_launch(&core), &pair.first);
 }
