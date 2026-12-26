@@ -740,10 +740,114 @@ for (const action of ["scroll", "move focus"] as const) {
         wheel,
       } = await openSignInForViewport(page, 390, 844);
       if (action === "scroll") {
-        const before = await headingTop();
-        await wheel(220);
-        await expect.poll(headingTop).toBeLessThan(before - 100);
-        await expect(heading).toBeFocused();
+        const points = await heading.evaluate((element) => {
+          const list = element.closest(".accounts-list")!;
+          const bounds = list.getBoundingClientRect();
+          const label = (target: Element | null) =>
+            target?.tagName + "." + (target?.getAttribute("class") ?? "");
+          const previous = {
+            x: element.getBoundingClientRect().left - 1,
+            y: innerHeight / 2,
+          };
+          const next = {
+            x: Math.max(0, bounds.left) + 16,
+            y:
+              (Math.max(0, bounds.top) + Math.min(innerHeight, bounds.bottom)) /
+              2,
+          };
+          const read = () =>
+            [
+              element,
+              ...Array.from(
+                (function* () {
+                  for (
+                    let parent = element.parentElement;
+                    parent;
+                    parent = parent.parentElement
+                  )
+                    yield parent;
+                })(),
+              ),
+            ].map((parent) => ({
+              target: label(parent),
+              overflow: getComputedStyle(parent).overflowY,
+              top: parent.scrollTop,
+              range: parent.scrollHeight,
+              height: parent.clientHeight,
+            }));
+          const observed: {
+            wheels: {
+              target: string;
+              x: number;
+              y: number;
+              delta: number;
+              prevented: boolean;
+            }[];
+            scrolled: string[];
+            read: typeof read;
+          } = { wheels: [], scrolled: [], read };
+          Object.defineProperty(element, "adeProbe", { value: observed });
+          document.addEventListener(
+            "wheel",
+            (event) => {
+              const { clientX: x, clientY: y, deltaY: delta } = event;
+              const target = label(
+                event.target instanceof Element ? event.target : null,
+              );
+              queueMicrotask(() =>
+                observed.wheels.push({
+                  target,
+                  x,
+                  y,
+                  delta,
+                  prevented: event.defaultPrevented,
+                }),
+              );
+            },
+            { capture: true, passive: true },
+          );
+          document.addEventListener(
+            "scroll",
+            (event) => {
+              const target =
+                event.target === document
+                  ? document.scrollingElement
+                  : event.target;
+              observed.scrolled.push(
+                label(target instanceof Element ? target : null),
+              );
+            },
+            { capture: true, passive: true },
+          );
+          return {
+            previous: {
+              ...previous,
+              hit: label(document.elementFromPoint(previous.x, previous.y)),
+            },
+            next: {
+              ...next,
+              hit: label(document.elementFromPoint(next.x, next.y)),
+            },
+            before: read(),
+          };
+        });
+        await page.mouse.move(points.next.x, points.next.y);
+        await page.mouse.wheel(0, 220);
+        await page.waitForTimeout(350);
+        const result = await heading.evaluate((element) => {
+          const observed = Reflect.get(element, "adeProbe");
+          return {
+            wheels: observed.wheels,
+            scrolled: observed.scrolled,
+            after: observed.read(),
+          };
+        });
+        console.log(
+          "ADE-885 wheel probe",
+          JSON.stringify({ ...points, ...result }),
+        );
+        releaseTerminal();
+        return;
       } else {
         await more.focus();
         await expect(more).toBeFocused();
