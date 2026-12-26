@@ -2582,3 +2582,52 @@ fn a_removal_before_the_final_write_leaves_the_creation_failed() {
     );
     assert!(core.projects().is_empty());
 }
+
+/// Event: a new person connects one subscription, answers nothing about extra charges, and makes a
+/// project whose first agent starts at once. New projects work on all subscriptions here.
+#[test]
+fn the_wizards_first_agent_starts_on_the_only_unchecked_subscription() {
+    let Some(mut core) = Core::start() else {
+        return;
+    };
+    let account = core.account("Main");
+    let writer = Connection::open(core.state.join("ade.sqlite3")).unwrap();
+    writer
+        .busy_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    let overage: String = writer
+        .query_row("SELECT overage FROM accounts", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(overage, "unknown");
+    let all = json!({"accounts": "all", "auto_move": true, "allowed": [], "overflow": []});
+    writer
+        .execute(
+            "UPDATE account_plan_default SET plan = ?1, revision = revision + 1",
+            [all.to_string()],
+        )
+        .unwrap();
+    drop(writer);
+
+    let response = core.create(&team("first", None));
+    assert_eq!(response["ok"], true, "{response}");
+    let creation = &response["result"]["creation"];
+    assert_eq!(creation["state"], "done", "{creation}");
+    until_launches(&mut core, 1);
+    let project = response["result"]["project"]["id"].as_str().unwrap();
+    let (all, listed): (i64, i64) = core
+        .database()
+        .query_row(
+            "SELECT all_accounts, (SELECT count(*) FROM project_accounts WHERE project_id = ?1)
+             FROM project_account_settings WHERE project_id = ?1",
+            [project],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((all, listed), (1, 0));
+    let roles = core.roles(project);
+    let pm = roles.iter().find(|role| role["key"] == "pm").unwrap();
+    assert_eq!(
+        core.role_account(pm["id"].as_str().unwrap()).as_deref(),
+        Some(account.as_str())
+    );
+}

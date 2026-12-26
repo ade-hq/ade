@@ -388,6 +388,7 @@ struct Features {
     account_profile_recovery: bool,
     account_profile_status: bool,
     account_plan: bool,
+    account_plan_all: bool,
     create_project: bool,
     usage: bool,
     control: bool,
@@ -421,6 +422,7 @@ impl Features {
                 && has(crate::wire::accounts::MODEL_CATALOG_FEATURE)
                 && has(crate::wire::accounts::PROFILE_STATUS_FEATURE),
             account_plan: has(crate::wire::accounts::PLAN_FEATURE),
+            account_plan_all: has(crate::wire::accounts::PLAN_ALL_FEATURE),
             create_project: has(crate::wire::projects::CREATE_FEATURE),
             usage: has(crate::wire::usage::FEATURE),
             control: has(crate::wire::control::FEATURE),
@@ -455,6 +457,7 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
         account_profile_recovery: _,
         account_profile_status: _,
         account_plan: _,
+        account_plan_all: _,
         create_project,
         usage,
         tasks,
@@ -598,6 +601,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
         && principal.kind == PrincipalKind::Owner
         && principal.via == AuthScheme::Peer;
     let account_plan = requested.account_plan && accounts && owner;
+    let account_plan_all = requested.account_plan_all && account_plan;
     // The owner and paired phones need `agents` and `accounts` to create projects (projects.md 2).
     let create_project =
         owner && requested.create_project && agents && accounts && service.offers_create_project();
@@ -655,6 +659,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                     .then(|| crate::wire::accounts::PROFILE_RECOVERY_FEATURE.to_owned()),
             )
             .chain(account_plan.then(|| crate::wire::accounts::PLAN_FEATURE.to_owned()))
+            .chain(account_plan_all.then(|| crate::wire::accounts::PLAN_ALL_FEATURE.to_owned()))
             .chain(create_project.then(|| crate::wire::projects::CREATE_FEATURE.to_owned()))
             .chain(usage.then(|| crate::wire::usage::FEATURE.to_owned()))
             .chain(tasks.then(|| crate::wire::tasks::FEATURE.to_owned()))
@@ -691,6 +696,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 account_profile_recovery,
                 account_profile_status,
                 account_plan,
+                account_plan_all,
                 create_project,
                 usage,
                 tasks,

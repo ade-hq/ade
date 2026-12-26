@@ -42,8 +42,19 @@ pub struct AccountOverflowEntry {
     pub maximum: Option<OverflowMaximum>,
 }
 
+/// Accounts that a plan takes by a rule and not by a list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountPlanAccounts {
+    /// Every connected subscription, the ones connected later too. Never a paid key.
+    All,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountPlan {
+    /// With `all` a project's `allowed` is made of the accounts at every read and never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accounts: Option<AccountPlanAccounts>,
     pub auto_move: bool,
     pub allowed: Vec<AccountPlanEntry>,
     #[serde(default)]
@@ -178,10 +189,46 @@ pub(super) fn is_managed(connection: &Connection, project: &str) -> Result<bool,
     )?)
 }
 
+fn takes_all(connection: &Connection, project: &str) -> Result<bool, StoreError> {
+    Ok(connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM project_account_settings
+         WHERE project_id = ?1 AND plan_mode = 'managed' AND all_accounts = 1)",
+        [project],
+        |row| row.get(0),
+    )?)
+}
+
+/// Every connected subscription: the default of its client first, then the oldest.
+fn subscriptions(connection: &Connection) -> Result<Vec<AccountPlanEntry>, StoreError> {
+    read_many(
+        connection,
+        "SELECT id, client FROM accounts
+         WHERE removed_at IS NULL AND profile_retired = 0 AND kind = 'subscription'
+         ORDER BY is_default DESC, created_at, id",
+        [],
+        |row| {
+            Ok(AccountPlanEntry {
+                account: AccountProjectEntry {
+                    account_id: row.get("id")?,
+                    client: Some(from_text(row, "client")?),
+                    spend_cap: None,
+                },
+                limit_share_percent: None,
+                five_hour_share_percent: None,
+            })
+        },
+    )
+}
+
+/// The project's accounts in their order. Every reader of the list goes through here, so a
+/// project that works on all subscriptions gives each of them the same ones.
 pub(super) fn read_primary(
     connection: &Connection,
     project: &str,
 ) -> Result<Vec<AccountPlanEntry>, StoreError> {
+    if takes_all(connection, project)? {
+        return subscriptions(connection);
+    }
     read_many(
         connection,
         "SELECT p.account_id, p.spend_cap, a.client, p.limit_share_percent, p.five_hour_share_percent
@@ -256,6 +303,7 @@ fn read_project(connection: &Connection, project: &str) -> Result<ProjectAccount
         },
         revision,
         plan: AccountPlan {
+            accounts: takes_all(connection, project)?.then_some(AccountPlanAccounts::All),
             auto_move,
             allowed: read_primary(connection, project)?,
             overflow,
@@ -294,6 +342,9 @@ fn validate(
     plan: &mut AccountPlan,
     saved: Option<&AccountPlan>,
 ) -> Result<(), StoreError> {
+    if plan.accounts.is_some() && !(plan.allowed.is_empty() && plan.overflow.is_empty()) {
+        return Err(StoreError::InvalidData("all accounts take no list"));
+    }
     let retained: HashSet<&str> = saved
         .into_iter()
         .flat_map(|plan| {
@@ -380,7 +431,12 @@ pub(super) fn replace_in_transaction(
     let saved = read_project(tx, project)?;
     require_revision(expected_revision, saved.revision)?;
     validate(tx, &mut plan, Some(&saved.plan))?;
-    if saved.mode == AccountPlanMode::Managed && plan == saved.plan {
+    let unchanged = if plan.accounts.is_some() {
+        (plan.accounts, plan.auto_move) == (saved.plan.accounts, saved.plan.auto_move)
+    } else {
+        plan == saved.plan
+    };
+    if saved.mode == AccountPlanMode::Managed && unchanged {
         return Ok(());
     }
     let legacy = saved.legacy_policy.or_else(|| {
@@ -407,11 +463,12 @@ fn write_project(
     legacy: Option<&AccountProjectSettings>,
 ) -> Result<(), StoreError> {
     connection.execute(
-        "INSERT INTO project_account_settings (project_id, auto_move, plan_mode, revision, legacy_policy)
-         VALUES (?1, ?2, 'managed', 1, ?3)
+        "INSERT INTO project_account_settings (project_id, auto_move, plan_mode, revision, legacy_policy, all_accounts)
+         VALUES (?1, ?2, 'managed', 1, ?3, ?4)
          ON CONFLICT (project_id) DO UPDATE SET auto_move = excluded.auto_move,
+         all_accounts = excluded.all_accounts,
          plan_mode = 'managed', revision = revision + 1, legacy_policy = excluded.legacy_policy",
-        params![project, plan.auto_move, legacy.map(to_json).transpose()?],
+        params![project, plan.auto_move, legacy.map(to_json).transpose()?, plan.accounts.is_some()],
     )?;
     replace_primary(
         connection,

@@ -5085,6 +5085,7 @@ export type Common_AdapterHandoverConfirmOther = {
 };
 
 export type Common_AccountPlan = {
+  accounts?: "all";
   auto_move: boolean;
   allowed: Common_AccountPlanEntry[];
   overflow: Common_AccountPlanOverflow[];

@@ -1207,6 +1207,7 @@ fn manage(
             project,
             0,
             AccountPlan {
+                accounts: None,
                 auto_move: true,
                 allowed,
                 overflow,

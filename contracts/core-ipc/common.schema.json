@@ -4081,6 +4081,7 @@
     "AccountPlan": {
       "type": "object",
       "properties": {
+        "accounts": {"description": "all: every connected subscription, the ones connected later too, never a paid key (accounts.md 3.4). A write then sends both lists empty; an answer for a project has its accounts of now in allowed. Omitted for a plan with lists of its own.", "const": "all"},
         "auto_move": {"type": "boolean"},
         "allowed": {"type": "array", "items": {"$ref": "#/$defs/AccountPlanEntry"}, "maxItems": 64},
         "overflow": {"type": "array", "items": {"$ref": "#/$defs/AccountPlanOverflow"}, "maxItems": 64}

@@ -945,6 +945,7 @@ fn weekly_share(core: &Core, project: &str, account: &Account, cap: u8) {
         spend_cap: None,
     };
     let plan = AccountPlan {
+        accounts: None,
         auto_move: false,
         allowed: vec![AccountPlanEntry {
             account: entry,
