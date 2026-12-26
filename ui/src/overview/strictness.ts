@@ -168,11 +168,11 @@ interface NoticeTerminal {
   agent?: NoticeBinding;
 }
 
-function promptUnavailable({ session, notes }: NoticeBinding) {
+function claudeDeliveryBlocked({ session, notes }: NoticeBinding) {
   return (
+    session.verification === "unverified" ||
     notes.includes("hooks_disabled") ||
-    notes.includes("unsupported_version") ||
-    session.verification === "unverified"
+    notes.includes("unsupported_version")
   );
 }
 
@@ -183,7 +183,7 @@ function hearsWithPrompt(agent: NoticeBinding) {
     Boolean(agent.session.id) &&
     agent.session.verification === "verified" &&
     !agent.notes.includes("managed_dialogue") &&
-    !promptUnavailable(agent)
+    !claudeDeliveryBlocked(agent)
   );
 }
 
@@ -212,9 +212,7 @@ export function unreadLine(
     if (state === "ended") continue;
     const client = agent?.client ?? role.client;
     const claudeNeedsRestart =
-      agent?.client === "claude_code" &&
-      !agent.notes.includes("managed_dialogue") &&
-      promptUnavailable(agent);
+      agent?.client === "claude_code" && claudeDeliveryBlocked(agent);
     if (alone && (needsRestart.has(client) || claudeNeedsRestart)) {
       return state === "never_started"
         ? null

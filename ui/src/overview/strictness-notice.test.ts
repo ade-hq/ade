@@ -1,3 +1,4 @@
+import { flush } from "solid-js";
 import { expect, test } from "vitest";
 import type {
   Common_AccountClient,
@@ -199,6 +200,7 @@ test.each([
 ])("Russian copy names the agents %j", (names, active, idle) => {
   const previous = language();
   setLanguage("ru");
+  flush();
   try {
     const working = names.map((name) =>
       role(name, name, "qwen_code", "running"),
@@ -210,5 +212,6 @@ test.each([
     expect(unreadLine(names, waiting, false)).toBe(idle);
   } finally {
     setLanguage(previous);
+    flush();
   }
 });

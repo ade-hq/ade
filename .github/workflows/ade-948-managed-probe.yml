@@ -20,4 +20,4 @@ jobs:
       - run: node scripts/check-public.mjs
       - run: bash scripts/ci/hosted-setup.sh bun
       - run: bun install --frozen-lockfile
-      - run: bun run test:ui --reporter=verbose strictness-notice.test.ts -t "an unverified solo managed Claude Code dialogue needs a restart or message"
+      - run: bun run test:ui --reporter=verbose strictness-notice.test.ts -t "needs a restart or message|cannot prove.*prompt delivery|Russian copy names the agents"
