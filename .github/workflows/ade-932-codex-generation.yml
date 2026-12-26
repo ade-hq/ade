@@ -1,0 +1,55 @@
+name: ADE-932 Codex rollout generation red
+
+on:
+  push:
+    branches: ["DXVSI/probe-ade-932-codex-generation-red"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  selected:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 36
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public content
+        run: node scripts/check-public.mjs
+      - name: Set up the runner
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Keep Rust test files in memory
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Build the web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Verify pristine accounts and mail held at a limit
+        run: |
+          account_plan=ipc::control::tests::account_plan
+          wake="$account_plan::dispatch_wake"
+          status=0
+          result="$RUNNER_TEMP/ade-932-case.log"
+          for case in \
+            "$wake::codex_keeps_its_unread_task_at_its_own_limit_on_resume" \
+            "$wake::codex_does_not_keep_mail_unread_for_a_limit_from_an_older_rollout_turn"; do
+            printf '\n%s\n' "$case"
+            if RUST_BACKTRACE=1 cargo test --locked -p ade-core --features test-loopback --lib "$case" -- --exact > "$result" 2>&1; then
+              grep -F "test $case ... ok" "$result" || status=1
+            else
+              tail -130 "$result"
+              status=1
+            fi
+          done
+          exit "$status"

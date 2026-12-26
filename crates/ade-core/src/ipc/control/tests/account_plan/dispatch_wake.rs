@@ -888,20 +888,7 @@ async fn codex_keeps_its_unread_task_at_its_own_limit_on_resume() {
     let launches = fake_codex(&core);
     let mut team = Team::start(&core).await;
     let (account, worker, first) = team.codex(&core, &launches).await;
-    codex_turn(&core, &account, &worker, &first, "task_started").await;
-    let rollout = account.home.join("sessions/2026/12/18").join(format!(
-        "rollout-2026-12-18T00-00-00-{}.jsonl",
-        first.session
-    ));
-    let mut file = fs::OpenOptions::new().append(true).open(rollout).unwrap();
-    let stopped = json!({"type":"event_msg","timestamp":timestamp(now()),
-        "payload":{"type":"task_complete","turn_id":"fixture-turn",
-            "error":{"codex_error_info":"usage_limit_exceeded"}}});
-    writeln!(file, "{stopped}").unwrap();
-    wait("Codex reports its limit", || {
-        (adapter(&core, &worker["terminal"])?["binding"]["state"] == "at_limit").then_some(())
-    })
-    .await;
+    codex_reaches_limit(&core, &account, &worker, &first).await;
     let reset = now() + 60 * 60_000;
     account.reading(&core, 100, reset);
     let args = team
@@ -961,6 +948,54 @@ async fn codex_keeps_its_unread_task_at_its_own_limit_on_resume() {
     assert_eq!(launch.args.iter().filter(|arg| *arg == "--").count(), 1);
     assert!(continued["unread_dispatch_after_reset"].is_null());
     assert!(launches.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_does_not_keep_mail_unread_for_a_limit_from_an_older_rollout_turn() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut team = Team::start(&core).await;
+    let (account, worker, first) = team.codex(&core, &launches).await;
+    codex_reaches_limit(&core, &account, &worker, &first).await;
+
+    let (newer, resumed) = team.resume(&worker, &launches).await;
+    assert_eq!(resumed.session, first.session);
+    assert!(adapter(&core, &newer["terminal"]).unwrap()["carried_limit"].is_null());
+    prove_codex(&core, &newer["terminal"], &resumed, true).await;
+    // SessionStart is from this generation, while the rollout still ends at the earlier limit.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    account.reading(&core, 100, now() + 60 * 60_000);
+    let args = team
+        .assignment(&newer, "Dispatch after an older Codex limit")
+        .await;
+    let given = dispatch(&mut team.owner, args).await;
+    assert!(ok(&given)["assignment_id"].is_string(), "{given}");
+
+    let (continued, launch) = team.resume(&newer, &launches).await;
+    assert_eq!(launch.session, first.session);
+    assert!(
+        launch.args.last().unwrap().contains("ade mail inbox"),
+        "an old rollout must not keep the new generation's task unread: {:?}",
+        launch.args
+    );
+    assert!(continued["unread_dispatch_after_reset"].is_null());
+}
+
+async fn codex_reaches_limit(core: &Core, account: &Account, worker: &Value, launch: &Launch) {
+    codex_turn(core, account, worker, launch, "task_started").await;
+    let rollout = account.home.join("sessions/2026/12/18").join(format!(
+        "rollout-2026-12-18T00-00-00-{}.jsonl",
+        launch.session
+    ));
+    let mut file = fs::OpenOptions::new().append(true).open(rollout).unwrap();
+    let stopped = json!({"type":"event_msg","timestamp":timestamp(now()),
+        "payload":{"type":"task_complete","turn_id":"fixture-turn",
+            "error":{"codex_error_info":"usage_limit_exceeded"}}});
+    writeln!(file, "{stopped}").unwrap();
+    wait("Codex reports its limit", || {
+        (adapter(core, &worker["terminal"])?["binding"]["state"] == "at_limit").then_some(())
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
