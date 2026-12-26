@@ -22,14 +22,16 @@ use super::{
     whole_run::{self, HELD, Input, Look, Run, Turn},
 };
 use crate::{
-    ipc::internal,
+    ipc::{error, internal},
     store::AccountRecord,
     supervisor::{Service, now, timestamp},
     wire::{
         accounts::{
-            AccountLimitWindow, AccountSignIn, HomeLocation, LimitSource, LimitVerdict,
+            AccountLimitWindow, AccountSignIn, HomeLocation, LimitSource, LimitVerdict, Payer,
             ReadLimitsResult, SignInSource, SignInState, parse_limit_timestamp,
         },
+        agents::AccountClient,
+        common::ErrorCode,
         usage::UsageNoneWhy,
     },
 };
@@ -877,6 +879,80 @@ impl Service {
         let interval = self.accounts.limits.min_interval_ms;
         let told = self.accounts.signed_in.told(row, cwd, interval);
         told.map_or_else(now, |(at, _)| at)
+    }
+
+    /// Before a start that no person pressed, by an agent or by the plan, outside every lock on the
+    /// store: a client that never said who pays is asked, and so is Claude Code in a folder that is
+    /// never asked for its limits, where a key can have been signed in outside adehq. Its answer is
+    /// stored, and the rules of a start go by it. `Err`: it gave none, and nothing starts.
+    pub(crate) fn ask_before_start(&self, id: &str) -> Result<()> {
+        self.ask_who_pays(id);
+        let Some(row) = self.by_a_stored_plan(id)? else {
+            return Ok(());
+        };
+        match self.status_before_start(&row, row.canonical.as_path(), None, Start::Again) {
+            Live::SignIn(told) => self.store_other_payer(&row, told),
+            Live::Nobody => Ok(()),
+            Live::NoAnswer => Err(error(
+                ErrorCode::AccountUnusable,
+                "Claude Code did not say who is signed in to the account, so nothing was started \
+                 there. Try again in a minute.",
+                true,
+                serde_json::json!({"reason": "billing_unverified", "account_id": id}),
+            )),
+        }
+    }
+
+    /// Whether the client of this account gave no answer to that question a moment ago.
+    pub(crate) fn silent_lately(&self, id: &str) -> Result<bool> {
+        let interval = self.accounts.limits.min_interval_ms;
+        Ok(self.by_a_stored_plan(id)?.is_some_and(|row| {
+            let told = (self.accounts.signed_in).read(&row, row.canonical.as_path(), interval);
+            matches!(told, Some(Live::NoAnswer))
+        }))
+    }
+
+    /// Whether a start that no person pressed can go by the plan of this account now.
+    pub(crate) fn plan_pays_before_start(&self, id: &str) -> Result<bool> {
+        self.ask_before_start(id)?;
+        let handle = self.store_handle().ok_or_else(internal)?;
+        let row = get(&handle.lock().expect("store poisoned"), id)?;
+        Ok(!row.account.is_metered()
+            && !matches!(
+                row.account.sign_in.state,
+                SignInState::SignedOut | SignInState::Expired
+            ))
+    }
+
+    /// The account, when only what is stored says that its plan pays.
+    fn by_a_stored_plan(&self, id: &str) -> Result<Option<AccountRecord>> {
+        let handle = self.store_handle().ok_or_else(internal)?;
+        let row = get(&handle.lock().expect("store poisoned"), id)?;
+        let goes_by_it = row.account.client == AccountClient::ClaudeCode
+            && row.account.payer() == Payer::Plan
+            && row.account.sign_in.state == SignInState::SignedIn
+            && claude_usage::unaskable(&row).is_some();
+        Ok(goes_by_it.then_some(row))
+    }
+
+    /// Another way of paying than the stored one takes its place, and the numbers of the plan go.
+    fn store_other_payer(&self, row: &AccountRecord, told: AccountSignIn) -> Result<()> {
+        if told.state != SignInState::SignedIn || told.method == row.account.sign_in.method {
+            return Ok(());
+        }
+        let handle = self.store_handle().ok_or_else(internal)?;
+        let mut store = handle.lock().expect("store poisoned");
+        let mut current = get(&store, &row.account.id)?;
+        if current.file_id != row.file_id || current.account.sign_in != row.account.sign_in {
+            return Ok(());
+        }
+        let at = now();
+        store
+            .save_account_sign_in(&mut current, told, at)
+            .and_then(|_| store.save_account_limits(&mut current, None, at))
+            .map_err(store_error)?;
+        self.publish_account(current, false);
+        Ok(())
     }
 
     /// The account says that nobody is signed in. The status can lose a sign-in itself, when a
