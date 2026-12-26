@@ -404,6 +404,8 @@ interface Scene {
   limits?: Read["limits"];
   /** What the accounts used of their week, by id; the others have a number of their own. */
   used?: Record<string, number>;
+  /** Codex accounts, by id, whose reading has the five hours by the client's own name. */
+  fiveHours?: string[];
   /** The same after a reset that no event tells of. */
   afterReset?: { used: Record<string, number>; limits: Read["limits"] };
   unread?: Setup["unread"];
@@ -476,6 +478,21 @@ async function prepare(page: Page, scene: Scene) {
                     ends_by: "reset",
                     state: "current",
                   },
+                  ...(scene.fiveHours?.includes(id)
+                    ? [
+                        {
+                          name: "codex.primary",
+                          class: "five_hour",
+                          used_percent: 84,
+                          reached: false,
+                          resets_at: later(3),
+                          window_minutes: 300,
+                          ends_at: later(3),
+                          ends_by: "reset",
+                          state: "current",
+                        },
+                      ]
+                    : []),
                 ],
               },
       })),
@@ -861,6 +878,49 @@ test("@chromium a spare account past its limit says why it is not used now, and 
   const spare = block.locator(`li[data-account="${home.id}"]`);
   await expect(spare).toContainText(words.spareOver(10, "неделя", later(90)));
   await expect(spare).toContainText("76\u00a0%");
+});
+
+test("@chromium a Codex account's limit of five hours is named in words, with a reading on the page and without", async ({
+  page,
+}) => {
+  const spare: Common_Account = {
+    ...night,
+    overage: "none",
+    limits: {
+      source: "codex_app_server",
+      read_at: now,
+      verdict: "room",
+      windows: [
+        {
+          name: "codex.primary",
+          used_percent: 84,
+          resets_at: later(3),
+          window_minutes: 300,
+          reached: false,
+        },
+      ],
+    },
+  };
+  const [gate] = spareGate(60, "at", 84);
+  for (const fiveHours of [[spare.id], []]) {
+    const block = await open(page, {
+      accounts: [work, studio, spare],
+      plan: list([row(work), row(studio)], {
+        overflow: [
+          {
+            account_id: spare.id,
+            client: spare.client,
+            maximum: { window: "codex.primary", max_percent: 60 },
+          },
+        ],
+      }),
+      limits: [{ ...gate!, account_id: spare.id }],
+      fiveHours,
+    });
+    await expect(block.locator(`li[data-account="${spare.id}"]`)).toContainText(
+      words.spareOver(60, "5 часов", later(90)),
+    );
+  }
 });
 
 test("@chromium after a reset that no event tells of, the lines of a row agree with its ring", async ({

@@ -27,6 +27,7 @@ import {
 
 const text = strings.accounts.plan;
 const words = strings.accounts.choice;
+const limits = strings.usage.limits;
 
 /** A percent that may stay empty: no limit then. */
 function PercentInput(props: {
@@ -102,7 +103,17 @@ export function AccountChoiceRow(props: {
     const reading = props.limits?.reading;
     const known = reading && "windows" in reading ? reading.windows : [];
     const window = known.find((one) => one.name === name);
-    return window ? windowName(window, known) : name;
+    if (window) {
+      const label = windowName(window, known);
+      // «5 часов» for every client: Codex names its windows in its own way.
+      return window.class === "five_hour"
+        ? label.replace(limits.classes.five_hour, text.shortWindow)
+        : label;
+    }
+    // The page has no reading yet: the length says it, the client's name is an id.
+    const minutes = windows().find((one) => one.name === name)?.window_minutes;
+    if (minutes === 300) return text.shortWindow;
+    return minutes === 10_080 ? text.weekWindow : limits.names.other;
   };
   const hasFiveHours = () =>
     windows().some(
