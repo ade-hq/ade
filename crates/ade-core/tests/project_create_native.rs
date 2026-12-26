@@ -25,6 +25,7 @@ use uuid::Uuid;
 mod project_clone_https;
 
 const BOUND: Duration = Duration::from_secs(40);
+const FIXTURE_GIT_VARIABLES: [&str; 2] = ["GIT_TEST_ASSUME_DIFFERENT_OWNER", "GIT_TRACE"];
 
 struct FixtureEnvironment {
     native: Arc<dyn Shells>,
@@ -81,9 +82,12 @@ struct ChildCore {
 impl Drop for ChildCore {
     fn drop(&mut self) {
         if self.child.try_wait().ok().flatten().is_none() {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+            let _ = self.lifetime.stop(Duration::from_secs(8));
         }
+        if self.child.try_wait().ok().flatten().is_none() {
+            let _ = self.child.kill();
+        }
+        let _ = self.child.wait();
     }
 }
 
@@ -95,7 +99,17 @@ struct Core {
 
 impl Core {
     fn start(platform: &Platform, root: &Path, suffix: &str) -> Self {
-        let child = Command::new(std::env::current_exe().unwrap())
+        Self::start_with_git_environment(platform, root, suffix, &[])
+    }
+
+    fn start_with_git_environment(
+        platform: &Platform,
+        root: &Path,
+        suffix: &str,
+        git_environment: &[(&str, &str)],
+    ) -> Self {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
             .args([
                 "--ignored",
                 "--exact",
@@ -104,7 +118,12 @@ impl Core {
             ])
             .env("HOME", fixture_home(platform, root))
             .env("ADE_CREATION_FIXTURE_ROOT", root)
-            .env("ADE_CREATION_FIXTURE_INSTANCE", suffix)
+            .env("ADE_CREATION_FIXTURE_INSTANCE", suffix);
+        for key in FIXTURE_GIT_VARIABLES {
+            command.env_remove(key);
+        }
+        let child = command
+            .envs(git_environment.iter().copied())
             .spawn()
             .unwrap();
         let process = ChildCore {
@@ -181,6 +200,11 @@ fn run_creation_fixture_service() {
         .unwrap();
     let mut env = Environment::new();
     for key in ["PATH", "PATHEXT", "SystemRoot", "TEMP", "TMP"] {
+        if let Some(value) = std::env::var_os(key) {
+            env.set(key, value);
+        }
+    }
+    for key in FIXTURE_GIT_VARIABLES {
         if let Some(value) = std::env::var_os(key) {
             env.set(key, value);
         }
@@ -341,6 +365,12 @@ fn an_owner_creates_and_clones_under_a_native_unicode_path_and_adds_sibling_work
 }
 
 fn identity_fixture() -> (tempfile::TempDir, Platform, Core, PathBuf) {
+    identity_fixture_with_git_environment(&[])
+}
+
+fn identity_fixture_with_git_environment(
+    git_environment: &[(&str, &str)],
+) -> (tempfile::TempDir, Platform, Core, PathBuf) {
     let directory = if host_os() == HostOs::Macos {
         tempfile::tempdir_in("/tmp").unwrap()
     } else {
@@ -358,7 +388,7 @@ fn identity_fixture() -> (tempfile::TempDir, Platform, Core, PathBuf) {
         format!("config_version = 1\nprojects_root = {}\n", json!(projects)),
     )
     .unwrap();
-    let mut core = Core::start(&platform, root, &suffix);
+    let mut core = Core::start_with_git_environment(&platform, root, &suffix, git_environment);
     let end = Instant::now() + BOUND;
     loop {
         let status = core.call("core.status", json!({}), false);
@@ -394,9 +424,10 @@ fn assert_config_problem(
     assert_eq!(problem["code"], "git_failed", "{plan}");
     assert_eq!(problem["details"]["reason"], "git_config_unreadable");
     let file = Path::new(problem["details"]["file"].as_str().unwrap());
-    let file = file
-        .strip_prefix("~")
-        .map_or_else(|_| file.to_owned(), |relative| paths.home().join(relative));
+    let Ok(relative) = file.strip_prefix("~") else {
+        panic!("expected a home-relative path, got {file:?}");
+    };
+    let file = paths.home().join(relative);
     assert_eq!(
         paths.canonicalize(&file).unwrap(),
         paths.canonicalize(config).unwrap()
@@ -496,5 +527,99 @@ fn an_unset_git_identity_still_uses_the_fallback_pair() {
             "ADE <ade@example.invalid>"
         );
     }
+    core.stop();
+}
+
+fn fixture_git(home: &Path) -> Command {
+    let mut git = Command::new("git");
+    git.env_clear()
+        .current_dir(home)
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("LC_ALL", "C.UTF-8");
+    for key in ["PATH", "PATHEXT", "SystemRoot", "TEMP", "TMP"] {
+        if let Some(value) = std::env::var_os(key) {
+            git.env(key, value);
+        }
+    }
+    git
+}
+
+fn expect_first_commit(core: &mut Core, projects: &Path, name: &str, email: &str) {
+    let args = identity_args("configured");
+    let plan = core.call("project.plan", json!({"args":args}), false);
+    assert_eq!(plan["plan"]["problems"], json!([]), "{plan}");
+    assert_eq!(plan["plan"]["identity"], json!({"name":name,"email":email}));
+    let created = core.call(
+        "project.create",
+        json!({"args":args,"plan_hash":plan["plan_hash"]}),
+        true,
+    );
+    assert_eq!(created["creation"]["state"], "done", "{created}");
+    assert_eq!(
+        git(
+            &projects.join("configured"),
+            &["log", "-1", "--format=%an <%ae>"]
+        ),
+        format!("{name} <{email}>")
+    );
+}
+
+fn creation_with_relative_safe_directory(identity: Option<(&str, &str)>) {
+    // Use Git's own fixture switch for the ownership check. The native owner of
+    // the disposable home stays the runner on all three platforms.
+    let (_directory, platform, mut core, projects) =
+        identity_fixture_with_git_environment(&[("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")]);
+    let home = platform.paths.home();
+    let init = fixture_git(home)
+        .args(["init", "--quiet"])
+        .output()
+        .unwrap();
+    assert!(init.status.success(), "{init:?}");
+    let mut config = "[safe]\n\tdirectory = fixture-relative\n".to_owned();
+    if let Some((name, email)) = identity {
+        config.push_str(&format!("[user]\n\tname = {name}\n\temail = {email}\n"));
+    }
+    fs::write(home.join(".gitconfig"), config).unwrap();
+    let control = fixture_git(home)
+        .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+        .args(["config", "--global", "--includes", "--get", "user.name"])
+        .output()
+        .unwrap();
+    assert_eq!(control.status.code(), Some(i32::from(identity.is_none())));
+    let stderr = String::from_utf8_lossy(&control.stderr);
+    assert!(
+        stderr.contains("safe.directory 'fixture-relative' not absolute"),
+        "{stderr}"
+    );
+    let (name, email) = identity.unwrap_or(("ADE", "ade@example.invalid"));
+    expect_first_commit(&mut core, &projects, name, email);
+    core.stop();
+}
+
+#[test]
+fn an_unset_git_identity_ignores_the_relative_safe_directory_warning() {
+    creation_with_relative_safe_directory(None);
+}
+
+#[test]
+fn a_configured_git_identity_ignores_the_relative_safe_directory_warning() {
+    creation_with_relative_safe_directory(Some(("Fixture Owner", "owner@example.invalid")));
+}
+
+#[test]
+fn an_unset_git_identity_ignores_inherited_git_trace() {
+    let (_directory, platform, mut core, projects) =
+        identity_fixture_with_git_environment(&[("GIT_TRACE", "1")]);
+    let control = fixture_git(platform.paths.home())
+        .env("GIT_TRACE", "1")
+        .args(["config", "--global", "--includes", "--get", "user.name"])
+        .output()
+        .unwrap();
+    assert_eq!(control.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&control.stderr);
+    assert!(stderr.contains("built-in: git config"), "{stderr}");
+    expect_first_commit(&mut core, &projects, "ADE", "ade@example.invalid");
     core.stop();
 }

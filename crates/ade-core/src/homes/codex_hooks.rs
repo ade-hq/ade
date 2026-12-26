@@ -4,7 +4,6 @@
 //! decides whether ADE may start `codex app-server` in the home.
 
 use std::{
-    borrow::Cow,
     io::{self, ErrorKind},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -145,22 +144,26 @@ pub fn compose(data: &Path, reviewed: Option<&[u8]>) -> Result<Vec<u8>, Projecti
     Ok(bytes)
 }
 
-/// Use the existing projection spelling for file hooks. The command is part of Codex's hash.
-fn file_data(data: &Path) -> Cow<'_, Path> {
+/// Use the DOS spelling for executable file hooks, including data paths from projection.
+fn file_data(data: &Path) -> &Path {
     if host_os() == HostOs::Windows
-        && let Ok(path) = data.canonicalize()
+        && let Some(path) = data.to_str()
+        && let Ok(dos) = ade_platform::portable::paths::strip_final_path(path)
     {
-        return Cow::Owned(path);
+        return Path::new(dos);
     }
-    Cow::Borrowed(data)
+    data
 }
 
 fn file_definitions(data: &Path) -> Vec<Value> {
     let written = file_data(data);
-    let mut definitions = vec![ade_document(&written)];
-    if &*written != data {
-        // Older kept homes were written with the platform's non-verbatim path.
-        definitions.push(ade_document(data));
+    let mut definitions = vec![ade_document(written)];
+    if host_os() == HostOs::Windows
+        && let Ok(verbatim) = data.canonicalize()
+        && verbatim != written
+    {
+        // Recognize the definition in an existing file without rewriting its approved hash.
+        definitions.push(ade_document(&verbatim));
     }
     definitions
 }
@@ -213,7 +216,7 @@ pub fn extend(
         }
         None => None,
     };
-    let bytes = compose(&file_data(data), reviewed_bytes)?;
+    let bytes = compose(file_data(data), reviewed_bytes)?;
     projection.deletions.retain(|deletion| *deletion != id);
     projection.targets.push(Target {
         id: id.clone(),
@@ -257,6 +260,7 @@ pub struct HookRecord {
 /// The two records ADE's approval is bound to, for the canonical home, with `current_hash` and
 /// `trust_status` left to what Codex lists.
 pub fn expected(canonical_home: &Path, data: &Path) -> Vec<HookRecord> {
+    let data = file_data(data);
     let source_path = canonical_home
         .join("hooks.json")
         .to_string_lossy()
@@ -710,6 +714,131 @@ fn plugins_enabled(bytes: &[u8]) -> Option<bool> {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn a_written_codex_file_hook_starts_through_the_windows_shells() {
+        use std::{process::Command, time::Duration};
+
+        if host_os() != HostOs::Windows {
+            return;
+        }
+        let scratch = std::env::var_os("RUNNER_TEMP")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let folder = tempfile::tempdir_in(scratch).unwrap();
+        let paths = ade_platform::fake::test_paths(folder.path(), "codexhookrun").unwrap();
+        let fs = StdFs::new(paths.clone());
+        let home = folder.path().join("account");
+        let data = &paths.dirs().data;
+        for dir in [&home, data] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let revision = KeptHooks::read(&fs, &home).unwrap().revision();
+        // The copied libtest executable reports exactly which hook argument reached it.
+        install_kept(
+            paths.clone(),
+            &home,
+            &std::env::current_exe().unwrap(),
+            &revision,
+        )
+        .unwrap();
+        let hook = KeptHooks::read(&fs, &home).unwrap().document().unwrap();
+        let text = hook["hooks"]["SessionStart"][0]["hooks"][0]["commandWindows"]
+            .as_str()
+            .unwrap();
+
+        async fn run(command: Command) -> std::process::Output {
+            let mut command = tokio::process::Command::from(command);
+            tokio::time::timeout(Duration::from_secs(20), command.kill_on_drop(true).output())
+                .await
+                .expect("Windows hook fixture process timed out")
+                .expect("Windows hook fixture process could not start")
+        }
+
+        let mut direct = Command::new(forwarder(data));
+        direct.args(["--ade-hook", "codex_hook", "SessionStart"]);
+        let control = run(direct).await;
+        let received_arg = "Unrecognized option: 'ade-hook'";
+        assert!(String::from_utf8_lossy(&control.stderr).contains(received_arg));
+
+        // Codex 0.177.1 core/src/shell.rs derives -NoProfile -Command, and
+        // hooks/src/engine/command_runner.rs appends the native exit status handling.
+        let script = format!(
+            "{text}\nif ($?) {{ exit 0 }}\nif ($LASTEXITCODE) {{ exit $LASTEXITCODE }}\nexit 1"
+        );
+        let mut failed = Vec::new();
+        for program in ["pwsh.exe", "powershell.exe"] {
+            let mut shell = Command::new(program);
+            shell.args(["-NoProfile", "-Command", &script]);
+            shell.current_dir(folder.path());
+            let result = run(shell).await;
+            let stderr = String::from_utf8_lossy(&result.stderr);
+            if result.status.code() != control.status.code() || !stderr.contains(received_arg) {
+                failed.push(format!("{program}: {} {stderr}", result.status));
+            }
+            eprintln!("{program}: {} {stderr}", result.status);
+        }
+
+        // ProcessStartInfo passes the raw /C argument including Codex's outer quotes.
+        let cmd = std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".to_owned());
+        let cmd_args = format!("/C \"{text}\"");
+        let script = format!(
+            "$start = [Diagnostics.ProcessStartInfo]::new('{}', '{}'); \
+             $start.UseShellExecute = $false; \
+             $child = [Diagnostics.Process]::Start($start); \
+             $child.WaitForExit(); exit $child.ExitCode",
+            cmd.replace('\'', "''"),
+            cmd_args.replace('\'', "''")
+        );
+        let mut shell = Command::new("powershell.exe");
+        shell.current_dir(folder.path());
+        shell.args(["-NoProfile", "-Command", &script]);
+        let result = run(shell).await;
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        eprintln!("cmd.exe /C: {} {stderr}", result.status);
+        if result.status.code() != control.status.code() || !stderr.contains(received_arg) {
+            failed.push(format!("cmd.exe /C: {} {stderr}", result.status));
+        }
+        assert!(failed.is_empty(), "{text}: {}", failed.join("\n"));
+
+        let projected_data = data.canonicalize().unwrap();
+        let mut projection = Projection {
+            client: Client::Codex,
+            revision: "fixture".to_owned(),
+            targets: Vec::new(),
+            deletions: Vec::new(),
+            left_to_writer: Vec::new(),
+        };
+        let home_spec = HomeSpec {
+            client: Client::Codex,
+            class: HomeClass::Created,
+            root: home.clone(),
+            user_home: folder.path().to_owned(),
+        };
+        let approvals = Approvals {
+            created_home_consent: true,
+            ..Approvals::default()
+        };
+        extend(
+            &mut projection,
+            &home_spec,
+            &projected_data,
+            &approvals,
+            &home,
+        )
+        .unwrap();
+        let Payload::File { bytes, .. } = &projection.targets[0].payload else {
+            panic!("Codex projection did not write a hook file");
+        };
+        let projected: Value = serde_json::from_slice(bytes).unwrap();
+        assert_eq!(projected["hooks"], hook["hooks"]);
+        for (record, (event, _, _)) in expected(&home, &projected_data).iter().zip(EVENTS) {
+            assert_eq!(
+                record.command.as_deref(),
+                hook["hooks"][event][0]["hooks"][0]["commandWindows"].as_str()
+            );
+        }
+    }
+
     fn assert_saved_file_approval(projected: bool, verbatim_key: bool) {
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path().canonicalize().unwrap();
@@ -791,7 +920,8 @@ mod tests {
         for dir in [data, &home, &other] {
             std::fs::create_dir_all(dir).unwrap();
         }
-        let bytes = compose(&file_data(data), None).unwrap();
+        let legacy_data = data.canonicalize().unwrap();
+        let bytes = compose(&legacy_data, None).unwrap();
         std::fs::write(home.join("hooks.json"), &bytes).unwrap();
         let other_hooks = other.join("hooks.json");
         std::fs::write(&other_hooks, bytes).unwrap();
