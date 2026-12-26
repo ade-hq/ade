@@ -61,12 +61,18 @@ async function expectThreeWholeOptions(list: Locator) {
 test(
   "branch picker keeps the target through a refused fetch and saves the chosen remote",
   {
-    tag: "@webkit",
-    annotation: {
-      type: "why-widths",
-      description:
-        "The phone sheet and compact desktop popup scroll in different viewport layouts. The desktop frame is for review.",
-    },
+    annotation: [
+      {
+        type: "why-widths",
+        description:
+          "The phone sheet and compact desktop popup scroll in different viewport layouts. The desktop frame is for review.",
+      },
+      {
+        type: "why-engines",
+        description:
+          "The same viewport must show three whole options in Chromium and WebKit, which render the popup's rows and scroll them differently.",
+      },
+    ],
   },
   async ({ page }, info) => {
     const long = `long/${"a-branch-name-".repeat(13)}end`;
