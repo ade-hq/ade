@@ -46,5 +46,5 @@ jobs:
         run: >-
           bash scripts/browser-e2e.sh
           --project=${{ matrix.engine }} --workers=2 --reporter=line
-          --grep 'a late sign-in terminal does not move the page after the person chose to scroll'
+          --grep 'a late sign-in terminal does not move the page after the person chose to scroll|root wheel before and during sign-in'
           ui/e2e/sign-in-check.spec.ts
