@@ -2114,8 +2114,15 @@ mod tests {
             .connection
             .execute(row, params!["typed", "Лид", 4])
             .unwrap();
+        let rows_after_upgrade = table_rows(&store.connection);
+        let backups_after_upgrade = assert_migration_backups(&store, &[(38, 39)]);
         drop(store);
         let store = Store::open(paths, &guard).unwrap();
+        assert_table_rows(&store.connection, 39, &rows_after_upgrade);
+        assert_eq!(
+            assert_migration_backups(&store, &[(38, 39)]),
+            backups_after_upgrade
+        );
         let titles = store
             .connection
             .prepare("SELECT id, key, title, legacy_title FROM roles WHERE id <> 'r' ORDER BY id")
