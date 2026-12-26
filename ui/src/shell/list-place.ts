@@ -31,19 +31,6 @@ function pageScroller(): Element | null {
     : document.scrollingElement;
 }
 
-/**
- * Wide layouts scroll the tab body, tablets scroll the pane, and phones
- * scroll the document.
- */
-export function projectScroller() {
-  const body = document.querySelector<HTMLElement>(".pane .project-body");
-  if (body && getComputedStyle(body).overflowY === "auto") return body;
-  const pane = body?.closest(".pane");
-  return pane && getComputedStyle(pane).overflowY === "auto"
-    ? pane
-    : document.scrollingElement;
-}
-
 /** The names of the element and of what it is in, outermost first. */
 function selectorOf(row: Element): string {
   const parts: string[] = [];

@@ -2,7 +2,7 @@
 // at the top of the window stays there while rows come in above it (ADE-933).
 // Not left to scroll anchoring, which not every WebKit has.
 import { isRendered } from "../format";
-import { projectScroller } from "./list-place";
+import { projectScroller } from "./project-scroller";
 
 interface Anchor {
   row: Element;
