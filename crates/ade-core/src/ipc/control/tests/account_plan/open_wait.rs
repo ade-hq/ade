@@ -612,25 +612,7 @@ async fn a_never_started_worker_has_no_session_to_promote() {
     let pair = Pair::claude(&core, &mut owner, false).await;
     let (_, pm) = start_role(&core, &mut owner, &pair, "pm", None).await;
     let (mut pm, _) = core.capability(&pm).await;
-    let at = now();
-    let role = serde_json::from_value(json!({
-        "id":Uuid::now_v7(),"project_id":pair.project,"key":"development","title":"Development",
-        "client":"claude_code","history":[],"state":"never_started",
-        "created_at":timestamp(at),"updated_at":timestamp(at),
-    }))
-    .unwrap();
-    core.service()
-        .store_handle()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .apply(&[Change::PutWaitingRole {
-            role: &role,
-            first_prompt: None,
-            standing: None,
-            at,
-        }])
-        .unwrap();
+    waiting_development(&core, &pair.project, None);
     let response = pm
         .mutation(
             "agent.start",
@@ -643,15 +625,31 @@ async fn a_never_started_worker_has_no_session_to_promote() {
     assert_no_launch(&core);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn handover_replaces_only_the_exact_saved_russian_role_brief() {
-    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
-    pack_git(&core, true);
-    let mut owner = core.owner().await;
-    let pair = Pair::claude(&core, &mut owner, false).await;
-    let (worker, _) = start_role(&core, &mut owner, &pair, "worker", None).await;
-    let id = worker["role"]["id"].as_str().unwrap();
-    let original = include_str!("../../../../../../../ui/src/i18n/introductions/ru.ts")
+fn waiting_development(core: &Core, project: &str, first_prompt: Option<&str>) -> String {
+    let at = now();
+    let role: AdapterRole = serde_json::from_value(json!({
+        "id":Uuid::now_v7(),"project_id":project,"key":"development","title":"Development",
+        "client":"claude_code","history":[],"state":"never_started",
+        "created_at":timestamp(at),"updated_at":timestamp(at),
+    }))
+    .unwrap();
+    core.service()
+        .store_handle()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .apply(&[Change::PutWaitingRole {
+            role: &role,
+            first_prompt,
+            standing: None,
+            at,
+        }])
+        .unwrap();
+    role.id
+}
+
+fn legacy_worker_brief() -> String {
+    include_str!("../../../../../../../ui/src/i18n/introductions/ru.ts")
         .split_once("  worker: [\n")
         .unwrap()
         .1
@@ -661,7 +659,45 @@ async fn handover_replaces_only_the_exact_saved_russian_role_brief() {
         .lines()
         .map(|line| serde_json::from_str::<String>(line.trim().trim_end_matches(',')).unwrap())
         .collect::<Vec<_>>()
-        .join("\n");
+        .join("\n")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_role_sends_the_english_brief_without_rewriting_the_saved_one() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let original = legacy_worker_brief();
+    let english = crate::agents::introductions::team(&original);
+    assert_ne!(english, original);
+    let id = waiting_development(&core, &pair.project, Some(&original));
+
+    let response = owner
+        .mutation(
+            "agent.start",
+            json!({"project_id":pair.project,"role":{"key":"development"},
+                "control":{"set":"worker"},"client":"claude_code","account_id":pair.first.id}),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(ok(&response)["role"]["id"], id);
+    assert_eq!(first_message(&last_launch(&core)), Some(english.as_ref()));
+    let store = core.service().store_handle().unwrap();
+    assert_eq!(
+        store.lock().unwrap().first_prompt(&id).unwrap().as_deref(),
+        Some(original.as_str())
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn handover_replaces_only_the_exact_saved_russian_role_brief() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    pack_git(&core, true);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (worker, _) = start_role(&core, &mut owner, &pair, "worker", None).await;
+    let id = worker["role"]["id"].as_str().unwrap();
+    let original = legacy_worker_brief();
     let english = crate::agents::introductions::team(&original);
     assert_ne!(english, original);
     let edited = format!("{original}\nПроверь сборку для телефона.");
@@ -693,4 +729,37 @@ async fn handover_replaces_only_the_exact_saved_russian_role_brief() {
             Some(saved.as_str())
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pm_cannot_promote_a_busy_worker_or_add_a_second_lead() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (_, pm) = start_role(&core, &mut owner, &pair, "pm", None).await;
+    let (mut pm, _) = core.capability(&pm).await;
+    let (worker, source) = start_role(&core, &mut owner, &pair, "worker", None).await;
+    let terminal = &worker["terminal"];
+    let mut peer = verified_claude(&core, terminal, &source, false).await;
+    let prompt = json!({"hook_event_name":"UserPromptSubmit","session_id":source.session,
+        "prompt":"Update the build notes"});
+    hook(&mut peer, terminal, "UserPromptSubmit", prompt).await;
+    wait("the worker is working", || {
+        (adapter(&core, terminal)?["binding"]["state"] == "running").then_some(())
+    })
+    .await;
+
+    let args = json!({"project_id":pair.project,"role":{"key":"worker"},"control":{"set":"lead"}});
+    let busy = pm
+        .mutation("agent.start", args.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(busy["error"]["code"], "not_idle", "{busy}");
+    assert_no_launch(&core);
+
+    idle(&core, &mut peer, terminal, &source).await;
+    start_role(&core, &mut owner, &pair, "lead", None).await;
+    let second = pm.mutation("agent.start", args, Uuid::now_v7()).await;
+    assert_eq!(second["error"]["code"], "invalid_argument", "{second}");
+    assert_eq!(second["error"]["details"]["reason"], "set_fixed");
+    assert_no_launch(&core);
 }

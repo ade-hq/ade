@@ -1383,7 +1383,7 @@ test(
     await expect.poll(view.changed).toEqual(["agent.start"]);
     const [sent] = await view.changes();
     expect(sent!.args).toMatchObject({
-      role: { title: roleForm.areas.design },
+      role: { title: "Design" },
       expect_account_id: planned.id,
     });
     expect(sent!.args).not.toHaveProperty("account_id");
