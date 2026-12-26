@@ -69,7 +69,7 @@ jobs:
       - name: Check launch evidence and reject historical usage
         run: bash .github/probe-929-red.sh core
       - if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0af93d22962f4752f3646cd9
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ade-929-launch-core-proof
           path: artifacts/review/
