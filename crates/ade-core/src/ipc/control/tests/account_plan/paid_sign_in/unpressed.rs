@@ -69,7 +69,9 @@ impl Case {
 
     /// The question that the recovery puts once an announced reset has passed.
     async fn asks_by_the_time(&self) -> std::result::Result<(), (bool, &'static str)> {
-        use crate::{accounts::moves::RouteFailure, wire::recovery::RecoveryEndReason};
+        use crate::{
+            accounts::moves::RouteFailure, supervisor::recovery_reason::RecoveryEndReason,
+        };
         let told = self
             .asks(|service, row, cwd, billing| service.time_route(row, cwd, billing))
             .await;
