@@ -28,6 +28,8 @@ struct Stays {
     goes: AtomicBool,
     /// It has taken a question and does not answer yet.
     silent: AtomicBool,
+    /// It notes nothing of its own in the folder.
+    notes_nothing: AtomicBool,
     asked: AtomicUsize,
     /// How often it was asked for the status of its sign-in.
     status: AtomicUsize,
@@ -41,6 +43,7 @@ impl Stays {
             told,
             goes: AtomicBool::new(false),
             silent: AtomicBool::new(false),
+            notes_nothing: AtomicBool::new(false),
             asked: AtomicUsize::new(0),
             status: AtomicUsize::new(0),
             held_answer: Mutex::new(None),
@@ -138,6 +141,9 @@ impl Stays {
             kept.as_object_mut().unwrap().remove("fetchedAtMs");
         }
         claude_answers::keep(ctx, kept);
+        if self.notes_nothing.load(Ordering::SeqCst) {
+            claude_answers::forget_the_notes(ctx);
+        }
         claude_answers::reply(ctx, &request, good);
         while !self.goes.load(Ordering::SeqCst) {
             let next = ctx.next_event(true, Duration::from_millis(20));
@@ -285,6 +291,38 @@ async fn agents_go_on_after_a_restart_by_numbers_without_a_time() {
     assert_eq!(reason, "vendor_limit_unknown", "{refused}");
     assert_no_launch(&core);
     client.leaves(&core);
+}
+
+/// Event: the client has noted nothing in the folder yet, as after the folder was cleared. There the
+/// question who is signed in would renew the sign-in itself and lose a slow renewal (accounts.md
+/// 1.5), so it does not stand beside the client that has given the limits. The agent waits until that
+/// one has left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn in_a_folder_without_the_clients_notes_a_start_waits_for_the_client_to_leave() {
+    if !has_a_probe() {
+        return;
+    }
+    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    let reset = now() + 60 * MINUTE;
+    let client = Stays::install(&mut core, (30, reset), Told::Undated);
+    client.notes_nothing.store(true, Ordering::SeqCst);
+    let on = (pair.project.as_str(), &pair.first);
+    let roles = [idle_role(&core, &mut owner, on, "one", &["reboot"]).await];
+    let status = client.status.load(Ordering::SeqCst);
+    let change = |db: &Connection| old_figures(db, &pair.first, reset);
+    let _owner = restarts_after(&mut core, change).await;
+    wait("the answer about the limits", || {
+        (client.asked.load(Ordering::SeqCst) == 1).then_some(())
+    })
+    .await;
+    two_looks(&core).await;
+    let beside = client.status.load(Ordering::SeqCst) - status;
+    let started = core.launches.try_recv().is_ok();
+    // Before anything can fail: the core cannot stop while its client is in the folder.
+    client.leaves(&core);
+    assert_eq!((beside, started), (0, false), "asked beside the client");
+    comes_back(&core, &roles).await;
+    assert_eq!(client.status.load(Ordering::SeqCst) - status, 1);
 }
 
 /// What adehq had read of the account before the key was put in.

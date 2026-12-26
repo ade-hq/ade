@@ -152,6 +152,34 @@ pub fn keep(ctx: &ProcCtx, kept: Value) {
     let mut state: Value =
         fs::read(&file).map_or_else(|_| json!({}), |text| serde_json::from_slice(&text).unwrap());
     state[KEPT] = kept;
+    for (name, noted) in notes() {
+        if state[name].is_null() {
+            state[name] = noted;
+        }
+    }
+    save(ctx, &state);
+}
+
+/// What the client notes at its first start in a folder.
+fn notes() -> [(&'static str, Value); 3] {
+    [
+        ("firstStartTime", json!("2026-12-26T18:15:48.481Z")),
+        ("machineID", json!("0".repeat(64))),
+        ("migrationVersion", json!(15)),
+    ]
+}
+
+/// The folder as if the client had never begun there.
+pub fn forget_the_notes(ctx: &ProcCtx) {
+    let mut state: Value = serde_json::from_slice(&fs::read(state_file(ctx)).unwrap()).unwrap();
+    for (name, _) in notes() {
+        state.as_object_mut().unwrap().remove(name);
+    }
+    save(ctx, &state);
+}
+
+fn save(ctx: &ProcCtx, state: &Value) {
+    let file = state_file(ctx);
     let new = file.with_file_name(format!(".claude.json.{}", ctx.pid()));
     fs::write(&new, state.to_string()).unwrap();
     fs::rename(new, file).unwrap();

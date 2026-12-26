@@ -10,7 +10,7 @@ use std::{
 
 use ade_platform::{Environment, HostOs, LaunchSpec, Platform, host_os};
 use chrono::DateTime;
-use serde::Deserialize;
+use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Number, Value};
 
 use super::{
@@ -408,6 +408,28 @@ struct Kept {
 struct KeptLimits {
     five_hour: Option<ControlWindow>,
     seven_day: Option<ControlWindow>,
+}
+
+/// What the client notes at its first start in a folder, before it answers anything. Where one of
+/// these is missing, `claude auth status` renews a sign-in that has run out and loses it after 8.5 s;
+/// where all three stand it renews none (accounts.md 1.5).
+#[derive(Deserialize)]
+struct Begun {
+    #[serde(rename = "firstStartTime")]
+    _started: IgnoredAny,
+    #[serde(rename = "machineID")]
+    _machine: IgnoredAny,
+    #[serde(rename = "migrationVersion")]
+    _migrated: IgnoredAny,
+}
+
+/// Whether the client has begun in the folder, so that the question who is signed in renews nothing
+/// there.
+pub(super) fn has_begun(state: &Path) -> bool {
+    File::open(state).is_ok_and(|file| {
+        let file = std::io::BufReader::new(file.take(STATE_BYTES));
+        serde_json::from_reader::<_, Begun>(file).is_ok()
+    })
 }
 
 /// When the service gave `windows`, if the client's copy holds the same numbers.
@@ -840,9 +862,30 @@ fn model_name(value: Option<&str>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Outcome, Output, Path, Said, UsageNoneWhy, answer, parse};
+    use serde_json::json;
+
+    use super::{Outcome, Output, Path, Said, UsageNoneWhy, answer, has_begun, parse};
 
     const CAPTURE: &str = include_str!("../../tests/fixtures/claude/idle-usage.jsonl");
+
+    #[test]
+    fn a_client_has_begun_where_all_three_of_its_notes_stand() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join(".claude.json");
+        assert!(!has_begun(&file), "no file");
+        std::fs::write(&file, "{").unwrap();
+        assert!(!has_begun(&file), "half a file");
+        let whole = json!({"firstStartTime": "2026-12-26T18:15:48.481Z", "machineID": "0",
+                           "migrationVersion": 15, "theme": "dark"});
+        std::fs::write(&file, whole.to_string()).unwrap();
+        assert!(has_begun(&file));
+        for name in ["firstStartTime", "machineID", "migrationVersion"] {
+            let mut part = whole.clone();
+            part.as_object_mut().unwrap().remove(name);
+            std::fs::write(&file, part.to_string()).unwrap();
+            assert!(!has_begun(&file), "without {name}");
+        }
+    }
 
     #[test]
     fn recorded_usage_report_requires_complete_zero_usage_output() {

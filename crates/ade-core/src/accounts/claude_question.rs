@@ -849,8 +849,12 @@ impl Service {
         })
     }
 
-    /// The right to ask who is signed in: beside a client that has given the limits and is held.
+    /// The right to ask who is signed in: beside a client that has given the limits and is held,
+    /// where the client has begun in the folder, and elsewhere once that client has left.
     fn turn_for_status(&self, row: &AccountRecord) -> Option<Turn> {
+        if !claude_usage::has_begun(&self.claude_state_file(row)) {
+            return self.turn_before_start(row);
+        }
         let until = Instant::now() + self.accounts.vendor_timeout;
         let folder = row.canonical.as_path();
         self.accounts.folders.enter_beside(folder, until)
