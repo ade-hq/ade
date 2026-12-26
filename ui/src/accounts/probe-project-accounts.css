@@ -170,7 +170,6 @@
   margin: 0;
   padding: var(--space-2) 0;
   border: 0;
-  border-block-start: 1px solid var(--glass-edge);
 }
 .probe-ask legend {
   float: inline-start;
@@ -181,12 +180,22 @@
 .probe-ask label {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1);
+  gap: var(--space-2);
   min-block-size: 2.75rem;
 }
 .probe-ask-actions {
   position: sticky;
   inset-block-end: 0;
   padding-block: var(--space-3);
+  background: var(--surface);
+}
+/* The scrolling box keeps its own space below a bar that stands at its end. */
+.probe-bar::after,
+.probe-ask-actions::after {
+  content: "";
+  position: absolute;
+  inset-block-start: 100%;
+  inset-inline: 0;
+  block-size: var(--space-6);
   background: var(--surface);
 }
