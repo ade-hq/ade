@@ -743,6 +743,8 @@ export type ControlSetup = {
     move: Common_AccountMove;
     preview: Result<"account.plan.preview">;
   };
+  /** An in-progress move, with a record of the account reads around it. */
+  accountMove?: Common_AccountMove;
 };
 
 type PaletteSearchEntry = {
@@ -1597,6 +1599,16 @@ function controlBridge(setup: BridgeSetup) {
       return refuse(id, "permission_denied", { op, reason: "owner_only" });
     const listed = answerWaiting(id, op, args);
     if (listed) return listed();
+    if (
+      setup.accountMove &&
+      [
+        "account.list",
+        "account.plan.get",
+        "account.project.get",
+        "account.move.get",
+      ].includes(op)
+    )
+      requests.push({ op, args });
     switch (op) {
       case "core.status":
         return reply(id, { ...status, limits, control });
@@ -1621,6 +1633,16 @@ function controlBridge(setup: BridgeSetup) {
         return reply(id, { worktrees: mainFolders(args.project_id) });
       case "account.list":
         return reply(id, { accounts: setup.accounts });
+      case "account.move.preview":
+        if (!setup.accountMove) break;
+        return reply(id, { billing_route_verified: true });
+      case "account.move":
+        if (args.terminal_id !== setup.accountMove?.terminal_id) break;
+        requests.push({ op, args });
+        return reply(id, { move: setup.accountMove });
+      case "account.move.get":
+        if (args.move_id !== setup.accountMove?.move_id) break;
+        return reply(id, { move: setup.accountMove });
       case "agent.local_models":
         if (!setup.localModels) break;
         // The server is still being asked.

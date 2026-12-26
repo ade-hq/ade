@@ -2571,6 +2571,58 @@ textarea.role-input {
   }
 }
 
+@media (min-width: 64rem) {
+  .roster-table[data-live] .roster-item:has(> .roster-start) {
+    grid-template-columns: minmax(0, 1fr) max-content;
+    align-items: center;
+  }
+
+  .roster-start,
+  .roster-start > .role-tab-action {
+    display: contents;
+  }
+
+  .roster-start button {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+    margin-inline-end: var(--space-3);
+  }
+
+  .roster-start .role-action-reason,
+  .roster-item:has(> .roster-start)
+    > :is(.press-answer, .roster-launch, .roster-task) {
+    grid-column: 1 / -1;
+  }
+
+  .roster-start .role-action-reason {
+    padding: 0 var(--space-3) var(--space-2);
+  }
+
+  @container (min-width: 52rem) {
+    .roster-table[data-live]:not([data-standalone]):has(.roster-start) {
+      --roster-start-column: 8.75rem;
+    }
+
+    .roster-table[data-live]:not([data-standalone]):has(.roster-start)
+      :is(.roster-columns, .agent-row) {
+      grid-template-columns:
+        2rem minmax(9rem, 1.5fr) minmax(6.5rem, 1.1fr) minmax(4rem, 0.7fr)
+        minmax(8.25rem, 0.8fr) minmax(3.5rem, 0.7fr) 1.25rem;
+    }
+
+    .roster-table[data-live]:not([data-standalone]):has(.roster-start)
+      .roster-item {
+      grid-template-columns: minmax(0, 1fr) var(--roster-start-column);
+    }
+
+    .roster-table[data-live]:not([data-standalone]):has(.roster-start)
+      .roster-columns {
+      margin-inline-end: calc(var(--roster-start-column) + var(--space-2));
+    }
+  }
+}
+
 /* A narrow pane fits more tabs beside the open sections and projects. */
 @container (max-width: 62rem) {
   .pane .project-tabs > .project-tab {

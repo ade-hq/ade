@@ -286,12 +286,13 @@ function fetchFailedText(failure: string | undefined) {
 export function ManagedLaunchNotice(props: {
   controls: ProjectTerminalActions;
   terminal?: Common_Terminal;
+  roster?: true;
   /** Brings the refusal into view; its buttons ask again. */
   answer?: AnswerView;
 }) {
   const composer = strings.terminal.dialogue.composer;
   return (
-    <Show when={props.controls.managedLaunchFor(props.terminal)}>
+    <Show when={props.controls.managedLaunchFor(props.terminal, props.roster)}>
       {(launch) => {
         const refusal = () => {
           const current = launch();
@@ -475,9 +476,10 @@ export function RoleTabHeader(props: {
     | "client"
     | undefined
   >(
-    untrack(() =>
-      replaceDraft.isOpen(replaceForm(), props.terminal.agent!.session.id),
-    )
+    (!props.startOnly || removes("draft-isolation")) &&
+      untrack(() =>
+        replaceDraft.isOpen(replaceForm(), props.terminal.agent!.session.id),
+      )
       ? "replace"
       : undefined,
   );
@@ -576,7 +578,9 @@ export function RoleTabHeader(props: {
     const client = agent().client;
     return readAccounts(
       client,
-      props.sandbox || (core && !core.welcome.features.includes("accounts"))
+      (props.rosterStart && !removes("account-reads")) ||
+        props.sandbox ||
+        (core && !core.welcome.features.includes("accounts"))
         ? () => Promise.resolve([])
         : core &&
             (() =>
@@ -823,8 +827,10 @@ export function RoleTabHeader(props: {
   };
   createEffect(
     () => {
-      const gate = nextGateReset(agent().gate_stop, gates(), clock());
       const reset = restoreResumeAt();
+      if (props.rosterStart && !removes("account-reads"))
+        return reset != null && reset > clock() ? reset : undefined;
+      const gate = nextGateReset(agent().gate_stop, gates(), clock());
       const limits = limitResets()
         .filter((at): at is string => at != null)
         .map((at) => Date.parse(at));
@@ -852,8 +858,10 @@ export function RoleTabHeader(props: {
     },
   );
   const currentAccountLabel = () =>
-    accounts().find((account) => account.id === currentAccount())?.label ??
-    null;
+    (props.rosterStart
+      ? liveAccount()
+      : accounts().find((account) => account.id === currentAccount())
+    )?.label ?? null;
   const restoreLimitReason = () => {
     const reset = restoreLimit()?.resets_at;
     if (!reset && (restoreResumeAt() ?? 0) > clock())
@@ -948,7 +956,11 @@ export function RoleTabHeader(props: {
   const ownMove = () => props.controls.moved(agent().role_id);
   const [failedReads, setFailedReads] = createSignal(0);
   createEffect(
-    () => ({ current: ownMove(), failed: failedReads() }),
+    () => ({
+      current:
+        props.rosterStart && !removes("account-reads") ? undefined : ownMove(),
+      failed: failedReads(),
+    }),
     ({ current, failed }) => {
       const client = props.controls.client();
       if (!current || !client || !keepsFollowing(current, failed)) return;
@@ -1191,7 +1203,11 @@ export function RoleTabHeader(props: {
         then(() =>
           props.controls.refuseLaunch(
             agent().role_id,
-            { op: "agent.relaunch", args },
+            {
+              op: "agent.relaunch",
+              args,
+              roster: props.rosterStart ? true : undefined,
+            },
             refusal,
           ),
         );
@@ -1203,7 +1219,10 @@ export function RoleTabHeader(props: {
         guarded(
           label,
           (at) =>
-            props.controls.mutateRole("agent.relaunch", { ...shown, ...at }),
+            props.controls.relaunch(
+              { ...shown, ...at },
+              props.rosterStart ? true : undefined,
+            ),
           undefined,
           account,
         ),
@@ -1575,7 +1594,10 @@ export function RoleTabHeader(props: {
     );
   };
   const managedFallback = () =>
-    props.controls.managedLaunchFor(props.terminal)?.run;
+    props.controls.managedLaunchFor(
+      props.terminal,
+      props.rosterStart ? true : undefined,
+    )?.run;
   const managedNoteId = createUniqueId();
   /** The account «Запустить» of a stopped agent starts on. */
   const startSession = (): LaunchSession => (startsResume() ? "resume" : "new");

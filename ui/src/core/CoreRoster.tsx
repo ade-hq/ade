@@ -142,6 +142,14 @@ function offersStart(
   );
 }
 
+function rosterLaunch(controls: ProjectTerminalActions) {
+  const launch = controls.attemptedLaunch();
+  return launch?.op === "agent.relaunch" &&
+    (launch.roster || removes("answer-origin"))
+    ? launch
+    : undefined;
+}
+
 function RoleRow(props: {
   controls: ProjectTerminalActions;
   terminal: Common_Terminal;
@@ -168,23 +176,33 @@ function RoleRow(props: {
   const showStart = createMemo(
     () => props.open && offersStart(props.terminal, recovery()),
   );
+  let openerButton: HTMLButtonElement | undefined;
+  let startBox: HTMLDivElement | undefined;
+  createEffect(
+    () =>
+      !showStart() && props.open && startBox?.contains(document.activeElement),
+    (wasInStart) => {
+      if (!wasInStart || removes("focus-return")) return;
+      onSettled(() => {
+        if (props.open && document.activeElement === document.body)
+          openerButton?.focus({ preventScroll: true });
+      });
+    },
+  );
   const controls = props.controls;
-  const requestedHere = () => {
-    const launch = controls.attemptedLaunch();
-    return (
-      launch?.op === "agent.relaunch" && launch.args.role_id === agent().role_id
-    );
-  };
+  const requestedHere = () =>
+    props.open && rosterLaunch(controls)?.args.role_id === agent().role_id;
   const running = () => requestedHere() && controls.action.running();
   const refusal = props.hold(() =>
-    !removes("row-refusal") && controls.operationError()
+    !removes("row-refusal") && requestedHere() && controls.operationError()
       ? controls.roleRefusal("agent.relaunch", agent().role_id)
       : undefined,
   );
   const answer = createAnswerView(refusal, running, {
     error: controls.action.error,
   });
-  const managed = () => controls.managedLaunchFor(props.terminal);
+  const managed = () =>
+    requestedHere() && controls.managedLaunchFor(props.terminal);
   const local = () => Boolean(props.controls.savedModel(agent().role_id).local);
   /** The account, or that the role runs on a person's own server. */
   const runsOn = () =>
@@ -193,14 +211,13 @@ function RoleRow(props: {
       : (account() ?? text.noAccount);
   const opener = () => (
     <button
+      ref={(element) => (openerButton = element)}
       type="button"
       class="agent-row"
       data-opener={`roster:${props.terminal.id}`}
       data-state={agent().state}
       tabindex={showStart() && removes("keyboard-arrow") ? -1 : undefined}
-      data-roster-start={
-        showStart() || (props.open && requestedHere()) ? "" : undefined
-      }
+      data-roster-start={showStart() || requestedHere() ? "" : undefined}
       aria-labelledby={showStart() ? undefined : nameId}
       aria-label={
         showStart() ? strings.control.role.openTabLabel(title()) : undefined
@@ -283,7 +300,7 @@ function RoleRow(props: {
     <>
       {opener()}
       <Show when={showStart()}>
-        <div class="roster-start">
+        <div class="roster-start" ref={(element) => (startBox = element)}>
           <RoleTabHeader
             terminal={props.terminal}
             controls={controls}
@@ -296,19 +313,28 @@ function RoleRow(props: {
       </Show>
       <Show when={managed() || running() || refusal()}>
         <div class="press-answer" ref={answer.place}>
-          <ManagedLaunchNotice controls={controls} terminal={props.terminal} />
+          <ManagedLaunchNotice
+            controls={controls}
+            terminal={props.terminal}
+            roster
+          />
           <Show when={running() && !managed()}>
             <Progress
               action={controls.action}
               what={strings.terminal[controls.activity()]}
             />
           </Show>
-          <Show when={refusal()}>
+          <Show when={!managed() && refusal()}>
             {(error) => (
               <StartError
                 controls={controls}
                 error={error()}
                 texts={moveErrorText}
+                byPlan={(plan) => {
+                  const attempted = rosterLaunch(controls);
+                  if (attempted && requestedHere())
+                    controls.relaunch({ ...attempted.args, ...plan }, true);
+                }}
                 chooseAccount={(roleId) => {
                   if (!removes("account-picker"))
                     props.onOpen(props.terminal.id);
@@ -757,8 +783,9 @@ export function CoreRoster(props: {
   );
   // A line that comes under one row moves the rows below it, so it waits for a press to end.
   const press = createPress();
-  /** The refused start is of a role that waits here: its row says why. */
-  const rowRefused = () =>
+  /** A row with its own start shows its operation below the button. */
+  const rowAnswers = () =>
+    Boolean(rosterLaunch(props.controls)) ||
     waiting().some((role) => props.controls.startRefusal(role.key));
   let addButton: HTMLButtonElement | undefined;
   let opener: { form: RoleForm; button: HTMLButtonElement } | undefined;
@@ -817,7 +844,7 @@ export function CoreRoster(props: {
                 ? props.roster.roles()
                 : undefined
             }
-            hideOperation={rowRefused()}
+            hideOperation={rowAnswers()}
             onClose={() => close(form)}
           />
         )}

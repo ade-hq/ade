@@ -44,8 +44,19 @@ red() {
 }
 
 status=0
+echo "::group::Existing stopped-roster geometry"
+bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=1 --retries=0 \
+  --reporter=list ui/e2e/stop-reasons.spec.ts --grep 'a stop that adehq made' \
+  2>&1 | tee artifacts/review/stop-reasons.log || status=1
+echo "::endgroup::"
 case "$PLAYWRIGHT_PROJECT" in
   chromium)
+    red draft-isolation 'using the roster leaves a typed replacement draft' 1 \
+      'the replacement draft survives a press in Agents' || status=1
+    red account-reads 'open stopped rows read only one project plan' 1 \
+      'the open roster reads one plan and no lists, shares or moves' || status=1
+    red answer-origin 'a refusal appears in the roster only after a press in that row' 1 \
+      'a tab refusal is never repeated under the row' || status=1
     red start-request 'a stopped agent starts from its roster row' 1 \
       'the row sends the start request' || status=1
     red row-refusal 'a refused start stays under its own row' 1 \
@@ -64,6 +75,19 @@ case "$PLAYWRIGHT_PROJECT" in
       'the tab still previews both launch sessions and the role' || status=1
     ;;
   webkit)
+    printf '%s\n' capture-widths > "$marker"
+    browser --grep 'the stopped row keeps its long name.*(390|800)px' \
+      2>&1 | tee artifacts/review/extra-widths.log || status=1
+    if [[ -d artifacts/browser ]]; then
+      cp -a artifacts/browser artifacts/review/extra-widths
+    fi
+    red focus-return 'keyboard Start returns focus to its row opener' 1 \
+      'keyboard Start leaves focus on its row opener' || status=1
+    red wide-stack 'the stopped row keeps its long name.*1440px' 1 \
+      'only the wide layout places Start alongside the opener' || status=1
+    if [[ -d artifacts/browser ]]; then
+      cp -a artifacts/browser artifacts/review/wide-stack
+    fi
     red keyboard-arrow 'the named arrow and Start are separate' 1 \
       'the arrow is a separate keyboard stop' || status=1
     red button-column 'the stopped row keeps its long name' 3 \
