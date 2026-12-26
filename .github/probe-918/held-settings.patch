@@ -1,0 +1,20 @@
+diff --git a/ui/e2e/support/control-core.ts b/ui/e2e/support/control-core.ts
+index 4ecd13342..1955f1ac1 100644
+--- a/ui/e2e/support/control-core.ts
++++ b/ui/e2e/support/control-core.ts
+@@ -1535,6 +1535,7 @@ function controlBridge(setup: BridgeSetup) {
+         case "task.policy.get":
+           return reply(id, { policy: fixture.policy });
+         case "task.policy.set": {
++          if (id >= 0) return; // never answered
+           requests.push({ op, args });
+           fixture.policy = args.policy as Result<"task.policy.get">["policy"];
+           return reply(id, { policy: fixture.policy });
+@@ -2082,6 +2083,7 @@ function controlBridge(setup: BridgeSetup) {
+           ? reply(id, setup.ci)
+           : refuse(id, "unsupported", { what: op });
+       case "project.set_agent_mode": {
++          if (id >= 0) return; // never answered
+         const found = projects.find((item) => item.id === args.project_id);
+         if (!found) return refuse(id, "not_found");
+         found.agent_mode = args.mode as never;

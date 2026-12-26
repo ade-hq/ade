@@ -1,0 +1,136 @@
+name: ADE-918 the review
+on:
+  push:
+    branches: [DXVSI/probe-ade-918-review-1]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "1"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  held-store:
+    name: The findings on ${{ matrix.runner }}
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, windows-2025, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        run: |
+          if [[ $RUNNER_OS == Linux ]]; then
+            bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+          else
+            bash scripts/ci/hosted-setup.sh bun
+          fi
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build web assets
+        run: bun run build
+      - name: Keep the files of the Rust tests in memory
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Put the files of the Windows tests on drive D
+        if: runner.os == 'Windows'
+        run: |
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: The cases with the change and without it
+        run: bash .github/probe-918/run.sh
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: review-${{ matrix.runner }}
+          path: out/
+          retention-days: 7
+  lint:
+    name: Clippy, the types and the lint of the page
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build
+      - run: bun install --frozen-lockfile
+      - name: The probe's own page case is no part of the card
+        run: rm ui/e2e/probe-918-frames.spec.ts
+      - run: bun run types
+      - run: bun run lint
+      - run: bun run test:ui
+      - run: bun run build
+      - run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+  page:
+    name: The page in both engines
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: The cases of the card, then the frames of the settings
+        run: |
+          mkdir -p out
+          bun run build > /dev/null
+          bad=0
+          step() {
+            local name=$1 count=$2 code=0; shift 2
+            bun run e2e:browser --workers=2 --retries=0 "$@" > "out/$name.txt" 2>&1 || code=$?
+            tail -n 60 "out/$name.txt"
+            grep -q "Running $count tests" "out/$name.txt" || { echo "VERDICT $name nothing proved: not $count cases"; bad=1; }
+            echo "VERDICT $name exit $code"
+            [[ $code == 0 ]] || bad=1
+            mv artifacts/browser "out/$name" || true
+          }
+          step cases 5 --project=webkit --grep "a switch does not jump|the pin shows the choice" ui/e2e/held-store.spec.ts ui/e2e/worktree-cleanup.spec.ts
+          git apply .github/probe-918/held-settings.patch
+          step frames 8 --project=chromium ui/e2e/probe-918-frames.spec.ts
+          step frames-webkit 8 --project=webkit ui/e2e/probe-918-frames.spec.ts
+          exit $bad
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: page
+          path: out/
+          retention-days: 7
