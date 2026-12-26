@@ -7,6 +7,8 @@ import { ChevronDown } from "../shell/icons";
 
 export function RowFold(props: {
   open: boolean;
+  /** Folded, the panel still has something that has to be seen. */
+  keeps?: boolean;
   onToggle: () => void;
   /** Read before the words, since the button stands outside its row. */
   of: string;
@@ -19,6 +21,7 @@ export function RowFold(props: {
 }) {
   const panelId = createUniqueId();
   const factsId = createUniqueId();
+  const shown = () => props.open || props.keeps === true;
   return (
     <>
       <div class="row-fold">
@@ -47,8 +50,8 @@ export function RowFold(props: {
           </span>
         </Show>
       </div>
-      <div id={panelId} class="row-fold-panel" hidden={!props.open}>
-        <Show when={props.open}>{props.panel()}</Show>
+      <div id={panelId} class="row-fold-panel" hidden={!shown()}>
+        <Show when={shown()}>{props.panel()}</Show>
       </div>
     </>
   );

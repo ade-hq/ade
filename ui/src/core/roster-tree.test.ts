@@ -9,6 +9,7 @@ import { en } from "../i18n/en";
 import { ru } from "../i18n/ru";
 import {
   branchNumbers,
+  inSight,
   openBranches,
   rosterTree,
   treeRows,
@@ -161,6 +162,33 @@ test("an open branch grows at its end and keeps the row of an agent that went", 
   expect(ids(back.get("lead"))).toEqual(["two", "three"]);
   // A branch nobody opened keeps nothing.
   expect(openBranches(part("lead"), () => false, undefined).size).toBe(0);
+});
+
+test("a folded branch leaves in sight whoever needs the person, until it is opened", () => {
+  const { roles, terminals } = team(
+    ["lead", "lead"],
+    ["works", "worker", by("lead")],
+    ["asks", "worker", by("lead")],
+  );
+  const tree = rosterTree(treeRows(terminals, [], roles));
+  const folded = () => false;
+  const ids = (map: ReturnType<typeof inSight>) =>
+    map.get("lead")?.map(({ roleId }) => roleId);
+  const asks = inSight(tree, folded, (row) => row.roleId === "asks", undefined);
+  expect(ids(asks)).toEqual(["asks"]);
+  // Answered, it stays where the person saw it.
+  const answered = inSight(tree, folded, () => false, asks);
+  expect(ids(answered)).toEqual(["asks"]);
+  // Opening the branch or leaving the page ends that.
+  const opened = inSight(
+    tree,
+    (id) => id === "lead",
+    () => true,
+    answered,
+  );
+  expect(opened.size).toBe(0);
+  expect(inSight(tree, folded, () => false, opened).size).toBe(0);
+  expect(inSight(tree, folded, () => false, undefined).size).toBe(0);
 });
 
 test("the starter's row counts each agent once, and first whether it needs somebody", () => {

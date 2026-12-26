@@ -150,6 +150,29 @@ export function openBranches(
   return branches;
 }
 
+/**
+ * What a folded branch leaves in sight: whoever needs the person, at every
+ * width. Nothing folds away by itself, so a row stays once it is answered,
+ * until its branch is opened or the page is left (`last` is then undefined).
+ */
+export function inSight(
+  tree: RosterTree,
+  open: (roleId: string) => boolean,
+  needsPerson: (row: TreeRow) => boolean,
+  last: ReadonlyMap<string, readonly TreeRow[]> | undefined,
+): ReadonlyMap<string, readonly TreeRow[]> {
+  const found = new Map<string, readonly TreeRow[]>();
+  for (const { roleId } of tree.top) {
+    if (open(roleId)) continue;
+    const before = new Set(last?.get(roleId)?.map((row) => row.roleId));
+    const rows = (tree.under.get(roleId) ?? []).filter(
+      (row) => before.has(row.roleId) || needsPerson(row),
+    );
+    if (rows.length > 0) found.set(roleId, rows);
+  }
+  return found;
+}
+
 export interface BranchNumbers {
   total: number;
   working: number;
@@ -161,13 +184,12 @@ export interface BranchNumbers {
 /** What the starter's row says of its agents: each is in one number only. */
 export function branchNumbers(
   rows: readonly TreeRow[],
-  /** Something about the agent waits for somebody. */
-  needsAttention: (row: TreeRow) => boolean,
+  needsPerson: (row: TreeRow) => boolean,
 ): BranchNumbers {
   const numbers = { working: 0, free: 0, stopped: 0, attention: 0 };
   const place = (row: TreeRow): keyof typeof numbers => {
     const { terminal } = row;
-    if (needsAttention(row)) return "attention";
+    if (needsPerson(row)) return "attention";
     if (
       !terminal ||
       terminal.state === "exited" ||
