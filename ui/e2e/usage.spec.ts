@@ -1036,6 +1036,7 @@ type Asked = { op: string; args: Record<string, unknown> };
 type Bridge = {
   asked: Asked[];
   replaceLimits: (accounts: Common_usage_limits_result["accounts"]) => void;
+  releaseLimitRead: () => void;
   /** While true, the answers to `usage.*` wait for `release`. */
   holding: boolean;
   release: () => void;
@@ -1122,8 +1123,13 @@ function coreBridge(setup: Setup) {
       },
     });
   let held: (() => void)[] = [];
+  let heldLimitRead: (() => void) | undefined;
   const bridge: Bridge = {
     asked: [],
+    releaseLimitRead() {
+      heldLimitRead?.();
+      heldLimitRead = undefined;
+    },
     replaceLimits(accounts) {
       setup.limits.accounts = accounts;
       const hour = `${setup.limits.as_of.slice(0, 13)}:00:00.000Z`;
@@ -1238,7 +1244,11 @@ function coreBridge(setup: Setup) {
       case "account.client_icons":
         return reply(id, { icons: [] });
       case "account.read_limits": {
-        if (setup.holdLimitRead) return;
+        if (setup.holdLimitRead) {
+          heldLimitRead = () =>
+            reply(id, { account_id: args.account_id, limits: null });
+          return;
+        }
         // The read brought no windows: the reading is `empty` from now on.
         const item = setup.limits.accounts.find(
           (known) => known.account_id === args.account_id,
@@ -3799,6 +3809,40 @@ test.describe("ADE-938 limits card", () => {
         card(page).locator(`[data-account="${codexId}"] .ov-limit-value`),
         "held read leaves the previous numbers on screen",
       ).toHaveText([/^42\s%$/, /^75\s%$/]);
+    },
+  );
+
+  test(
+    "a refresh over known numbers changes neither row text nor height",
+    tags,
+    async ({ page }) => {
+      await openCard(page, (fixture) => {
+        const codex = fixture.limits.accounts[1]!;
+        codex.reading = { ...fresh(codex), state: "stale" };
+        fixture.holdLimitRead = true;
+      });
+      await expect
+        .poll(async () => (await asked(page, "account.read_limits")).length)
+        .toBe(1);
+      const row = card(page).locator(`[data-account="${codexId}"]`);
+      const snapshot = () =>
+        row.evaluate((element) => ({
+          text: (element as HTMLElement).innerText,
+          height: element.getBoundingClientRect().height,
+        }));
+      const reading = await snapshot();
+      await page.evaluate(async () => {
+        (
+          window as unknown as { ADE_BRIDGE: Bridge }
+        ).ADE_BRIDGE.releaseLimitRead();
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        );
+      });
+      expect(
+        await snapshot(),
+        "held and settled row text and height match",
+      ).toEqual(reading);
     },
   );
 
