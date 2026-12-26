@@ -180,10 +180,24 @@ impl Manager {
             }
             let location = role_location(service, &db, &src.role.project_id, &role_cwd(&src.row))?;
             let receipt = role_receipt(receipt, &src.row, &src.role, location.task);
+            let mut prompt = args.prompt.clone();
+            if prompt.is_none()
+                && db
+                    .limit_left_by_session(
+                        &src.row.id,
+                        src.row.generation + 1,
+                        &src.binding,
+                        Some(&src.account),
+                    )
+                    .map_err(store_failure)?
+                    .is_some()
+            {
+                prompt = super::super::roles::read_dispatch_mail(&db, &src.role.id)?;
+            }
             let mut launch = Launch {
                 receipt,
                 approval: None,
-                prompt: args.prompt.clone(),
+                prompt: prompt.clone(),
                 grace_ms: args.grace_ms,
                 model: picked
                     .as_ref()
@@ -226,7 +240,7 @@ impl Manager {
                 }),
                 new_role: false,
                 managed: crate::pty::managed::writes_in_dialogue(&adapter),
-                prompt: args.prompt.clone(),
+                prompt,
                 same_maker: None,
                 checked: None,
             };

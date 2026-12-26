@@ -534,22 +534,37 @@ async fn an_agent_that_ended_with_the_core_without_its_intent_tells_the_lead_not
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dispatch_assigns_work_before_the_moved_agent_reports_idle() {
+    dispatch_after_move(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dispatch_starts_the_moved_agent_after_it_reports_idle() {
+    dispatch_after_move(true).await;
+}
+
+async fn dispatch_after_move(rested: bool) {
     let mut team = Team::of("").await;
-    let (worker, launch, _peer) =
+    let (worker, launch, mut peer) =
         move_at_gate(&team.core, &mut team.owner, &team.pair, far_reset()).await;
     let terminal = json!({"id": worker["terminal"]["id"], "generation": 2});
     let state = adapter(&team.core, &terminal).expect("the moved adapter");
     assert!(state["binding"]["idle_confirmed_at"].is_null(), "{state}");
     assert_eq!(state["prompt_passed"], false, "{:?}", launch.args);
+    if rested {
+        idle(&team.core, &mut peer, &terminal, &launch).await;
+    }
 
-    let task = team.owner
+    let title = "Count the rows after the account move";
+    let task = team
+        .owner
         .mutation(
             "task.create",
-            json!({"project_id": team.pair.project, "kind": "research", "title": "Count the rows"}),
+            json!({"project_id": team.pair.project, "kind": "research", "title": title}),
             Uuid::now_v7(),
         )
         .await;
-    let response = team.owner
+    let response = team
+        .owner
         .mutation(
             "task.dispatch",
             json!({
@@ -561,9 +576,20 @@ async fn dispatch_assigns_work_before_the_moved_agent_reports_idle() {
         )
         .await;
     let receipt = ok(&response);
-    assert!(
-        receipt["assignment_id"].is_string(),
-        "dispatch before the moved client reports idle must assign immediately: {receipt}"
-    );
-    assert_no_launch(&team.core);
+    if rested {
+        assert!(receipt["queued_dispatch"].is_object(), "{receipt}");
+        let started = last_launch(&team.core);
+        assert_eq!(started.session, launch.session);
+        assert!(
+            started.args.iter().any(|arg| arg.contains(title)),
+            "{:?}",
+            started.args
+        );
+    } else {
+        assert!(
+            receipt["assignment_id"].is_string(),
+            "dispatch before the moved client reports idle must assign immediately: {receipt}"
+        );
+        assert_no_launch(&team.core);
+    }
 }

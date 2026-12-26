@@ -19,6 +19,7 @@ use crate::{
 
 /// Both texts begin so, and neither client writes these words by itself.
 const MARK: &str = "adehq: ";
+const UNREAD_DISPATCH: &str = " Read your unread messages with ade mail inbox before continuing.";
 const CAUSES: [RecoveryCause; 3] = [
     RecoveryCause::Reboot,
     RecoveryCause::Reset,
@@ -145,12 +146,18 @@ pub(crate) fn line(cause: RecoveryCause, language: Language) -> String {
     }
 }
 
+pub(crate) fn with_unread_dispatch(mut line: String) -> String {
+    line.push_str(UNREAD_DISPATCH);
+    line
+}
+
 /// The first message of a role that keeps a wait open: adehq's own line goes on in its language,
 /// any other message gets the lines at its end.
 pub(crate) fn with_open_wait(message: &str) -> String {
+    let line = message.strip_suffix(UNREAD_DISPATCH).unwrap_or(message);
     let language = [Language::English, Language::Russian]
         .into_iter()
-        .find(|language| lines(*language).any(|line| line == message));
+        .find(|language| lines(*language).any(|known| known == line));
     language.map_or_else(
         || open_wait::first_message(message),
         |language| format!("{message} {}", open_wait::addition(language)),
@@ -177,11 +184,17 @@ fn holds(
     since: i64,
     tail: Option<u64>,
 ) -> Option<bool> {
-    let texts = [Language::English, Language::Russian].map(|language| line(cause, language));
-    let texts = texts
+    let base = [Language::English, Language::Russian].map(|language| line(cause, language));
+    let mut texts = base
         .iter()
         .flat_map(|text| [text.clone(), with_open_wait(text)])
         .collect::<Vec<_>>();
+    if cause == RecoveryCause::Reset {
+        for text in base.map(with_unread_dispatch) {
+            texts.push(with_open_wait(&text));
+            texts.push(text);
+        }
+    }
     crate::dialogue::holds_message(client, path, (MARK, &texts), since, tail).ok()
 }
 

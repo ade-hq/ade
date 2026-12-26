@@ -3035,6 +3035,7 @@ impl Run {
                                 r#move: Some(self.record.view()),
                                 handover: None,
                                 assignment_id: None,
+                                unread_dispatch_after_reset: None,
                             }))
                         },
                     )

@@ -37,12 +37,19 @@ jobs:
           bun run build
           root=ipc::control::tests::account_plan::standing::stopped_work::orderly_stop
           cases=(
+            "$root::after_reset::a_restart_of_adehq_tells_nobody_again_of_an_agent_that_stands_at_the_same_limit"
+            "$root::after_reset::by_person::an_agent_that_a_person_starts_again_at_the_same_limit_is_told_next_after_its_reset"
+            "$root::an_agent_whose_way_back_ends_with_the_core_is_told_once_at_the_next_start"
+            "$root::an_agent_whose_way_back_in_a_new_session_ends_with_the_core_is_told_once"
+            "$root::after_reset::resume_before_reset_keeps_the_task_unread_and_the_agent_at_limit"
             "$root::after_reset::resume_at_a_carried_limit_reports_an_enabled_automatic_restart"
             "$root::after_reset::going_on_by_person_after_reset_starts_once_and_tells_the_agent_to_read_its_task"
             "$root::after_reset::going_on_by_core_after_reset_starts_once_and_tells_the_agent_to_read_its_task"
+            "$root::dispatch_assigns_work_before_the_moved_agent_reports_idle"
+            "$root::dispatch_starts_the_moved_agent_after_it_reports_idle"
           )
           status=0
-          for round in 1; do
+          for round in 1 2 3; do
             for case in "${cases[@]}"; do
               printf '\nRound %s %s\n' "$round" "$case"
               result="$RUNNER_TEMP/ade-932-case.log"
