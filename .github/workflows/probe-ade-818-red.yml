@@ -1,0 +1,52 @@
+name: probe ADE-818 red
+on:
+  push:
+    branches: ["DXVSI/probe-ade-818-red-16"]
+permissions:
+  contents: read
+jobs:
+  red:
+    name: The cut row, green, then each rule broken once
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      CARGO_INCREMENTAL: "1"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Keep the files of the Rust tests in memory
+        id: ready
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: The cases are green before anything is broken
+        run: bun run e2e:browser --project=chromium --project=webkit --reporter=list start-account.spec.ts -g "ends in the middle|is cut when rows come|stand whole in a cut list|At the smallest window|A refused refresh|A refresh leaves"
+      - name: "Broken once: m1"
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: python3 -I probe/ade-818/probe.py m1
+      - name: "Broken once: m2"
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: python3 -I probe/ade-818/probe.py m2
+      - name: "Broken once: k4"
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: python3 -I probe/ade-818/probe.py k4
+      - name: "The new case on the list of 17cab7a3: red in both engines"
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: |
+          cp probe/ade-818/Dropdown.17cab7a3.tsx ui/src/shell/Dropdown.tsx
+          bun run build
+          if bun run e2e:browser --project=chromium --project=webkit --reporter=list start-account.spec.ts -g "A refresh leaves" > red.log 2>&1; then cat red.log; echo "not red"; exit 1; fi
+          cat red.log
+          grep -q "2 failed" red.log
