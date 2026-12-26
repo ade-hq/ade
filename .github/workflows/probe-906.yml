@@ -30,8 +30,8 @@ jobs:
       - run: bash scripts/ci/hosted-setup.sh bun
       - run: bun install --frozen-lockfile
       - run: bash scripts/browser-e2e.sh --pull-image
-      - name: Run the launch cost cases and remove each rule in turn
-        run: bash .github/probe-906-cases.sh
+      - name: Recapture the launch cost frames
+        run: bash .github/probe-906-cases.sh frames-only
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

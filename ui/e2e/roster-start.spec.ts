@@ -510,8 +510,13 @@ test(
 
 const paidAccount = {
   ...accounts[0]!,
+  id: id(102),
   kind: "prepaid" as const,
   label: "Claude, оплаченный аккаунт команды международных переводов",
+};
+const paidPreview = {
+  ...planned,
+  next: { ...planned.next!, account_id: paidAccount.id },
 };
 
 for (const [width, height] of [
@@ -533,8 +538,8 @@ for (const [width, height] of [
       await page.setViewportSize({ width, height });
       const tab = stopped(1, longName);
       await open(page, [tab], {
-        accounts: [paidAccount, ...accounts.slice(1)],
-        planPreviews: { [tab.agent.role_id]: planned },
+        accounts: [...accounts, paidAccount],
+        planPreviews: { [tab.agent.role_id]: paidPreview },
       });
       const paid = ru.core.launchAccount.paidStart;
       const item = row(page, tab);
@@ -562,7 +567,13 @@ for (const [width, height] of [
           ".role-tab-header",
         );
         await expectWholeRowWords(cost, ".role-tab-header");
-        await cost.scrollIntoViewIfNeeded();
+        const tabStart = page.locator(".stopped-role").getByRole("button", {
+          name: ru.terminal.role.start,
+          exact: true,
+        });
+        await tabStart.scrollIntoViewIfNeeded();
+        await expect(tabStart).toBeInViewport({ ratio: 1 });
+        await expect(cost).toBeInViewport({ ratio: 1 });
         await shot(page, {
           path: info.outputPath("ade-906-ru-390-paid-start-tab.png"),
           animations: "disabled",
@@ -585,8 +596,8 @@ test(
       page,
       [tab],
       {
-        accounts: [paidAccount, ...accounts.slice(1)],
-        planPreviews: { [tab.agent.role_id]: planned },
+        accounts: [...accounts, paidAccount],
+        planPreviews: { [tab.agent.role_id]: paidPreview },
       },
       "common list",
     );

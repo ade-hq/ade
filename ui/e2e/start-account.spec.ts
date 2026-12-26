@@ -721,6 +721,14 @@ test(
           },
         });
         await page.setViewportSize({ width, height });
+        await page
+          .locator(".role-tab-header")
+          .getByRole("button", {
+            name: ru.terminal.dialogue.dialogueView,
+            exact: true,
+          })
+          .click();
+        await expect(page.locator(".role-view-terminal")).toBeHidden();
         await view.openMenu();
         const cost = view.menu.getByText(texts.paidStart, { exact: true });
         await expect(

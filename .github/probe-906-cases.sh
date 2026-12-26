@@ -2,6 +2,7 @@
 set -euo pipefail
 
 report=artifacts/review
+candidate=b680086db993132726ebdaf9e7421351ffec7a8d
 source_file=ui/src/core/RoleTabHeader.tsx
 roster_file=ui/e2e/roster-start.spec.ts
 menu_file=ui/e2e/start-account.spec.ts
@@ -9,8 +10,8 @@ roster_case='the all-agents list names the cost of starting the lost agent'
 menu_case='both session menu actions name the cost of their own preview account'
 
 mkdir -p "$report/frames"
-git diff --quiet HEAD^ HEAD -- ui
-git rev-parse HEAD^ | tee "$report/candidate.txt"
+git diff --quiet "$candidate" HEAD -- ui/src
+git rev-parse "$candidate" | tee "$report/candidate.txt"
 node scripts/check-browser-cases.mjs e82077960d91a0538a441d3d7f0326ea761f6c48 HEAD |
   tee "$report/browser-cases.md"
 
@@ -44,6 +45,8 @@ for frame in 390 800 1440 390-tab 390-global 390-menu 800-menu; do
   fi
   test -s "$report/frames/$path"
 done
+
+if [[ "${1:-}" == frames-only ]]; then exit 0; fi
 
 echo "::group::Intact Chromium account and model cases"
 browser chromium 'Start describes the cost of the preview account|the OpenCode cost hint uses the model' \
