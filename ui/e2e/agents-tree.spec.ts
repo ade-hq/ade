@@ -372,3 +372,27 @@ test(
     await expect(row(page, silent)).toContainText(ru.control.role.unverified);
   },
 );
+
+test(
+  "a folded branch says that a start failed",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const failed = maker(5);
+    const terminal = ended(failed, "exited");
+    terminal.exit = { ...terminal.exit!, reason: "spawn_failed" };
+    const over = maker(4);
+    await open(page, [
+      pm,
+      lead,
+      maker(3),
+      { ...over, terminal: ended(over, "exited") },
+      { ...failed, terminal },
+    ]);
+    // An agent that ended by itself is only one of the stopped.
+    await expect(line(page)).toContainText(words.stopped(1));
+    await line(page)
+      .getByRole("button", { name: words.attention(1) })
+      .click();
+    await expect(row(page, failed)).toBeFocused();
+  },
+);

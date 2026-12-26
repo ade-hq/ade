@@ -959,6 +959,7 @@ export function CoreRoster(props: {
       terminal.agent?.state === "waiting_approval" ||
       terminal.agent?.state === "at_limit" ||
       launchUnconfirmed(terminal, own) ||
+      terminal.exit?.reason === "spawn_failed" ||
       Boolean(task?.ended ?? task?.warning)
     );
   };
