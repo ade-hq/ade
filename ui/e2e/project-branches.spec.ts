@@ -1045,6 +1045,9 @@ async function expectPopupInside(
   width: number,
   height: number,
 ) {
+  const headingSelector =
+    width >= 1024 ? ".project-head" : ".project-head-main";
+  let geometry: unknown;
   await expect
     .poll(async () => {
       const box = await list.locator("..").boundingBox();
@@ -1058,7 +1061,8 @@ async function expectPopupInside(
       const heading =
         width === 390
           ? null
-          : await page.locator(".project-head-main").boundingBox();
+          : await page.locator(headingSelector).boundingBox();
+      geometry = { width, box, heading };
       const left = width === 390 ? 0 : Math.max(0, row?.left ?? 0);
       const right =
         width === 390 ? width : Math.min(width, row?.right ?? width);
@@ -1073,7 +1077,11 @@ async function expectPopupInside(
         box.y + box.height <= height + 1
       );
     })
-    .toBe(true);
+    .toBe(true)
+    .catch((error: unknown) => {
+      console.error("Branch picker geometry", geometry);
+      throw error;
+    });
 }
 test(
   "new worktree keeps the branch picker in bounds and sends the prepared ref",
