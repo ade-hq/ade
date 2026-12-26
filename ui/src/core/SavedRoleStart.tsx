@@ -64,6 +64,7 @@ export function SavedRoleStart(props: {
     | null
   >(null);
   const [setup, setSetup] = createSignal(false);
+  const [defaultOffer, setDefaultOffer] = createSignal(false);
   const [accountChoice, chooseAccount] = createSignal("");
   let button: HTMLButtonElement | undefined;
   let card: HTMLDivElement | undefined;
@@ -164,7 +165,7 @@ export function SavedRoleStart(props: {
           id: input.plannedAccount,
           label: accountName(input.accounts, input.plannedAccount),
         });
-        if (setup() && account && signedIn(account)) close();
+        if (setup() && !defaultOffer() && account && signedIn(account)) close();
         return;
       }
       let live = true;
@@ -183,7 +184,7 @@ export function SavedRoleStart(props: {
               ? { request, session: "new", resolution }
               : undefined,
           });
-          if (setup() && signedIn(account)) close();
+          if (setup() && !defaultOffer() && signedIn(account)) close();
         },
         (error: unknown) => {
           if (live) setResult({ error });
@@ -506,6 +507,11 @@ export function SavedRoleStart(props: {
           client={props.role.client}
           actions={panelActions()}
           onClose={close}
+          onDefaultOffer={(open) => {
+            const wasOpen = defaultOffer();
+            setDefaultOffer(open);
+            if (wasOpen && !open && setup()) review();
+          }}
           savedRole
         />
       </Show>

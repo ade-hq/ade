@@ -8,7 +8,7 @@ import {
   createUniqueId,
 } from "solid-js";
 import { modelIdAttributes, modelName } from "../clients/model-name";
-import type { AccountActions } from "../data/projects-source";
+import type { AccountActions, CoreActions } from "../data/projects-source";
 import { languageName } from "../core/answer-language";
 import { createAnswerView } from "../core/parts";
 import { permissionName } from "../core/role-permission";
@@ -28,9 +28,11 @@ import type {
 import { Dropdown, type DropdownOption } from "../shell/Dropdown";
 import { language, strings } from "../strings";
 import { PercentField } from "./AccountPlanEditor";
+import { DefaultAccountOffer } from "./DefaultAccountOffer";
 import { UnmeasuredCeiling } from "./UnmeasuredCeiling";
 import { leftOutNote, rowNote, unmeasured } from "./unmeasured";
 import { pickJsonFile } from "./folderPicker";
+import { paidDefault } from "./paid-billing";
 
 const text = strings.accounts.importRouter;
 const kinds: Common_AccountKind[] = ["subscription", "api_key", "prepaid"];
@@ -1120,7 +1122,10 @@ function SavedRules(props: {
   );
 }
 
-export function AccountImport(props: { actions: AccountActions }) {
+export function AccountImport(props: {
+  core: CoreActions;
+  actions: AccountActions;
+}) {
   const title = createUniqueId();
   let dialog: HTMLDialogElement | undefined;
   const [paths, setPaths] = createSignal({ accounts: "", compact: "" });
@@ -1164,6 +1169,9 @@ export function AccountImport(props: { actions: AccountActions }) {
     return (roles?.length ?? 0) + (rules?.length ?? 0) + (rereads?.length ?? 0);
   });
   const [receipt, setReceipt] = createSignal<Receipt>();
+  const [defaultOffers, setDefaultOffers] = createSignal<Preview["accounts"]>(
+    [],
+  );
   const [failure, setFailure] = createSignal<Problem>();
   const [busy, setBusy] = createSignal(false);
   const answer = createAnswerView(failure, busy);
@@ -1268,6 +1276,7 @@ export function AccountImport(props: { actions: AccountActions }) {
     resetChoices();
     setPaths({ accounts: "", compact: "" });
     setReceipt(undefined);
+    setDefaultOffers([]);
     setFailure(undefined);
   }
   async function pick(name: "accounts" | "compact") {
@@ -1390,12 +1399,23 @@ export function AccountImport(props: { actions: AccountActions }) {
   async function confirm() {
     const current = preview();
     if (!current?.ready || dirty() || unanswered()) return;
+    const accounts = props.actions.list();
+    const candidates = current.accounts.filter(
+      (row) =>
+        row.disposition === "new" &&
+        row.kind === "subscription" &&
+        row.home &&
+        row.client &&
+        paidDefault(accounts, row.client),
+    );
     setBusy(true);
     setFailure(undefined);
     try {
-      settle(
-        await props.actions.importConfirm({ preview_id: current.preview_id }),
-      );
+      const result = await props.actions.importConfirm({
+        preview_id: current.preview_id,
+      });
+      if (result.accounts > 0) setDefaultOffers(candidates);
+      settle(result);
     } catch (cause) {
       const error = problem(cause);
       if (
@@ -2305,6 +2325,33 @@ export function AccountImport(props: { actions: AccountActions }) {
                     {text.receipt(done().accounts, done().pins, done().roles)}
                   </p>
                 </Show>
+                <For each={defaultOffers()}>
+                  {(row) => (
+                    <Show
+                      when={props.actions
+                        .list()
+                        .find(
+                          (account) =>
+                            account.client === row.client &&
+                            account.home.canonical_path === row.home &&
+                            account.kind === "subscription",
+                        )}
+                    >
+                      {(account) => (
+                        <DefaultAccountOffer
+                          core={props.core}
+                          actions={props.actions}
+                          account={account()}
+                          onDone={() =>
+                            setDefaultOffers((offers) =>
+                              offers.filter((offer) => offer !== row),
+                            )
+                          }
+                        />
+                      )}
+                    </Show>
+                  )}
+                </For>
                 <Show when={done().rules}>
                   {(rules) => (
                     <SavedRules

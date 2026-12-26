@@ -28,3 +28,13 @@ export function paidBilling(
 export function usesPaidBilling(account: BillingAccount): boolean {
   return paidBilling(account) === "paid";
 }
+
+export function paidDefault(
+  accounts: readonly Common_Account[],
+  client: Common_Account["client"],
+): Common_Account | undefined {
+  const current = accounts.find(
+    (account) => account.client === client && account.is_default,
+  );
+  return current && usesPaidBilling(current) ? current : undefined;
+}

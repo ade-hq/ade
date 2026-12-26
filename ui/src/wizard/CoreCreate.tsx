@@ -223,8 +223,9 @@ function AgentRow(props: {
     null,
   );
   const setup = () => settingUp() === props.pick.client;
+  const [defaultOffer, setDefaultOffer] = createSignal(false);
   createEffect(
-    () => setup() && own().some(signedIn),
+    () => setup() && !defaultOffer() && own().some(signedIn),
     (done) => {
       if (!done) return;
       const within = focusWithin(ids.setup);
@@ -407,6 +408,7 @@ function AgentRow(props: {
               id={ids.setup}
               client={props.pick.client}
               actions={props.actions}
+              onDefaultOffer={setDefaultOffer}
               onClose={() => {
                 setSettingUp(null);
                 focusOn(own().length === 0 ? ids.add : ids.account);
@@ -1147,6 +1149,7 @@ export function CorePlanStep(props: {
   const setup = createMemo(() => draft().setup);
   const setSetup = (client: Common_AccountClient | null) =>
     changeDraft({ setup: client });
+  const [defaultOffer, setDefaultOffer] = createSignal(false);
   /** The plan asked again by itself found nothing left to set up. */
   const [solved, setSolved] = createSignal(false);
 
@@ -1202,6 +1205,7 @@ export function CorePlanStep(props: {
       return (
         client !== null &&
         !!shown &&
+        !defaultOffer() &&
         !planning() &&
         isSetUp(shown.plan, client, accounts())
       );
@@ -1754,6 +1758,7 @@ export function CorePlanStep(props: {
               client={client}
               actions={props.accounts}
               onClose={closeSetup}
+              onDefaultOffer={setDefaultOffer}
             />
           )}
         </Show>

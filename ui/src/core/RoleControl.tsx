@@ -403,6 +403,7 @@ export function unverifiedLaunch(
 ): Common_ControlLaunch | null {
   const launch = control?.launch;
   return launch?.state === "unverified" &&
+    launch.reason !== "no_source" &&
     launch.generation === terminal.generation &&
     terminal.agent?.state !== "at_limit"
     ? launch

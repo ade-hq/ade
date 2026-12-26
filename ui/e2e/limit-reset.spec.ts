@@ -280,11 +280,9 @@ for (const width of [390, 1024, 1200, 1440] as const)
         `an agent at its limit has started, ${at}`,
         { tag: "@nightly-webkit" },
         async ({ page }) => {
-          // Codex reports only a finished turn, and this one's first met the limit.
-          const own = {
-            roles: launchedAs({ ...unverified, reason: "no_source" }, "codex"),
-          };
-          const reset = stands(workerTerminal, { client: "codex" });
+          // The Claude Code launch reached the report deadline before it showed a limit.
+          const own = { roles: launchedAs(unverified) };
+          const reset = stands();
           const { waits: _, ...limited } = reset;
           const works = {
             ...limited,
@@ -323,13 +321,15 @@ for (const width of [390, 1024, 1200, 1440] as const)
       page,
     }) => {
       const silent = terminals.find((item) => item.id === workerTerminal)!;
-      await open(page, saying[0][0], [silent], [], {
+      await open(page, saying[1][0], [silent], [], {
         roles: launchedAs(unverified),
       });
-      // As much as the button of the notice that stands in the same place.
+      // The launch notice can open the terminal from the roster.
       const other = await borderContrast(
         notice(page).getByRole("button", { name: text.openTab }),
       );
+      await page.goto(saying[0][0]);
+      await expect(page.locator("[data-ui-ready]")).toBeVisible();
       await publishTerminal(page, stands());
       const button = offer(page).getByRole("button", { name: text.button });
       expect(await borderContrast(button)).toBeGreaterThanOrEqual(other);

@@ -377,25 +377,32 @@ pub(crate) fn follow_hook_review(state: &mut Generation, open: Option<bool>, at:
 
 /// The display state of a verified Codex binding from its bound session's rollout (adapters.md
 /// 6.3). An approval shown by the bound session's hook stays until a later record of that rollout.
-pub(crate) fn follow_rollout(state: &mut Generation, at: i64) {
+/// Returns a turn start later than this generation's binding for launch confirmation.
+pub(crate) fn follow_rollout(state: &mut Generation, at: i64) -> Option<i64> {
     if state.binding.client != AccountClient::Codex || state.binding.state == AdapterState::Ended {
-        return;
+        return None;
     }
-    let Some(rollout) = later_rollout(state) else {
-        return;
-    };
-    follow_turn(state, &rollout);
-    if rollout.shown != state.binding.state {
-        state.state(rollout.shown, at);
+    let rollout = bound_rollout(state)?;
+    let began = rollout
+        .began
+        .filter(|began| bound_at(state).is_some_and(|bound| *began > bound) && *began <= at);
+    if follows_rollout(state, &rollout) {
+        follow_turn(state, &rollout);
+        if rollout.shown != state.binding.state {
+            state.state(rollout.shown, at);
+        }
     }
+    began
+}
+
+fn follows_rollout(state: &Generation, rollout: &RolloutState) -> bool {
+    state.binding.state != AdapterState::WaitingApproval
+        || rollout.recorded > state.binding.state_since
 }
 
 /// The record's state, unless an approval shown by the hook is later than it.
 fn later_rollout(state: &Generation) -> Option<RolloutState> {
-    bound_rollout(state).filter(|rollout| {
-        state.binding.state != AdapterState::WaitingApproval
-            || rollout.recorded > state.binding.state_since
-    })
+    bound_rollout(state).filter(|rollout| follows_rollout(state, rollout))
 }
 
 /// Reads the end of the last turn alone, for a generation that ends.
