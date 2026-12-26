@@ -973,7 +973,36 @@ pub(crate) fn redact_url_userinfo(mut rest: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::shorten_home;
+    use super::{GitMode, sanitize_stderr, shorten_home};
+
+    #[test]
+    fn home_redaction_finds_the_physical_directory_behind_a_link() {
+        let folder = tempfile::tempdir().unwrap();
+        let paths = ade_platform::fake::test_paths(folder.path(), "homeredaction").unwrap();
+        let physical = folder.path().join("owner-files");
+        std::fs::create_dir(&physical).unwrap();
+        ade_platform::fixture_fs::link_directory(&physical, paths.home()).unwrap();
+        let resolved = paths.canonicalize(paths.home()).unwrap();
+        let physical_config = resolved.as_path().join(".gitconfig");
+        let diagnostic = format!(
+            "fatal: bad config line 1 in file {}",
+            physical_config.display()
+        );
+        assert!(!diagnostic.contains(&*paths.home().to_string_lossy()));
+        let expected = std::path::Path::new("~").join(".gitconfig");
+        assert_eq!(
+            sanitize_stderr(diagnostic.as_bytes(), paths.as_ref(), GitMode::Normal),
+            format!("fatal: bad config line 1 in file {}", expected.display())
+        );
+    }
+
+    #[test]
+    fn home_redaction_prefers_a_longer_alias_over_its_physical_prefix() {
+        let mut diagnostic =
+            "fatal: bad config line 1 in file /tmp/owner/alias/.gitconfig".to_owned();
+        shorten_home(&mut diagnostic, "/tmp/owner/alias", Some("/tmp/owner"));
+        assert_eq!(diagnostic, "fatal: bad config line 1 in file ~/.gitconfig");
+    }
 
     #[test]
     fn home_redaction_does_not_shorten_neighbouring_paths() {
