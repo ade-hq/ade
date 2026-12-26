@@ -1,0 +1,81 @@
+name: ADE-842 menu proof
+on:
+  push:
+    branches: [DXVSI/probe-ade-842-settled-menu]
+
+permissions:
+  contents: read
+
+jobs:
+  menu-proof:
+    name: Russian frames and low-window regression (Chromium and WebKit)
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build the delivery version
+        run: bun run build
+
+      - name: Pull pinned Playwright image
+        run: bash scripts/browser-e2e.sh --pull-image
+
+      - name: Capture Russian frames and check settled geometry
+        run: |
+          bun run e2e:browser --project=webkit --workers=3 ade-842-846-ru-frames.spec.ts
+          bun run e2e:browser --project=chromium --project=webkit --workers=3 --output=artifacts/settled role-tab.spec.ts --grep "a low window's menu keeps its rows as the reason comes and goes"
+
+      - name: Upload Russian frames
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-842-russian-frames
+          path: artifacts/browser/**/**-ru-*.png
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Allow the rows to jump as the reason appears
+        id: build-red
+        if: always() && !cancelled()
+        shell: bash
+        run: |
+          header=ui/src/core/RoleTabHeader.tsx
+          grep -F 'else if (at !== rowsAt) growAbove(menuPanel, at - rowsAt, menuScroll);' "$header"
+          sed -i 's/else if (at !== rowsAt) growAbove/else if (at < rowsAt) growAbove/' "$header"
+          git diff -- "$header"
+          bun run build
+
+      - name: Low-window regression with jumping rows in Chromium
+        if: always() && steps.build-red.outcome == 'success'
+        run: bun run e2e:browser --project=chromium --workers=2 role-tab.spec.ts --grep "a low window's menu keeps its rows as the reason comes and goes"
+
+      - name: Low-window regression with jumping rows in WebKit
+        if: always() && steps.build-red.outcome == 'success'
+        run: bun run e2e:browser --project=webkit --workers=2 role-tab.spec.ts --grep "a low window's menu keeps its rows as the reason comes and goes"
