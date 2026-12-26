@@ -2,7 +2,7 @@
 set -euo pipefail
 
 report=artifacts/review
-candidate=767465495aee381dd82c52c053c70050d771cb65
+candidate=da6df61f6d8591cc6db7afcbded3d71a13398a94
 base=c7c87a542bf632670d88820d8eed0359569a6997
 case_file=ui/e2e/new-project-account.spec.ts
 mkdir -p "$report"
@@ -27,12 +27,13 @@ trap 'git restore --source=HEAD -- ui/src' EXIT
 checks=0
 bun run build
 browser chromium ADE-914 || checks=1
-grep -Eq '^[[:space:]]+6 passed' "$report/chromium.log" || checks=1
+grep -Eq '^[[:space:]]+7 passed' "$report/chromium.log" || checks=1
 
-git restore --source="$base" -- ui/src
+git restore --source=767465495aee381dd82c52c053c70050d771cb65 -- ui/src
 bun run build
-if browser chromium-before 'ADE-914 (the roles step|seeing paid billing)'; then
+if browser chromium-before 'ADE-914 switching the payment kind'; then
   checks=1
 fi
-grep -Eq '^[[:space:]]+2 failed' "$report/chromium-before.log" || checks=1
+grep -Eq '^[[:space:]]+1 failed' "$report/chromium-before.log" || checks=1
+grep -Fq 'toBeChecked() failed' "$report/chromium-before.log" || checks=1
 exit "$checks"
