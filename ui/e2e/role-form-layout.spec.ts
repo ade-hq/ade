@@ -1,14 +1,23 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { en } from "../src/i18n/en";
 import { ru } from "../src/i18n/ru";
+import type { Common_Terminal } from "../src/ipc/wire.generated";
 import type { Result } from "../src/ipc/wire";
 import {
+  accounts,
   addControlCore,
   ago,
   mainAccount,
   teamId,
+  terminals,
+  workerTerminal,
 } from "./support/control-core";
-import { addLateAnswers, answerWith } from "./support/late-answer";
+import {
+  addLateAnswers,
+  answerWith,
+  publishEvent,
+} from "./support/late-answer";
+import { shot } from "./support/core-build";
 
 const model = "claude-sonnet-5-5[1m]";
 const modelLabel = "Claude Sonnet 5.5 (1M)";
@@ -32,7 +41,11 @@ const options: Result<"account.model_options"> = {
   },
 };
 
-async function openForm(page: Page, language: "ru" | "en") {
+async function openForm(
+  page: Page,
+  language: "ru" | "en",
+  catalogue = options,
+) {
   const words = language === "ru" ? ru : en;
   await page.addInitScript(
     (locale) => localStorage.setItem("ade.ui.language.v1", locale),
@@ -60,7 +73,7 @@ async function openForm(page: Page, language: "ru" | "en") {
     ],
   });
   await page.goto(`/?project=${teamId}&tab=agents`);
-  await answerWith(page, "account.model_options", options);
+  await answerWith(page, "account.model_options", catalogue);
   const add = words.team.roleForm.title;
   await page.getByRole("button", { name: add, exact: true }).click();
   const form = page.getByRole("form", { name: add, exact: true });
@@ -183,4 +196,97 @@ test("@webkit the role form aligns its controls and keeps a changing hint under 
   const width = 900;
   await page.setViewportSize({ width, height: 900 });
   await measure(page, width, await openForm(page, "ru"));
+});
+
+test("@webkit the default model's account and launch-order warning are readable on a phone", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const view = await openForm(page, "en", {
+    ...options,
+    default_model_source: "account_settings",
+  });
+  const account = accounts.find((entry) => entry.id === mainAccount)!;
+  const origin = en.modelPicker.defaultFromAccount(account.label);
+  const warning = en.modelPicker.launchOrderDefault;
+  await expect(view.form.getByText(origin, { exact: true })).toBeVisible();
+  await expect(view.modelField).toHaveAccessibleDescription(new RegExp(origin));
+  await expect(view.form.getByText(warning, { exact: true })).toBeVisible();
+  await view.modelField.scrollIntoViewIfNeeded();
+  await shot(page, { path: info.outputPath("en-390-default-source.png") });
+  await view.modelField.click();
+  const defaultOption = view.form.getByRole("option", {
+    name: `${en.modelPicker.namedDefault(modelLabel)}, ${origin}`,
+    exact: true,
+  });
+  await expect(defaultOption).toBeVisible();
+  await defaultOption.click();
+
+  const accountField = view.rows[0]![1]!;
+  await accountField.click();
+  await view.form
+    .getByRole("option", { name: account.label, exact: true })
+    .click();
+  await expect(view.form.getByText(warning, { exact: true })).toHaveCount(0);
+  await expect(view.form.getByText(origin, { exact: true })).toBeVisible();
+});
+
+test("@webkit a running tab shows its reported model and effort on a phone", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() =>
+    localStorage.setItem("ade.ui.language.v1", "ru"),
+  );
+  const terminal = terminals.find((entry) => entry.id === workerTerminal)!;
+  const running = {
+    ...terminal,
+    state: "running",
+    agent: {
+      ...terminal.agent!,
+      model: null,
+      effort: null,
+      state: "running",
+      session: { ...terminal.agent!.session, verification: "verified" },
+    },
+  } satisfies Common_Terminal;
+  await addLateAnswers(page);
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    terminals: [running],
+  });
+  await page.goto(
+    `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+  );
+  const facts = page.locator(".terminal-head .role-tab-facts");
+  const defaults = facts.getByText(ru.modelPicker.defaultModelAndEffort, {
+    exact: true,
+  });
+  await expect(defaults).toHaveCount(1);
+  await expect(
+    facts.getByText(ru.modelPicker.default, { exact: true }),
+  ).toHaveCount(0);
+  await shot(page, { path: info.outputPath("ru-390-tab-defaults.png") });
+
+  await publishEvent(page, "terminal.updated", 100, {
+    terminal: {
+      ...running,
+      agent: {
+        ...running.agent,
+        observed_model: "claude-haiku-5-5",
+        effort: "high",
+      },
+    },
+  });
+  await expect(
+    facts.getByText("Claude Haiku 5.5", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    facts.getByText(ru.modelPicker.levels.high, { exact: true }),
+  ).toBeVisible();
+  await expect(defaults).toHaveCount(0);
+  await shot(page, { path: info.outputPath("ru-390-tab-observed.png") });
 });

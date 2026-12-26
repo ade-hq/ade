@@ -779,6 +779,7 @@ export function CoreRoleForm(props: {
             <RoleFieldRow>
               <ModelPicker
                 roleLayout
+                launchOrder={!planned() && !selectedAccount()}
                 live={options}
                 model={named.model()}
                 effort={named.effort()}

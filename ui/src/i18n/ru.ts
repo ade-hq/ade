@@ -1680,6 +1680,12 @@ export const ru: typeof en = {
     effort: "Усилие",
     default: "По умолчанию",
     namedDefault: (model: string) => `По умолчанию · ${model}`,
+    defaultFromAccount: (account: string) => `из настроек аккаунта ${account}`,
+    defaultFromProject: "из настроек проекта",
+    defaultFromEnvironment: "из среды запуска",
+    launchOrderDefault:
+      "На другом аккаунте модель по умолчанию может отличаться.",
+    defaultModelAndEffort: "Модель и усилие по умолчанию",
     other: "Другая модель…",
     notListed: "нет в списке этого аккаунта",
     custom: "Идентификатор модели",

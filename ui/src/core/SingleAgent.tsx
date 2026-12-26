@@ -1626,6 +1626,7 @@ export function StartForm(props: {
                   <RoleFieldRow>
                     <ModelPicker
                       roleLayout
+                      launchOrder={!planned() && !account() && !past.selected()}
                       live={options}
                       model={named.model()}
                       effort={named.effort()}

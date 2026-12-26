@@ -1066,6 +1066,7 @@ export function HandoverPanel(props: {
               <RoleFieldRow class="handover-model">
                 <ModelPicker
                   roleLayout
+                  launchOrder={!planned() && !account()}
                   live={modelOptions}
                   model={model()}
                   effort={effort()}

@@ -316,6 +316,8 @@ pub struct Generation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) failed_turn: Option<FailedTurn>,
     last_status: Option<(Option<String>, Option<u64>)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) observed_model: Option<String>,
     /// Antigravity CLI: when the quota bucket that is used up resets, from the last status line
     /// (adapters.md 6.5), in milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -425,6 +427,7 @@ impl Generation {
             overloads: Vec::new(),
             failed_turn: None,
             last_status: None,
+            observed_model: None,
             quota_reset: None,
             limit_input: None,
             quota_mark: None,
@@ -811,6 +814,14 @@ impl Generation {
                 .and_then(|window| window["used_percentage"].as_f64())
                 .filter(|percent| (0.0..=100.0).contains(percent))
                 .map(|percent| percent.round() as u8);
+            if self.binding.session.verification == AdapterVerification::Verified
+                && let Some(model) = body
+                    .get("model")
+                    .and_then(|value| value["id"].as_str())
+                    .and_then(crate::accounts::model_id)
+            {
+                self.observed_model = Some(model);
+            }
         }
         let fields = (
             body.get("prompt_id")
@@ -942,6 +953,7 @@ impl Generation {
         self.compaction_reread = None;
         self.compaction_half = None;
         self.context_used_percent = None;
+        self.observed_model = None;
         self.leased_sessions.insert(id.into());
         self.binding.session = AdapterSession {
             id: Some(id.into()),
@@ -961,6 +973,7 @@ impl Generation {
     }
 
     pub(super) fn unverify(&mut self, at: i64) {
+        self.observed_model = None;
         self.binding.session.verification = AdapterVerification::Unverified;
         self.binding.session.resumable = false;
         self.binding.idle_confirmed_at = None;

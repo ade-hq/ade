@@ -237,42 +237,53 @@ pub(super) enum Named {
     Unknown,
 }
 
+#[cfg(test)]
+pub(super) fn named(home: &Path, project: Option<&Path>, launch: Option<&str>) -> Named {
+    named_with_source(home, project, launch).0
+}
+
 /// As Claude Code picks it: `env.ANTHROPIC_MODEL` of the settings, then `ANTHROPIC_MODEL` of the
 /// environment the role starts in, then `model` of the settings. Each of the two settings comes
 /// from the first of the project's local file, the project's file and the account's file that has
 /// it. Only those two fields are read.
-pub(super) fn named(home: &Path, project: Option<&Path>, launch: Option<&str>) -> Named {
+pub(super) fn named_with_source(
+    home: &Path,
+    project: Option<&Path>,
+    launch: Option<&str>,
+) -> (Named, Option<super::DefaultModelSource>) {
+    use super::DefaultModelSource::{AccountSettings, LaunchEnvironment, ProjectSettings};
     let mut files = Vec::with_capacity(3);
     if let Some(project) = project {
         let folder = project.join(".claude");
-        files.push(folder.join("settings.local.json"));
-        files.push(folder.join("settings.json"));
+        files.push((folder.join("settings.local.json"), ProjectSettings));
+        files.push((folder.join("settings.json"), ProjectSettings));
     }
-    files.push(home.join("settings.json"));
+    files.push((home.join("settings.json"), AccountSettings));
     let (mut variable, mut model) = (None, None);
-    for path in files {
+    for (path, source) in files {
         let Ok(settings) = settings(&path) else {
-            return Named::Unknown;
+            return (Named::Unknown, None);
         };
-        variable = variable.or_else(|| settings.get("env")?.get("ANTHROPIC_MODEL").cloned());
-        model = model.or_else(|| settings.get("model").cloned());
+        variable = variable
+            .or_else(|| Some((settings.get("env")?.get("ANTHROPIC_MODEL")?.clone(), source)));
+        model = model.or_else(|| Some((settings.get("model")?.clone(), source)));
     }
     let text = |value: Value| match value {
         Value::String(value) => Some(value),
         _ => None,
     };
-    let chosen = match (variable, launch.filter(|value| !value.is_empty()), model) {
-        (Some(value), ..) => text(value),
-        (None, Some(value), _) => Some(value.to_owned()),
-        (None, None, Some(value)) => text(value),
-        (None, None, None) => return Named::ListDefault,
+    let (chosen, source) = match (variable, launch.filter(|value| !value.is_empty()), model) {
+        (Some((value, source)), ..) | (None, None, Some((value, source))) => (text(value), source),
+        (None, Some(value), _) => (Some(value.to_owned()), LaunchEnvironment),
+        (None, None, None) => return (Named::ListDefault, None),
     };
     match chosen.as_deref() {
-        Some("" | "default") => Named::ListDefault,
+        Some("" | "default") => (Named::ListDefault, None),
         // Two models, by the mode of the session.
-        Some("opusplan" | "opusplan[1m]") => Named::Unknown,
-        Some(value) => model_id(value).map_or(Named::Unknown, Named::Model),
-        None => Named::Unknown,
+        Some("opusplan" | "opusplan[1m]") | None => (Named::Unknown, None),
+        Some(value) => model_id(value).map_or((Named::Unknown, None), |model| {
+            (Named::Model(model), Some(source))
+        }),
     }
 }
 

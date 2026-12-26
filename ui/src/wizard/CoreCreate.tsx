@@ -420,6 +420,7 @@ function AgentRow(props: {
               <RoleFieldRow>
                 <ModelPicker
                   roleLayout
+                  launchOrder={!props.pick.account}
                   live={options}
                   model={props.pick.model}
                   effort={props.pick.effort}

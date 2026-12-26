@@ -733,6 +733,7 @@ impl Manager {
             store.save_claude(&report.terminal_id, &state)?;
             if state.binding != before.binding
                 || state.context_used_percent != before.context_used_percent
+                || state.observed_model != before.observed_model
                 || state.turn.background() != before.turn.background()
             {
                 process.adapter_dirty.store(true, Ordering::Release);
@@ -1221,6 +1222,7 @@ impl Manager {
             terminal.agent = Some(crate::wire::terminals::TerminalAgent {
                 binding: adapter.binding,
                 sandbox: Some(store.generation_sandbox(&terminal.id, terminal.generation)?),
+                observed_model: adapter.observed_model,
                 model_change,
             });
         }
