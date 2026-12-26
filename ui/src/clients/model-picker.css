@@ -50,6 +50,33 @@
   border-block-start: 1px solid var(--glass-edge);
 }
 
+/* Above its field the list opens alone: the footer stays under the field, where
+   it stood, and its button does not move. */
+.dropdown[data-has-footer][data-open][data-up] .dropdown-popup {
+  position: static;
+  z-index: auto;
+  inline-size: auto;
+  max-block-size: none;
+  background: transparent;
+  box-shadow: none;
+}
+
+.dropdown[data-has-footer][data-open][data-up] .dropdown-list {
+  position: fixed;
+  z-index: 40;
+  inset-block-end: var(--dropdown-bottom);
+  inset-inline-start: var(--dropdown-left);
+  inline-size: var(--dropdown-width);
+  max-block-size: min(22rem, var(--dropdown-room, 22rem));
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-menu);
+}
+
+.dropdown[data-has-footer][data-open][data-up] .model-catalog-footer {
+  padding: var(--space-1) 0 0;
+  border: 0;
+}
+
 .model-catalog-tail {
   margin: 0;
   padding: var(--space-2) var(--space-3);
