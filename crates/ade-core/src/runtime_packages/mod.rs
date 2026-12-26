@@ -9,6 +9,7 @@ pub mod strata;
 #[cfg(test)]
 pub(crate) mod tests;
 pub mod vllm;
+pub mod workload;
 
 use std::{
     fs::{self, File, TryLockError},
