@@ -893,6 +893,11 @@
   gap: var(--space-1);
 }
 
+.terminal-head[data-compact]
+  .role-summary:has(> :is(.unread-mail-mark, .deaf-mark)) {
+  flex-wrap: wrap;
+}
+
 .role-summary > .role-tab-state {
   min-inline-size: 0;
   overflow: hidden;

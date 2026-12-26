@@ -50,8 +50,9 @@ import {
   ManagedLaunchNotice,
   RoleTabHeader,
   roleStateLabel,
-  UnreadMail,
 } from "./RoleTabHeader";
+import { ownerStandingMail } from "../waiting/unread";
+import { UnreadMail } from "./UnreadMail";
 import { useControlActions } from "./ApprovalRows";
 import { explainsLaunch, HookStatusChip } from "./HookStatusLine";
 import { createAnswerView, ErrorMessage, PressNote, Progress } from "./parts";
@@ -228,6 +229,8 @@ function RoleRow(props: {
           <UnreadMail
             shown={props.terminal.unread_mail}
             count={props.terminal.unread_mail_count}
+            roleId={agent().role_id}
+            terminalState={props.terminal.state}
           />
           <DeafMark shown={props.terminal.deaf} />
           <HookStatusChip
@@ -431,6 +434,7 @@ function WaitingRow(props: {
             <UnreadMail
               shown={props.role.unread_mail}
               count={props.role.unread_mail_count}
+              roleId={props.role.id}
             />
           </AgentRowName>
           <Show when={control()}>
@@ -648,7 +652,11 @@ export function createCoreRoster(
         .then(({ roles }) => {
           if (turn !== asked) return;
           setRead({ state: "done" });
-          setListed(roles);
+          setListed(
+            roles.map((role) =>
+              ownerStandingMail(role, connected.welcome.features),
+            ),
+          );
         })
         .catch((error: unknown) => {
           if (turn === asked) setRead({ state: "failed", error });
