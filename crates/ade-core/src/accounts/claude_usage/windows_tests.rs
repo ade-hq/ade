@@ -302,3 +302,122 @@ fn windows_usage_uses_the_ade_profile_for_the_clients_default_home() {
         assert!(env.get(OsStr::new("CLAUDE_CONFIG_DIR")).is_none());
     }
 }
+
+#[test]
+fn windows_policy_read_clears_kept_absence_without_throttling_a_manual_start() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    };
+
+    use crate::{
+        accounts::gate::Gates,
+        claude_answers,
+        store::account_plan::{AccountPlan, AccountPlanEntry},
+        wire::accounts::AccountProjectEntry,
+    };
+
+    if host_os() != HostOs::Windows {
+        return;
+    }
+    let (mut fixture, row) = row();
+    let root = tempfile::tempdir().unwrap();
+    let (platform, machine) = fake::platform(FakeConfig::new(root.path())).unwrap();
+    let program = root.path().join("claude.exe");
+    fs::write(&program, b"fixture").unwrap();
+    let launches = Arc::new(AtomicUsize::new(0));
+    let questions = Arc::new(AtomicUsize::new(0));
+    let (launched, asked) = (launches.clone(), questions.clone());
+    machine.register_program(
+        &program,
+        Arc::new(move |ctx, args| {
+            launched.fetch_add(1, Ordering::SeqCst);
+            if args == ["--version"] {
+                ctx.write_out(b"2.1.358 (Claude Code)\n").unwrap();
+            } else {
+                assert!(claude_answers::asked(&args), "{args:?}");
+                asked.fetch_add(1, Ordering::SeqCst);
+                claude_answers::numbers(&ctx);
+            }
+        }),
+    );
+    fixture.service.platform.processes = platform.processes;
+    fixture.service.platform.pty = platform.pty;
+    install_shells(&mut fixture.service.platform, program);
+    let project = "policy-refresh";
+    fixture.project(project, now(), false);
+    {
+        let store = fixture.service.store_handle().unwrap();
+        store
+            .lock()
+            .unwrap()
+            .replace_account_plan(
+                project,
+                0,
+                AccountPlan {
+                    allowed: vec![AccountPlanEntry {
+                        account: AccountProjectEntry {
+                            account_id: ACCOUNT.into(),
+                            client: Some(AccountClient::ClaudeCode),
+                            spend_cap: None,
+                        },
+                        limit_share_percent: None,
+                        five_hour_share_percent: None,
+                    }],
+                    ..AccountPlan::default()
+                },
+            )
+            .unwrap();
+    }
+
+    let service = &fixture.service;
+    let cache = &service.accounts.limits.claude_policy;
+    let since = Instant::now();
+    let reads = AtomicUsize::new(0);
+    let (started, at_read) = mpsc::channel();
+    let (finish, continue_read) = mpsc::channel();
+    std::thread::scope(|workers| {
+        let (row, reads) = (&row, &reads);
+        let first = workers.spawn(move || {
+            cache.refresh_view(row, || {
+                reads.fetch_add(1, Ordering::SeqCst);
+                started.send(()).unwrap();
+                continue_read.recv_timeout(WAIT).unwrap();
+                probe_policy_seen(&service.platform, row.canonical.as_path())
+            })
+        });
+        at_read.recv_timeout(WAIT).unwrap();
+        assert_eq!(
+            cache.refresh_view(row, || {
+                reads.fetch_add(1, Ordering::SeqCst);
+                false
+            }),
+            None
+        );
+        finish.send(()).unwrap();
+        assert_eq!(first.join().unwrap(), Some(false));
+    });
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    assert!(cache.kept_absence(&row));
+
+    let policy = row.canonical.as_path().join("remote-settings.json");
+    fs::write(&policy, "{}").unwrap();
+    service.read_account_limits(ACCOUNT).unwrap();
+    assert!(!cache.kept_absence(&row));
+    assert_eq!(launches.load(Ordering::SeqCst), 0);
+    fixture.with(|store| {
+        let row = store.account(ACCOUNT).unwrap().unwrap();
+        assert_eq!(row.limit_failure, None);
+        assert!(row.account.limits.is_none());
+    });
+
+    fs::remove_file(policy).unwrap();
+    service
+        .check_gates_on(ACCOUNT, Some(project), None, Gates::Asked)
+        .unwrap();
+    assert_eq!(
+        questions.load(Ordering::SeqCst),
+        usize::from(WINDOWS_PROBE_ENABLED)
+    );
+    assert!(since.elapsed() < Duration::from_secs(60));
+}

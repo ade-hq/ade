@@ -44,6 +44,7 @@ use crate::{
         common::{ErrorCode, Principal},
         pick::ExceptionArgs,
         projects::ProjectOrigin,
+        usage::UsageNoneWhy,
         worktrees,
     },
 };
@@ -60,6 +61,18 @@ pub(crate) struct ClaudeModelPolicy {
     launch_model: Option<String>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum LimitPolicy<'a> {
+    View,
+    Road(&'a ClaudeModelPolicy),
+}
+
+impl<'a> From<Option<&'a ClaudeModelPolicy>> for LimitPolicy<'a> {
+    fn from(policy: Option<&'a ClaudeModelPolicy>) -> Self {
+        policy.map_or(Self::View, Self::Road)
+    }
+}
+
 impl ClaudeModelPolicy {
     fn managed(&self, row: &AccountRecord) -> Option<bool> {
         let (id, managed) = self.homes.get(&row.canonical)?;
@@ -67,8 +80,11 @@ impl ClaudeModelPolicy {
     }
 
     pub(crate) fn unaskable(&self, row: &AccountRecord) -> bool {
-        self.managed(row)
-            .is_some_and(|managed| claude_usage::eligibility(row, || managed).is_some())
+        self.managed(row).is_some() && self.probe_refusal(row).is_some()
+    }
+
+    pub(super) fn probe_refusal(&self, row: &AccountRecord) -> Option<UsageNoneWhy> {
+        claude_usage::eligibility_from_policy(row, self.managed(row))
     }
 }
 
@@ -1026,13 +1042,21 @@ impl Service {
         if host_os() != HostOs::Windows {
             return Ok(None);
         }
+        self.read_road_policy(store, ids).map(Some)
+    }
+
+    pub(crate) fn read_road_policy<'a>(
+        &self,
+        store: &Mutex<Store>,
+        ids: impl IntoIterator<Item = &'a str>,
+    ) -> std::result::Result<ClaudeModelPolicy, StoreError> {
         let rows = {
             let store = store.lock().expect("store poisoned");
             ids.into_iter()
                 .map(|id| store.account(id))
                 .collect::<std::result::Result<Vec<_>, _>>()?
         };
-        Ok(self.model_policy_for_rows(rows.iter().flatten()))
+        Ok(self.road_policy_for_rows(rows.iter().flatten()))
     }
 
     /// The caller has released the store before reading Windows policy and profile metadata.
@@ -1043,36 +1067,53 @@ impl Service {
         if host_os() != HostOs::Windows {
             return None;
         }
+        Some(self.road_policy_for_rows(rows))
+    }
+
+    pub(super) fn road_policy_for_rows<'a>(
+        &self,
+        rows: impl IntoIterator<Item = &'a AccountRecord>,
+    ) -> ClaudeModelPolicy {
         let mut rows = rows
             .into_iter()
             .filter(|row| row.account.client == AccountClient::ClaudeCode)
             .peekable();
         let mut policy = ClaudeModelPolicy::default();
         if rows.peek().is_none() {
-            return Some(policy);
+            return policy;
         }
+        let cache = &self.accounts.limits.claude_policy;
+        let windows = host_os() == HostOs::Windows;
+        let _reading = windows.then(|| cache.read_road());
         let base = self.platform.shells.base_environment(false).ok();
         let env = base.as_ref().map(|base| &base.env);
-        let managed = claude_usage::windows_machine_managed(&self.platform, env);
+        let machine_managed = windows && claude_usage::windows_machine_managed(&self.platform, env);
         policy.launch_model = env
             .and_then(|env| env.get(OsStr::new("ANTHROPIC_MODEL")))
             .and_then(OsStr::to_str)
             .map(str::to_owned);
         for row in rows {
             let home = row.canonical.as_path();
-            if self.check_account_home(row).is_ok() {
-                policy
-                    .homes
-                    .entry(row.canonical.clone())
-                    .or_insert_with(|| {
-                        (
-                            row.file_id.clone(),
-                            managed || claude_usage::home_policy_seen(home),
-                        )
-                    });
+            if self.check_account_home(row).is_err() {
+                cache.forget(row);
+                continue;
             }
+            policy
+                .homes
+                .entry(row.canonical.clone())
+                .or_insert_with(|| {
+                    let managed = if windows {
+                        machine_managed || claude_usage::home_policy_seen(home)
+                    } else {
+                        claude_usage::managed(home, &self.platform, env)
+                    };
+                    if managed {
+                        cache.forget(row);
+                    }
+                    (row.file_id.clone(), managed)
+                });
         }
-        Some(policy)
+        policy
     }
 
     /// The model of the default row for Claude Code: what the settings and the environment of the
@@ -1119,18 +1160,23 @@ impl Service {
         store: &Store,
         row: &AccountRecord,
         start: &StartOn<'_>,
-        policy: Option<&ClaudeModelPolicy>,
+        policy: LimitPolicy<'_>,
     ) -> gate::Model {
         if row.account.client != AccountClient::ClaudeCode {
             return gate::Model::new(None, &[]);
         }
         let may_use_list = match policy {
-            Some(policy) => {
+            LimitPolicy::Road(policy) => {
                 policy.managed(row) == Some(false)
                     && !policy.unaskable(row)
                     && !claude_usage::probe_failure(row)
             }
-            None => !self.claude_models_unavailable(row),
+            LimitPolicy::View if host_os() == HostOs::Windows => {
+                self.accounts.limits.claude_policy.kept_absence(row)
+                    && claude_usage::eligibility_from_policy(row, Some(false)).is_none()
+                    && !claude_usage::probe_failure(row)
+            }
+            LimitPolicy::View => !self.claude_models_unavailable(row),
         };
         let listed = if may_use_list {
             self.kept_claude_names(row)
@@ -1142,11 +1188,12 @@ impl Service {
             Some(model) => Some(model),
             None => {
                 let (managed, launch) = match policy {
-                    Some(policy) => (
+                    LimitPolicy::Road(policy) => (
                         policy.managed(row) != Some(false),
                         policy.launch_model.clone(),
                     ),
-                    None => self.claude_model_source(row),
+                    LimitPolicy::View if host_os() == HostOs::Windows => (true, None),
+                    LimitPolicy::View => self.claude_model_source(row),
                 };
                 default = if managed {
                     None
@@ -1175,7 +1222,7 @@ impl Service {
             .filter(|_| row.account.client == AccountClient::ClaudeCode)
             .map(|model| gate::Model::new(Some(model), &self.claude_names(row)));
         told.filter(|model| model.placed(row.account.limits.as_ref()))
-            .unwrap_or_else(|| self.start_model(store, row, launch, None))
+            .unwrap_or_else(|| self.start_model(store, row, launch, LimitPolicy::View))
     }
 
     /// The single models whose windows count for the agent of a tab, for the page
@@ -1267,6 +1314,16 @@ impl Service {
         start: &StartOn<'_>,
         policy: Option<&ClaudeModelPolicy>,
     ) -> AccountRecord {
+        self.for_start_using(store, row, start, policy.into())
+    }
+
+    pub(crate) fn for_start_using(
+        &self,
+        store: &Store,
+        row: &AccountRecord,
+        start: &StartOn<'_>,
+        policy: LimitPolicy<'_>,
+    ) -> AccountRecord {
         if !gate::stands_apart(row.account.limits.as_ref()) {
             return row.clone();
         }
@@ -1301,12 +1358,23 @@ impl Service {
         unsure: gate::Unsure,
         policy: Option<&ClaudeModelPolicy>,
     ) -> std::result::Result<AccountRecord, StoreError> {
+        self.for_role_using(store, row, role, unsure, policy.into())
+    }
+
+    pub(crate) fn for_role_using(
+        &self,
+        store: &Store,
+        row: &AccountRecord,
+        role: &str,
+        unsure: gate::Unsure,
+        policy: LimitPolicy<'_>,
+    ) -> std::result::Result<AccountRecord, StoreError> {
         let role = store.role(role)?;
         let start = role.as_ref().map_or_else(
             || StartOn::of_project(None, unsure),
             |role| StartOn::role(role, unsure),
         );
-        Ok(self.for_start_with_policy(store, row, &start, policy))
+        Ok(self.for_start_using(store, row, &start, policy))
     }
 
     /// The record for an agent that stands at a limit. A person can have changed its model since
@@ -1326,7 +1394,7 @@ impl Service {
             || StartOn::of_project(None, gate::Unsure::Counts),
             |role| StartOn::role(role, gate::Unsure::Counts),
         );
-        let model = self.start_model(store, row, &start, None);
+        let model = self.start_model(store, row, &start, LimitPolicy::View);
         let room = self.accounts.limits.room_percent;
         Ok(gate::narrowed(room, row, |window| {
             let end = window.resets_at.as_deref().and_then(parse_limit_timestamp);

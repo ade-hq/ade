@@ -14,7 +14,11 @@ pub(crate) use model::{
     narrow, narrowed, of_apps, of_everyone, of_one_model, stands_apart,
 };
 
-use super::{Result, get, model_catalog::ClaudeModelPolicy, store_error};
+use super::{
+    Result, claude_usage, get,
+    model_catalog::{ClaudeModelPolicy, LimitPolicy},
+    store_error,
+};
 use crate::{
     ipc::error,
     pick::Hold,
@@ -616,16 +620,16 @@ pub(crate) fn is_waived(item: &AccountPlanGate) -> bool {
 /// (`duty::cannot_be_asked`): there the vendor's unknown limit holds no such start, a window known
 /// as used up holds until its reset, and the record is judged as `judged` gives it. A share, a
 /// ceiling and a maximum hold as ever. Any other account is judged by `checks`.
-pub(crate) fn asked_checks(
+fn asked_checks(
     platform: &Platform,
     limits: &super::limits::Policy,
     store: &Store,
     row: &AccountRecord,
     project: Option<&str>,
     at: i64,
-    policy: Option<&ClaudeModelPolicy>,
+    policy: LimitPolicy<'_>,
 ) -> std::result::Result<Vec<Check>, StoreError> {
-    if !duty::cannot_be_asked_with_policy(platform, limits, row, policy) {
+    if !cannot_be_asked_using(platform, limits, row, policy) {
         return checks(store, row, project, at, limits.fresh_ms);
     }
     let judged = judged(limits, row, at);
@@ -642,6 +646,34 @@ pub(crate) fn asked_checks(
         true
     });
     Ok(found)
+}
+
+fn cannot_be_asked_using(
+    platform: &Platform,
+    limits: &super::limits::Policy,
+    row: &AccountRecord,
+    policy: LimitPolicy<'_>,
+) -> bool {
+    match policy {
+        LimitPolicy::Road(policy) => {
+            duty::cannot_be_asked_with_policy(platform, limits, row, Some(policy))
+        }
+        LimitPolicy::View if ade_platform::host_os() == ade_platform::HostOs::Windows => {
+            #[cfg(test)]
+            if duty::ASKABLE
+                .lock()
+                .expect("askable accounts poisoned")
+                .contains(&row.account.id)
+            {
+                return false;
+            }
+            claude_usage::platform_refusal(row).is_some()
+                || row.limit_failure.is_some_and(|(why, _)| {
+                    why == crate::wire::usage::UsageNoneWhy::ClaudePlanUnsupported
+                })
+        }
+        LimitPolicy::View => duty::cannot_be_asked(platform, limits, row),
+    }
 }
 
 /// The record as a start that somebody asked for judges an account that nobody can ask: what was
@@ -687,31 +719,32 @@ pub(crate) fn asked_refusal(
     at: i64,
     policy: Option<&ClaudeModelPolicy>,
 ) -> std::result::Result<Option<Error<ErrorCode>>, StoreError> {
+    let policy = policy.into();
     let refusal = asked_checks(platform, limits, store, row, project, at, policy)?
         .into_iter()
         .find_map(|check| check.refusal_on(row))
         .map(|refusal| says_unaskable(platform, limits, row, refusal, policy));
     refusal
-        .map(|refusal| says_others(platform, limits, store, row, project, at, refusal))
+        .map(|refusal| says_others((platform, limits), store, row, project, at, refusal, policy))
         .transpose()
 }
 
 /// A refusal by the window of one model says when the account's other models can start.
 fn says_others(
-    platform: &Platform,
-    limits: &super::limits::Policy,
+    context: (&Platform, &super::limits::Policy),
     store: &Store,
     row: &AccountRecord,
     project: Option<&str>,
     at: i64,
     mut refusal: Error<ErrorCode>,
+    policy: LimitPolicy<'_>,
 ) -> std::result::Result<Error<ErrorCode>, StoreError> {
     let model = refusal
         .details
         .get("model")
         .and_then(|model| model.as_str());
     if let Some(model) = model
-        && other_models(platform, limits, store, row, model, project, at)?
+        && other_models_using(context, store, row, model, project, at, policy)?
     {
         refusal.details.insert("other_models".into(), json!(true));
     }
@@ -729,6 +762,26 @@ pub(crate) fn other_models(
     model: &str,
     project: Option<&str>,
     at: i64,
+) -> std::result::Result<bool, StoreError> {
+    other_models_using(
+        (platform, limits),
+        store,
+        row,
+        model,
+        project,
+        at,
+        LimitPolicy::View,
+    )
+}
+
+fn other_models_using(
+    (platform, limits): (&Platform, &super::limits::Policy),
+    store: &Store,
+    row: &AccountRecord,
+    model: &str,
+    project: Option<&str>,
+    at: i64,
+    policy: LimitPolicy<'_>,
 ) -> std::result::Result<bool, StoreError> {
     let Some(reading) = &row.account.limits else {
         return Ok(false);
@@ -757,7 +810,7 @@ pub(crate) fn other_models(
         set_aside: Vec::new(),
         ..reading.clone()
     });
-    let checks = asked_checks(platform, limits, store, &others, project, at, None)?;
+    let checks = asked_checks(platform, limits, store, &others, project, at, policy)?;
     Ok(checks.iter().all(|check| check.reason().is_none()))
 }
 
@@ -768,14 +821,14 @@ fn says_unaskable(
     limits: &super::limits::Policy,
     row: &AccountRecord,
     mut refusal: Error<ErrorCode>,
-    policy: Option<&ClaudeModelPolicy>,
+    policy: LimitPolicy<'_>,
 ) -> Error<ErrorCode> {
     let reason = refusal
         .details
         .get("reason")
         .and_then(|reason| reason.as_str());
     if matches!(reason, Some("share_unknown" | "ceiling_unknown"))
-        && duty::cannot_be_asked_with_policy(platform, limits, row, policy)
+        && cannot_be_asked_using(platform, limits, row, policy)
     {
         refusal.details.insert("unaskable".into(), json!(true));
     }
@@ -851,10 +904,10 @@ impl Service {
         store: &Store,
         row: &AccountRecord,
         start: Option<&StartOn<'_>>,
-        policy: Option<&ClaudeModelPolicy>,
+        policy: LimitPolicy<'_>,
     ) -> AccountRecord {
         match start {
-            Some(start) => self.for_start_with_policy(store, row, start, policy),
+            Some(start) => self.for_start_using(store, row, start, policy),
             None => of_everyone(self.accounts.limits.room_percent, row),
         }
     }
@@ -879,6 +932,19 @@ impl Service {
         start: Option<&StartOn<'_>>,
         gates: Gates,
     ) -> Result<()> {
+        let handle = self.store_handle().ok_or_else(crate::ipc::internal)?;
+        let road = self.read_road_policy(&handle, [id]).map_err(store_error)?;
+        self.check_gates_on_road(id, project, start, gates, road)
+    }
+
+    pub(super) fn check_gates_on_road(
+        &self,
+        id: &str,
+        project: Option<&str>,
+        start: Option<&StartOn<'_>>,
+        gates: Gates,
+        mut road: ClaudeModelPolicy,
+    ) -> Result<()> {
         let start = start.map(|start| StartOn {
             unsure: gates.unsure(),
             ..*start
@@ -886,22 +952,13 @@ impl Service {
         let handle = self.store_handle().ok_or_else(crate::ipc::internal)?;
         let mut first = true;
         loop {
-            let policy = self.read_model_policy(&handle, [id]).map_err(store_error)?;
+            let policy = LimitPolicy::Road(&road);
             let refusal = {
                 let store = handle.lock().expect("store poisoned");
-                let row =
-                    self.as_start_sees(&store, &get(&store, id)?, start.as_ref(), policy.as_ref());
+                let row = self.as_start_sees(&store, &get(&store, id)?, start.as_ref(), policy);
                 let (limits, at) = (&self.accounts.limits, now());
                 let checks = if gates == Gates::Asked {
-                    asked_checks(
-                        &self.platform,
-                        limits,
-                        &store,
-                        &row,
-                        project,
-                        at,
-                        policy.as_ref(),
-                    )
+                    asked_checks(&self.platform, limits, &store, &row, project, at, policy)
                 } else {
                     checks(&store, &row, project, at, limits.fresh_ms)
                 }
@@ -916,13 +973,21 @@ impl Service {
                 } else {
                     let refusal = check.refusal_on(&row).map(|refusal| match gates {
                         Gates::Asked => {
-                            says_unaskable(&self.platform, limits, &row, refusal, policy.as_ref())
+                            says_unaskable(&self.platform, limits, &row, refusal, policy)
                         }
                         _ => refusal,
                     });
                     refusal
                         .map(|refusal| {
-                            says_others(&self.platform, limits, &store, &row, project, at, refusal)
+                            says_others(
+                                (&self.platform, limits),
+                                &store,
+                                &row,
+                                project,
+                                at,
+                                refusal,
+                                policy,
+                            )
                         })
                         .transpose()
                         .map_err(store_error)?
@@ -934,6 +999,7 @@ impl Service {
             first = false;
             // The read stores what it finds; its own errors leave the gate unknown.
             let _ = self.read_limits_for_start(id);
+            road = self.read_road_policy(&handle, [id]).map_err(store_error)?;
         }
     }
 
@@ -946,25 +1012,20 @@ impl Service {
         project: Option<&str>,
         start: Option<&StartOn<'_>>,
     ) -> Result<()> {
-        self.plan_start_gates_with_policy(id, project, start, false)
+        self.plan_start_gates_using(id, project, start, LimitPolicy::View)
     }
 
-    pub(super) fn plan_start_gates_with_policy(
+    pub(super) fn plan_start_gates_using(
         &self,
         id: &str,
         project: Option<&str>,
         start: Option<&StartOn<'_>>,
-        fresh_policy: bool,
+        policy: LimitPolicy<'_>,
     ) -> Result<()> {
         let handle = self.store_handle().ok_or_else(crate::ipc::internal)?;
-        let policy = if fresh_policy {
-            self.read_model_policy(&handle, [id]).map_err(store_error)?
-        } else {
-            None
-        };
         let store = handle.lock().expect("store poisoned");
         refuse_held(&store, id)?;
-        let row = self.as_start_sees(&store, &get(&store, id)?, start, policy.as_ref());
+        let row = self.as_start_sees(&store, &get(&store, id)?, start, policy);
         let (limits, at) = (&self.accounts.limits, now());
         let refusal = checks(&store, &row, project, at, limits.fresh_ms)
             .map_err(store_error)?
@@ -974,10 +1035,16 @@ impl Service {
         let Some(refusal) = refusal else {
             return Ok(());
         };
-        Err(
-            says_others(&self.platform, limits, &store, &row, project, at, refusal)
-                .map_err(store_error)?,
+        Err(says_others(
+            (&self.platform, limits),
+            &store,
+            &row,
+            project,
+            at,
+            refusal,
+            policy,
         )
+        .map_err(store_error)?)
     }
 
     /// The project's current share of every live subscription (accounts.md 4.4).

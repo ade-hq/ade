@@ -6,7 +6,7 @@ use std::{
     fs::File,
     io::Read,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, MutexGuard, TryLockError},
     time::{Duration, Instant},
 };
 
@@ -224,7 +224,18 @@ pub(super) fn eligibility(
     platform_refusal(row).or_else(|| policy_unaskable_with(row, has_policy))
 }
 
-fn platform_refusal(row: &AccountRecord) -> Option<UsageNoneWhy> {
+/// A road has already checked the folder and its policy, outside the store lock.
+pub(super) fn eligibility_from_policy(
+    row: &AccountRecord,
+    managed: Option<bool>,
+) -> Option<UsageNoneWhy> {
+    platform_refusal(row).or_else(|| {
+        let askable = row.account.kind == AccountKind::Subscription && managed == Some(false);
+        policy_refusal(row, askable)
+    })
+}
+
+pub(super) fn platform_refusal(row: &AccountRecord) -> Option<UsageNoneWhy> {
     if host_os() == HostOs::Windows
         && (row.account.client != AccountClient::ClaudeCode
             || !WINDOWS_PROBE_ENABLED
@@ -248,13 +259,17 @@ fn policy_unaskable_with(
     row: &AccountRecord,
     has_policy: impl FnOnce() -> bool,
 ) -> Option<UsageNoneWhy> {
-    if let Some((UsageNoneWhy::ClaudePlanUnsupported, _)) = row.limit_failure {
-        return Some(UsageNoneWhy::ClaudePlanUnsupported);
-    }
     let askable = row.account.kind == AccountKind::Subscription
         && home_state(row.canonical.as_path()) == HomeState::Ok
         // Safe mode and disableAllHooks can leave managed hooks active.
         && !has_policy();
+    policy_refusal(row, askable)
+}
+
+fn policy_refusal(row: &AccountRecord, askable: bool) -> Option<UsageNoneWhy> {
+    if let Some((UsageNoneWhy::ClaudePlanUnsupported, _)) = row.limit_failure {
+        return Some(UsageNoneWhy::ClaudePlanUnsupported);
+    }
     (!askable).then_some(UsageNoneWhy::ProbeNotEligible)
 }
 
@@ -270,6 +285,7 @@ fn probe_policy_seen(platform: &Platform, home: &Path) -> bool {
 #[derive(Default)]
 pub(crate) struct PolicyCache {
     absent: Mutex<HashMap<CanonicalPath, (FileId, Instant)>>,
+    reading: Mutex<()>,
 }
 
 impl PolicyCache {
@@ -280,23 +296,61 @@ impl PolicyCache {
     }
 
     fn read(&self, row: &AccountRecord, has_policy: impl FnOnce() -> bool) -> bool {
+        self.refresh_view(row, has_policy).unwrap_or(true)
+    }
+
+    /// A view with no kept answer can refresh outside the store. Another view may already be
+    /// doing that work, in which case this one has no answer yet.
+    pub(super) fn refresh_view(
+        &self,
+        row: &AccountRecord,
+        has_policy: impl FnOnce() -> bool,
+    ) -> Option<bool> {
+        if self.kept_absence(row) {
+            return Some(false);
+        }
+        let _reading = match self.reading.try_lock() {
+            Ok(reading) => reading,
+            Err(TryLockError::WouldBlock) => return None,
+            Err(TryLockError::Poisoned(_)) => panic!("Claude policy read poisoned"),
+        };
+        if self.kept_absence(row) {
+            return Some(false);
+        }
+        let before = Instant::now();
+        self.forget(row);
+        let seen = has_policy();
+        if !seen {
+            self.absent
+                .lock()
+                .expect("Claude policy cache poisoned")
+                .insert(row.canonical.clone(), (row.file_id.clone(), before));
+        }
+        Some(seen)
+    }
+
+    /// Read without touching the account folder, profile, registry or policy files.
+    pub(super) fn kept_absence(&self, row: &AccountRecord) -> bool {
         const MAX_AGE: Duration = Duration::from_secs(60);
         let mut absent = self.absent.lock().expect("Claude policy cache poisoned");
         let before = Instant::now();
         absent.retain(|_, (_, seen)| before.duration_since(*seen) < MAX_AGE);
-        if absent
+        absent
             .get(&row.canonical)
             .is_some_and(|(id, _)| *id == row.file_id)
-        {
-            return false;
-        }
-        // Discard an absence for a previous occupant of the same path.
-        absent.remove(&row.canonical);
-        if has_policy() {
-            return true;
-        }
-        absent.insert(row.canonical.clone(), (row.file_id.clone(), before));
-        false
+    }
+
+    /// Only the fresh reader can invalidate an absence that a concurrent view might be storing.
+    /// The caller holds this guard outside the store and never holds the cache map across I/O.
+    pub(super) fn read_road(&self) -> MutexGuard<'_, ()> {
+        self.reading.lock().expect("Claude policy read poisoned")
+    }
+
+    pub(super) fn forget(&self, row: &AccountRecord) {
+        self.absent
+            .lock()
+            .expect("Claude policy cache poisoned")
+            .remove(&row.canonical);
     }
 }
 
@@ -330,7 +384,14 @@ pub(super) fn unavailable(
     cache: &PolicyCache,
     row: &AccountRecord,
 ) -> Option<UsageNoneWhy> {
-    unaskable_cached(platform, cache, row).or_else(|| {
+    unavailable_with(row, unaskable_cached(platform, cache, row))
+}
+
+pub(super) fn unavailable_with(
+    row: &AccountRecord,
+    unaskable: Option<UsageNoneWhy>,
+) -> Option<UsageNoneWhy> {
+    unaskable.or_else(|| {
         let sign_in = &row.account.sign_in;
         (sign_in.state != SignInState::SignedIn || sign_in.method.as_deref() != Some("claude.ai"))
             .then_some(UsageNoneWhy::ProbeNotEligible)

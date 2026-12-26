@@ -11,14 +11,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ade_platform::{FileId, Stage};
+use ade_platform::{FileId, HostOs, Stage, host_os};
 
 use super::{
     Result,
     claude_usage::{self, Answer, Outcome, PROOF_MS, Said},
     gate::{StartOn, of_everyone},
     get,
-    model_catalog::{ClaudeModelPolicy, claude_list},
+    model_catalog::{ClaudeModelPolicy, LimitPolicy, claude_list},
     store_error,
     whole_run::{self, HELD, Input, Look, Run, Turn},
 };
@@ -28,8 +28,8 @@ use crate::{
     supervisor::{Service, now, timestamp},
     wire::{
         accounts::{
-            AccountLimitWindow, AccountSignIn, HomeLocation, LimitSource, LimitVerdict,
-            ReadLimitsResult, SignInSource, SignInState, parse_limit_timestamp,
+            AccountClient, AccountLimitWindow, AccountSignIn, HomeLocation, LimitSource,
+            LimitVerdict, ReadLimitsResult, SignInSource, SignInState, parse_limit_timestamp,
         },
         usage::UsageNoneWhy,
     },
@@ -230,13 +230,23 @@ impl Service {
         start: &StartOn<'_>,
         policy: Option<&ClaudeModelPolicy>,
     ) -> Option<(LimitVerdict, Option<i64>)> {
+        self.undated_verdict_using(store, row, start, policy.into())
+    }
+
+    pub(crate) fn undated_verdict_using(
+        &self,
+        store: &Store,
+        row: &AccountRecord,
+        start: &StartOn<'_>,
+        policy: LimitPolicy<'_>,
+    ) -> Option<(LimitVerdict, Option<i64>)> {
         let windows = (self.accounts.answers).read(row, |named| named.undated.clone())??;
         let (limits, at) = (&self.accounts.limits, now());
         let mut row = row.clone();
         let reading = limits.reading(LimitSource::ClaudeUsageControl, windows, true, at);
         row.account.limits = Some(reading);
         let reading = self
-            .for_start_with_policy(store, &row, start, policy)
+            .for_start_using(store, &row, start, policy)
             .account
             .limits?;
         let verdict = limits.start_verdict(Some(&reading), at);
@@ -317,6 +327,9 @@ impl Service {
         } else {
             self.claude_turn(&before)
         };
+        // The folder turn may have waited for another client. Read its policy here, before
+        // looking at the latest store row or preparing a subprocess.
+        let road = self.road_policy_for_rows([&before]);
         let (row, turn) = {
             let mut store = handle.lock().expect("store poisoned");
             // What came in while another client had the folder.
@@ -324,15 +337,12 @@ impl Service {
             let at = now();
             self.require_account_home(&row)?;
             if row.canonical != before.canonical
+                || row.file_id != before.file_id
                 || !beside && store.has_live_claude_account(id).map_err(store_error)?
             {
                 return Ok((self.limit_result(id, row.account.limits, at), false));
             }
-            let unavailable = claude_usage::unavailable(
-                &self.platform,
-                &self.accounts.limits.claude_policy,
-                &row,
-            );
+            let unavailable = claude_usage::unavailable_with(&row, road.probe_refusal(&row));
             // From our own question on, since the numbers can be older than it.
             let asked = match (&row.limit_failure, &row.account.limits) {
                 (Some((_, asked)), _) => Some(*asked),
@@ -391,10 +401,16 @@ impl Service {
                 } else {
                     Models::NotAsked
                 };
-                if let Asked::Unable(why, _turn) = self.ask_claude(&row, turn, ask, models)? {
-                    self.store_claude_answer(&row, Answer::none(why), None, ask)?;
-                } else {
-                    asked = true;
+                match self.ask_eligible_claude(&row, turn, ask, models)? {
+                    // Eligibility gives no reading and does not count as a failed question.
+                    Asked::Unable(
+                        UsageNoneWhy::ProbeNotEligible | UsageNoneWhy::ClaudePlatformUnsupported,
+                        _,
+                    ) => {}
+                    Asked::Unable(why, _turn) => {
+                        self.store_claude_answer(&row, Answer::none(why), None, ask)?;
+                    }
+                    _ => asked = true,
                 }
             }
         }
@@ -411,11 +427,29 @@ impl Service {
         ask: Ask,
         models: Models,
     ) -> Result<Asked> {
-        let timeout = self.accounts.vendor_timeout;
-        let until = Instant::now() + timeout;
-        if let Some(why) = claude_usage::unaskable(&self.platform, row) {
+        if let Some(why) = self.account_probe_refusal(row) {
             return Ok(Asked::Unable(why, turn));
         }
+        self.ask_eligible_claude(row, turn, ask, models)
+    }
+
+    fn account_probe_refusal(&self, row: &AccountRecord) -> Option<UsageNoneWhy> {
+        if host_os() == HostOs::Windows && row.account.client == AccountClient::ClaudeCode {
+            self.road_policy_for_rows([row]).probe_refusal(row)
+        } else {
+            claude_usage::unaskable(&self.platform, row)
+        }
+    }
+
+    fn ask_eligible_claude(
+        &self,
+        row: &AccountRecord,
+        turn: Turn,
+        ask: Ask,
+        models: Models,
+    ) -> Result<Asked> {
+        let timeout = self.accounts.vendor_timeout;
+        let until = Instant::now() + timeout;
         let question = match claude_usage::prepare(&self.platform, row, timeout) {
             Ok(question) => question,
             // It can go well the next time, so nothing else may run in its place.
@@ -700,7 +734,7 @@ impl Service {
     ) -> Result<Live> {
         let stored = || Live::SignIn(row.account.sign_in.clone());
         // Nobody waits here for a folder that is never asked and whose stored state counts.
-        if start != Start::ByHand && claude_usage::unaskable(&self.platform, row).is_some() {
+        if start != Start::ByHand && self.account_probe_refusal(row).is_some() {
             return Ok(stored());
         }
         // One answer serves every role that goes on: its client can still be held in the folder, and

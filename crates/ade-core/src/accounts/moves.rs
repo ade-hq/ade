@@ -15,6 +15,7 @@ use super::{
     gate::{Gates, StartOn, Unsure},
     get, invalid,
     launch::plain_home,
+    model_catalog::{ClaudeModelPolicy, LimitPolicy},
 };
 use crate::{
     ipc::{error, internal},
@@ -252,12 +253,9 @@ impl Service {
         let id = request.target;
         let start = request.start();
         // The account as this session finds it there: without the windows of other models.
-        let judged = |row: &AccountRecord| {
-            let policy = (!request.asked)
-                .then(|| self.model_policy_for_rows([row]))
-                .flatten();
+        let judged = |row: &AccountRecord, road: &ClaudeModelPolicy| {
             let store = handle.lock().expect("store poisoned");
-            self.target_verdict(&self.for_start_with_policy(&store, row, &start, policy.as_ref()))
+            self.target_verdict(&self.for_start_using(&store, row, &start, LimitPolicy::Road(road)))
         };
         let (row, source, departure) = {
             let store = handle.lock().expect("store poisoned");
@@ -372,7 +370,8 @@ impl Service {
                 Live::Nobody => return Err(skipped(id, MoveSkipReason::SignedOut)),
                 Live::NoAnswer => {
                     let row = get(&handle.lock().expect("store poisoned"), id)?;
-                    let reason = match judged(&row) {
+                    let road = self.road_policy_for_rows([&row]);
+                    let reason = match judged(&row, &road) {
                         LimitVerdict::Full => MoveSkipReason::ReadingFull,
                         _ => MoveSkipReason::ReadingUnknown,
                     };
@@ -400,7 +399,10 @@ impl Service {
             }
         }
         // 3. A reading taken now, fresh for a move (accounts.md 4.2, 4.3).
-        if asks == Asks::All || asks == Asks::SignIn && judged(&row) == LimitVerdict::Unknown {
+        if asks == Asks::All
+            || asks == Asks::SignIn
+                && judged(&row, &self.road_policy_for_rows([&row])) == LimitVerdict::Unknown
+        {
             let _ = self.read_account_limits(id);
         }
         let row = get(&handle.lock().expect("store poisoned"), id)?;
@@ -409,6 +411,7 @@ impl Service {
         if !non_metered(&row) {
             return Err(metered(id, request.confirm_spend));
         }
+        let road = self.road_policy_for_rows([&row]);
         let verdict = if request.billing.is_some()
             && request.client == AccountClient::QwenCode
             && row
@@ -419,7 +422,7 @@ impl Service {
         {
             LimitVerdict::Unknown
         } else {
-            judged(&row)
+            judged(&row, &road)
         };
         match verdict {
             LimitVerdict::Room => {}
@@ -430,10 +433,15 @@ impl Service {
         // The owner's ceiling and the project's share, with one fresh read
         // for an unknown gate, as a start has (accounts.md 4.4).
         if asks == Asks::Nothing {
-            self.plan_start_gates_with_policy(id, request.project, Some(&start), !request.asked)?;
+            self.plan_start_gates_using(
+                id,
+                request.project,
+                Some(&start),
+                LimitPolicy::Road(&road),
+            )?;
         } else {
             let gates = Gates::Strict;
-            self.check_gates_on(id, request.project, Some(&start), gates)?;
+            self.check_gates_on_road(id, request.project, Some(&start), gates, road)?;
         }
         Ok(row)
     }
