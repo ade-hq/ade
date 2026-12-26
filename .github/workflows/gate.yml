@@ -805,21 +805,25 @@ jobs:
         timeout-minutes: 8
         run: cargo test --locked -p ade-platform --no-fail-fast
       - name: Make the folder for the Windows unit test logs
+        id: windows-log-folder
         if: runner.os == 'Windows'
         run: mkdir -p out
+      # Let the comparison judge a unit test cut once both jobs have sent their logs.
       - name: Vitest
-        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.windows-log-folder.outcome == 'success' }}
         timeout-minutes: 5
+        continue-on-error: true
         run: |
           set +e
-          bun run test:ui --bail=0 --reporter=default --reporter=json --outputFile.json=../out/1-ui.json 2>&1 | tee out/1-ui.log
+          bun run test:ui --bail=0 --reporter=default --reporter=json --outputFile.json=../out/1-ui.json 2>&1 | tee -i out/1-ui.log
           echo "${PIPESTATUS[0]}" > out/1-ui.exit
       - name: Rust workspace
-        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.windows-log-folder.outcome == 'success' }}
         timeout-minutes: 52
+        continue-on-error: true
         run: |
           set +e
-          bun run test:rust --no-fail-fast 2>&1 | tee out/2-rust.log
+          bun run test:rust --no-fail-fast 2>&1 | tee -i out/2-rust.log
           echo "${PIPESTATUS[0]}" > out/2-rust.exit
       - name: Upload the workspace Windows unit test logs
         id: windows-logs
@@ -896,7 +900,7 @@ jobs:
     needs: plan
     if: false
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 68
     outputs:
       windows-logs: ${{ steps.windows-logs.outputs.artifact-id }}
     defaults: *native-defaults
@@ -912,20 +916,23 @@ jobs:
       - name: Build web assets
         run: bun run build
       - name: Make the folder for the Windows unit test logs
+        id: windows-log-folder
         run: mkdir -p out
       - name: Rust loopback
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.windows-log-folder.outcome == 'success' }}
         timeout-minutes: 50
+        continue-on-error: true
         run: |
           set +e
-          bun run test:rust:loopback --no-fail-fast 2>&1 | tee out/3-loopback.log
+          bun run test:rust:loopback --no-fail-fast 2>&1 | tee -i out/3-loopback.log
           echo "${PIPESTATUS[0]}" > out/3-loopback.exit
       - name: Rust desktop
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.windows-log-folder.outcome == 'success' }}
         timeout-minutes: 6
+        continue-on-error: true
         run: |
           set +e
-          bun run test:rust:desktop-e2e --no-fail-fast 2>&1 | tee out/4-desktop.log
+          bun run test:rust:desktop-e2e --no-fail-fast 2>&1 | tee -i out/4-desktop.log
           echo "${PIPESTATUS[0]}" > out/4-desktop.exit
       - name: Upload the loopback Windows unit test logs
         id: windows-logs
@@ -941,17 +948,18 @@ jobs:
     name: Windows unit test comparison
     needs: [plan, native, native-windows-loopback]
     if: >-
-      ${{ always() && github.repository == 'ade-hq/ade' &&
+      ${{ always() && github.repository == 'ade-hq/ade' && needs.plan.result == 'success' &&
       (needs.plan.outputs.lane == 'full' || needs.plan.outputs.job == 'windows-unit-tests') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
-      WINDOWS_UNIT_TESTS_REPORT_ONLY: "true"
+      WINDOWS_UNIT_TESTS_REPORT_ONLY: "false"
     steps:
       - *checkout
       - *setup-node
       - name: Download the Windows unit test logs
         if: needs.native.outputs.windows-logs || needs.native-windows-loopback.outputs.windows-logs
+        continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.native.outputs.windows-logs }},${{ needs.native-windows-loopback.outputs.windows-logs }}
