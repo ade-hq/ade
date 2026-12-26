@@ -48,6 +48,8 @@ const labelFont = (option: { font?: string } | undefined) =>
 
 /** Room the popup wants below its button before it opens upward instead. */
 const roomBelow = 200;
+/** The most a menu stands high, in rem, as dropdown.css says. */
+const menuHigh = 22;
 
 export function Dropdown<T extends string>(props: {
   /** The button's id: a `<label for>` with it names the dropdown. */
@@ -146,12 +148,82 @@ export function Dropdown<T extends string>(props: {
   const first = () => step(-1, 1);
   const last = () => step(props.options.length, -1);
 
+  /**
+   * Where the room above the field begins: the top of what it scrolls in, and
+   * under the headings that stand stuck over it there.
+   */
+  const ceiling = (field: DOMRect) => {
+    let edge = 0;
+    for (let node = button?.parentElement; node; node = node.parentElement) {
+      if (!/auto|scroll/.test(getComputedStyle(node).overflowY)) continue;
+      edge = Math.max(0, node.getBoundingClientRect().top);
+      break;
+    }
+    const x = field.left + field.width / 2;
+    for (let y = edge + 1; y < field.top; y += 8) {
+      let node: Element | null | undefined = document
+        .elementsFromPoint(x, y)
+        .find((element) => !root?.contains(element));
+      while (node && !/sticky|fixed/.test(getComputedStyle(node).position))
+        node = node.parentElement;
+      // What stands around the field itself is no heading over it. A heading
+      // still is one when the field has scrolled behind it.
+      if (node && !node.contains(button ?? null)) {
+        const bar = node.getBoundingClientRect();
+        // A heading hangs on what is already over the field: a thing fixed in
+        // the middle of the way is none.
+        if (bar.top <= edge + 1) edge = Math.max(edge, bar.bottom);
+      }
+    }
+    return edge;
+  };
+
+  // The side of a menu with a footer on its field, chosen once at its opening.
+  let footerUp = false;
+  /** Whether it opens upward: it does not fit below, and there is more above. */
+  const fitsAbove = () => {
+    if (props.anchored || !props.footer || !button || !list || !popup)
+      return false;
+    const box = button.getBoundingClientRect();
+    const below = window.innerHeight - box.bottom;
+    // The rows wrap as they will in a menu as wide as its field.
+    popup.style.setProperty("--dropdown-width", `${String(box.width)}px`);
+    const needed = Math.min(
+      // All the rows, with what stands around them.
+      list.scrollHeight + popup.offsetHeight - list.clientHeight,
+      menuHigh *
+        parseFloat(getComputedStyle(document.documentElement).fontSize),
+    );
+    return needed > below - 12 && box.top - ceiling(box) - 8 > below - 12;
+  };
+
+  /** What a list stands high with its frame and the marked row, whole. */
+  const leastHigh = () => {
+    if (!list) return 0;
+    const style = getComputedStyle(list);
+    return [
+      style.paddingTop,
+      style.paddingBottom,
+      style.borderTopWidth,
+      style.borderBottomWidth,
+    ].reduce(
+      (sum, side) => sum + parseFloat(side),
+      rowAt(active())?.offsetHeight ?? 0,
+    );
+  };
+
   const position = () => {
     if (!button) return;
     const box = button.getBoundingClientRect();
     const below = window.innerHeight - box.bottom;
-    const up =
-      !props.anchored && !props.footer && below < roomBelow && box.top > below;
+    const up = props.footer
+      ? footerUp
+      : !props.anchored && below < roomBelow && box.top > below;
+    // Above the field, under the headings, there may be no room left at all.
+    const room =
+      up && props.footer
+        ? Math.max(0, box.top - ceiling(box) - 8)
+        : (up ? box.top : below) - 12;
     setPlace({
       "--dropdown-left": `${String(box.left)}px`,
       "--dropdown-width": `${String(box.width)}px`,
@@ -159,7 +231,10 @@ export function Dropdown<T extends string>(props: {
       "--dropdown-bottom": up
         ? `${String(window.innerHeight - box.top + 4)}px`
         : "auto",
-      "--dropdown-room": `${String((up ? box.top : below) - 12)}px`,
+      "--dropdown-room": `${String(room)}px`,
+      // With less room than one row, a list would show a strip of it.
+      "--dropdown-shown":
+        up && props.footer && room < leastHigh() ? "hidden" : "visible",
     });
   };
 
@@ -187,7 +262,11 @@ export function Dropdown<T extends string>(props: {
     );
     // A list that shows half of its last row or more is left whole.
     if ((rows.at(-1) ?? 0) > box.height) {
-      const end = rows.filter((row) => row < box.height).at(-1);
+      // The first row is never the one cut: a list shows at least one whole.
+      const end = rows
+        .slice(1)
+        .filter((row) => row < box.height)
+        .at(-1);
       if (end !== undefined) list.style.maxBlockSize = `${String(end)}px`;
     }
     list.scrollTop = scrolled;
@@ -271,7 +350,9 @@ export function Dropdown<T extends string>(props: {
   createEffect(open, (shown) => {
     if (!shown || !root || !button || !popup) return;
     // Measure the trigger after opening has reflowed the form.
+    footerUp = fitsAbove();
     if (
+      !footerUp &&
       (props.footer || props.anchored) &&
       window.innerHeight - button.getBoundingClientRect().bottom < roomBelow
     ) {
@@ -279,6 +360,10 @@ export function Dropdown<T extends string>(props: {
     }
     position();
     const revealFrame = requestAnimationFrame(() => {
+      // The footer of a menu that opens upward stays under its field, in view:
+      // by now the popup is drawn there.
+      if (footerUp)
+        popup?.scrollIntoView({ block: "nearest", inline: "nearest" });
       cut();
       reveal(active());
       look();
@@ -396,6 +481,21 @@ export function Dropdown<T extends string>(props: {
       }
       return;
     }
+    // A row nobody sees is not marked or chosen: the keys bring the field and
+    // its list back, and Tab leaves without a choice.
+    if (
+      place()["--dropdown-shown"] === "hidden" &&
+      // A shortcut of the browser or the app is not the list's.
+      !(key.length === 1 && (event.ctrlKey || event.metaKey || event.altKey)) &&
+      /^(Arrow(Up|Down)|Page(Up|Down)|Home|End|Enter|Tab|.)$/.test(key)
+    ) {
+      if (key === "Tab") close(false);
+      else {
+        event.preventDefault();
+        button?.scrollIntoView({ block: "center", inline: "nearest" });
+      }
+      return;
+    }
     switch (key) {
       case "ArrowDown":
         event.preventDefault();
@@ -472,6 +572,7 @@ export function Dropdown<T extends string>(props: {
       ref={(element) => (root = element)}
       data-open={open() ? "" : undefined}
       data-has-footer={props.footer ? "" : undefined}
+      data-up={open() && place()["--dropdown-top"] === "auto" ? "" : undefined}
       // The footer stands under the closed field and leaves it for the open
       // list. A press elsewhere closes the list at its pointer-down, and what
       // it presses must not move before its pointer-up.
