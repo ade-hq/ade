@@ -196,6 +196,7 @@ function AgentRow(props: {
     fields: createUniqueId(),
     client: createUniqueId(),
     account: createUniqueId(),
+    accountHint: createUniqueId(),
     setup: createUniqueId(),
     add: createUniqueId(),
   };
@@ -353,7 +354,7 @@ function AgentRow(props: {
           </Show>
         </Show>
         <Show when={!local()}>
-          <RoleFieldRow>
+          <RoleFieldRow class="wizard-role-fields">
             <div class="single-agent-field">
               <label for={ids.client}>{text.client}</label>
               <Dropdown
@@ -372,6 +373,7 @@ function AgentRow(props: {
                 id={ids.account}
                 fullValueTitle
                 label={text.account}
+                describedBy={own().length === 0 ? ids.accountHint : undefined}
                 value={props.pick.account}
                 options={[
                   { value: "", label: text.launchOrder },
@@ -384,7 +386,7 @@ function AgentRow(props: {
                 onChange={(account) => props.onPick({ account })}
               />
               <Show when={own().length === 0}>
-                <p class="role-hint">
+                <p id={ids.accountHint} class="role-hint">
                   {text.problem.noAccount(
                     strings.accounts.clients[props.pick.client],
                   )}
@@ -417,7 +419,7 @@ function AgentRow(props: {
           </Show>
           <Show when={props.pick.client} keyed>
             {(_client) => (
-              <RoleFieldRow>
+              <RoleFieldRow class="wizard-role-fields">
                 <ModelPicker
                   roleLayout
                   launchOrder={!props.pick.account}

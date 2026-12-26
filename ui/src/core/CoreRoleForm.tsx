@@ -149,6 +149,7 @@ export function CoreRoleForm(props: {
   const clientStaysId = createUniqueId();
   const accountId = createUniqueId();
   const planPickId = createUniqueId();
+  const pausedAccountId = createUniqueId();
   const confirmStopHintId = createUniqueId();
   const warningId = createUniqueId();
   /** ADE-620: the client the person picked. Without a pick a plan gives the client. */
@@ -729,8 +730,8 @@ export function CoreRoleForm(props: {
                     named.clear();
                   }}
                 />
-                <ClientStays id={clientStaysId} line={clientLine()} />
               </div>
+              <ClientStays id={clientStaysId} line={clientLine()} />
               <div class="single-agent-field">
                 <label for={accountId}>{text.account}</label>
                 <Dropdown
@@ -739,11 +740,15 @@ export function CoreRoleForm(props: {
                   fullValueTitle
                   label={text.account}
                   describedBy={
-                    unoffered()?.why
-                      ? goneAccountId
-                      : !unoffered() && planLine()
-                        ? planPickId
-                        : undefined
+                    [
+                      unoffered()?.why ? goneAccountId : undefined,
+                      !unoffered() && planLine() ? planPickId : undefined,
+                      selectedAccount() && shownPaused()
+                        ? pausedAccountId
+                        : undefined,
+                    ]
+                      .filter(Boolean)
+                      .join(" ") || undefined
                   }
                   value={unoffered()?.id ?? selectedAccount()}
                   disabled={busy()}
@@ -770,7 +775,7 @@ export function CoreRoleForm(props: {
                 </Show>
                 {/* The plan's item says it itself. */}
                 <Show when={selectedAccount() && shownPaused()}>
-                  <small class="handover-why">
+                  <small id={pausedAccountId} class="handover-why">
                     {strings.accounts.plan.paused}
                   </small>
                 </Show>

@@ -4912,7 +4912,13 @@ test.describe("the client a person chose", () => {
       else {
         expect(Math.abs(account!.y - client!.y)).toBeLessThan(2);
         expect(line!.y).toBeGreaterThan(account!.y + account!.height);
-        expect(line!.width).toBeGreaterThan(client!.width * 3);
+        expect([
+          Math.round(line!.x),
+          Math.round(line!.x + line!.width),
+        ]).toEqual([
+          Math.round(client!.x),
+          Math.round(account!.x + account!.width),
+        ]);
       }
       // The account that starts is read whole, however narrow its field is.
       await expect(form.account).toHaveText(

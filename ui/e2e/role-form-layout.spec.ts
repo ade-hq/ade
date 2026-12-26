@@ -128,25 +128,13 @@ async function measure(
   expect
     .soft(serverBox.x + serverBox.width, "the switch is at the right edge")
     .toBeCloseTo(Math.max(...all.map((field) => field.x + field.width)), 0);
-  if (width === 390) {
-    for (const [index, current] of all.entries()) {
-      expect.soft(current.x).toBeCloseTo(first.x, 0);
-      expect.soft(current.width).toBeCloseTo(first.width, 0);
-      if (index > 0)
+  for (const row of boxes) {
+    for (const [index, current] of row.entries()) {
+      expect.soft(current.y, "row controls line up").toBeCloseTo(row[0]!.y, 0);
+      if (index > 0) {
         expect
-          .soft(current.y)
-          .toBeGreaterThanOrEqual(all[index - 1]!.y + all[index - 1]!.height);
-    }
-  } else {
-    for (const row of boxes) {
-      for (const [index, current] of row.entries()) {
-        expect
-          .soft(current.y, "row controls line up")
-          .toBeCloseTo(row[0]!.y, 0);
-        if (index > 0)
-          expect
-            .soft(current.x, "the row has no stranded control")
-            .toBeGreaterThan(row[index - 1]!.x);
+          .soft(current.x, "the row has no stranded control")
+          .toBeGreaterThan(row[index - 1]!.x);
       }
     }
   }
@@ -171,16 +159,14 @@ async function measure(
   await expect(
     form.form.getByText(words.modelPicker.offline, { exact: true }),
   ).toBeVisible();
+  await expect(modelField).toHaveAccessibleDescription(
+    new RegExp(words.modelPicker.offline),
+  );
   const after = await Promise.all(rows[1]!.map(box));
   expect.soft(after[0]!.height).toBe(before[0]!.height);
-  if (width !== 390) {
-    expect
-      .soft(
-        after[1]!.y - after[0]!.y,
-        "the model's hint leaves effort in place",
-      )
-      .toBeCloseTo(before[1]!.y - before[0]!.y, 0);
-  }
+  expect
+    .soft(after[1]!.y - after[0]!.y, "the model's hint leaves effort in place")
+    .toBeCloseTo(before[1]!.y - before[0]!.y, 0);
   await expect
     .soft(modelField.locator(".dropdown-value"))
     .toHaveAttribute("title", words.modelPicker.namedDefault(modelLabel));
