@@ -13,20 +13,22 @@ use ade_core::homes::{
     rows::{HomeClass, HomeSpec},
     rulesync::{self, GenerateRequest, Runtime},
 };
-use ade_platform::{PlatformConfig, fake::test_paths};
+use ade_platform::PlatformConfig;
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 #[test]
 fn rulesync_projects_a_rule_skill_server_and_hook_and_detects_a_live_edit() {
     const ACCOUNT: &str = "0193f0e8-1111-7222-8333-444455556666";
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
-    let paths = test_paths(&root, "native-projection").unwrap();
     let platform = ade_platform::native(PlatformConfig {
-        paths_override: Some(Arc::clone(&paths)),
+        root_override: Some(root.clone()),
+        instance_suffix: Some(Uuid::now_v7().simple().to_string()[20..].to_owned()),
         ..PlatformConfig::default()
     })
     .unwrap();
+    let paths = Arc::clone(&platform.paths);
     let fs = StdFs::new(Arc::clone(&paths));
     let checkout = root.join("checkout");
     let input = checkout.join(".rulesync");
