@@ -1084,7 +1084,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         terminal,
         offered,
         set,
-        rolesPending && !!terminal.agent && set !== "agent",
+        rolesPending && !!terminal.agent && set === undefined,
       );
     });
   });

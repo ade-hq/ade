@@ -1,11 +1,13 @@
 // ADE-933: the agents of a project as a tree. The roles a person works with
-// stand at the top, the agents they started lie folded under them, and nobody
-// but the person folds or unfolds. The core is the bridge of `control-core.ts`.
+// stand at the top, the agents they started lie folded under them, all but those
+// that need the person, and nobody but the person folds or unfolds. The core is
+// the bridge of `control-core.ts`.
 import { expect, test, type Page } from "@playwright/test";
 import type { Result } from "../src/ipc/wire";
 import type {
   Common_AdapterRole,
   Common_ControlRole,
+  Common_RoleRecovery,
   Common_TaskDetail,
   Common_Terminal,
 } from "../src/ipc/wire.generated";
@@ -106,6 +108,7 @@ async function open(
   width = 1200,
   tasks: Common_TaskDetail[] = [],
   planPreviews?: Record<string, Result<"account.plan.preview">>,
+  recovery?: Record<string, Common_RoleRecovery>,
 ) {
   await page.setViewportSize({ width, height });
   await page.addInitScript(() =>
@@ -119,6 +122,7 @@ async function open(
     terminals: team.map(({ terminal }) => terminal),
     roles: team.map(({ role }) => role),
     ...(planPreviews ? { planPreviews } : {}),
+    ...(recovery ? { recovery } : {}),
     waiting: {
       ...nothingWaits().waiting,
       terminals: team.map(({ terminal }) => terminal),
@@ -203,7 +207,7 @@ test(
 );
 
 test(
-  "in a folded branch an agent that appears, finishes or fails changes only the numbers",
+  "in a folded branch an agent that appears or finishes changes only the numbers, and one that fails comes into sight",
   { tag: "@webkit" },
   async ({ page }) => {
     const [first, second, third] = [maker(3), maker(4), maker(5)];
@@ -222,10 +226,35 @@ test(
     await publishTerminal(page, ended(first, "exited"));
     await expect(line(page)).toContainText(words.stopped(1));
     await same();
+
     await publishTerminal(page, ended(second, "lost"));
     await expect(line(page)).toContainText(words.attention(1));
-    await same();
+    await expect(row(page, second)).toBeVisible();
+    await drawn(page);
+    const names = (rows: string[]) => rows.map((each) => each.split(" ")[0]);
+    const after = await layout(page);
+    // The PM, the lead and the folded line stand where they stood.
+    expect(after.slice(0, 3)).toEqual(before.slice(0, 3));
+    expect(names(after)).toEqual([
+      ...names(before).slice(0, 3),
+      `roster:${second.terminal.id}`,
+      ...names(before).slice(3),
+    ]);
     await expect(fold(page)).toHaveAttribute("aria-expanded", "false");
+
+    // Nothing folds away by itself: it stays until the person has folded it.
+    await publishTerminal(page, {
+      ...second.terminal,
+      generation: second.terminal.generation + 1,
+    });
+    await expect(line(page)).toContainText(words.working(2));
+    await drawn(page);
+    expect(await layout(page)).toEqual(after);
+    await fold(page).click();
+    await expect(row(page, third)).toBeVisible();
+    await fold(page).click();
+    await expect(row(page, second)).toHaveCount(0);
+    await same();
   },
 );
 
@@ -412,14 +441,15 @@ test(
 );
 
 test(
-  "a press on who needs attention opens the branch and goes to that row",
+  "a press on who needs attention goes to that row and unfolds nothing",
   { tag: "@webkit" },
   async ({ page }) => {
     const lost = maker(5);
+    const works = maker(3);
     await open(page, [
       pm,
       lead,
-      maker(3),
+      works,
       maker(4),
       { ...lost, terminal: ended(lost, "lost") },
     ]);
@@ -427,14 +457,15 @@ test(
     await line(page)
       .getByRole("button", { name: words.attention(1) })
       .click();
-    await expect(fold(page)).toHaveAttribute("aria-expanded", "true");
     await expect(row(page, lost)).toBeFocused();
     await expect(row(page, lost)).toBeInViewport();
+    await expect(fold(page)).toHaveAttribute("aria-expanded", "false");
+    await expect(row(page, works)).toHaveCount(0);
   },
 );
 
 test(
-  "a folded branch says that a launch is not confirmed",
+  "whoever needs the person stays in sight in a folded branch at every width, and nobody else does",
   {
     tag: "@nightly-webkit",
     annotation: {
@@ -443,46 +474,96 @@ test(
     },
   },
   async ({ page }) => {
-    const silent = maker(5);
+    let age = 3;
+    const agent = (
+      title: string,
+      change: (each: Member) => Partial<Common_Terminal> = () => ({}),
+    ): Member => {
+      const made = member(age++, title, "worker", byLead, "running");
+      return { ...made, terminal: { ...made.terminal, ...change(made) } };
+    };
+    const inState =
+      (state: "waiting_approval" | "at_limit") => (each: Member) =>
+        ({ agent: { ...each.terminal.agent!, state } }) as const;
+    const waits = (reason: "question" | "limit_reset") => (each: Member) => ({
+      waits: { id: `wait-${each.terminal.id}`, reason, since: ago(2) },
+    });
+    const signIn = agent("Ждёт входа", (each) => ended(each, "exited"));
+    const silent = agent("Не подтверждён", () => ({
+      generation: unverified.generation,
+    }));
     silent.role.control!.launch = unverified;
-    silent.terminal.generation = unverified.generation;
-    await open(page, [pm, lead, maker(3), silent]);
-    await expect(line(page)).toContainText(words.attention(1));
-    await line(page)
-      .getByRole("button", { name: words.attention(1) })
-      .click();
-    await expect(row(page, silent)).toBeFocused();
+    const needs = [
+      signIn,
+      silent,
+      agent("Просит разрешения", inState("waiting_approval")),
+      agent("У лимита", inState("at_limit")),
+      agent("Задал вопрос", waits("question")),
+      agent("Лимит обновился", waits("limit_reset")),
+      agent("Пропал", (each) => ended(each, "lost")),
+      agent("Не запустился", (each) => {
+        const over = ended(each, "exited");
+        return { ...over, exit: { ...over.exit!, reason: "spawn_failed" } };
+      }),
+      agent("Без хуков", (each) => ({
+        agent: { ...each.terminal.agent!, notes: ["hooks_disabled"] },
+      })),
+    ];
+    const rest = [
+      agent("Работает"),
+      agent("Свободен", (each) => ({
+        agent: {
+          ...each.terminal.agent!,
+          state: "waiting_input",
+          idle_confirmed_at: ago(3),
+        },
+      })),
+      agent("Закончил", (each) => ended(each, "exited")),
+      agent("Не слышит", () => ({ deaf: true })),
+    ];
+    await open(
+      page,
+      // By turns, so no place in the branch decides it.
+      [pm, lead, ...rest.slice(0, 2), ...needs, ...rest.slice(2)],
+      1400,
+      390,
+      [],
+      undefined,
+      {
+        [signIn.role.id]: {
+          on_reboot: true,
+          on_reset: true,
+          on_crash: true,
+          pm_role_id: null,
+          authority: "ade",
+          revision: 1,
+          duty_role_id: null,
+          state: "waiting",
+          cause: "crash",
+          attempts: 1,
+          waiting: "sign_in",
+          next_check_at: null,
+          deadline_at: null,
+          last: null,
+        },
+      },
+    );
+    await expect(line(page)).toContainText(words.attention(needs.length));
+    for (const width of [390, 800, 1440]) {
+      await page.setViewportSize({ width, height: 1400 });
+      await expect(fold(page)).toHaveAttribute("aria-expanded", "false");
+      for (const each of needs)
+        await expect(
+          row(page, each),
+          `${each.role.title} at ${String(width)}`,
+        ).toBeVisible();
+      for (const each of rest)
+        await expect(
+          row(page, each),
+          `${each.role.title} at ${String(width)}`,
+        ).toHaveCount(0);
+    }
     await expect(row(page, silent)).toContainText(ru.control.role.unverified);
-  },
-);
-
-test(
-  "a folded branch says that a start failed",
-  {
-    tag: "@nightly-webkit",
-    annotation: {
-      type: "why-engines",
-      description: "a person reads it: WebKit only in the night run",
-    },
-  },
-  async ({ page }) => {
-    const failed = maker(5);
-    const terminal = ended(failed, "exited");
-    terminal.exit = { ...terminal.exit!, reason: "spawn_failed" };
-    const over = maker(4);
-    await open(page, [
-      pm,
-      lead,
-      maker(3),
-      { ...over, terminal: ended(over, "exited") },
-      { ...failed, terminal },
-    ]);
-    // An agent that ended by itself is only one of the stopped.
-    await expect(line(page)).toContainText(words.stopped(1));
-    await line(page)
-      .getByRole("button", { name: words.attention(1) })
-      .click();
-    await expect(row(page, failed)).toBeFocused();
   },
 );
 
@@ -624,6 +705,9 @@ test(
     const idle: Member = { ...other, terminal: ended(other, "exited") };
     await open(page, [pm, lead, stopped, idle], 900, 1200, [task]);
     await expect(line(page)).toContainText(words.attention(1));
+    // A stop with a reason is in sight before anything is unfolded.
+    await expect(row(page, stopped)).toBeVisible();
+    await expect(row(page, idle)).toHaveCount(0);
     await fold(page).click();
     const shown = row(page, stopped);
     const reason = shown.locator(".roster-task-ended");

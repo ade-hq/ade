@@ -60,11 +60,13 @@ import { DeafMark } from "./DeafMark";
 import { UnreadMail } from "./UnreadMail";
 import { useControlActions } from "./ApprovalRows";
 import { explainsLaunch, HookStatusChip } from "./HookStatusLine";
+import { hookStatus } from "./hook-status";
 import { createAnswerView, ErrorMessage, PressNote, Progress } from "./parts";
 import { moveErrorText } from "./moves";
 import { plainModel, roleModel, rosterModel } from "./roster-model";
 import {
   branchNumbers,
+  inSight,
   openBranches,
   readOpenBranches,
   rosterTree,
@@ -960,10 +962,16 @@ export function CoreRoster(props: {
   const branches = createMemo<ReturnType<typeof openBranches>>((last) =>
     openBranches(tree(), isOpen, props.open ? last : undefined),
   );
-  const rows = press.hold(() => ({ top: tree().top, branches: branches() }));
-  /** Something about an agent waits for somebody, or it is down with its work open. */
-  const needsAttention = ({ terminal, roleId, control: own }: TreeRow) => {
-    if (!terminal) return false;
+  // A client that never reported is told from one that is slow by the time.
+  const now = createMinuteClock(() => props.open);
+  /**
+   * The row says something that the person has to act on. A folded branch counts
+   * exactly these agents and leaves their rows in sight, so a new notice of a
+   * row is added here as well.
+   */
+  const needsPerson = ({ terminal, roleId, key, control: own }: TreeRow) => {
+    // It never started: only a start that was refused asks for anything.
+    if (!terminal) return Boolean(props.controls.startRefusal(key));
     const recovery = control()?.recovery(roleId);
     const task = props.taskOf?.(roleId);
     return (
@@ -974,30 +982,57 @@ export function CoreRoster(props: {
       terminal.agent?.state === "waiting_approval" ||
       terminal.agent?.state === "at_limit" ||
       launchUnconfirmed(terminal, own) ||
+      hookStatus({
+        terminal,
+        now: now(),
+        launchNoticeShown: unverifiedLaunch(own, terminal) !== null,
+      }).place === "problem" ||
       terminal.exit?.reason === "spawn_failed" ||
       Boolean(task?.ended ?? task?.warning)
     );
   };
+  const left = createMemo<ReturnType<typeof inSight>>((last) =>
+    inSight(tree(), isOpen, needsPerson, props.open ? last : undefined),
+  );
+  const rows = press.hold(() => ({
+    top: tree().top,
+    branches: branches(),
+    left: left(),
+  }));
+  /** The branch whole, or folded with whoever needs the person. */
+  const shownIn = (roleId: string): readonly TreeRow[] => {
+    const { branches, left } = rows();
+    const whole = branches.get(roleId);
+    const some = left.get(roleId);
+    // The press that folds or unfolds still holds the list as it was.
+    return isOpen(roleId)
+      ? (whole ?? some ?? [])
+      : (some ?? whole?.filter((row) => !row.gone && needsPerson(row)) ?? []);
+  };
   const [list, setList] = createSignal<HTMLUListElement>();
-  /** Opens the branch and goes to who waits there; the next press, to the next. */
+  /** Goes to who waits in the branch; the next press, to the next. */
   let visited: string | undefined;
   const [goal, setGoal] = createSignal<
     { head: string; terminal: string } | undefined
   >();
   const goToAttention = (roleId: string) => {
-    const waits = (tree().under.get(roleId) ?? []).filter(needsAttention);
+    const waits = (tree().under.get(roleId) ?? []).filter(needsPerson);
     const next =
       waits[waits.findIndex((row) => row.roleId === visited) + 1] ?? waits[0];
     if (!next?.terminal) return;
     visited = next.roleId;
-    if (!isOpen(roleId)) toggle(roleId);
     setGoal({ head: roleId, terminal: next.terminal.id });
   };
   // The press itself still holds the list: the row comes once it has ended.
   createEffect(
     () => {
       const target = goal();
-      return target && rows().branches.has(target.head) ? target : undefined;
+      return target &&
+        shownIn(target.head).some(
+          ({ terminal }) => terminal?.id === target.terminal,
+        )
+        ? target
+        : undefined;
     },
     (target) => {
       if (!target) return;
@@ -1158,9 +1193,9 @@ export function CoreRoster(props: {
   /** The agents a role started, folded until the person opens them. */
   const branchItem = (row: () => TreeRow) => {
     const id = () => row().roleId;
-    const shown = () => rows().branches.get(id()) ?? [];
+    const shown = () => shownIn(id());
     const numbers = createMemo(() =>
-      branchNumbers(tree().under.get(id()) ?? [], needsAttention),
+      branchNumbers(tree().under.get(id()) ?? [], needsPerson),
     );
     const title = () => {
       const { terminal, waiting: waits, control: own } = row();
@@ -1170,6 +1205,7 @@ export function CoreRoster(props: {
       <li class="roster-fold">
         <RowFold
           open={isOpen(id())}
+          keeps={shown().length > 0}
           onToggle={() => toggle(id())}
           of={branch.of(title())}
           facts={
