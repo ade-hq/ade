@@ -22,9 +22,8 @@ use crate::{
     supervisor::{Service, now},
     wire::{
         accounts::{
-            AccountClient, AccountKind, AccountLimitReading, AccountOverage, AccountSignIn,
-            HomeLocation, HomeState, LimitSource, LimitVerdict, MoveSkipReason, SignInState,
-            parse_limit_timestamp,
+            AccountClient, AccountLimitReading, AccountSignIn, HomeLocation, HomeState,
+            LimitSource, LimitVerdict, MoveSkipReason, SignInState, parse_limit_timestamp,
         },
         agents::RolePermission,
         common::ErrorCode,
@@ -149,9 +148,7 @@ fn metered(account: &str, confirm_spend: bool) -> crate::wire::common::Error<Err
 /// The owner's word on the account, and the client's: ADE does not know the cost of one that the
 /// plan may not choose by itself or what is left, whatever kind the account was stored with.
 fn non_metered(row: &AccountRecord) -> bool {
-    row.account.kind == AccountKind::Subscription
-        && row.account.overage == AccountOverage::None
-        && row.account.client.definition().capabilities.plan_may_choose
+    !row.account.is_metered() && row.account.client.definition().capabilities.plan_may_choose
 }
 
 /// The refusal of a move's target that is not a subscription without
@@ -340,6 +337,10 @@ impl Service {
                 Live::SignIn(live)
                     if live.state == SignInState::SignedIn
                         && live.method.as_deref() == Some("claude.ai") => {}
+                // A plan pays, and adehq cannot tell whose.
+                Live::SignIn(live) if live.method.as_deref() == Some("oauth_token") => {
+                    return Err(skipped(id, MoveSkipReason::BillingRouteUnknown));
+                }
                 Live::SignIn(_) => return Err(metered(id, request.confirm_spend)),
                 Live::Nobody => return Err(skipped(id, MoveSkipReason::SignedOut)),
                 Live::NoAnswer => {

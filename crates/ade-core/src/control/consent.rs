@@ -8,7 +8,7 @@ use crate::{
     store::Store,
     supervisor::{Service, now},
     wire::{
-        accounts::AccountKind,
+        accounts::{AccountKind, Payer},
         common::{Error, ErrorCode, Principal},
         control::{ControlOverage, OverageListArgs, OverageResult, OverageSetArgs},
     },
@@ -56,7 +56,7 @@ pub(crate) fn set(
         .account(&args.account_id)
         .map_err(|_| internal())?
         .ok_or_else(|| not_found("account", &args.account_id))?;
-    if account.account.kind != AccountKind::Subscription {
+    if account.account.kind != AccountKind::Subscription || account.account.payer() == Payer::Key {
         return Err(invalid_account("not_a_subscription"));
     }
     let overage = args
@@ -85,9 +85,9 @@ fn invalid_account(reason: &str) -> Error<ErrorCode> {
     )
 }
 
-/// The current account kind and policy decide whether the owner must be asked. ADE does not
-/// know the cost of a client that the plan may not choose by itself or what is left, whatever kind
-/// its account was stored with.
+/// The current account kind, its client's last answer and policy decide whether the owner must be
+/// asked. ADE does not know the cost of a client that the plan may not choose by itself or what is
+/// left, whatever kind its account was stored with.
 pub(crate) fn launch_reasons(
     store: &Store,
     project: &str,
@@ -95,7 +95,10 @@ pub(crate) fn launch_reasons(
 ) -> Result<Vec<crate::wire::control::ControlApprovalReason>, Error<ErrorCode>> {
     use crate::wire::{accounts::AccountOverage, control::ControlApprovalReason};
     let client = account.account.client.definition();
-    if account.account.kind != AccountKind::Subscription || !client.capabilities.plan_may_choose {
+    if account.account.kind != AccountKind::Subscription
+        || account.account.payer() == Payer::Key
+        || !client.capabilities.plan_may_choose
+    {
         return Ok(vec![ControlApprovalReason::ApiAccount]);
     }
     let mut reasons = Vec::new();

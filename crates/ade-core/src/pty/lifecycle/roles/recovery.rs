@@ -199,6 +199,8 @@ struct ExactResume {
     binding: AdapterSession,
     resume_supported: bool,
     account: Option<AccountRecord>,
+    /// Why the account of the session is not used.
+    refusal: Option<&'static str>,
     /// The account is signed out after the one try by time: that sign-in is waited for.
     sign_in_waits: bool,
     /// The newest change of the source account, also of one that is refused.
@@ -983,7 +985,7 @@ impl Manager {
             return replace(if exact.sign_in_waits {
                 wait("sign_in", None, false)
             } else {
-                Attempt::GiveUp("account_policy".into())
+                Attempt::GiveUp(exact.refusal.unwrap_or("account_policy").into())
             });
         };
         // A hold needs no reading, and its end is known. Its lift wakes the wait.
@@ -1966,6 +1968,7 @@ impl Manager {
             resume_supported,
             seen: account.as_ref().map(AccountRecord::changed_at),
             account: account.filter(|_| refusal.is_none()),
+            refusal,
             sign_in_waits,
             source,
             plan,

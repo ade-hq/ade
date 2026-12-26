@@ -17,7 +17,7 @@ use crate::{
         accounts::{
             Account, AccountClient, AccountGateStop, AccountKind, AccountLimitGate,
             AccountLimitReading, AccountLimitWindow, AccountPlanGate, AccountProjectShare,
-            LimitGateState, LimitVerdict, parse_limit_timestamp,
+            LimitGateState, LimitVerdict, Payer, parse_limit_timestamp,
         },
         common::{Error, ErrorCode},
         projects::ProjectOrigin,
@@ -547,7 +547,8 @@ pub(crate) fn is_waived(item: &AccountPlanGate) -> bool {
 /// The gates of a start that somebody asked for. Nobody can ask some accounts for their limits
 /// (`duty::cannot_be_asked`): there the vendor's unknown limit holds no such start, a window known
 /// as used up holds until its reset, and the record is judged as `judged` gives it. A share, a
-/// ceiling and a maximum hold as ever. Any other account is judged by `checks`.
+/// ceiling and a maximum hold as ever. Where a key pays there is no limit to pass, as on an account
+/// stored so. Any other account is judged by `checks`.
 pub(crate) fn asked_checks(
     limits: &super::limits::Policy,
     store: &Store,
@@ -556,6 +557,9 @@ pub(crate) fn asked_checks(
     at: i64,
     fresh_ms: i64,
 ) -> std::result::Result<Vec<Check>, StoreError> {
+    if row.account.payer() == Payer::Key {
+        return Ok(Vec::new());
+    }
     if !duty::cannot_be_asked(row) {
         return checks(store, row, project, at, fresh_ms);
     }

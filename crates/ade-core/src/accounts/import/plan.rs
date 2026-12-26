@@ -24,7 +24,7 @@ use crate::{
             ImportChoices, ImportLanguageStatus, ImportModelOutcome, ImportModelStatus,
             ImportOmission, ImportPinChoice, ImportPinPlan, ImportPinRow, ImportPreview,
             ImportProject, ImportQuota, ImportRoleChoice, ImportRoleLanguage, ImportRoleModel,
-            ImportRoleRow, ImportRuleChoice, ImportedLanguage, ResolvedBy,
+            ImportRoleRow, ImportRuleChoice, ImportedLanguage, Payer, ResolvedBy,
         },
         agents::{AdapterRole, AdapterRoleState, AnswerLanguage, RoleProfile},
         control::{ControlRole, ControlSet},
@@ -802,7 +802,10 @@ impl Pins<'_, '_> {
                 plan.at,
                 snapshot.fresh_ms,
             )?;
-            if account.is_metered() || limits.unavailable.is_some() {
+            if account.is_metered()
+                || account.payer() == Payer::Token
+                || limits.unavailable.is_some()
+            {
                 continue;
             }
             labels.insert(id, &account.label);
