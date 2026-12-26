@@ -627,6 +627,81 @@ fn reason(response: &Value, expected: &str) {
     );
 }
 
+#[test]
+fn hook_status_is_quiet_but_other_refusals_name_the_reason_and_caller() {
+    use crate::wire::common::{AuthScheme, Principal, PrincipalKind};
+
+    let core = Core::start(FakeContainment::Session);
+    let service = core.service();
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let writer = file.reopen().unwrap();
+    let subscriber = crate::log::subscriber(tracing::level_filters::LevelFilter::WARN, move || {
+        writer.try_clone().unwrap()
+    });
+    let person = ipc::owner_principal(AuthScheme::Peer);
+    let role_id = Uuid::now_v7().to_string();
+    let hook = Principal {
+        kind: PrincipalKind::Role,
+        role_id: Some(role_id.clone()),
+        ..person.clone()
+    };
+    tracing::subscriber::with_default(subscriber, || {
+        let (connection, _) = service.hub.attach();
+        for (id, principal, op) in [
+            (1, &hook, "core.status"),
+            (2, &hook, "role.list"),
+            (3, &person, crate::wire::agents::PROMPT_CONTEXT_OP),
+        ] {
+            let frame = json!({"t":"req","id":id,"op":op,"args":{}});
+            let call = service
+                .decode_call(
+                    frame,
+                    ipc::Features {
+                        agents: true,
+                        control: true,
+                        ..ipc::Features::default()
+                    },
+                    false,
+                )
+                .unwrap();
+            service.hub.begin_request(connection, id);
+            service.dispatch(
+                connection,
+                principal,
+                &super::callers::Binding::default(),
+                call,
+            );
+            let output = service.hub.next(connection).unwrap();
+            reason(
+                &serde_json::from_str(output.text().unwrap()).unwrap(),
+                "capability_required",
+            );
+        }
+        service.hub.detach(connection);
+    });
+    let log = fs::read_to_string(file.path()).unwrap();
+    assert!(!log.contains("op=core.status"), "{log}");
+    assert!(!log.contains(&role_id), "{log}");
+    for (op, caller) in [
+        ("role.list", "hook"),
+        (crate::wire::agents::PROMPT_CONTEXT_OP, "person"),
+    ] {
+        let warning = log
+            .lines()
+            .find(|line| line.contains(&format!("op={op}")))
+            .unwrap_or_else(|| panic!("missing warning for {op}: {log}"));
+        assert!(
+            warning.contains("WARN") && warning.contains("code=permission_denied"),
+            "{warning}"
+        );
+        assert!(
+            warning.contains(&format!("caller={caller}"))
+                && warning.contains("reason=capability_required"),
+            "{warning}"
+        );
+    }
+}
+
 fn control_file(launch: &Launch) -> PathBuf {
     launch
         .env
