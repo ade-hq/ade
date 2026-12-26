@@ -122,7 +122,7 @@ const ru: typeof en = {
   dispatchUnread: (name) =>
     `Задача назначена, но агент ${name} сам её не прочитает.`,
   dispatchRestart: (restart) =>
-    `Во вкладке агента нажмите „${restart}“, чтобы он начал задачу.`,
+    `Во вкладке агента нажмите «${restart}», чтобы он начал задачу.`,
   dispatchInspect: "Проверьте вкладку агента перед перезапуском.",
   openAgentTab: "Открыть вкладку агента",
   dispatchExisting: (restart) =>
