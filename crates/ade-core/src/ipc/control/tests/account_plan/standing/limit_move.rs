@@ -1236,10 +1236,11 @@ async fn numbers_without_the_window_of_a_share_are_no_late_answer() {
     let mut role = worker(&core, &mut owner, &pair, "worker").await;
     client.without_numbers.store(true, Ordering::Release);
     pair.second.reading(&core, 20, in_an_hour());
-    let renamed = "UPDATE account_readings
-                   SET reading = json_set(reading, '$.windows[0].name', 'seven_day')
-                   WHERE account_id = ?1";
-    let changed = core.db().execute(renamed, [&pair.second.id]);
+    let weekly = "UPDATE account_readings
+                  SET reading = json_set(reading, '$.windows[0].name', 'seven_day',
+                                         '$.windows[0].window_minutes', 10080)
+                  WHERE account_id = ?1";
+    let changed = core.db().execute(weekly, [&pair.second.id]);
     assert_eq!(changed.unwrap(), 1);
     let terminal = role.terminal["id"].as_str().unwrap().to_owned();
     let first = core.service().pty.park_left_out_of(&terminal);
@@ -1248,13 +1249,12 @@ async fn numbers_without_the_window_of_a_share_are_no_late_answer() {
     let next = core.service().pty.park_left_out_of(&terminal);
     first.open();
     assert!(held, "the choice left no account out");
-    let unknown = (json!(pair.second.id), json!("reading_unknown"));
-    let skipped = left_out(&core, &role).await;
     // Longer than the time of the first repeat, 3 s after the stop.
     let again = next.parks_within(Duration::from_secs(5));
     next.open();
-    assert_eq!(skipped, unknown);
     assert!(!again, "it chose again without a new answer");
+    let unknown = (json!(pair.second.id), json!("reading_unknown"));
+    assert_eq!(left_out(&core, &role).await, unknown);
     stays_where_it_is(&core, &role);
     assert_no_launch(&core);
 }
