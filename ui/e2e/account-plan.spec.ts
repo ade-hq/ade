@@ -38,7 +38,10 @@ function fixtureAccount(label: string, index: number): Common_Account {
 const claude = fixtureAccount("Claude Code 1", 0);
 const active = fixtureAccount("Codex 1", 1);
 const next = fixtureAccount("Codex 2", 2);
-const overflow = fixtureAccount("Codex 3", 3);
+const overflow: Common_Account = {
+  ...fixtureAccount("Codex 3", 3),
+  overage: "none",
+};
 const extra = fixtureAccount("Codex 4", 4);
 
 const plan: Common_AccountPlan = {
