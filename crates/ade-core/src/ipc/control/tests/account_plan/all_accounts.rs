@@ -514,7 +514,7 @@ async fn a_draft_of_all_accounts_is_not_judged_by_the_saved_list() {
 
     // The vendor has room: a fifth is used.
     plan(&core, &project, &[(&only, Some(10))], &[], false);
-    let refused = start_as(&mut owner, &project, "other").await;
+    let refused = start_as(&mut owner, &project, "lead").await;
     let details = &refused["error"]["details"];
     assert_eq!(details["candidates"][0]["account_id"], only.id, "{refused}");
     let reasons = &details["candidates"][0]["reasons"];
@@ -543,7 +543,7 @@ async fn a_draft_of_all_accounts_is_not_judged_by_the_saved_list() {
         .await;
     let args = json!({"project_id":project, "revision":ok(&saved)["revision"], "plan":all});
     ok(&window.req("account.plan.set", args).await);
-    let response = start_as(&mut owner, &project, "other").await;
+    let response = start_as(&mut owner, &project, "lead").await;
     assert_account(ok(&response), &only);
     assert_home(&last_launch(&core), &only);
 }
