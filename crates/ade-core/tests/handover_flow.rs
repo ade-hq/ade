@@ -2648,3 +2648,173 @@ fn a_refused_handover_leaves_nothing_in_the_way_of_the_next_one() {
     let incoming = fixture.launch.recv_timeout(BOUND).unwrap();
     assert_eq!((incoming.client, incoming.generation), ("codex", 2));
 }
+
+mod stop_first {
+    use super::*;
+
+    const WAIT_MS: u32 = 4_000;
+    const STOP_BOUND: Duration = Duration::from_secs(2);
+
+    fn send(fixture: &Fixture, op: &str, op_id: Uuid, args: Value) -> Box<dyn IpcStream> {
+        let mut stream = connect(&fixture.core);
+        fixture.core.write(
+            &mut *stream,
+            &json!({"t":"req", "id":20, "op":op, "op_id":op_id, "args":args}),
+        );
+        stream
+    }
+
+    fn operation(fixture: &mut Fixture, id: Uuid) -> Value {
+        fixture.read("operation.get", json!({"op_id":id}))
+    }
+
+    fn stop_during_wait(handover: bool, same_role: bool) {
+        let mut fixture = Fixture::new();
+        let (source, _launch, session) = outgoing_fixture(&mut fixture);
+        fixture.report(
+            &source["terminal"],
+            "UserPromptSubmit",
+            json!({"session_id":session}),
+        );
+        let stop_target = if same_role {
+            source.clone()
+        } else {
+            let reply = fixture.write(
+                "agent.start",
+                json!({
+                    "project_id":fixture.project, "role":{"key":"peer","title":"Peer"},
+                    "client":"claude_code",
+                    "account_id":source["terminal"]["accounts"][0]["account_id"],
+                    "model":"initial-model"
+                }),
+            );
+            let started = ok(&reply).clone();
+            assert_ne!(started["role"]["id"], source["role"]["id"]);
+            let _peer = fixture.launch.recv_timeout(BOUND).expect("peer launched");
+            started
+        };
+        let project = json!({"project_id":fixture.project});
+        let tabs = fixture.read("terminal.list", project.clone());
+        assert!(
+            ok(&tabs)["terminals"]
+                .as_array()
+                .expect("terminal list")
+                .iter()
+                .any(|tab| tab["id"] == source["terminal"]["id"]
+                    && tab["state"] == "running"
+                    && tab["agent"]["state"] == "running"),
+            "{tabs}"
+        );
+
+        let mut args = json!({
+            "role_id":source["role"]["id"], "expect_generation":1,
+            "session":"new", "wait_ms":WAIT_MS
+        });
+        if handover {
+            args["handover"] = json!({"confirm":true,"note":"skip"});
+        }
+        let relaunch_id = Uuid::now_v7();
+        let mut relaunch = send(&fixture, "agent.relaunch", relaunch_id, args);
+        let deadline = Instant::now() + BOUND;
+        let admitted = loop {
+            let receipt = operation(&mut fixture, relaunch_id);
+            if receipt["ok"] == true {
+                break receipt;
+            }
+            assert!(Instant::now() < deadline, "relaunch admission: {receipt}");
+            thread::sleep(Duration::from_millis(10));
+        };
+        let phase = if handover {
+            "waiting_idle"
+        } else {
+            "relaunching"
+        };
+        assert_eq!(ok(&admitted)["operation"]["state"], "running", "{admitted}");
+        assert_eq!(ok(&admitted)["operation"]["phase"], phase, "{admitted}");
+
+        let stop_id = Uuid::now_v7();
+        let started_at = Instant::now();
+        let mut stop = send(
+            &fixture,
+            "agent.stop",
+            stop_id,
+            json!({"role_id":stop_target["role"]["id"], "expect_generation":1, "grace_ms":0}),
+        );
+        thread::sleep(Duration::from_millis(250));
+        let stop_snapshot = operation(&mut fixture, stop_id);
+        let relaunch_snapshot = operation(&mut fixture, relaunch_id);
+        let sample_ms = started_at.elapsed().as_millis();
+        let stopped = fixture.core.read_with_timeout(&mut *stop, BOUND + BOUND);
+        let elapsed = started_at.elapsed();
+        let at_stop = operation(&mut fixture, relaunch_id);
+        let replaced = fixture
+            .core
+            .read_with_timeout(&mut *relaunch, BOUND + BOUND);
+        let code = replaced["error"]["code"].as_str();
+        let message = replaced["error"]["message"].as_str();
+        let stop_status = if stop_snapshot["ok"] == true {
+            &stop_snapshot["result"]["operation"]["state"]
+        } else {
+            &stop_snapshot["error"]["code"]
+        };
+        eprintln!(
+            "ADE-949 measured handover={handover} same_role={same_role} elapsed_ms={} \
+             sample_ms={sample_ms} stop_status={stop_status} relaunch_state={} relaunch_phase={} \
+             relaunch_at_stop={} stop_ok={} relaunch_code={code:?} relaunch_message={message:?}",
+            elapsed.as_millis(),
+            relaunch_snapshot["result"]["operation"]["state"],
+            relaunch_snapshot["result"]["operation"]["phase"],
+            at_stop["result"]["operation"]["state"],
+            stopped["ok"],
+        );
+
+        assert_eq!(ok(&stopped)["terminal"]["state"], "exited", "{stopped}");
+        assert_eq!(ok(&stopped)["terminal"]["generation"], 1, "{stopped}");
+        assert!(
+            elapsed < STOP_BOUND,
+            "Stop took {elapsed:?} while relaunch waited"
+        );
+        if same_role {
+            assert_eq!(code, Some("interrupted"), "{replaced}");
+        } else {
+            assert_eq!(ok(&at_stop)["operation"]["state"], "running", "{at_stop}");
+            assert_eq!(code, Some("not_idle"), "{replaced}");
+        }
+        let tabs = fixture.read("terminal.list", project);
+        let source_tab = ok(&tabs)["terminals"]
+            .as_array()
+            .expect("terminal list")
+            .iter()
+            .find(|tab| tab["id"] == source["terminal"]["id"])
+            .expect("source tab");
+        assert_eq!(source_tab["generation"], 1, "{source_tab}");
+        assert_eq!(
+            source_tab["state"],
+            if same_role { "exited" } else { "running" }
+        );
+        assert!(
+            fixture.launch.try_recv().is_err(),
+            "an unexpected process started"
+        );
+    }
+
+    #[test]
+    fn stops_the_restarting_role() {
+        stop_during_wait(false, true);
+    }
+
+    #[test]
+    fn stops_another_role_during_restart() {
+        stop_during_wait(false, false);
+    }
+
+    #[test]
+    fn stops_the_replacing_role() {
+        stop_during_wait(true, true);
+    }
+
+    #[test]
+    fn stops_another_role_during_replacement() {
+        stop_during_wait(true, false);
+    }
+}
