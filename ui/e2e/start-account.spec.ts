@@ -5575,7 +5575,11 @@ for (const language of ["ru", "en"] as const)
             '[role="option"][aria-selected="true"]',
           ),
         ).toBe(true);
-        if (width === 800) await endsMidRow(list);
+        // Above its field the whole list stands at this size (ADE-878).
+        if (width === 800) {
+          await expect(list.getByRole("option")).toHaveCount(6);
+          await expect.poll(() => list.evaluate(wholeRows)).toBe(6);
+        }
         await page.keyboard.press("Escape");
         await expect(list).toBeHidden();
         await expect(
@@ -5725,10 +5729,11 @@ test(
 
 /** The first row that stands whole in the list, and where. */
 function firstWhole(box: Element) {
-  const top = box.getBoundingClientRect().top;
-  const row = [...box.querySelectorAll('[role="option"]')].find(
-    (option) => option.getBoundingClientRect().top >= top - 1,
-  )!;
+  const { top, bottom } = box.getBoundingClientRect();
+  const row = [...box.querySelectorAll('[role="option"]')].find((option) => {
+    const place = option.getBoundingClientRect();
+    return place.top >= top - 1 && place.bottom <= bottom + 1;
+  })!;
   return {
     name: row.textContent,
     at: Math.round(row.getBoundingClientRect().top - top),
@@ -5781,3 +5786,84 @@ test(
     expect(await list.evaluate(firstWhole)).toEqual(place);
   },
 );
+
+const modelField = (page: Page) =>
+  page.getByRole("combobox", {
+    name: catalogs.ru.modelPicker.model,
+    exact: true,
+  });
+
+/** Whether the open list stands above its field or under it. */
+async function sideOf(page: Page, list: Locator) {
+  const field = (await modelField(page).boundingBox())!;
+  const rows = (await list.boundingBox())!;
+  if (rows.y + rows.height <= field.y + 0.5) return "above";
+  return rows.y >= field.y + field.height - 0.5 ? "under" : "over the field";
+}
+
+test("A model menu that does not fit under its field opens above it, under the project's heading @webkit", async ({
+  page,
+}) => {
+  const list = await openSmallList(page, "ru", long());
+  await expect.poll(() => sideOf(page, list)).toBe("above");
+  // The heading stuck at the top stays whole.
+  const heading = (await page.locator(".project-head-main").boundingBox())!;
+  expect((await list.boundingBox())!.y).toBeGreaterThanOrEqual(
+    heading.y + heading.height,
+  );
+  await endsMidRow(list);
+  await expect(
+    page.getByRole("button", {
+      name: catalogs.ru.modelPicker.refresh,
+      exact: true,
+    }),
+  ).toBeInViewport({ ratio: 1 });
+});
+
+test("A model menu keeps the side it opened on @webkit", async ({ page }) => {
+  const list = await openSmallList(page, "ru", long());
+  await expect.poll(() => sideOf(page, list)).toBe("above");
+  // The form scrolls until there is more room under the field than over it.
+  await modelField(page).evaluate((field) => {
+    let node = field.parentElement;
+    while (
+      node &&
+      !(
+        /auto|scroll/.test(getComputedStyle(node).overflowY) &&
+        node.scrollHeight > node.clientHeight
+      )
+    )
+      node = node.parentElement;
+    (node ?? document.scrollingElement!).scrollTop += 100;
+  });
+  await framesPassed(page);
+  const field = (await modelField(page).boundingBox())!;
+  const heading = (await page.locator(".project-head-main").boundingBox())!;
+  expect(600 - field.y - field.height).toBeGreaterThan(
+    field.y - heading.y - heading.height,
+  );
+  expect(await sideOf(page, list)).toBe("above");
+  // Nor do new rows and the sentence of a refused refresh turn it over.
+  const rows = long();
+  await answerWith(page, "account.model_options_refresh", {
+    ...rows,
+    models: rows.models.slice(1),
+  });
+  await refused(page, "ru");
+  await framesPassed(page);
+  expect(await sideOf(page, list)).toBe("above");
+});
+
+test("A model menu that fits under its field opens there @webkit", async ({
+  page,
+}) => {
+  const rows = long();
+  const list = await openSmallList(
+    page,
+    "ru",
+    { ...rows, models: rows.models.slice(0, 1) },
+    1440,
+  );
+  await framesPassed(page);
+  expect(await sideOf(page, list)).toBe("under");
+});
