@@ -95,7 +95,7 @@ impl Store {
         read_one(
             &self.connection,
             "SELECT r.legacy_title FROM roles r JOIN terminals t ON t.role_id = r.id
-             WHERE t.id = ?1 AND r.title = ?2 AND r.removed_at IS NULL
+             WHERE t.id = ?1 AND r.title = ?2
                AND r.legacy_title IS NOT NULL",
             params![terminal_id, title],
             |row| Ok(row.get(0)?),

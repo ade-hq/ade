@@ -109,8 +109,14 @@ impl ProcessRoster {
         let mut terminals = Vec::new();
         for generation in store.generations_for_load().ok()? {
             if let Some(tree) = generation.tree
-                && let Some(terminal) = store.terminal(&generation.terminal_id).ok()?
+                && let Some(mut terminal) = store.terminal(&generation.terminal_id).ok()?
             {
+                if let Some(title) = &terminal.title_user
+                    && crate::role_titles::alias(title).is_some()
+                    && let Some(shown) = store.legacy_tab_title(&terminal.id, title).ok().flatten()
+                {
+                    terminal.title_user = Some(shown);
+                }
                 trees.push(tree);
                 terminals.push(terminal);
             }

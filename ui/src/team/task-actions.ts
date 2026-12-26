@@ -11,6 +11,7 @@ import type {
   Common_Terminal,
   Wire,
 } from "../ipc/wire.generated";
+import { shownRoleTitle } from "./role-titles";
 
 export type DispatchPurpose = Args<"task.dispatch">["purpose"];
 export type TaskActionOperation = "task.dispatch" | "merge.approve";
@@ -138,7 +139,7 @@ export function eligibleDispatchRoles(
     return [
       {
         id: role.id,
-        title: role.title,
+        title: shownRoleTitle(role),
         generation: terminal.generation,
         terminalId: terminal.id,
         returning,

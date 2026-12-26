@@ -1456,7 +1456,7 @@ fn copy_language(view: &mut ImportRoleRow, source: &Value, row: &mut AdapterRole
         });
         plan.languages.push(ImportedLanguage {
             role_id: row.id.clone(),
-            title: row.title.clone(),
+            title: row.shown_title().into(),
             answer_language: language,
         });
         (ImportLanguageStatus::Copied, Some(language))

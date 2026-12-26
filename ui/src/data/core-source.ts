@@ -1010,10 +1010,10 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         .filter(
           (role) => role.project_id === projectId && role.removed_at === null,
         )
-        .map(({ id, title, control }) => ({
-          id,
-          title,
-          duty: control?.set === "duty",
+        .map((role) => ({
+          id: role.id,
+          title: shownRoleTitle(role),
+          duty: role.control?.set === "duty",
         })),
     async setRecovery(args) {
       await live().request("role.recovery.set", args, ({ role }) =>

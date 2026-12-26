@@ -9,6 +9,7 @@ import type {
 import { shot } from "./support/core-build";
 import {
   addControlCore,
+  controlRequests,
   roles,
   teamId,
   terminals,
@@ -129,3 +130,47 @@ for (const [language, width, stored, shown] of [
       }
     }
   });
+
+test(
+  "add-role reserves the shown name and accepts the former saved name",
+  {
+    tag: "@chromium",
+  },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.addInitScript(() =>
+      localStorage.setItem("ade.ui.language.v1", "en"),
+    );
+    await addControlCore(page, {
+      available: true,
+      approvals: [],
+      sessions: [],
+      consents: [],
+      roles: [{ ...worker, title: "Разработка", legacy_title: "Development" }],
+      terminals: [{ ...tab, title: "Development", title_user: "Разработка" }],
+      launches: ["started"],
+    });
+    await page.goto(`/?project=${teamId}&tab=agents`);
+    const panel = page.getByRole("tabpanel", { name: "Agents" });
+    await panel.getByRole("button", { name: "Add role", exact: true }).click();
+    const form = panel.getByRole("form", { name: "Add role" });
+    await form.getByRole("radio", { name: "Development", exact: true }).check();
+    const name = form.getByRole("textbox", { name: "Role name" });
+    await expect(name).toHaveValue("Development 2");
+    const start = form.getByRole("button", { name: "Start", exact: true });
+    await name.fill("Development");
+    await start.click();
+    await expect(
+      form.getByText("The team already has a role named Development."),
+    ).toBeVisible();
+    await name.fill("Разработка");
+    await start.click();
+    await expect
+      .poll(
+        async () =>
+          (await controlRequests(page)).find(({ op }) => op === "agent.start")
+            ?.args,
+      )
+      .toMatchObject({ role: { title: "Разработка" } });
+  },
+);

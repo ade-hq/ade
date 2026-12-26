@@ -991,3 +991,26 @@ async fn an_open_wait_takes_the_dispatch_without_an_unread_warning() {
     assert_eq!(answer.messages.len(), 1);
     assert!(answer.messages[0].text.contains(BRIEF));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unread_dispatch_notice_uses_the_migrated_role_title() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut team = Team::start(&core).await;
+    let (account, worker, launch) = team.codex(&core, &launches).await;
+    core.db()
+        .execute(
+            "UPDATE roles SET title = 'Лид', legacy_title = 'Lead 2' WHERE id = ?1",
+            [worker["role"]["id"].as_str().unwrap()],
+        )
+        .unwrap();
+    codex_turn(&core, &account, &worker, &launch, "task_started").await;
+    codex_turn(&core, &account, &worker, &launch, "task_complete").await;
+    let args = team
+        .assignment(&worker, "Dispatch after a Codex turn")
+        .await;
+    let response = dispatch(&mut team.owner, args).await;
+    let unread = &ok(&response)["unread_dispatch"];
+    assert_eq!(unread["role"], worker["role"]["key"], "{response}");
+    assert_eq!(unread["title"], "Lead 2", "{response}");
+}

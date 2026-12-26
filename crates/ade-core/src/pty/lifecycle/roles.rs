@@ -3947,7 +3947,7 @@ fn plan_launch(
         model: role.model.as_deref(),
         effort: role.effort.as_deref(),
         prompt,
-        title: &role.title,
+        title: role.shown_title(),
         forwarder: &forwarder,
         generation_dir: &generation_dir,
     };

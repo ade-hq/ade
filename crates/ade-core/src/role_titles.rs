@@ -14,7 +14,7 @@ pub(crate) fn alias(title: &str) -> Option<&'static str> {
     TITLES.get(title).map(String::as_str)
 }
 
-/// Give each existing default a stable English label in the v39 transaction.
+/// Give each existing default a stable English label in the v40 transaction.
 pub(crate) fn assign_legacy_titles(connection: &Connection) -> rusqlite::Result<()> {
     let mut list = connection.prepare(
         "SELECT id, project_id, title, removed_at IS NOT NULL AS removed

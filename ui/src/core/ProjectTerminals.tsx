@@ -1659,7 +1659,6 @@ export function ProjectTerminals(props: {
       {showRoleEntry && props.roleEntry?.()}
     </div>
   );
-  /** An agent's tab has the name of its role as the lists of agents show it. */
   /** The terminals as tabs; on a role's line they come first (ADE-266). */
   const tabList = () => (
     <div

@@ -14,6 +14,7 @@ import { CoreError } from "../ipc/client";
 import type { Common_AdapterRole } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
 import type { Hold } from "../shell/press";
+import { shownRoleTitle } from "../team/role-titles";
 import { strings } from "../strings";
 import { ClientSetup } from "../wizard/ClientSetup";
 import {
@@ -382,7 +383,9 @@ export function SavedRoleStart(props: {
                 type="button"
                 class="ov-button"
                 disabled={controls.busy()}
-                aria-label={strings.team.roster.live.start(props.role.title)}
+                aria-label={strings.team.roster.live.start(
+                  shownRoleTitle(props.role),
+                )}
                 onClick={() => launch.start()}
               >
                 {strings.team.roster.live.startShort}
@@ -452,7 +455,9 @@ export function SavedRoleStart(props: {
                 (!accountChoice() && launch.naming()) ||
                 unchosen()
               }
-              aria-label={strings.team.roster.live.start(props.role.title)}
+              aria-label={strings.team.roster.live.start(
+                shownRoleTitle(props.role),
+              )}
               aria-describedby={
                 [
                   legacyWords() ? accountHintId : undefined,
