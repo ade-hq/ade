@@ -6,7 +6,10 @@ use std::{
     fs::File,
     io::Read,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -233,8 +236,9 @@ pub(super) fn eligibility_from_policy(
     managed: Option<bool>,
 ) -> Option<UsageNoneWhy> {
     platform_refusal(row).or_else(|| {
-        let askable = row.account.kind == AccountKind::Subscription && managed == Some(false);
-        policy_refusal(row, askable)
+        policy_refusal(row, || {
+            row.account.kind == AccountKind::Subscription && managed == Some(false)
+        })
     })
 }
 
@@ -243,8 +247,9 @@ pub(super) fn view_refusal(
     managed: impl FnOnce() -> Option<bool>,
 ) -> Option<UsageNoneWhy> {
     platform_refusal(row).or_else(|| {
-        let askable = row.account.kind == AccountKind::Subscription && managed() != Some(true);
-        policy_refusal(row, askable)
+        policy_refusal(row, || {
+            row.account.kind == AccountKind::Subscription && managed() != Some(true)
+        })
     })
 }
 
@@ -272,18 +277,19 @@ fn policy_unaskable_with(
     row: &AccountRecord,
     has_policy: impl FnOnce() -> bool,
 ) -> Option<UsageNoneWhy> {
-    let askable = row.account.kind == AccountKind::Subscription
-        && home_state(row.canonical.as_path()) == HomeState::Ok
-        // Safe mode and disableAllHooks can leave managed hooks active.
-        && !has_policy();
-    policy_refusal(row, askable)
+    policy_refusal(row, || {
+        row.account.kind == AccountKind::Subscription
+            && home_state(row.canonical.as_path()) == HomeState::Ok
+            // Safe mode and disableAllHooks can leave managed hooks active.
+            && !has_policy()
+    })
 }
 
-fn policy_refusal(row: &AccountRecord, askable: bool) -> Option<UsageNoneWhy> {
+fn policy_refusal(row: &AccountRecord, askable: impl FnOnce() -> bool) -> Option<UsageNoneWhy> {
     if let Some((UsageNoneWhy::ClaudePlanUnsupported, _)) = row.limit_failure {
         return Some(UsageNoneWhy::ClaudePlanUnsupported);
     }
-    (!askable).then_some(UsageNoneWhy::ProbeNotEligible)
+    (!askable()).then_some(UsageNoneWhy::ProbeNotEligible)
 }
 
 fn probe_policy_seen(platform: &Platform, home: &Path) -> bool {
@@ -299,19 +305,53 @@ fn probe_policy_seen(platform: &Platform, home: &Path) -> bool {
 pub(crate) struct PolicyCache {
     absent: Mutex<HashMap<CanonicalPath, (FileId, Instant)>>,
     views: Mutex<HashMap<CanonicalPath, PolicyView>>,
+    next_read: AtomicU64,
 }
 
 #[derive(Default)]
 struct PolicyView {
     shown: Option<(FileId, bool)>,
     reading: bool,
-    invalidated: bool,
+    updated_from: u64,
 }
 
 impl PolicyView {
     fn shown(&self, row: &AccountRecord) -> Option<bool> {
         let (id, seen) = self.shown.as_ref()?;
         (*id == row.file_id).then_some(*seen)
+    }
+}
+
+struct RefreshingView<'a> {
+    cache: &'a PolicyCache,
+    home: &'a CanonicalPath,
+    started: u64,
+    finished: bool,
+}
+
+impl Drop for RefreshingView<'_> {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        let mut views = self
+            .cache
+            .views
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let view = views.get_mut(self.home).expect("policy view missing");
+        view.reading = false;
+        if self.started > view.updated_from {
+            view.updated_from = self.started;
+            if view.shown.as_ref().is_some_and(|(_, seen)| !*seen) {
+                view.shown = None;
+            }
+            self.cache
+                .absent
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(self.home);
+        }
     }
 }
 
@@ -328,7 +368,7 @@ impl PolicyCache {
         row: &AccountRecord,
         has_policy: impl FnOnce() -> bool,
     ) -> Option<bool> {
-        {
+        let mut refresh = {
             let mut views = self.views.lock().expect("Claude policy views poisoned");
             if self.kept_absence(row) {
                 return Some(false);
@@ -338,16 +378,23 @@ impl PolicyCache {
                 return view.shown(row);
             }
             view.reading = true;
-            view.invalidated = false;
-        }
+            RefreshingView {
+                cache: self,
+                home: &row.canonical,
+                started: self.begin_read(),
+                finished: false,
+            }
+        };
         let before = Instant::now();
         let seen = has_policy();
         let mut views = self.views.lock().expect("Claude policy views poisoned");
         let view = views.get_mut(&row.canonical).expect("policy view missing");
         view.reading = false;
-        if view.invalidated {
+        refresh.finished = true;
+        if refresh.started < view.updated_from {
             return view.shown(row);
         }
+        view.updated_from = refresh.started;
         view.shown = Some((row.file_id.clone(), seen));
         let mut absent = self.absent.lock().expect("Claude policy cache poisoned");
         if seen {
@@ -377,16 +424,28 @@ impl PolicyCache {
             .is_some_and(|(id, _)| *id == row.file_id)
     }
 
-    /// A fresh observation wins over any view already reading without holding up another read.
-    pub(super) fn invalidate(&self, row: &AccountRecord, shown: Option<bool>) {
+    /// Order the results by when each read began, including a road's shared machine read.
+    pub(super) fn begin_read(&self) -> u64 {
+        self.next_read.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// A road updates the display without starting the view's absence lifetime.
+    pub(super) fn record_road(&self, row: &AccountRecord, started: u64, shown: Option<bool>) {
         let mut views = self.views.lock().expect("Claude policy views poisoned");
         let view = views.entry(row.canonical.clone()).or_default();
+        if started < view.updated_from {
+            return;
+        }
+        view.updated_from = started;
         view.shown = shown.map(|seen| (row.file_id.clone(), seen));
-        view.invalidated = view.reading;
-        self.absent
-            .lock()
-            .expect("Claude policy cache poisoned")
-            .remove(&row.canonical);
+        let mut absent = self.absent.lock().expect("Claude policy cache poisoned");
+        if shown != Some(false)
+            || absent
+                .get(&row.canonical)
+                .is_some_and(|(id, _)| *id != row.file_id)
+        {
+            absent.remove(&row.canonical);
+        }
     }
 }
 

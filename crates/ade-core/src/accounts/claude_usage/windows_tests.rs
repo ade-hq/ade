@@ -321,10 +321,7 @@ fn windows_usage_uses_the_ade_profile_for_the_clients_default_home() {
 
 #[test]
 fn windows_policy_read_clears_kept_absence_without_throttling_a_manual_start() {
-    use std::sync::{
-        atomic::{AtomicUsize, Ordering},
-        mpsc,
-    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use crate::{
         accounts::gate::Gates,
@@ -387,36 +384,12 @@ fn windows_policy_read_clears_kept_absence_without_throttling_a_manual_start() {
 
     let cache = &service.accounts.limits.claude_policy;
     let since = Instant::now();
-    let reads = AtomicUsize::new(0);
-    let (started, at_read) = mpsc::channel();
-    let (finish, continue_read) = mpsc::channel();
-    std::thread::scope(|workers| {
-        let (row, reads) = (&row, &reads);
-        let service = &service;
-        let first = workers.spawn(move || {
-            cache.refresh_view(row, || {
-                reads.fetch_add(1, Ordering::SeqCst);
-                started.send(()).unwrap();
-                continue_read.recv_timeout(WAIT).unwrap();
-                probe_policy_seen(&service.platform, row.canonical.as_path())
-            })
-        });
-        at_read.recv_timeout(WAIT).unwrap();
-        assert_eq!(
-            cache.refresh_view(row, || {
-                reads.fetch_add(1, Ordering::SeqCst);
-                false
-            }),
-            None
-        );
-        assert_eq!(
-            view_refusal(row, || cache.shown(row)),
-            platform_refusal(row)
-        );
-        finish.send(()).unwrap();
-        assert_eq!(first.join().unwrap(), Some(false));
-    });
-    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        cache.refresh_view(&row, || {
+            probe_policy_seen(&service.platform, row.canonical.as_path())
+        }),
+        Some(false)
+    );
     assert!(cache.kept_absence(&row));
 
     let policy = row.canonical.as_path().join("remote-settings.json");
@@ -452,6 +425,8 @@ fn windows_policy_read_clears_kept_absence_without_throttling_a_manual_start() {
     service
         .check_gates_on(ACCOUNT, Some(project), None, Gates::Asked)
         .unwrap();
+    assert_eq!(cache.shown(&row), Some(false));
+    assert!(!cache.kept_absence(&row));
     assert_eq!(
         questions.load(Ordering::SeqCst),
         usize::from(WINDOWS_PROBE_ENABLED)
@@ -460,66 +435,207 @@ fn windows_policy_read_clears_kept_absence_without_throttling_a_manual_start() {
 }
 
 #[test]
-fn windows_views_keep_the_last_answer_while_their_policy_refreshes() {
+fn views_keep_the_last_answer_while_their_policy_refreshes() {
     use std::sync::mpsc;
+
+    let (_fixture, account) = row();
+    let (_other_fixture, other) = row();
+    let (account, other) = (&account, &other);
+    for previous in [None, Some(false)] {
+        let cache = &PolicyCache::default();
+        if previous.is_some() {
+            assert_eq!(cache.refresh_view(account, || false), previous);
+            cache.absent.lock().unwrap().clear();
+        }
+        let (started, at_read) = mpsc::channel();
+        let (finish, continue_read) = mpsc::channel();
+        std::thread::scope(move |workers| {
+            let first = workers.spawn(move || {
+                cache.refresh_view(account, || {
+                    started.send(()).unwrap();
+                    continue_read.recv_timeout(WAIT).unwrap();
+                    false
+                })
+            });
+            at_read.recv_timeout(WAIT).unwrap();
+            assert_eq!(cache.shown(account), previous);
+            assert_eq!(
+                view_refusal(account, || cache.shown(account)),
+                platform_refusal(account)
+            );
+            assert_eq!(
+                cache.refresh_view(account, || panic!("a second view read its policy")),
+                previous
+            );
+            assert_eq!(cache.refresh_view(other, || false), Some(false));
+
+            cache.record_road(account, cache.begin_read(), Some(true));
+            assert_eq!(cache.shown(account), Some(true));
+            assert_eq!(
+                view_refusal(account, || cache.shown(account)),
+                platform_refusal(account).or(Some(UsageNoneWhy::ProbeNotEligible))
+            );
+            assert_eq!(
+                cache.refresh_view(account, || panic!("a second view read its policy")),
+                Some(true)
+            );
+            finish.send(()).unwrap();
+            assert_eq!(first.join().unwrap(), Some(true));
+        });
+        assert!(!cache.kept_absence(account));
+    }
+}
+
+#[test]
+fn a_policy_view_reads_again_after_its_reader_panics() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let (_fixture, row) = row();
+    let cache = PolicyCache::default();
+    assert_eq!(cache.refresh_view(&row, || false), Some(false));
+    cache.absent.lock().unwrap().clear();
+    let failed = catch_unwind(AssertUnwindSafe(|| {
+        cache.refresh_view(&row, || panic!("policy read panicked"));
+    }));
+    assert!(failed.is_err());
+    assert!(!cache.kept_absence(&row));
+    let shown_after_panic = cache.shown(&row);
+    assert_eq!(cache.refresh_view(&row, || true), Some(true));
+    assert_eq!(shown_after_panic, None);
+}
+
+#[test]
+fn an_older_road_cannot_replace_a_policy_view() {
+    let (_fixture, row) = row();
+    let cache = PolicyCache::default();
+    let road = cache.begin_read();
+    assert_eq!(cache.refresh_view(&row, || false), Some(false));
+    cache.record_road(&row, road, Some(true));
+    assert_eq!(cache.shown(&row), Some(false));
+    assert!(cache.kept_absence(&row));
+}
+
+#[test]
+fn a_road_that_sees_policy_removed_wins_over_an_older_view() {
+    use std::sync::mpsc;
+
+    let (_fixture, row) = row();
+    let cache = &PolicyCache::default();
+    assert_eq!(cache.refresh_view(&row, || true), Some(true));
+    let (started, at_read) = mpsc::channel();
+    let (finish, continue_read) = mpsc::channel();
+    let row = &row;
+    std::thread::scope(move |workers| {
+        let first = workers.spawn(move || {
+            cache.refresh_view(row, || {
+                started.send(()).unwrap();
+                continue_read.recv_timeout(WAIT).unwrap();
+                true
+            })
+        });
+        at_read.recv_timeout(WAIT).unwrap();
+        cache.record_road(row, cache.begin_read(), Some(false));
+        assert_eq!(cache.shown(row), Some(false));
+        finish.send(()).unwrap();
+        assert_eq!(first.join().unwrap(), Some(false));
+        assert!(!cache.kept_absence(row));
+    });
+}
+
+#[test]
+fn a_refused_claude_plan_does_not_read_policy() {
+    let (_fixture, mut row) = row();
+    row.limit_failure = Some((UsageNoneWhy::ClaudePlanUnsupported, now()));
+    assert_eq!(
+        policy_unaskable_with(&row, || panic!("a refused plan read policy")),
+        Some(UsageNoneWhy::ClaudePlanUnsupported)
+    );
+}
+
+#[test]
+fn windows_terminal_models_never_read_policy_with_the_store_locked() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    use crate::{
+        accounts::gate::{StartOn, Unsure},
+        store::Store,
+        usage::fixture::{reading, window},
+        wire::accounts::LimitVerdict,
+    };
 
     if host_os() != HostOs::Windows {
         return;
     }
-    let (fixture, account) = row();
-    let (_other_fixture, other) = row();
+
+    struct WatchPolicyRead {
+        inner: Arc<dyn Shells>,
+        store: Arc<Mutex<Store>>,
+    }
+
+    impl Shells for WatchPolicyRead {
+        fn default_shell(&self) -> Result<ShellInfo, PlatformError> {
+            self.inner.default_shell()
+        }
+
+        fn available(&self) -> Result<Vec<ShellInfo>, PlatformError> {
+            self.inner.available()
+        }
+
+        fn base_environment(&self, refresh: bool) -> Result<BaseEnvironment, PlatformError> {
+            self.inner.base_environment(refresh)
+        }
+
+        fn resolve_program(
+            &self,
+            name: &OsStr,
+            env: &Environment,
+        ) -> Result<PathBuf, PlatformError> {
+            self.inner.resolve_program(name, env)
+        }
+
+        fn claude_registry_policy_seen(&self) -> bool {
+            let _store = self
+                .store
+                .try_lock()
+                .expect("policy reader entered a locked store");
+            false
+        }
+    }
+
+    let fixture = Fixture::new();
+    let at = now();
+    let mut account = AccountSpec::new(ACCOUNT, AccountClient::ClaudeCode, at);
+    let mut week = window("seven_day_scoped.1", Some(20.0), Some(at + 60_000));
+    week.model = Some("Fable".into());
+    account.reading = Some(reading(
+        LimitSource::ClaudeStatusline,
+        at,
+        LimitVerdict::Room,
+        vec![week],
+    ));
+    fixture.account(account);
+    let store = fixture.service.store_handle().unwrap();
     let root = tempfile::tempdir().unwrap();
     let (mut platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
-    let program = root.path().join("claude.exe");
-    install_shells(&mut platform, program);
-    let service = probe_service(&fixture, platform, root.path());
-    let cache = &service.accounts.limits.claude_policy;
-    assert_eq!(cache.refresh_view(&account, || false), Some(false));
-    cache
-        .absent
-        .lock()
-        .unwrap()
-        .get_mut(&account.canonical)
-        .unwrap()
-        .1 = Instant::now() - Duration::from_secs(65);
-
-    let (started, at_read) = mpsc::channel();
-    let (finish, continue_read) = mpsc::channel();
-    std::thread::scope(|workers| {
-        let account = &account;
-        let first = workers.spawn(move || {
-            cache.refresh_view(account, || {
-                started.send(()).unwrap();
-                continue_read.recv_timeout(WAIT).unwrap();
-                false
-            })
-        });
-        at_read.recv_timeout(WAIT).unwrap();
-        assert_eq!(cache.shown(account), Some(false));
-        assert_eq!(
-            view_refusal(account, || cache.shown(account)),
-            platform_refusal(account)
-        );
-        assert_eq!(
-            cache.refresh_view(account, || panic!("a second view read its policy")),
-            Some(false)
-        );
-        assert_eq!(cache.refresh_view(&other, || false), Some(false));
-
-        let policy = account.canonical.as_path().join("remote-settings.json");
-        fs::write(policy, "{}").unwrap();
-        service.road_policy_for_rows([account]);
-        assert_eq!(cache.shown(account), Some(true));
-        assert_eq!(
-            view_refusal(account, || cache.shown(account)),
-            platform_refusal(account).or(Some(UsageNoneWhy::ProbeNotEligible))
-        );
-        assert_eq!(
-            cache.refresh_view(account, || panic!("a second view read its policy")),
-            Some(true)
-        );
-        finish.send(()).unwrap();
-        assert_eq!(first.join().unwrap(), Some(true));
+    platform.shells = Arc::new(WatchPolicyRead {
+        inner: platform.shells,
+        store: store.clone(),
     });
-    assert!(!cache.kept_absence(&account));
+    let service = probe_service(&fixture, platform, root.path());
+    let store = store.lock().unwrap();
+    let start = StartOn::of_project(None, Unsure::Passes);
+    let running = catch_unwind(AssertUnwindSafe(|| {
+        service.agent_limit_models(&store, ACCOUNT, &start, Some("fable"))
+    }));
+    let session = catch_unwind(AssertUnwindSafe(|| {
+        service.session_limit_models(&store, ACCOUNT, "fable")
+    }));
+    assert!(
+        running.is_ok() && session.is_ok(),
+        "policy reader entered a locked store: agent={}, session={}",
+        running.is_err(),
+        session.is_err()
+    );
+    assert_eq!(running.unwrap().unwrap(), ["Fable"]);
+    assert_eq!(session.unwrap().unwrap(), ["Fable"]);
 }

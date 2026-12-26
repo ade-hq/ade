@@ -171,6 +171,18 @@ impl Lists {
             .filter(|kept| kept.home == row.file_id && kept.path == row.canonical.as_path())
     }
 
+    pub(super) fn in_memory_names(&self, row: &AccountRecord) -> Vec<AccountModelOption> {
+        // The store can be locked here, so a concurrent list file read cannot hold the view.
+        let Ok(read) = self.read.try_lock() else {
+            return Vec::new();
+        };
+        read.get(&row.account.id)
+            .and_then(Option::as_ref)
+            .filter(|kept| kept.home == row.file_id && kept.path == row.canonical.as_path())
+            .map(|kept| kept.models.clone())
+            .unwrap_or_default()
+    }
+
     /// Replaces the list of the account. A copy that cannot be written still serves this run.
     pub(in crate::accounts) fn keep(
         &self,

@@ -1084,6 +1084,7 @@ impl Service {
         }
         let cache = &self.accounts.limits.claude_policy;
         let windows = host_os() == HostOs::Windows;
+        let started = windows.then(|| cache.begin_read());
         let base = self.platform.shells.base_environment(false).ok();
         let env = base.as_ref().map(|base| &base.env);
         let machine_managed = windows && claude_usage::windows_machine_managed(&self.platform, env);
@@ -1094,8 +1095,8 @@ impl Service {
         for row in rows {
             let home = row.canonical.as_path();
             if self.check_account_home(row).is_err() {
-                if windows {
-                    cache.invalidate(row, None);
+                if let Some(started) = started {
+                    cache.record_road(row, started, None);
                 }
                 continue;
             }
@@ -1108,8 +1109,8 @@ impl Service {
                     } else {
                         claude_usage::managed(home, &self.platform, env)
                     };
-                    if windows && managed {
-                        cache.invalidate(row, Some(true));
+                    if let Some(started) = started {
+                        cache.record_road(row, started, Some(managed));
                     }
                     (row.file_id.clone(), managed)
                 });
@@ -1166,24 +1167,7 @@ impl Service {
         if row.account.client != AccountClient::ClaudeCode {
             return gate::Model::new(None, &[]);
         }
-        let may_use_list = match policy {
-            LimitPolicy::Road(policy) => {
-                policy.managed(row) == Some(false)
-                    && !policy.unaskable(row)
-                    && !claude_usage::probe_failure(row)
-            }
-            LimitPolicy::View if host_os() == HostOs::Windows => {
-                self.accounts.limits.claude_policy.kept_absence(row)
-                    && claude_usage::eligibility_from_policy(row, Some(false)).is_none()
-                    && !claude_usage::probe_failure(row)
-            }
-            LimitPolicy::View => !self.claude_models_unavailable(row),
-        };
-        let listed = if may_use_list {
-            self.kept_claude_names(row)
-        } else {
-            Vec::new()
-        };
+        let listed = self.limit_model_names(row, policy);
         let default;
         let named = match start.model.filter(|model| *model != "default") {
             Some(model) => Some(model),
@@ -1201,13 +1185,13 @@ impl Service {
                 } else {
                     let folder = start_folder(store, start);
                     self.claude_default_in(row, folder.as_deref(), launch.as_deref(), || {
-                        may_use_list
+                        listed.is_some()
                     })
                 };
                 default.as_deref()
             }
         };
-        gate::Model::new(named, &listed)
+        gate::Model::new(named, listed.as_deref().unwrap_or_default())
     }
 
     /// The model of an agent at work: the one that its session told last, or that of its launch
@@ -1221,7 +1205,10 @@ impl Service {
     ) -> gate::Model {
         let told = told
             .filter(|_| row.account.client == AccountClient::ClaudeCode)
-            .map(|model| gate::Model::new(Some(model), &self.claude_names(row)));
+            .map(|model| {
+                let listed = self.limit_model_names(row, LimitPolicy::View);
+                gate::Model::new(Some(model), listed.as_deref().unwrap_or_default())
+            });
         told.filter(|model| model.placed(row.account.limits.as_ref()))
             .unwrap_or_else(|| self.start_model(store, row, launch, LimitPolicy::View))
     }
@@ -1255,7 +1242,8 @@ impl Service {
         let Some(row) = self.with_model_windows(store, account)? else {
             return Ok(Vec::new());
         };
-        let model = gate::Model::new(Some(model), &self.claude_names(&row));
+        let listed = self.limit_model_names(&row, LimitPolicy::View);
+        let model = gate::Model::new(Some(model), listed.as_deref().unwrap_or_default());
         Ok(model
             .limit_models(row.account.limits.as_ref())
             .into_iter()
@@ -1289,6 +1277,31 @@ impl Service {
 
     fn claude_models_unavailable(&self, row: &AccountRecord) -> bool {
         claude_usage::not_asked(&self.platform, &self.accounts.limits.claude_policy, row)
+    }
+
+    fn limit_model_names(
+        &self,
+        row: &AccountRecord,
+        policy: LimitPolicy<'_>,
+    ) -> Option<Vec<AccountModelOption>> {
+        if row.account.client != AccountClient::ClaudeCode {
+            return None;
+        }
+        match policy {
+            LimitPolicy::Road(policy) => (policy.managed(row) == Some(false)
+                && !policy.unaskable(row)
+                && !claude_usage::probe_failure(row))
+            .then(|| self.kept_claude_names(row)),
+            LimitPolicy::View if host_os() == HostOs::Windows => {
+                (self.accounts.limits.claude_policy.kept_absence(row)
+                    && claude_usage::eligibility_from_policy(row, Some(false)).is_none()
+                    && !claude_usage::probe_failure(row))
+                .then(|| self.accounts.model_catalogs.lists.in_memory_names(row))
+            }
+            LimitPolicy::View => {
+                (!self.claude_models_unavailable(row)).then(|| self.kept_claude_names(row))
+            }
+        }
     }
 
     fn kept_claude_names(&self, row: &AccountRecord) -> Vec<AccountModelOption> {
