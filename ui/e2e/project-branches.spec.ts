@@ -40,6 +40,24 @@ const reviewSizes = [
   [1440, 900],
 ] as const;
 
+async function expectThreeWholeOptions(list: Locator) {
+  await expect
+    .poll(() =>
+      list.evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        const top = Math.max(box.top, 0);
+        const bottom = Math.min(box.bottom, window.innerHeight);
+        return [...element.querySelectorAll('[role="option"]')].filter(
+          (row) => {
+            const bounds = row.getBoundingClientRect();
+            return bounds.top >= top - 1 && bounds.bottom <= bottom + 1;
+          },
+        ).length;
+      }),
+    )
+    .toBeGreaterThanOrEqual(3);
+}
+
 test(
   "branch picker keeps the target through a refused fetch and saves the chosen remote",
   {
@@ -160,6 +178,7 @@ test(
       await expect(
         list.getByRole("option", { name: new RegExp(long) }),
       ).toBeInViewport({ ratio: 0.99 });
+      await expectThreeWholeOptions(list);
       await frame(`branches-open-${String(width)}x${String(height)}`);
 
       await list.hover();
@@ -175,9 +194,6 @@ test(
         await expect(refused).toHaveAttribute("data-active", "");
       }
     }
-    await page.setViewportSize({ width: 800, height: 600 });
-    await expect(picker).toBeInViewport();
-    await expect(search).toBeInViewport();
     await openAt(800, 600);
     await picker.press("End");
     await expect(refused).toBeInViewport();
@@ -261,7 +277,7 @@ test(
   },
 );
 
-async function openTarget(
+async function targetField(
   page: Page,
   reading: Result<"project.branches">,
   target = policy.target,
@@ -276,10 +292,94 @@ async function openTarget(
     branchPicker: { reading, policy: { ...policy, target } },
   });
   await page.goto(`/?project=${teamId}&tab=settings`);
-  const picker = page.getByRole("combobox", { name: "Целевая ветка" });
+  return page.getByRole("combobox", { name: "Целевая ветка" });
+}
+
+async function openTarget(
+  page: Page,
+  reading: Result<"project.branches">,
+  target = policy.target,
+) {
+  const picker = await targetField(page, reading, target);
   await picker.click();
   return picker;
 }
+
+test(
+  "the desktop branch menu uses the space above without scrolling the form",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const picker = await targetField(page, {
+      revision: 1,
+      cut: false,
+      branches: Array.from({ length: 12 }, (_, index) =>
+        branch(index === 0 ? "main" : `topic-${String(index)}`, "origin"),
+      ),
+      remotes: [],
+    });
+    const policyBody = page.locator(".project-body");
+    const scrollTop = () => policyBody.evaluate((body) => body.scrollTop);
+    const leaveRoomBelow = async (control: Locator) => {
+      await expect(control).toBeVisible();
+      await control.evaluate((button) => {
+        const body = button.closest(".project-body");
+        const room = window.innerHeight - button.getBoundingClientRect().bottom;
+        body?.scrollBy({ top: 207 - room, behavior: "instant" });
+      });
+      await expect(control).toBeInViewport({ ratio: 0.99 });
+      const room = await control.evaluate(
+        (button) => window.innerHeight - button.getBoundingClientRect().bottom,
+      );
+      expect(room).toBeGreaterThan(200);
+      expect(room).toBeLessThan(215);
+    };
+    const list = page.getByRole("listbox", { name: "Целевая ветка" });
+    const search = page.getByRole("searchbox", { name: "Поиск ветки" });
+    const popupIsAbove = async () => {
+      const field = await picker.boundingBox();
+      const rows = await list.boundingBox();
+      return !!field && !!rows && rows.y + rows.height <= field.y;
+    };
+    await leaveRoomBelow(picker);
+    const before = await scrollTop();
+    await picker.click();
+    await expect(search).toBeInViewport();
+    await expect(list.getByRole("option")).toHaveCount(12);
+    expect(await scrollTop(), "opening leaves the form in place").toBe(before);
+    await expect
+      .poll(popupIsAbove, { message: "popup takes the upper side" })
+      .toBe(true);
+    await expectThreeWholeOptions(list);
+    expect(await scrollTop()).toBe(before);
+
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await expect.poll(popupIsAbove).toBe(true);
+    await expectThreeWholeOptions(list);
+    const field = await picker.boundingBox();
+    const popupLeft = await list.evaluate(
+      (element) => element.parentElement?.getBoundingClientRect().left,
+    );
+    expect(popupLeft).toBeCloseTo(field?.x ?? 0, 0);
+    expect(await scrollTop()).toBe(before);
+    await picker.press("Escape");
+
+    const checks = page.getByRole("combobox", { name: "Какие проверки нужны" });
+    await leaveRoomBelow(checks);
+    const checksBefore = await scrollTop();
+    await checks.click();
+    const checksList = page.getByRole("listbox", {
+      name: "Какие проверки нужны",
+    });
+    await expect(checksList).toBeInViewport();
+    const checksField = await checks.boundingBox();
+    const checkRows = await checksList.boundingBox();
+    expect(checkRows?.y).toBeGreaterThanOrEqual(
+      (checksField?.y ?? 0) + (checksField?.height ?? 0),
+    );
+    expect(await scrollTop()).toBe(checksBefore);
+  },
+);
 
 test.describe("the branch list on a touch screen", () => {
   test.use({ hasTouch: true });
