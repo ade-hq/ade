@@ -3335,6 +3335,13 @@ button.quiet.row-fold-toggle:not(:disabled):hover {
     flex-basis: 62%;
   }
 
+  /* The notice takes its own width and no more: the rest is the name's. */
+  .roster-table[data-live]
+    .roster-branch
+    .agent-row-note:has(> .role-control:not(:empty)):has(> .roster-launch) {
+    flex: 0 0 auto;
+  }
+
   .roster-table[data-live]
     .roster-branch
     .agent-row[data-under]
