@@ -343,7 +343,10 @@ export function SavedRoleStart(props: {
   createEffect(
     () =>
       launch.planned() &&
-      (!!ready() || !!charged() || plansNobody(launch.preview())),
+      (!!accountChoice() ||
+        !!ready() ||
+        !!charged() ||
+        plansNobody(launch.preview())),
     (decided) => {
       props.onDecided?.(decided);
       return () => props.onDecided?.(false);
