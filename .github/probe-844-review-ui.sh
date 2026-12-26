@@ -18,7 +18,7 @@ red() {
     return 1
   fi
   grep -E "✘.*$name" "$log" || return 1
-  grep -E "at (/work/)?ui/e2e/project-branches.spec.ts:($line):" "$log" || return 1
+  grep -E "at (.*\()?(/work/)?ui/e2e/project-branches.spec.ts:($line):" "$log" || return 1
   echo "::endgroup::"
 }
 
@@ -30,6 +30,7 @@ if [[ $PLAYWRIGHT_PROJECT == chromium ]]; then
   red reopen 'reopening after a completed search starts the phone list at its catalogue' 547 || status=1
   red stale-search 'a search reply for old text does not replace the current rows' 580 || status=1
   red first-letter 'the first typed letter sends a branch search' 613 || status=1
+  red worktree-default "new worktree uses the project branch before a choice is made" 1205 || status=1
   red gone-after-search 'the gone target notice survives a search reply and Escape' 649 || status=1
   red read-event 'the branch list shows local rows before a remote update arrives' 713 || status=1
   red warning-pin "$refresh" 778 || status=1

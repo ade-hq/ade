@@ -1151,8 +1151,69 @@ test(
       .getByRole("textbox", { name: "Папка задачи" })
       .fill("branch-required");
     await form.getByRole("button", { name: "Создать", exact: true }).click();
-    await expect(form.getByRole("alert")).toHaveText("Ветка не найдена");
+    await expect(form.getByRole("alert")).toHaveText("Выберите ветку");
     await expect(field).toBeFocused();
+  },
+);
+
+test(
+  "new worktree uses the project branch before a choice is made",
+  {
+    tag: "@chromium",
+  },
+  async ({ page }) => {
+    const { waiting, approvals } = nothingWaits();
+    await addControlCore(page, {
+      available: true,
+      waiting: {
+        ...waiting,
+        projects: [{ ...teamProject, default_branch: "main" }],
+      },
+      approvals,
+      sessions: [],
+      consents: [],
+      branchPicker: {
+        reading: {
+          revision: 1,
+          cut: false,
+          remotes: [],
+          branches: [branch("main", null), branch("another", null)],
+        },
+        policy,
+      },
+    });
+    await page.setViewportSize({ width: 800, height: 600 });
+    await page.goto(`/?project=${teamId}&tab=worktree`);
+    await page
+      .getByRole("button", { name: "Новый worktree", exact: true })
+      .click();
+    const form = page.getByRole("form", { name: "Новый worktree" });
+    const field = form.getByRole("combobox", { name: "От ветки" });
+    await expect(field).toContainText("main");
+    await expect(field).toHaveAttribute("aria-expanded", "false");
+    await form
+      .getByRole("textbox", { name: "Папка задачи" })
+      .fill("default-base");
+    await form.getByRole("button", { name: "Создать", exact: true }).click();
+    await expect
+      .poll(
+        async () =>
+          (await controlRequests(page)).find(
+            ({ op }) => op === "worktree.create",
+          )?.args,
+      )
+      .toMatchObject({ project_id: teamId, base: { ref: "main" } });
+    await expect(form.getByRole("alert")).toHaveCount(0);
+
+    await field.click();
+    const list = form.getByRole("listbox", { name: "От ветки" });
+    await expect(
+      list.getByRole("option", { name: "main", selected: true }),
+    ).toBeVisible();
+    await expect(list.getByRole("option", { name: "another" })).toHaveAttribute(
+      "aria-selected",
+      "false",
+    );
   },
 );
 

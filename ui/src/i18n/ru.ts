@@ -356,6 +356,7 @@ export const ru: typeof en = {
       cut: "Показаны не все ветки. Найдите нужную поиском.",
       remoteCut: (remote: string) => `${remote}: получены не все ветки`,
       notFound: "Ветка не найдена",
+      chooseBranch: "Выберите ветку",
       fetchOnPick: "Загрузится при выборе",
       fetching: (branch: string, remote: string) =>
         `Загружаем ветку ${branch} с ${remote}…`,

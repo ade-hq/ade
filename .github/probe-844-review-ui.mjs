@@ -64,6 +64,11 @@ switch (process.argv[2]) {
     replace(strictness, "                  onPick={(branch) => addBranch(branch.name)}",
       "                  value={picked()}\n                  onPick={(branch) => { setPicked(branch); addBranch(branch.name); }}");
     break;
+  case "worktree-default":
+    replace("ui/src/core/WorktreePanel.tsx",
+      '(picker() ? selected()?.ref : base().trim()) ||\n    (props.project.default_branch ?? "");',
+      '(picker() ? selected()?.ref : base().trim()) ?? "";');
+    break;
   case "worktree-ref":
     replace("ui/src/core/WorktreePanel.tsx", "setSelected({ ...choice, ref });", "setSelected({ ...choice, ref: choice.name });");
     break;

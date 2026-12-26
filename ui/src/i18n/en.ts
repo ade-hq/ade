@@ -349,6 +349,7 @@ export const en = {
       remoteCut: (remote: string) =>
         `${remote}: not all branches were received`,
       notFound: "Branch not found",
+      chooseBranch: "Choose a branch",
       fetchOnPick: "Fetched when selected",
       fetching: (branch: string, remote: string) =>
         `Fetching ${branch} from ${remote}…`,

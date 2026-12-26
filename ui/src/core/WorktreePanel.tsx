@@ -502,7 +502,7 @@ function CreateWorktree(props: {
       </Show>
       <Show when={picker() && missingBase() && !baseValue()}>
         <p id={ids.baseError} class="failure" role="alert">
-          {strings.core.branches.notFound}
+          {strings.core.branches.chooseBranch}
         </p>
       </Show>
       <Progress action={action} what={text.creating} />
