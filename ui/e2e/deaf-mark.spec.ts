@@ -36,11 +36,15 @@ const deaf: Common_Terminal = {
     session: { ...base.agent!.session, verification: "verified" },
   },
 };
-/** A letter that the core makes the person's to see to. */
-const mine: Common_Terminal = {
+/** A letter lies there, and somebody of the team is told of it. */
+const queued: Common_Terminal = {
   ...deaf,
   unread_mail: true,
   unread_mail_count: 1,
+};
+/** The same letter once the core makes it the person's to see to. */
+const mine: Common_Terminal = {
+  ...queued,
   waits: { id: "unread:1:1796718330000", reason: "unread", since: ago(2) },
 };
 
@@ -124,7 +128,7 @@ test(
   "a worker with a task that does not listen asks nothing of the person until its letter is theirs",
   { tag: "@chromium" },
   async ({ page }) => {
-    await stand(page, "worker", [task]);
+    await stand(page, "worker", [task], queued);
     await page.goto(tabUrl);
     await expect(header(page).getByText(words.deafTeamTold)).toBeVisible();
     await expectMark(page, "grey");
@@ -136,12 +140,16 @@ test(
     await expect(attention(page)).toHaveCount(0);
     await unfold(page);
     await expectMark(page, "grey");
+    const letter = page.locator(".roster-branch .unread-mail-mark");
+    await expect(letter).toHaveCount(0);
 
     // Nobody of the team could be told, so the core gives the wait to the person.
     await publishTerminal(page, mine);
     await expect(attention(page)).toBeVisible();
+    await expect(letter).toBeVisible();
     await expectMark(page, "amber");
-    await page.goto(tabUrl);
+    // The page's own way to the tab: a reload would bring the first state back.
+    await page.locator(".roster-branch .agent-row").click();
     await expect(header(page).getByText(words.deafAdvice)).toBeVisible();
     await expect(header(page).getByText(words.deafTeamTold)).toHaveCount(0);
   },
