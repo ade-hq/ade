@@ -498,7 +498,7 @@ impl Service {
             complete == [true; 2],
             at,
         );
-        if !store.save_account_limits(&mut row, Some(reading), at)? {
+        if !save_told(store, &mut row, reading, at)? {
             return Ok(None);
         }
         let id = row.account.id.clone();
@@ -535,7 +535,7 @@ impl Service {
             self.accounts
                 .limits
                 .reading(LimitSource::ClaudeStatusline, windows, complete, at);
-        if !store.save_account_limits(&mut row, Some(reading), at)? {
+        if !save_told(store, &mut row, reading, at)? {
             return Ok(None);
         }
         let id = row.account.id.clone();
@@ -543,6 +543,19 @@ impl Service {
         // The caller checks the gates of 4.4 for the generations on this account.
         Ok(Some(id))
     }
+}
+
+/// Stores what a session of the account told. It says nothing of the account's plan, so the reason
+/// that such a plan is never asked stays beside the numbers.
+fn save_told(
+    store: &mut Store,
+    row: &mut AccountRecord,
+    reading: AccountLimitReading,
+    at: i64,
+) -> std::result::Result<bool, StoreError> {
+    let why = row.limit_failure.map(|(why, _)| why);
+    let plan = why.filter(|why| *why == UsageNoneWhy::ClaudePlanUnsupported);
+    store.save_claude_limits(row, Some(reading), plan, at)
 }
 
 impl Service {
