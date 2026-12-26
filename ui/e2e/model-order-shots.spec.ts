@@ -1,11 +1,10 @@
-// ADE-26: screenshots of the reviewed catalogue in the order by card memory, in
-// Russian at 390, 800 x 600 and 1440 px with the catalogue closed. One computer
-// has a 24 GB card with 20 GB free: the 24 GB models are a tight fit and stand
-// above the recommended model. The other has the same card with 5.5 GB free:
-// no model fits with room, so none is marked. The estimates are those core
-// gives for these readings (local-models.md, Catalogue and hardware fit). The
-// helpers are those of local-models.spec.ts. This file only takes the
-// screenshots and is never merged.
+// ADE-26: screenshots of the reviewed catalogue in the order by card memory on
+// a computer where no model fits with room, so none is marked: an 8 GB card
+// with 5.5 GB free and 6.4 GB of RAM, where only Gemma 4 E4B is a tight fit.
+// Russian at 390, 800 x 600 and 1440 px with the catalogue closed. The
+// estimates are those core gives for these readings (local-models.md,
+// Catalogue and hardware fit). The helpers are those of local-models.spec.ts.
+// This file only takes the screenshots and is never merged.
 import {
   expect,
   test,
@@ -859,26 +858,7 @@ const servers = {
   "GLM-5.3-Flash": ["insufficient"],
 } satisfies Record<string, Fit[]>;
 
-/** A 24 GB card with 20 GB free. */
-const roomy = estimates({
-  "Qwen4-35B-A3B": ["insufficient", "insufficient"],
-  "Qwen3.8-27B": ["tight"],
-  "Inkling-2-Mini": ["tight", "unknown"],
-  "Apriel-Agent-26B-A4B-Preview": ["insufficient"],
-  "Qwen-AgentWorld-35B-A3B": ["insufficient"],
-  "Ornith-1.5-35B-A3B": ["insufficient"],
-  "Gemma 4 E4B": ["fits", "insufficient", "unknown"],
-  "Gemma 4 12B": ["fits", "unknown"],
-  "Gemma 4 26B-A4B": ["tight"],
-  "Devstral Small 2": ["tight"],
-  "gpt-oss-20b": ["tight", "unknown"],
-  "gpt-oss-120b": ["insufficient"],
-  "GLM-4.7-Flash": ["tight"],
-  "Qwen3.6-35B-A3B": ["insufficient"],
-  ...servers,
-});
-
-/** The same card with 5.5 GB free. */
+/** An 8 GB card with 5.5 GB free and 6.4 GB of RAM. */
 const busy = estimates({
   "Qwen4-35B-A3B": ["insufficient", "insufficient"],
   "Qwen3.8-27B": ["insufficient"],
@@ -899,18 +879,10 @@ const busy = estimates({
 
 const computers = [
   {
-    name: "recommended",
-    free: 20 * gib,
-    fit: roomy,
-    shown: ["Qwen3.8-27B", "Inkling-2-Mini", "Gemma 4 E4B"],
-    recommended: "Gemma 4 E4B",
-  },
-  {
     name: "none-recommended",
     free: 5.5 * gib,
     fit: busy,
     shown: ["Gemma 4 E4B", "Qwen4-35B-A3B", "Qwen3.8-27B"],
-    recommended: null,
   },
 ] as const;
 
@@ -931,7 +903,7 @@ for (const computer of computers) {
         reviewedHardware: {
           vram_available_bytes: computer.free,
           gpu_memory: [
-            { total_bytes: 24 * gib, available_bytes: computer.free },
+            { total_bytes: 8 * gib, available_bytes: computer.free },
           ],
           reviewed_fit: computer.fit,
         },
@@ -943,17 +915,9 @@ for (const computer of computers) {
       });
       const summaries = catalogueRegion.locator("#reviewed-model-list summary");
       await expect(summaries.locator("strong")).toHaveText([...computer.shown]);
-      const marks = catalogueRegion.locator("[data-recommended]");
-      if (computer.recommended) {
-        await expect(marks).toHaveCount(1);
-        await expect(
-          summaries
-            .filter({ hasText: computer.recommended })
-            .locator("[data-recommended]"),
-        ).toHaveText("Рекомендуем для этого компьютера");
-      } else {
-        await expect(marks).toHaveCount(0);
-      }
+      await expect(catalogueRegion.locator("[data-recommended]")).toHaveCount(
+        0,
+      );
       await expect(
         catalogueRegion.getByText(
           "Первыми идут модели, которые помещаются в память этого компьютера.",
