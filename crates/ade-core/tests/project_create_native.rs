@@ -196,7 +196,7 @@ fn an_owner_creates_and_clones_under_a_native_unicode_path_and_adds_sibling_work
         .expect("native IPC")
         .stream;
     let welcome = runtime.block_on(exchange(stream.as_mut(), json!({
-        "t":"hello", "protocol":{"versions":[1]}, "client":{"name":"creation test","version":"1"},
+        "t":"hello", "protocol":{"versions":[1]}, "client":{"name":"creation-test","version":"1"},
         "features":["agents","accounts","create_project","worktrees"]
     })));
     assert_eq!(welcome["t"], "welcome", "{welcome}");
