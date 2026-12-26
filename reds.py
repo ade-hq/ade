@@ -1,0 +1,44 @@
+"""Takes one part of the change away at a time; its case must fail on its own assertion."""
+import re, subprocess, sys
+R, T = "ui/src/core/CoreRoster.tsx", "ui/src/core/roster-tree.ts"
+parts = [
+    ("branches open by themselves", "only the person unfolds", "webkit", R,
+     "if (opened().includes(roleId)) return true;", "return true;"),
+    ("a new tab is drawn before its role is known", "changes only the numbers", "webkit", R,
+     "props.roster.rolesLive(),", "false,"),
+    ("no line under a lead without agents", "the first agent of a lead", "webkit", R,
+     "startsAgents(item()) ||", ""),
+    ("a removed agent's row goes at once", "an open branch grows", "webkit", R,
+     "openBranches(tree(), isOpen, props.open ? last : undefined)", "openBranches(tree(), isOpen, undefined)"),
+    ("an unconfirmed launch is not counted", "launch is not confirmed", "chromium", R,
+     "launchUnconfirmed(terminal, own) ||", ""),
+    ("a failed start is not counted", "says that a start failed", "chromium", R,
+     'terminal.exit?.reason === "spawn_failed" ||', ""),
+    ("the shell is held, not what scrolls the project", "what a person reads below", "webkit", "ui/src/shell/hold-place.ts",
+     "const scroller = projectScroller();\n    if (!scroller || !isRendered(list)) return;", 'const scroller = document.getElementById("main");\n    if (!scroller || !isRendered(list)) return;'),
+    ("the mark does not open the branch", "who needs attention", "webkit", R,
+     "if (!isOpen(roleId)) toggle(roleId);", ""),
+    ("nothing holds the place", "what a person reads below", "webkit", R,
+     'element ? holdPlace(element, ".roster-item, .row-fold") : undefined', "undefined"),
+    ("a link does not open the branch", "a link to an agent", "chromium", R,
+     "sought &&", "false && sought &&"),
+]
+parts = [part for part in parts if part[1] in (sys.argv[1:] or [part[1]])]
+assert parts
+bad = 0
+for name, case, engine, path, old, new in parts:
+    text = open(path).read()
+    if len(re.findall(re.escape(old), text)) != 1:
+        print(f"## {name}: the text is not there once"); bad = 1; continue
+    open(path, "w").write(text.replace(old, new))
+    build = subprocess.run(["node", "node_modules/vite/bin/vite.js", "build", "--config", "ui/vite.config.ts"], capture_output=True, text=True)
+    run = subprocess.run(["bun", "run", "e2e:browser", "--reporter=line", f"--project={engine}", "-g", case, "agents-tree.spec.ts"], capture_output=True, text=True)
+    open(path, "w").write(text)
+    out = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", run.stdout)
+    red = run.returncode != 0 and re.search(r"[1-9]\d* failed", out) is not None
+    bad |= not red or build.returncode != 0
+    print(f"\n## {name}: build {build.returncode}, {'red' if red else 'NOT RED'}")
+    at = out.find("Error:")
+    print(out[at:at + 1500] if at >= 0 else out[-800:])
+    sys.stdout.flush()
+sys.exit(bad)
