@@ -30,7 +30,7 @@ async fn a_limit_told_beside_a_held_store_is_stored_with_its_reset() {
         peer,
     };
     let turn = json!({"terminal_id": role.terminal["id"], "expect_generation": 1, "action": {
-        "kind": "submit", "id": Uuid::now_v7(), "text": "Fix the build"}});
+        "kind": "submit", "id": "8d3f2f1e-4c5b-4a6d-9e7f-0a1b2c3d4e5f", "text": "Fix the build"}});
     ok(&owner.req("dialogue.turn", turn).await);
     wait("the message", || (dialogue.told() == 1).then_some(())).await;
     let prompt = json!({"prompt_id": "turn", "prompt": "Fix the build"});
