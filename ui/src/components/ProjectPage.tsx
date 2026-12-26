@@ -25,12 +25,20 @@ import {
   createProjectRun,
 } from "../core/ProjectRun";
 import { editorSupported } from "../core/Editor";
-import { CoreRoster, createCoreRoster } from "../core/CoreRoster";
+import {
+  CoreRoster,
+  createCoreRoster,
+  type RoleForm,
+} from "../core/CoreRoster";
 import type { RoleLaunchDefaults } from "../core/CoreRoleForm";
 import { createClientPick } from "../core/launch-account";
 import { createKeptForms } from "../core/kept-forms";
 import { closeWhenStarted } from "../core/sent-role";
-import { createHandDraft, createReplaceDraft } from "../core/start-draft";
+import {
+  createHandDraft,
+  createReplaceDraft,
+  createRoleDraft,
+} from "../core/start-draft";
 import { createRoleAdoption } from "../core/RoleAdoption";
 import { CoreProjectRemoval } from "../core/SettingsPanel";
 import { createSingleStartSelection } from "../core/start-selection";
@@ -208,27 +216,27 @@ export function ProjectPage(props: {
   );
   const roleDraft = keptForms.role;
   const pmDraft = keptForms.pm;
-  const [adding, setAdding] = createSignal<"role" | "pm" | false>(
-    untrack(() =>
-      pmDraft.opened[0]() ? "pm" : roleDraft.opened[0]() ? "role" : false,
-    ),
+  const openRoleForm = { kind: "role", draft: roleDraft } as const;
+  const openPmForm = { kind: "pm", draft: pmDraft } as const;
+  const [adding, setAdding] = createSignal<RoleForm | undefined>(
+    untrack(() => {
+      if (pmDraft.opened[0]()) return openPmForm;
+      if (roleDraft.opened[0]()) return openRoleForm;
+    }),
   );
-  const addRole = (open: boolean, seeded = false) => {
-    if (open) {
-      pmDraft.opened[1](false);
-      if (!seeded) roleDraft.opened[1](true);
-      setAdding("role");
-    } else if (adding() === "pm") {
-      pmDraft.clear();
-      setAdding(false);
-    } else {
-      setTerminalDefaults(undefined);
-      roleDraft.clear();
-      setAdding(false);
-    }
+  const addRole = (defaults?: RoleLaunchDefaults) => {
+    pmDraft.opened[1](false);
+    roleDraft.opened[1](!defaults);
+    setAdding(
+      defaults
+        ? { kind: "adopt", draft: createRoleDraft(), defaults }
+        : openRoleForm,
+    );
   };
-  const [terminalDefaults, setTerminalDefaults] =
-    createSignal<RoleLaunchDefaults>();
+  const closeRoleForm = () => {
+    adding()?.draft.clear();
+    setAdding(undefined);
+  };
   // The answer to a start was lost, or the page was loaded again before it came.
   if (terminals && roster)
     for (const [kind, draft] of [
@@ -244,7 +252,7 @@ export function ProjectPage(props: {
           // What was said about the answer is settled with the form.
           if (sent?.op === "agent.start" && sent.args.role.key === key)
             terminals.action.clear();
-          if (adding() === kind) addRole(false);
+          if (adding()?.kind === kind) closeRoleForm();
           else draft.clear();
         },
       });
@@ -262,7 +270,7 @@ export function ProjectPage(props: {
       pmDraft.kind[1]("pm");
     }
     pmDraft.opened[1](true);
-    setAdding("pm");
+    setAdding(openPmForm);
     props.navigation.selectTab(projectId, "agents", "roles");
     onSettled(() =>
       article?.querySelector<HTMLElement>(".core-role-form h4")?.focus(),
@@ -279,10 +287,8 @@ export function ProjectPage(props: {
       if (!open) return;
       setOpeningFromTerminals(undefined);
       if (props.active && tabs.selected() === "terminals") {
-        if (!adding()) {
-          setTerminalDefaults(open.defaults);
-          addRole(true, Boolean(open.defaults));
-        }
+        if (open.defaults ? !adding() : adding()?.kind !== "role")
+          addRole(open.defaults);
         tabs.select("agents");
       }
     },
@@ -710,9 +716,8 @@ export function ProjectPage(props: {
                 adoption={roleAdoption}
                 onOpen={openTerminal}
                 adding={adding()}
-                terminalDefaults={terminalDefaults()}
-                draft={adding() === "pm" ? pmDraft : roleDraft}
                 onAdd={addRole}
+                onClose={closeRoleForm}
                 onAddPm={addPm}
                 taskOf={(roleId) => roleTask(team.settled(), roleId)}
               />

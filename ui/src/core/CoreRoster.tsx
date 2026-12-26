@@ -34,7 +34,7 @@ import {
 import { ChevronRight } from "../team/icons";
 import { clientNames, terminalClient } from "../terminal/agents";
 import { CoreRoleForm, type RoleLaunchDefaults } from "./CoreRoleForm";
-import { createRoleDraft, type RoleDraft } from "./start-draft";
+import type { RoleDraft } from "./start-draft";
 import type { RoleAdoption } from "./RoleAdoption";
 import {
   RoleControlLine,
@@ -612,6 +612,10 @@ export function MissingPm(props: {
   );
 }
 
+export type RoleForm =
+  | { kind: "role" | "pm"; draft: RoleDraft }
+  | { kind: "adopt"; draft: RoleDraft; defaults: RoleLaunchDefaults };
+
 export function CoreRoster(props: {
   controls: ProjectTerminalActions;
   roster: CoreProjectRoster;
@@ -620,12 +624,9 @@ export function CoreRoster(props: {
   adoption: RoleAdoption;
   /** Brings the role's terminal into view. */
   onOpen: (terminalId: string) => void;
-  adding: "role" | "pm" | false;
-  terminalDefaults?: RoleLaunchDefaults;
-  /** What stands in «Добавить роль», kept by the page. */
-  draft: RoleDraft;
-  /** `seeded`: the form is for an agent that runs already. */
-  onAdd: (open: boolean, seeded?: boolean) => void;
+  adding?: RoleForm;
+  onAdd: (defaults?: RoleLaunchDefaults) => void;
+  onClose: () => void;
   onAddPm: () => void;
   /** The task a role holds, from the task journal; none without it. */
   taskOf?: (roleId: string) => RoleTask | null;
@@ -640,29 +641,23 @@ export function CoreRoster(props: {
       return client ? [{ terminal, client }] : [];
     }),
   );
-  const [defaults, setDefaults] = createSignal<RoleLaunchDefaults>();
   // A line that comes under one row moves the rows below it, so it waits for a press to end.
   const press = createPress();
   /** The refused start is of a role that waits here: its row says why. */
   const rowRefused = () =>
     waiting().some((role) => props.controls.startRefusal(role.key));
-  const seed = () => props.terminalDefaults ?? defaults();
-  const adoptionDraft = createMemo(() =>
-    seed() ? createRoleDraft() : undefined,
-  );
   let addButton: HTMLButtonElement | undefined;
-  let opener: HTMLButtonElement | undefined;
+  let opener: { form?: RoleForm; button: HTMLButtonElement } | undefined;
   const add = (from: HTMLButtonElement, launch?: RoleLaunchDefaults) => {
-    opener = from;
-    if (launch) setDefaults(launch);
     props.controls.action.clear();
-    props.onAdd(true, Boolean(seed()));
+    props.onAdd(launch);
+    opener = { form: props.adding, button: from };
   };
-  const close = () => {
-    if (props.adding === "role") setDefaults(undefined);
-    props.onAdd(false);
+  const close = (form: RoleForm) => {
+    if (props.adding !== form) return;
+    props.onClose();
     props.controls.action.clear();
-    const button = opener;
+    const button = opener?.form === form ? opener.button : undefined;
     opener = undefined;
     onSettled(() => (button?.isConnected ? button : addButton)?.focus());
   };
@@ -675,7 +670,12 @@ export function CoreRoster(props: {
         <span class="count">
           {strings.number(count() + standalone().length)}
         </span>
-        <Show when={props.controls.roleAvailable() && props.adding !== "role"}>
+        <Show
+          when={
+            props.controls.roleAvailable() &&
+            (!props.adding || props.adding.kind === "pm")
+          }
+        >
           <button
             ref={(element) => (addButton = element)}
             type="button"
@@ -694,20 +694,18 @@ export function CoreRoster(props: {
         />
       </Show>
       <Show when={props.adding} keyed>
-        {(kind) => (
+        {(form) => (
           <CoreRoleForm
             controls={props.controls}
-            defaults={kind === "role" ? seed() : undefined}
-            draft={
-              kind === "role" ? (adoptionDraft() ?? props.draft) : props.draft
-            }
+            defaults={form.kind === "adopt" ? form.defaults : undefined}
+            draft={form.draft}
             roles={
               props.roster.read().state === "done"
                 ? props.roster.roles()
                 : undefined
             }
             hideOperation={rowRefused()}
-            onClose={close}
+            onClose={() => close(form)}
           />
         )}
       </Show>

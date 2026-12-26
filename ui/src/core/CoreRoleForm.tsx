@@ -687,6 +687,7 @@ export function CoreRoleForm(props: {
                   support={support()}
                   client={props.controls.client}
                   busy={busy()}
+                  initial={untrack(destination)}
                   change={setDestination}
                 />
               )}

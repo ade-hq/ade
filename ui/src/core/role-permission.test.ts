@@ -1,5 +1,6 @@
 // ADE-418: what the permission row sends and says (control.md section 10).
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { en } from "../i18n/en";
 import type {
   Common_AdapterBinding,
   Common_AdapterHandover,
@@ -135,8 +136,9 @@ test("Codex says that its own sandbox goes too", async () => {
   const { fullAccessLines } = await load("en");
   expect(fullAccessLines("claude_code")).toHaveLength(1);
   const [general, codex, ...more] = fullAccessLines("codex");
-  expect(general).toBe(
-    fullAccessLines("qwen_code")[0]!.replace("Qwen Code", "Codex"),
+  expect(general).toBe(en.rolePermission.fullNote("Codex"));
+  expect(fullAccessLines("qwen_code")[0]).toBe(
+    en.rolePermission.fullNote("Qwen Code"),
   );
   expect(codex).toContain("Codex's own sandbox");
   expect(more).toEqual([]);
