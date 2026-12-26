@@ -349,60 +349,160 @@ test(
   },
 );
 
+/**
+ * Whether the line is whole on the screen up to the end of its time. Its clamp and ellipsis are
+ * taken away while it is measured: WebKit reports what an ellipsis hides as if it stood inside the
+ * line.
+ */
+const timeOnScreen = (shown: Locator) =>
+  shown.evaluate((element) => {
+    const boxes = [element, ...element.querySelectorAll("*")] as HTMLElement[];
+    const styles = boxes.map((box) => box.getAttribute("style"));
+    // What does not fit now ends in an ellipsis, which takes room at the end of the last line.
+    const cut = boxes.some(
+      (box) =>
+        box.scrollWidth > box.clientWidth + 1 ||
+        box.scrollHeight > box.clientHeight + 1,
+    );
+    for (const box of boxes) {
+      box.style.maxBlockSize = `${String(box.getBoundingClientRect().height)}px`;
+      box.style.setProperty("-webkit-line-clamp", "none");
+      box.style.textOverflow = "clip";
+    }
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    let whole = false;
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      const time = /\d{1,2}:\d{2}/.exec(node.textContent ?? "");
+      if (!time) continue;
+      const range = new Range();
+      range.setStart(node, 0);
+      range.setEnd(node, time.index + time[0].length);
+      const parts = [...range.getClientRects()];
+      whole = parts.length > 0;
+      for (const part of parts)
+        for (
+          let box: Element | null = node.parentElement;
+          box;
+          box = box.parentElement
+        ) {
+          const style = getComputedStyle(box);
+          if (style.overflowX === "visible" && box !== document.documentElement)
+            continue;
+          const room = box.getBoundingClientRect();
+          const last = part.bottom + part.height / 2 > room.bottom;
+          const ellipsis =
+            cut && last && element.contains(box)
+              ? parseFloat(style.fontSize)
+              : 0;
+          if (
+            part.left < room.left - 0.5 ||
+            part.right > room.right - ellipsis + 0.5 ||
+            part.top < room.top - 0.5 ||
+            (box !== document.documentElement &&
+              part.bottom > room.bottom + 0.5)
+          )
+            whole = false;
+        }
+    }
+    boxes.forEach((box, index) => {
+      const style = styles[index];
+      if (style == null) box.removeAttribute("style");
+      else box.setAttribute("style", style);
+    });
+    return whole;
+  });
+
 for (const size of [
   { width: 390, height: 844 },
+  // The narrowest window in which the header folds, and the smallest of the desktop app.
+  { width: 704, height: 600 },
   { width: 800, height: 600 },
 ])
   for (const language of ["ru", "en"] as const)
-    for (const [day, minutes] of [
-      ["today", 2],
-      ["another-day", 60 * 48],
-    ] as const)
-      test(
-        `a wait that names its account, ${day}, ${language}-${String(size.width)}`,
-        {
-          annotation: [
-            {
-              type: "why-widths",
-              description:
-                "the narrowest phone and the smallest window, where the line wraps",
-            },
-            {
-              type: "why-languages",
-              description: "the lines differ in length",
-            },
-          ],
-        },
-        async ({ page }, info) => {
-          await page.setViewportSize(size);
-          await page.addInitScript(
-            (value) => localStorage.setItem("ade.ui.language.v1", value),
-            language,
-          );
-          await openCore(
-            page,
-            recovery({
-              waiting: "limit",
-              next_check_at: ahead(1),
-              reset_at: ahead(minutes),
-              reset_account_id: longName.id,
-            }),
-            `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
-          );
-          // In a short window the header folds, and its closed menu holds the line too.
-          const state = page
-            .locator(
-              ".project-panel-terminals .role-tab-header .role-tab-state",
-            )
-            .filter({ visible: true });
-          await expect(state).toContainText(longName.label);
-          await shot(page, {
-            path: info.outputPath(
-              `ade-871-${day}-${language}-${String(size.width)}.png`,
-            ),
-            animations: "disabled",
-          });
-          await expectColumns(page);
-          expect(await cutWords(state)).toEqual([]);
-        },
-      );
+    test(
+      `a wait that names its account, ${language}-${String(size.width)}`,
+      {
+        annotation: [
+          {
+            type: "why-widths",
+            description:
+              "the narrowest phone, the narrowest window that folds the header and the smallest one of the app",
+          },
+          {
+            type: "why-languages",
+            description: "the lines differ in length",
+          },
+          {
+            type: "why-engines",
+            description:
+              "WebKit reports text behind an ellipsis as inside its line, so each engine is measured",
+          },
+        ],
+      },
+      async ({ context }, info) => {
+        const words = catalogs[language];
+        const folded = size.height === 600;
+        for (const [day, minutes] of [
+          ["today", 2],
+          ["another-day", 60 * 48],
+        ] as const)
+          for (const named of [true, false]) {
+            // A page of its own: what stands in for the core is set once on a page.
+            const page = await context.newPage();
+            await page.setViewportSize(size);
+            await page.addInitScript(
+              (value) => localStorage.setItem("ade.ui.language.v1", value),
+              language,
+            );
+            await openCore(
+              page,
+              recovery({
+                waiting: "limit",
+                next_check_at: ahead(1),
+                reset_at: ahead(minutes),
+                ...(named && { reset_account_id: longName.id }),
+              }),
+              `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+            );
+            const panel = page.locator(".project-panel-terminals");
+            // In a short window the header folds, and its closed menu holds the line too.
+            const state = panel
+              .locator(".role-tab-header .role-tab-state")
+              .filter({ visible: true });
+            await expect(state).toContainText(/\d{1,2}:\d{2}/);
+            if (named) await expect(state).toContainText(longName.label);
+            const name = `${day}-${named ? "named" : "unnamed"}-${language}-${String(size.width)}`;
+            await shot(page, {
+              path: info.outputPath(`ade-871-${name}.png`),
+              animations: "disabled",
+            });
+            await expectColumns(page);
+            expect.soft(await timeOnScreen(state), name).toBe(true);
+            if (!folded) {
+              expect(await cutWords(state)).toEqual([]);
+              await page.close();
+              continue;
+            }
+            await expect(
+              panel.getByRole("button", {
+                name: words.terminal.role.start,
+                exact: true,
+              }),
+            ).toBeInViewport({ ratio: 1 });
+            for (const button of await panel
+              .locator(".role-tab-row button")
+              .filter({ visible: true })
+              .all())
+              await expect(button).toBeInViewport({ ratio: 1 });
+            // The whole sentence is one press away.
+            const line = (await state.textContent())!;
+            await panel.locator(".role-details .more-menu-toggle").click();
+            const inMenu = page.locator(".role-details .role-tab-state");
+            await expect(inMenu).toHaveText(line);
+            await expect(inMenu).toBeInViewport();
+            expect(await cutWords(inMenu)).toEqual([]);
+            await page.close();
+          }
+      },
+    );

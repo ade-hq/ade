@@ -904,6 +904,27 @@
   white-space: nowrap;
 }
 
+/* ADE-871: the line of a wait takes two lines in a short window, so that its time is whole. */
+.terminal-head[data-compact]
+  .role-summary
+  > .role-tab-state[data-comes-back="waiting"] {
+  display: flex;
+  gap: 0;
+  white-space: normal;
+}
+
+.terminal-head[data-compact]
+  .role-summary
+  > .role-tab-state[data-comes-back="waiting"]
+  > span {
+  display: -webkit-box;
+  min-inline-size: 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
 .role-summary > .role-tab-state::before {
   display: inline-block;
   margin-inline-end: var(--space-1);
