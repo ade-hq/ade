@@ -4,6 +4,7 @@
 // phone save it (`role.recovery.set`); every switch is off until turned on.
 import { Show, createSignal, createUniqueId, onSettled } from "solid-js";
 import type {
+  Common_AccountClient,
   Common_RecoveryAuthority,
   Common_RoleRecovery,
 } from "../ipc/wire.generated";
@@ -13,7 +14,7 @@ import { useNotice } from "../shell/notice";
 import { SettingsSwitch } from "../components/SettingsSwitch";
 import { strings } from "../strings";
 import { useControlActions } from "./ApprovalRows";
-import { recoveryWaitsFor } from "./comes-back";
+import { recoveryReasonWords, recoveryWaitsFor } from "./comes-back";
 import { ErrorMessage, createAnswerView } from "./parts";
 import "./control.css";
 
@@ -29,6 +30,7 @@ const authorities: readonly Common_RecoveryAuthority[] = [
 /** «Ждёт сброса лимита, следующая проверка в 14:00» or the last outcome. */
 export function recoveryStatus(
   recovery: Common_RoleRecovery | undefined,
+  client?: Common_AccountClient,
 ): string | null {
   if (!recovery) return null;
   const t = text();
@@ -47,7 +49,7 @@ export function recoveryStatus(
   return t.last(
     t.outcomes[last.outcome],
     t.causes[last.cause],
-    last.reason ? (t.reasons[last.reason] ?? null) : null,
+    recoveryReasonWords(last.reason, client) ?? null,
     last.at,
   );
 }
@@ -56,6 +58,7 @@ export function RecoveryForm(props: {
   roleId: string;
   projectId: string;
   title: string;
+  client: Common_AccountClient;
   onClose: () => void;
 }) {
   const actions = useControlActions();
@@ -145,7 +148,7 @@ export function RecoveryForm(props: {
       </div>
       <p class="muted">{text().lead}</p>
       <p id={statusId} class="role-recovery-status" role="status">
-        {recoveryStatus(current()) ?? text().states.idle}
+        {recoveryStatus(current(), props.client) ?? text().states.idle}
       </p>
       <Show when={current()?.restarted_at}>
         {(at) => (

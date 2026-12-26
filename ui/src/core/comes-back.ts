@@ -3,10 +3,12 @@
 // try, waits for somebody, or has given up.
 import { createSignal } from "solid-js";
 import type {
+  Common_AccountClient,
   Common_RoleRecovery,
   Common_Terminal,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
+import { clientNames } from "../terminal/agents";
 
 export type ComesBack =
   | { kind: "starting" }
@@ -46,7 +48,12 @@ function waitedAccount(recovery: Common_RoleRecovery): string | undefined {
 }
 
 /** Ends of a recovery that leave the agent down though nobody stopped it. */
-const calledOff = new Set(["policy_off", "authority_changed", "core_restart"]);
+const calledOff = new Set([
+  "policy_off",
+  "policy_removed",
+  "authority_changed",
+  "core_restart",
+]);
 
 /**
  * What setTimeout can take; a longer wait would end at once, over and over.
@@ -173,8 +180,24 @@ export function comesBackShort(back: ComesBack): string | undefined {
   }
 }
 
+/** The reason shown in both the tab and the recovery settings. */
+export function recoveryReasonWords(
+  reason: string | null,
+  client?: Common_AccountClient,
+): string | undefined {
+  if (!reason) return undefined;
+  const recovery = strings.control.recovery;
+  const words = recovery.reasons[reason];
+  if (reason !== "client_not_installed") return words;
+  const name = client && clientNames[client];
+  return name ? words?.replace("{client}", name) : recovery.missingAgentProgram;
+}
+
 /** Under the state in the tab: why, and what the person has to do. */
-export function comesBackNote(back: ComesBack): string | undefined {
+export function comesBackNote(
+  back: ComesBack,
+  client?: Common_AccountClient,
+): string | undefined {
   const words = strings.control.recovery;
   const { act, because, press } = words.comesBack;
   switch (back.kind) {
@@ -187,7 +210,7 @@ export function comesBackNote(back: ComesBack): string | undefined {
         ? words.comesBack.signInTo(back.account)
         : act[back.reason];
     default: {
-      const why = back.reason ? words.reasons[back.reason] : undefined;
+      const why = recoveryReasonWords(back.reason, client);
       const todo = [
         back.reason ? act[back.reason] : undefined,
         press(strings.terminal.role.start),

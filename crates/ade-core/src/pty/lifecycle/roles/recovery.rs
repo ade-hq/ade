@@ -13,7 +13,10 @@ use crate::{
         AccountRecord, Episode, EpisodeState, HistoryRow, RecoveryPolicy, RecoveryWrite,
         account_plan::EffectiveAccountPlan,
     },
-    supervisor::duty::{self, MAX_ATTEMPTS},
+    supervisor::{
+        duty::{self, MAX_ATTEMPTS},
+        recovery_reason::RecoveryEndReason,
+    },
     wire::{
         JsonObject,
         accounts::{LimitVerdict, MoveSkipReason, SignInState, parse_limit_timestamp},
@@ -55,9 +58,9 @@ pub(crate) enum Attempt {
         account: Option<String>,
     },
     /// The owner has to act: a binding, policy or configuration problem.
-    GiveUp(String),
+    GiveUp(RecoveryEndReason),
     /// A stop, start, policy or authority change closed the episode.
-    Cancel(&'static str),
+    Cancel(RecoveryEndReason),
     /// The admitted attempt failed to spawn.
     Failed(String),
     /// Another start was admitted on the account in this pass of the writer: nothing is
@@ -167,15 +170,15 @@ fn refused_start(failure: &Failure, account: Option<&str>) -> Option<Attempt> {
         _ if policy == Some(PAUSED) => wait(PAUSED),
         // Whether the project is paused is unknown until the file is repaired.
         _ if policy == Some(PolicyError::CODE) => wait(PolicyError::CODE),
-        Some("changed") => Attempt::Cancel("superseded"),
-        Some("stopped") => Attempt::Cancel("stopped"),
-        Some("policy") => Attempt::Cancel("authority_changed"),
+        Some("changed") => Attempt::Cancel(RecoveryEndReason::Superseded),
+        Some("stopped") => Attempt::Cancel(RecoveryEndReason::Stopped),
+        Some("policy") => Attempt::Cancel(RecoveryEndReason::AuthorityChanged),
         Some("reading" | "account") => wait("reading"),
         Some("plan_changed") => wait("plan_changed"),
-        Some("account_policy") => Attempt::GiveUp("account_policy".into()),
-        Some("attempts") => Attempt::GiveUp("attempts".into()),
-        Some("deadline") => Attempt::GiveUp("deadline".into()),
-        Some("crash_budget") => Attempt::GiveUp("crash_budget".into()),
+        Some("account_policy") => Attempt::GiveUp(RecoveryEndReason::AccountPolicy),
+        Some("attempts") => Attempt::GiveUp(RecoveryEndReason::Attempts),
+        Some("deadline") => Attempt::GiveUp(RecoveryEndReason::Deadline),
+        Some("crash_budget") => Attempt::GiveUp(RecoveryEndReason::CrashBudget),
         _ if super::super::past::is_session_open(failure) => wait(SESSION_OPEN),
         // Somebody has started this agent since it was chosen, as the checks of a look see it.
         _ if matches!(
@@ -183,7 +186,7 @@ fn refused_start(failure: &Failure, account: Option<&str>) -> Option<Attempt> {
             ErrorCode::TerminalRunning | ErrorCode::GenerationMismatch
         ) =>
         {
-            Attempt::Cancel("superseded")
+            Attempt::Cancel(RecoveryEndReason::Superseded)
         }
         _ if failure.code == ErrorCode::AccountUnusable => wait("gate"),
         _ if failure.retryable => wait("busy"),
@@ -764,7 +767,7 @@ impl Manager {
                             },
                             str::to_owned,
                         );
-                    Attempt::GiveUp(reason)
+                    Attempt::GiveUp(reason.as_str().into())
                 })
             }
         };
@@ -977,13 +980,13 @@ impl Manager {
             account: Some(source.clone()),
         };
         if !exact.resume_supported {
-            return replace(Attempt::GiveUp("not_resumable".into()));
+            return replace(Attempt::GiveUp(RecoveryEndReason::NotResumable));
         }
         let Some(account) = exact.account.clone() else {
             return replace(if exact.sign_in_waits {
                 wait("sign_in", None, false)
             } else {
-                Attempt::GiveUp("account_policy".into())
+                Attempt::GiveUp(RecoveryEndReason::AccountPolicy)
             });
         };
         // A hold needs no reading, and its end is known. Its lift wakes the wait.
@@ -1159,7 +1162,7 @@ impl Manager {
         let session = self.session(row)?;
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
         if session.running().is_some() {
-            return Ok(Attempt::Cancel("superseded"));
+            return Ok(Attempt::Cancel(RecoveryEndReason::Superseded));
         }
         if super::super::moves::refuse_moving(&session).is_err()
             || super::super::handovers::refuse(&store.lock().expect("store poisoned"), &role.id)
@@ -1207,7 +1210,7 @@ impl Manager {
             Err(failure) if failure.code == ErrorCode::NotResumable => {
                 drop(_fence);
                 drop(turn);
-                return replace(Attempt::GiveUp("not_resumable".into()));
+                return replace(Attempt::GiveUp(RecoveryEndReason::NotResumable));
             }
             Err(failure) if managed_package::is_missing(&failure) => return Err(failure),
             Err(failure) if failure.retryable => return Ok(wait("busy", None, false)),
@@ -1290,7 +1293,7 @@ impl Manager {
                     return Ok(Attempt::Failed(reason.map_or(code, str::to_owned)));
                 }
                 let refused = refused_start(&failure, Some(source));
-                Ok(refused.unwrap_or(Attempt::GiveUp(code)))
+                Ok(refused.unwrap_or(Attempt::GiveUp(code.as_str().into())))
             }
         }
     }
@@ -1585,7 +1588,7 @@ impl Manager {
                 return Ok(Some(Attempt::Failed("replacement_spawn".into())));
             }
             if terminal(&db, &exact.row.id)?.generation != exact.row.generation {
-                return Ok(Some(Attempt::Cancel("superseded")));
+                return Ok(Some(Attempt::Cancel(RecoveryEndReason::Superseded)));
             }
             // Admission refused it with no try made: the account is not to blame, and the next look
             // chooses anew.
@@ -1771,44 +1774,44 @@ impl Manager {
         writer: RecoverySource,
     ) -> Result<std::result::Result<ExactResume, Attempt>> {
         let stop = |attempt| Ok(Err(attempt));
-        let give_up = |reason: &str| Ok(Err(Attempt::GiveUp(reason.into())));
+        let give_up = |reason| Ok(Err(Attempt::GiveUp(reason)));
         let Some(policy) = store
             .recovery_policy(&episode.role_id)
             .map_err(store_failure)?
         else {
-            return stop(Attempt::Cancel("policy_removed"));
+            return stop(Attempt::Cancel(RecoveryEndReason::PolicyRemoved));
         };
         if policy.writer() != Some(writer) || policy.revision != episode.revision {
-            return stop(Attempt::Cancel("authority_changed"));
+            return stop(Attempt::Cancel(RecoveryEndReason::AuthorityChanged));
         }
         if !policy.switch(episode.cause) {
-            return stop(Attempt::Cancel("policy_off"));
+            return stop(Attempt::Cancel(RecoveryEndReason::PolicyOff));
         }
         let Some(role) = store
             .role(&episode.role_id)
             .map_err(store_failure)?
             .filter(|role| role.removed_at.is_none())
         else {
-            return stop(Attempt::Cancel("role_removed"));
+            return stop(Attempt::Cancel(RecoveryEndReason::RoleRemoved));
         };
         if role.local.is_some() {
-            return give_up("not_resumable");
+            return give_up(RecoveryEndReason::NotResumable);
         }
         let Some(project) = store
             .project(&role.project_id)
             .map_err(store_failure)?
             .filter(|project| project.removed_at.is_none())
         else {
-            return stop(Attempt::Cancel("role_removed"));
+            return stop(Attempt::Cancel(RecoveryEndReason::RoleRemoved));
         };
         let Ok(row) = role_terminal(store, &role) else {
-            return stop(Attempt::Cancel("tab_missing"));
+            return stop(Attempt::Cancel(RecoveryEndReason::TabMissing));
         };
         if row.id != episode.terminal_id
             || row.generation != episode.current_generation
             || matches!(row.state, State::Running | State::Starting)
         {
-            return stop(Attempt::Cancel("superseded"));
+            return stop(Attempt::Cancel(RecoveryEndReason::Superseded));
         }
         let mut generation = store
             .generation(&row.id, row.generation)
@@ -1836,17 +1839,17 @@ impl Manager {
                     .apply(&[Change::PutGeneration(&generation)])
                     .map_err(store_failure)?;
             } else {
-                return give_up("possible_survivors");
+                return give_up(RecoveryEndReason::PossibleSurvivors);
             }
         }
         let Ok(binding) = verified_binding(&role) else {
-            return give_up("unverified");
+            return give_up(RecoveryEndReason::Unverified);
         };
         if episode.session.as_ref().is_some_and(|(client, id)| {
             binding.client != *client || binding.id.as_deref() != Some(id.as_str())
         }) || role.client != binding.client
         {
-            return give_up("binding_changed");
+            return give_up(RecoveryEndReason::BindingChanged);
         }
         let supported_version = !store
             .claude_generation(&row.id, row.generation)
@@ -1865,7 +1868,7 @@ impl Manager {
             .outside_recovery(binding.client, id)
             .map_err(store_failure)?
         {
-            return stop(Attempt::Cancel("outside_authority"));
+            return stop(Attempt::Cancel(RecoveryEndReason::OutsideAuthority));
         }
         if let Err(failure) = check_lease(store, &role, &row, binding, false) {
             if super::super::past::is_session_open(&failure) {
@@ -1881,13 +1884,13 @@ impl Manager {
                     .details
                     .get("reason")
                     .and_then(|reason| reason.as_str())
-                    .unwrap_or("lease_held"),
+                    .map_or(RecoveryEndReason::LeaseHeld, RecoveryEndReason::from),
             );
         }
         // The account that owns the binding, still registered, allowed for the
         // project and role, signed in, and a subscription without overage.
         let Some(source) = resume_source(store, &row, binding)? else {
-            return give_up("no_account");
+            return give_up(RecoveryEndReason::NoAccount);
         };
         if crate::accounts::select(
             store,
@@ -1900,18 +1903,18 @@ impl Manager {
         )
         .is_err()
         {
-            return give_up("account_policy");
+            return give_up(RecoveryEndReason::AccountPolicy);
         }
         let plan = super::super::managed_plan::read(store, &project.id)?;
         if !supported_version && !plan.as_ref().is_some_and(|plan| plan.plan.auto_move) {
-            return give_up("unsupported_resume");
+            return give_up(RecoveryEndReason::UnsupportedResume);
         }
         let account = store.account(&source).map_err(store_failure)?;
         if account
             .as_ref()
             .is_some_and(|account| account.account.client != binding.client)
         {
-            return give_up("binding_changed");
+            return give_up(RecoveryEndReason::BindingChanged);
         }
         let refusal = if plan
             .as_ref()
@@ -1947,13 +1950,13 @@ impl Manager {
             && !sign_in_waits
             && !plan.as_ref().is_some_and(|plan| plan.plan.auto_move)
         {
-            return give_up(reason);
+            return give_up(reason.into());
         }
         let Ok(location) = role_location(service, store, &project.id, &role_cwd(&row)) else {
-            return give_up("checkout");
+            return give_up(RecoveryEndReason::Checkout);
         };
         if location.cwd != row.cwd_canonical {
-            return give_up("checkout");
+            return give_up(RecoveryEndReason::Checkout);
         }
         let binding = binding.clone();
         let resume_supported = binding.resumable && supported_version;
@@ -2209,14 +2212,15 @@ impl Manager {
         // A pending episode ends when its writer or its switch goes away.
         let cancel = episode.as_ref().and_then(|episode| {
             if next.revision != current.revision {
-                Some("authority_changed")
+                Some(RecoveryEndReason::AuthorityChanged)
             } else if !next.switch(episode.cause) {
-                Some("policy_off")
+                Some(RecoveryEndReason::PolicyOff)
             } else {
                 None
             }
         });
-        if let (Some(reason), Some(episode)) = (cancel, episode.as_mut()) {
+        if let (Some(reason), Some(episode)) = (cancel.as_ref(), episode.as_mut()) {
+            let reason = reason.code();
             episode.state = EpisodeState::Cancelled;
             episode.reason = Some(reason.into());
             episode.closed_at = Some(at);

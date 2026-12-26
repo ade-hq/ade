@@ -478,7 +478,7 @@ fn each_restored_agent_has_a_line_with_what_became_of_it() {
 fn window_reasons(dictionary: &str) -> BTreeMap<&str, &str> {
     let (before, after) = dictionary.split_once("crash_budget:").unwrap();
     let start = before.rfind("reasons: {").unwrap();
-    let end = dictionary.len() - after.len() + after.find('}').unwrap();
+    let end = dictionary.len() - after.len() + after.find("} as Record<string, string>").unwrap();
     regex::Regex::new(r#"(\w+):\s+"([^"]+)""#)
         .unwrap()
         .captures_iter(&dictionary[start..end])
@@ -492,7 +492,7 @@ fn window_reasons(dictionary: &str) -> BTreeMap<&str, &str> {
 #[test]
 fn a_failed_recovery_gives_the_reason_in_the_words_of_the_window_and_never_a_code() {
     /// Only a recovery that was called off, or one attempt of it, has these: no notice.
-    const UNTOLD: [&str; 9] = [
+    const UNTOLD: [&str; 12] = [
         "stopped",
         "removed",
         "reaped",
@@ -502,14 +502,18 @@ fn a_failed_recovery_gives_the_reason_in_the_words_of_the_window_and_never_a_cod
         "outside_authority",
         "core_restart",
         "ended",
+        "policy_removed",
+        "role_removed",
+        "tab_missing",
     ];
     let core = Core::start(|_| {});
     let failed = |code: Option<&str>, texts: [&str; 2]| {
         core.tab_says(texts, |service| {
             let names = (Some("Project".into()), Some("Role".into()));
+            let client = Some(AccountClient::ClaudeCode);
             service
                 .notifications
-                .recovery_failed(service, names, code, None);
+                .recovery_failed(service, names, code, client, None);
         });
     };
     let bare = [
@@ -537,8 +541,14 @@ fn a_failed_recovery_gives_the_reason_in_the_words_of_the_window_and_never_a_cod
         failed(
             Some(code),
             [
-                &format!("Not recovered: {english}. {en_end}"),
-                &format!("Не восстановлен: {}. {ru_end}", russian[code]),
+                &format!(
+                    "Not recovered: {}. {en_end}",
+                    english.replace("{client}", "Claude Code")
+                ),
+                &format!(
+                    "Не восстановлен: {}. {ru_end}",
+                    russian[code].replace("{client}", "Claude Code")
+                ),
             ],
         );
     }
@@ -559,13 +569,115 @@ fn a_failed_recovery_gives_the_reason_in_the_words_of_the_window_and_never_a_cod
         .filter(|code| !english.contains_key(code))
         .collect();
     assert!(errors.contains(&"internal"));
-    for code in errors
-        .into_iter()
-        .chain(["lease_held", "pending", "unknown"])
-    {
+    for code in errors.into_iter().chain(["pending", "unknown"]) {
         failed(Some(code), bare);
     }
     failed(None, bare);
+}
+
+#[test]
+fn every_named_recovery_end_reason_has_words_in_both_languages() {
+    use crate::{
+        supervisor::{duty::failed_recovery_letter, recovery_reason::RecoveryEndReason},
+        wire::agents::RecoveryCause,
+    };
+
+    let languages = [
+        (
+            "en",
+            Language::English,
+            include_str!("../../../../../ui/src/i18n/en.ts"),
+            "the agent program was not found on the computer",
+        ),
+        (
+            "ru",
+            Language::Russian,
+            include_str!("../../../../../ui/src/i18n/ru.ts"),
+            "программа агента не найдена на компьютере",
+        ),
+    ];
+    let core = Core::start(|_| {});
+    let notice = |code, client| {
+        core.service.notifications.recovery_failed(
+            &core.service,
+            (Some("Project".into()), Some("Role".into())),
+            Some(code),
+            client,
+            None,
+        );
+        let mut shown = core.shown();
+        assert_eq!(shown.len(), 1, "{code}: {shown:?}");
+        shown.pop().unwrap().1
+    };
+    let client = AccountClient::Codex;
+    let mut missing = Vec::new();
+    for (locale, language, dictionary, _) in languages {
+        save(&core.service, locale);
+        let window = window_reasons(dictionary);
+        for (reason, sends_notice) in RecoveryEndReason::NAMED {
+            let code = reason.code();
+            let screen = window
+                .get(code)
+                .filter(|words| !words.trim().is_empty())
+                .map(|words| words.replace("{client}", client_name(client)));
+            if let Some(screen) = &screen {
+                assert!(
+                    !screen.contains('{'),
+                    "{code} on screen in {locale}: {screen}"
+                );
+            } else {
+                missing.push(format!("{code} missing on screen in {language:?}"));
+            }
+            if !*sends_notice {
+                continue;
+            }
+            let message = notice(code, Some(client));
+            assert!(
+                !message.contains('{'),
+                "{code} in notice in {locale}: {message}"
+            );
+            if let Some(screen) = &screen {
+                if !message.contains(&format!(": {screen}.")) {
+                    missing.push(format!(
+                        "{code} missing in notice in {language:?}: {message}"
+                    ));
+                }
+            } else if crate::notifications::recovery_words(code, language, Some(client)).is_none() {
+                missing.push(format!("{code} missing in notice in {language:?}"));
+            }
+            let letter =
+                failed_recovery_letter("Role", RecoveryCause::Crash, code, Some(client), language);
+            assert!(
+                !letter.contains('{'),
+                "{code} in letters in {locale}: {letter}"
+            );
+            if matches!(code, "client_not_installed" | "lease_held")
+                && let Some(screen) = &screen
+            {
+                assert!(
+                    letter.contains(screen),
+                    "{code} in letters in {locale}: {letter}"
+                );
+            }
+        }
+    }
+    assert!(missing.is_empty(), "{}", missing.join("\n"));
+
+    for (locale, language, dictionary, fallback) in languages {
+        save(&core.service, locale);
+        assert!(dictionary.contains(&format!("missingAgentProgram: \"{fallback}\"")));
+        let code = "client_not_installed";
+        let message = notice(code, None);
+        assert!(
+            message.contains(fallback) && !message.contains('{'),
+            "{message}"
+        );
+        let letter = failed_recovery_letter("Role", RecoveryCause::Crash, code, None, language);
+        assert!(
+            letter.contains(fallback) && !letter.contains('{'),
+            "{letter}"
+        );
+    }
 }
 
 #[test]
@@ -598,7 +710,7 @@ fn a_failed_recovery_offers_a_new_session_only_when_it_cannot_resume() {
             let names = (Some("Project".into()), Some("Role".into()));
             service
                 .notifications
-                .recovery_failed(service, names, Some(code), None);
+                .recovery_failed(service, names, Some(code), None, None);
         });
     }
 }
@@ -620,9 +732,10 @@ fn a_failed_recovery_without_records_names_adehq_and_a_role() {
             ],
         ],
         |service| {
+            let names = (None, None);
             service
                 .notifications
-                .recovery_failed(service, (None, None), Some("attempts"), None);
+                .recovery_failed(service, names, Some("attempts"), None, None);
         },
     );
 }

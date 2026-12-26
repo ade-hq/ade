@@ -1,9 +1,9 @@
 //! What the person reads when unattended recovery gave up on a role (recovery.md).
 
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
-use super::{Language, Notifications};
-use crate::supervisor::Service;
+use super::{Language, Notifications, client_name};
+use crate::{supervisor::Service, wire::agents::AccountClient};
 
 impl Notifications {
     /// The names are `None` where the record cannot be read. The link opens the role's tab.
@@ -12,12 +12,13 @@ impl Notifications {
         service: &Arc<Service>,
         (project, role): (Option<String>, Option<String>),
         reason: Option<&str>,
+        client: Option<AccountClient>,
         link: Option<String>,
     ) {
         service.trace("notifications.recovery_failed");
         let language = Language::chosen(service);
         let why = reason
-            .and_then(|code| words(code, language))
+            .and_then(|code| words(code, language, client))
             .map_or_else(String::new, |why| format!(": {why}"));
         let needs_new_session = matches!(reason, Some("not_resumable" | "unsupported_resume"));
         let (unnamed, text) = match language {
@@ -51,7 +52,21 @@ impl Notifications {
 
 /// The window's words for the codes that a failed recovery can have (`control.recovery.reasons` in
 /// ui/src/i18n). `None` for any other: a recovery can also end with the code of an error.
-fn words(code: &str, language: Language) -> Option<&'static str> {
+pub(crate) fn words(
+    code: &str,
+    language: Language,
+    client: Option<AccountClient>,
+) -> Option<Cow<'static, str>> {
+    if code == "client_not_installed" {
+        return Some(match (language, client.map(client_name)) {
+            (Language::English, Some(name)) => {
+                format!("{name} was not found on the computer").into()
+            }
+            (Language::Russian, Some(name)) => format!("{name} не найден на компьютере").into(),
+            (Language::English, None) => "the agent program was not found on the computer".into(),
+            (Language::Russian, None) => "программа агента не найдена на компьютере".into(),
+        });
+    }
     let (english, russian) = match code {
         "attempts" => ("three attempts failed", "три попытки не удались"),
         "deadline" => ("eight days passed", "прошло восемь дней"),
@@ -90,6 +105,10 @@ fn words(code: &str, language: Language) -> Option<&'static str> {
             "разговор открыт в терминале",
         ),
         "unverified" => ("the session is not confirmed", "сессия не подтверждена"),
+        "lease_held" => (
+            "the session is still in use by another run",
+            "сессия ещё занята другим запуском",
+        ),
         "binding_changed" => ("the session changed", "сессия сменилась"),
         "not_resumable" => ("the session cannot be resumed", "сессию нельзя возобновить"),
         "unsupported_resume" => (
@@ -120,7 +139,7 @@ fn words(code: &str, language: Language) -> Option<&'static str> {
         _ => return None,
     };
     Some(match language {
-        Language::English => english,
-        Language::Russian => russian,
+        Language::English => Cow::Borrowed(english),
+        Language::Russian => Cow::Borrowed(russian),
     })
 }
