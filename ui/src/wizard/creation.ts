@@ -54,7 +54,7 @@ export function roleTitle(
   return isArea(area) ? roleAreaNames[area] || key : key;
 }
 
-/** An added role's title: its area's name, or the owner's for «Другая». */
+/** The chosen title, falling back to the area for older drafts. */
 export function addedTitle(role: Pick<AddedRole, "area" | "name">): string {
   return role.name.trim() || roleAreaNames[role.area];
 }

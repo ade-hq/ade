@@ -3611,6 +3611,30 @@ async function fillRole(
   await page.getByRole("option", { name: words.approval }).click();
 }
 
+test("@chromium @nightly-webkit an added role keeps its edited name when its area changes", async ({
+  page,
+}) => {
+  const { words, box, button, form } = await openAgentsStep(page, "ru", 390);
+  await button(words.add).click();
+  const name = form.getByLabel(words.roleName, { exact: true });
+  const area = form.getByRole("combobox", { name: words.area });
+  const chooseArea = async (label: RegExp) => {
+    await area.click();
+    await page.getByRole("option", { name: label }).click();
+  };
+  await expect(name).toHaveValue("Design");
+  await chooseArea(/^Разработка/);
+  await expect(name).toHaveValue("Development 2");
+  await name.fill("Интеграции");
+  await chooseArea(/^Дизайн/);
+  await expect(name).toHaveValue("Интеграции");
+  await fillRole(page, form, words);
+  await form.getByRole("button", { name: words.confirm, exact: true }).click();
+  await expect(box.locator('[data-agent="added-0"]')).toContainText(
+    "Интеграции",
+  );
+});
+
 /** The first message under a role's line of the plan. */
 function plannedTask(box: Locator, line: RegExp | string) {
   return box

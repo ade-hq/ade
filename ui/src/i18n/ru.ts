@@ -4322,7 +4322,7 @@ export const ru: typeof en = {
       pm: "PM",
       pmHint: "ведёт проект и говорит с вами",
       development: "Development",
-      developmentHint: "Раздаёт работу исполнителям и проверяет её",
+      developmentHint: "раздаёт работу исполнителям и проверяет её",
       added: "запустится после «Да»",
       remove: (name: string) => `Убрать «${name}» из команды`,
       removeShort: "Убрать",
