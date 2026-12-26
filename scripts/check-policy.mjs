@@ -1253,7 +1253,9 @@ exit "$result"`,
 };
 const windowsTests = {
   native: {
-    condition: "${{ !cancelled() && runner.os == 'Windows' }}",
+    condition:
+      "${{ !cancelled() && runner.os == 'Windows' && steps.windows-log-folder.outcome == 'success' }}",
+    prepareWhen: "runner.os == 'Windows'",
     uploadWhen: "${{ always() && runner.os == 'Windows' }}",
     artifact: "ade-windows-unit-tests-workspace",
     suites: [
@@ -1266,7 +1268,8 @@ const windowsTests = {
     ],
   },
   "native-windows-loopback": {
-    condition: "${{ !cancelled() }}",
+    condition:
+      "${{ !cancelled() && steps.windows-log-folder.outcome == 'success' }}",
     uploadWhen: "always()",
     artifact: "ade-windows-unit-tests-loopback",
     suites: [
@@ -1278,6 +1281,19 @@ const windowsTests = {
 const windowsComparison = "windows-unit-tests";
 const windowsComparisonMode =
   "${{ env.WINDOWS_UNIT_TESTS_REPORT_ONLY == 'true' }}";
+const windowsComparisonCondition = `${"$"}{{ always() && github.repository == '${ownRepository}' && needs.plan.result == 'success' && (needs.plan.outputs.lane == 'full' || needs.plan.outputs.job == 'windows-unit-tests') }}`;
+const windowsComparisonRun = `if [[ "$WINDOWS_UNIT_TESTS_REPORT_ONLY" == true ]]; then
+  echo "Windows unit test judgement is report-only until the blocking switch is enabled." >> "$GITHUB_STEP_SUMMARY"
+fi
+mkdir -p "$RUNNER_TEMP/windows-unit-tests"
+result=0
+node scripts/ci/windows-tests.mjs "$RUNNER_TEMP/windows-unit-tests" || result=$?
+if ((result)); then
+  echo "Windows unit test judgement is red." >> "$GITHUB_STEP_SUMMARY"
+else
+  echo "Windows unit test judgement is green." >> "$GITHUB_STEP_SUMMARY"
+fi
+exit "$result"`;
 // The suites of `bun run test` that rust-tests.mjs runs in the macOS jobs. They share the libraries'
 // tests: `gate` compares the two lists.
 const macOSSuites = {
@@ -1362,7 +1378,7 @@ function requireWindowsUnitTests(jobs, wholeTest) {
   const suites = [];
   for (const [
     id,
-    { condition, uploadWhen, artifact, suites: own },
+    { condition, prepareWhen, uploadWhen, artifact, suites: own },
   ] of Object.entries(windowsTests)) {
     const job = jobs[id];
     const tests = job.steps.filter(
@@ -1370,14 +1386,31 @@ function requireWindowsUnitTests(jobs, wholeTest) {
         suitesIn(run ?? "").length && !macOSConditions.includes(when),
     );
     assert.deepEqual(
-      tests.map((step) => [step.if, step.run.trim()]),
+      tests.map((step) => [
+        step.if,
+        step.run.trim(),
+        step["continue-on-error"],
+      ]),
       own.map(([suite, file, flags]) => [
         condition,
         `set +e
-bun run ${suite} ${flags} 2>&1 | tee out/${file}.log
+bun run ${suite} ${flags} 2>&1 | tee -i out/${file}.log
 echo "${"$"}{PIPESTATUS[0]}" > out/${file}.exit`,
+        true,
       ]),
       `${id} must run each of its Windows suites once and keep its log and exit code`,
+    );
+    const prepare = job.steps.find((step) => step.id === "windows-log-folder");
+    assert.ok(
+      prepare?.run === "mkdir -p out" &&
+        prepare.if === prepareWhen &&
+        job.steps.indexOf(prepare) < job.steps.indexOf(tests[0]),
+      `${id} must prepare the Windows log folder before the tests`,
+    );
+    assert.deepEqual(
+      job.steps.filter((step) => step["continue-on-error"] !== undefined),
+      tests,
+      `${id} must continue on error only while recording the unit tests`,
     );
     suites.push(...tests.flatMap(({ run }) => suitesIn(run)));
     const upload = job.steps.find((step) => step.id === "windows-logs");
@@ -1386,6 +1419,7 @@ echo "${"$"}{PIPESTATUS[0]}" > out/${file}.exit`,
         upload.uses?.startsWith("actions/upload-artifact@") &&
         upload.with?.name === artifact &&
         upload.with?.path === "out/" &&
+        upload.with?.overwrite === true &&
         job.steps.indexOf(upload) > job.steps.indexOf(tests.at(-1)) &&
         job.outputs?.["windows-logs"] ===
           "${{ steps.windows-logs.outputs.artifact-id }}",
@@ -1420,21 +1454,25 @@ function requireWindowsComparison(jobs) {
     "the gate must need the Windows comparison",
   );
   assert.ok(
-    comparison.if?.startsWith("${{ always() && ") &&
+    comparison.if === windowsComparisonCondition &&
       comparison["runs-on"] === "ubuntu-24.04" &&
       !comparison.strategy,
     "the Windows comparison must run once on Ubuntu even after a lost job",
   );
-  const download = comparison.steps.find((step) =>
+  const downloads = comparison.steps.filter((step) =>
     step.uses?.startsWith("actions/download-artifact@"),
   );
+  const [download] = downloads;
   const collectors = comparison.steps.filter(({ run }) =>
     run?.includes("scripts/ci/windows-tests.mjs"),
   );
   const [collector] = collectors;
   assert.ok(
-    download?.if ===
-      producers.map((id) => `needs.${id}.outputs.windows-logs`).join(" || ") &&
+    downloads.length === 1 &&
+      download.if ===
+        producers
+          .map((id) => `needs.${id}.outputs.windows-logs`)
+          .join(" || ") &&
       download.with?.["artifact-ids"] ===
         producers
           .map((id) => `${"$"}{{ needs.${id}.outputs.windows-logs }}`)
@@ -1445,29 +1483,18 @@ function requireWindowsComparison(jobs) {
       collector.if === "always()" &&
       comparison.steps.indexOf(collector) >
         comparison.steps.indexOf(download) &&
-      collector.run.includes(
-        'node scripts/ci/windows-tests.mjs "$RUNNER_TEMP/windows-unit-tests" || result=$?',
-      ) &&
-      collector.run.trimEnd().endsWith('exit "$result"') &&
-      collector.run.includes(
-        "report-only until the blocking switch is enabled",
-      ),
+      collector.run.trim() === windowsComparisonRun,
     "the Windows comparison must gather the logs and report the shared verdict once",
   );
-  const windowsJobs = [...producers, windowsComparison].map((id) => jobs[id]);
-  assert.ok(
-    windowsJobs.every((job) => !job["continue-on-error"]),
-    "the Windows jobs must not continue on error",
-  );
   assert.deepEqual(
-    windowsJobs.flatMap(({ steps }) =>
-      steps.filter((step) => step["continue-on-error"]),
-    ),
-    [collector],
-    "only the Windows comparison step may continue on error",
+    comparison.steps.filter((step) => step["continue-on-error"] !== undefined),
+    [download, collector],
+    "the Windows comparison job must continue only at download and judgement",
   );
   assert.ok(
-    collector["continue-on-error"] === windowsComparisonMode &&
+    !comparison["continue-on-error"] &&
+      download["continue-on-error"] === true &&
+      collector["continue-on-error"] === windowsComparisonMode &&
       comparison.env?.WINDOWS_UNIT_TESTS_REPORT_ONLY === "true",
     "the Windows comparison must report its verdict in report-only mode",
   );
@@ -1653,6 +1680,25 @@ function checkNativeJobs(file, jobs) {
     ],
   ]) {
     assert.throws(() => requireWindowsComparison(altered(change)), message);
+  }
+  for (const edit of [
+    (run) =>
+      run.replace(
+        "\nnode scripts/ci/windows-tests.mjs",
+        "\n# node scripts/ci/windows-tests.mjs",
+      ),
+    (run) => run.replace('exit "$result"', 'result=0\nexit "$result"'),
+  ]) {
+    const changed = altered((copy) => {
+      const step = copy[windowsComparison].steps.find(({ run }) =>
+        run?.includes("scripts/ci/windows-tests.mjs"),
+      );
+      step.run = edit(step.run);
+    });
+    assert.throws(
+      () => requireWindowsComparison(changed),
+      /gather the logs and report the shared verdict once/,
+    );
   }
 }
 
