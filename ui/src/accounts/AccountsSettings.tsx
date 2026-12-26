@@ -222,7 +222,7 @@ function Accounts(props: { core: CoreActions; actions: AccountActions }) {
         <AccountPlanEditor core={props.core} actions={props.actions} />
       </Show>
       <Show when={canPickFolder()}>
-        <AccountImport actions={props.actions} />
+        <AccountImport core={props.core} actions={props.actions} />
         <OwnSkills core={props.core} actions={props.actions} looks={looks()} />
       </Show>
       <Show when={detected()?.scan_partial}>
@@ -282,6 +282,7 @@ export function ClientAccounts(props: {
   home: string | null;
   onDetected: (found: Detected) => void;
   onChanged: () => void;
+  onDefaultOffer?: (open: boolean) => void;
 }) {
   const heading = createUniqueId();
   const facts = clientFacts[props.client];
@@ -312,6 +313,7 @@ export function ClientAccounts(props: {
     },
     single,
     onChanged: () => props.onChanged(),
+    onDefaultOffer: props.onDefaultOffer,
   });
   const install = createInstallClient({
     core: props.core,

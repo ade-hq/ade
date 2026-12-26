@@ -3,6 +3,7 @@
 import { createEffect, createMemo, createSignal, type Signal } from "solid-js";
 import { modelName } from "../clients/model-name";
 import { clientFacts } from "../accounts/clients";
+import { paidBilling } from "../accounts/paid-billing";
 import { refusedUnasked, unmeasuredName } from "../accounts/unmeasured";
 import type { PlanAtLimit } from "../accounts/AccountPlanStatus";
 import type { AccountActions } from "../data/projects-source";
@@ -16,6 +17,7 @@ import type {
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import { chosenClientLine, endsWithReset } from "./holds";
+import { isOwnServerModel } from "./roster-model";
 
 const text = strings.core.launchAccount;
 const paused = strings.core.paused;
@@ -94,6 +96,30 @@ export function shownAccount(
 ): string | undefined {
   const choice = byPlan ? undefined : preview?.choice;
   return choice?.applies ? choice.account_id : preview?.next?.account_id;
+}
+
+/** What use of the account named for this start may cost. */
+export function launchCostHint(
+  preview: LaunchPreview | undefined,
+  role: LaunchPair,
+  listed: readonly Common_Account[] | undefined,
+): string | undefined {
+  if (preview?.choice?.applies && preview.choice.reason) return undefined;
+  if (isOwnServerModel(newSessionPair(preview, role)?.model)) return undefined;
+  const accountId = shownAccount(preview);
+  const account = listed?.find((entry) => entry.id === accountId);
+  return accountCostHint(account);
+}
+
+export function accountCostHint(
+  account: Common_Account | undefined,
+): string | undefined {
+  if (!account) return undefined;
+  const billing = paidBilling(account);
+  if (billing === "paid") return text.paidStart;
+  if (billing === "unknown") return text.maybePaidStart;
+  if (account.overage === "possible" || account.overage === "unknown")
+    return text.overageStart;
 }
 
 /**
@@ -586,4 +612,6 @@ export type AttemptedLaunch =
       args: Args<"agent.relaunch">;
       /** Pressed in «Заменить агента», with or without a pack. */
       replaces?: boolean;
+      /** Pressed in the project's «Агенты» row. */
+      roster?: true;
     };

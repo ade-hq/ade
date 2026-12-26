@@ -23,6 +23,7 @@ interface SetupProps {
   client: Common_AccountClient;
   onClose: () => void;
   savedRole?: boolean;
+  onDefaultOffer?: (open: boolean) => void;
 }
 
 export function ClientSetup(
@@ -38,6 +39,7 @@ export function ClientSetup(
           client={props.client}
           onClose={props.onClose}
           savedRole={props.savedRole}
+          onDefaultOffer={props.onDefaultOffer}
           core={core}
           actions={actions}
         />
@@ -135,6 +137,7 @@ function Setup(
         }
         onDetected={acceptDetection}
         onChanged={detect}
+        onDefaultOffer={props.onDefaultOffer}
       />
       <div class="core-form-actions">
         <button type="button" class="quiet" onClick={() => props.onClose()}>

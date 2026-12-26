@@ -2506,6 +2506,10 @@
         "client": { "$ref": "#/$defs/AccountClient" },
         "session_mode": { "$ref": "#/$defs/AdapterSessionMode" },
         "model": { "oneOf": [{ "$ref": "#/$defs/AdapterModel" }, { "type": "null" }] },
+        "observed_model": {
+          "description": "The model the client reported for this terminal generation. Absent before a verified report.",
+          "$ref": "#/$defs/AdapterModel"
+        },
         "effort": { "oneOf": [{ "$ref": "#/$defs/AdapterEffort" }, { "type": "null" }] },
         "session": { "$ref": "#/$defs/AdapterSession" },
         "state": { "$ref": "#/$defs/AdapterState" },
@@ -4906,6 +4910,7 @@
       "required": ["default_model", "models", "efforts"],
       "properties": {
         "default_model": { "oneOf": [{ "$ref": "#/$defs/AdapterModel" }, { "type": "null" }] },
+        "default_model_source": { "enum": ["account_settings", "project_settings", "launch_environment", "program"] },
         "models": {
           "type": "array",
           "items": { "$ref": "#/$defs/AccountModelOption" }

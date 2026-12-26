@@ -107,7 +107,9 @@ import {
 } from "./handover";
 import {
   accountName,
+  changedAccount,
   createLaunchPreview,
+  launchCostHint,
   launchLine,
   newSessionPair,
   refusedBeforePress,
@@ -116,6 +118,11 @@ import {
   shownArgs,
   type LaunchSession,
 } from "./launch-account";
+import {
+  createLegacyResolution,
+  describeResolution,
+  type ShownResolution,
+} from "./legacy-launch";
 import {
   clientPromptsLine,
   createClientPrompts,
@@ -285,12 +292,13 @@ function fetchFailedText(failure: string | undefined) {
 export function ManagedLaunchNotice(props: {
   controls: ProjectTerminalActions;
   terminal?: Common_Terminal;
+  roster?: true;
   /** Brings the refusal into view; its buttons ask again. */
   answer?: AnswerView;
 }) {
   const composer = strings.terminal.dialogue.composer;
   return (
-    <Show when={props.controls.managedLaunchFor(props.terminal)}>
+    <Show when={props.controls.managedLaunchFor(props.terminal, props.roster)}>
       {(launch) => {
         const refusal = () => {
           const current = launch();
@@ -367,8 +375,11 @@ function FailedRead(props: { text: string; again?: () => void }) {
 }
 
 export function RoleTabHeader(props: {
-  /** The global roster shows only the stopped role's start action. */
+  /** The rosters show only the stopped role's start action. */
   startOnly?: boolean;
+  rosterStart?: string;
+  /** A project keeps its terminal header mounted while another tab is open. */
+  visible?: boolean;
   terminal: Common_Terminal;
   controls: ProjectTerminalActions;
   sandbox?: true;
@@ -377,6 +388,8 @@ export function RoleTabHeader(props: {
   /** Single-agent mode: «Диалог» brings the agent's terminal into view. */
   onDialog?: () => void;
   stoppedStartMount?: HTMLDivElement;
+  /** A refusal already answers beneath the action on this screen. */
+  startRefused?: boolean;
   /** control.md 6.4: «Открыть вкладку» brings the tab's own screen into view. */
   onScreen?: () => void;
   /** The task the role holds, for the line that says why it stopped. */
@@ -418,7 +431,10 @@ export function RoleTabHeader(props: {
     props.accountPlan ??
     useRoleAccountPlan({
       actions: props.controls.accounts,
-      terminal: () => (props.sandbox || local() ? undefined : props.terminal),
+      terminal: () =>
+        props.rosterStart || props.sandbox || local()
+          ? undefined
+          : props.terminal,
       refusal: () => props.controls.operationError(),
     });
   const planHref = () =>
@@ -470,9 +486,10 @@ export function RoleTabHeader(props: {
     | "client"
     | undefined
   >(
-    untrack(() =>
-      replaceDraft.isOpen(replaceForm(), props.terminal.agent!.session.id),
-    )
+    !props.startOnly &&
+      untrack(() =>
+        replaceDraft.isOpen(replaceForm(), props.terminal.agent!.session.id),
+      )
       ? "replace"
       : undefined,
   );
@@ -563,6 +580,10 @@ export function RoleTabHeader(props: {
     action.run(action.target);
   };
   const agent = () => props.terminal.agent!;
+  const tabModel = () =>
+    (props.terminal.state === "running" ? agent().observed_model : undefined) ??
+    agent().model;
+  const tabDefaults = () => !props.sandbox && !tabModel() && !agent().effort;
   const [accountsAsked, setAccountsAsked] = createSignal(0);
   const readAccounts = createPageRead<readonly Common_Account[]>();
   const accountsRead = createMemo(() => {
@@ -571,7 +592,9 @@ export function RoleTabHeader(props: {
     const client = agent().client;
     return readAccounts(
       client,
-      props.sandbox || (core && !core.welcome.features.includes("accounts"))
+      props.rosterStart ||
+        props.sandbox ||
+        (core && !core.welcome.features.includes("accounts"))
         ? () => Promise.resolve([])
         : core &&
             (() =>
@@ -696,7 +719,8 @@ export function RoleTabHeader(props: {
     const actions = props.controls.accounts();
     const project = props.terminal.project_id;
     const id = currentAccount();
-    if (props.sandbox || !actions || !project || !id) return null;
+    if (props.rosterStart || props.sandbox || !actions || !project || !id)
+      return null;
     liveAccount();
     clock();
     actions.projectRevision(project);
@@ -713,7 +737,9 @@ export function RoleTabHeader(props: {
       const project = props.terminal.project_id;
       return {
         actions:
-          props.terminal.unsent_line && agent().state === "at_limit"
+          !props.rosterStart &&
+          props.terminal.unsent_line &&
+          agent().state === "at_limit"
             ? actions
             : null,
         project,
@@ -815,8 +841,10 @@ export function RoleTabHeader(props: {
   };
   createEffect(
     () => {
-      const gate = nextGateReset(agent().gate_stop, gates(), clock());
       const reset = restoreResumeAt();
+      if (props.rosterStart)
+        return reset != null && reset > clock() ? reset : undefined;
+      const gate = nextGateReset(agent().gate_stop, gates(), clock());
       const limits = limitResets()
         .filter((at): at is string => at != null)
         .map((at) => Date.parse(at));
@@ -844,8 +872,10 @@ export function RoleTabHeader(props: {
     },
   );
   const currentAccountLabel = () =>
-    accounts().find((account) => account.id === currentAccount())?.label ??
-    null;
+    (props.rosterStart
+      ? liveAccount()
+      : accounts().find((account) => account.id === currentAccount())
+    )?.label ?? null;
   const restoreLimitReason = () => {
     const reset = restoreLimit()?.resets_at;
     if (!reset && (restoreResumeAt() ?? 0) > clock())
@@ -940,7 +970,10 @@ export function RoleTabHeader(props: {
   const ownMove = () => props.controls.moved(agent().role_id);
   const [failedReads, setFailedReads] = createSignal(0);
   createEffect(
-    () => ({ current: ownMove(), failed: failedReads() }),
+    () => ({
+      current: props.rosterStart ? undefined : ownMove(),
+      failed: failedReads(),
+    }),
     ({ current, failed }) => {
       const client = props.controls.client();
       if (!current || !client || !keepsFollowing(current, failed)) return;
@@ -1020,6 +1053,9 @@ export function RoleTabHeader(props: {
   /** «Запустить» resumes the session when it can, else starts a new one. */
   const startsResume = () =>
     Boolean(restoreLimit()) || (!props.sandbox && !resumeReason());
+  const startSession = press.hold((): LaunchSession =>
+    startsResume() ? "resume" : "new",
+  );
   /**
    * ADE-620: the client that the person chose, while the plan of the project would choose one. It
    * holds on a core without role control too, so it is read of the role itself.
@@ -1108,6 +1144,8 @@ export function RoleTabHeader(props: {
       args: () =>
         !local() &&
         accountPlan.enabled() &&
+        (!props.rosterStart ||
+          (!busyReason() && startsResume() === (session === "resume"))) &&
         (session === "new" || !resumeReason())
           ? {
               project_id: props.controls.projectId(),
@@ -1128,6 +1166,56 @@ export function RoleTabHeader(props: {
   const stopped = () => props.terminal.state !== "running";
   // Read while the tab is open, so the palette and the buttons name it as the menu does.
   const launchPreviews = { new: previewOf("new"), resume: previewOf("resume") };
+  const resumeAccount = () =>
+    props.terminal.accounts?.find(
+      (binding) => binding.client === agent().session.client,
+    )?.account_id;
+  const resolutionOf = (session: LaunchSession) =>
+    createLegacyResolution({
+      actions: props.controls.accounts,
+      request: () =>
+        !local() &&
+        !props.sandbox &&
+        accountPlan.mode() === "none" &&
+        (menuOpen() ||
+          (stopped() &&
+            (session === "resume") ===
+              (Boolean(restoreLimit()) || !sessionReason()))) &&
+        (session === "new" || (!sessionReason() && !limitHolds()))
+          ? {
+              project_id: props.controls.projectId(),
+              role_id: agent().role_id,
+              client:
+                props.controls.savedModel(agent().role_id).client ??
+                agent().client,
+              account_id: restoreLimit() ? currentAccount() : undefined,
+            }
+          : undefined,
+      session: () => session,
+      current: resumeAccount,
+      refusal: () =>
+        props.controls.roleRefusal("agent.relaunch", agent().role_id),
+      retry: props.controls.launchResolutionRetry,
+      version: () =>
+        props.controls.accounts()?.projectRevision(props.controls.projectId()),
+    });
+  const heldResolutionOf = (session: LaunchSession) => {
+    const resolution = resolutionOf(session);
+    return {
+      shown: press.hold(resolution.shown),
+      retrying: press.hold(resolution.retrying),
+    };
+  };
+  const resolutions = {
+    new: heldResolutionOf("new"),
+    resume: heldResolutionOf("resume"),
+  };
+  const legacyAccount = (session: LaunchSession) =>
+    describeResolution(
+      resolutions[session].shown()?.resolution,
+      session,
+      props.controls.savedModel(agent().role_id).model,
+    );
   /** The core has not named the account yet: a press starts nothing until it has. */
   const naming = (session: LaunchSession) =>
     !local() &&
@@ -1136,6 +1224,7 @@ export function RoleTabHeader(props: {
       : undefined;
   const launchAccount = (session: LaunchSession) => {
     if (local()) return undefined;
+    if (accountPlan.mode() === "none") return legacyAccount(session)?.line;
     const shown = launchPreviews[session].preview();
     const line = launchLine(shown, session, currentAccount(), nameOf);
     // A chosen account that cannot start starts nothing.
@@ -1148,25 +1237,33 @@ export function RoleTabHeader(props: {
       ? `${line}. ${strings.core.launchAccount.newPair(rosterModel(pair))}`
       : line;
   };
-  const shownNow = (session: LaunchSession) =>
+  const shownNow = (
+    session: LaunchSession,
+    resolution: ShownResolution | undefined,
+  ) =>
     !local() && accountPlan.mode() !== "none"
       ? shownArgs(launchPreviews[session].preview())
-      : restoreLimit() && currentAccount()
-        ? { account_id: currentAccount() }
-        : {};
+      : {
+          account_id: restoreLimit() ? currentAccount() : undefined,
+          expect_account_id: resolution?.resolution.binding.account_id,
+        };
   /** Restart the role on the account shown at the press, whatever a confirmation takes. */
   const relaunches =
     (
       label: string,
       session: LaunchSession,
       then = (run: () => void) => run(),
+      legacyVisible = () => false,
     ) =>
     () => {
       if (naming(session)) return;
+      const resolution = legacyVisible()
+        ? resolutions[session].shown()
+        : undefined;
       const request = (at: RoleTarget) => ({
         ...at,
         session,
-        ...shownNow(session),
+        ...shownNow(session, resolution),
       });
       const refusal = refusedBeforePress(
         launchPreviews[session].preview(),
@@ -1177,19 +1274,31 @@ export function RoleTabHeader(props: {
         then(() =>
           props.controls.refuseLaunch(
             agent().role_id,
-            { op: "agent.relaunch", args },
+            {
+              op: "agent.relaunch",
+              args,
+              roster: props.rosterStart ? true : undefined,
+            },
             refusal,
           ),
         );
         return;
       }
       const shown = request(target());
-      const account = launchAccount(session);
+      const account =
+        accountPlan.mode() === "none" && !resolution
+          ? undefined
+          : launchAccount(session);
       then(
         guarded(
           label,
           (at) =>
-            props.controls.mutateRole("agent.relaunch", { ...shown, ...at }),
+            props.controls.relaunch(
+              { ...shown, ...at },
+              props.rosterStart ? true : undefined,
+              undefined,
+              resolution,
+            ),
           undefined,
           account,
         ),
@@ -1355,7 +1464,10 @@ export function RoleTabHeader(props: {
     if (!linkedCheckout()) return strings.worktreeSandbox.sessionCheckout;
   };
   /** The session continued from the form, which closes when the core takes it. */
-  const goOnInForm = (args: Args<"agent.relaunch">) => {
+  const goOnInForm = (
+    args: Args<"agent.relaunch">,
+    resolution?: ShownResolution,
+  ) => {
     props.controls.setPressedForm(agent().role_id);
     props.controls.mutateRole(
       "agent.relaunch",
@@ -1368,12 +1480,37 @@ export function RoleTabHeader(props: {
         if (replacing()) focusOptions();
       },
       true,
+      undefined,
+      undefined,
+      resolution,
     );
   };
   const pressedForm = () =>
     replacing() && props.controls.pressedForm() === agent().role_id;
+  const [pressedPack, setPressedPack] = createSignal<{ previous?: string }>();
   createEffect(replacing, (open) =>
-    open ? () => props.controls.setPressedForm(undefined) : undefined,
+    open
+      ? () => {
+          setPressedPack(undefined);
+          props.controls.setPressedForm(undefined);
+        }
+      : undefined,
+  );
+  createEffect(
+    () => ({
+      pack: pressedPack(),
+      current: roleHandover()?.id,
+      error: props.controls.handoverError(agent().role_id),
+    }),
+    ({ pack, current, error }) => {
+      if (!pack || !replacing()) return;
+      // The handover can be admitted minutes before the request finishes.
+      if (current && current !== pack.previous) closeOptions();
+      else if (error) {
+        setPressedPack(undefined);
+        if (!changedAccount(error)) closeOptions();
+      }
+    },
   );
   const replace = (request: HandoverSubmit) => {
     const sandbox = replacementSandbox();
@@ -1394,14 +1531,27 @@ export function RoleTabHeader(props: {
     const send = (at: RoleTarget) => {
       if (request.pack) {
         setReplaced(at.expect_generation);
-        props.controls.runHandover(agent().role_id, "agent.relaunch", {
-          ...request.args,
-          ...at,
-        });
-        if (replacing()) closeOptions();
+        const pack = request.resolution
+          ? { previous: roleHandover()?.id }
+          : undefined;
+        props.controls.runHandover(
+          agent().role_id,
+          "agent.relaunch",
+          { ...request.args, ...at },
+          {
+            resolution: request.resolution,
+            onDone: () => {
+              if (pack && pressedPack() === pack && replacing()) closeOptions();
+            },
+          },
+        );
+        if (pack) {
+          props.controls.setPressedForm(agent().role_id);
+          setPressedPack(pack);
+        } else if (replacing()) closeOptions();
         return;
       }
-      goOnInForm({ ...request.args, ...at });
+      goOnInForm({ ...request.args, ...at }, request.resolution);
     };
     setRestarted(false);
     if (request.refusal) {
@@ -1415,7 +1565,8 @@ export function RoleTabHeader(props: {
       );
       return;
     }
-    if (request.interrupts) guarded(strings.handover.submit, send)();
+    if (request.interrupts)
+      guarded(strings.handover.submit, send, undefined, request.accountLine)();
     else send(target());
   };
   const openMenu = () => {
@@ -1520,20 +1671,30 @@ export function RoleTabHeader(props: {
       : undefined,
   );
 
-  createEffect(optionsOpen, (open) => {
-    if (!open) return;
-    const outside = (event: PointerEvent) => {
-      if (
-        event.target instanceof Node &&
-        !menuButton?.contains(event.target) &&
-        !optionsAnchor?.contains(event.target) &&
-        !optionsPanel?.contains(event.target)
-      )
-        closeOptions(false);
-    };
-    document.addEventListener("pointerdown", outside);
-    return () => document.removeEventListener("pointerdown", outside);
-  });
+  createEffect(
+    () => props.visible !== false && optionsOpen(),
+    (open) => {
+      if (!open) return;
+      const outside = (event: PointerEvent) => {
+        if (
+          replacing() &&
+          props.visible !== undefined &&
+          event.target instanceof Element &&
+          event.target.closest('.project-tabs [role="tab"]')
+        )
+          return;
+        if (
+          event.target instanceof Node &&
+          !menuButton?.contains(event.target) &&
+          !optionsAnchor?.contains(event.target) &&
+          !optionsPanel?.contains(event.target)
+        )
+          closeOptions(false);
+      };
+      document.addEventListener("pointerdown", outside);
+      return () => document.removeEventListener("pointerdown", outside);
+    },
+  );
 
   createEffect(menuOpen, (open) => {
     if (!open) return;
@@ -1561,10 +1722,12 @@ export function RoleTabHeader(props: {
     );
   };
   const managedFallback = () =>
-    props.controls.managedLaunchFor(props.terminal)?.run;
+    props.controls.managedLaunchFor(
+      props.terminal,
+      props.rosterStart ? true : undefined,
+    )?.run;
   const managedNoteId = createUniqueId();
   /** The account «Запустить» of a stopped agent starts on. */
-  const startSession = (): LaunchSession => (startsResume() ? "resume" : "new");
   const startAccount = () =>
     stopped() && !managedFallback()
       ? (naming(startSession()) ?? launchAccount(startSession()))
@@ -1597,31 +1760,71 @@ export function RoleTabHeader(props: {
   /** Why «Запустить» cannot start now. */
   const startReason = () =>
     (startsResume() ? resumeReason() : busyReason()) ?? naming(startSession());
+  const startProgress = () => {
+    const launch = props.controls.attemptedLaunch();
+    return (
+      launch?.op === "agent.relaunch" &&
+      (!props.startOnly || (props.rosterStart && launch.roster)) &&
+      props.controls.action.running() &&
+      props.controls.activity() === "startingRole" &&
+      launch.args.role_id === agent().role_id
+    );
+  };
+  const startHint = () =>
+    startProgress() ||
+    (props.startRefused && !resolutions[startSession()].retrying())
+      ? undefined
+      : startAccount();
+  const shownForResume = () =>
+    startSession() === "resume" && Boolean(startHint());
+  const shownForNew = () => startSession() === "new" && Boolean(startHint());
+  const sessionCost = (session: LaunchSession) => {
+    if (accountPlan.mode() === "none") return legacyAccount(session)?.cost;
+    const role = props.controls.savedModel(agent().role_id);
+    return launchCostHint(
+      launchPreviews[session].preview(),
+      { client: role.client ?? agent().client, model: role.model },
+      props.controls.accounts()?.list(),
+    );
+  };
+  const startCost = () =>
+    startHint() ? sessionCost(startSession()) : undefined;
+  const menuCost = (session: LaunchSession) =>
+    !naming(session) && launchAccount(session)
+      ? sessionCost(session)
+      : undefined;
   const startAccountId = createUniqueId();
+  const startCostId = createUniqueId();
   const startAction = () => (
     <RoleAction
       label={
-        props.startOnly
+        props.startOnly && !props.rosterStart
           ? startsResume()
             ? text.resume
             : text.newSession
           : text.start
       }
+      accessibleName={props.rosterStart}
       icon={<PlayIcon />}
-      hint={props.startOnly ? startAccount() : undefined}
+      hint={props.startOnly ? startHint() : undefined}
+      hintNote={props.startOnly ? startCost() : undefined}
       reason={managedFallback() ? undefined : startReason()}
+      hideReason={Boolean(startProgress() && startReason() === text.busy)}
+      keepFocus={Boolean(props.rosterStart) && busyWith() === "busy"}
       describedBy={
         props.startOnly
           ? undefined
           : [
               limitNote()?.describes ? limitNoteId : undefined,
               managedFallback() ? managedNoteId : undefined,
-              startAccount() ? startAccountId : undefined,
+              startHint() ? startAccountId : undefined,
+              startCost() ? startCostId : undefined,
             ]
               .filter(Boolean)
               .join(" ") || undefined
       }
       showReason={props.startOnly}
+      onPointerDown={press.begin}
       run={closeThen(() => {
         const fallback = managedFallback();
         if (fallback) {
@@ -1632,6 +1835,8 @@ export function RoleTabHeader(props: {
         relaunches(
           session === "resume" ? text.resume : text.newSession,
           session,
+          undefined,
+          () => Boolean(startHint()),
         )();
       })}
       primary
@@ -1749,11 +1954,6 @@ export function RoleTabHeader(props: {
     if (detailsToggle?.getAttribute("aria-expanded") === "false")
       detailsToggle.click();
   };
-  const openScreen = () => {
-    if (detailsToggle?.getAttribute("aria-expanded") === "true")
-      detailsToggle.click();
-    props.onScreen?.();
-  };
   /** Why the role waits, and a launch the client did not confirm. */
   const roleNotes = () => (
     <>
@@ -1794,7 +1994,7 @@ export function RoleTabHeader(props: {
             launch={current()}
             program={clientNames[agent().client]}
             title={title()}
-            onOpen={props.onScreen && openScreen}
+            onOpen={props.single ? props.onScreen : undefined}
           />
         )}
       </Show>
@@ -2031,10 +2231,12 @@ export function RoleTabHeader(props: {
             fallback();
             return false;
           }
-          const session = startsResume() ? "resume" : "new";
+          const session = startSession();
           relaunches(
             session === "resume" ? text.resume : text.newSession,
             session,
+            undefined,
+            () => Boolean(startHint()),
           )();
           return asks;
         }
@@ -2049,11 +2251,11 @@ export function RoleTabHeader(props: {
         case "role.resume": {
           // A working agent's «⋯» names this «Перезапустить ту же сессию».
           const label = lead() === "stop" ? text.restartSession : text.resume;
-          relaunches(label, "resume")();
+          relaunches(label, "resume", undefined, shownForResume)();
           return asks;
         }
         case "role.restart":
-          relaunches(text.newSession, "new")();
+          relaunches(text.newSession, "new", undefined, shownForNew)();
           return asks;
         case "role.changeModel":
           if (!replacing()) toggleOptions("replace");
@@ -2227,16 +2429,24 @@ export function RoleTabHeader(props: {
       </Show>
       <dl class="role-tab-facts">
         <Show when={!props.compact || !limitNote()}>{account()}</Show>
-        <Show when={!local()}>
+        <Show when={!local() && tabDefaults()}>
+          <div>
+            <dt class="visually-hidden">
+              {text.model} / {text.effort}
+            </dt>
+            <dd>{strings.modelPicker.defaultModelAndEffort}</dd>
+          </div>
+        </Show>
+        <Show when={!local() && !tabDefaults()}>
           <div>
             <dt>{text.model}</dt>
-            <dd {...modelIdAttributes(agent().model)}>
-              {modelName(agent().model ?? "") || text.default}
+            <dd {...modelIdAttributes(tabModel())}>
+              {modelName(tabModel() ?? "") || text.default}
             </dd>
           </div>
         </Show>
         {/* ADE-23b N8: the stand-in has no effort to show. */}
-        <Show when={!props.sandbox && !local()}>
+        <Show when={!props.sandbox && !local() && !tabDefaults()}>
           <div>
             <dt>{text.effort}</dt>
             <dd>{effortLabel(agent().effort ?? "")}</dd>
@@ -2403,9 +2613,13 @@ export function RoleTabHeader(props: {
                         ? undefined
                         : (naming("resume") ?? launchAccount("resume")))
                     }
+                    hintNote={resumeOwn() ? undefined : menuCost("resume")}
                     describedBy={menuLine() ? menuLineId : undefined}
-                    run={relaunches(text.restartSession, "resume", (run) =>
-                      closeThen(run)(),
+                    run={relaunches(
+                      text.restartSession,
+                      "resume",
+                      (run) => closeThen(run)(),
+                      () => !resumeOwn() && !resumeReason(),
                     )}
                   />
                 </Show>
@@ -2416,8 +2630,12 @@ export function RoleTabHeader(props: {
                     unavailable={Boolean(busyReason() ?? naming("new"))}
                     describedBy={busyLineId()}
                     hint={naming("new") ?? launchAccount("new")}
-                    run={relaunches(text.newSession, "new", (run) =>
-                      closeThen(run)(),
+                    hintNote={menuCost("new")}
+                    run={relaunches(
+                      text.newSession,
+                      "new",
+                      (run) => closeThen(run)(),
+                      () => true,
                     )}
                   />
                 </Show>
@@ -2566,9 +2784,16 @@ export function RoleTabHeader(props: {
         <Show when={!managedInForm()}>{versionNote()}</Show>
         <Show when={!props.compact}>{roleNotes()}</Show>
       </Show>
-      <Show when={startAccount()}>
+      <Show when={startHint()}>
         {(line) => (
           <p id={startAccountId} class="role-tab-notice" data-launch-account="">
+            {line()}
+          </p>
+        )}
+      </Show>
+      <Show when={startCost()}>
+        {(line) => (
+          <p id={startCostId} class="role-tab-notice role-launch-cost">
             {line()}
           </p>
         )}
@@ -3002,7 +3227,12 @@ export function RoleTabHeader(props: {
             terminal={props.terminal}
             controls={props.controls}
             resumeReason={resumeReason}
-            onResume={relaunches(text.resume, "resume")}
+            onResume={relaunches(
+              text.resume,
+              "resume",
+              undefined,
+              shownForResume,
+            )}
           />
         )}
       </Show>
@@ -3086,13 +3316,17 @@ export function UnreadMail(props: { shown?: boolean; count?: number }) {
 
 export function RoleAction(props: {
   label: string;
+  accessibleName?: string;
   shortLabel?: string;
   reason?: string;
   /** Greyed for a reason said elsewhere, which `describedBy` names. */
   unavailable?: boolean;
+  /** Keeps a running action focusable until its row can move focus. */
+  keepFocus?: boolean;
   danger?: boolean;
   buttonRef?: (element: HTMLButtonElement) => void;
   run?: (event: MouseEvent & { currentTarget: HTMLButtonElement }) => void;
+  onPointerDown?: (event: PointerEvent) => void;
   primary?: boolean;
   expanded?: boolean;
   /** Shown as a button: the reason is its tooltip, read as its description. */
@@ -3103,20 +3337,27 @@ export function RoleAction(props: {
   describedBy?: string;
   /** What running it will do, said under the label while no reason is. */
   hint?: string;
+  /** Additional information about the enabled action. */
+  hintNote?: string;
   /** A reason on its own line above an enabled action's hint. */
   hintLead?: string;
   /** The longest hint that may still come while the menu is open. */
   room?: string;
   /** Draws a compact action's reason under it, not in its tooltip. */
   showReason?: boolean;
+  /** Keeps the reason accessible while a visible progress message answers. */
+  hideReason?: boolean;
 }) {
   const reason = createUniqueId();
+  const hintNoteId = createUniqueId();
+  const disabled = () => Boolean(props.reason) || props.unavailable;
+  const hintNote = () => (!disabled() ? props.hintNote : undefined);
   const detail = () => props.reason ?? props.hint;
   const line = () =>
     props.hintLead
       ? [props.hintLead, detail()].filter(Boolean).join("\n")
       : detail();
-  const drawn = () => !props.compact || props.showReason;
+  const drawn = () => !props.hideReason && (!props.compact || props.showReason);
   // The longest line of this opening keeps its room, so the rows below stay
   // put while a reason comes and goes (ADE-281 B9). A line the core still owes
   // has its room from the start (ADE-550).
@@ -3127,9 +3368,16 @@ export function RoleAction(props: {
     ),
   );
   const accessibleLabel = () =>
-    props.shortLabel || (props.compact && props.icon) ? props.label : undefined;
+    props.accessibleName ??
+    (props.shortLabel || (props.compact && props.icon)
+      ? props.label
+      : undefined);
   const description = () =>
-    [line() ? reason : undefined, props.describedBy]
+    [
+      line() ? reason : undefined,
+      hintNote() ? hintNoteId : undefined,
+      props.describedBy,
+    ]
       .filter(Boolean)
       .join(" ") || undefined;
   return (
@@ -3138,9 +3386,13 @@ export function RoleAction(props: {
         type="button"
         ref={(element) => props.buttonRef?.(element)}
         class={props.primary ? "primary" : props.danger ? "danger" : "quiet"}
-        title={(drawn() ? undefined : props.reason) ?? accessibleLabel()}
+        title={
+          (drawn() || props.hideReason ? undefined : props.reason) ??
+          accessibleLabel()
+        }
         aria-label={accessibleLabel()}
-        disabled={Boolean(props.reason) || props.unavailable}
+        disabled={!props.keepFocus && disabled()}
+        aria-disabled={props.keepFocus && disabled() ? "true" : undefined}
         aria-describedby={description()}
         aria-expanded={
           props.expanded === undefined
@@ -3149,7 +3401,10 @@ export function RoleAction(props: {
               ? "true"
               : "false"
         }
-        onClick={(event) => props.run?.(event)}
+        onPointerDown={props.onPointerDown}
+        onClick={(event) => {
+          if (!disabled()) props.run?.(event);
+        }}
       >
         {props.icon}
         <span class="role-action-label">{props.shortLabel ?? props.label}</span>
@@ -3167,6 +3422,13 @@ export function RoleAction(props: {
             </Show>
           </span>
         </small>
+      </Show>
+      <Show when={hintNote()}>
+        {(note) => (
+          <small id={hintNoteId} class="role-action-reason role-launch-cost">
+            {note()}
+          </small>
+        )}
       </Show>
     </div>
   );

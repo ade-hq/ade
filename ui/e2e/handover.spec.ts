@@ -1577,6 +1577,7 @@ for (const width of [390, 1440]) {
         name: "Показать перед запуском, что получит новый агент",
       }),
     ).toBeChecked();
+    await expect(form).toContainText("Начнётся на «Codex рабочий»");
     await form.getByRole("button", { name: "Заменить", exact: true }).click();
     await expect(form).toHaveCount(0);
     await expect
@@ -1588,6 +1589,7 @@ for (const width of [390, 1440]) {
           expect_generation: 1,
           session: "new",
           client: "codex",
+          expect_account_id: codexAccountId,
           model: null,
           effort: null,
           wait_ms: 600_000,

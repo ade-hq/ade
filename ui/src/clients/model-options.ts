@@ -75,11 +75,18 @@ function request(
 }
 
 function catalogueSnapshot(options: Options): string {
-  const { catalog, default_model, models, efforts, codex_hooks_question } =
-    options;
+  const {
+    catalog,
+    default_model,
+    default_model_source,
+    models,
+    efforts,
+    codex_hooks_question,
+  } = options;
   return JSON.stringify([
     catalog,
     default_model,
+    default_model_source,
     models,
     efforts,
     codex_hooks_question,
@@ -456,6 +463,10 @@ export function createModelOptions(
 
   return {
     client: () => scope()?.client,
+    accountLabel: (id: string) =>
+      actions()
+        ?.list()
+        .find((account) => account.id === id)?.label,
     options: () => currentView()?.options,
     unavailable: () => currentView()?.failed ?? false,
     refreshing: () => currentView()?.refreshing ?? false,

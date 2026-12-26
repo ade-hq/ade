@@ -1014,6 +1014,9 @@ export const en = {
       planPicksAll: "The plan picks the program, model and account",
       planPicksAccount: "The plan picks the account",
       newPair: (pair: string) => `Program and model: ${pair}.`,
+      paidStart: "This account is paid: work costs money.",
+      maybePaidStart: "This account may cost money.",
+      overageStart: "Use beyond the plan may cost extra.",
       /** In a replacement the person picks the client. */
       planModel: (model: string) => `The plan picks the model: ${model}.`,
       newByPlan: (account: string) =>
@@ -1027,6 +1030,15 @@ export const en = {
         `Continues on “${account}”: the previous account has no room`,
       sameChosen: (account: string) =>
         `Continues on “${account}”, the account you chose`,
+      roleAccount: "the agent's account",
+      projectAccount: "the project's account",
+      defaultAccount: "the default account",
+      startsOn: (account: string, source: string) =>
+        `Starts on “${account}”, ${source}`,
+      continuesOn: (account: string, source: string) =>
+        `Continues on “${account}”, ${source}`,
+      resolvedChanged: (from: string, to: string) =>
+        `The account has changed: now “${to}” instead of “${from}”. Press again.`,
       sameNotCarried: (account: string, chosen: string) =>
         `Continues on “${account}”: this conversation cannot move to “${chosen}”. Your choice applies to the next new session.`,
       refused: (account: string, reason: string) =>
@@ -1670,6 +1682,11 @@ export const en = {
     effort: "Effort",
     default: "Default",
     namedDefault: (model: string) => `Default · ${model}`,
+    defaultFromAccount: (account: string) => `from the settings of ${account}`,
+    defaultFromProject: "from the project settings",
+    defaultFromEnvironment: "from the launch environment",
+    launchOrderDefault: "The default model may differ on another account.",
+    defaultModelAndEffort: "Default model and effort",
     other: "Other model…",
     notListed: "not in this account's list",
     custom: "Model ID",
@@ -1720,6 +1737,7 @@ export const en = {
   },
   terminal: {
     changingRole: "Updating the agent session…",
+    startingRole: "Starting the agent…",
     role: {
       title: "Agent",
       resume: "Resume",
@@ -6991,6 +7009,8 @@ export const en = {
     },
     makeDefault: "Make default",
     makeDefaultLabel: (label: string) => `Make default: ${label}`,
+    paidDefault: (label: string) =>
+      `The default is now “${label}”, and it is paid.`,
     edit: "Edit",
     editLabel: (label: string) => `Edit: ${label}`,
     remove: "Remove from adehq",

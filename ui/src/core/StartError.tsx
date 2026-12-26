@@ -44,6 +44,7 @@ function LaunchRefusal(props: {
   attempted: AttemptedLaunch | undefined;
   /** Sends the request again by the plan, on the account the button names. */
   byPlan: (plan: ByPlan) => void;
+  chooseAccount?: (roleId: string) => void;
   place?: AnswerView["place"];
   onPlanOffered?: (offered: boolean) => void;
   children?: JSX.Element;
@@ -163,7 +164,9 @@ function LaunchRefusal(props: {
             type="button"
             class="quiet"
             disabled={props.controls.busy()}
-            onClick={() => props.controls.askAccount(id())}
+            onClick={() =>
+              (props.chooseAccount ?? props.controls.askAccount)(id())
+            }
           >
             {text.chooseAnother}
           </button>
@@ -209,6 +212,7 @@ export function StartError(props: {
   /** Both for a request that did not go through `mutateRole`, as a replacement does not. */
   attempted?: AttemptedLaunch;
   byPlan?: (plan: ByPlan) => void;
+  chooseAccount?: (roleId: string) => void;
   /** Where the answer to a press stands: `place` of its createAnswerView. */
   place?: AnswerView["place"];
   /** Whether the refusal has a button that starts by the plan, for the form around it. */
@@ -268,7 +272,15 @@ export function StartError(props: {
     const launch = attempted();
     return launch?.op === "agent.relaunch" && launch.replaces === true;
   };
+  const resolutionRetry = () =>
+    props.controls.launchResolutionRetry(props.error);
   const line = () => {
+    const retry = resolutionRetry();
+    if (retry?.next)
+      return strings.core.launchAccount.resolvedChanged(
+        retry.previous.resolution.account.label,
+        retry.next.account.label,
+      );
     const words = launchErrorText(
       props.error,
       (id) => accountName(props.controls.accounts(), id),
@@ -338,6 +350,7 @@ export function StartError(props: {
           line={words()}
           attempted={attempted()}
           byPlan={again}
+          chooseAccount={props.chooseAccount}
           place={props.place}
           onPlanOffered={props.onPlanOffered}
           settled={settled()}

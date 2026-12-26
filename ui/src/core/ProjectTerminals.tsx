@@ -79,6 +79,7 @@ import { rosterTitle } from "./RoleControl";
 import type { RoleTask } from "./CoreRoster";
 import type { RolePlaces } from "./RolePlace";
 import type { AttemptedLaunch } from "./launch-account";
+import { createResolutionRetry, type ShownResolution } from "./legacy-launch";
 import { startInPlace, type GivesPlace } from "./sent-role";
 import { StartError } from "./StartError";
 import { endedUnreported } from "./ended-unreported";
@@ -267,13 +268,24 @@ export function createProjectTerminals(
     "terminal",
   );
   const [activity, setActivity] = createSignal<
-    "creating" | "launching" | "closing" | "changingRole"
+    "creating" | "launching" | "closing" | "changingRole" | "startingRole"
   >("creating");
   const [attemptedAgent, setAttemptedAgent] = createSignal<AgentProgram>();
   const [managedLaunch, setManagedLaunch] = createSignal<ManagedLaunch>();
   // ADE-485: the last start or relaunch, which a refusal about its account offers to send again by
   // the plan, and the role whose person then asked for another account.
   const [attemptedLaunch, setAttemptedLaunch] = createSignal<AttemptedLaunch>();
+  const { retry: launchResolutionRetry, refresh: refreshLaunchResolution } =
+    createResolutionRetry(() => core.accounts());
+  const clearRosterAttempt = (roleId?: string) => {
+    const attempt = attemptedLaunch();
+    if (
+      attempt?.op === "agent.relaunch" &&
+      attempt.roster &&
+      (roleId === undefined || roleId === attempt.args.role_id)
+    )
+      setAttemptedLaunch(undefined);
+  };
   const [accountAsked, setAccountAsked] = createSignal<string>();
   // ADE-529: the refusal of a restart after a limit, shown where it was pressed.
   const [goOnRefused, setGoOnRefused] = createSignal<{
@@ -310,7 +322,14 @@ export function createProjectTerminals(
     if (!typing) setChosen(started.id);
     setStartedAgent(moved ? undefined : started);
   }
-  const action = createAction(core);
+  const pageAction = createAction(core);
+  const action = {
+    ...pageAction,
+    clear() {
+      pageAction.clear();
+      clearRosterAttempt();
+    },
+  };
   const client = () => core.terminalClient();
   // Read at once from what the core published: the checkout choice never
   // waits on a request, and the terminal view does not wait on it.
@@ -369,7 +388,7 @@ export function createProjectTerminals(
       };
   }
 
-  function managedLaunchFor(tab?: Common_Terminal) {
+  function managedLaunchFor(tab?: Common_Terminal, roster?: true) {
     const launch = managedLaunch();
     if (!launch) return;
     if (launch.op === "agent.start") {
@@ -389,7 +408,7 @@ export function createProjectTerminals(
       const relaunch = launch;
       return {
         state: "preparing",
-        run: () => startInTerminalNow(relaunch),
+        run: () => startInTerminalNow(relaunch, roster),
       } as const;
     }
     if (!refusal) return;
@@ -409,7 +428,7 @@ export function createProjectTerminals(
               if (launch.op === "agent.start") {
                 mutateRole(launch.op, launch.args, launch.onSuccess);
               } else {
-                mutateRole(launch.op, launch.args);
+                relaunch(launch.args, roster);
               }
             }
           : undefined,
@@ -421,13 +440,13 @@ export function createProjectTerminals(
             launch.onSuccess,
           );
         } else {
-          mutateRole(
-            launch.op,
+          relaunch(
             {
               ...launch.args,
               session: refusal.resume ? launch.args.session : "new",
               managed: false,
             },
+            roster,
             () => setRoleView("terminal"),
           );
         }
@@ -445,28 +464,53 @@ export function createProjectTerminals(
   // through mutateRole's guard.
   function startInTerminalNow(
     launch: Extract<ManagedLaunch, { op: "agent.relaunch" }>,
+    roster?: true,
   ) {
     const connected = client();
     if (!connected) return;
     action.abandon();
     setManagedLaunch(undefined);
     setAttemptedAgent(undefined);
-    setActivity("changingRole");
     const args: Args<"agent.relaunch"> = { ...launch.args, managed: false };
+    setRelaunchActivity(args.role_id);
+    if (roster) setAttemptedLaunch({ op: "agent.relaunch", args, roster });
+    else
+      setAttemptedLaunch((attempted) =>
+        attempted?.op === "agent.relaunch" && attempted.roster
+          ? { ...attempted, roster: undefined }
+          : attempted,
+      );
+    const attempted = attemptedLaunch();
+    const clear = () => {
+      if (roster && attemptedLaunch() === attempted)
+        clearRosterAttempt(args.role_id);
+    };
     const from = startPlace();
     void action.run(async (track) => {
       const operation = prepareOperation("agent.relaunch", args);
       track(operation.opId);
       try {
         const result = await operation.attempt(connected);
+        clear();
         if ("terminal" in result) {
           const { id, generation } = result.terminal;
           showStarted({ id, generation, from });
         }
         setRoleView("terminal");
       } catch (cause) {
-        if (cause instanceof CoreError && cause.code === "generation_mismatch")
+        if (
+          cause instanceof CoreError &&
+          cause.code === "generation_mismatch"
+        ) {
+          clear();
           return;
+        }
+        if (roster)
+          setRoleRefused({
+            op: "agent.relaunch",
+            roleId: args.role_id,
+            error: cause,
+          });
         throw cause;
       }
     }, "shown");
@@ -524,6 +568,11 @@ export function createProjectTerminals(
     );
   }
 
+  function setRelaunchActivity(roleId: string) {
+    const target = terminals().find((tab) => tab.agent?.role_id === roleId);
+    setActivity(target && !runs(target) ? "startingRole" : "changingRole");
+  }
+
   function mutateRole<
     K extends "agent.start" | "agent.relaunch" | "agent.stop" | "role.remove",
   >(
@@ -535,6 +584,8 @@ export function createProjectTerminals(
     replaces = false,
     /** The role that this start takes the place of. */
     instead?: GivesPlace,
+    roster?: true,
+    resolution?: ShownResolution,
   ) {
     const connected = client();
     if (!connected || busy()) return;
@@ -543,8 +594,9 @@ export function createProjectTerminals(
     if (op === "agent.start" && "role" in args)
       setAttemptedLaunch({ op, args, onSuccess });
     else if (op === "agent.relaunch" && "session" in args)
-      setAttemptedLaunch({ op, args, replaces });
+      setAttemptedLaunch({ op, args, replaces, roster });
     else setAttemptedLaunch(undefined);
+    const attempted = attemptedLaunch();
     if (op === "agent.start" && "role" in args && args.managed) {
       setManagedLaunch({ op, args, onSuccess });
     } else if (
@@ -559,7 +611,9 @@ export function createProjectTerminals(
     ) {
       setManagedLaunch({ op, args });
     }
-    setActivity("changingRole");
+    if (op === "agent.relaunch" && "role_id" in args)
+      setRelaunchActivity(args.role_id);
+    else setActivity("changingRole");
     const from = startPlace();
     // The role whose agent stood at the press. A replacement asks for another agent than the one
     // that runs, so its refusal is always said.
@@ -582,6 +636,7 @@ export function createProjectTerminals(
             return operation.attempt(connected);
           }).catch(async (error: unknown) => {
             if (stood && (await ranAlready(connected, stood, error))) return;
+            refreshLaunchResolution(error, resolution);
             if ("go_on" in args && args.go_on && "role_id" in args)
               setGoOnRefused({ roleId: args.role_id, error });
             if (op === "agent.start" && "role" in args)
@@ -593,6 +648,7 @@ export function createProjectTerminals(
               setRoleRefused({ op, roleId: args.role_id, error });
             throw error;
           });
+          if (roster && attemptedLaunch() === attempted) clearRosterAttempt();
           if (!result) return;
           if ("terminal" in result) {
             const { id, generation } = result.terminal;
@@ -609,12 +665,31 @@ export function createProjectTerminals(
       });
   }
 
+  function relaunch(
+    args: Args<"agent.relaunch">,
+    roster?: true,
+    onSuccess?: (result: Result<"agent.relaunch">) => void,
+    resolution?: ShownResolution,
+  ) {
+    mutateRole(
+      "agent.relaunch",
+      args,
+      onSuccess,
+      undefined,
+      false,
+      undefined,
+      roster,
+      resolution,
+    );
+  }
+
   function create(
     input: Args<"terminal.create">,
     agent?: AgentProgram,
     onCreated?: (id: string) => void,
   ) {
     if (busy()) return;
+    clearRosterAttempt();
     setManagedLaunch(undefined);
     setAttemptedAgent(agent);
     setActivity(agent ? "launching" : "creating");
@@ -746,10 +821,12 @@ export function createProjectTerminals(
       onDone?: (result: Result<K>) => void;
       /** Takes the failure; without it the header shows the error. */
       onFailure?: (error: unknown) => void;
+      resolution?: ShownResolution;
     } = {},
   ) {
     const connected = client();
     if (!connected || handoverWork().get(roleId)?.running) return;
+    clearRosterAttempt(roleId);
     setWork(roleId, { running: true });
     const operation = prepareOperation(op, args);
     void operation.attempt(connected).then(
@@ -761,6 +838,7 @@ export function createProjectTerminals(
         handlers.onDone?.(result);
       },
       (error: unknown) => {
+        refreshLaunchResolution(error, handlers.resolution);
         setWork(
           roleId,
           handlers.onFailure
@@ -786,6 +864,7 @@ export function createProjectTerminals(
   ) {
     const connected = client();
     if (!connected || busy()) return;
+    clearRosterAttempt();
     setAttemptedAgent(undefined);
     setManagedLaunch(undefined);
     setActivity("changingRole");
@@ -810,6 +889,7 @@ export function createProjectTerminals(
 
   function closeTerminal(current: Common_Terminal) {
     if (busy()) return;
+    clearRosterAttempt();
     setAttemptedAgent(undefined);
     setManagedLaunch(undefined);
     setActivity("closing");
@@ -823,6 +903,7 @@ export function createProjectTerminals(
 
   function respawn(current: Common_Terminal) {
     if (busy()) return;
+    clearRosterAttempt();
     setManagedLaunch(undefined);
     setAttemptedAgent(terminalAgent(current));
     setActivity("launching");
@@ -872,6 +953,8 @@ export function createProjectTerminals(
     activity,
     attemptedAgent,
     attemptedLaunch,
+    launchResolutionRetry,
+    relaunch,
     /** Shows a refusal the page already knows of, without asking the core. */
     refuseLaunch(
       roleId: string,
@@ -880,6 +963,7 @@ export function createProjectTerminals(
     ) {
       if (busy()) return;
       if (attempted.args.handover) {
+        clearRosterAttempt(roleId);
         setWork(roleId, { running: false, error, attempted });
         return;
       }
@@ -941,6 +1025,7 @@ export function createProjectTerminals(
         (each) => each.key === key || each.id === key,
       );
       return {
+        client: role?.client,
         model: role?.model ?? null,
         effort: role?.effort ?? null,
         local: role?.local,
@@ -949,6 +1034,7 @@ export function createProjectTerminals(
     setSandbox(roleId: string, sandbox: Args<"role.set_sandbox">["sandbox"]) {
       const connected = client();
       if (!connected || busy()) return;
+      clearRosterAttempt();
       setActivity("changingRole");
       void action.run(
         () =>
@@ -995,6 +1081,7 @@ export function createProjectTerminals(
     ) {
       const connected = client();
       if (!connected || busy()) return;
+      clearRosterAttempt();
       setActivity("changingRole");
       void action.run(async () => {
         const { role } = await connected.request("role.set_profile", {
@@ -1446,13 +1533,13 @@ export function ProjectTerminals(props: {
    * The refused start of the stopped role on the screen. It stands under the role's card: above
    * the tabs it would push the pressed button off a phone's screen.
    */
-  const stoppedRefusal = () => {
-    const roleId =
-      stoppedRole() && terminalShown() ? terminal()?.agent?.role_id : undefined;
+  const startRefusal = () => {
+    const roleId = stoppedRole() ? terminal()?.agent?.role_id : undefined;
     return roleId && props.controls.pageError()
       ? props.controls.roleRefusal("agent.relaunch", roleId)
       : undefined;
   };
+  const stoppedRefusal = () => (terminalShown() ? startRefusal() : undefined);
   const stoppedAnswer = createAnswerView(stoppedRefusal, () =>
     action.running(),
   );
@@ -1656,6 +1743,7 @@ export function ProjectTerminals(props: {
           <RoleTabHeader
             terminal={terminal()?.id === id ? terminal()! : activeAtMount}
             controls={props.controls}
+            visible={props.open}
             sandbox={props.sandbox}
             folded={!props.sandbox}
             compact={compact()}
@@ -1668,6 +1756,7 @@ export function ProjectTerminals(props: {
             stoppedStartMount={
               stoppedRole() && terminalShown() ? stoppedStart() : undefined
             }
+            startRefused={Boolean(startRefusal())}
             onScreen={managed() ? undefined : showScreen}
             task={props.taskOf?.(activeAtMount.agent!.role_id)}
             places={props.places}

@@ -610,6 +610,11 @@
   text-overflow: ellipsis;
 }
 
+.agent-row-waiting .agent-row-account[data-launch-account] > .role-launch-cost {
+  display: block;
+  font-size: inherit;
+}
+
 .agent-row-account[data-missing],
 .team-facts dd[data-missing] {
   color: var(--danger);
@@ -2053,6 +2058,23 @@
   padding: 0 var(--space-4) var(--space-2);
 }
 
+.roster-start {
+  min-inline-size: 0;
+  padding: 0 var(--space-4) var(--space-2);
+}
+
+.roster-start > .role-tab-action {
+  row-gap: var(--space-1);
+}
+
+.roster-table[data-live] .agent-row[data-roster-start] .agent-row-name-text,
+.roster-table[data-live]:has(.roster-start)
+  .agent-row[data-stopped]
+  .agent-row-name-text {
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+
 /* shell.css comes later and clears an icon button's border. */
 .icon-button.role-manage {
   border: 1px solid var(--border);
@@ -2413,7 +2435,7 @@ textarea.role-input {
     align-items: center;
   }
 
-  .roster-item > :is(.roster-task, .roster-launch) {
+  .roster-item > :is(.roster-task, .roster-launch, .roster-start) {
     grid-column: 1 / -1;
   }
 
@@ -2473,17 +2495,25 @@ textarea.role-input {
 
 /* A held task shares the card surface with its role in the stacked roster. */
 @container (width < 52rem) {
-  .roster-table[data-live] .roster-item:has(> .roster-task) {
+  .roster-table[data-live]
+    .roster-item:has(> :is(.roster-task, .roster-start)) {
     gap: var(--space-1);
     border: 1px solid var(--glass-edge);
     border-radius: var(--radius);
     background: var(--surface);
   }
 
-  .roster-table[data-live] .roster-item:has(> .roster-task) > .agent-row {
+  .roster-table[data-live]
+    .roster-item:has(> :is(.roster-task, .roster-start))
+    > .agent-row {
     border: 0;
     border-end-start-radius: 0;
     border-end-end-radius: 0;
+  }
+
+  .roster-item:has(> .roster-start) .agent-row-state {
+    flex-basis: 100%;
+    overflow-wrap: normal;
   }
 }
 
@@ -2526,7 +2556,7 @@ textarea.role-input {
     grid-column: 7;
   }
 
-  .roster-table[data-live] .roster-task {
+  .roster-table[data-live] :is(.roster-task, .roster-start) {
     padding-inline-start: calc(var(--space-3) + 2rem + var(--space-2) + 1px);
   }
 
@@ -2546,6 +2576,115 @@ textarea.role-input {
 
   .roster-table[data-live] :is(.agent-row-state, .agent-row-account) {
     white-space: normal;
+  }
+}
+
+@media (min-width: 64rem) {
+  .roster-table[data-live] .roster-item:has(> .roster-start) {
+    grid-template-columns: minmax(0, 1fr) max-content;
+    align-items: center;
+  }
+
+  .roster-start,
+  .roster-start > .role-tab-action {
+    display: contents;
+  }
+
+  .roster-start button {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+    margin-inline-end: var(--space-3);
+  }
+
+  .roster-start .role-action-reason,
+  .roster-item:has(> .roster-start)
+    > :is(.press-answer, .roster-launch, .roster-task) {
+    grid-column: 1 / -1;
+  }
+
+  .roster-start .role-action-reason {
+    padding: 0 var(--space-3) var(--space-2);
+  }
+
+  .roster-item:has(> .roster-start .role-launch-cost) {
+    row-gap: var(--space-1);
+  }
+
+  .roster-start .role-action-reason:has(+ .role-launch-cost) {
+    padding-block-end: 0;
+  }
+
+  @container (width < 52rem) {
+    .roster-table[data-live] .roster-item:has(> .roster-start) > .agent-row {
+      border-end-start-radius: var(--radius);
+      border-end-end-radius: var(--radius);
+    }
+
+    .roster-item:has(> .roster-start) :is(.agent-row-state, .agent-row-task) {
+      flex-basis: auto;
+    }
+  }
+
+  @container (min-width: 52rem) {
+    .roster-table[data-live][data-standalone]:has(.roster-start)
+      :is(.roster-columns, .agent-row) {
+      grid-template-columns:
+        2rem minmax(8.25rem, 1.4fr) minmax(7.75rem, 1.15fr) minmax(
+          7.25rem,
+          0.6fr
+        )
+        minmax(8.25rem, 0.9fr) minmax(3rem, 0.7fr) 8.5rem;
+    }
+
+    .roster-table[data-live][data-standalone]
+      .roster-item:has(> .roster-start) {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .roster-table[data-live][data-standalone] .roster-start {
+      display: block;
+    }
+
+    .roster-table[data-live][data-standalone] .roster-start > .role-tab-action {
+      display: grid;
+    }
+
+    .roster-table[data-live][data-standalone] .roster-start button {
+      grid-column: auto;
+      grid-row: auto;
+      justify-self: start;
+      margin-inline-end: 0;
+    }
+
+    .roster-table[data-live][data-standalone]
+      .roster-start
+      .role-action-reason {
+      padding: 0;
+    }
+
+    .roster-table[data-live]:not([data-standalone]):has(.roster-start) {
+      --roster-start-column: 8.75rem;
+    }
+
+    .roster-table[data-live]:not([data-standalone]):has(.roster-start)
+      :is(.roster-columns, .agent-row) {
+      grid-template-columns:
+        2rem minmax(9rem, 1.5fr) minmax(6.5rem, 1.1fr) minmax(4rem, 0.7fr)
+        minmax(8.25rem, 0.8fr) minmax(3.25rem, 0.7fr) 1.25rem;
+    }
+
+    .roster-table[data-live]:not([data-standalone]):has(.roster-start)
+      .roster-item {
+      grid-template-columns: minmax(0, 1fr) var(--roster-start-column);
+    }
+
+    .roster-table[data-live]:not([data-standalone]):has(.roster-start)
+      .roster-columns {
+      padding-inline-end: calc(
+        var(--space-3) + var(--roster-start-column) + var(--space-2)
+      );
+    }
   }
 }
 
@@ -2711,27 +2850,37 @@ textarea.role-input {
   .roster-table[data-live] .agent-row-waiting > .agent-row-actions {
     grid-area: auto;
     grid-column: 3 / -1;
-    justify-content: flex-start;
+    justify-content: flex-end;
   }
 
-  /* What a paused project does with a start is a sentence, too long for the
-     account's column: it goes across the whole row under the role. */
+  /* The sentences about a launch account go across the whole row. */
   .roster-table[data-live]
     .agent-row-waiting
-    > .agent-row-details:has(> .agent-row-account[data-paused]) {
+    > .agent-row-details:has(
+      > .agent-row-account:is([data-paused], [data-launch-account])
+    ) {
     display: contents;
   }
 
-  .roster-table[data-live] .agent-row-waiting .agent-row-account[data-paused] {
+  .roster-table[data-live]
+    .agent-row-waiting
+    .agent-row-account:is([data-paused], [data-launch-account]) {
     grid-row: 2;
     grid-column: 1 / -1;
   }
 
   .roster-table[data-live]
     .agent-row-waiting
-    .agent-row-account[data-paused]
+    .agent-row-account:is([data-paused], [data-launch-account])
     + .agent-row-state {
     grid-row: 1;
     grid-column: 5;
   }
+}
+
+.roster-table[data-live]
+  .agent-row-waiting
+  .agent-row-account[data-launch-account] {
+  overflow-wrap: break-word;
+  white-space: normal;
 }
