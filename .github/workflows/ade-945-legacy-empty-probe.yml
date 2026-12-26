@@ -1,0 +1,29 @@
+name: ADE-945 historical empty plan compatibility
+
+on:
+  push:
+    branches: ["DXVSI/probe-ade-945-legacy-empty"]
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: >-
+          cargo test --locked -p ade-core --lib
+          ade_945_global_removal_keeps_the_managed_plan_and_its_removed_row
+          -- --nocapture
