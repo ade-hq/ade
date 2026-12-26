@@ -19,10 +19,14 @@ border)
   C=an_automatic_move_goes_to_no_account_without_a_number
   run --no-fail-fast --lib -- never_numbered::
   ((failed)) && exit 1
+  run --lib -- $C --nocapture
+  grep -ao "notices [0-9].*" run.log | cut -c1-400
+  ((failed)) && exit 1
   p=crates/ade-core/src/pty/lifecycle/managed_plan.rs; m=crates/ade-core/src/accounts/moves.rs; h=crates/ade-core/src/pty/lifecycle/handovers.rs
   half() {
     failed=0; echo "=== HALF $1"; git diff -U0 -- crates | grep -a "^[-+@]"
-    run --no-fail-fast --lib -- $C
+    run --no-fail-fast --lib -- $C --nocapture
+    grep -ao "notices [0-9].*" run.log | cut -c1-400
     ((failed)) && { echo "=== RED at half $1"; exit 0; }
     echo "=== still green at half $1"
   }
