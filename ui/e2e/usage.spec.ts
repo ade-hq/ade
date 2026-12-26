@@ -4796,3 +4796,79 @@ test.describe("ADE-938 review plan and limits timing", () => {
     },
   );
 });
+
+test("ADE-938 Models keeps its height when all eight accounts open", async ({
+  context,
+}, info) => {
+  for (const width of [1200, 1440]) {
+    const page = await context.newPage();
+    try {
+      await page.setViewportSize({ width, height: 900 });
+      await page.addInitScript(() => {
+        localStorage.setItem("ade.ui.language.v1", "ru");
+      });
+      const fixture = overviewFixture();
+      const [initial] = fixture.limits.accounts;
+      if (!initial || initial.reading.state !== "fresh")
+        throw new Error("Missing account reading");
+      const reading = initial.reading;
+      fixture.roles = [];
+      fixture.terminals = [];
+      fixture.limits.accounts = [96, 86, 79, 63, 43, 32, 22, 12].map(
+        (used, index) => ({
+          ...initial,
+          account_id: `01a254bc-f780-7004-8004-13300000300${index + 1}`,
+          label: `Account ${index + 1}`,
+          place: "other",
+          projects: [],
+          is_default: index === 0,
+          sign_in: index === 7 ? "signed_out" : "configured",
+          reading: { ...reading, windows: [overviewWindow("week", used)] },
+        }),
+      );
+      fixture.accounts = fixture.limits.accounts.map((row) => ({
+        ...account(row.account_id, row.client, row.label),
+        is_default: row.is_default,
+      }));
+      await addCoreBridge(page, coreBridge, fixture);
+      await page.goto(`/?project=${projectId}`);
+      const limits = page.getByRole("region", { name: "Лимиты проекта" });
+      const rows = limits.locator("[data-account]:visible");
+      const models = page.locator('[data-block="models"] > .ov-card');
+      await expect(models).toBeVisible();
+      await expect(rows).toHaveCount(3);
+      await page.evaluate(() => document.fonts.ready);
+      const folded = await models.evaluate(
+        (element) => element.getBoundingClientRect().height,
+      );
+      await limits.getByRole("button", { name: "Показать все (8)" }).click();
+      await expect(rows).toHaveCount(8);
+      await expect(rows.last()).toContainText(
+        "Аккаунт не вошёл: лимиты появятся после входа",
+      );
+      const expanded = await models.evaluate(
+        (element) => element.getBoundingClientRect().height,
+      );
+      console.log(
+        `ADE-938 Models at ${width}: ${folded} px folded, ${expanded} px expanded`,
+      );
+      expect(
+        Math.abs(expanded - folded),
+        "Models has the same natural height after expanding limits",
+      ).toBeLessThanOrEqual(1);
+      await limits.evaluate((element) =>
+        element.scrollIntoView({ block: "end", behavior: "instant" }),
+      );
+      await expect(rows.first()).toBeInViewport({ ratio: 1 });
+      await expect(rows.last()).toBeInViewport({ ratio: 1 });
+      await shot(page, {
+        path: info.outputPath(
+          `ade-938-models-ru-${width}x900-eight-unfolded.png`,
+        ),
+        animations: "disabled",
+      });
+    } finally {
+      await page.close();
+    }
+  }
+});

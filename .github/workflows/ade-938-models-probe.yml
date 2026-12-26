@@ -1,0 +1,61 @@
+name: ADE-938 expanded limits and Models
+
+on:
+  push:
+    branches:
+      - DXVSI/probe-ade-938-models-frames
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      TZ: UTC
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus
+      - run: bun install --frozen-lockfile
+      - name: Reproduce the Models and date failures on the preceding product
+        run: |
+          git restore --source=823170399c39bb95fc16f5ff9de9d3dab5a114d7 --             ui/src/overview ui/src/i18n/en.ts ui/src/i18n/ru.ts ui/src/i18n/formatters.ts
+          build_status=0
+          bun run build || build_status=$?
+          test "$build_status" -eq 0
+          dates=0
+          expanded=0
+          NO_COLOR=1 bun run test:ui ui/src/i18n/consent-date.probe.test.ts > "$RUNNER_TEMP/ade-938-dates.log" 2>&1 || dates=$?
+          bun run e2e:browser --project=webkit --retries=0 --reporter=list --grep='ADE-938 Models keeps its height' ui/e2e/usage.spec.ts > "$RUNNER_TEMP/ade-938-models.log" 2>&1 || expanded=$?
+          cat "$RUNNER_TEMP/ade-938-dates.log" "$RUNNER_TEMP/ade-938-models.log"
+          test "$dates" -eq 1
+          grep -F '2 failed' "$RUNNER_TEMP/ade-938-dates.log"
+          grep -F 'consent date uses both no-break spaces' "$RUNNER_TEMP/ade-938-dates.log"
+          test "$expanded" -eq 1
+          grep -F '1 failed' "$RUNNER_TEMP/ade-938-models.log"
+          grep -F 'Error: Models has the same natural height after expanding limits' "$RUNNER_TEMP/ade-938-models.log"
+      - name: Check the repaired product and capture the two requested frames
+        if: always()
+        run: |
+          git restore --source=HEAD -- ui/src/overview ui/src/i18n/en.ts ui/src/i18n/ru.ts ui/src/i18n/formatters.ts
+          bun run test:ui ui/src/i18n/consent-date.probe.test.ts
+          bun run build
+          bun run e2e:browser --project=webkit --retries=0 --reporter=list --grep='ADE-938 Models keeps its height' ui/e2e/usage.spec.ts
+          test "$(find artifacts/browser -name 'ade-938-models-ru-*.png' | wc -l)" -eq 2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-938-models-frames
+          path: artifacts/browser/**/ade-938-models-ru-*.png
+          if-no-files-found: error
+          retention-days: 7
