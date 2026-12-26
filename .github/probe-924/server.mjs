@@ -28,6 +28,11 @@ function holders() {
       const rows = execFileSync("powershell", ["-NoProfile", "-Command", "Get-CimInstance Win32_Process | Select-Object Name,CommandLine | ConvertTo-Json -Compress"], { encoding: "utf8", maxBuffer: 1 << 26 });
       return { arguments: JSON.parse(rows).filter((row) => row.CommandLine?.includes(KEY)).map((row) => row.Name), variables: "not read on Windows" };
     }
+    if (process.platform === "darwin") {
+      const rows = execFileSync("ps", ["-axww", "-o", "args="], { encoding: "utf8", maxBuffer: 1 << 26 }).split("\n");
+      if (!rows.some((row) => row.includes("run.mjs"))) throw new Error("ps did not show this script's own arguments");
+      return { arguments: rows.filter((row) => row.includes(KEY)).map((row) => row.split(" ")[0]), variables: "not read on macOS" };
+    }
     const found = { arguments: [], variables: [] };
     for (const pid of readdirSync("/proc").filter((name) => /^\d+$/.test(name)))
       for (const [part, list] of [["cmdline", found.arguments], ["environ", found.variables]])

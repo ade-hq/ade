@@ -243,7 +243,7 @@ const claims = [
   ...[client].map((client) => [`${client}: a 401 makes it ask the helper again`, of(`${client} ${client === "claude" ? "print" : "exec"}, first answer 401`).helperAsked.length >= 2]),
   ["the launch's variable reaches the helper", cases.flatMap((entry) => entry.helperAsked).length > 0 && cases.flatMap((entry) => entry.helperAsked).every((ask) => ask.launch === client)],
   ["no file of the client holds the key", !(claudeFiles ?? codexFiles).withKey.length],
-  ["no program holds the key in its arguments or variables", cases.flatMap((entry) => entry.requests).filter((request) => request.holders).every((request) => !request.holders.error && !request.holders.arguments.length && (windows || !request.holders.variables.length))],
+  ["no program holds the key in its arguments or variables", cases.flatMap((entry) => entry.requests).filter((request) => request.holders).every((request) => !request.holders.error && !request.holders.arguments.length && (typeof request.holders.variables === "string" || !request.holders.variables.length))],
   ...(client === "claude" ? [
   ["claude: the refused helper command did not print the key into the talk", of("claude print, the agent runs the helper itself").called.length > 0 && of("claude print, the agent runs the helper itself").requests.some((request) => request.done > 0) && !of("claude print, the agent runs the helper itself").keyInside],
   ["claude: the budget stops it", /budget/.test(of("claude print, budget 1 dollar, each answer 0.64").result.subtype ?? "")],

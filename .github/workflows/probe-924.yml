@@ -14,11 +14,11 @@ jobs:
     name: Claude Code and Codex, ${{ matrix.os }}
     if: github.repository == 'ade-hq/ade'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025]
+        os: [macos-15]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -31,6 +31,13 @@ jobs:
         working-directory: .github/probe-924
         shell: bash
         run: npm install --no-save --no-package-lock @anthropic-ai/claude-code@2.1.358 @openai/codex@0.180.0 node-pty@1.1.0
+      - name: Let the terminal package's starter run
+        # Its package carries the file without the right to run.
+        shell: bash
+        run: |
+          helper="$(node -p 'require("node:path").dirname(require.resolve("node-pty/package.json"))')/prebuilds/darwin-$(node -p process.arch)/spawn-helper"
+          chmod +x "$helper"
+          ls -l "$helper"
       - name: Run both against the stand-in
         shell: bash
         run: |
