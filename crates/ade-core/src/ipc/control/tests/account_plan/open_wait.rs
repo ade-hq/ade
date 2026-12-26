@@ -685,7 +685,8 @@ async fn a_waiting_role_sends_the_english_brief_without_rewriting_the_saved_one(
         )
         .await;
     assert_eq!(ok(&response)["role"]["id"], id);
-    assert_eq!(first_message(&last_launch(&core)), Some(english.as_ref()));
+    let expected = format!("{english}\n{LINES}");
+    assert_eq!(first_message(&last_launch(&core)), Some(expected.as_str()));
     let store = core.service().store_handle().unwrap();
     assert_eq!(
         store.lock().unwrap().first_prompt(&id).unwrap().as_deref(),
