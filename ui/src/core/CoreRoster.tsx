@@ -1000,12 +1000,6 @@ export function CoreRoster(props: {
       return client ? [{ terminal, client }] : [];
     }),
   );
-  /** Whether any row has something to say in the folders' column. */
-  const namesFolder = () =>
-    standalone().length > 0 ||
-    [tree().top, ...tree().under.values()]
-      .flat()
-      .some(({ terminal }) => terminal && worksElsewhere(terminal));
   /** A row with its own start shows its operation below the button. */
   const rowAnswers = () =>
     Boolean(rosterLaunch(props.controls)) ||
@@ -1251,9 +1245,7 @@ export function CoreRoster(props: {
             <span>{columns.model}</span>
             <span>{columns.account}</span>
             <span>{columns.state}</span>
-            <span>
-              <Show when={namesFolder()}>{text.roster.live.folder}</Show>
-            </span>
+            <span>{text.roster.live.folder}</span>
           </div>
           <ul
             class="roster"
