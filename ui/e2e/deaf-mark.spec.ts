@@ -260,6 +260,11 @@ test(
         width === 390 ? 84 : 56,
       );
     }
+    for (const width of [390, 800, 1200, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.evaluate(() => new Promise((go) => requestAnimationFrame(() => requestAnimationFrame(go))));
+      await page.screenshot({ path: `artifacts/browser/fold-deaf-${test.info().project.name}-${String(width)}.png` });
+    }
     await page.setViewportSize({ width: 1200, height: 900 });
     await nested.click();
     await expect(header(page).getByText(words.deafAdvice)).toBeVisible();
