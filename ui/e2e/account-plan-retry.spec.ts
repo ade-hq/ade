@@ -549,6 +549,16 @@ test("@chromium @nightly-webkit ADE-945 a previously empty plan can be filled an
   const plan = await open(page, "empty");
   await answer(page);
   await expect(plan.getByText(noAccount)).toBeVisible();
+  await plan
+    .getByRole("button", { name: "Add an account", exact: true })
+    .click();
+  await expect(
+    plan
+      .getByRole("region", { name: "Primary accounts" })
+      .getByRole("combobox", { name: "Account", exact: true }),
+  ).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Escape");
+  await plan.getByRole("button", { name: "Cancel", exact: true }).click();
   await plan.getByRole("button", { name: "Edit plan" }).click();
   const primary = plan.getByRole("region", { name: "Primary accounts" });
   await primary.getByRole("combobox", { name: "Account", exact: true }).click();
@@ -599,6 +609,18 @@ test("@chromium @nightly-webkit ADE-945 removing one project's last account name
       `Agents of ${teamProject.name} will have no account.`,
     ),
   ).toBeVisible();
+  await expect(
+    confirmation.getByText(/You can add the account again\./),
+  ).toBeVisible();
+  const warning = await confirmation
+    .getByText(/will have no account/)
+    .boundingBox();
+  const remove = await confirmation
+    .getByRole("button", { name: "Yes, remove" })
+    .boundingBox();
+  expect(warning && remove && warning.y + warning.height <= remove.y).toBe(
+    true,
+  );
   await confirmation.getByRole("button", { name: "Yes, remove" }).click();
   await expect(
     page.getByRole("button", { name: `Actions: ${accounts[0]!.label}` }),
@@ -650,8 +672,12 @@ test("@chromium @nightly-webkit ADE-945 a silent impact read gives up and enable
   page,
 }) => {
   const confirmation = await openRemoval(page, "silent");
-  const submit = confirmation.getByRole("button", { name: "Yes, remove" });
+  const submit = confirmation.getByRole("button", {
+    name: "Yes, remove",
+    includeHidden: true,
+  });
   await expect(submit).toBeDisabled();
+  await expect(submit).toBeHidden();
   await expect(
     confirmation.getByText("Checking which projects use this account…"),
   ).toBeVisible();
@@ -661,4 +687,5 @@ test("@chromium @nightly-webkit ADE-945 a silent impact read gives up and enable
     ),
   ).toBeVisible({ timeout: 6_000 });
   await expect(submit).toBeEnabled();
+  await expect(submit).toBeVisible();
 });

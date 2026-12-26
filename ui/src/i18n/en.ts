@@ -6171,6 +6171,7 @@ export const en = {
         "This plan changed in another settings view. Reload it and review your changes before saving.",
       loading: "Reading account plan…",
       emptySave: "Add an account to save the plan.",
+      addFromEmpty: "Add an account",
       noProjectAccount:
         "This project's agents have no available account. Add one for them to work on.",
       retrying: "Trying to read the account plan again…",
@@ -7019,7 +7020,7 @@ export const en = {
     details: (label: string) => `Details: ${label}`,
     addMenu: (client: string) => `Add ${withArticle(client)} account`,
     confirmRemove: (label: string, path: string) =>
-      `Remove “${label}” from adehq? The folder ${path}, its history and its sign-in stay. You can add it again.`,
+      `Remove “${label}” from adehq? The folder ${path}, its history and its sign-in stay. You can add the account again.`,
     confirmRemoveButton: "Yes, remove",
     removeImpact: {
       single: (project: string) => `Agents of ${project} will have no account.`,

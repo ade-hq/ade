@@ -6224,6 +6224,7 @@ export const ru: typeof en = {
         "План изменился в другом окне настроек. Загрузите его заново и проверьте изменения перед сохранением.",
       loading: "Загрузка плана аккаунтов…",
       emptySave: "Добавьте аккаунт, чтобы сохранить план.",
+      addFromEmpty: "Добавить аккаунт",
       noProjectAccount:
         "У агентов проекта нет доступного аккаунта. Добавьте аккаунт, на котором они будут работать.",
       retrying: "Повторяем загрузку плана аккаунтов…",
@@ -7066,7 +7067,7 @@ export const ru: typeof en = {
     details: (label: string) => `Подробнее: ${label}`,
     addMenu: (client: string) => `Добавить аккаунт ${client}`,
     confirmRemove: (label: string, path: string) =>
-      `Убрать «${label}» из adehq? Папка ${path}, история и вход в ней останутся. Добавить её можно снова.`,
+      `Убрать «${label}» из adehq? Папка ${path}, история и вход в ней останутся. Аккаунт можно будет добавить снова.`,
     confirmRemoveButton: "Да, убрать",
     removeImpact: {
       single: (project: string) =>

@@ -103,6 +103,7 @@ export function AccountPlanEditor(props: {
 }) {
   const title = createUniqueId();
   const emptySaveHint = createUniqueId();
+  const primaryAccountChoice = createUniqueId();
   onSettled(() => {
     if (props.projectId && location.hash === "#project-account-plan")
       document.getElementById("project-account-plan")?.scrollIntoView();
@@ -342,6 +343,15 @@ export function AccountPlanEditor(props: {
     if (!value || readAfterConflict()) return;
     action.clear();
     setDraft({ revision: value.revision, plan: value.plan ?? empty });
+  }
+
+  function startAddingAccount() {
+    startEdit();
+    queueMicrotask(() => {
+      const choice = document.getElementById(primaryAccountChoice);
+      choice?.focus();
+      choice?.click();
+    });
   }
 
   function cancel() {
@@ -752,6 +762,7 @@ export function AccountPlanEditor(props: {
         <Show when={draft() && ids().length < 64 && available().length > 0}>
           <div class="account-plan-add">
             <Dropdown
+              id={list.pool === "allowed" ? primaryAccountChoice : undefined}
               label={text.account}
               value={candidate()}
               disabled={action.running()}
@@ -836,7 +847,17 @@ export function AccountPlanEditor(props: {
                   projectPlanHasNoAccounts(value(), props.actions.list())
                 }
               >
-                <p class="muted">{emptyProjectPlanText()}</p>
+                <div class="accounts-warning">
+                  <p>{emptyProjectPlanText()}</p>
+                  <button
+                    type="button"
+                    class="quiet"
+                    disabled={readAfterConflict()}
+                    onClick={startAddingAccount}
+                  >
+                    {text.addFromEmpty}
+                  </button>
+                </div>
               </Show>
               <Show
                 when={
