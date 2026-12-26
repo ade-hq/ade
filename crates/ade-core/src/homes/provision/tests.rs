@@ -356,6 +356,47 @@ async fn the_fake_server_provisions_a_runtime_that_verifies() {
 }
 
 #[tokio::test]
+async fn the_node_zip_publishes_only_the_executable_and_licence_when_both_exist() {
+    let machine = machine();
+    let installed = node_dir(&machine.data, "0.0.0");
+    let prefix = "node-v0.0.0-win-x64";
+    let binary = b"fake node binary\n";
+    let licence = b"fake node licence\n";
+    let files: [(&str, &[u8]); 3] = [
+        ("node-v0.0.0-win-x64/node.exe", binary),
+        ("node-v0.0.0-win-x64/npm.cmd", b"npm\n"),
+        ("node-v0.0.0-win-x64/LICENSE", licence),
+    ];
+    for has_licence in [false, true] {
+        let mut world = world();
+        let bytes = super::archive::stored_zip(&files[..2 + usize::from(has_licence)]);
+        world.pins.node.archive = format!("{prefix}.zip");
+        world.pins.node.archive_sha256 = sha256_hex(&bytes);
+        world.pins.node.binary_sha256 = sha256_hex(binary);
+        world
+            .routes
+            .insert(format!("/dist/v0.0.0/{}", world.pins.node.archive), bytes);
+        let server = Server::start(world.routes);
+        let result = ensure_in(&machine.data, &machine.fs, &world.pins, server.sources()).await;
+        if !has_licence {
+            let error = expect_failure(result);
+            assert_eq!(
+                (error.step, error.failure),
+                (Step::Node, Failure::InstallFailed)
+            );
+            assert!(names(installed.parent().unwrap()).is_empty());
+            continue;
+        }
+        assert_eq!(result.unwrap().node, installed.join("node.exe"));
+        assert_eq!(names(&installed), ["LICENSE", "node.exe"]);
+        assert_eq!(fs::read(installed.join("LICENSE")).unwrap(), licence);
+        assert_eq!(fs::read(installed.join("node.exe")).unwrap(), binary);
+        let found = find_in(&machine.data, &machine.fs, &world.pins).unwrap();
+        assert_eq!(found.node, installed.join("node.exe"));
+    }
+}
+
+#[tokio::test]
 async fn a_second_call_reuses_the_install_and_downloads_nothing() {
     let world = world();
     let server = Server::start(world.routes.clone());

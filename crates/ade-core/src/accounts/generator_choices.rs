@@ -364,7 +364,7 @@ impl Service {
                 return Err(changed());
             }
             let (known, node_download_failed) =
-                self.check_layer_for_change(&context, source, &record);
+                self.check_layer_for_change(&context, source, &record, host_os());
             let _pass = pass()?;
             let disabled = state::disable(paths, &context.fs, &known).map_err(projection_error)?;
             let mut result = match disabled.local_file {
@@ -462,7 +462,7 @@ impl Service {
             && let Ok(record) = state_store.read()
         {
             let (items, node_download_failed) =
-                self.check_layer_for_change(&context, source, &record);
+                self.check_layer_for_change(&context, source, &record, host_os());
             result = result.with_items(items);
             result.node_download_failed = node_download_failed;
         }
@@ -474,8 +474,9 @@ impl Service {
         context: &Context,
         source: &SourceHint,
         record: &LayerState,
+        host: HostOs,
     ) -> (Vec<ItemStatus>, bool) {
-        let runtime = if host_os() == HostOs::Windows {
+        let runtime = if host == HostOs::Windows {
             self.accounts.projections.finder(&self.platform).find()
         } else {
             provision::find_runtime(&self.platform).map_err(ProjectionError::from)
@@ -860,6 +861,67 @@ mod tests {
     const CLAUDE: &str = "01a254bc-f780-7004-8004-448000000006";
     const CODEX: &str = "01a254bc-f780-7004-8004-448000000007";
     const REVIEW: &str = "01a254bc-f780-7004-8004-448000000008";
+
+    #[test]
+    fn the_windows_layer_check_flags_only_a_node_download_failure() {
+        struct OfflineRuntime(std::result::Result<Runtime, ProjectionError>);
+
+        impl crate::homes::service::RulesyncFinder for OfflineRuntime {
+            fn find(&self) -> std::result::Result<Runtime, ProjectionError> {
+                self.0.clone()
+            }
+        }
+
+        let created = fixture::created(&[CLAUDE]);
+        let service = &created.service;
+        let paths = &service.platform.paths;
+        let folder = paths.home().join("rules");
+        std::fs::create_dir_all(folder.join(".rulesync")).unwrap();
+        std::fs::write(
+            folder.join("rulesync.jsonc"),
+            r#"{"targets":["claudecode"]}"#,
+        )
+        .unwrap();
+        let folder = paths.canonicalize(&folder).unwrap().as_path().to_owned();
+        let specs = generator::specs(&created.records, paths.home());
+        let detection = generator::detect(&service.platform, None, &specs, &[folder]);
+        let context = Context {
+            spec: specs.into_iter().next().unwrap(),
+            detection,
+            fs: StdFs::new(Arc::clone(paths)),
+            env: None,
+        };
+        let source = context.detection.sources.first().unwrap();
+        let record = LayerState {
+            revision: Some("a".repeat(40)),
+            ..LayerState::default()
+        };
+        let runtime = Runtime::new(paths.home().join("node.exe"), paths.home().join("rulesync"));
+        // An empty layer completes the comparison without executing Rulesync.
+        assert!(
+            service
+                .check_layer(&context, source, &record, &runtime)
+                .unwrap()
+                .is_empty()
+        );
+        let failure = |step, failure| {
+            let mut error = ProjectionError::new(crate::homes::Reason::Rulesync, "test failure");
+            error.runtime_failure = Some((step, failure));
+            Err(error)
+        };
+        for (result, expected) in [
+            (failure(Step::Node, Failure::DownloadFailed), true),
+            (failure(Step::Rulesync, Failure::DownloadFailed), false),
+            (failure(Step::Node, Failure::DigestMismatch), false),
+            (Ok(runtime), false),
+        ] {
+            created.set_runtime_finder(OfflineRuntime(result));
+            let (items, node_download_failed) =
+                service.check_layer_for_change(&context, source, &record, HostOs::Windows);
+            assert!(items.is_empty());
+            assert_eq!(node_download_failed, expected);
+        }
+    }
 
     /// The row is saved before the first write, so the answer and the account afterwards have to
     /// say that nothing was written, and why.

@@ -158,6 +158,14 @@ fn zip(items: &[Item]) -> Vec<u8> {
     out
 }
 
+pub(in crate::homes::provision) fn stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let items: Vec<_> = entries
+        .iter()
+        .map(|(name, data)| Item::stored(name, data))
+        .collect();
+    zip(&items)
+}
+
 fn rule(links: Links) -> Rule<'static> {
     Rule {
         strip_first: false,

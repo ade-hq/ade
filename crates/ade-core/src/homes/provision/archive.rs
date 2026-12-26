@@ -331,6 +331,8 @@ fn write_links(
 
 mod zip;
 pub(crate) use zip::extract_zip;
+#[cfg(test)]
+pub(super) use zip::stored_zip;
 
 #[cfg(test)]
 mod tests;
