@@ -429,7 +429,7 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
     labels.boardAssignees,
   );
   await requireText(".task-detail .board-detail-facts dd", labels.unassigned);
-  if (text(holder.nextElementSibling) !== "Разработчик 1")
+  if (text(holder.nextElementSibling) !== "Worker 1")
     throw new Error(
       "the task must show its actual holder alongside the empty board assignment",
     );
