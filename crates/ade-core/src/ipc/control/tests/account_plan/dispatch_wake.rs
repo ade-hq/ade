@@ -1,0 +1,322 @@
+//! Dispatch through the real core with fake vendor processes.
+use std::io::Write as _;
+
+use super::*;
+
+const BRIEF: &str = "Check the example and write the findings";
+
+struct Team {
+    owner: Client,
+    project: String,
+    claude: String,
+    lead: Value,
+    lead_launch: Launch,
+}
+
+impl Team {
+    async fn start(core: &Core) -> Self {
+        let mut owner = core.owner().await;
+        let project = core.project("team");
+        let claude = core.account(&mut owner).await;
+        core.launch(&mut owner, &project, &claude, "pm", "pm").await;
+        let (lead, lead_launch) = core
+            .launch(&mut owner, &project, &claude, "planner", "lead")
+            .await;
+        Self {
+            owner,
+            project,
+            claude,
+            lead,
+            lead_launch,
+        }
+    }
+
+    async fn assignment(&mut self, target: &Value, title: &str) -> Value {
+        let created = self
+            .owner
+            .mutation(
+                "task.create",
+                json!({"project_id":self.project,"title":title,"kind":"routine"}),
+                Uuid::now_v7(),
+            )
+            .await;
+        let task = &ok(&created)["task"]["id"];
+        let delegated = self
+            .owner
+            .mutation(
+                "task.dispatch",
+                json!({"task_id":task,"to":{"kind":"role","role_id":self.lead["role"]["id"]},"purpose":"lead"}),
+                Uuid::now_v7(),
+            )
+            .await;
+        ok(&delegated);
+        json!({"task_id":task,"to":{"kind":"role","role_id":target["role"]["id"]},
+            "purpose":"work","note":BRIEF})
+    }
+
+    async fn codex(
+        &mut self,
+        core: &Core,
+        launches: &mpsc::Receiver<Launch>,
+    ) -> (Account, Value, Launch) {
+        let account = Account::create_codex(&mut self.owner, "codex-one").await;
+        account.catalogue(&["gpt-6.2-sol"]);
+        let started = start_codex(&mut self.owner, &self.project, &account, "worker").await;
+        let launch = launches.recv_timeout(BOUND).unwrap();
+        write_codex_rollout(&account, &launch);
+        prove_codex(core, &started["terminal"], &launch, false).await;
+        wait("the Codex rollout is resumable", || {
+            (adapter(core, &started["terminal"])?["binding"]["session"]["resumable"] == true)
+                .then_some(())
+        })
+        .await;
+        (account, started, launch)
+    }
+
+    async fn resume(&mut self, role: &Value, launches: &mpsc::Receiver<Launch>) -> (Value, Launch) {
+        let mut args = stop(role);
+        args["session"] = json!("resume");
+        let resumed = self
+            .owner
+            .mutation("agent.relaunch", args, Uuid::now_v7())
+            .await;
+        (ok(&resumed).clone(), launches.recv_timeout(BOUND).unwrap())
+    }
+}
+
+async fn dispatch(client: &mut Client, args: Value) -> Value {
+    client.mutation("task.dispatch", args, Uuid::now_v7()).await
+}
+
+fn launched(launches: &mpsc::Receiver<Launch>, session: &str, message: &str) -> Launch {
+    let launch = launches.recv_timeout(BOUND).expect(message);
+    assert_eq!(launch.session, session);
+    assert!(
+        launch.args.last().unwrap().contains(BRIEF),
+        "{:?}",
+        launch.args
+    );
+    launch
+}
+
+async fn codex_turn(core: &Core, account: &Account, role: &Value, launch: &Launch, event: &str) {
+    let path = account.home.join("sessions/2026/12/18").join(format!(
+        "rollout-2026-12-18T00-00-00-{}.jsonl",
+        launch.session
+    ));
+    let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+    let time = timestamp(now());
+    let row = json!({"type":"event_msg","timestamp":time,
+        "payload":{"type":event,"turn_id":"fixture-turn"}});
+    writeln!(file, "{row}").unwrap();
+    let state = if event == "task_started" {
+        "running"
+    } else {
+        "waiting_input"
+    };
+    wait(state, || {
+        (adapter(core, &role["terminal"])?["binding"]["state"] == state).then_some(())
+    })
+    .await;
+}
+
+fn assert_no_letter(core: &Core, role: &Value) {
+    let shared = core.service().store_handle().unwrap();
+    let store = shared.lock().unwrap();
+    let role = role["role"]["id"].as_str().unwrap();
+    assert!(store.role_queued_mail(role).unwrap().is_empty());
+}
+
+async fn terminal_call(window: &mut Client, op: &str, args: Value) -> Value {
+    window.id += 1;
+    window
+        .send(&json!({"t":"req","id":window.id,"op":op,"args":args}))
+        .await;
+    tokio::time::timeout(BOUND, async {
+        loop {
+            let len = window.stream.read_u32().await.unwrap();
+            let kind = window.stream.read_u8().await.unwrap();
+            let mut body = vec![0; usize::try_from(len - 1).unwrap()];
+            window.stream.read_exact(&mut body).await.unwrap();
+            if kind == 0 {
+                let frame: Value = serde_json::from_slice(&body).unwrap();
+                if frame["id"] == window.id {
+                    return ok(&frame).clone();
+                }
+            }
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_resumed_without_a_brief_starts_the_task_in_the_same_thread() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut team = Team::start(&core).await;
+    let (_account, first, launch) = team.codex(&core, &launches).await;
+    let (idle, resumed) = team.resume(&first, &launches).await;
+    assert_eq!(resumed.session, launch.session);
+    let args = team.assignment(&idle, "Pristine resume").await;
+    let response = dispatch(&mut team.owner, args).await;
+    let next = launched(
+        &launches,
+        &resumed.session,
+        "dispatch did not start idle Codex",
+    );
+    assert_ne!(next.pid, resumed.pid);
+    assert!(
+        response["result"]["queued_dispatch"].is_object(),
+        "{response}"
+    );
+    assert_no_letter(&core, &idle);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn idle_claude_without_an_open_wait_starts_with_the_task() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::start(&core).await;
+    let (worker, launch) = core
+        .launch(
+            &mut team.owner,
+            &team.project,
+            &team.claude,
+            "worker",
+            "worker",
+        )
+        .await;
+    let home = launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR")).unwrap();
+    let transcript = PathBuf::from(home)
+        .join("projects/fixture")
+        .join(format!("{}.jsonl", launch.session));
+    fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    fs::write(&transcript, "").unwrap();
+    let (mut peer, _) = core.hello(launch.pid, None, FEATURES).await;
+    peer.send(&report(&worker, &launch.session, &transcript))
+        .await;
+    for (event, extra) in [
+        ("UserPromptSubmit", json!({"prompt":"Read the brief"})),
+        ("Stop", json!({})),
+        ("Notification", json!({"notification_type":"idle_prompt"})),
+    ] {
+        let mut payload = extra;
+        payload["session_id"] = json!(launch.session);
+        payload["hook_event_name"] = json!(event);
+        peer.send(&json!({"t":"ntf","op":"adapter.report","args":{
+            "terminal_id":worker["terminal"]["id"],"generation":worker["terminal"]["generation"],
+            "source":"claude_hook","event":event,"payload":payload,"truncated":false,
+            "payload_bytes":payload.to_string().len()
+        }}))
+        .await;
+    }
+    wait("Claude confirmed at rest", || {
+        adapter(&core, &worker["terminal"])?["binding"]["idle_confirmed_at"]
+            .is_string()
+            .then_some(())
+    })
+    .await;
+    let args = team.assignment(&worker, "Claude without a wait").await;
+    let response = dispatch(&mut team.owner, args).await;
+    launched(
+        &core.launches,
+        &launch.session,
+        "dispatch did not start idle Claude Code",
+    );
+    assert!(
+        response["result"]["queued_dispatch"].is_object(),
+        "{response}"
+    );
+    assert_no_letter(&core, &worker);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_possible_draft_refuses_dispatch_without_leaving_mail() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut team = Team::start(&core).await;
+    let (_account, first, _) = team.codex(&core, &launches).await;
+    let (idle, _) = team.resume(&first, &launches).await;
+    let attached = terminal_call(
+        &mut team.owner,
+        "terminal.attach",
+        json!({"terminal_id":idle["terminal"]["id"],"mode":"control"}),
+    )
+    .await;
+    terminal_call(
+        &mut team.owner,
+        "terminal.input",
+        json!({"stream":attached["stream"],"expect_generation":idle["terminal"]["generation"],
+            "data":"VW5zZW50IHRleHQ="}),
+    )
+    .await;
+    terminal_call(
+        &mut team.owner,
+        "terminal.detach",
+        json!({"stream":attached["stream"]}),
+    )
+    .await;
+    let args = team.assignment(&idle, "With a draft").await;
+    let response = dispatch(&mut team.owner, args).await;
+    assert_eq!(
+        response["error"]["details"]["reason"], "draft_possible",
+        "dispatch did not refuse a possible draft: {response}"
+    );
+    assert_no_letter(&core, &idle);
+    assert!(terminal_generation(&core, &idle["terminal"], 2).is_some());
+    assert!(launches.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_after_a_turn_refuses_then_resume_and_the_same_dispatch_start_it() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut team = Team::start(&core).await;
+    let (account, worker, launch) = team.codex(&core, &launches).await;
+    codex_turn(&core, &account, &worker, &launch, "task_started").await;
+    codex_turn(&core, &account, &worker, &launch, "task_complete").await;
+    let args = team.assignment(&worker, "After a Codex turn").await;
+    let response = dispatch(&mut team.owner, args.clone()).await;
+    assert_eq!(
+        response["error"]["details"]["reason"], "dispatch_unwoken",
+        "dispatch did not refuse Codex after its turn: {response}"
+    );
+    assert_no_letter(&core, &worker);
+    let (_idle, resumed) = team.resume(&worker, &launches).await;
+    assert_eq!(resumed.session, launch.session);
+    let retried = dispatch(&mut team.owner, args).await;
+    launched(
+        &launches,
+        &launch.session,
+        "relaunch followed by dispatch did not start Codex",
+    );
+    assert_eq!(retried["ok"], true, "{retried}");
+    assert_no_letter(&core, &worker);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_dispatches_to_a_pristine_resume_launch_only_once() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut team = Team::start(&core).await;
+    let (_account, first, _) = team.codex(&core, &launches).await;
+    let (resumed, idle) = team.resume(&first, &launches).await;
+    let a = team.assignment(&resumed, "Parallel first").await;
+    let b = team.assignment(&resumed, "Parallel second").await;
+    let (mut lead, _) = core.capability(&team.lead_launch).await;
+    let (a, b) = tokio::join!(dispatch(&mut lead, a), dispatch(&mut team.owner, b));
+    let queued = [a, b]
+        .into_iter()
+        .filter(|response| response["result"]["queued_dispatch"].is_object())
+        .count();
+    assert_eq!(
+        queued, 1,
+        "one concurrent dispatch must reserve the idle generation"
+    );
+    launched(
+        &launches,
+        &idle.session,
+        "neither concurrent dispatch launched Codex",
+    );
+    assert!(launches.recv_timeout(Duration::from_secs(1)).is_err());
+}

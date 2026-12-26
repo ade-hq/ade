@@ -4,6 +4,7 @@ mod answer_letters;
 mod choice;
 mod client_prompts;
 mod codex_rights;
+mod dispatch_wake;
 mod failed_answers;
 mod forbidden;
 mod history;
