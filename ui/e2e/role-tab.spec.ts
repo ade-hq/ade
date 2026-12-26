@@ -6120,7 +6120,9 @@ for (const language of ["ru", "en"] as const) {
           .click();
         await header
           .getByRole("button", {
-            name: ru ? "Заменить агента…" : "Replace agent…",
+            name: ru
+              ? "Заменить агента, модель или аккаунт…"
+              : "Replace agent, model, or account…",
           })
           .click();
         const form = page.getByRole("form", {
