@@ -1,0 +1,71 @@
+name: ADE probe 862 hangup linux
+
+# Probe only, never merged: the answer_letters cases twenty rounds with the case mend, then the
+# one case that failed fifty rounds without it, on the head before the mend and on its parent.
+on:
+  push:
+    branches: [DXVSI/probe-ade-862-hangup-linux]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  cases:
+    name: answer_letters on linux
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      LINUX_PACKAGES: build keyring user-bus sandbox
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun, the build libraries, the keyring and a user bus
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun $LINUX_PACKAGES
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Keep the files of the Rust tests in memory
+        shell: bash
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Run the rounds
+        shell: bash
+        run: |
+          one=a_codex_agent_that_stands_idle_is_not_woken_by_the_letter
+          files="crates/ade-core/src/control/approvals.rs
+            crates/ade-core/src/ipc/control/tests/account_plan/answer_letters.rs"
+          run() { cargo test --locked -p ade-core --features ade-core/sandbox --lib -- "$@"; }
+          rounds() {
+            failed=0
+            for round in $(seq "$1"); do
+              echo "== $3, round $round"
+              run "$2" || failed=$((failed + 1))
+            done
+            echo "RESULT $3: $failed of $1 rounds failed"
+          }
+          rounds 20 answer_letters "with the case mend"
+          mended=$failed
+          for head in 95d5d53bf21a03c852e472993a4944103a1fd8f1 5fe6d44908c718c83b2e66cbf713edc30a4b116c; do
+            git checkout -q "$head" -- $files
+            rounds 50 "$one" "without it on ${head:0:8}"
+            if [ "$failed" -eq 0 ]; then
+              busy=()
+              for _ in $(seq "$(getconf _NPROCESSORS_ONLN)"); do
+                yes > /dev/null &
+                busy+=($!)
+              done
+              rounds 50 "$one" "without it on ${head:0:8}, every core busy"
+              kill "${busy[@]}"
+            fi
+          done
+          test "$mended" -eq 0
