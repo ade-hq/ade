@@ -13,6 +13,9 @@ const WAIT: Duration = Duration::from_millis(1_500);
 const LOOK: Duration = Duration::from_millis(10);
 /// How long the core has to learn that a client has ended.
 const LEARNS: Duration = Duration::from_millis(500);
+/// How long an introduced client stays after its answer: a renewal in it is given up after 30 s. The
+/// core counts this on the real clock.
+const HOLD: Duration = Duration::from_secs(31);
 
 /// What the introduced client does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +40,11 @@ struct State {
     /// The sign-in has run out, and its renewal takes longer than a status waits.
     ran_out: bool,
     lost: bool,
+    /// How long after the answer of the introduced client a status ends. None: at once.
+    status_ends: Option<Duration>,
+    /// When the introduced client gave its answer, and when its input was closed.
+    answered: Option<Instant>,
+    closed: Option<Instant>,
     log: Vec<&'static str>,
 }
 
@@ -86,6 +94,15 @@ impl Claude {
             while self.state().running > 0 && ctx.sleep(Duration::from_millis(10)).is_ok() {}
             let _ = ctx.sleep(LEARNS);
         }
+        if let Some(ends) = self.status_ends() {
+            while Instant::now() < ends {
+                if !matches!(ctx.sleep(LOOK), Ok(None)) {
+                    self.state().log.push("status cut");
+                    return;
+                }
+            }
+            self.state().log.push("status ended");
+        }
         let lost = self.state().lost;
         let config = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
         let status = json!({
@@ -94,6 +111,11 @@ impl Claude {
         });
         let _ = ctx.write_out(status.to_string().as_bytes());
         ctx.exit(u32::from(lost));
+    }
+
+    fn status_ends(&self) -> Option<Instant> {
+        let state = self.state();
+        Some(state.answered? + state.status_ends?)
     }
 
     fn introduced(&self, ctx: &ProcCtx) {
@@ -115,12 +137,15 @@ impl Claude {
         };
         let answers = matches!(way, Introduced::Stays | Introduced::LeavesEarly);
         if answers {
+            self.state().answered = Some(Instant::now());
             claude_answers::introduced(ctx, &request);
         }
         while way != Introduced::Ends && !self.gone(way, scene) {
             match ctx.next_event(true, LOOK) {
                 Ok(Event::Eof) => {
-                    self.state().log.push("closed");
+                    let mut state = self.state();
+                    state.log.push("closed");
+                    state.closed = Some(Instant::now());
                     break;
                 }
                 Ok(_) => {}
@@ -157,6 +182,9 @@ fn account() -> (Fixture, Arc<Claude>, String) {
         beside: 0,
         ran_out: false,
         lost: false,
+        status_ends: None,
+        answered: None,
+        closed: None,
         log: Vec::new(),
     })));
     let double = claude.clone();
@@ -205,6 +233,53 @@ fn a_question_who_is_signed_in_never_runs_without_an_introduced_client() {
     assert_eq!(claude.log(), ["introduced", "status", "status"]);
     assert_eq!(claude.state().beside, 1);
     claude.stands(Introduced::Stays);
+}
+
+/// The time between the answer of the introduced client and the end of its input.
+fn stayed(claude: &Claude) -> Duration {
+    let deadline = Instant::now() + HOLD + Duration::from_secs(20);
+    loop {
+        let state = claude.state();
+        if let (Some(answered), Some(closed)) = (state.answered, state.closed) {
+            return closed - answered;
+        }
+        drop(state);
+        assert!(Instant::now() < deadline, "the client was never let go");
+        thread::sleep(LOOK);
+    }
+}
+
+/// Event: the status has answered at once, and the client beside it is still in a slow renewal. It
+/// stays for as long as such a renewal can take, and only then is its input closed.
+#[test]
+fn the_introduced_client_stays_its_whole_time_after_the_status_has_answered() {
+    let (mut fx, claude, id) = account();
+    claude.stands(Introduced::Stays);
+    assert_eq!(check(&mut fx, &id)["state"], "signed_in");
+    assert_eq!(claude.log(), ["introduced", "status"]);
+    let stayed = stayed(&claude);
+    println!("the client stayed {stayed:?}: {:?}", claude.log());
+    assert!(stayed >= HOLD, "it was let go after {stayed:?}");
+    assert_eq!(claude.log(), ["introduced", "status", "closed"]);
+}
+
+/// Event: the status takes longer than the client beside it has to stay. The core has long gone on
+/// without its answer, but the client leaves only after it.
+#[test]
+fn the_introduced_client_does_not_leave_before_a_slow_status() {
+    let (mut fx, claude, id) = account();
+    claude.stands(Introduced::Stays);
+    let ends = HOLD + Duration::from_secs(3);
+    claude.state().status_ends = Some(ends);
+    let before = stored(&mut fx, &id);
+    assert_eq!(check(&mut fx, &id), before, "nobody has answered");
+    let stayed = stayed(&claude);
+    println!("the client stayed {stayed:?}: {:?}", claude.log());
+    assert_eq!(
+        claude.log(),
+        ["introduced", "status", "status ended", "closed"]
+    );
+    assert!(stayed >= ends, "it was let go after {stayed:?}");
 }
 
 /// Event: the introduced client gives no answer in time, or it ends too early. The answer is unknown:
