@@ -283,6 +283,11 @@ pub(crate) struct Standing {
     pub retry_at: Option<i64>,
     /// The core is restarting it now.
     pub restarting: bool,
+    /// How often its client was asked in vain whether the plan pays, and since when.
+    payer_asked: usize,
+    payer_since: Option<i64>,
+    /// The account whose client is asked again.
+    payer_of: Option<String>,
 }
 
 impl Standing {
@@ -303,6 +308,9 @@ impl Standing {
             submissions: 0,
             obstacle: None,
             retry_at: None,
+            payer_asked: 0,
+            payer_since: None,
+            payer_of: None,
             restarting: false,
         }
     }
@@ -391,6 +399,30 @@ impl Standing {
         self.stands_at.is_some()
             && (self.outcome == Some(Outcome::Held)
                 || self.obstacle == Some(RestartObstacle::NoReading))
+    }
+
+    /// The client did not say that the plan pays for the next turn. It is asked again as a reading
+    /// that did not decide, and after a day no more.
+    pub(crate) fn asks_payer_again(&mut self, account: &str, at: i64) {
+        self.payer_of = Some(account.to_owned());
+        let since = *self.payer_since.get_or_insert(at);
+        let delay = PROBE_DELAYS_MS[self.payer_asked.min(PROBE_DELAYS_MS.len() - 1)];
+        self.payer_asked += 1;
+        let given_up = at.saturating_sub(since) >= GIVE_UP_MS;
+        self.retry_at = Some(if given_up { i64::MAX } else { at + delay });
+    }
+
+    /// The client has answered another agent of this account: this one looks at once.
+    pub(crate) fn payer_answers(&mut self, account: &str) {
+        if self.payer_of.as_deref() == Some(account) {
+            self.payer_of = None;
+            self.retry_at = None;
+        }
+    }
+
+    /// Whether the client was asked in vain and is not asked again yet.
+    pub(crate) fn payer_waits(&self, at: i64) -> bool {
+        self.payer_asked > 0 && self.retry_at.is_some_and(|retry_at| at < retry_at)
     }
 
     /// The last reading decides without a new one. When it shows no room `until` a reset, the

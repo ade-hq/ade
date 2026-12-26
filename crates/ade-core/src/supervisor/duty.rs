@@ -360,6 +360,28 @@ pub(crate) fn look_again_waiting(
     Ok(())
 }
 
+/// The client has said who is signed in to `account`. Every agent whose recovery sleeps until it is
+/// asked again looks now. The one whose look has put the question is due already and stays as it is.
+pub(crate) fn sign_in_told(service: &Service, account: &str) {
+    let Some(store) = service.store_handle() else {
+        return;
+    };
+    let at = now();
+    let woken = look_again_waiting(
+        &mut store.lock().expect("store poisoned"),
+        |store, episode| {
+            episode.wait_reason.as_deref() == Some("sign_in_check")
+                && episode.due_at.is_some_and(|due| due > at)
+                && (episode.account_id.as_deref() == Some(account)
+                    || matches!(left_bound(store, episode),
+                        Ok(Some(left)) if left.account == account))
+        },
+    );
+    if woken.is_err() {
+        service.trace("recovery.write_failed");
+    }
+}
+
 fn step(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) -> Result<()> {
     match episode.state {
         EpisodeState::Waiting => attempt(service, store, episode),
@@ -1554,8 +1576,20 @@ pub(crate) fn aged(account: &str) -> i64 {
     })
 }
 
+/// Test builds only. The accounts whose next admission is judged by a clock put forward by so much.
+#[cfg(test)]
+pub(crate) static LATER: Mutex<Vec<(String, i64)>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub(crate) fn later(account: &str) -> i64 {
+    let mut later = LATER.lock().expect("later admissions poisoned");
+    let found = later.iter().position(|(one, _)| one == account);
+    found.map_or(0, |found| later.remove(found).1)
+}
+
 /// Test builds only. Each start that a recovery has admitted: the account, when, whether the
-/// announced reset of that account let it go on, and whether Claude Code was asked for it first.
+/// announced reset of that account let it go on, and whether Claude Code was asked for a start by
+/// such a time.
 #[cfg(test)]
 pub(crate) static ADMITTED: Mutex<Vec<(String, i64, bool, bool)>> = Mutex::new(Vec::new());
 

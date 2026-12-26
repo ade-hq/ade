@@ -4,6 +4,7 @@ use super::*;
 use crate::ipc::control::tests::account_plan::holds::{hold, lift};
 
 mod asked;
+mod signed_outside;
 
 /// The ways in which an account cannot be asked: an organisation's settings in its folder, on every
 /// system, and Windows itself.
@@ -1061,9 +1062,9 @@ async fn signs_in(core: &Core, account: &Account, method: Option<&str>) {
 }
 
 /// The recovery has judged the agent after the announced time and started nothing: it waits for a
-/// reading or for the client's answer, or it ended at the billing route. Returns what was started
-/// instead.
-async fn judged(core: &Core, account: &Account) -> Option<Launch> {
+/// reading or for the client's answer, or, when the case names a reason, it ended with that one.
+/// Returns what was started instead.
+async fn judged(core: &Core, account: &Account, ends_with: Option<&str>) -> Option<Launch> {
     // A look that changes neither the reason nor the awaited time writes no row. So one more is
     // brought about now, after the announced time, and seen by the due time that it sets.
     let looked = under_lock(core, || {
@@ -1074,13 +1075,15 @@ async fn judged(core: &Core, account: &Account) -> Option<Launch> {
         "recovery_episodes WHERE state = 'waiting' AND due_at > {looked}
          AND wait_reason IN ('reading', 'sign_in_check')"
     );
-    let refused = "recovery_episodes WHERE state = 'failed' AND reason = 'billing_route'";
+    let judgement = ends_with.map_or(waits, |reason| {
+        format!("recovery_episodes WHERE state = 'failed' AND reason = '{reason}'")
+    });
     let until = Instant::now() + BOUND;
     loop {
         if let Ok(launch) = core.launches.try_recv() {
             return Some(launch);
         }
-        if counted_rows(core, &waits) + counted_rows(core, refused) > 0 {
+        if counted_rows(core, &judgement) > 0 {
             break;
         }
         if Instant::now() >= until {
@@ -1259,7 +1262,14 @@ async fn a_new_core_starts_no_key_by_the_time() {
                 .await;
                 continue;
             }
-            let started = judged(&core, &pair.first).await;
+            let ends_with = match method {
+                // Nobody said who pays: it waits for the client's word. A token waits for a reading:
+                // the changed sign-in has removed the stored one, and nobody can ask for another
+                // here. That wait of a day is ADE-950.
+                None | Some("oauth_token") => None,
+                Some(_) => Some("metered"),
+            };
+            let started = judged(&core, &pair.first, ends_with).await;
             tells(&core, "after");
             shows(
                 &core,
@@ -1269,6 +1279,22 @@ async fn a_new_core_starts_no_key_by_the_time() {
             )
             .await;
             assert!(started.is_none(), "{method:?}");
+            assert_eq!(generations(&core, &worker), before, "{method:?}");
+            if method != Some("oauth_token") {
+                continue;
+            }
+            // A session on the account brings a reading with room: the client is asked, names the
+            // token, and the recovery ends.
+            let asked = questions(&pair.first);
+            under_lock(&core, || {
+                pair.first.reading(&core, 20, now() + 300 * MINUTE);
+            });
+            let started = judged(&core, &pair.first, Some("billing_route")).await;
+            let asked = questions(&pair.first) - asked;
+            let any = started.is_some();
+            eprintln!("ran: a token with a reading, asked {asked}, started {any}");
+            assert!(started.is_none(), "{method:?}");
+            assert_eq!(asked, 1, "{method:?}");
             assert_eq!(generations(&core, &worker), before, "{method:?}");
         }
     }
@@ -1347,7 +1373,7 @@ async fn a_new_core_starts_no_key_signed_in_outside_adehq() {
         let (core, pair, worker, reset) = waiting_in_a_new_core(way).await;
         client_says(&pair.first, "api_key");
         past_reset(&core, reset, || {}).await;
-        let started = judged(&core, &pair.first).await;
+        let started = judged(&core, &pair.first, Some("metered")).await;
         let home = started
             .as_ref()
             .and_then(|launch| launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR")));
@@ -1577,7 +1603,9 @@ async fn a_silent_left_account_with_no_other_to_go_to_is_waited_for() {
                 assert!(core.launches.try_recv().is_err(), "{way:?} {second}");
                 assert_eq!(generations(&core, &worker), before, "{way:?} {second}");
                 let asked = (questions(&pair.first), questions(&pair.second));
-                assert_eq!(asked, (look, look), "{way:?} {second}");
+                // The word of a key counts for a minute. A client that gave none is asked again.
+                let other = if second == "api_key" { 1 } else { look };
+                assert_eq!(asked, (look, other), "{way:?} {second}");
                 assert_eq!(passed_over(&core, &pair.first), look, "{way:?} {second}");
                 assert_eq!(passed_over(&core, &pair.second), 0, "{way:?} {second}");
             }
@@ -1603,7 +1631,7 @@ async fn a_key_on_both_accounts_known_only_to_the_clients_starts_nothing() {
         let before = admitted(&core).len();
         let came = past_reset(&core, reset, || {}).await;
         eprintln!("ran: the reset came at {came}");
-        let started = judged(&core, &pair.first).await;
+        let started = judged(&core, &pair.first, Some("metered")).await;
         let (first, second) = (questions(&pair.first), questions(&pair.second));
         eprintln!("ran: two keys, {way:?}: asked {first} and {second}");
         tells(&core, "after");

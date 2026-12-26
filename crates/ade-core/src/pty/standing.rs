@@ -101,6 +101,18 @@ impl AtLimit {
     }
 }
 
+/// What the client says of who pays for the next turn, as `Service::recovery_route` tells it.
+type PlanPays = std::result::Result<(), (bool, &'static str)>;
+
+/// What became of the line of a dialogue.
+enum Told {
+    Decided(Outcome),
+    /// Nothing else keeps it: the client says first whether the plan pays.
+    AsksFirst,
+    /// The next look decides.
+    Undecided,
+}
+
 fn put(store: &mut Store, row: HistoryRow) -> std::result::Result<(), StoreError> {
     store.apply(&[Change::PutRecovery(RecoveryWrite {
         policy: None,
@@ -210,7 +222,7 @@ impl Manager {
             let before = one.proved();
             let read = one.look(reading.as_ref(), at);
             let stands = one.still_stands(role.busy, at);
-            let undecided = one.undecided(held || untold);
+            let undecided = one.undecided(held || untold || one.payer_waits(at));
             (read, !before && one.proved(), stands, undecided)
         });
         let begins = self.with_standing(role, |one| one.outcome.is_none());
@@ -223,7 +235,20 @@ impl Manager {
         if !role.dialogue {
             read |= self.restart(service, store, role, reading.as_ref(), untold)?;
         } else if let Some(reset) = undecided {
-            let outcome = self.tell(service, store, role, reset)?;
+            let mut told = self.tell(service, store, role, reset, None)?;
+            if matches!(told, Told::AsksFirst) {
+                // Asked under no lock. The line waits for the answer, and the agent runs on.
+                let pays = self.plan_pays_now(service, store, role)?;
+                if matches!(pays, Err((true, _))) {
+                    self.with_standing(role, |one| one.asks_payer_again(&role.account, now()));
+                    service.trace("recovery.standing_line_unanswered");
+                }
+                told = self.tell(service, store, role, reset, Some(pays))?;
+            }
+            let outcome = match told {
+                Told::Decided(outcome) => Some(outcome),
+                Told::AsksFirst | Told::Undecided => None,
+            };
             if outcome.is_some() {
                 self.with_standing(role, |one| {
                     one.outcome = outcome;
@@ -316,9 +341,25 @@ impl Manager {
         if read {
             return Ok(true);
         }
-        let obstacle = match obstacle {
-            Some(obstacle) => obstacle,
-            None => match self.press(service, store, role) {
+        let pays = match obstacle {
+            Some(_) => Ok(()),
+            None => self.plan_pays_now(service, store, role)?,
+        };
+        let obstacle = match (obstacle, pays) {
+            (Some(obstacle), _) => obstacle,
+            (None, Err((passes, reason))) => {
+                service.trace("recovery.standing_restart_unpaid");
+                retry_at = self.with_standing(role, |one| {
+                    one.asks_payer_again(&role.account, at);
+                    one.retry_at
+                });
+                match reason {
+                    _ if passes => Obstacle::NoReading,
+                    "metered" => Obstacle::Metered,
+                    _ => Obstacle::Refused,
+                }
+            }
+            (None, Ok(())) => match self.press(service, store, role) {
                 Ok(()) => {
                     service.trace("recovery.standing_restart");
                     return Ok(false);
@@ -347,6 +388,32 @@ impl Manager {
             self.wait_changed(&role.terminal, role.generation);
         }
         Ok(false)
+    }
+
+    /// The client has said who is signed in to this account: the agents that wait for that word at
+    /// their limit look at the next pass.
+    pub(crate) fn sign_in_told(&self, account: &str) {
+        let mut roles = self.standing.roles.lock().expect("standing roles poisoned");
+        roles
+            .values_mut()
+            .for_each(|one| one.payer_answers(account));
+    }
+
+    /// Whether the client says now that the plan pays for the next turn of this agent. A key can
+    /// have been signed in outside adehq since the last check.
+    fn plan_pays_now(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        role: &AtLimit,
+    ) -> Result<PlanPays> {
+        let (record, cwd) = {
+            let store = store.lock().expect("store poisoned");
+            let record = (store.account(&role.account).map_err(store_failure)?)
+                .ok_or_else(|| not_found("account", &role.account))?;
+            (record, terminal_row(&store, &role.terminal)?.cwd_canonical)
+        };
+        Ok(service.plan_pays_now(&record, cwd.as_path()))
     }
 
     /// The restart of `agent.relaunch` with `go_on`, asked for by the core.
@@ -577,7 +644,8 @@ impl Manager {
         store: &SharedStore,
         role: &AtLimit,
         (resets_at, stands_at): (i64, i64),
-    ) -> Result<Option<Outcome>> {
+        pays: Option<PlanPays>,
+    ) -> Result<Told> {
         let offline = || conflict("managed_dialogue_offline");
         let session = self.get(&role.terminal).ok_or_else(offline)?;
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
@@ -596,7 +664,7 @@ impl Manager {
             || parse_limit_timestamp(&binding.state_since) != Some(role.since)
         {
             // A turn began after this pass had read the state.
-            return Ok(None);
+            return Ok(Told::Undecided);
         }
         let project = guard
             .terminal(&role.terminal)
@@ -635,8 +703,16 @@ impl Manager {
         let untold = (guard.account(&role.account).map_err(store_failure)?)
             .is_some_and(|row| row.account.payer() == Payer::Untold);
         let kept = kept.or(untold.then_some("account"));
+        // What the client says decides once nothing else keeps the line.
+        let unpaid = match (kept, pays) {
+            (Some(_), _) | (None, Some(Ok(()))) => None,
+            (None, Some(Err((passes, _)))) => Some(passes),
+            (None, None) => return Ok(Told::AsksFirst),
+        };
+        let kept = kept.or(unpaid.map(|_| "account"));
         let held = kept == Some("account")
             && (untold
+                || unpaid == Some(true)
                 || Hold::on(&guard, &role.account, now())
                     .map_err(store_failure)?
                     .is_some());
@@ -647,7 +723,7 @@ impl Manager {
                 .and_then(|account| account.account.limits);
             if self.with_standing(role, |one| one.starts_over(reading.as_ref(), now())) {
                 self.wait_changed(&role.terminal, role.generation);
-                return Ok(None);
+                return Ok(Told::Undecided);
             }
         }
         let at = now();
@@ -697,12 +773,15 @@ impl Manager {
             GoOn::Kept(reason) if leaves_standing(reason) => Some(reason),
             GoOn::Later if at.saturating_sub(stands_at) >= until => Some("not_ready"),
             // The person's message, a request or a turn has the dialogue.
-            GoOn::Kept(_) | GoOn::Later => return Ok(None),
+            GoOn::Kept(_) | GoOn::Later => return Ok(Told::Undecided),
         };
-        if let Some(reason) = kept.filter(|_| allowed) {
+        // One row for the whole wait, however often the client is asked.
+        let known = unpaid == Some(true)
+            && self.with_standing(role, |one| one.outcome == Some(Outcome::Held));
+        if let Some(reason) = kept.filter(|_| allowed && !known) {
             put(&mut guard, row(reason, None)).map_err(store_failure)?;
         }
-        Ok(Some(match kept {
+        Ok(Told::Decided(match kept {
             Some("account") if held => Outcome::Held,
             Some(_) => Outcome::Waits,
             None => Outcome::Told,
@@ -1047,6 +1126,13 @@ impl Manager {
         roles.values_mut().for_each(|one| one.age_proof(by));
         drop(roles);
         self.standing.age_payer_questions(by);
+    }
+
+    /// The time to ask the client again has come for this agent alone.
+    pub(crate) fn payer_question_due(&self, terminal: &str) {
+        let mut roles = self.standing.roles.lock().expect("standing roles poisoned");
+        let one = roles.get_mut(terminal).expect("a standing role");
+        one.retry_at = Some(0);
     }
 
     pub(crate) fn age_typing(&self, terminal: &str, by: i64) {

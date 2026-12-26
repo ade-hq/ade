@@ -441,7 +441,7 @@ impl Manager {
         let project = role_project(store, args.role_id)?;
         let operations = self.project_role_operations(&project);
         let id = Uuid::now_v7();
-        if args.source.stands() {
+        if args.source.stands() || matches!(args.source, ManagedSource::Gate) {
             self.check_successor(service, store, &args, (&project, id))?;
         }
         let mut flow = {
@@ -593,7 +593,9 @@ impl Manager {
     /// Whatever can refuse the new agent's start is asked while the old one still stands: the
     /// sign-in of the account, its room, who pays and the launch itself. A client can take a
     /// quarter of a minute to answer, so nothing is held meanwhile. `managed_handover` then looks
-    /// at the agent, its input and the plan once more before it stops anything.
+    /// at the agent, its input and the plan once more before it stops anything. For an agent that a
+    /// gate has stopped only the account is asked about: its own session can have been refused there
+    /// because of who pays, and a new one would cost the same money.
     fn check_successor(
         &self,
         service: &Service,
@@ -612,7 +614,9 @@ impl Manager {
             (role, terminal, location, record, row)
         };
         #[cfg(test)]
-        self.pass_gate(args.role_id);
+        if args.source.stands() {
+            self.pass_gate(args.role_id);
+        }
         let pick = &args.pick;
         let account = || {
             let db = store.lock().expect("store poisoned");
@@ -637,6 +641,9 @@ impl Manager {
                 codex_openai_thread: false,
             };
             service.check_new_session(&account()?, location.cwd.as_path(), billing)?;
+        }
+        if !args.source.stands() {
+            return Ok(());
         }
         let judged = by_time(args.recovery.as_ref());
         let mut launch = plan_successor(service, role, terminal, location, &record, &row, judged)?;

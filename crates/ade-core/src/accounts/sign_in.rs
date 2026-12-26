@@ -177,6 +177,7 @@ impl Service {
         if !reads(row.account.client) {
             return;
         }
+        self.accounts.signed_in.end(&row.account.id);
         if row.account.client == AccountClient::ClaudeCode
             && matches!(after, After::Tab | After::SignIn)
         {
@@ -335,6 +336,7 @@ impl Service {
         } else {
             (self.read_sign_in(&snapshot, false, after)?, None)
         };
+        self.accounts.signed_in.end(&snapshot.account.id);
         let sign_in = match answer {
             Some(sign_in) => sign_in,
             // What is stored tells of the former folder.

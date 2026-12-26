@@ -139,8 +139,11 @@ pub(in crate::pty::lifecycle) struct Admission {
     /// The account that was left gave no answer who is signed in: this launch is not one that began
     /// after its reset was proven, so it does not use up that account's own try.
     left_silent: bool,
-    /// When Claude Code said who is signed in, for a start by an announced time.
+    /// When the client said who is signed in.
     asked: Option<i64>,
+    /// It was asked because the start rests on an announced time.
+    #[cfg(test)]
+    asked_by_time: bool,
 }
 
 /// The refusal of a start whose answer about the sign-in has aged.
@@ -242,19 +245,21 @@ struct RouteQuestion {
     on_time: bool,
 }
 
+/// What a check of the route said: whether the trouble may pass by itself, and its reason.
+type Told = std::result::Result<(), (bool, &'static str)>;
+
 struct RouteAnswer {
     route: String,
     on_time: bool,
     at: i64,
-    told: std::result::Result<(), (bool, &'static str)>,
+    told: Told,
 }
 
 /// What Claude Code said in this attempt, asked for a start by an announced time: the choice of
 /// another account is made again after every question, and one try asks each account once.
 #[derive(Default)]
 struct Timed {
-    answers:
-        std::collections::BTreeMap<String, (i64, std::result::Result<(), (bool, &'static str)>)>,
+    answers: std::collections::BTreeMap<(String, bool), (i64, Told)>,
     /// The account that was left gave no answer, so it is left out of this look.
     left_silent: bool,
 }
@@ -293,7 +298,7 @@ impl Heard {
                 self.route = Some(RouteAnswer {
                     route: route_key(&question.account),
                     on_time: question.on_time,
-                    at: now(),
+                    at: service.sign_in_told_at(account, cwd),
                     told,
                 });
             }
@@ -491,8 +496,11 @@ impl Admission {
         if let Some(asked) = self.asked {
             let at = now();
             #[cfg(test)]
-            let at = at + duty::aged(&self.account_id);
-            if !(0..=PROOF_MS).contains(&(at - asked)) {
+            let at = at + duty::aged(&self.account_id) + duty::later(&self.account_id);
+            if !(0..=PROOF_MS).contains(&(at - asked))
+                || !(service.accounts.signed_in).stands(&self.account_id, asked)
+            {
+                (service.accounts.signed_in).drop_answers_of(&self.account_id);
                 return Err(refused(ANSWER_AGED));
             }
         }
@@ -550,7 +558,7 @@ impl Admission {
                 self.account_id.clone(),
                 at,
                 self.by_time,
-                self.asked.is_some(),
+                self.asked_by_time,
             ));
         episode.state = EpisodeState::Starting;
         episode.attempts += 1;
@@ -1202,11 +1210,9 @@ impl Manager {
             undated,
             by_time,
             left_silent,
-            asked: heard
-                .route
-                .as_ref()
-                .filter(|_| on_time)
-                .map(|answer| answer.at),
+            asked: heard.route.as_ref().map(|answer| answer.at),
+            #[cfg(test)]
+            asked_by_time: heard.route.as_ref().is_some_and(|answer| answer.on_time),
         });
         let receipt = duty.map(|(_, receipt)| {
             role_receipt(receipt, &launch.row, &launch.role, launch.task.clone())
@@ -1354,7 +1360,7 @@ impl Manager {
                         .filter_map(|skip| parse_limit_timestamp(skip.until.as_deref()?))
                         .min();
                     self.recovery_waits_for_hold(service, store, episode, skipped)?;
-                    // An account was left out only because its Codex said nothing this time.
+                    // An account was left out only because its client said nothing this time.
                     if unanswered {
                         return Ok(Some(Attempt::busy(&exact.source)));
                     }
@@ -1397,10 +1403,10 @@ impl Manager {
             let proven = by_time.as_deref() == Some(account.account.id.as_str());
             // Asked under no lock, right before the start. The choice itself has just asked Codex.
             let mut asked_at = None;
-            if client == AccountClient::ClaudeCode
-                && (proven || spare.is_some() && by_time.is_some())
-            {
-                let key = route_key(&account);
+            let on_time = client == AccountClient::ClaudeCode
+                && (proven || spare.is_some() && by_time.is_some());
+            if client == AccountClient::ClaudeCode {
+                let key = (route_key(&account), on_time);
                 let kept = timed
                     .answers
                     .get(&key)
@@ -1415,8 +1421,12 @@ impl Manager {
                             codex_openai_thread: false,
                         };
                         let cwd = exact.location.cwd.as_path();
-                        let told = service.time_route(&account, cwd, billing);
-                        let at = now();
+                        let told = if on_time {
+                            service.time_route(&account, cwd, billing)
+                        } else {
+                            service.recovery_route(&account, cwd, billing)
+                        };
+                        let at = service.sign_in_told_at(&account, cwd);
                         timed.answers.insert(key, (at, told));
                         // A person can read why the account that was left was passed over.
                         if proven && matches!(told, Err((true, _))) {
@@ -1445,13 +1455,19 @@ impl Manager {
                         excluded.insert(account.account.id);
                         continue;
                     }
-                    Err((true, reason)) => {
+                    Err((true, reason)) if on_time => {
                         return Ok(Some(Attempt::Wait {
                             reason,
                             until: None,
                             evidence: false,
                             account: None,
                         }));
+                    }
+                    // Another account can take the agent now. With none, all are asked again.
+                    Err((true, _)) => {
+                        unanswered = true;
+                        excluded.insert(account.account.id);
+                        continue;
                     }
                     Err((false, _)) => {
                         excluded.insert(account.account.id);
@@ -1483,6 +1499,8 @@ impl Manager {
                 by_time: proven,
                 left_silent: timed.left_silent,
                 asked: asked_at,
+                #[cfg(test)]
+                asked_by_time: on_time,
             };
             let resume =
                 if exact.resume_supported && pick.selected.tuple.client == exact.binding.client {
@@ -1530,6 +1548,8 @@ impl Manager {
                                 by_time: proven,
                                 left_silent: timed.left_silent,
                                 asked: asked_at,
+                                #[cfg(test)]
+                                asked_by_time: on_time,
                             }),
                             recovery_receipt: duty.map(|(_, receipt)| receipt),
                             recovery_op_id: Some(op_id),

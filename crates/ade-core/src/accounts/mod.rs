@@ -86,6 +86,7 @@ pub(crate) struct Registry {
     pub(crate) folders: Arc<whole_run::Folders>,
     pub(crate) proofs: claude_question::Proofs,
     pub(crate) answers: claude_question::Answers,
+    pub(crate) signed_in: claude_question::SignedIn,
     imports: import::Previews,
     profile_reviews: profile_recovery::Reviews,
     homes: home_binding::Homes,
@@ -143,6 +144,7 @@ impl Default for Registry {
             folders: Arc::default(),
             proofs: claude_question::Proofs::default(),
             answers: claude_question::Answers::default(),
+            signed_in: claude_question::SignedIn::default(),
             imports: import::Previews::default(),
             profile_reviews: profile_recovery::Reviews::default(),
             homes: home_binding::Homes::default(),
@@ -755,6 +757,7 @@ impl Service {
                 None
             };
         }
+        self.accounts.signed_in.end(&row.account.id);
         let original = row.account.clone();
         if let Some(label) = &args.label {
             row.account.label.clone_from(label);
@@ -916,6 +919,7 @@ impl Service {
                 Change::ClearAccountPreferences(id),
             ],
         )?;
+        self.accounts.signed_in.end(id);
         self.accounts.model_catalogs.remove(id);
         let paths = self.platform.paths.as_ref();
         self.accounts.model_catalogs.lists.remove(paths, id);
