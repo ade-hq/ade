@@ -82,6 +82,7 @@ pub(super) enum Start {
     ByTime,
 }
 
+#[derive(Clone)]
 pub(super) enum Live {
     SignIn(AccountSignIn),
     Nobody,
@@ -211,6 +212,54 @@ impl Answers {
             && named.sign_in == row.account.sign_in
             && (0..=PROOF_MS).contains(&(now() - named.at));
         counts.then(|| read(named))
+    }
+}
+
+/// What a client said when it was asked who is signed in, right before a start of the core's own.
+struct Told {
+    folder: FileId,
+    stored: AccountSignIn,
+    at: i64,
+    live: Live,
+}
+
+/// The last such answer of each account and folder of work, whose settings can change the sign-in.
+/// Agents that go on together share it, a missing answer too; nothing of it is stored.
+#[derive(Default)]
+pub(crate) struct SignedIn(Mutex<HashMap<(String, PathBuf), Told>>);
+
+impl SignedIn {
+    pub(super) fn note(&self, row: &AccountRecord, cwd: &Path, live: &Live) {
+        let told = Told {
+            folder: row.file_id.clone(),
+            stored: row.account.sign_in.clone(),
+            at: now(),
+            live: live.clone(),
+        };
+        let mut answers = self.0.lock().expect("sign-in answers poisoned");
+        answers.insert((row.account.id.clone(), cwd.to_owned()), told);
+    }
+
+    /// The answer while it proves a sign-in, for the same folder and the sign-in stored then. A
+    /// missing one holds back the next question for `interval`.
+    pub(super) fn read(&self, row: &AccountRecord, cwd: &Path, interval: i64) -> Option<Live> {
+        let answers = self.0.lock().expect("sign-in answers poisoned");
+        let told = answers.get(&(row.account.id.clone(), cwd.to_owned()))?;
+        let bound = match told.live {
+            Live::NoAnswer => interval.min(PROOF_MS),
+            _ => PROOF_MS,
+        };
+        let counts = told.folder == row.file_id
+            && told.stored == row.account.sign_in
+            && (0..bound).contains(&(now() - told.at));
+        counts.then(|| told.live.clone())
+    }
+
+    /// As if the answers had been given `by` earlier.
+    #[cfg(test)]
+    pub(crate) fn age(&self, by: i64) {
+        let mut answers = self.0.lock().expect("sign-in answers poisoned");
+        answers.values_mut().for_each(|told| told.at -= by);
     }
 }
 
@@ -673,20 +722,15 @@ impl Service {
         cwd: &Path,
         start: Start,
     ) -> Result<Live> {
-        let stored = || Live::SignIn(row.account.sign_in.clone());
         if start == Start::ByTime {
-            let turn = self.claude_turn(row).or_else(|| {
-                let gone = !self.holds_claude(row, HELD);
-                gone.then(|| self.claude_turn(row))?
-            });
-            return Ok(turn
-                .and_then(|turn| self.claude_status(row, false, Some(cwd), turn))
-                .filter(|answer| answer.state != SignInState::Unknown)
-                .map_or(Live::NoAnswer, Live::SignIn));
+            let turn = self.turn_before_start(row);
+            let live = turn.map_or(Live::NoAnswer, |turn| self.live_status(row, cwd, turn));
+            self.store_lost_sign_in(row, &live);
+            return Ok(live);
         }
-        // Nobody waits here for a folder that is never asked and whose stored state counts.
+        // No question about the limits comes first in a folder that is never asked for them.
         if start != Start::ByHand && claude_usage::unaskable(row).is_some() {
-            return Ok(stored());
+            return Ok(self.status_before_start(row, cwd, None));
         }
         // One answer serves every role that goes on: its client can still be held in the folder, and
         // the next one would say the same.
@@ -725,23 +769,77 @@ impl Service {
             }
             Asked::Said(Some(Said::Fresh), turn) => turn,
             // The client has ended without a word that adehq knows, and the next time can be no
-            // better. The role goes on by the stored sign-in, as any start does.
-            Asked::Said(None, _) if start == Start::Again => return Ok(stored()),
+            // better.
+            Asked::Said(None, turn) if start == Start::Again => turn,
             // The service refuses the numbers for some minutes after several starts in a row. The
             // stored ones say whether there is room, and without room nothing more is asked.
             Asked::Said(Some(Said::Named), turn) if self.claude_room(&row.account.id)? => turn,
-            Asked::Unable(_, turn) if start == Start::ByHand => Some(turn),
-            Asked::Said(Some(Said::Organisation), turn) if start == Start::ByHand => turn,
-            Asked::Unable(..) | Asked::Said(Some(Said::Organisation), _) => return Ok(stored()),
+            Asked::Unable(_, turn) => Some(turn),
+            Asked::Said(Some(Said::Organisation), turn) => turn,
             Asked::Said(..) | Asked::NoAnswer => return Ok(Live::NoAnswer),
         };
         let Some(turn) = turn.or_else(next_turn) else {
             return Ok(Live::NoAnswer);
         };
-        Ok(self
-            .claude_status(row, false, Some(cwd), turn)
+        if start != Start::ByHand {
+            return Ok(self.status_before_start(row, cwd, Some(turn)));
+        }
+        Ok(self.live_status(row, cwd, turn))
+    }
+
+    /// The folder once a client that ends soon has left it.
+    fn turn_before_start(&self, row: &AccountRecord) -> Option<Turn> {
+        self.claude_turn(row).or_else(|| {
+            let gone = !self.holds_claude(row, HELD);
+            gone.then(|| self.claude_turn(row))?
+        })
+    }
+
+    fn live_status(&self, row: &AccountRecord, cwd: &Path, turn: Turn) -> Live {
+        self.claude_status(row, false, Some(cwd), turn)
             .filter(|answer| answer.state != SignInState::Unknown)
-            .map_or(Live::NoAnswer, Live::SignIn))
+            .map_or(Live::NoAnswer, Live::SignIn)
+    }
+
+    /// Who is signed in now, for a start of the core's own: the stored word does not count, since a
+    /// key can have been signed in outside adehq. One answer serves all who start there within the
+    /// time that it proves a sign-in.
+    fn status_before_start(&self, row: &AccountRecord, cwd: &Path, turn: Option<Turn>) -> Live {
+        let interval = self.accounts.limits.min_interval_ms;
+        let told = || self.accounts.signed_in.read(row, cwd, interval);
+        if let Some(live) = told() {
+            return live;
+        }
+        let turn = turn.or_else(|| self.turn_before_start(row));
+        // Another agent's question can have been answered while this one waited for the folder.
+        if let Some(live) = told() {
+            return live;
+        }
+        let Some(turn) = turn else {
+            return Live::NoAnswer;
+        };
+        let live = self.live_status(row, cwd, turn);
+        self.accounts.signed_in.note(row, cwd, &live);
+        self.store_lost_sign_in(row, &live);
+        live
+    }
+
+    /// The account says that nobody is signed in. The status can lose a sign-in itself, when a
+    /// renewal takes longer than it waits, and nobody would learn of that otherwise.
+    fn store_lost_sign_in(&self, row: &AccountRecord, live: &Live) {
+        let Live::SignIn(told) = live else {
+            return;
+        };
+        if matches!(told.state, SignInState::SignedOut | SignInState::Expired) {
+            let mut answer = Answer::none(UsageNoneWhy::ClaudeNoAnswer);
+            answer.said = Some(Said::Nobody);
+            if self
+                .store_claude_answer(row, answer, None, Ask::Beside)
+                .is_err()
+            {
+                self.trace("account.lost_sign_in_not_stored");
+            }
+        }
     }
 
     /// Whether the stored reading shows room and is fresh enough for a move, by the time at which
