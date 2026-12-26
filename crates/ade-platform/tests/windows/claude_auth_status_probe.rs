@@ -15,45 +15,58 @@ mod windows {
         io::Read,
         net::{SocketAddr, TcpStream},
         path::{Path, PathBuf},
-        time::{Duration, Instant},
+        time::Duration,
     };
 
     use ade_platform::{
-        EnvSource, ExitStatus, LaunchSpec, PipedStdio, Platform, PlatformConfig, Signal, native,
+        Environment, ExitStatus, LaunchSpec, PipedStdio, Platform, PlatformConfig, Signal, native,
     };
     use serde_json::Value;
 
     const WAIT: Duration = Duration::from_secs(15);
     const LIMIT: usize = 32 * 1024;
 
-    fn status(platform: &Platform, program: &Path, home: &Path, with_root: bool) {
+    fn status(platform: &Platform, program: &Path, home: &Path, default: bool, profile: bool) {
         fs::create_dir_all(home).unwrap();
+        let owner = platform.paths.home();
+        let roaming = owner.join("AppData/Roaming");
+        let local = owner.join("AppData/Local");
+        let temp = local.join("Temp");
+        fs::create_dir_all(&roaming).unwrap();
+        fs::create_dir_all(&temp).unwrap();
         let home = platform.paths.canonicalize(home).unwrap();
         let base = platform.shells.base_environment(false).unwrap();
-        assert!(matches!(base.source, EnvSource::UserProfileBlock));
-        let mut env = base.env;
-        assert!(env.get(OsStr::new("SystemRoot")).is_some());
-        env.set("CLAUDE_CONFIG_DIR", home.as_path().as_os_str());
-        for name in [
-            "ANTHROPIC_AUTH_TOKEN",
-            "ANTHROPIC_API_KEY",
-            "CLAUDE_CODE_OAUTH_TOKEN",
-            "ANTHROPIC_PROFILE",
-            "CLAUDE_CODE_USE_BEDROCK",
-            "CLAUDE_CODE_USE_VERTEX",
-            "CLAUDE_CODE_USE_FOUNDRY",
-        ] {
-            env.remove(OsStr::new(name));
+        let mut env = Environment::new();
+        env.set("SystemRoot", std::env::var_os("SystemRoot").unwrap());
+        env.set("PATH", base.env.get(OsStr::new("PATH")).unwrap());
+        env.set("HOME", owner.as_os_str());
+        env.set("LANG", "C.UTF-8");
+        env.set("CI", "1");
+        if profile {
+            env.set("USERPROFILE", owner.as_os_str());
+            env.set("APPDATA", roaming.as_os_str());
+            env.set("LOCALAPPDATA", local.as_os_str());
+            env.set("TEMP", temp.as_os_str());
+            env.set("TMP", temp.as_os_str());
         }
-        if !with_root {
-            env.remove(OsStr::new("SystemRoot"));
+        for name in [
+            "DISABLE_AUTOUPDATER",
+            "DISABLE_TELEMETRY",
+            "DISABLE_ERROR_REPORTING",
+        ] {
+            env.set(name, "1");
+        }
+        env.set("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "1");
+        env.set("ENABLE_CLAUDEAI_MCP_SERVERS", "false");
+        if !default {
+            env.set("CLAUDE_CONFIG_DIR", home.as_path().as_os_str());
         }
         let spec = LaunchSpec {
             program: program.to_owned(),
             args: vec!["auth".into(), "status".into()],
-            cwd: home.as_path().to_owned(),
+            cwd: platform.paths.empty_dir().unwrap(),
             env,
-            tag: format!("account.check_sign_in:ade-473-status-{with_root}"),
+            tag: format!("account.check_sign_in:ade-473-status-{default}-{profile}"),
             sandbox: None,
         };
         let Ok(mut child) = platform.processes.spawn_piped(
@@ -64,7 +77,8 @@ mod windows {
                 stderr: false,
             },
         ) else {
-            println!("ADE-473 auth_status system_root={with_root} spawned=false");
+            println!("ADE-473 auth_status default={default} profile={profile} spawned=false");
+            assert!(!profile, "the prepared profile could not run auth status");
             return;
         };
         let stdout = child.stdout.take().expect("stdout");
@@ -111,52 +125,16 @@ mod windows {
             _ => None,
         };
         println!(
-            "ADE-473 auth_status system_root={with_root} spawned=true exited_on_own={} code={code:?} json={} fields={} authMethod={method} canonical_home={canonical_home}",
+            "ADE-473 auth_status default={default} profile={profile} spawned=true exited_on_own={} code={code:?} json={} fields={} authMethod={method} canonical_home={canonical_home}",
             exit.is_some(),
             json.is_some(),
             present.join(","),
         );
-    }
-
-    // Mirrors the eligible ADE-473 path through home_state, probe_policy_seen and policy_seen.
-    fn check_policy(platform: &Platform, home: &Path) -> bool {
-        if !home.is_dir() {
-            return true;
+        if profile {
+            assert!(canonical_home, "the client resolved a different profile");
+            assert_eq!(code, Some(1));
+            assert_eq!(method, "none");
         }
-        let base = platform.shells.base_environment(false).unwrap();
-        if platform.shells.claude_registry_policy_seen() {
-            return true;
-        }
-        let Some(program_files) = base.env.get(OsStr::new("ProgramFiles")) else {
-            return true;
-        };
-        let machine = Path::new(program_files).join("ClaudeCode");
-        ![
-            machine.join("managed-settings.json"),
-            machine.join("managed-settings.d"),
-            machine.join("managed-mcp.json"),
-            home.join("remote-settings.json"),
-            home.join("remote-settings-consent.json"),
-        ]
-        .iter()
-        .all(|path| matches!(path.try_exists(), Ok(false)))
-    }
-
-    fn measure_policy(platform: &Platform, home: &Path) {
-        fs::create_dir_all(home).unwrap();
-        let mut micros = Vec::with_capacity(101);
-        let mut seen = 0;
-        for _ in 0..101 {
-            let start = Instant::now();
-            seen += usize::from(check_policy(platform, home));
-            micros.push(start.elapsed().as_micros());
-        }
-        let first = micros[0];
-        micros.sort_unstable();
-        println!(
-            "ADE-473 policy_path samples=101 seen={seen} first_us={first} median_us={} p95_us={} max_us={}",
-            micros[50], micros[95], micros[100],
-        );
     }
 
     pub(super) fn run() {
@@ -178,19 +156,28 @@ mod windows {
                 .starts_with(runner.canonicalize().unwrap())
         );
         assert!(exe.is_file());
-        let platform = native(PlatformConfig {
-            root_override: Some(root.join("platform")),
-            instance_suffix: Some("ade473auth".into()),
-            ..PlatformConfig::default()
-        })
-        .unwrap();
-        measure_policy(&platform, &root.join("policy").join(".claude"));
-        status(&platform, &exe, &root.join("full").join(".claude"), true);
-        status(
-            &platform,
-            &exe,
-            &root.join("missing").join(".claude"),
-            false,
-        );
+        let runner_home = PathBuf::from(env::var_os("USERPROFILE").unwrap());
+        assert!(!runner_home.join(".claude").try_exists().unwrap());
+        assert!(!runner_home.join(".claude.json").try_exists().unwrap());
+        // New disposable paths for each launch so a previous auth status cannot affect it.
+        for (index, (default, profile)) in
+            [(false, false), (false, true), (true, false), (true, true)]
+                .into_iter()
+                .enumerate()
+        {
+            let isolated = root.join(format!("platform-{index}"));
+            let platform = native(PlatformConfig {
+                root_override: Some(isolated.clone()),
+                instance_suffix: Some(format!("ade473auth{index}")),
+                ..PlatformConfig::default()
+            })
+            .unwrap();
+            let account = if default {
+                platform.paths.home().join(".claude")
+            } else {
+                isolated.join("managed/.claude")
+            };
+            status(&platform, &exe, &account, default, profile);
+        }
     }
 }
