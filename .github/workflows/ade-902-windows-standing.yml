@@ -1,0 +1,86 @@
+name: ADE-902 Windows standing agents
+on:
+  push:
+    branches: [DXVSI/probe-ade-902-windows-standing]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  windows:
+    name: Windows standing-agent cases
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: bun run build
+      - name: Read every standing-agent case in both feature builds
+        run: |
+          export CARGO_TERM_COLOR=never LC_ALL=C
+          prefix=ipc::control::tests::account_plan::standing::
+          cargo test --locked -p ade-core --features sandbox --lib -- "$prefix" 2>&1 | tee standing-workspace.log
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- "$prefix" 2>&1 | tee standing-loopback.log
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          import { linesOf, outcomesOf, programsOf } from './scripts/ci/windows-report.mjs';
+
+          const prefix = 'ipc::control::tests::account_plan::standing::';
+          const held = `${prefix}stopped_work::own_stops::announced_reset::asked::a_refused_plan_keeps_what_a_session_told_and_not_what_a_question_gave`;
+          const expected = new Map([['ADE-473', 63], ['ADE-903', 21]]);
+          const all = [];
+          for (const part of ['workspace', 'loopback']) {
+            const programs = programsOf(linesOf(readFileSync(`standing-${part}.log`, 'utf8')));
+            assert.equal(programs.length, 1);
+            const result = outcomesOf(programs[0]);
+            const groups = new Map([...expected.keys()].map((card) => [card, 0]));
+            const names = [...result.results].sort(([a], [b]) => a.localeCompare(b));
+            for (const [name, status] of names) {
+              const reason = result.left.get(name);
+              if (reason) {
+                const card = reason.split(':')[0];
+                groups.set(card, (groups.get(card) ?? 0) + 1);
+              }
+              const outcome = reason ? `skipped, ${reason}` : name === held ? 'held, ADE-473' : status;
+              console.log(`Standing ${part}: ${name}: ${outcome}`);
+            }
+            console.log(`${part}: ${names.length} named, ${result.ran} reported ran, ${result.left.size} recorded skips, ${result.ignored} native ignores`);
+            console.log(`${part}: ${result.ran - 1} ran with assertions, 1 protected own_stops case held`);
+            console.log(`${part}: ${[...groups].map(([card, size]) => `${card} ${size}`).join(', ')}`);
+            assert.equal(result.complete, true);
+            assert.equal(result.failed + result.ignored, 0);
+            assert.equal(names.length, 285);
+            assert.ok(names.every(([name]) => name.startsWith(prefix)));
+            assert.equal(result.ran, 201);
+            assert.equal(result.left.size, 84);
+            assert.deepEqual(groups, expected);
+            assert.equal(result.results.get(held), 'ok');
+            assert.equal(result.left.has(held), false);
+            all.push(names.map(([name]) => [name, result.left.get(name)]));
+          }
+          assert.deepEqual(all[0], all[1]);
+          NODE
