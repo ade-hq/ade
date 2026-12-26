@@ -1,4 +1,4 @@
-name: ADE-901 project_create matrix
+name: ADE-901 native clone fixtures
 on:
   push:
     branches: [DXVSI/probe-ade-901-project]
@@ -12,15 +12,14 @@ env:
 
 jobs:
   windows-tests:
-    name: ADE-901 project_create on ${{ matrix.runner }}
+    name: ADE-901 clone fixtures on ${{ matrix.runner }}
     if: github.repository == 'ade-hq/ade'
     strategy:
       fail-fast: false
       matrix:
-        runner: [windows-2025]
+        runner: [windows-2025, ubuntu-24.04, macos-15]
     runs-on: ${{ matrix.runner }}
-    # The four parts may take 140; the rest is for the setup and the comparison.
-    timeout-minutes: 65
+    timeout-minutes: 55
     defaults:
       run:
         shell: bash
@@ -50,19 +49,23 @@ jobs:
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - name: Build web assets
         run: bun run build
-      - name: Run the four clone cases
+      - name: Clone cases with the native fixture home
         run: |
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            export PATH="/c/Program Files/Git/usr/bin:$PATH"
+          for name in clone_over_https_keeps_the_remote_branch_and_commit clone_authentication_fails_without_running_askpass_and_stderr_keeps_only_the_host clone_timeouts_offer_terminal_and_folder_recovery a_clone_interrupted_after_checkout_is_adopted_without_another_fetch; do
+            cargo test --locked -p ade-core --features test-loopback,sandbox --test project_create "$name" -- --exact --show-output
+          done
+      - name: Verify that Git can run the Windows askpass script
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        run: cargo test --locked -p ade-core --features test-loopback,sandbox --test project_create a_windows_askpass_marks_when_git_invokes_it -- --exact --show-output
+      - name: Prove the interrupted case observes the fault
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        run: |
+          sed -i 's/Some("after_clone=crash")/None/' crates/ade-core/tests/project_create.rs
+          name=a_clone_interrupted_after_checkout_is_adopted_without_another_fetch
+          if cargo test --locked -p ade-core --features test-loopback,sandbox --test project_create "$name" -- --exact --show-output >out/no-fault.log 2>&1; then
+            cat out/no-fault.log
+            exit 1
           fi
-          openssl version
-          status=0
-          cargo test --locked -p ade-core --features test-loopback,sandbox --test project_create clone_over_https_keeps_the_remote_branch_and_commit -- --exact || status=1
-          if [[ "$RUNNER_OS" != Windows ]]; then
-            cargo test --locked -p ade-core --features test-loopback,sandbox --test project_create clone_authentication_fails_without_running_askpass_and_stderr_keeps_only_the_host -- --exact || status=1
-          else
-            echo 'Windows: this case requires a native stand-in for its POSIX askpass script.'
-          fi
-          cargo test --locked -p ade-core --features test-loopback,sandbox --test project_create clone_timeouts_offer_terminal_and_folder_recovery -- --exact || status=1
-          cargo test --locked -p ade-core --features test-loopback,sandbox --test project_create a_clone_interrupted_after_checkout_is_adopted_without_another_fetch -- --exact || status=1
-          exit "$status"
+          cat out/no-fault.log
+          grep -F "the core should stop before journaling the clone" out/no-fault.log
+          grep -F "test $name ... FAILED" out/no-fault.log
