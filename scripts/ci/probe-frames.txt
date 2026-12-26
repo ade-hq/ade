@@ -1,0 +1,27 @@
+
+for (const width of [390, 800, 1024, 1200, 1440]) {
+  test.describe("frames946 row", () => {
+    test.use({ timezoneId: "UTC" });
+    test(`frames946 row ${width}`, async ({ page }, info) => {
+      await page.clock.install({ time: today.now });
+      await open(
+        page,
+        "ru",
+        width,
+        {
+          previews: {
+            ...byPlan,
+            new: { ...preview(null, "start"), retry_at: today.next },
+          },
+          roles: [upperRole],
+        },
+        "agents",
+      );
+      if (width === 800) await page.setViewportSize({ width: 800, height: 600 });
+      const { row, start } = waitingRow(page, "ru", upperRole);
+      await expect(start).toBeDisabled();
+      await row.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: info.outputPath(`row-off-${width}.png`) });
+    });
+  });
+}

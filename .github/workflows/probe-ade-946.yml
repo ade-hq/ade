@@ -17,11 +17,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [cases, red, red_words, shared, wizard-1, wizard-2, wizard-3, wizard-4, wizard-5, wizard-6]
+        part: [case, red, frames, roster, start-1, start-2, start-3, start-4, start-5, start-6]
     env:
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
-      BASE: d8106aac4778a66a43fe73380624520c94d1b2f5
+      BASE: af2c4b78536a268f99e7c77270e0889a95a3abf8
       PART: ${{ matrix.part }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

@@ -9,7 +9,7 @@ import {
   onCleanup,
   onSettled,
 } from "solid-js";
-import { chargedAccounts, someFull } from "../accounts/extra-charges";
+import { chargedAccounts } from "../accounts/extra-charges";
 import { ExtraChargesDialog } from "../accounts/ExtraCharges";
 import { createModelOptions, ModelPicker } from "../clients/ModelPicker";
 import { CoreError } from "../ipc/client";
@@ -25,8 +25,7 @@ import {
   signedIn,
 } from "../wizard/creation";
 import { onReturn } from "../wizard/plan-check";
-import { isFullReason } from "./holds";
-import { accountName, isPaused, isSlowed } from "./launch-account";
+import { accountName, isSlowed } from "./launch-account";
 import {
   describeResolution,
   hasBinding,
@@ -39,6 +38,7 @@ import {
 import { ErrorMessage, useCore } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import {
+  askAtReset,
   askedModel,
   awaitsSignIn,
   lacksModel,
@@ -46,9 +46,6 @@ import {
   watchPanel,
   type WaitingLaunch,
 } from "./waiting-launch";
-
-/** A computer that slept keeps no exact time, so a far reset is asked about each hour. */
-const LONGEST_WAIT_MS = 3_600_000;
 
 /** The role already exists. Ask for an account on its saved client before its first start. */
 export function SavedRoleStart(props: {
@@ -92,10 +89,7 @@ export function SavedRoleStart(props: {
     (inUse) => props.onInUse?.(inUse),
   );
   const review = () => recheck((count) => count + 1);
-  onReturn(() => {
-    review();
-    if (full()) launch.askAgain();
-  });
+  onReturn(review);
   const request = () => ({
     role_id: props.role.id,
     client: props.role.client,
@@ -276,52 +270,25 @@ export function SavedRoleStart(props: {
       ? title
       : strings.team.roster.live.agentNamed(title);
   };
-  /** The plan's answer that it starts nobody, where nobody chose an account for the role. */
-  const refusal = () => {
-    const preview = launch.preview();
-    if (!preview || !launch.planned() || launch.naming()) return;
-    if (launch.account() || isPaused(preview) || preview.choice?.applies)
-      return;
-    return preview;
-  };
-  /** The project's accounts are only full: nothing to set up, and the start waits for the reset. */
+  /** Nothing to set up here: the start waits for the reset. */
   const full = props.hold(() => {
-    const preview = refusal();
-    if (!preview || accountChoice()) return;
-    if (!isFullReason(preview.reason ?? "") && !someFull(preview.skipped))
-      return;
-    return isSlowed(preview)
-      ? launch.line()
-      : strings.team.roster.live.full(
-          roleName(),
-          preview.retry_at ?? undefined,
-        );
+    const preview = accountChoice() ? undefined : launch.full();
+    return (
+      preview && {
+        line: isSlowed(preview)
+          ? launch.line()
+          : strings.team.roster.live.full(
+              roleName(),
+              preview.retry_at ?? undefined,
+            ),
+        until: preview.retry_at ?? undefined,
+      }
+    );
   });
-  // The core tells no page that a reset has passed, and «Запустить» is off until the plan names an
-  // account: the card asks at that time, and each minute after it while there is still no room.
-  const reset = createMemo(() =>
-    props.open && full() ? (refusal()?.retry_at ?? undefined) : undefined,
-  );
-  createEffect(reset, (until) => {
-    if (!until) return;
-    const at = Date.parse(until);
-    let timer: ReturnType<typeof setTimeout>;
-    const wait = () => {
-      const left = at - Date.now();
-      timer = setTimeout(
-        () => {
-          launch.askAgain();
-          wait();
-        },
-        left > 0 ? Math.min(left + 1_000, LONGEST_WAIT_MS) : 60_000,
-      );
-    };
-    wait();
-    return () => clearTimeout(timer);
-  });
+  askAtReset(launch, () => (props.open ? full()?.until : undefined));
   /** Accounts that adehq leaves to the person, since they can charge extra. */
   const charged = props.hold(() => {
-    const preview = refusal();
+    const preview = launch.refusal();
     const found = chargedAccounts(
       preview?.skipped ?? [],
       props.role.client,
@@ -541,19 +508,21 @@ export function SavedRoleStart(props: {
           )}
         </Match>
         <Match when={full()}>
-          {(line) => (
+          {(shown) => (
             <>
               <p class="muted" id={fullId}>
-                {line()}
+                {shown().line}
               </p>
               <button
                 ref={actionRef}
                 type="button"
                 class="ov-button"
                 // Nobody has room, so a press would start nobody: the card asks again by itself.
-                disabled
+                // Without a time to ask at, the press asks.
+                disabled={!!shown().until || controls.busy()}
                 aria-label={strings.team.roster.live.start(props.role.title)}
                 aria-describedby={fullId}
+                onClick={() => launch.start()}
               >
                 {strings.team.roster.live.startShort}
               </button>
