@@ -723,7 +723,7 @@ test("a client that is not installed is offered its install first, its sign-in a
   test.skip(browserName !== "chromium", "one browser installs the client");
   const box = await openPlan(page, 390, { installed: false, account: true });
   const problems = box.locator(".wizard-problems");
-  await expect(problems).toContainText("Клиент агента не установлен");
+  await expect(problems).toContainText("Программа агента не установлена");
   await problems.getByRole("button", { name: "Установить" }).click();
   const accounts = box.getByRole("region", { name: "Аккаунты Claude Code" });
   await expect(
@@ -765,7 +765,9 @@ test("a client already set up in its usual folder is taken with one press", asyn
   ]);
   await expect(
     accounts.getByRole("button", { name: "Добавить папку", exact: true }),
-  ).toHaveAccessibleDescription("Если клиент уже настроен в другой папке.");
+  ).toHaveAccessibleDescription(
+    "Если настройки Claude Code уже находятся в другой папке.",
+  );
   await frame(page, info, "found");
 
   // Another one is found when the person comes back: both stand in the list,
@@ -926,3 +928,26 @@ test("a plan that failed while an account was missing is asked again once the ac
   // One change, one question: the failure itself asked nothing.
   expect(await asked(page, "project.plan")).toHaveLength(plans + 1);
 });
+
+for (const width of [390, 800]) {
+  test(`@webkit ADE-889 frame account folder guidance at ${width}px`, async ({
+    page,
+  }, info) => {
+    const box = await openPlan(page, width, {
+      installed: true,
+      account: false,
+      found: "claude.ai",
+    });
+    if (width === 800) await page.setViewportSize({ width, height: 600 });
+    await box.getByRole("button", { name: "Добавить аккаунт" }).click();
+    const accounts = box.getByRole("region", { name: "Аккаунты Claude Code" });
+    const guidance = accounts.getByText(
+      "Если настройки Claude Code уже находятся в другой папке.",
+      { exact: true },
+    );
+    await expect(guidance).toBeVisible();
+    await guidance.scrollIntoViewIfNeeded();
+    await expect(guidance).toBeInViewport({ ratio: 0.99 });
+    await frame(page, info, `folder-guidance-${width}`);
+  });
+}

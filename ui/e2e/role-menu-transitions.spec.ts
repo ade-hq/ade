@@ -283,3 +283,96 @@ for (const [width, height] of [
     }
   });
 }
+
+for (const [width, height] of [
+  [390, 844],
+  [800, 600],
+] as const) {
+  test(`@webkit ADE-889 frame model source at ${width}px`, async ({
+    browser,
+  }, info) => {
+    for (const [locale, source, words] of [
+      ["ru", "vendor_client", "От Claude Code"],
+      ["en", "vendor_cache", "From the Claude Code cache"],
+    ] as const) {
+      const page = await browser.newPage({
+        viewport: { width, height },
+        locale,
+      });
+      try {
+        await page.addInitScript(
+          (lang) => localStorage.setItem("ade.ui.language.v1", lang),
+          locale,
+        );
+        await addLateAnswers(page);
+        const header = await openRole(page, "working");
+        await answerWith(page, "account.model_options", {
+          default_model: "claude-opus-5-5",
+          models: [
+            {
+              id: "claude-opus-5-5",
+              output_micros_per_mtok: null,
+              efforts: null,
+            },
+          ],
+          efforts: [],
+          catalog: {
+            account_id: accounts[0]?.id,
+            account_kind: "subscription",
+            source,
+            fetched_at: null,
+            stale_at: null,
+            published_on: null,
+            refreshable: false,
+            status: "ready",
+            error: null,
+          },
+        });
+        const ru = locale === "ru";
+        await header
+          .getByRole("button", {
+            name: ru ? "Ещё действия" : "More actions",
+            exact: true,
+          })
+          .click();
+        await header
+          .getByRole("button", {
+            name: ru ? replace : "Replace agent, model, or account…",
+            exact: true,
+          })
+          .click();
+        const footer = header.locator(".model-catalog-footer");
+        await expect(footer).toHaveText(words);
+        await footer.scrollIntoViewIfNeeded();
+        await expect(footer).toBeInViewport({ ratio: 0.99 });
+        await shot(page, {
+          path: info.outputPath(`model-source-${locale}-${width}.png`),
+        });
+      } finally {
+        await page.close();
+      }
+    }
+  });
+}
+
+for (const width of [390, 800]) {
+  test(`@webkit ADE-889 frame a tab without a program account at ${width}px`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 600 });
+    await openRole(page, "working");
+    await page
+      .getByRole("button", { name: "Аккаунты вкладки", exact: true })
+      .click();
+    const menu = page.locator(".tab-accounts-list");
+    const copy = menu
+      .getByText(
+        /^Вкладка открыта без аккаунта .+\. Программа использует папку из вашего окружения\.$/,
+      )
+      .first();
+    await expect(copy).toBeVisible();
+    await copy.scrollIntoViewIfNeeded();
+    await expect(copy).toBeInViewport({ ratio: 0.99 });
+    await shot(page, { path: info.outputPath(`tab-accounts-ru-${width}.png`) });
+  });
+}

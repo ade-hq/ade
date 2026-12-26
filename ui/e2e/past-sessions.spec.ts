@@ -831,7 +831,7 @@ test(
     });
     await expect(entry).toBeDisabled();
     await expect(entry).toHaveAccessibleDescription(
-      /Claude Code: the client is not installed/,
+      /Claude Code is not installed/,
     );
     await expect(
       page.getByRole("button", { name: "Start Codex as a separate agent" }),

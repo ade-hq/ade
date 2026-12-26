@@ -319,7 +319,7 @@ test(`a missing client is offered, installed and found at 390px`, async ({
 
   // Progress: the step and the vendor's output as it arrives.
   await push(page, install({ state: "running", output }));
-  const progress = client.getByRole("group", { name: "Установка клиента" });
+  const progress = client.getByRole("group", { name: "Установка Qwen Code" });
   await expect(progress).toContainText("Установщик работает");
   await expect(progress.locator("pre")).toContainText("Linked /home/user");
   await expect(progress.getByRole("button", { name: "Закрыть" })).toHaveCount(
@@ -384,7 +384,7 @@ test(
         finished_at: at,
       }),
     );
-    const progress = client.getByRole("group", { name: "Установка клиента" });
+    const progress = client.getByRole("group", { name: "Установка Qwen Code" });
     await expect(progress.getByRole("alert")).toContainText("с кодом 3");
     await expect(progress.locator("pre")).toContainText("error: 403");
     // Closing the failure brings the offer's button back for another try.
@@ -394,3 +394,36 @@ test(
     ).toBeVisible();
   },
 );
+
+for (const [width, height] of [
+  [390, 844],
+  [800, 600],
+] as const) {
+  test(`@webkit ADE-889 frame English install progress at ${width}px`, async ({
+    page,
+  }, info) => {
+    await page.addInitScript(() =>
+      localStorage.setItem("ade.ui.language.v1", "en"),
+    );
+    await open(page, width);
+    await page.setViewportSize({ width, height });
+    const client = page.locator(
+      'section.accounts-client[data-client="qwen_code"]',
+    );
+    await push(
+      page,
+      install({ state: "detecting", output: "Checking after install\n" }),
+    );
+    const progress = client.getByRole("group", {
+      name: "Installing Qwen Code",
+      exact: true,
+    });
+    await expect(progress).toContainText(
+      "Checking whether Qwen Code is installed…",
+    );
+    await progress.scrollIntoViewIfNeeded();
+    await shot(page, {
+      path: info.outputPath(`install-progress-en-${width}.png`),
+    });
+  });
+}

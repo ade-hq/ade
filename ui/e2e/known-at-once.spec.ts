@@ -1031,7 +1031,7 @@ const unusable = [
   },
   {
     reason: "client_not_installed",
-    text: "Клиент этого аккаунта не установлен на компьютере",
+    text: "Программа для этого аккаунта не установлена на компьютере",
   },
   { reason: "signed_out", text: "В аккаунте не выполнен вход" },
   { reason: "expired", text: "Вход в аккаунт истёк" },
@@ -1057,7 +1057,9 @@ for (const { reason, text } of unusable) {
       await expect(problem).toContainText(text);
       await expect(problem).not.toContainText("Аккаунт сейчас недоступен");
       if (reason === "client_not_installed") {
-        const link = row.getByRole("link", { name: "Как установить клиент" });
+        const link = row.getByRole("link", {
+          name: "Как установить программу",
+        });
         await expect(link).toBeVisible();
         await expect(link).toHaveAttribute(
           "href",
@@ -1279,3 +1281,32 @@ test("the client's mark does not touch its name in the roster", async ({
   expect(gap).not.toBeNull();
   expect(gap ?? 0).toBeGreaterThanOrEqual(3);
 });
+
+for (const [width, height] of [
+  [390, 844],
+  [800, 600],
+] as const) {
+  test(`@webkit ADE-889 frame unavailable program in English at ${width}px`, async ({
+    page,
+  }, info) => {
+    await page.addInitScript(() =>
+      localStorage.setItem("ade.ui.language.v1", "en"),
+    );
+    await open(page, width, "/?section=settings&settings=accounts", {
+      signInRefusal: "client_not_installed",
+    });
+    await page.setViewportSize({ width, height });
+    const row = page.locator("li.account").first();
+    await row.getByRole("button", { name: /^Actions: / }).click();
+    await row.getByRole("button", { name: "Sign in", exact: true }).click();
+    const error = row.getByRole("alert");
+    await expect(error).toContainText(
+      "The program for this account is not installed on this computer",
+    );
+    await error.scrollIntoViewIfNeeded();
+    await expect(error).toBeInViewport({ ratio: 0.99 });
+    await shot(page, {
+      path: info.outputPath(`account-program-unavailable-en-${width}.png`),
+    });
+  });
+}

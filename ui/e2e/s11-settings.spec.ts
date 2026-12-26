@@ -443,3 +443,30 @@ for (const size of widths) {
     });
   });
 }
+
+for (const [width, height] of [
+  [390, 844],
+  [800, 600],
+] as const) {
+  test(`@webkit ADE-889 frame English memory setup at ${width}px`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height });
+    await page.addInitScript(() =>
+      localStorage.setItem("ade.ui.language.v1", "en"),
+    );
+    await open(page, "/?section=settings&settings=catalogue&data=empty");
+    const fresh = page.locator("[data-first-run]");
+    await fresh.locator('input[name="memory"][value="bundled"]').check();
+    await fresh.locator("[data-next]").click();
+    await fresh.locator("[data-skip]").click();
+    const memory = fresh.locator('[data-question="memory"]');
+    await expect(memory).toContainText(
+      "Shared memory for all agents in the project, whichever program they use. Each project can choose its own settings later.",
+    );
+    await memory.scrollIntoViewIfNeeded();
+    await shot(page, {
+      path: info.outputPath(`catalogue-memory-en-${width}.png`),
+    });
+  });
+}

@@ -23,7 +23,7 @@ import type {
   Common_AccountInstallPlan,
 } from "../src/ipc/wire.generated";
 
-const sentence = "Ищем клиентов и их папки…";
+const sentence = "Ищем программы агентов и их папки…";
 const looking = "Ищем…";
 
 const clients = (
@@ -188,7 +188,7 @@ test("a search that fails leaves no client waiting at 390px", async ({
     refused: ["account.detect"],
   });
   await expect(
-    screen.getByText("Не удалось проверить клиентов и их папки.", {
+    screen.getByText("Не удалось проверить программы агентов и их папки.", {
       exact: true,
     }),
   ).toBeVisible();
@@ -464,3 +464,23 @@ test(
     });
   },
 );
+
+for (const width of [390, 800]) {
+  test(`@webkit ADE-889 frame account discovery at ${width}px`, async ({
+    page,
+  }, info) => {
+    const { said } = await open(page, width, {
+      accounts: [],
+      held: "account.detect",
+    });
+    if (width === 800) await page.setViewportSize({ width, height: 600 });
+    await answerIsLate(page);
+    await expect(said).toHaveText("Ищем программы агентов и их папки…");
+    await said.scrollIntoViewIfNeeded();
+    await expect(said).toBeInViewport({ ratio: 0.99 });
+    await shot(page, {
+      path: info.outputPath(`account-discovery-ru-${width}.png`),
+    });
+    await releaseAnswers(page);
+  });
+}

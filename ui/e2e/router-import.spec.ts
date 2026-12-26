@@ -434,13 +434,13 @@ const languageLines = {
     "Язык ответов: Русский",
     "Язык ответов: Английский. Он уже задан у роли, импорт его не меняет.",
     "compact.json, sessions[].language, роль «Unknown role»: adehq не знает этот язык. Язык ответов роли не изменится.",
-    "Язык ответов: для этого клиента пока недоступно. Импорт его не сохранит.",
+    "Выбор языка ответов для программы агента пока недоступен. Импорт не сохранит этот язык.",
   ],
   en: [
     "Answer language: Russian",
     "Answer language: English. The role already has it, and the import keeps it.",
     "compact.json, sessions[].language, role “Unknown role”: adehq does not know this language. The role's answer language stays as it is.",
-    "Answer language: not available for this client yet. The import does not save it.",
+    "Reply language selection is currently unavailable for the agent program. The import will not save this language.",
   ],
 };
 for (const locale of ["en", "ru"] as const) {
@@ -1142,3 +1142,68 @@ for (const width of [390, 1440])
       animations: "disabled",
     });
   });
+
+for (const locale of ["ru", "en"] as const) {
+  for (const [width, height] of [
+    [390, 844],
+    [800, 600],
+  ] as const) {
+    test(`@webkit ADE-889 frame import copy in ${locale} at ${width}px`, async ({
+      page,
+    }, info) => {
+      const text = catalogs[locale].accounts.importRouter;
+      await page.setViewportSize({ width, height });
+      const original = preview.accounts[0]!;
+      await addCoreBridge(page, bridge, {
+        locale,
+        preview: {
+          ...preview,
+          pins: [],
+          accounts: [
+            {
+              ...original,
+              source_id: "default",
+              label: "Default fixture",
+              disposition: "new",
+              issue: "choose_client_default",
+              is_default: true,
+            },
+            {
+              ...original,
+              source_id: "unknown",
+              label: "Unknown fixture",
+              client: null,
+              disposition: "deferred",
+              issue: "unknown_client",
+            },
+          ],
+          roles: [{ ...pmRole, issue: "role_client_or_set_conflict" }],
+        },
+      });
+      await page.goto("/?section=settings&settings=accounts");
+      await page.getByRole("button", { name: text.title, exact: true }).click();
+      const dialog = page.getByRole("dialog");
+      for (const file of ["accounts.json", "compact.json"])
+        await dialog
+          .getByRole("button", { name: text.selectFile(file) })
+          .click();
+      await dialog
+        .getByRole("button", { name: text.preview, exact: true })
+        .click();
+      for (const [name, line] of [
+        ["first-default", text.makeDefault("Codex")],
+        ["default", text.default("Codex")],
+        ["unknown", text.reasons.unknown_client],
+        ["role-conflict", text.reasons.role_client_or_set_conflict],
+      ] as const) {
+        const words = dialog.getByText(line, { exact: true });
+        await expect(words).toBeVisible();
+        await words.scrollIntoViewIfNeeded();
+        await expect(words).toBeInViewport({ ratio: 0.99 });
+        await shot(page, {
+          path: info.outputPath(`import-${name}-${locale}-${width}.png`),
+        });
+      }
+    });
+  }
+}

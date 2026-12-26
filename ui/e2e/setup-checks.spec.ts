@@ -1159,11 +1159,11 @@ for (const [language, width] of [
   const ru = language === "ru";
   const program = String.raw`C:\Users\me\AppData\Local\Programs\nodejs\npm-global\codex.cmd`;
   const cannotStart = ru
-    ? "Программа есть, но не запускается. Выполните node.exe --version в PowerShell на компьютере с adehq. Если ответа нет, установите Node.js. Если он есть, установите клиент заново через npm или установщиком поставщика."
-    : "The program is there but cannot start. Run node.exe --version in PowerShell on the computer running adehq. If there is no answer, install Node.js. Otherwise install the client again with npm or the vendor’s installer.";
+    ? "adehq нашёл Codex, но программа не запускается. Выполните node.exe --version в PowerShell на компьютере с adehq. Если ответа нет, установите Node.js. Если команда ответила, переустановите программу через npm или установщик поставщика."
+    : "adehq found Codex, but it cannot start. Run node.exe --version in PowerShell on the computer running adehq. If it returns no output, install Node.js. If it responds, reinstall the program using npm or the vendor’s installer.";
   const missingAdvice = ru
-    ? "Установите Codex, Claude Code или другой поддерживаемый клиент"
-    : "Install a client such as Codex or Claude Code";
+    ? "Установите Codex, Claude Code или другую поддерживаемую программу агента"
+    : "Install Codex, Claude Code, or another supported agent program";
 
   test.describe(`a client npm installed on Windows at ${width}px in ${language}`, () => {
     test.use({
@@ -1201,7 +1201,7 @@ for (const [language, width] of [
           .getByRole("button", { name: ru ? "Проверить" : "Check setup" })
           .click();
         const row = setup.locator(".setup-check-row").filter({
-          has: page.getByText(ru ? "Клиенты агентов" : "Agent clients", {
+          has: page.getByText(ru ? "Программы агентов" : "Agent programs", {
             exact: true,
           }),
         });

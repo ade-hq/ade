@@ -48,7 +48,7 @@ jobs:
         run: bash scripts/browser-e2e.sh --pull-image
 
       - name: Measure menus and capture the Russian screens
-        run: bun run e2e:browser --project=webkit --workers=3 role-menu-transitions.spec.ts approvals.spec.ts setup-checks.spec.ts --grep "role menu has its full width|short role menu clips|ADE-889 frame"
+        run: bun run e2e:browser --project=webkit --workers=3 role-menu-transitions.spec.ts approvals.spec.ts setup-checks.spec.ts accounts-search.spec.ts router-import.spec.ts known-at-once.spec.ts new-project-account.spec.ts qwen-accounts.spec.ts s11-settings.spec.ts install-client.spec.ts role-tab.spec.ts --grep "role menu has its full width|short role menu clips|a low window.s menu keeps its rows|ADE-889 frame"
 
       - name: Keep menu and copy frames
         if: always()

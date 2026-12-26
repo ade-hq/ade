@@ -540,7 +540,7 @@ const details: Partial<Record<ApprovalReason, readonly string[]>> = {
     "payments/f-412-card-form",
     "Задача F-412",
   ],
-  api_account: ["по умолчанию клиента"],
+  api_account: ["по умолчанию в Codex"],
   ignored_files: ["target/"],
   cli_session: ["night-lead"],
 };
@@ -1001,7 +1001,9 @@ for (const width of widths) {
     const header = page.locator(".project-terminals .role-tab-header");
     const notice = header.locator('[data-launch="unverified"]');
     await expect(notice).toContainText("Запуск не подтверждён");
-    await expect(notice).toContainText("За 30 секунд клиент не сообщил");
+    await expect(notice).toContainText(
+      "За 30 секунд от Claude Code не пришло подтверждение",
+    );
     await expect(header.locator(".role-control")).toHaveAttribute(
       "data-set",
       "worker",
@@ -1947,7 +1949,7 @@ for (const [width, height] of [
       `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
     );
     const notice = page.locator(
-      ".project-terminals .role-tab-header [data-launch=unverified]",
+      ".project-terminals .role-tab-header .role-launch[data-launch=unverified]",
     );
     const reason = notice.locator("p").last();
     await expect(reason).toHaveText(

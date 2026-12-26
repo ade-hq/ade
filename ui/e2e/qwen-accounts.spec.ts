@@ -923,3 +923,40 @@ test(
     await expect(save).toBeEnabled();
   },
 );
+
+for (const [width, height] of [
+  [390, 844],
+  [800, 600],
+] as const) {
+  test(`@webkit ADE-889 frame generator folder scope in English at ${width}px`, async ({
+    page,
+  }, info) => {
+    await page.addInitScript(() =>
+      localStorage.setItem("ade.ui.language.v1", "en"),
+    );
+    await open(page, width, true);
+    await page.setViewportSize({ width, height });
+    const personal = row(
+      page.locator('section.accounts-client[data-client="qwen_code"]'),
+      "Qwen личный",
+    );
+    await personal
+      .getByRole("button", { name: "Details: Qwen личный" })
+      .click();
+    await personal
+      .getByRole("button", { name: "Who updates this folder?" })
+      .click();
+    const dialog = personal.locator(".accounts-generator");
+    await dialog
+      .getByRole("radio", { name: "Hand selected files to adehq" })
+      .check();
+    await dialog.getByRole("button", { name: "Review files" }).click();
+    const scope = dialog.getByText(/In this Qwen Code folder/).first();
+    await expect(scope).toBeVisible();
+    await scope.scrollIntoViewIfNeeded();
+    await expect(scope).toBeInViewport({ ratio: 0.99 });
+    await shot(page, {
+      path: info.outputPath(`generator-scope-en-${width}.png`),
+    });
+  });
+}
