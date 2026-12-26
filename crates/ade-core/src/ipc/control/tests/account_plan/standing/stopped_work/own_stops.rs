@@ -741,6 +741,7 @@ async fn an_agent_whose_client_keeps_failing_on_the_second_account_comes_back_af
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_whose_left_account_stays_full_is_tried_again_where_the_move_put_it() {
     let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
+    can_be_asked(&pair.first);
     works_again(&core);
     reset_passes(&core, &pair, reset, 100).await;
     assert_resume(&last_launch(&core), &pair.second, &worker.launch);
@@ -894,6 +895,7 @@ async fn an_agent_whose_try_after_a_proven_reset_fails_is_tried_no_more() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_whose_first_account_stays_full_is_tried_once_for_each_reset() {
     let (core, pair, worker, reset, starts) = tries_spent_on_the_second_account().await;
+    can_be_asked(&pair.first);
     let next = reset + 10_000;
     let later = now() + 300 * MINUTE;
     let told = worker.work.told(&core);
@@ -944,6 +946,7 @@ async fn an_agent_whose_first_account_stays_full_is_tried_once_for_each_reset() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_whose_full_account_names_no_reset_is_tried_once_on_the_other() {
     let (core, pair, worker, reset, starts) = tries_spent_on_the_second_account().await;
+    can_be_asked(&pair.first);
     let later = now() + 300 * MINUTE;
     past_reset(&core, reset, || {
         full_with_no_reset(&core, &pair.first);
@@ -1009,6 +1012,7 @@ async fn an_agent_whose_reset_account_is_held_has_one_try_left_on_the_other() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_whose_reset_is_proven_while_that_account_is_held_goes_on_on_the_other() {
     let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
+    can_be_asked(&pair.first);
     let later = now() + 300 * MINUTE;
     past_reset(&core, reset, || {
         full_with_no_reset(&core, &pair.first);
@@ -1065,6 +1069,7 @@ async fn an_agent_whose_proven_try_is_read_over_again_is_tried_no_more() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_whose_accounts_are_both_full_comes_back_where_room_is_first() {
     let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
+    can_be_asked(&pair.first);
     works_again(&core);
     let later = now() + 300 * MINUTE;
     past_reset(&core, reset, || {
@@ -1088,6 +1093,7 @@ async fn an_agent_whose_accounts_are_both_full_comes_back_where_room_is_first() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_whose_try_began_before_the_room_was_read_still_comes_back() {
     let (core, pair, worker, reset, starts) = moved_to_a_failing_client(5000, Some(5)).await;
+    can_be_asked(&pair.first);
     three_tries_fail(&core).await;
     assert!(now() < reset, "the tries were spent before the reset");
     let later = now() + 300 * MINUTE;
