@@ -71,7 +71,7 @@ async fn only_a_person_starts_the_agent_before_the_reset_of_the_account_that_was
     assert_eq!(row["next_check_at"], timestamp(reset), "{row}");
     works_again(&core);
     let current = "SELECT current_generation FROM recovery_episodes WHERE closed_at IS NULL";
-    let current: u64 = core.db().query_row(current, [], |row| row.get(0)).unwrap();
+    let current: i64 = core.db().query_row(current, [], |row| row.get(0)).unwrap();
     let order =
         json!({"role_id": id, "expect_generation": current, "session": "resume", "grace_ms": 0});
     ok(&owner
