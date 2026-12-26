@@ -272,7 +272,7 @@ export function KeptNotes(props: {
               }
             >
               {(given) => (
-                <p role="status">
+                <p>
                   {text.letter[given().letter]}
                   <span class="approval-kept-about">
                     <KeyText
@@ -622,7 +622,7 @@ function ApprovalRow(props: {
   };
 
   const answer = createAnswerView(error, busy);
-  // A null line is said by a note that stays instead.
+  // With a null line a note stays instead, and its sentence is announced.
   async function settle(work: () => Promise<string | null>) {
     setBusy(true);
     setError(null);
@@ -652,6 +652,7 @@ function ApprovalRow(props: {
       }
       if (letter) {
         keepAnswer(asked, letter);
+        notice.announce(text.letter[letter]);
         return null;
       }
       return decision === "approve"
@@ -681,7 +682,10 @@ function ApprovalRow(props: {
     const asked = props.approval;
     try {
       const { letter } = await props.actions.decide(asked.id, "approve");
-      if (letter) keepAnswer(asked, letter);
+      if (letter) {
+        keepAnswer(asked, letter);
+        notice.announce(text.letter[letter]);
+      }
     } catch (cause) {
       const known = knownFailure(cause);
       keepConsent({

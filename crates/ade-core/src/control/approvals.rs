@@ -4,7 +4,10 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -166,6 +169,8 @@ impl Entry {
 #[derive(Default)]
 pub(crate) struct Approvals {
     entries: Mutex<HashMap<String, Entry>>,
+    /// The store refused a letter at the last post.
+    refused: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -557,10 +562,11 @@ impl Approvals {
         drop(entries);
         // Read before the letter is written: an open wait takes it at once.
         let letter = told.map(|role| service.pty.letter_reader(service, &store, &role));
-        self.post(service, &store, false);
+        // The window says its sentence only of a letter that stands.
+        let written = self.post(service, &store, false);
         Ok(ApprovalDecideResult {
+            letter: letter.filter(|_| written.contains(&card.id)),
             approval: card,
-            letter,
         })
     }
 
@@ -631,12 +637,20 @@ impl Approvals {
         }
     }
 
-    /// Writes the letters that are due. The caller holds the store lock, so no other post runs
-    /// beside this one. A letter counts as written only once it stands in the mailbox; one that
+    /// The mail tick: writes again what the store refused.
+    pub(crate) fn retry(&self, service: &Service, store: &Store) {
+        if self.refused.load(Ordering::Relaxed) {
+            self.post(service, store, false);
+        }
+    }
+
+    /// Writes the letters that are due and names the requests whose letter now stands in the
+    /// mailbox. The caller holds the store lock, so no other post runs beside this one. A letter
     /// the store refused stays owed to the next post.
-    fn post(&self, service: &Service, store: &Store, stopping: bool) {
+    fn post(&self, service: &Service, store: &Store, stopping: bool) -> Vec<String> {
         let open = |id| !stopping && service.hub.is_open(id);
-        let mut wrote = false;
+        let mut written = Vec::new();
+        let mut refused = false;
         let mut entries = self.entries.lock().expect("approvals poisoned");
         let mut due = entries
             .values_mut()
@@ -648,20 +662,25 @@ impl Approvals {
                 continue;
             };
             let text = letter_text(letter, &entry.card, entry.command.as_deref());
-            if write_letter(store, role_id, text).is_err() {
+            let Ok(stands) = write_letter(store, role_id, text) else {
                 service.trace("approval.letter_failed");
+                refused = true;
                 continue;
+            };
+            if stands {
+                written.push(entry.card.id.clone());
             }
             match letter {
                 Letter::Lapsed => entry.lapse_written = true,
                 _ => entry.written = true,
             }
-            wrote = true;
         }
+        self.refused.store(refused, Ordering::Relaxed);
         drop(entries);
-        if wrote {
+        if !written.is_empty() {
             crate::tasks::mail::flush(service, store);
         }
+        written
     }
 
     fn status(
@@ -878,13 +897,18 @@ fn publish(service: &Service, card: &ControlApproval) {
     );
 }
 
-/// One note of the core to a role. A role that was removed has nobody to read it.
-fn write_letter(store: &Store, role_id: &str, text: String) -> std::result::Result<(), StoreError> {
+/// One note of the core to a role, and whether it stands. A role that was removed has nobody to
+/// read it, so nothing is owed to it.
+fn write_letter(
+    store: &Store,
+    role_id: &str,
+    text: String,
+) -> std::result::Result<bool, StoreError> {
     let Some(role) = store
         .role(role_id)?
         .filter(|role| role.removed_at.is_none())
     else {
-        return Ok(());
+        return Ok(false);
     };
     store.put_mail(&NewMail {
         id: Uuid::now_v7().to_string(),
@@ -897,7 +921,8 @@ fn write_letter(store: &Store, role_id: &str, text: String) -> std::result::Resu
         text,
         reply_to: None,
         sent_at: now(),
-    })
+    })?;
+    Ok(true)
 }
 
 /// What the role reads. The command is quoted as the agent's own shell reads it, or not at all.
