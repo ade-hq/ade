@@ -2,7 +2,7 @@ import { createRoot, createSignal, flush } from "solid-js";
 import { expect, test } from "vitest";
 import type { CoreActions, Worktree } from "../data/projects-source";
 import { deferred, type CoreClient } from "../ipc/client";
-import { fixtureWelcome } from "../ipc/fake/fixtures";
+import { fixtureWelcome } from "../ipc/fake/core";
 import { strings } from "../strings";
 import {
   askEach,

@@ -19,7 +19,8 @@
   list-style: none;
 }
 
-.wt-cleanup-outcome:focus {
+.wt-cleanup-outcome:focus,
+.wt-cleanup-summary:focus {
   outline: none;
 }
 

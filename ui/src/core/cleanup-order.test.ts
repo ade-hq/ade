@@ -24,6 +24,7 @@ const free: CleanupFolder = {
   reason: null,
   details: {},
   task_ids: [],
+  partly_removed: false,
 };
 const inUse: CleanupFolder = {
   ...free,

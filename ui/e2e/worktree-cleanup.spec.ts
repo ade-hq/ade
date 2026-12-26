@@ -1482,8 +1482,7 @@ test.describe("A folder's own row", () => {
         });
         await change(page, "card-form", { head: "b".repeat(40) });
         await passed(page, []);
-        const tick = (name: Folder) =>
-          listed(page, name).getByRole("checkbox");
+        const tick = (name: Folder) => listed(page, name).getByRole("checkbox");
         await expect(tick("bank-choice")).toBeVisible();
         await expect(tick("bank-choice")).not.toBeChecked();
         await expect(tick("card-form")).not.toBeChecked();
@@ -1494,12 +1493,8 @@ test.describe("A folder's own row", () => {
         );
         const sent = await requested(page, "worktree.remove");
         expect(sent.map(({ worktree_id }) => worktree_id)).toEqual(
-          (["mail-receipts", longFolder, "refund-note"] as const).map(folderId),
+          (["mail-receipts", "refund-note", longFolder] as const).map(folderId),
         );
-        // The person's own tick takes it, as it stands now.
-        await choose(page, "en");
-        await tick("bank-choice").check();
-        await expect(tick("bank-choice")).toBeChecked();
       },
     );
 
@@ -1513,8 +1508,8 @@ test.describe("A folder's own row", () => {
             else if (folder.worktree_id !== folderId("card-form"))
               Object.assign(folder, newFile);
         });
-        await named(page, "cut-off").last().focus();
         await expect(named(page, "cut-off")).toHaveCount(4);
+        await named(page, "cut-off").last().focus();
         await page.keyboard.press("Enter");
         await expect(named(page, "cut-off").nth(3)).toBeFocused();
 

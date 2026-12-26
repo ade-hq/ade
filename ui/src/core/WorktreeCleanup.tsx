@@ -175,7 +175,7 @@ export function createCleanup(props: CleanupProps) {
   let asked = 0;
   let whole = 0;
   const judged = new Map<string, { asked: number; folder: CleanupFolder }>();
-  const known = () =>
+  const newest = () =>
     new Map([...judged].map(([id, { folder }]) => [id, folder] as const));
   function land(
     mine: number,
@@ -198,7 +198,7 @@ export function createCleanup(props: CleanupProps) {
         if (!ids) setChecked(count);
       });
       land(mine, ids, found.folders);
-      if ([...known().values()].some((item) => item.reason === "will_resume")) {
+      if ([...newest().values()].some((item) => item.reason === "will_resume")) {
         const { roles } = await client.request("role.list", {
           project_id: props.projectId,
         });
@@ -213,7 +213,7 @@ export function createCleanup(props: CleanupProps) {
           ),
         );
       }
-      setPlan({ ...found, folders: known() });
+      setPlan({ ...found, folders: newest() });
       setFailure(null);
     } finally {
       if (!ids) setChecked(null);
@@ -255,7 +255,7 @@ export function createCleanup(props: CleanupProps) {
     // What an earlier connection said is no answer on this one.
     if (props.core.terminalClient() !== client) return judge(id);
     land(mine, [id], found.folders);
-    setPlan((shown) => shown && { ...shown, folders: known() });
+    setPlan((shown) => shown && { ...shown, folders: newest() });
     return judged.get(id)?.folder ?? null;
   }
 
