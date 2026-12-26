@@ -302,3 +302,79 @@ fn windows_usage_uses_the_ade_profile_for_the_clients_default_home() {
         assert!(env.get(OsStr::new("CLAUDE_CONFIG_DIR")).is_none());
     }
 }
+
+/// Observe the same store that a strict reader must release before reading the profile.
+struct ObservedPolicy {
+    inner: Arc<dyn Shells>,
+    store: Arc<Mutex<crate::store::Store>>,
+    reads: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Shells for ObservedPolicy {
+    fn default_shell(&self) -> Result<ShellInfo, PlatformError> {
+        self.inner.default_shell()
+    }
+
+    fn available(&self) -> Result<Vec<ShellInfo>, PlatformError> {
+        self.inner.available()
+    }
+
+    fn base_environment(&self, refresh: bool) -> Result<BaseEnvironment, PlatformError> {
+        self.inner.base_environment(refresh)
+    }
+
+    fn resolve_program(&self, name: &OsStr, env: &Environment) -> Result<PathBuf, PlatformError> {
+        self.inner.resolve_program(name, env)
+    }
+
+    fn claude_registry_policy_seen(&self) -> bool {
+        assert!(
+            self.store.try_lock().is_ok(),
+            "the policy read holds the store"
+        );
+        self.reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.inner.claude_registry_policy_seen()
+    }
+}
+
+#[test]
+fn windows_policy_views_reuse_absence_and_strict_reads_release_the_store() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    assert_eq!(host_os(), HostOs::Windows);
+    let (fixture, row) = row();
+    let store = fixture.service.store_handle().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let (mut platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+    let reads = Arc::new(AtomicUsize::new(0));
+    platform.shells = Arc::new(ObservedPolicy {
+        inner: Arc::clone(&platform.shells),
+        store: store.clone(),
+        reads: reads.clone(),
+    });
+    let guard = platform.lifetime.acquire_instance().unwrap();
+    let root_path = platform.paths.canonicalize(root.path()).unwrap();
+    let service = crate::supervisor::Service::new(
+        platform,
+        guard,
+        root_path,
+        crate::ipc::default_limits(),
+        crate::pty::Manager::new(2_097_152, 1000, Duration::from_secs(3)),
+    )
+    .unwrap();
+    let cache = PolicyCache::default();
+    for _ in 0..5 {
+        assert!(!cache.policy_seen(&service.platform, &row));
+    }
+    assert_eq!(reads.load(Ordering::Relaxed), 1);
+    for expected in [2, 3] {
+        assert!(
+            service
+                .read_model_policy(&store, [ACCOUNT])
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(reads.load(Ordering::Relaxed), expected);
+    }
+}
