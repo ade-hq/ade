@@ -1,0 +1,94 @@
+name: ADE-473 Windows policy ordering
+on:
+  push:
+    branches: ["DXVSI/probe-ade-473-policy-r4"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Run account policy checks with the release switch closed
+        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib accounts::claude_usage::windows_tests -- --nocapture
+      - name: Prove cleanup, ordering, and removal checks reject regressions
+        run: |
+          usage=crates/ade-core/src/accounts/claude_usage.rs
+          catalogue=crates/ade-core/src/accounts/model_catalog.rs
+          test "$(grep -c '^        if self.finished {$' "$usage")" -eq 1
+          test "$(grep -c '^        if refresh.started < view.updated_from {$' "$usage")" -eq 1
+          test "$(grep -c '^        if started < view.updated_from {$' "$usage")" -eq 1
+          test "$(grep -c '^                    if let Some(started) = started {$' "$catalogue")" -eq 1
+          sed -i 's/^        if self.finished {$/        if self.finished || std::thread::panicking() {/' "$usage"
+          sed -i '/^        if refresh.started < view.updated_from {$/,+2d' "$usage"
+          sed -i '/^        if started < view.updated_from {$/,+2d' "$usage"
+          sed -i 's/^                    if let Some(started) = started {$/                    if let Some(started) = started \&\& managed {/' "$catalogue"
+          git diff --check
+
+          red_case() {
+            local name="accounts::claude_usage::windows_tests::$1"
+            local log="$1.log"
+            shift
+            set +e
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$name" -- --exact --nocapture 2>&1 | tee "$log"
+            local result=${PIPESTATUS[0]}
+            set -e
+            test "$result" -eq 101
+            grep -F "test $name ... FAILED" "$log"
+            grep -F '0 passed; 1 failed;' "$log"
+            for line in "$@"; do grep -F -- "$line" "$log"; done
+          }
+          red_case a_policy_view_reads_again_after_its_reader_panics 'left: Some(false)' 'right: Some(true)'
+          red_case an_older_road_cannot_replace_a_policy_view 'left: Some(true)' 'right: Some(false)'
+          red_case a_road_that_sees_policy_removed_wins_over_an_older_view 'left: Some(true)' 'right: Some(false)'
+          red_case windows_policy_read_clears_kept_absence_without_throttling_a_manual_start 'left: Some(true)' 'right: Some(false)'
+          git restore --worktree -- "$usage" "$catalogue"
+      - name: Exercise terminal views with Windows eligibility open in this job
+        run: |
+          usage=crates/ade-core/src/accounts/claude_usage.rs
+          sed -i 's/const WINDOWS_PROBE_ENABLED: bool = false;/const WINDOWS_PROBE_ENABLED: bool = true;/' "$usage"
+          grep -F 'const WINDOWS_PROBE_ENABLED: bool = true;' "$usage"
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib windows_terminal_models_never_read_policy_with_the_store_locked -- --nocapture
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib windows_policy_read_clears_kept_absence_without_throttling_a_manual_start -- --nocapture
+      - name: Prove both earlier terminal callers read with the store locked
+        run: |
+          catalogue=crates/ade-core/src/accounts/model_catalog.rs
+          test "$(grep -c 'self.limit_model_names(row, LimitPolicy::View)' "$catalogue")" -eq 1
+          test "$(grep -c 'self.limit_model_names(&row, LimitPolicy::View)' "$catalogue")" -eq 1
+          sed -i 's/self.limit_model_names(row, LimitPolicy::View)/Some(self.claude_names(row))/' "$catalogue"
+          sed -i 's/self.limit_model_names(&row, LimitPolicy::View)/Some(self.claude_names(\&row))/' "$catalogue"
+          git diff --check
+          name=accounts::claude_usage::windows_tests::windows_terminal_models_never_read_policy_with_the_store_locked
+          log=locked-store.log
+          set +e
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$name" -- --exact --nocapture 2>&1 | tee "$log"
+          result=${PIPESTATUS[0]}
+          set -e
+          test "$result" -eq 101
+          grep -F 'policy reader entered a locked store: agent=true, session=true' "$log"
+          grep -F "test $name ... FAILED" "$log"
+          grep -F '0 passed; 1 failed;' "$log"
