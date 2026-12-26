@@ -104,6 +104,8 @@ pub(in crate::pty::lifecycle) struct Press {
     managed: bool,
     /// "Restart and go on" brings the session back as it was: its own account or none.
     stays: bool,
+    /// The account on which the role's agent stands at a usage limit whose reset lies ahead.
+    full: Option<String>,
     /// Absent for a preview, which writes nothing.
     asked: Option<Asked>,
     /// `Gates::Asked` where somebody asked for the press, which a preview answers for.
@@ -217,7 +219,15 @@ fn startable(
     (client, account): (AccountClient, &str),
     (preview, gates): (bool, Gates),
 ) -> Result<()> {
-    gate::refuse_held(&db.lock().expect("store poisoned"), account)?;
+    let unaskable = {
+        let store = db.lock().expect("store poisoned");
+        gate::refuse_held(&store, account)?;
+        let row = store.account(account).map_err(store_failure)?;
+        row.is_some_and(|row| duty::cannot_be_asked(&row))
+    };
+    // A preview drops what is unknown, which a press may learn by asking. Of an account that
+    // nobody can ask there is nothing to learn: the form shows what the press will judge.
+    let stored = preview && !(gates == Gates::Asked && unaskable);
     service.resolve_account_gated(
         &ResolveArgs {
             client,
@@ -225,11 +235,11 @@ fn startable(
             role_id: None,
             project_id: Some(project.into()),
         },
-        if preview { Gates::Skipped } else { gates },
+        if stored { Gates::Skipped } else { gates },
         // The launch looks for its own program.
         true,
     )?;
-    if preview {
+    if stored {
         service.plan_start_gates(account, Some(project))?;
     }
     Ok(())
@@ -327,9 +337,20 @@ impl Press {
             Some(&role),
             terminal.as_ref(),
         )?;
+        let mut full = None;
+        if let Some(row) = &terminal
+            && store
+                .claude_generation(&row.id, row.generation)
+                .map_err(store_failure)?
+                .is_some_and(|one| one.limit_reset(now()).is_some())
+        {
+            let held = store.claude_account(&row.id, row.generation);
+            full = held.map_err(store_failure)?.map(|one| one.account_id);
+        }
         Ok(Self {
             choice: store.role_choice(&role.id).map_err(store_failure)?,
             cwd: cwd.as_path().to_owned(),
+            full,
             role,
             plan,
             client: None,
@@ -602,6 +623,9 @@ impl Press {
                 Err(cause) => return Err(cause),
             }
             excluded.insert(source.account_id.clone());
+        } else {
+            // A new agent does not keep the account on which this one stands at its limit.
+            excluded.extend(self.full.clone());
         }
         let client = self
             .source
@@ -759,6 +783,7 @@ pub(in crate::pty::lifecycle) fn again(
     role: &AdapterRole,
     to: &crate::store::HandoverSide,
     cwd: &Path,
+    asked: bool,
 ) -> Result<Option<Pick>> {
     let Some((account, model)) = to.account_id.as_ref().zip(to.model.as_ref()) else {
         return Ok(None);
@@ -781,7 +806,7 @@ pub(in crate::pty::lifecycle) fn again(
         refresh: true,
         own: None,
         proven: None,
-        unasked: false,
+        unasked: asked,
     };
     // It goes on with the decision the replacement was admitted with.
     choose_with(service, db, plan, request, review, cwd, (scan, None)).map(Some)

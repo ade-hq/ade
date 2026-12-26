@@ -24,6 +24,7 @@ use crate::{
 
 use super::{roles::*, *};
 use crate::pty::input::handover_conflict;
+use crate::pty::standing::by_core;
 
 const GENERATION_NOTE: &str = "handover-note.md";
 const STATE_NOTE: &str = "note.md";
@@ -667,8 +668,12 @@ impl Manager {
                     refuse(&db, &role.id)?;
                     let terminal = role_terminal(&db, &role)?;
                     expect_generation(terminal.generation, Some(args.expect_generation))?;
-                    let press = // An account that the plan or an earlier choice gives to a handover passes as for a move.
-                    managed_plan::route::Press::relaunch(service, &db, receipt, args, Gates::Strict)?;
+                    // A person's press by the plan is a start they asked for (accounts.md 4.4).
+                    // One that takes the role's earlier kept choice passes as for a move.
+                    let asked = args.by_plan && !by_core(&receipt.request.principal);
+                    let gates = if asked { Gates::Asked } else { Gates::Strict };
+                    let press =
+                        managed_plan::route::Press::relaunch(service, &db, receipt, args, gates)?;
                     let location = role_location(service, &db, &project, &role_cwd(&terminal))?;
                     let worktree = location.worktree.as_deref();
                     relaunch_sandbox(service, &db, receipt, &role, args, worktree)?;
@@ -1142,6 +1147,8 @@ impl Flow<'_> {
             &role,
             &self.row.request.to,
             cwd.as_path(),
+            // The confirmation looks as the press did.
+            matches!(from, Some(HandoverAccount::BackToPlan)),
         )?
         .map(|pick| match decision {
             Some(decision) => pick.continues(decision.decision_id),
@@ -1656,9 +1663,12 @@ fn plan_successor(
         .account_id
         .as_deref()
         .filter(|_| request.explicit_account);
-    // An account that the request itself names is a start somebody asked for (accounts.md 4.4).
-    // What the plan or adehq chooses is recorded otherwise.
-    let asked = request.explicit_account && request.account_from.is_none();
+    // A person's press is a start somebody asked for (accounts.md 4.4): the account that it names,
+    // or the plan's for a press by the plan. What adehq chooses by itself is recorded as the plan's.
+    let asked = match request.account_from {
+        Some(from) => matches!(from, HandoverAccount::BackToPlan),
+        None => request.explicit_account,
+    };
     let launch = plan_role(
         service,
         role,
