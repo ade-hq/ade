@@ -3,6 +3,10 @@ use super::{
     *,
 };
 
+fn delegated(test: &str) -> bool {
+    waiting::in_delegated_scope(&format!("worktree_create::{test}"))
+}
+
 fn start<'a>(root: &'a Root, fault: Option<&str>) -> (Core<'a>, PathBuf) {
     let mut command = root.core_command(Path::new(CORE));
     if let Some(fault) = fault {
@@ -42,6 +46,9 @@ fn cli(root: &Root, key: &str, options: &[&str]) -> Command {
 
 #[test]
 fn uppercase_task_key_names_the_actual_folder_and_branch() {
+    if !delegated("uppercase_task_key_names_the_actual_folder_and_branch") {
+        return;
+    }
     let root = Root::new();
     let (_core, parent) = start(&root, None);
     let output = result(&mut cli(&root, "DEMO-2", &["--json"]), 0);
@@ -57,6 +64,9 @@ fn uppercase_task_key_names_the_actual_folder_and_branch() {
 
 #[test]
 fn occupied_name_is_reported_and_two_creates_get_distinct_folders() {
+    if !delegated("occupied_name_is_reported_and_two_creates_get_distinct_folders") {
+        return;
+    }
     let root = Root::new();
     let (_core, parent) = start(&root, None);
     let original = parent.join("demo-2");
@@ -109,6 +119,9 @@ fn occupied_name_is_reported_and_two_creates_get_distinct_folders() {
 
 #[test]
 fn suffix_fits_a_maximum_length_key_and_keeps_an_explicit_branch() {
+    if !delegated("suffix_fits_a_maximum_length_key_and_keeps_an_explicit_branch") {
+        return;
+    }
     let root = Root::new();
     let (_core, parent) = start(&root, None);
     let stem = "a".repeat(61);
@@ -126,6 +139,9 @@ fn suffix_fits_a_maximum_length_key_and_keeps_an_explicit_branch() {
 
 #[test]
 fn refused_name_explains_the_rule_and_reserved_device() {
+    if !delegated("refused_name_explains_the_rule_and_reserved_device") {
+        return;
+    }
     let root = Root::new();
     let (_core, _) = start(&root, None);
     for (key, message) in [
@@ -144,6 +160,9 @@ fn refused_name_explains_the_rule_and_reserved_device() {
 
 #[test]
 fn explicit_operation_id_replays_its_receipt_and_does_not_number_a_collision() {
+    if !delegated("explicit_operation_id_replays_its_receipt_and_does_not_number_a_collision") {
+        return;
+    }
     let root = Root::new();
     let (_core, parent) = start(&root, None);
     let id = Uuid::now_v7().to_string();
@@ -178,6 +197,9 @@ fn explicit_operation_id_replays_its_receipt_and_does_not_number_a_collision() {
 
 #[test]
 fn a_lost_answer_after_a_collision_does_not_try_another_number() {
+    if !delegated("a_lost_answer_after_a_collision_does_not_try_another_number") {
+        return;
+    }
     let root = Root::new();
     let point = "worktree_create_before_answer";
     let fault = format!("{point}=pause:{}", root.temp.path().display());
