@@ -404,6 +404,49 @@ process.stdin.resume();
       ],
       { env },
     );
+    // The probe's project: 3000 files and 29 folders beside it.
+    const { mkdirSync, writeFileSync } = await import("node:fs");
+    const files = Array.from(
+      { length: 3000 },
+      (_, n) => `src/part-${String(n % 60)}/file-${String(n)}.txt`,
+    );
+    for (let n = 0; n < 60; n += 1)
+      mkdirSync(resolve(repo, `src/part-${String(n)}`), { recursive: true });
+    for (const file of files)
+      writeFileSync(resolve(repo, file), `${file}\n`.repeat(40));
+    const git = (...args) =>
+      execFileSync(
+        "git",
+        [
+          "-c",
+          "user.name=ADE e2e",
+          "-c",
+          "user.email=e2e@example.invalid",
+          ...args,
+        ],
+        { env },
+      );
+    git("-C", repo, "add", ".");
+    git("-C", repo, "commit", "-q", "-m", "Files");
+    for (let n = 1; n < 30; n += 1) {
+      const folder = resolve(
+        projects,
+        ".worktrees/relay-fixture",
+        `task-${String(n)}`,
+      );
+      git(
+        "-C",
+        repo,
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        `task-${String(n)}`,
+        folder,
+      );
+      for (const file of files.slice(0, n % 3))
+        writeFileSync(resolve(folder, file), "changed\n");
+    }
     await writeFile(
       resolve(root, "config/config.toml"),
       [
