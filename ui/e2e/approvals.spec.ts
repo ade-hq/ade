@@ -494,7 +494,7 @@ const approvalRow = (scope: Locator, id: string) =>
   approvalItem(scope, id).locator(".approval-row");
 
 const why: Record<string, string> = {
-  overage_account: "Подписка может тратить сверх плана",
+  overage_account: "Платная работа после лимита",
   api_account: "Аккаунт с оплатой за использование",
   standing_role: "Новая постоянная роль",
   external_worktree: "Папка вне раскладки adehq",
@@ -506,7 +506,7 @@ const why: Record<string, string> = {
 
 /** The same reasons, short, as the closed row names them. */
 const tags: Record<string, string> = {
-  overage_account: "сверх плана",
+  overage_account: "Платная работа после лимита",
   api_account: "оплата за использование",
   standing_role: "постоянная роль",
   external_worktree: "папка вне adehq",
@@ -631,14 +631,14 @@ for (const width of widths) {
           why[reason]!,
         );
         await expect(
-          item.getByRole("button", { name: "Разрешить" }),
+          item.getByRole("button", { name: "Разрешить", exact: true }),
         ).toBeVisible();
         await expect(
           item.getByRole("button", { name: "Отклонить" }),
         ).toBeVisible();
         // 5.4: a consent exists only for a subscription's overage.
         const consent = item.getByRole("button", {
-          name: "Разрешать в этом проекте",
+          name: "Разрешить платную работу после лимита",
         });
         await expect(consent).toHaveCount(reason === "overage_account" ? 1 : 0);
         if (reason === "overage_account") {
@@ -703,7 +703,7 @@ for (const width of widths) {
     // The second button: the consent, then the approval.
     await approvalRow(card, overage.id).click();
     await approvalItem(card, overage.id)
-      .getByRole("button", { name: "Разрешать в этом проекте" })
+      .getByRole("button", { name: "Разрешить платную работу после лимита" })
       .click();
     await expect(card.locator(".approval")).toHaveCount(0);
     await expect(card.getByRole("heading", { name: /Ждёт вас/ })).toBeFocused();
@@ -741,10 +741,10 @@ test(
     const item = approvalItem(waitingCard(page), overage.id);
     await approvalRow(waitingCard(page), overage.id).click();
     await item
-      .getByRole("button", { name: "Разрешать в этом проекте" })
+      .getByRole("button", { name: "Разрешить платную работу после лимита" })
       .click();
     await expect(item.getByRole("alert")).toHaveText(
-      "Согласие не сохранено, запрос не разрешён. Попробуйте ещё раз.",
+      "Разрешение не сохранено, запрос не разрешён. Попробуйте ещё раз.",
     );
     expect((await writes(page)).map(({ op }) => op)).toEqual([
       "control.overage.set",
@@ -763,16 +763,16 @@ test("a consent saved before its approval failed stays said", async ({
   const card = waitingCard(page);
   await approvalRow(card, overage.id).click();
   await approvalItem(card, overage.id)
-    .getByRole("button", { name: "Разрешать в этом проекте" })
+    .getByRole("button", { name: "Разрешить платную работу после лимита" })
     .click();
   // The approval expired and its row left; the consent stays in force.
   await expect(approvalItem(card, overage.id)).toHaveCount(0);
   const kept = card.locator(".approval-kept");
   await expect(kept).toContainText(
-    "Согласие на траты сверх плана для «Claude, основной» сохранено, а сам запрос не разрешён.",
+    "Разрешение на платную работу после лимита для «Claude, основной» сохранено, а сам запрос не разрешён.",
   );
   await expect(kept).toContainText(
-    "Отозвать согласие можно в настройках проекта, «Траты сверх плана».",
+    "Запретить её можно в настройках проекта, «Платная работа после лимита».",
   );
   expect((await writes(page)).map(({ op }) => op)).toEqual([
     "control.overage.set",
@@ -798,21 +798,21 @@ test(
     const card = waitingCard(page);
     await approvalRow(card, overage.id).click();
     await approvalItem(card, overage.id)
-      .getByRole("button", { name: "Разрешать в этом проекте" })
+      .getByRole("button", { name: "Разрешить платную работу после лимита" })
       .click();
     const kept = card.locator(".approval-kept");
     await expect(kept).toContainText(
-      "Согласие на траты сверх плана для «Claude, основной» сохранено. Ответ на сам запрос пропал вместе со связью: разрешён ли он, станет видно, когда связь с ядром вернётся.",
+      "Разрешение на платную работу после лимита для «Claude, основной» сохранено. Ответ на сам запрос пропал вместе со связью: разрешён ли он, станет видно, когда связь с ядром вернётся.",
     );
     await expect(kept).not.toContainText("не разрешён");
     await expect(kept).toContainText(
-      "Отозвать согласие можно в настройках проекта, «Траты сверх плана».",
+      "Запретить её можно в настройках проекта, «Платная работа после лимита».",
     );
     // Back in reach, the window reads the approval from the core and says
     // what became of it.
     await controlOnline(page);
     await expect(kept).toContainText(
-      "Согласие на траты сверх плана для «Claude, основной» сохранено, и сам запрос разрешён.",
+      "Разрешение на платную работу после лимита для «Claude, основной» сохранено, и сам запрос разрешён.",
       // The window retries the core after 1, 2, 4 and 8 s while it is away.
       { timeout: 15_000 },
     );
@@ -833,7 +833,7 @@ test(
   { tag: "@nightly-webkit" },
   async ({ page }) => {
     const { overage_account: overage } = eachReason();
-    // The card shows «траты сверх плана не проверены»; the account now can spend.
+    // The card shows «adehq не знает, включена ли оплата»; the account now can spend.
     await open(page, 1440, `/?project=${teamId}`, {
       approvals: [overage],
       overage: { [mainAccount]: "possible" },
@@ -841,13 +841,15 @@ test(
     const item = approvalItem(waitingCard(page), overage.id);
     await approvalRow(waitingCard(page), overage.id).click();
     await expect(
-      item.getByRole("button", { name: "Разрешать в этом проекте" }),
+      item.getByRole("button", {
+        name: "Разрешить платную работу после лимита",
+      }),
     ).toHaveCount(0);
     await expect(item.locator(".approval-facts")).toContainText(
-      "траты сверх плана не проверены · сейчас: может тратить сверх плана",
+      "adehq не знает, включена ли оплата · сейчас: Возможна доплата после лимита",
     );
     await expect(item.locator(".approval-changed")).toContainText(
-      "Условия изменились после запроса: у «Claude, основной» теперь «может тратить сверх плана».",
+      "Условия изменились после запроса: у «Claude, основной» теперь «Возможна доплата после лимита».",
     );
     expect(await writes(page)).toEqual([]);
   },
@@ -1137,13 +1139,15 @@ for (const width of widths) {
     page,
   }, info) => {
     await open(page, width, `/?project=${teamId}&tab=settings`, { consents });
-    const group = page.getByRole("group", { name: /Траты сверх плана/ });
+    const group = page.getByRole("group", {
+      name: /Платная работа после лимита/,
+    });
     await expect(group.locator(".control-item")).toHaveCount(2);
     await expect(group).toContainText("Claude, ночной");
     await expect(group).toContainText("Не действует");
     // ADE-167: a phone has no hover, so the badge's reason shows as a line.
     const why = group.getByText(
-      "Оказалось, что подписка может тратить сверх плана.",
+      "Условия аккаунта изменились после разрешения.",
       { exact: true },
     );
     if (width < 600) await expect(why).toBeVisible();
@@ -1183,17 +1187,17 @@ for (const width of widths) {
       animations: "disabled",
     });
     const revoke = group.getByRole("button", {
-      name: "Отозвать согласие для «Claude, ночной»",
+      name: "Запретить платную работу после лимита для «Claude, ночной»",
     });
     await tabTo(page, revoke);
     await page.keyboard.press("Enter");
     await expect(group.locator(".control-item")).toHaveCount(1);
     await group
       .getByRole("button", {
-        name: "Отозвать согласие для «Claude, резервный»",
+        name: "Запретить платную работу после лимита для «Claude, резервный»",
       })
       .click();
-    await expect(group).toContainText("Согласий нет.");
+    await expect(group).toContainText("Разрешений нет.");
     await shot(group, {
       path: info.outputPath(`consents-empty-${String(width)}.png`),
       animations: "disabled",
@@ -1266,7 +1270,7 @@ for (const width of widths) {
       page.getByRole("combobox", { name: "Режим проекта" }),
     ).toHaveCount(0);
     await expect(
-      page.getByRole("group", { name: /Траты сверх плана/ }),
+      page.getByRole("group", { name: /Платная работа после лимита/ }),
     ).toHaveCount(0);
     expect(await controlRequests(page)).toEqual([]);
 
@@ -1846,14 +1850,14 @@ const answers = {
     card: "Ждёт вас",
     approve: "Разрешить",
     deny: "Отклонить",
-    allow: "Разрешать в этом проекте",
+    allow: "Разрешить платную работу после лимита",
     next: "По этому запросу запуск уже не пройдёт. Отклоните его. Если запуск ещё нужен, попросите отправить новый запрос: в нём будут текущие условия.",
   },
   en: {
     card: "Waiting for you",
     approve: "Approve",
     deny: "Deny",
-    allow: "Allow in this project",
+    allow: "Allow paid work after the limit",
     next: "A start on this request will no longer go through. Deny it. If the start is still needed, ask for a new request: it will show the current terms.",
   },
 };
