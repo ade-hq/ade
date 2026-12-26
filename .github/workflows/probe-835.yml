@@ -1,0 +1,60 @@
+name: ADE probe 835 Linux
+
+# On the probe branch only, never merged.
+on:
+  push:
+    branches: ["DXVSI/probe-ade-835-lin**"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  probe:
+    name: Probe Linux
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      LINUX_PACKAGES: build keyring user-bus sandbox
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun and the build libraries
+        run: bash scripts/ci/hosted-setup.sh bun $LINUX_PACKAGES
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build web assets
+        run: bun run build
+      - name: Keep the files of the Rust tests in memory
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: The old cases on accounts that can be asked, printed
+        timeout-minutes: 20
+        run: |
+          cargo test --locked -p ade-core --features sandbox --lib -- --nocapture --test-threads=1 \
+            a_failed_try_at_a_share_stop a_failed_try_at_a_vendor_limit a_failed_try_after_the_reset \
+            a_failed_try_of_an_agent_without a_recovery_that_gives_up_without a_time_learnt_after_a_failed_try \
+            a_try_that_does_not_start_says goes_on_on_the_other > run.log 2>&1 || echo "cargo $?"
+          grep -a "^running [0-9]\|^test \|^PROBE\|panicked at\|^  left\|^ right\|^waiting for\|^error\|^ *-->" run.log | cut -c1-900
+      - name: The card's own cases
+        timeout-minutes: 20
+        if: always()
+        run: |
+          cargo test --locked -p ade-core --features sandbox --lib -- --nocapture --test-threads=1 own_stops::announced_reset:: > own.log 2>&1 || echo "cargo $?"
+          grep -a "^running [0-9]\|^test \|^PROBE\|panicked at\|^  left\|^ right\|^waiting for\|^error\|^ *-->" own.log | cut -c1-500
