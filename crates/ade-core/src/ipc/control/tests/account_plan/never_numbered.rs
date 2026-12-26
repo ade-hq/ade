@@ -136,6 +136,10 @@ fn claude_that(core: &Core, says: Arc<Mutex<Says>>) -> mpsc::Receiver<Launch> {
                     let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
                     let home = PathBuf::from(home.unwrap());
                     let method = fs::read_to_string(home.join("auth-method"));
+                    if method.as_deref().is_ok_and(|method| method == "silent") {
+                        ctx.exit(2);
+                        return;
+                    }
                     let status = match method.as_deref().unwrap_or("claude.ai") {
                         "untold" => json!({"configDirectory": home}),
                         method => json!({"authMethod": method, "configDirectory": home}),
@@ -458,6 +462,42 @@ async fn an_agent_without_a_name_starts_only_on_its_own_account_without_a_number
     assert_no_launch(&case.core);
     let started = unnamed(&mut case.owner, &case.project, "second").await;
     case.started_on(&started, &other);
+}
+
+/// Event: the same agent starts others while its client says nothing of who is signed in, and then
+/// names a key. Nobody starts there until the client names the plan again, which it does without a
+/// number as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_starts_on_its_account_without_a_number_only_while_the_client_names_the_plan() {
+    let Some(mut case) = Case::new().await else {
+        return;
+    };
+    let own = case.account("own").await;
+    works_on_all(&case.core, &case.project);
+    let mut pm = case.pm(&own).await;
+    let names_now = |method: &str| fs::write(own.home.join("auth-method"), method).unwrap();
+
+    for (method, code, after) in [
+        ("silent", "conflict", "after-silence"),
+        ("api_key", "no_account", "after-a-key"),
+    ] {
+        names_now(method);
+        let refused = unnamed(&mut pm, &case.project, "worker").await;
+        println!("{method}: {refused}");
+        let error = &refused["error"];
+        assert_eq!(error["code"], code, "{method}: {refused}");
+        if method == "silent" {
+            let reason = &error["details"]["reason"];
+            assert_eq!(reason, "sign_in_unanswered", "{refused}");
+        }
+        assert_no_launch(&case.core);
+
+        names_now("claude.ai");
+        let started = unnamed(&mut pm, &case.project, after).await;
+        println!("the plan after {method}: {started}");
+        case.started_on(&started, &own);
+        assert!(!case.numbered(&own));
+    }
 }
 
 /// Event: the account of a working agent is used up, and the only other one has given no number.
