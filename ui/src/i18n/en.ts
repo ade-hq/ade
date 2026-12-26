@@ -272,39 +272,45 @@ export const en = {
 
   /** The desktop window's real source: the core's connection, actions and errors. */
   answerLanguage: {
+    fromProgram: (program: string) =>
+      `adehq does not set the language. ${program} uses its own settings.`,
+    fromAgent:
+      "adehq does not set the language. The agent program uses its own settings.",
     label: "Answer language",
-    asClient: "As the client",
+    asClient: "As the agent has it",
     names: { ru: "Russian", en: "English" },
     nextStart: "Applies on next start",
-    notApplied:
-      "This launch did not set the answer language. The agent answers as its client is set up.",
+    notApplied: (program: string) =>
+      `This launch did not set the reply language. The agent uses the language set in ${program}.`,
     willBe: (language: string) => `Answer language: ${language}`,
   },
   rolePermission: {
+    fullNoteGeneric:
+      "The agent program will run commands and edit files without asking. With the worktree sandbox off, it can access every file you can access on this computer.",
     label: "Access to this computer",
-    asClient: "As the client",
+    asClient: "As the agent has it",
     full: "Full access",
     nextStart: "Applies on next start",
-    clientDoesNotAsk:
-      "The client will not ask for permission: its own settings say so.",
-    clientReviews:
-      "The client decides itself when to ask you: its own model reviews the actions.",
-    clientUnknown:
-      "adehq cannot tell whether the client will ask for permission.",
-    fullNote:
-      "The client will run commands and edit files without asking. With the worktree sandbox off, that reaches everything this user can reach.",
+    clientDoesNotAsk: (program: string) =>
+      `${program} is configured to act without asking for permission.`,
+    clientReviews: (program: string) =>
+      `${program} decides when to ask for permission. Its model reviews the actions.`,
+    clientUnknown: (program: string) =>
+      `adehq does not yet know whether ${program} will ask for permission.`,
+    fullNote: (program: string) =>
+      `${program} will run commands and edit files without asking. With the worktree sandbox off, it can access every file you can access on this computer.`,
     codexNote:
       "Full access also removes Codex's own sandbox: commands run with no sandbox and no approvals.",
     qwenTrust: "Qwen Code will ask for permission until it trusts this folder.",
     blocked:
-      "Claude Code settings on this computer forbid the no-prompt mode. Change them, or choose As the client.",
+      "Claude Code settings on this computer forbid the no-prompt mode. Change them or choose “As the agent has it”.",
     launcher:
-      "Full access does not work with this Codex installation: its codex.cmd file has no npm package beside it. Install Codex with npm, or choose As the client.",
+      "Full access does not work with this Codex installation: its codex.cmd file has no npm package beside it. Install Codex with npm or choose “As the agent has it”.",
     resumeUnread:
       "adehq could not read the permissions in Codex's settings, so the session was not resumed: it may still have the earlier ones. Try again or start a new session.",
     willBe: (permission: string) => `Permissions: ${permission}`,
     /** The header chip of a role that asks while new roles have full access. */
-    chipAsClient: "Permissions as the client",
+    chipAsClient: "Permissions as the agent has them",
     newRoles: {
       apply: "Apply to existing roles",
       count: (roles: number, permission: string) =>
@@ -470,14 +476,14 @@ export const en = {
         critical: "Critical work",
         design: "Design",
       },
-      client: "Client",
-      chooseClient: "Client…",
+      client: "Agent program",
+      chooseClient: "Choose",
       chooseModel: "Choose a model",
       noModels: "No models in the catalog",
-      defaultSuggestions: (account: string) =>
-        `Suggestions from the client’s default account (${account}).`,
-      lastKnownSuggestions: (account: string) =>
-        `Last known suggestions from the client’s default account (${account}).`,
+      defaultSuggestions: (account: string, program: string) =>
+        `Suggestions from the default account for ${program} (${account}).`,
+      lastKnownSuggestions: (account: string, program: string) =>
+        `Last known suggestions from the default account for ${program} (${account}).`,
       suggestionsUnavailable: "Default account suggestions are unavailable.",
       enterModelId: "Enter model ID…",
       useModelId: "Use model ID",
@@ -1187,13 +1193,30 @@ export const en = {
   },
 
   handover: {
-    menu: "Replace agent…",
+    program: {
+      otherClient: (source: string, target: string) =>
+        `${target} cannot continue the ${source} session. The new agent will receive the context in a file.`,
+      clientMismatch: (program: string) =>
+        `This account belongs to ${program}.`,
+      cannotConfirmIdle: (program: string) =>
+        `${program} does not report that the agent is paused`,
+      unsupported: (program: string) =>
+        `adehq cannot read data from ${program} yet`,
+      notInstalled: (program: string) =>
+        `the ${program} program is not installed`,
+      noAccount: (program: string) => `there is no account for ${program}`,
+    },
+    menu: "Replace agent, model, or account…",
+    menuWithoutAccount: "Replace agent or model…",
+    menuSandbox: "Replace agent…",
+    newSessionNote:
+      "The new session will receive the previous session’s context.",
     title: "Replace agent",
     busy: "A handover is running. Wait for it to end or stop the agent.",
     disconnected: `No connection to ${appName}: wait until it is back.`,
     asking: "Answer the question below.",
     inputHeld: "Handover in progress: input is closed for now",
-    client: "Client",
+    client: "Agent program",
     now: "now",
     clientReasons: {
       notInstalled: "not installed",
@@ -1320,9 +1343,9 @@ export const en = {
       missing: "The session file is unavailable.",
       lease_held: `This conversation cannot be continued yet: it is open in a terminal, or ${appName} has not yet confirmed that the agent's previous process ended.`,
       other_client:
-        "Another client's session cannot be continued: the new agent gets the context as a file.",
+        "A session from another program cannot be continued. The new agent will receive the context in a file.",
       not_found: "The account was not found.",
-      client_mismatch: "This account belongs to another client.",
+      client_mismatch: "This account belongs to a different agent program.",
       same_account: "This is the same account.",
       plain_home:
         "The current or the chosen account keeps its sessions in its own folder: the session cannot move.",
@@ -1350,7 +1373,8 @@ export const en = {
       no_note_transport: "the agent cannot receive a note request",
       not_running: "the agent is not running",
       unverified: "the session is not confirmed",
-      client_cannot_confirm_idle: "this client does not report a pause",
+      client_cannot_confirm_idle:
+        "the agent program does not report that the agent is paused",
       not_idle: "the agent is working now",
       draft_possible: "the terminal may hold an unfinished reply",
       not_submitted: "the request did not reach the agent",
@@ -1367,7 +1391,7 @@ export const en = {
     unavailable: {
       session_pending: "the session is not confirmed yet",
       session_unverified: "the session is not confirmed",
-      unsupported_client: "this client cannot be read yet",
+      unsupported_client: "adehq cannot read data from the agent program yet",
       file_missing: "the session file is missing",
       file_unreadable: "the session file cannot be read",
       no_mailbox: "there is no role mail yet",
@@ -1557,8 +1581,8 @@ export const en = {
         not_idle: "the agent did not pause in time",
         internal: `an internal error of ${appName}`,
         conflict: "the role changed meanwhile",
-        client_not_installed: "the client is not installed",
-        no_account: "the client has no account",
+        client_not_installed: "the agent program is not installed",
+        no_account: "there is no account for the agent program",
         account_unusable: "the account cannot be used",
         spawn_failed: "the new agent did not start",
         core_unreachable: `${appName} did not answer`,
@@ -1667,8 +1691,7 @@ export const en = {
       restartSession: "Restart the same session",
       newSession: "Restart with a new session",
       start: "Start",
-      changeAccount: "Switch account",
-      changeClient: "Switch client",
+      changeClient: "Switch program",
       limitLine: (account: string | null, reset: string | null) =>
         `${account ? `Account “${account}”` : "The account"} reached its limit${reset ? `. It resets ${at(reset)}` : ""}.`,
       /** The role's state while its limit has reset and it stands (ADE-529). */
@@ -1752,7 +1775,9 @@ export const en = {
         "The session is not saved yet: Claude Code writes it after the first message.",
       leaseHeld: `The session is held. ${appName} has not yet confirmed that the agent's previous process exited.`,
       removeConfirm:
-        "Remove the role and close its tab? The client keeps the session history.",
+        "Remove the role and close its tab? The agent will keep its session history.",
+      removeConfirmFor: (program: string) =>
+        `Remove the role and close its tab? ${program} will keep the session history.`,
       lastPm: "The team will be left without a PM.",
       confirmRunning: "Interrupt the working agent?",
       restartedMeanwhile:
@@ -1788,20 +1813,19 @@ export const en = {
       moveBillingChanged:
         "The move did not start: subscription billing is no longer verified. To move anyway, press Move again.",
       moveApply: "Move",
-      moveClient: "Antigravity supports a single account.",
+      moveClient: (program: string) =>
+        `Moving sessions in ${program} is not available yet.`,
       moveNotAtLimit:
         "The session can move only once it has stopped at its limit.",
-      moveFallback: (reason: string) =>
-        `${reason} The account changes by replacing the agent with a handover.`,
-      /** What “Change account…” does, under it in the menu. */
-      accountNote: "Moves the session to another account",
+      moveMenu: "Move session to another account…",
+      accountNote: "The conversation will continue where it left off.",
       moveJustReached:
         "The limit has only just been used up. It can be moved in a few seconds.",
       moveUnproven: `It cannot be moved now: ${appName} does not see that the agent has ended its turn. Open the terminal: it shows whether Claude Code goes on by itself after the limit resets.`,
       moveNoTarget: "No other account without charges beyond the limit.",
       moveSignedOut:
         "No other account can take this session yet: sign in to one of those without extra charges first.",
-      /** For a session of Codex or Qwen Code; `moveFallback` adds what to do. */
+      /** For a session of Codex or Qwen Code. */
       moveFromPlainHome: `This session cannot move: its account was not created in ${appName} and keeps its sessions in its own folder.`,
       moveOnlyCreated: `No other account can take this session: it moves only between accounts created in ${appName}.`,
       movePlainHome: `The session cannot move: one of the two accounts keeps its sessions in its own folder, as an account not created in ${appName} does. To change the account, replace the agent: a new session gets the context.`,
@@ -1939,7 +1963,7 @@ export const en = {
       unavailable:
         "This adehq core cannot start agents. Update adehq on the computer.",
       lead: "One agent works in the project folder, without a team.",
-      client: "Client",
+      client: "Agent program",
       account: "Account",
       model: "Model",
       modelDefault: "The agent's default model",
@@ -1994,9 +2018,9 @@ export const en = {
       },
       clientByPlan: "By the plan",
       clientFromPlan:
-        "The project's plan chooses the client: at a limit the agent may also move to an account of another client.",
-      clientStays: (client: string) =>
-        `The agent stays on ${client}: at a limit it moves to another account of this client or waits for the reset. To let it change the client, choose By the plan.`,
+        "The project plan picks the agent program. At a limit, the agent may switch to an account for a different program.",
+      clientStays: (program: string) =>
+        `The agent stays on ${program}. At a limit, it switches to another account for that program or waits for the reset. To allow it to switch programs, choose “By the plan”.`,
       clientWaits: (client: string) =>
         `The agent stays on ${client}. At a limit it waits for the reset: automatic account switching is off in the plan.`,
       launchOrder: "By launch order",
@@ -3710,7 +3734,7 @@ export const en = {
         }),
       columns: {
         agent: "Agent",
-        model: "Client and model",
+        model: "Program and model",
         account: "Account",
         state: "Status",
         task: "Task",
@@ -4027,7 +4051,7 @@ export const en = {
       } satisfies Record<RoleArea, string>,
       name: "Role name",
       nameHint: "Up to 40 characters, such as Support.",
-      model: "Client and model",
+      model: "Program and model",
       modelHint:
         "adehq uses Claude Opus for standing roles unless you choose another model.",
       account: "Account",
@@ -4040,8 +4064,8 @@ export const en = {
         `${percentOf(Math.max(0, 100 - week))} of weekly quota left`,
       spent: (reset: string | null) =>
         reset ? `limit reached, resets ${atReady(reset)}` : "limit reached",
-      noAccounts: (client: string) =>
-        `No accounts for ${client}. Choose a different model.`,
+      noAccounts: (program: string) =>
+        `There are no accounts for ${program}. Choose a different model.`,
       reason: "Why this role is ongoing",
       reasons: {
         account: "Its own account, such as an ad platform, store, or service",
@@ -5401,7 +5425,7 @@ export const en = {
       previous: "Previous accounts",
       next: "Next accounts",
       order: "Account order",
-      client: "By client",
+      client: "By program",
       api: "Sort with API accounts first",
       emptyCell: "No recorded usage",
       more: "Show more projects",
@@ -5860,7 +5884,7 @@ export const en = {
         "No rating yet: adehq does not track tasks and does not know which ones a model completed.",
       columns: {
         model: "Model",
-        client: "Client",
+        client: "Agent program",
         hours: "Hours with usage",
         roles: "Roles",
         projects: "Projects",
@@ -7582,7 +7606,7 @@ export const en = {
         why: "Why it asks",
         requester: "Asked by",
         set: "Operation set",
-        client: "Client",
+        client: "Agent program",
         account: "Account",
         kind: "Billing",
         overage: "Past the plan",

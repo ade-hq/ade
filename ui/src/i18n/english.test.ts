@@ -134,8 +134,8 @@ test("folder-commits: the commits took too long to read", () => {
 
 test("new-roles-permission: what applying the setting changes", () => {
   const { newRoles } = en.rolePermission;
-  expect(newRoles.count(3, "As the client")).toBe(
-    "Permissions will change to “As the client” for 3 roles.",
+  expect(newRoles.count(3, "As the agent has it")).toBe(
+    "Permissions will change to “As the agent has it” for 3 roles.",
   );
   expect(newRoles.count(3, "Full access")).toBe(
     "Permissions will change to “Full access” for 3 roles.",

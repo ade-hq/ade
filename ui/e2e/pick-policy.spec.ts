@@ -59,7 +59,7 @@ const labels = {
     lift: "Lift hold",
     project: "Project",
     confirmLift: "Confirm lift",
-    client: "Client",
+    client: "Agent program",
     model: "Model",
     effort: "Effort",
     addRule: "Add rule",
@@ -99,7 +99,7 @@ const labels = {
     lift: "Снять паузу",
     project: "Проект",
     confirmLift: "Подтвердить снятие паузы",
-    client: "Клиент",
+    client: "Программа агента",
     model: "Модель",
     effort: "Усилие",
     addRule: "Добавить правило",
@@ -740,8 +740,8 @@ for (const language of ["en", "ru"] as const) {
   const text = labels[language];
   const defaultSource =
     language === "en"
-      ? `Suggestions from the client’s default account (${primaryAccount.label}).`
-      : `Варианты из аккаунта клиента по умолчанию (${primaryAccount.label}).`;
+      ? `Suggestions from the default account for Claude Code (${primaryAccount.label}).`
+      : `Варианты из аккаунта Claude Code по умолчанию (${primaryAccount.label}).`;
   const unavailableSource =
     language === "en"
       ? "Default account suggestions are unavailable."
@@ -1232,7 +1232,7 @@ test("an open rule follows a default-account change and ignores a late old reply
     .getByRole("group", { name: "Rule 1", exact: true });
   await expect(
     row.getByText(
-      `Suggestions from the client’s default account (${primaryAccount.label}).`,
+      `Suggestions from the default account for Claude Code (${primaryAccount.label}).`,
       { exact: true },
     ),
   ).toBeVisible();
@@ -1248,7 +1248,7 @@ test("an open rule follows a default-account change and ignores a late old reply
     window.dispatchEvent(new Event("fixture:pick-switch-default")),
   );
   const newSource = row.getByText(
-    `Last known suggestions from the client’s default account (${pausedAccount.label}).`,
+    `Last known suggestions from the default account for Claude Code (${pausedAccount.label}).`,
     { exact: true },
   );
   await expect(
@@ -2605,7 +2605,7 @@ for (const width of [390, 1440]) {
         () => frame("pressed").then(() => undefined),
       );
       await expect(source).toHaveText(
-        `Варианты из аккаунта клиента по умолчанию (${primaryAccount.label}).`,
+        `Варианты из аккаунта Claude Code по умолчанию (${primaryAccount.label}).`,
       );
       await frame("released");
       expect(moved).toBeLessThan(1);

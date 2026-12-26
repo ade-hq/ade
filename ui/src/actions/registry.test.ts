@@ -304,6 +304,10 @@ function fixture(options: Fixture): {
             client: terminal.agent?.client ?? null,
             state: terminal.state,
             terminal,
+            // The single agent has a transferable session at its limit.
+            ...(terminal.agent?.role_id === "solo"
+              ? { canMoveSession: true as const }
+              : {}),
             ...(terminal.project_id === "sandbox"
               ? { sandbox: true as const }
               : {}),
@@ -618,20 +622,39 @@ describe("the palette's lists", () => {
       "role.stop",
       "role.restart",
       "role.changeModel",
-      "role.changeAccount",
+      "role.replace",
     ]);
   });
 
-  it("keep one «Сменить аккаунт…» per agent, any time it is not busy (PM b)", () => {
+  it("offers one replacement for the agent and finds it by either name away from a limit", () => {
     setLanguage("ru");
     flush();
-    const { ctx } = fixture({ core: true, connected: true });
+    const { ctx } = fixture({
+      core: true,
+      connected: true,
+      place: { projectId: "lotos", roleId: "lead" },
+    });
     const lead = { kind: "role", projectId: "lotos", roleId: "lead" } as const;
     const labels = nounActions(ctx, lead).map((row) => row.label);
-    expect(labels.filter((label) => label === "Сменить аккаунт…")).toHaveLength(
-      1,
-    );
-    const entry = actionEntry("role.changeAccount");
+    expect(
+      labels.filter(
+        (label) => label === "Заменить агента, модель или аккаунт…",
+      ),
+    ).toHaveLength(1);
+    expect(
+      labels.filter((label) => label === "Перенести сессию на другой аккаунт…"),
+    ).toHaveLength(0);
+    for (const query of ["заменить агента", "сменить аккаунт"]) {
+      const rows = paletteGroups(ctx, query, "commands", { kind: "search" })
+        .flatMap(({ rows }) => rows)
+        .filter(
+          ({ id }) => id === "role.replace" || id === "role.changeAccount",
+        );
+      expect(rows.map(({ label }) => label)).toEqual([
+        "Заменить агента, модель или аккаунт…",
+      ]);
+    }
+    const entry = actionEntry("role.replace");
     expect(entry && stateOn(entry, ctx, lead).kind).toBe("ready");
     const { ctx: busy } = fixture({ core: true, connected: true, busy: true });
     expect(entry && stateOn(entry, busy, lead)).toEqual({

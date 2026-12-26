@@ -2065,7 +2065,7 @@ for (const kind of ["new role", "project agent"] as const) {
       await expect(form.line("Codex", "GPT-5.6")).toBeVisible();
       await expect(form.dialogue).toHaveCount(0);
       await form.chooseFullAccess();
-      await expect(form.warning).toContainText(fullNote);
+      await expect(form.warning).toContainText(fullNote("Codex"));
       await expect(form.warning).toContainText(codexNote);
       await form.start.click();
       await expect.poll(form.view.changed).toHaveLength(1);
@@ -2079,7 +2079,7 @@ for (const kind of ["new role", "project agent"] as const) {
 
       // An account picked by name brings the field's client back.
       await form.pick(form.account, claude.label);
-      await expect(form.warning).toContainText(fullNote);
+      await expect(form.warning).toContainText(fullNote("Claude Code"));
       await expect(form.warning).not.toContainText(codexNote);
       await form.dialogue.click();
       await expect(form.dialogue).toBeChecked();
@@ -2142,7 +2142,7 @@ for (const kind of ["new role", "project agent"] as const) {
     await expect(form.account).toContainText(view.words.byPlan(claude.label));
     await expect(after).toBeVisible();
     await expect(before).toHaveCount(0);
-    await expect(warning).toContainText(fullNote);
+    await expect(warning).toContainText(fullNote("Claude Code"));
     await expect(warning).not.toContainText(codexNote);
 
     await start.click();
@@ -2230,7 +2230,7 @@ test(
     await expect.soft(form.line("Codex", "GPT-5.6")).toBeVisible();
     await expect.soft(form.model).toBeDisabled();
     await form.chooseFullAccess();
-    await expect(form.warning).toContainText(fullNote);
+    await expect(form.warning).toContainText(fullNote("Codex"));
     await expect.soft(form.warning).toContainText(codexNote);
     await form.start.click();
     await expect.poll(view.changed).toHaveLength(1);
@@ -4518,7 +4518,7 @@ test.describe("the client a person chose", () => {
       await expect(
         page.locator(".role-tab-limit").getByRole("button"),
       ).toHaveText([
-        catalogs[language].terminal.role.changeAccount,
+        catalogs[language].handover.menu,
         catalogs[language].terminal.role.changeClient,
       ]);
       await fits(page, width);
@@ -4671,7 +4671,8 @@ test.describe("the client a person chose", () => {
     async ({ page }) => {
       await addLateAnswers(page, "role.list");
       await open(page, "ru", 1440, waits("claude_code"));
-      const { changeAccount, changeClient } = ru.terminal.role;
+      const { changeClient } = ru.terminal.role;
+      const changeAccount = ru.handover.menu;
       const buttons = page.locator(".role-tab-limit").getByRole("button");
       await answerIsLate(page);
       await expect(buttons).toHaveText([changeAccount]);
@@ -4702,7 +4703,7 @@ test.describe("the client a person chose", () => {
         await expect(
           view.menu.getByRole("button", { name: ru.answerLanguage.label }),
         ).toHaveAccessibleDescription(new RegExp(ru.answerLanguage.names.en));
-        await expect(line).toHaveText([ru.terminal.role.changeAccount]);
+        await expect(line).toHaveText([ru.handover.menu]);
         await expect(
           view.menu.getByRole("button", {
             name: ru.terminal.single.client,
@@ -5056,7 +5057,7 @@ test.describe("the client a person chose", () => {
     await expect(lost).toHaveCount(0);
 
     await expect(field).toHaveAccessibleDescription(
-      ru.handover.resumeReasons.client_mismatch,
+      ru.handover.program.clientMismatch("Codex"),
     );
     await expect(field).toContainText(chosen.label);
     await expect(submit).toBeDisabled();

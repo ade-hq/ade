@@ -2061,8 +2061,13 @@ async function pick(palette: Locator, name: string, about?: string) {
 }
 
 /** A command before its target: its step, then the target `about`. */
-async function step(palette: Locator, label: string, about: string) {
-  await palette.getByRole("combobox").fill(label);
+async function step(
+  palette: Locator,
+  label: string,
+  about: string,
+  query = label,
+) {
+  await palette.getByRole("combobox").fill(query);
   await palette.getByRole("option", { name: label, exact: true }).click();
   await pick(palette, label, about);
 }
@@ -2766,20 +2771,22 @@ const roleArrivals: Arrival[] = [
     focus: '.handover-model :is(button, [role="combobox"], select, input)',
   },
   {
-    name: "«Сменить аккаунт…» (review B40)",
+    name: "the replacement found by «сменить аккаунт» (review B40)",
     core: "control",
     project: teamId,
     tab: "overview",
-    choose: (palette) => step(palette, "Сменить аккаунт…", "Разработчик 2"),
+    choose: (palette) =>
+      step(palette, accountStepLabel, "Разработчик 2", accountQuery),
     to: { project: teamId, tab: "terminals" },
     focus: '[role="combobox"], select',
   },
   {
-    name: "«Заменить агента…» (review B40)",
+    name: "the replacement found by «заменить агента» (review B40)",
     core: "control",
     project: teamId,
     tab: "overview",
-    choose: (palette) => step(palette, "Заменить агента…", "Разработчик 2"),
+    choose: (palette) =>
+      step(palette, accountStepLabel, "Разработчик 2", "заменить агента"),
     to: { project: teamId, tab: "terminals" },
     focus: '[role="combobox"], select',
   },
@@ -3686,7 +3693,8 @@ const placementSearch = {
     reason: "adehq did not answer the search. Try again.",
   },
 };
-const accountStepLabel = "Сменить аккаунт…";
+const accountStepLabel = "Заменить агента, модель или аккаунт…";
+const accountQuery = "Сменить аккаунт…";
 const modelRoleChip = "Разработчик 2 · Платёжный шлюз";
 
 function placementOption(palette: Locator, kind: string, name: string) {
@@ -3861,7 +3869,7 @@ function recordPlacementPress(model: Locator) {
         return { events, overflow, leftSearch, clearedRefusalAt };
       },
     };
-  }, accountStepLabel);
+  }, accountQuery);
 }
 
 function capturedPress<T extends { type: string; phase: string; id: number }>(
@@ -3909,7 +3917,7 @@ test.describe("narrow B40 palette placement (ADE-399)", () => {
           approvals: [],
           sessions: [],
           consents: [],
-          paletteSearchTexts: [model, accountStepLabel],
+          paletteSearchTexts: [model, accountQuery],
         });
         await page.goto(`/?project=${teamId}`);
         const origin = page.url();
@@ -4006,7 +4014,7 @@ test.describe("narrow B40 palette placement (ADE-399)", () => {
           expect(await controlPaletteSearch(page)).toEqual(pending);
           await releaseFirst();
         } else if (changed) {
-          await field.fill(accountStepLabel);
+          await field.fill(accountQuery);
           await expect(modelStep).toHaveCount(0);
           await expect(accountStep).toBeEnabled();
           await expect(
@@ -4056,7 +4064,7 @@ test.describe("narrow B40 palette placement (ADE-399)", () => {
         expect(release.at).toBeGreaterThanOrEqual((nextReply ?? reply)!.at);
         expect(release.geometry.state).toEqual({
           search: true,
-          query: changed ? accountStepLabel : model,
+          query: changed ? accountQuery : model,
           refused: true,
         });
         expect(release.geometry.sheet).toEqual(initial.sheet);
@@ -4100,7 +4108,7 @@ test.describe("narrow B40 palette placement (ADE-399)", () => {
           for (const click of clicks) expect(click.option).toBeNull();
           expect(trace.leftSearch).toBe(false);
           expect(trace.events.every(({ state }) => state.search)).toBe(true);
-          await expect(field).toHaveValue(accountStepLabel);
+          await expect(field).toHaveValue(accountQuery);
           await expect(field).toBeFocused();
           await expect(palette).toBeVisible();
           await expect(page).toHaveURL(origin);

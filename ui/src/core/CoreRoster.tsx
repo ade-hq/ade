@@ -612,6 +612,10 @@ export function MissingPm(props: {
   );
 }
 
+export type RoleForm =
+  | { kind: "role" | "pm"; draft: RoleDraft }
+  | { kind: "adopt"; draft: RoleDraft; defaults: RoleLaunchDefaults };
+
 export function CoreRoster(props: {
   controls: ProjectTerminalActions;
   roster: CoreProjectRoster;
@@ -620,12 +624,9 @@ export function CoreRoster(props: {
   adoption: RoleAdoption;
   /** Brings the role's terminal into view. */
   onOpen: (terminalId: string) => void;
-  adding: boolean;
-  terminalDefaults?: RoleLaunchDefaults;
-  /** What stands in «Добавить роль», kept by the page. */
-  draft: RoleDraft;
-  /** `seeded`: the form is for an agent that runs already. */
-  onAdd: (open: boolean, seeded?: boolean) => void;
+  adding?: RoleForm;
+  onAdd: (defaults?: RoleLaunchDefaults) => RoleForm;
+  onClose: () => void;
   onAddPm: () => void;
   /** The task a role holds, from the task journal; none without it. */
   taskOf?: (roleId: string) => RoleTask | null;
@@ -640,26 +641,22 @@ export function CoreRoster(props: {
       return client ? [{ terminal, client }] : [];
     }),
   );
-  const [defaults, setDefaults] = createSignal<RoleLaunchDefaults>();
   // A line that comes under one row moves the rows below it, so it waits for a press to end.
   const press = createPress();
   /** The refused start is of a role that waits here: its row says why. */
   const rowRefused = () =>
     waiting().some((role) => props.controls.startRefusal(role.key));
-  const seed = () => props.terminalDefaults ?? defaults();
   let addButton: HTMLButtonElement | undefined;
-  let opener: HTMLButtonElement | undefined;
-  const add = (from: HTMLButtonElement, seed?: RoleLaunchDefaults) => {
-    opener = from;
-    setDefaults(seed);
+  let opener: { form: RoleForm; button: HTMLButtonElement } | undefined;
+  const add = (from: HTMLButtonElement, launch?: RoleLaunchDefaults) => {
     props.controls.action.clear();
-    props.onAdd(true, Boolean(seed));
+    opener = { form: props.onAdd(launch), button: from };
   };
-  const close = () => {
-    props.onAdd(false);
-    setDefaults(undefined);
+  const close = (form: RoleForm) => {
+    if (props.adding !== form) return;
+    props.onClose();
     props.controls.action.clear();
-    const button = opener;
+    const button = opener?.form === form ? opener.button : undefined;
     opener = undefined;
     onSettled(() => (button?.isConnected ? button : addButton)?.focus());
   };
@@ -672,7 +669,12 @@ export function CoreRoster(props: {
         <span class="count">
           {strings.number(count() + standalone().length)}
         </span>
-        <Show when={props.controls.roleAvailable() && !props.adding}>
+        <Show
+          when={
+            props.controls.roleAvailable() &&
+            (!props.adding || props.adding.kind === "pm")
+          }
+        >
           <button
             ref={(element) => (addButton = element)}
             type="button"
@@ -690,19 +692,21 @@ export function CoreRoster(props: {
           onAdd={props.onAddPm}
         />
       </Show>
-      <Show when={props.adding}>
-        <CoreRoleForm
-          controls={props.controls}
-          defaults={seed()}
-          draft={seed() ? undefined : props.draft}
-          roles={
-            props.roster.read().state === "done"
-              ? props.roster.roles()
-              : undefined
-          }
-          hideOperation={rowRefused()}
-          onClose={close}
-        />
+      <Show when={props.adding} keyed>
+        {(form) => (
+          <CoreRoleForm
+            controls={props.controls}
+            defaults={form.kind === "adopt" ? form.defaults : undefined}
+            draft={form.draft}
+            roles={
+              props.roster.read().state === "done"
+                ? props.roster.roles()
+                : undefined
+            }
+            hideOperation={rowRefused()}
+            onClose={() => close(form)}
+          />
+        )}
       </Show>
       <Show when={failed() && !(props.adding && props.controls.roleControl())}>
         <p class="muted" role="status">
@@ -889,7 +893,7 @@ export function CoreRoster(props: {
                             type="button"
                             class="ov-button"
                             disabled={
-                              props.adding ||
+                              Boolean(props.adding) ||
                               props.controls.busy() ||
                               props.adoption.checking()
                             }

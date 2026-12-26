@@ -102,14 +102,15 @@ function createRuleSuggestions(
           row.kind === catalog.account_kind,
       );
     if (!account) return;
+    const program = strings.accounts.clients[account.client];
     // These names are of no account.
     const label = catalog.set_by_organization
       ? strings.modelPicker.organization
       : catalog.source === "documented"
         ? strings.modelPicker.documented
         : catalog.status === "ready"
-          ? text.defaultSuggestions(account.label)
-          : text.lastKnownSuggestions(account.label);
+          ? text.defaultSuggestions(account.label, program)
+          : text.lastKnownSuggestions(account.label, program);
     return { options, label };
   });
   let openMenus = 0;
