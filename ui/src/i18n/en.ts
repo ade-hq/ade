@@ -1832,6 +1832,11 @@ export const en = {
       sentence: (stop = "limit reached") => `${capitalized(stop)}.`,
       moveKeepsReserve: (account: string, until: string) =>
         `Account “${account}” is keeping its reserve; ${appName} will try to move the agent there after ${moment(until)}.`,
+      /** The client of the account it would go to did not say who is signed in. */
+      moveAsksAgain: (program: string, until: string) =>
+        `${program} did not say who is signed in. ${appName} will ask again ${at(until)}.`,
+      moveUnanswered: (program: string) =>
+        `The agent did not move to another account: ${program} did not say who is signed in there. Start the agent yourself.`,
       moveHeld: (role: string, until: string) =>
         `${role} cannot continue: the account is on hold until ${moment(until)}.`,
       moveHoldEnded: (role: string) =>
@@ -3090,6 +3095,8 @@ export const en = {
       noAccountUntil: (time: string) => `no free account until ${time}`,
       noAccountGoesOn: (time: string | null) =>
         `no free account, ${appName} will try again${time ? ` after ${time}` : ""}`,
+      unanswered: (program: string) =>
+        `did not move to another account: ${program} did not say who is signed in there`,
       waitOver: "the wait is over, start the agent again",
       tryFailed: "the try after the limit reset failed, start the agent",
       ceiling: "subscription ceiling reached",

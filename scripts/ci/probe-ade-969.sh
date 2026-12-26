@@ -33,7 +33,7 @@ restarts() {
     cargo test --locked -p ade-core --features sandbox --lib -- --nocapture --test-threads=1 "$2" > run.log 2>&1
     echo "exit $?"
     grep -q '^error' run.log && grep -aA14 '^error' run.log | head -60
-    grep -aE "questions before|the agent stands|nobody may run|^none|^possible|^unknown|^blocked|^test result" run.log | cut -c1-400
+    grep -aE "questions before|at the stop|the account that is asked|the person stops|the agent stands|nobody may run|^none|^possible|^unknown|^blocked|^test result" run.log | cut -c1-400
     grep -aA6 "panicked at" run.log | cut -c1-1500
   done
 }
@@ -41,8 +41,54 @@ product_of() {
   for file in $(git diff --name-only "$1" HEAD -- crates/ade-core/src | grep -vE '/tests/|/tests\.rs'); do
     if git cat-file -e "$1:$file" 2>/dev/null; then git checkout -q "$1" -- "$file" || exit 1; fi
   done
+  sed -i '/^ *unanswered: None,$/d' crates/ade-core/src/notifications/tests.rs
+  # The words of the new notice are not in the old product.
+  git checkout -q "$1" -- crates/ade-core/src/notifications/tests/language.rs
 }
+# Takes one rule out of the wait for a silent client.
+without() {
+  python3 - "$1" "$2" "$3" <<'PY' || exit 1
+import sys
+name, rule, instead = sys.argv[1:]
+text = open(name).read()
+assert text.count(rule) == 1, rule
+open(name, "w").write(text.replace(rule, instead))
+PY
+  git diff --stat
+}
+silent=crates/ade-core/src/pty/lifecycle/managed_plan/silence.rs
 case $PART in
+silence_head)
+  for name in an_answer_within_the_hour an_hour_of_silence a_core_that_was_closed_for_longer \
+    a_persons_word_in_between an_old_reading_beside_a_silent a_silent_client_is_named; do
+    restarts 3 "$name"
+  done
+  ;;
+silence_red_1)
+  # The end of the hour is not told, then the time of the next question is not written before it.
+  without "$silent" 'Ok(over && !brings_a_try(skipped))' 'Ok(over && skipped.is_empty())'
+  restarts 1 an_hour_of_silence
+  git checkout -q HEAD -- crates
+  without "$silent" 'skip.until = Some(timestamp(at.saturating_add(TRY_MS)));' 'skip.until = Some(timestamp(at));'
+  restarts 1 an_hour_of_silence
+  git checkout -q HEAD -- crates
+  # A core that comes back after the hour asks once more.
+  without "$silent" 'at >= first.saturating_add(LAST_MS + TRY_MS)' 'at < first'
+  restarts 1 a_core_that_was_closed_for_longer
+  ;;
+silence_red_2)
+  # A person's stop does not end the questions, then an old reading is no silence, then no
+  # question follows at all.
+  without "$silent" 'if mark.stop.is_some() {' 'if row.id.is_empty() && mark.stop.is_some() {'
+  restarts 1 a_persons_word_in_between
+  git checkout -q HEAD -- crates
+  without "$silent" 'if !of_a_reserve && crate' 'if of_a_reserve && crate'
+  restarts 1 an_old_reading_beside_a_silent
+  git checkout -q HEAD -- crates
+  without "$silent" '            skip.until = Some(timestamp(at.saturating_add(TRY_MS)));
+            asks.push(skip.account_id.clone());' '            stops = true;'
+  restarts 1 an_answer_within_the_hour
+  ;;
 restarts_head)
   restarts 3 a_reading_with_room_restarts_no_agent
   restarts 3 a_restart_asks_for_the_limits_first

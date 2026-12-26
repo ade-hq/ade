@@ -162,19 +162,6 @@ pub(super) const AGAIN_MS: [i64; 3] = if cfg!(test) {
     [60_000, 300_000, 900_000]
 };
 
-/// A stop after which an account was left out only because its client did not say who pays. Nothing
-/// else brings such an agent back when its recovery is off, so the core tries again at the times of
-/// `AGAIN_MS`, then at the last of them, for a day.
-pub(in crate::pty) struct SilentStop {
-    generation: u64,
-    tries: usize,
-    since: i64,
-    /// `None` while a try runs.
-    due: Option<i64>,
-}
-
-const SILENT_MS: i64 = 24 * 60 * 60 * 1000;
-
 impl LimitTries {
     /// `apart`: how long after a question the core puts the next one to the same client.
     fn due(&self, prompt: PromptKey, at: i64, apart: i64) -> bool {
@@ -385,6 +372,7 @@ fn skip_for(account_id: String, error: &Failure) -> AccountMoveSkip {
         account_id,
         reason,
         until,
+        unanswered: None,
     }
 }
 
@@ -606,52 +594,6 @@ fn still_moved(
 }
 
 impl Manager {
-    /// Tries again for the stopped agents whose accounts were only silent.
-    pub(super) fn follow_silence(&self, service: &Arc<Service>, store: &SharedStore) {
-        let at = now();
-        let due: Vec<(String, u64)> = {
-            let mut silent = self.silent.lock().expect("silent stops poisoned");
-            (silent.iter_mut())
-                .filter(|(_, stop)| stop.due.is_some_and(|due| due <= at))
-                .map(|(terminal, stop)| {
-                    stop.due = None;
-                    (terminal.clone(), stop.generation)
-                })
-                .collect()
-        };
-        for (id, generation) in due {
-            let row = terminal(&store.lock().expect("store poisoned"), &id);
-            let tried = row
-                .ok()
-                .filter(|row| row.generation == generation && row.closed_at.is_none())
-                .is_some_and(|row| self.move_once_more(service, store, &row, BTreeSet::new()));
-            // It runs again, or its recovery looks for an account by itself.
-            if !tried {
-                self.silent
-                    .lock()
-                    .expect("silent stops poisoned")
-                    .remove(&id);
-            }
-        }
-    }
-
-    fn try_after_silence(&self, terminal: &str, generation: u64, before: Option<SilentStop>) {
-        let at = now();
-        let mut stop = before.unwrap_or(SilentStop {
-            generation,
-            tries: 0,
-            since: at,
-            due: None,
-        });
-        if at.saturating_sub(stop.since) >= SILENT_MS {
-            return;
-        }
-        stop.due = Some(at.saturating_add(AGAIN_MS[stop.tries.min(AGAIN_MS.len() - 1)]));
-        stop.tries += 1;
-        let mut silent = self.silent.lock().expect("silent stops poisoned");
-        silent.insert(terminal.to_owned(), stop);
-    }
-
     /// Route a generation already ended by the gate's input fence, or an
     /// idle generation whose previous account has a verified window reset.
     pub(super) fn move_at_boundary(
@@ -663,14 +605,6 @@ impl Manager {
         boundary: ManagedBoundary,
     ) -> Result<bool> {
         let at_limit = matches!(boundary, ManagedBoundary::Gate(_));
-        // This try takes what stood of the earlier ones, and leaves it only behind another silence.
-        let before = at_limit
-            .then(|| {
-                let mut silent = self.silent.lock().expect("silent stops poisoned");
-                silent.remove(terminal_id)
-            })
-            .flatten()
-            .filter(|stop| stop.generation == generation);
         let (row, role, adapter, source, plan, session) = {
             let db = store.lock().expect("store poisoned");
             let row = terminal(&db, terminal_id)?;
@@ -746,7 +680,8 @@ impl Manager {
             let asked = managed_plan::history::Asked::core(&db, &role)?;
             (asked, request)
         };
-        let mut silent = false;
+        // Left out after the choice, since the client did not say who is signed in.
+        let mut silent = BTreeSet::new();
         loop {
             let pick = match managed_plan::choose(
                 service,
@@ -768,12 +703,28 @@ impl Manager {
                             stop.gate == crate::wire::accounts::LimitGateKind::VendorLimit
                         });
                     let mut db = store.lock().expect("store poisoned");
+                    let from = source.account_id.as_str();
+                    let over = at_limit
+                        && managed_plan::silence::mark(
+                            &db,
+                            &role.id,
+                            (terminal_id, generation),
+                            silent,
+                            &mut skipped,
+                        )?;
+                    if over {
+                        managed_plan::silence::end(
+                            service, &mut db, &role, generation, from, skipped,
+                        )?;
+                        return Err(cause);
+                    }
+                    let waits = waits || managed_plan::waits_for(&skipped).is_some();
                     managed_plan::wait_for_account(
                         service,
                         &mut db,
                         &role,
                         generation,
-                        &source.account_id,
+                        from,
                         managed_plan::Looked::AtStop(None),
                         skipped,
                     )?;
@@ -788,9 +739,6 @@ impl Manager {
                             None,
                             now(),
                         )?;
-                    }
-                    if silent {
-                        self.try_after_silence(terminal_id, generation, before);
                     }
                     return Err(cause);
                 }
@@ -878,8 +826,11 @@ impl Manager {
                     self.return_later(service, store, &session, here, (*left, *revision, cause))?;
                     return Ok(false);
                 }
-                silent |= at_limit
-                    && matches!(&result, Err(cause) if crate::accounts::moves::no_answer(cause));
+                if at_limit
+                    && matches!(&result, Err(cause) if crate::accounts::moves::no_answer(cause))
+                {
+                    silent.insert(candidate.clone());
+                }
                 // One held since the choice stays in the plan, so the next choice names its hold.
                 if !matches!(&result, Err(cause) if managed_plan::held_since_choice(cause)) {
                     excluded.insert(candidate.clone());
@@ -1132,6 +1083,8 @@ impl Manager {
                 return false;
             };
             let recovers = || !matches!(store.open_episode(&adapter.binding.role_id), Ok(None));
+            // The person has stopped it since: nothing starts it but the person.
+            let ordered = || !matches!(store.recovery_mark(&row.id, row.generation), Ok(mark) if mark.stop.is_none());
             match process {
                 // A line that stands unsent is left alone, and its limit gets a try of its own.
                 Some(process) => match prompt_key(&adapter, &process, now()) {
@@ -1139,7 +1092,7 @@ impl Manager {
                     None => return false,
                 },
                 // A recovery that is open looks for an account by itself.
-                None if !adapter.stopped_by_plan() || recovers() => return false,
+                None if !adapter.stopped_by_plan() || recovers() || ordered() => return false,
                 None => None,
             }
         };
@@ -1450,6 +1403,7 @@ impl Manager {
                             account_id,
                             reason: MoveSkipReason::CodexTrustPending,
                             until: None,
+                            unanswered: None,
                         });
                     }
                 }
@@ -1526,6 +1480,7 @@ impl Manager {
                                         account_id: account_id.clone(),
                                         reason: MoveSkipReason::Unavailable,
                                         until: None,
+                                        unanswered: None,
                                     });
                                     excluded.insert(account_id);
                                     continue;

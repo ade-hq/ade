@@ -633,6 +633,8 @@ pub(crate) struct AfterStop {
     pub(crate) no_account: bool,
     pub(crate) goes_on: bool,
     pub(crate) until: Option<Timestamp>,
+    /// The client of another account that did not say who is signed in there.
+    pub(crate) unanswered: Option<AccountClient>,
 }
 
 /// Whether no start of this client can be made now: its program is not found. There is nothing to
@@ -672,6 +674,7 @@ pub(crate) fn after_stop(
             no_account: true,
             goes_on: way.goes_on,
             until: way.until,
+            unanswered: way.unanswered,
         });
     }
     // While the recovery waits for a sign-in no return is promised, as in the record.
@@ -686,6 +689,7 @@ pub(crate) fn after_stop(
         no_account: false,
         goes_on,
         until: own.and_then(|own| own.until),
+        unanswered: None,
     })
 }
 
