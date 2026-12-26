@@ -321,12 +321,26 @@ async function frame(page: Page, info: TestInfo, name: string) {
       chevrons: rows.filter((row) => left(row.querySelector(".chevron")) >= left(row.querySelector(".wt-row-title"))).length,
       dots: [...document.querySelectorAll(".wt-row .state-dot")].filter((dot) => getComputedStyle(dot).backgroundColor === "rgba(0, 0, 0, 0)").length,
       names: [...document.querySelectorAll<HTMLElement>(".wt-row-name")].filter((each) => each.clientWidth < 40 && each.scrollWidth > each.clientWidth + 1).length,
+      broken: rows.map((row) => row.getBoundingClientRect().height).filter((each) => Math.abs(each - Math.round(each)) > 0.05).length,
+      arrows: rows.filter((row) => {
+        const middle = (each: Element) => { const box = each.getBoundingClientRect(); return box.top + box.height / 2; };
+        const line = row.querySelector(".wt-row-words")!.getClientRects()[0]!;
+        return Math.abs(middle(row.querySelector(".chevron")!) - (line.top + line.height / 2)) > 2;
+      }).length,
+      touching: rows.filter((row) => {
+        const state = row.querySelector(".agent-state")?.getBoundingClientRect();
+        const changes = row.querySelector(".wt-row-unsaved")!.getBoundingClientRect();
+        return state && state.bottom > changes.top + 1 && state.top < changes.bottom - 1 && changes.left - state.right < 8;
+      }).length,
       tallest: Math.max(...rows.filter((row) => row.getAttribute("aria-expanded") === "false").map((row) => row.getBoundingClientRect().height)),
     };
   });
   expect.soft(shape.chevrons, name).toBe(0);
   expect.soft(shape.dots, name).toBe(0);
   expect.soft(shape.names, name).toBe(0);
+  expect.soft(shape.broken, `${name} half pixels`).toBe(0);
+  expect.soft(shape.arrows, `${name} arrows`).toBe(0);
+  expect.soft(shape.touching, `${name} touching`).toBe(0);
   expect.soft(shape.tallest, name).toBeLessThanOrEqual(width === 390 ? 86 : 78);
   if (width === 2560) expect.soft(shape.off, name).toBe(0);
   await shot(page, { path: info.outputPath(`${name}.png`), animations: "disabled" });
@@ -362,6 +376,23 @@ for (const language of ["ru", "en"] as const)
       await expect(page.locator(".wt-cleanup-history li")).toHaveCount(2);
       await frame(page, info, `${at}-history`);
     });
+
+for (const [width] of sizes)
+  test(`asked ru ${String(width)}`, async ({ page }, info) => {
+    await open(page, fixture("ru", 30), width, 900);
+    const row = page.locator(".wt-item").nth(2);
+    await row.locator(".wt-row").click();
+    await row.getByRole("button", { name: /^Удалить/ }).click();
+    await expect(row.locator(".wt-panel")).toContainText("Сначала завершите работу в терминале «");
+    await expect(row.locator(".core-confirm")).toHaveCount(0);
+    await frame(page, info, `ru-${String(width)}-delete-while-open`);
+    await page.locator(".wt-cleanup-unfinished .team-link").first().click();
+    const cut = page.locator(".wt-item").nth(13);
+    await expect(cut.locator(".wt-row")).toHaveAttribute("aria-expanded", "true");
+    await expect(cut.locator(".wt-row")).toBeInViewport({ ratio: 1 });
+    await expect(cut.locator(".wt-path")).toBeInViewport({ ratio: 1 });
+    await frame(page, info, `ru-${String(width)}-link-to-cut-off`);
+  });
 
 test("slow one folder never answers and the others do", async ({ page }, info) => {
   const setup = fixture("ru", 30);

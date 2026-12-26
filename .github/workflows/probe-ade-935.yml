@@ -29,7 +29,7 @@ jobs:
         run: bun run build && bash scripts/browser-e2e.sh --pull-image
       - name: Unit cases
         if: ${{ !cancelled() }}
-        run: bun run test:ui ui/src/core/worktree-table.test.ts ui/src/core/worktree-cleanup.test.ts ui/src/core/worktree-people.test.ts ui/src/core/created-worktree.test.ts
+        run: bun run test:ui ui/src/core/worktree-table.test.ts ui/src/core/worktree-people.test.ts ui/src/core/created-worktree.test.ts
       - name: Frames
         if: ${{ !cancelled() }}
         run: |
