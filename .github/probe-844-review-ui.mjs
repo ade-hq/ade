@@ -8,9 +8,27 @@ function replace(path, before, after) {
 }
 
 const picker = "ui/src/core/BranchPicker.tsx";
+const dropdown = "ui/src/shell/Dropdown.tsx";
 const policy = "ui/src/overview/MergePolicy.tsx";
 const strictness = "ui/src/overview/StrictnessCard.tsx";
 switch (process.argv[2]) {
+  case "first-letter":
+    replace(picker, "          searchTimer = setTimeout(() => {",
+      "          if (searchText()) searchTimer = setTimeout(() => {");
+    break;
+  case "field-render":
+    replace(dropdown, '            keyed\n            fallback={selected()?.label ?? ""}',
+      '            fallback={selected()?.label ?? ""}');
+    replace(dropdown, 'props.renderLabel?.(option, "field") ?? option.label',
+      'props.renderLabel?.(option(), "field") ?? option().label');
+    break;
+  case "empty-field":
+    replace(picker, "        allowEmpty\n", "");
+    break;
+  case "repeat-enter":
+    replace(dropdown, "if (selectedIndex() >= 0 || !event.repeat) choose(active());",
+      "choose(active());");
+    break;
   case "reopen":
     replace(picker, "          else setReading(result);", "          setReading(result);");
     break;
@@ -50,8 +68,8 @@ switch (process.argv[2]) {
     replace("ui/src/core/WorktreePanel.tsx", "setSelected({ ...choice, ref });", "setSelected({ ...choice, ref: choice.name });");
     break;
   case "strictness-name":
-    replace(strictness, "                  onPick={(branch) => addBranch(branch.name)}",
-      "                  onPick={(branch, ref) => addBranch(ref)}");
+    replace(strictness, "await props.strictness.set(step, branch);",
+      'await props.strictness.set(step, branch ? `refs/remotes/gitlab/${branch}` : undefined);');
     break;
   case "require-pushed":
     replace(policy, "local={!current().requiresPushedHandin}", "local");

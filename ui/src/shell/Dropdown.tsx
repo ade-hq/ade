@@ -84,6 +84,8 @@ export function Dropdown<T extends string>(props: {
   cutRow?: boolean;
   /** The room below which this popup may choose the upper side. */
   minRoomBelow?: number;
+  /** A missing value leaves the field empty and all options unselected. */
+  allowEmpty?: boolean;
   /** Optional label rendering that keeps the option's full text for typing. */
   renderLabel?: (
     option: DropdownOption<T>,
@@ -106,12 +108,12 @@ export function Dropdown<T extends string>(props: {
   let typed = "";
   let typedAt = 0;
 
-  const selectedIndex = createMemo(() =>
-    Math.max(
-      0,
-      props.options.findIndex((option) => option.value === props.value),
-    ),
-  );
+  const selectedIndex = createMemo(() => {
+    const index = props.options.findIndex(
+      (option) => option.value === props.value,
+    );
+    return props.allowEmpty ? index : Math.max(0, index);
+  });
   const active = () => {
     const index = props.options.findIndex(
       (option) => option.value === activeValue() && !option.disabled,
@@ -435,7 +437,7 @@ export function Dropdown<T extends string>(props: {
         return;
       case "Enter":
         event.preventDefault();
-        choose(active());
+        if (selectedIndex() >= 0 || !event.repeat) choose(active());
         return;
       case " ":
         event.preventDefault();
@@ -529,10 +531,12 @@ export function Dropdown<T extends string>(props: {
           lang={selected()?.lang}
           style={{ "font-family": labelFont(selected()) }}
         >
-          <Show when={selected()}>
-            {(option) =>
-              props.renderLabel?.(option(), "field") ?? option().label
-            }
+          <Show
+            when={props.renderLabel && selected()}
+            keyed
+            fallback={selected()?.label ?? ""}
+          >
+            {(option) => props.renderLabel?.(option, "field") ?? option.label}
           </Show>
         </span>
         <ChevronDown />

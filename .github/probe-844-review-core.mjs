@@ -14,7 +14,8 @@ const dispatch = "crates/ade-core/src/ipc/dispatch.rs";
 
 replace(catalogue, "!answer.cut && !answer.branches.contains(name)",
   `(!answer.cut || ${enabled("partial-gone")}) && !answer.branches.contains(name)`);
-replace(catalogue, "if (gone && !is_saved)", `if (gone && (!is_saved || ${enabled("saved-gone")}))`);
+replace(catalogue, "if (gone && !is_saved)",
+  `if (gone && ((!is_saved && !(${enabled("keep-gone")})) || ${enabled("saved-gone")}))`);
 replace(catalogue, ".then_with(|| right.last_commit_at.cmp(&left.last_commit_at))",
   `.then_with(|| if ${enabled("commit-order")} { std::cmp::Ordering::Equal } else { right.last_commit_at.cmp(&left.last_commit_at) })`);
 replace(catalogue, "at.elapsed() >= REFRESH_INTERVAL",
@@ -39,3 +40,6 @@ replace(dispatch, 'if !features.tasks || !super::granted(principal, "task.policy
                 return Err(grants::denied(
                     None,
                     crate::wire::projects::BRANCH_PREPARE,`);
+replace(dispatch, "            ) && !features.project_branches)",
+  `            ) && !features.project_branches
+                && !(op == crate::wire::projects::BRANCH_PREPARE && ${enabled("old-prepare")}))`);
