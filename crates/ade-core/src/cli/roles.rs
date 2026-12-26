@@ -773,16 +773,8 @@ async fn launch_result(
     Ok(ExitCode::from(exit))
 }
 
-pub(crate) fn start_rights(role: &Value) -> String {
-    let Some(rights) = role["control"]["set"].as_str() else {
-        return String::new();
-    };
-    let key = field(role, "key");
-    let mut text = format!("Rights: {rights}\n");
-    if matches!(key, "lead" | "pm") && key != rights {
-        text.push_str("The role key gives no rights. For lead rights, remove the role and start it with --as lead.\n");
-    }
-    text
+pub(crate) fn start_rights(_role: &Value) -> String {
+    String::new()
 }
 
 async fn remove_unheld(

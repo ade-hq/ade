@@ -60,11 +60,11 @@ jobs:
           for case in "${cases[@]}"; do
             status=0
             cargo test --locked -p ade-core --lib "$case" -- --exact --nocapture 2>&1 | tee "$output" || status=$?
-            if ! rg -F "test $case ... $expected" "$output" ||
+            if ! grep -F "test $case ... $expected" "$output" ||
                [[ "$expected" == ok && "$status" != 0 ]] ||
                [[ "$expected" == FAILED && "$status" == 0 ]]; then
               printf 'Unexpected result for %s (exit %d)\n' "$case" "$status"
-              if ! rg -q '^running 1 test$' "$output"; then
+              if ! grep -q '^running 1 test$' "$output"; then
                 exit 1
               fi
               failed=1

@@ -1112,7 +1112,6 @@ impl Manager {
         });
         row.state = State::Running;
         row.updated_at = spawned_at;
-        let db = store;
         let result = {
             let mut store = store.lock().expect("store poisoned");
             // Rename can run while the shell is spawning.
@@ -1191,52 +1190,24 @@ impl Manager {
                 Ok(result) => result,
                 Err(cause) => {
                     drop(store);
-                    service
-                        .control_roles
-                        .revoke(service, &row.id, row.generation);
-                    let mut end = stop_generation(&process, Duration::ZERO);
-                    let tab_left = !end.stop.unit.proves_empty();
-                    end_server(&process, &mut end);
-                    if end.stop.unit.proves_empty() {
-                        service
-                            .control_roles
-                            .end(service, &row.id, row.generation, true);
-                    } else {
-                        let server = process.server.lock().expect("OpenCode server poisoned");
-                        let server_tree = server.as_ref().map(Lease::tree);
-                        if !tab_left && let Some(tree) = &server_tree {
-                            generation.unit_kind = unit_kind(tree.containment());
-                        }
-                        let trees = tab_left
-                            .then(|| process.tree.clone())
-                            .into_iter()
-                            .chain(server_tree)
-                            .collect();
-                        drop(server);
-                        self.keep(&row.id, row.generation, trees);
-                        let at = now();
-                        row.state = State::Exited;
-                        row.updated_at = at;
-                        apply_end(
-                            &mut generation,
-                            end,
-                            EndReason::SpawnFailed,
-                            session.ring.head(),
-                            at,
-                        );
-                        // The running record failed. The ended record lets recheck find the trees.
-                        if db
-                            .lock()
-                            .expect("store poisoned")
-                            .apply(&[
-                                Change::PutGeneration(&generation),
-                                Change::PutTerminal(&row),
-                            ])
-                            .is_err()
-                        {
-                            service.trace("terminal.failed_start_survivors_not_recorded");
-                        }
-                    }
+                    process.writer.stop();
+                    let empty = process
+                        .control
+                        .close(Duration::ZERO)
+                        .is_ok_and(|stop| stop.unit.proves_empty());
+                    let server_left = process
+                        .server
+                        .lock()
+                        .expect("OpenCode server poisoned")
+                        .as_mut()
+                        .and_then(Lease::end);
+                    service.control_roles.end(
+                        service,
+                        &row.id,
+                        row.generation,
+                        empty && server_left.is_none(),
+                    );
+                    process.control.detach_output();
                     return Err(cause);
                 }
             };

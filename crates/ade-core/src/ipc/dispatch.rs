@@ -102,9 +102,6 @@ struct CallTrace {
     op: String,
     op_id: Option<String>,
     received_at: Instant,
-    caller: &'static str,
-    known_op: bool,
-    hook_status: bool,
 }
 
 enum Execution {
@@ -405,12 +402,9 @@ impl Service {
         Ok(Call {
             id,
             trace: CallTrace {
-                known_op: !matches!(decoded, Err(DecodeError::UnknownOp { .. })),
                 op,
                 op_id,
                 received_at,
-                caller: "outside",
-                hook_status: false,
             },
             args,
             accounts,
@@ -428,10 +422,9 @@ impl Service {
         connection: ConnectionId,
         principal: &Principal,
         binding: &Binding,
-        mut call: Call,
+        call: Call,
     ) {
         let id = call.id;
-        call.trace.caller = log_caller(principal);
         if principal.kind == PrincipalKind::Role
             && principal.via == crate::wire::common::AuthScheme::Peer
         {
@@ -498,10 +491,7 @@ impl Service {
                         .flatten();
                     Ok(object(crate::wire::agents::StopContextResult { text }))
                 }
-                Ok(Request::CoreStatus(_)) => {
-                    call.trace.hook_status = true;
-                    Err(refusal)
-                }
+                Ok(Request::CoreStatus(_)) => Err(refusal),
                 decoded => {
                     if let (Ok(_), Some((terminal, generation))) = (decoded, &binding.generation) {
                         let reason = Err(refusal_reason(&refusal));
@@ -531,7 +521,7 @@ impl Service {
                     let too_large = self
                         .hub
                         .respond(connection, id, |ev| Failure::new(id, ev, response.error));
-                    call.trace.emit(self, id, code, None, too_large);
+                    call.trace.emit(self, id, code, too_large);
                 } else {
                     self.hub.close(connection, Fault::BadFrame("syntax"));
                 }
@@ -794,7 +784,7 @@ impl Service {
         let too_large =
             self.hub
                 .respond_then(connection, id, |ev| Success::new(id, ev, result), written);
-        trace.emit(self, id, None, None, too_large);
+        trace.emit(self, id, None, too_large);
     }
 
     fn finish_call(
@@ -804,11 +794,6 @@ impl Service {
         trace: CallTrace,
         result: Result<Option<JsonObject>, Error<ErrorCode>>,
     ) {
-        let reason = result
-            .as_ref()
-            .err()
-            .and_then(refusal_reason)
-            .map(str::to_owned);
         let (code, too_large) = match result {
             Ok(Some(result)) => (
                 None,
@@ -823,7 +808,7 @@ impl Service {
                     .respond(connection, id, |ev| Failure::new(id, ev, error)),
             ),
         };
-        trace.emit(self, id, code, reason.as_deref(), too_large);
+        trace.emit(self, id, code, too_large);
     }
 
     fn execute(
@@ -1778,19 +1763,13 @@ impl Service {
         })
     }
 
-    pub(super) fn overload(&self, connection: ConnectionId, principal: &Principal, mut call: Call) {
+    pub(super) fn overload(&self, connection: ConnectionId, call: &Call) {
         let fault = Fault::TooManyRequests(self.limits.max_inflight);
         let too_large = self.hub.respond(connection, call.id, |ev| {
             response_failure(call.id, ev, fault)
         });
-        call.trace.caller = log_caller(principal);
-        call.trace.emit(
-            self,
-            call.id,
-            Some(ErrorCode::TooManyRequests),
-            None,
-            too_large,
-        );
+        call.trace
+            .emit(self, call.id, Some(ErrorCode::TooManyRequests), too_large);
     }
 
     pub(super) fn notification(
@@ -1861,14 +1840,7 @@ fn translate_codex_hook(
 }
 
 impl CallTrace {
-    fn emit(
-        &self,
-        service: &Service,
-        id: u32,
-        code: Option<ErrorCode>,
-        reason: Option<&str>,
-        too_large: bool,
-    ) {
+    fn emit(&self, service: &Service, id: u32, code: Option<ErrorCode>, too_large: bool) {
         let op_id = self
             .op_id
             .as_deref()
@@ -1886,31 +1858,15 @@ impl CallTrace {
             "error": error,
             "elapsed_ms": self.received_at.elapsed().as_millis(),
         });
-        if let Some(code) = error
-            && !(self.hook_status && code == ErrorCode::PermissionDenied)
-        {
-            let op = if self.known_op { &self.op } else { "unknown" };
-            let reason =
-                (code == ErrorCode::PermissionDenied).then(|| reason.unwrap_or("unspecified"));
-            tracing::warn!(op = %op, code = %crate::log::wire(&code), caller = %self.caller,
-                reason = reason.map(tracing::field::display), "request failed");
+        // Every error response passes here: the operation and the code only (logging.md 3).
+        if let Some(code) = error {
+            tracing::warn!(op = %self.op, code = %crate::log::wire(&code), "request failed");
         }
         service.platform.trace.emit(
             &tag.to_string(),
             None,
             ade_platform::Stage::Core("request.finished"),
         );
-    }
-}
-
-fn log_caller(principal: &Principal) -> &'static str {
-    use crate::wire::common::AuthScheme;
-    match principal.kind {
-        PrincipalKind::Role if principal.via == AuthScheme::Peer => "hook",
-        PrincipalKind::Role => "role",
-        PrincipalKind::Owner | PrincipalKind::Phone => "person",
-        PrincipalKind::Duty | PrincipalKind::Cli if principal.session.is_some() => "session",
-        PrincipalKind::Duty | PrincipalKind::Cli | PrincipalKind::Pairing => "outside",
     }
 }
 

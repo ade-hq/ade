@@ -1988,12 +1988,7 @@ impl Pick<'_> {
         item.session = self.session(&item, row.own, account);
         item.account_id = Some(account.id.clone());
         item.pool = Some(pool);
-        let checked = (self.account_check)(&item);
-        let folder = ["home_missing", "home_changed"];
-        let first = checked
-            .filter(|why| folder.contains(why) || *why == "vendor_limit_unknown")
-            .or(account.unavailable.filter(|why| folder.contains(why)));
-        if let Some(reason) = checked.filter(|reason| Some(*reason) != first) {
+        if let Some(reason) = (self.account_check)(&item) {
             item.blockers.push(Blocker::never(reason));
         }
         let new = item.session == SessionUse::New;
@@ -2006,19 +2001,13 @@ impl Pick<'_> {
             item.blockers.push(Blocker::never("fable_not_allowed"));
         }
         let windows = account.windows(model);
-        item.blockers.extend(
-            self.account_blockers(account)
-                .into_iter()
-                .filter(|blocker| Some(blocker.reason) != first),
-        );
-        // The account could not provide a catalogue. The folder or sign-in explains why.
+        item.blockers.extend(self.account_blockers(account));
+        // Without a sign-in an account has no list of models to read, so what is said of the model
+        // says nothing of it. Its sign-in is the reason told.
         let unread = ["signed_out", "expired", "vendor_limit_unknown"];
-        if first.is_some() || account.unavailable.is_some_and(|why| unread.contains(&why)) {
+        if account.unavailable.is_some_and(|why| unread.contains(&why)) {
             let of_model = ["model_unsupported", "account_model_unavailable"];
             (item.blockers).retain(|blocker| !of_model.contains(&blocker.reason));
-        }
-        if let Some(reason) = first {
-            item.blockers.insert(0, Blocker::never(reason));
         }
         (item.blockers).extend(self.quota_blockers(account, &windows, new));
         item.gates.clone_from(&account.gates);

@@ -177,14 +177,6 @@ pub(super) fn check(
 }
 
 impl Service {
-    pub(crate) fn plan_home_blocker(&self, row: &AccountRecord) -> Option<&'static str> {
-        match self.check_account_home(row) {
-            Err(HomeBindingError::Replaced) => Some("home_changed"),
-            Err(HomeBindingError::Missing | HomeBindingError::NotDirectory) => Some("home_missing"),
-            Ok(()) | Err(HomeBindingError::Retired | HomeBindingError::Unreadable) => None,
-        }
-    }
-
     pub(super) fn check_account_home(
         &self,
         row: &AccountRecord,
