@@ -2,15 +2,16 @@ use std::{
     ffi::OsStr,
     fs,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Child, Command},
     sync::Arc,
     thread,
     time::{Duration, Instant},
 };
 
-use ade_core::supervisor::{Options, StartError, run};
+use ade_core::supervisor::{Options, run};
 use ade_platform::{
-    BaseEnvironment, Environment, IpcStream, PlatformConfig, PlatformError, ShellInfo, Shells,
+    BaseEnvironment, Environment, HostOs, IpcStream, Platform, PlatformConfig, PlatformError,
+    ShellInfo, Shells, host_os,
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -72,32 +73,70 @@ async fn exchange(stream: &mut dyn IpcStream, message: Value) -> Value {
     .unwrap_or_else(|_| panic!("timed out reading {}", message["op"]))
 }
 
-struct Core {
-    task: Option<thread::JoinHandle<Result<(), StartError>>>,
+struct ChildCore {
+    child: Child,
     lifetime: Arc<dyn ade_platform::CoreLifetime>,
-    runtime: Runtime,
-    stream: Box<dyn IpcStream>,
 }
 
-impl Drop for Core {
+impl Drop for ChildCore {
     fn drop(&mut self) {
-        let pid = std::process::id();
-        let owner = self.lifetime.running().unwrap().map(|record| record.process.pid);
-        let group = Command::new("ps")
-            .args(["-o", "pid=,ppid=,pgid=,comm=", "-p", &pid.to_string()])
-            .output()
-            .map(|result| String::from_utf8_lossy(&result.stdout).into_owned());
-        eprintln!("native lifetime stop: test PID {pid}; recorded core PID {owner:?}; ps {group:?}");
-        let _ = self.lifetime.stop(Duration::from_secs(2));
-        if let Some(task) = self.task.take() {
-            if !thread::panicking() {
-                task.join().unwrap().unwrap();
-            }
+        if self.child.try_wait().ok().flatten().is_none() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
         }
     }
 }
 
+struct Core {
+    process: ChildCore,
+    runtime: Runtime,
+    stream: Box<dyn IpcStream>,
+}
+
 impl Core {
+    fn start(platform: &Platform, root: &Path, suffix: &str) -> Self {
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "run_creation_fixture_service",
+                "--nocapture",
+            ])
+            .env("ADE_CREATION_FIXTURE_ROOT", root)
+            .env("ADE_CREATION_FIXTURE_INSTANCE", suffix)
+            .spawn()
+            .unwrap();
+        let process = ChildCore {
+            child,
+            lifetime: platform.lifetime.clone(),
+        };
+        let runtime = Runtime::new().unwrap();
+        let mut stream = runtime
+            .block_on(platform.ipc.connect(BOUND))
+            .expect("native IPC")
+            .stream;
+        let welcome = runtime.block_on(exchange(stream.as_mut(), json!({
+            "t":"hello", "protocol":{"versions":[1]}, "client":{"name":"creation-test","version":"1"},
+            "features":["agents","accounts","create_project","worktrees"]
+        })));
+        assert_eq!(welcome["t"], "welcome", "{welcome}");
+        assert_eq!(
+            process.lifetime.running().unwrap().unwrap().process.pid,
+            process.child.id()
+        );
+        Self {
+            process,
+            runtime,
+            stream,
+        }
+    }
+
+    fn stop(mut self) {
+        let stopped = self.process.lifetime.stop(BOUND).unwrap();
+        assert_eq!(stopped, ade_platform::Stopped::Graceful);
+        assert!(self.process.child.wait().unwrap().success());
+    }
+
     fn call(&mut self, op: &str, args: Value, write: bool) -> Value {
         let mut frame = json!({"t":"req", "id":1, "op":op, "args":args});
         if write {
@@ -126,21 +165,50 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 #[test]
+#[ignore = "run by the native creation test as the core process"]
+fn run_creation_fixture_service() {
+    let root = PathBuf::from(std::env::var_os("ADE_CREATION_FIXTURE_ROOT").unwrap());
+    let suffix = std::env::var("ADE_CREATION_FIXTURE_INSTANCE").unwrap();
+    let mut platform = fixture_platform(&root, &suffix);
+    let home = platform.paths.canonicalize(platform.paths.home()).unwrap();
+    let mut env = Environment::new();
+    for key in ["PATH", "PATHEXT", "SystemRoot", "TEMP", "TMP"] {
+        if let Some(value) = std::env::var_os(key) {
+            env.set(key, value);
+        }
+    }
+    env.set("HOME", home.as_path().as_os_str());
+    env.set("USERPROFILE", home.as_path().as_os_str());
+    env.set("XDG_CONFIG_HOME", home.as_path().join(".config"));
+    platform.shells = Arc::new(FixtureEnvironment {
+        native: platform.shells,
+        env,
+    });
+
+    run(platform, Options::default()).unwrap();
+}
+
+fn fixture_platform(root: &Path, suffix: &str) -> Platform {
+    ade_platform::native(PlatformConfig {
+        root_override: Some(root.to_owned()),
+        instance_suffix: Some(suffix.to_owned()),
+        ..PlatformConfig::default()
+    })
+    .unwrap()
+}
+
+#[test]
 fn an_owner_creates_and_clones_under_a_native_unicode_path_and_adds_sibling_worktrees() {
-    let temp = if cfg!(unix) {
+    let temp = if host_os() == HostOs::Macos {
         tempfile::tempdir_in("/tmp").unwrap()
     } else {
         tempfile::tempdir().unwrap()
     };
-    let root = temp.path().canonicalize().unwrap();
+    let root = temp.path().to_owned();
     let projects = root.join("OneDrive Fixture").join("Рабочая папка");
     fs::create_dir_all(&projects).unwrap();
-    let config = PlatformConfig {
-        root_override: Some(root.clone()),
-        instance_suffix: Some(Uuid::now_v7().simple().to_string()[20..].to_owned()),
-        ..PlatformConfig::default()
-    };
-    let mut platform = ade_platform::native(config).unwrap();
+    let suffix = Uuid::now_v7().simple().to_string()[20..].to_owned();
+    let platform = fixture_platform(&root, &suffix);
     let home = platform.paths.home().to_owned();
     fs::create_dir_all(&home).unwrap();
     fs::create_dir_all(&platform.paths.dirs().config).unwrap();
@@ -172,47 +240,15 @@ fn an_owner_creates_and_clones_under_a_native_unicode_path_and_adds_sibling_work
     let server = project_clone_https::HttpsGit::start(temp.path(), source.join(".git"));
     let gitconfig = format!(
         "[user]\nname = Owner\nemail = owner@example.invalid\n[commit]\ngpgsign = true\n[init]\ndefaultBranch = owner-default\n[http]\n{}sslCAInfo = {}\nproxy =\n",
-        if cfg!(windows) {
-            "sslBackend = openssl\n"
+        if host_os() == HostOs::Windows {
+            "schannelUseSSLCAInfo = true\n"
         } else {
             ""
         },
         json!(server.cert),
     );
     fs::write(home.join(".gitconfig"), gitconfig).unwrap();
-    let mut env = Environment::new();
-    for key in ["PATH", "PATHEXT", "SystemRoot", "TEMP", "TMP"] {
-        if let Some(value) = std::env::var_os(key) {
-            env.set(key, value);
-        }
-    }
-    env.set("HOME", home.as_os_str());
-    env.set("USERPROFILE", home.as_os_str());
-    env.set("XDG_CONFIG_HOME", home.join(".config"));
-    platform.shells = Arc::new(FixtureEnvironment {
-        native: platform.shells,
-        env,
-    });
-
-    let lifetime = platform.lifetime.clone();
-    let ipc = platform.ipc.clone();
-    let task = thread::spawn(move || run(platform, Options::default()));
-    let runtime = Runtime::new().unwrap();
-    let mut stream = runtime
-        .block_on(ipc.connect(BOUND))
-        .expect("native IPC")
-        .stream;
-    let welcome = runtime.block_on(exchange(stream.as_mut(), json!({
-        "t":"hello", "protocol":{"versions":[1]}, "client":{"name":"creation-test","version":"1"},
-        "features":["agents","accounts","create_project","worktrees"]
-    })));
-    assert_eq!(welcome["t"], "welcome", "{welcome}");
-    let mut core = Core {
-        task: Some(task),
-        lifetime,
-        runtime,
-        stream,
-    };
+    let mut core = Core::start(&platform, &root, &suffix);
     let end = Instant::now() + BOUND;
     loop {
         let status = core.call("core.status", json!({}), false);
@@ -278,4 +314,5 @@ fn an_owner_creates_and_clones_under_a_native_unicode_path_and_adds_sibling_work
         assert_eq!(git(&sibling, &["rev-parse", "HEAD"]), head);
         eprintln!("native worktree ready for {key}");
     }
+    core.stop();
 }
