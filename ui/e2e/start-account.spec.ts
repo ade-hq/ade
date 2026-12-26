@@ -5872,11 +5872,46 @@ test("A model menu keeps the side it opened on @webkit", async ({ page }) => {
     })
     .toBe(true);
   await expect(list).toBeHidden();
-  // Scrolled back, the list has its rows and its cut row again.
-  await scrollForm(page, -behind);
+  // A key chooses no row that nobody sees: it brings the field back.
+  await modelField(page).press("Enter");
   await expect(list).toBeVisible();
   expect(await sideOf(page, list)).toBe("above");
+  // Behind the heading again, and back in small steps: the list is not drawn
+  // until a whole row fits under the heading.
+  const now = await underHeading(page);
+  await scrollForm(page, now.field.y - now.heading + 10);
+  await expect(list).toBeHidden();
+  for (let step = 0; step < 32; step += 1) {
+    await scrollForm(page, -6);
+    await framesPassed(page);
+    if (!(await list.isVisible())) continue;
+    expect(await list.evaluate(wholeRows)).toBeGreaterThanOrEqual(1);
+    expect((await list.boundingBox())!.y).toBeGreaterThanOrEqual(
+      (await underHeading(page)).heading,
+    );
+  }
+  await expect(list).toBeVisible();
   await endsMidRow(list);
+});
+
+test("Something fixed in the middle of the way takes no room from a model list above its field @webkit", async ({
+  page,
+}) => {
+  const list = await openSmallList(page, "ru", long());
+  await expect.poll(() => sideOf(page, list)).toBe("above");
+  await framesPassed(page);
+  const before = await list.boundingBox();
+  const at = await underHeading(page);
+  await page.evaluate(
+    ([left, top]) => {
+      const note = document.body.appendChild(document.createElement("div"));
+      note.style.cssText = `position:fixed;left:${left}px;top:${top}px;width:200px;height:20px;z-index:50`;
+      window.dispatchEvent(new Event("resize"));
+    },
+    [at.field.x, at.heading + 60],
+  );
+  await framesPassed(page);
+  expect(await list.boundingBox()).toEqual(before);
 });
 
 test("A model menu that fits under its field opens there @webkit", async ({
@@ -5891,4 +5926,34 @@ test("A model menu that fits under its field opens there @webkit", async ({
   );
   await framesPassed(page);
   expect(await sideOf(page, list)).toBe("under");
+});
+
+test("On a phone the footer under a menu above its field stays where it stood, no wider than the list and clear of the next field @webkit", async ({
+  page,
+}) => {
+  const list = await openSmallList(page, "ru", long(), 390);
+  await expect.poll(() => sideOf(page, list)).toBe("above");
+  await framesPassed(page);
+  const refresh = page.getByRole("button", {
+    name: catalogs.ru.modelPicker.refresh,
+    exact: true,
+  });
+  /** How far under the field the button stands. */
+  const drop = async () =>
+    Math.round(
+      (await refresh.boundingBox())!.y -
+        (await modelField(page).boundingBox())!.y,
+    );
+  const open = await drop();
+  const plate = page.locator(".dropdown[data-up] .dropdown-popup");
+  await expect(plate).toHaveCSS("box-shadow", "none");
+  const box = (await plate.boundingBox())!;
+  expect(box.width).toBeLessThanOrEqual(
+    (await list.boundingBox())!.width + 0.5,
+  );
+  const next = page.getByText(catalogs.ru.modelPicker.effort, { exact: true });
+  expect(box.y + box.height).toBeLessThanOrEqual((await next.boundingBox())!.y);
+  await modelField(page).press("Escape");
+  await expect(list).toBeHidden();
+  expect(await drop()).toBe(open);
 });
