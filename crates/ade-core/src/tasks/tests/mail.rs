@@ -1994,3 +1994,31 @@ fn a_pm_sessions_question_reaches_the_owners_notification_under_its_name() {
         );
     });
 }
+
+#[test]
+fn the_notice_for_a_question_names_the_role_as_it_is_displayed() {
+    run(async {
+        let core = Core::start();
+        let project = core.seed_project("shop");
+        let db = Connection::open(core.database()).unwrap();
+        let worker = running_role(&db, &project, "builder", "worker");
+        let id = role_id(&worker);
+        db.execute(
+            "UPDATE roles SET title = ?1 WHERE id = ?2",
+            ("Разработка", id),
+        )
+        .unwrap();
+        let posted = send(
+            &core,
+            &worker,
+            &project,
+            to(&Caller::Owner),
+            "Which option?",
+        )
+        .unwrap();
+        let from = serde_json::from_value(posted["from"].clone()).unwrap();
+        let store = core.service.store_handle().unwrap();
+        let name = mail::asker(&store.lock().unwrap(), &from).map(|(name, _)| name);
+        assert_eq!(name.as_deref(), Some("Development"));
+    });
+}

@@ -532,3 +532,42 @@ async fn a_pm_can_ask_to_turn_the_idle_development_worker_into_the_lead() {
     assert_eq!(leads.len(), 1);
     assert_eq!(leads[0]["holder"]["role_id"], worker["role"]["id"]);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_saved_default_reserves_its_english_role_title_in_the_core() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let args = |key: &str, title: Option<&str>| {
+        let mut role = json!({"key":key});
+        if let Some(title) = title {
+            role["title"] = json!(title);
+        }
+        json!({
+            "project_id":pair.project, "role":role, "client":"claude_code",
+            "account_id":pair.first.id, "cwd":{"kind":"project"}, "control":{"set":"worker"},
+        })
+    };
+    for (key, title) in [("old-dev", "Разработка"), ("old-worker", "Исполнитель")]
+    {
+        let opened = owner
+            .mutation("agent.start", args(key, Some(title)), Uuid::now_v7())
+            .await;
+        assert_eq!(ok(&opened)["role"]["title"], title);
+    }
+    let taken = owner
+        .mutation(
+            "agent.start",
+            args("new-dev", Some("Development")),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(
+        taken["error"]["details"]["reason"], "role_title_taken",
+        "{taken}"
+    );
+    let generated = owner
+        .mutation("agent.start", args("new-worker", None), Uuid::now_v7())
+        .await;
+    assert_eq!(ok(&generated)["role"]["title"], "Worker 2");
+}
