@@ -1585,3 +1585,23 @@ for (const [width, height] of [
       await frame(page, info, `835-card-${String(width)}`);
     },
   );
+
+// ADE-858 frames: probe only, never merged.
+for (const [width, height] of [
+  [390, 844],
+  [800, 600],
+] as const)
+  test(`ade-858 frames of the row at ${width}`, async ({ page }, info) => {
+    const stopped = stops.find(
+      (stop) => stop.reason === "no_account" && !stop.record?.until,
+    )!;
+    await open(page, "ru", width, height, "agents", [stopped]);
+    const ended = page.locator(".roster-task-ended").first();
+    await expect(ended).toContainText("другого аккаунта нет");
+    await ended.scrollIntoViewIfNeeded();
+    await page.evaluate(() => document.fonts.ready);
+    await shot(page, {
+      path: info.outputPath(`ade-858-row-no-account-ru-${width}x${height}.png`),
+      animations: "disabled",
+    });
+  });

@@ -6354,3 +6354,80 @@ for (const [reason, words] of [
         });
       },
     );
+
+// ADE-858 frames: probe only, never merged.
+for (const [width, height] of [
+  [390, 844],
+  [800, 600],
+] as const)
+  test(`ade-858 frames at ${width}`, async ({ context }, info) => {
+    const past = new Date(Date.now() - 30 * 60_000).toISOString();
+    const later = new Date(Date.now() + 3_600_000).toISOString();
+    const second: Common_Account = {
+      ...subscription,
+      id: secondAccountId,
+      label: "Резервная подписка",
+      is_default: false,
+    };
+    const limited = (resets_at: string): Common_Terminal => ({
+      ...terminal,
+      state: "running",
+      exit: null,
+      agent: {
+        ...terminal.agent!,
+        session: { ...terminal.agent!.session, resumable: true },
+        state: "at_limit",
+        idle_confirmed_at: at,
+        limit: { kind: "usage_limit", resets_at, source: "forwarder" },
+        notes: [],
+      },
+    });
+    const wait = { id: "limit:1:1", reason: "limit", since: at } as const;
+    const frames: [string, Common_Terminal, string][] = [
+      [
+        "try",
+        {
+          ...limited(past),
+          limit_try: true,
+          agent: { ...limited(past).agent!, state: "starting", limit: null },
+        },
+        "Пробуем продолжить.",
+      ],
+      [
+        "unsent",
+        { ...limited(past), waits: { ...wait, obstacle: "unsent" } },
+        "агент не продолжил.",
+      ],
+      ["live-refused", { ...limited(later), waits: wait }, "исчерпан"],
+      [
+        "stopped",
+        {
+          ...terminal,
+          agent: { ...limited(later).agent!, state: "ended" },
+        },
+        "исчерпан",
+      ],
+    ];
+    for (const [name, one, words] of frames) {
+      const page = await context.newPage();
+      await page.setViewportSize({ width, height });
+      await addCoreBridge(page, coreBridge, {
+        project,
+        terminal: one,
+        epoch,
+        at,
+        accounts: [subscription, second],
+      });
+      await page.goto(
+        `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+      );
+      const header = page.getByRole("region", { name: "Агент", exact: true });
+      await expect(header.locator(".role-tab-limit")).toContainText(words);
+      await page.evaluate(() => document.fonts.ready);
+      await shot(page, {
+        path: info.outputPath(`ade-858-${name}-ru-${width}x${height}.png`),
+        animations: "disabled",
+      });
+      await page.close();
+    }
+  });

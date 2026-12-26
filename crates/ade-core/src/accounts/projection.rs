@@ -472,7 +472,7 @@ impl Service {
 
     /// `codex_will_ask`, which without `probe` starts no client: a version nobody has read yet
     /// announces no question.
-    pub(super) fn codex_question_ahead(&self, record: &AccountRecord, probe: bool) -> bool {
+    pub(crate) fn codex_question_ahead(&self, record: &AccountRecord, probe: bool) -> bool {
         self.codex_account_home(record).is_some_and(|home| {
             codex_hooks::scoped_review_pending(&StdFs::new(self.platform.paths.clone()), home)
                 && self.codex_runs_launch_hooks(probe)
