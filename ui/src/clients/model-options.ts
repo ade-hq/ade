@@ -333,26 +333,30 @@ export function createModelOptions(
                 ? undefined
                 : "refreshFailed";
         let options = result;
-        // The account refresh cannot read a project's default. Keep the
-        // refresh in progress until the scoped reply can be shown whole.
+        // An account refresh cannot read the project default. A throttle
+        // leaves the scoped view in place. Otherwise publish the scoped reply whole.
         if (
           previous?.default_model_source === "project_settings" &&
           (args.project_id || args.role_id) &&
           result.catalog?.account_id === accountId &&
-          result.catalog.status !== "unavailable" &&
-          !result.refresh_throttled &&
+          (result.catalog.status !== "unavailable" ||
+            result.catalog.refreshable) &&
           !saidOtherwise(result)
         ) {
-          release();
-          pending = request(
-            owner,
-            key,
-            JSON.stringify([key, accountId, mode, "scoped"]),
-            retired,
-            () => foreground(args),
-          );
-          options = verified(await pending.answer, accountId);
-          if (!current()) return;
+          if (result.refresh_throttled) {
+            options = { ...previous, refresh_throttled: true };
+          } else {
+            release();
+            pending = request(
+              owner,
+              key,
+              JSON.stringify([key, accountId, mode, "scoped"]),
+              retired,
+              () => foreground(args),
+            );
+            options = verified(await pending.answer, accountId);
+            if (!current()) return;
+          }
         }
         if (notice === "refreshed") failedPress = undefined;
         else if (

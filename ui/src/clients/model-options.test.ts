@@ -920,11 +920,10 @@ test.each([
   }
 });
 
-async function projectDefault() {
+async function projectDefault(known = result("a", "project-default")) {
   const fake = fixture();
   const { picker, dispose } = fake.mount();
   flush();
-  const known = result("a", "project-default");
   known.default_model_source = "project_settings";
   fake.reads[0]!.resolve(known);
   await settle();
@@ -962,7 +961,6 @@ test("a project model refresh publishes the whole scoped reply, after both calls
 });
 
 test.each([
-  ["throttle", null],
   ["replaced home", "profile_changed"],
   ["missing home", "profile_missing"],
 ] as const)(
@@ -971,22 +969,94 @@ test.each([
     const { fake, picker, dispose } = await projectDefault();
     try {
       const refreshed = result("a", "account-default");
-      if (error) {
-        refreshed.default_model = null;
-        refreshed.models = [];
-        refreshed.catalog.error = error;
-        refreshed.catalog.status = "unavailable";
-        refreshed.catalog.refreshable = false;
-      } else {
-        refreshed.refresh_throttled = true;
-        refreshed.default_model_source = "account_settings";
-      }
+      refreshed.default_model = null;
+      refreshed.models = [];
+      refreshed.catalog.error = error;
+      refreshed.catalog.status = "unavailable";
+      refreshed.catalog.refreshable = false;
       picker.refresh();
       fake.refreshes[0]!.resolve(refreshed);
       await settle();
       expect(picker.options()).toBe(refreshed);
       expect(picker.refreshing()).toBe(false);
       expect(fake.modelOptions).toHaveBeenCalledTimes(1);
+    } finally {
+      dispose();
+    }
+  },
+);
+
+test("a throttled project refresh keeps the project default until the next refresh succeeds", async () => {
+  const { fake, picker, dispose, known } = await projectDefault();
+  try {
+    const account = result("a", "account-default");
+    account.default_model_source = "account_settings";
+    account.catalog.fetched_at = "2026-12-22T00:00:00Z";
+    const throttled = { ...known, refresh_throttled: true };
+    const scoped = { ...known, catalog: account.catalog };
+    picker.refresh();
+    fake.refreshes[0]!.resolve({ ...account, refresh_throttled: true });
+    await settle();
+    expect(picker.options()).toEqual(throttled);
+    expect(picker.refreshNotice()).toBe("tryLater");
+    expect(picker.refreshing()).toBe(false);
+    expect(fake.modelOptions.mock.calls).toEqual([[scope]]);
+
+    picker.refresh();
+    fake.refreshes[1]!.resolve(account);
+    await settle();
+    expect(picker.options()).toEqual(throttled);
+    expect(fake.modelOptions.mock.calls).toEqual([[scope], [scope]]);
+    fake.reads[1]!.resolve(scoped);
+    await settle();
+    expect(picker.options()).toBe(scoped);
+    expect(picker.refreshNotice()).toBe("refreshed");
+  } finally {
+    dispose();
+  }
+});
+
+test.each(["offline", "source_failed"] as const)(
+  "an uncached project refresh that returns %s keeps the project default through recovery",
+  async (error) => {
+    const uncached = result("a", "project-default");
+    uncached.models = [];
+    uncached.catalog = {
+      ...uncached.catalog,
+      source: null,
+      fetched_at: null,
+      stale_at: null,
+      status: "unavailable",
+    };
+    const { fake, picker, dispose, known } = await projectDefault(uncached);
+    try {
+      const account = result("a", "account-default");
+      account.default_model_source = "account_settings";
+      const unavailable = { ...known, catalog: { ...known.catalog, error } };
+      picker.refresh();
+      fake.refreshes[0]!.resolve({
+        ...unavailable,
+        default_model: account.default_model,
+        default_model_source: account.default_model_source,
+      });
+      await settle();
+      expect(picker.options()).toBe(known);
+      expect(fake.modelOptions.mock.calls).toEqual([[scope], [scope]]);
+      fake.reads[1]!.resolve(unavailable);
+      await settle();
+      expect(picker.options()).toBe(unavailable);
+      expect(picker.refreshNotice()).toBe("refreshFailed");
+
+      const scoped = { ...known, catalog: account.catalog };
+      picker.refresh();
+      fake.refreshes[1]!.resolve(account);
+      await settle();
+      expect(picker.options()).toBe(unavailable);
+      expect(fake.modelOptions.mock.calls).toEqual([[scope], [scope], [scope]]);
+      fake.reads[2]!.resolve(scoped);
+      await settle();
+      expect(picker.options()).toBe(scoped);
+      expect(picker.refreshNotice()).toBe("refreshed");
     } finally {
       dispose();
     }
