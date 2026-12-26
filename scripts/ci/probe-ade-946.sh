@@ -3,6 +3,14 @@
 set -uo pipefail
 browser() { bash scripts/browser-e2e.sh --retries=0 --reporter=list "$@"; }
 case $PART in
+rust)
+  bad=0
+  cargo test --locked -p ade-core --features test-loopback,sandbox --no-run || exit 1
+  echo "TESTS OF ade-core COMPILE"
+  cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- account_plan::all_accounts account_plan::draft store:: || bad=1
+  cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings && echo "CLIPPY of ade-core is clean" || bad=1
+  exit "$bad"
+  ;;
 unit) bun run test:ui ;;
 choice) browser --repeat-each=3 ui/e2e/account-choice.spec.ts ;;
 plan) browser ui/e2e/account-plan.spec.ts ;;
