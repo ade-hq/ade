@@ -6974,10 +6974,12 @@ for (const paid of [false, true]) {
       expect(attempts[1]).toMatchObject({ session: "resume" });
       expect(attempts[1]).not.toHaveProperty("expect_account_id");
       if (paid)
-        await expect(refusal).toContainText(
-          "This account may charge beyond its limit",
-        );
-      else await expect(refusal).toHaveCount(0);
+        await expect(
+          page
+            .getByRole("tabpanel", { name: /Saved worker/ })
+            .getByRole("alert"),
+        ).toContainText("This account may charge beyond its limit");
+      await expect(refusal).toHaveCount(0);
     },
   );
 }
@@ -7056,6 +7058,7 @@ test(
       {
         previews: byPlan,
         unplanned: true,
+        control: true,
         accounts: [legacyIncluded, legacyKey],
         roles: [role],
       },
@@ -7088,5 +7091,41 @@ test(
       .toMatchObject([
         { op: "agent.start", args: { expect_account_id: legacyKey.id } },
       ]);
+  },
+);
+
+test(
+  "ADE-913 the waiting-role palette keeps its direct request while the plan is checking",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    const lead = {
+      ...roles.find((role) => role.id === leadRole)!,
+      client: "codex",
+      model: "gpt-5.6",
+    } satisfies Common_AdapterRole;
+    const view = await open(
+      page,
+      "en",
+      1024,
+      { previews: byPlan, naming: "hold", control: true, roles: [lead] },
+      "agents",
+    );
+    const row = page.locator('.agent-row-waiting[data-role-key="lead"]');
+    await expect(row).toContainText(en.accounts.plan.checking);
+    await expect(
+      row.getByRole("button", { name: en.team.roster.live.start(lead.title) }),
+    ).toBeDisabled();
+
+    await page.keyboard.press("Control+K");
+    const palette = page.getByRole("dialog", { name: en.shell.palette.title });
+    const label = en.actions.labels.roleStart;
+    await palette.getByRole("combobox").fill(label);
+    const start = palette.getByRole("option", { name: label, exact: true });
+    await start.click();
+    await start.filter({ hasText: lead.title }).click();
+    await expect.poll(view.changed).toEqual(["agent.start"]);
+    const args = (await view.changes())[0]?.args;
+    expect(args).toMatchObject({ role: { key: lead.key } });
+    expect(args).not.toHaveProperty("expect_account_id");
   },
 );

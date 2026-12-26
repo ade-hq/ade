@@ -67,6 +67,15 @@ export function SavedRoleStart(props: {
   const [accountChoice, chooseAccount] = createSignal("");
   let button: HTMLButtonElement | undefined;
   let card: HTMLDivElement | undefined;
+  const actionRef = (element: HTMLButtonElement) => {
+    button = element;
+    onCleanup(() => {
+      if (document.activeElement === element)
+        onSettled(() => {
+          if (button?.isConnected) button.focus({ preventScroll: true });
+        });
+    });
+  };
   createEffect(
     () => setup() || !!accountChoice(),
     (inUse) => props.onInUse?.(inUse),
@@ -349,7 +358,12 @@ export function SavedRoleStart(props: {
               {strings.accounts.plan.checking}
             </p>
             <Show when={props.open && !launch.planned()}>
-              <button type="button" class="ov-button" onClick={review}>
+              <button
+                ref={actionRef}
+                type="button"
+                class="ov-button"
+                onClick={review}
+              >
                 {strings.wizard.agents.retry}
               </button>
             </Show>
@@ -363,6 +377,7 @@ export function SavedRoleStart(props: {
                 {strings.terminal.single.local.source} · {choice().model}
               </p>
               <button
+                ref={actionRef}
                 type="button"
                 class="ov-button"
                 disabled={controls.busy()}
@@ -379,16 +394,7 @@ export function SavedRoleStart(props: {
             <>
               <p class="muted">{blocked().line}</p>
               <button
-                ref={(element) => {
-                  button = element;
-                  onCleanup(() => {
-                    if (document.activeElement === element)
-                      onSettled(() => {
-                        if (button?.isConnected)
-                          button.focus({ preventScroll: true });
-                      });
-                  });
-                }}
+                ref={actionRef}
                 type="button"
                 class="ov-button"
                 aria-expanded={setup() ? "true" : "false"}
@@ -437,7 +443,7 @@ export function SavedRoleStart(props: {
               }}
             </Show>
             <button
-              ref={(element) => (button = element)}
+              ref={actionRef}
               type="button"
               class="ov-button"
               disabled={
@@ -475,7 +481,12 @@ export function SavedRoleStart(props: {
           {(failed) => (
             <>
               <ErrorMessage error={failed().error} lineOnly />
-              <button type="button" class="ov-button" onClick={review}>
+              <button
+                ref={actionRef}
+                type="button"
+                class="ov-button"
+                onClick={review}
+              >
                 {strings.wizard.agents.retry}
               </button>
             </>
