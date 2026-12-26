@@ -200,6 +200,8 @@ function bridge(setup: Setup) {
         return reply(id, { terminals: setup.terminals });
       case "control.approval.list":
         return reply(id, { approvals: [] });
+      case "control.session.list":
+        return reply(id, { sessions: [] });
       case "control.overage.list":
         return reply(id, { consents: [] });
       default:
@@ -310,7 +312,9 @@ test("@chromium @nightly-webkit ADE-944 slow reads coalesce team events and show
     "unanswered account.plan.get requests after normal team events",
   ).toBe(1);
   await answer(page);
-  await expect(plan.getByRole("button", { name: "Edit plan" })).toBeVisible();
+  await expect(
+    plan.getByRole("button", { name: "Set up account plan" }),
+  ).toBeVisible();
   await expect.poll(() => counts(page)).toEqual({ asks: 2, open: 1, peak: 1 });
 });
 
@@ -319,7 +323,7 @@ test("@chromium @nightly-webkit ADE-944 a refused plan read retries with the pre
 }) => {
   const plan = await open(page);
   await answer(page);
-  const edit = plan.getByRole("button", { name: "Edit plan" });
+  const edit = plan.getByRole("button", { name: "Set up account plan" });
   await expect(edit).toBeVisible();
   await page.evaluate(() => window.ADE_PLAN_READ_PROBE.event("account", 1));
   await expect.poll(() => counts(page)).toMatchObject({ asks: 2, open: 1 });
