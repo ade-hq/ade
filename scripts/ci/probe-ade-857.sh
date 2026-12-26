@@ -39,7 +39,27 @@ if [[ $PRODUCT == before ]]; then
 fi
 git diff --cached --stat
 build
-forced "$PRODUCT"
-if [[ $PRODUCT == head ]]; then
-  for round in 1 2; do run "$PRODUCT-module-$round" "$module"; done
-fi
+
+# Each case in a process of its own, with its words printed at once: a case that fails while the
+# core is held at a gate may never end by itself.
+limit=90
+cases=(an_answer_that_comes_right_after_the_choice_takes_the_agent_at_once
+  another_answer_right_after_the_second_choice_leaves_the_account_to_the_next_try
+  an_answer_right_after_the_choice_counts_beside_a_client_that_is_still_silent
+  numbers_without_the_window_of_a_share_are_no_late_answer)
+cd crates/ade-core || exit 1
+for round in 1 2 3; do
+  pids=()
+  for case in "${cases[@]}"; do
+    perl -e 'alarm shift; exec @ARGV' "$limit" "$bin" "$case" --nocapture > "$case.log" 2>&1 &
+    pids+=($!)
+  done
+  for index in "${!cases[@]}"; do
+    wait "${pids[$index]}"
+    status=$?
+    note=
+    ((status == 142)) && note=" (ended by the limit of $limit s)"
+    echo "=== $PART $PRODUCT round $round ${cases[$index]}: exit $status$note"
+    grep -aE -A3 "^test |panicked at|^test result" "${cases[$index]}.log" | cut -c1-400 | head -30
+  done
+done

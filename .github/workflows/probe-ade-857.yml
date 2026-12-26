@@ -22,7 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         part: [linux, macos]
-        product: [head, before]
+        product: [before]
     defaults:
       run:
         shell: bash
