@@ -121,7 +121,7 @@ async function stand(
 test.use({ viewport: { width: 390, height: 844 } });
 
 test(
-  "ADE-930 the roster fallback hides unread waits for never-started roles without control",
+  "ADE-930 the roster fallback keeps queued mail for a never-started role without control",
   { tag: ["@chromium", "@nightly-webkit"] },
   async ({ page }) => {
     await page.addInitScript(() =>
@@ -149,7 +149,9 @@ test(
     });
     await page.goto(`/?project=${teamId}&tab=agents`);
     await expect(page.getByText(title, { exact: true })).toBeVisible();
-    await expect(page.locator(".unread-mail-mark")).toHaveCount(0);
+    await expect(
+      page.getByRole("img", { name: "1 непрочитанное сообщение", exact: true }),
+    ).toHaveText("1 непрочитанное");
   },
 );
 
@@ -193,6 +195,61 @@ test(
     await expect(page.locator(`[data-waiting="${agentTerminal}"]`)).toHaveCount(
       0,
     );
+  },
+);
+
+async function queuedWithoutControl(
+  page: Page,
+  terminal: Common_Terminal,
+  url: string,
+) {
+  await page.addInitScript(() =>
+    localStorage.setItem("ade.ui.language.v1", "ru"),
+  );
+  const setup = nothingWaits();
+  setup.waiting.terminals = [terminal];
+  await addControlCore(page, {
+    ...setup,
+    available: false,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    unreadWait: "unread_wait_routing",
+  });
+  await page.goto(url);
+}
+
+test(
+  "ADE-930 a single agent without role control keeps its queued-mail mark",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await queuedWithoutControl(
+      page,
+      soloQueued,
+      `/?project=${singleId}&tab=terminals&terminal=${agentTerminal}`,
+    );
+    const header = page.locator(".role-tab-header").filter({ visible: true });
+    await expect(
+      header.getByRole("img", {
+        name: "1 непрочитанное сообщение",
+        exact: true,
+      }),
+    ).toHaveText("1 непрочитанное");
+  },
+);
+
+test(
+  "ADE-930 a team role without role control keeps its queued-mail mark",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await queuedWithoutControl(page, queued, tabUrl);
+    const header = page.locator(".role-tab-header").filter({ visible: true });
+    await expect(
+      header.getByRole("img", {
+        name: "1 непрочитанное сообщение",
+        exact: true,
+      }),
+    ).toHaveText("1 непрочитанное");
   },
 );
 

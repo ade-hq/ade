@@ -17,6 +17,7 @@ export function usesUnreadWait(
 ) {
   const stopped = state === "exited" || state === "lost" || state === "closed";
   return (
+    set !== undefined &&
     set !== "agent" &&
     set !== "duty" &&
     !(stopped && (set === "pm" || set === "lead")) &&
@@ -31,10 +32,10 @@ export function ownerTerminalMail(
   set: Common_ControlSet | undefined,
   seatPending = false,
 ): Common_Terminal {
-  const legacyWorkSeat =
-    (isWorkSeat(set) || seatPending) && !features.includes(UNREAD_WAIT_ROUTING);
+  const legacy = !features.includes(UNREAD_WAIT_ROUTING);
+  const legacyWorkSeat = isWorkSeat(set) && legacy;
   const unreadWait = terminal.waits?.reason === "unread";
-  const hideWait = legacyWorkSeat && unreadWait;
+  const hideWait = (legacyWorkSeat || (legacy && seatPending)) && unreadWait;
   const hideMark =
     legacyWorkSeat ||
     (usesUnreadWait(features, set, terminal.state) && !unreadWait);
