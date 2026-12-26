@@ -13,9 +13,9 @@ env:
 
 jobs:
   rounds:
-    needs: [preflight, unpatched]
+    needs: [preflight, macos, windows, unpatched]
     name: Linux restart rounds (${{ matrix.lane }})
-    if: github.repository == 'ade-hq/ade'
+    if: ${{ always() && github.repository == 'ade-hq/ade' && needs.unpatched.result != 'cancelled' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 24
     strategy:
@@ -29,7 +29,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: "990344a641a3952fc35a449307a8738be2b7a089"
+          ref: "b6f6f525e565bc186181479733523100191ffb88"
       - &node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -84,7 +84,7 @@ jobs:
         run: |
           set -euo pipefail
           test_name=ipc::control::tests::account_plan::standing::goes_on::a_restart_brings_back_no_agent_that_waited_at_a_bound
-          test "$(git rev-parse HEAD)" = 990344a641a3952fc35a449307a8738be2b7a089
+          test "$(git rev-parse HEAD)" = b6f6f525e565bc186181479733523100191ffb88
           git rev-parse HEAD
           load_log="$RUNNER_TEMP/ade-892-load.log"
           case_log="$RUNNER_TEMP/ade-892-case.log"
@@ -164,31 +164,39 @@ jobs:
       - *build-web
       - *test-tmpfs
       - &held-cases
-        name: Run the held recovery cases on the fixed head
+        name: Run the named recovery cases on the fixed head
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = 990344a641a3952fc35a449307a8738be2b7a089
+          test "$(git rev-parse HEAD)" = b6f6f525e565bc186181479733523100191ffb88
           git rev-parse HEAD
           prefix=ipc::control::tests::account_plan::standing::goes_on
-          cases=(
-            a_watch_in_flight_during_an_orderly_stop_leaves_the_return_to_the_next_core
-            a_restart_retries_an_attempt_that_had_not_proved_its_session
-          )
+          cases=(a_watch_in_flight_during_an_orderly_stop_leaves_the_return_to_the_next_core)
           if [[ "$RUNNER_OS" == Windows ]]; then
             echo "The late Claude answer is unavailable on Windows (accounts/claude_usage.rs:155)."
+            echo "The original case returns at its existing has_a_probe guard on Windows."
           else
             cases+=(a_late_client_answer_during_an_orderly_stop_leaves_the_episode_open)
           fi
+          cases+=(
+            a_restart_retries_an_attempt_that_had_not_proved_its_session
+            a_restart_brings_back_no_agent_that_waited_at_a_bound
+          )
+          failed=0
           for case_name in "${cases[@]}"; do
             test_name="$prefix::$case_name"
             log="$RUNNER_TEMP/ade-892-$case_name.log"
             echo "Running $test_name"
-            cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- \
-              --exact "$test_name" --show-output | tee "$log"
-            grep -F "test $test_name ... ok" "$log"
-            grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$log"
+            if cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- \
+              --exact "$test_name" --show-output | tee "$log" &&
+              grep -F "test $test_name ... ok" "$log" &&
+              grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$log"; then
+              continue
+            fi
+            echo "::error::The exact case did not pass: $test_name"
+            failed=1
           done
+          exit "$failed"
 
   macos:
     name: ADE-892 held cases (macOS)
@@ -240,7 +248,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = 990344a641a3952fc35a449307a8738be2b7a089
+          test "$(git rev-parse HEAD)" = b6f6f525e565bc186181479733523100191ffb88
           git rev-parse HEAD
           before=b16d783634b4b4a753888f174e381039e545c806
           duty=crates/ade-core/src/supervisor/duty.rs
