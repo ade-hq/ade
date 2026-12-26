@@ -1,0 +1,42 @@
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/own_stops/announced_reset.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/own_stops/announced_reset.rs
+@@ -1293,7 +1293,6 @@
+             );
+             tells(&core, "before");
+             let before = admitted(&core).len();
+-            let since = now();
+             let came = past_reset(&core, reset, || {}).await;
+             eprintln!("ran: the reset came at {came}");
+             if method == Some("claude.ai") {
+@@ -1619,19 +1618,18 @@
+ /// another client can read the talk: it reads the last generation alone, and only a told session.
+ /// The report of the first start, which did tell it, is taken over.
+ fn the_last_try_told_its_session(core: &Core, terminal: &Value) {
+-    under_lock(core, || {
+-        let taken = "UPDATE generations SET launch = json_set(launch,
+-                       '$.adapter.binding.session',
+-                       json(json_extract(first.launch, '$.adapter.binding.session')),
+-                       '$.adapter.confirmation',
+-                       json(json_extract(first.launch, '$.adapter.confirmation')))
+-                     FROM (SELECT launch FROM generations WHERE terminal_id = ?1
+-                           ORDER BY n LIMIT 1) AS first
+-                     WHERE terminal_id = ?1
+-                       AND n = (SELECT max(n) FROM generations WHERE terminal_id = ?1)";
+-        let terminal = terminal["id"].as_str().unwrap();
+-        assert_eq!(core.db().execute(taken, [terminal]).unwrap(), 1);
+-    });
++    let taken = "UPDATE generations SET launch = json_set(generations.launch,
++                   '$.adapter.binding.session', told.launch -> '$.adapter.binding.session',
++                   '$.adapter.confirmation', told.launch -> '$.adapter.confirmation')
++                 FROM (SELECT launch FROM generations WHERE terminal_id = ?1
++                       ORDER BY n LIMIT 1) AS told
++                 WHERE generations.terminal_id = ?1
++                   AND generations.n =
++                     (SELECT max(n) FROM generations WHERE terminal_id = ?1)";
++    let terminal = terminal["id"].as_str().unwrap();
++    let changed = under_lock(core, || core.db().execute(taken, [terminal]));
++    // Judged without the lock: a panic under it takes the whole run of cases with it.
++    assert_eq!(changed.unwrap(), 1);
+ }
+ 
+ /// Event: a key pays for the account that was left, and a Codex account is in the plan beside the two:
