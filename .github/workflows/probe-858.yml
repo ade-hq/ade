@@ -1,0 +1,52 @@
+name: ADE probe 858
+
+# On the probe branch only, never merged.
+on:
+  push:
+    branches: ["DXVSI/probe-ade-858-lin**"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  green:
+    name: The press
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      LINUX_PACKAGES: build keyring user-bus sandbox
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun and the build libraries
+        run: bash scripts/ci/hosted-setup.sh bun $LINUX_PACKAGES
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build web assets
+        run: bun run build
+      - name: Keep the files of the Rust tests in memory
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: What a press of Start says after the giving up
+        timeout-minutes: 20
+        run: |
+          cargo test --locked -p ade-core --features sandbox --lib -- --nocapture --test-threads=1 probe_what_a_press > press.log 2>&1 && code=0 || code=$?
+          grep -a "PROBE\|^test \|^test result\|panicked at\|^error\|^ *-->" -A1 press.log | cut -c1-1500 | head -80
+          exit "$code"
