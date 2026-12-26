@@ -42,8 +42,6 @@ const HOUR_MS: i64 = 60 * MINUTE_MS;
 const BURST_SPAN_MS: i64 = 20 * MINUTE_MS;
 /// The blocker of a model whose provider had no capacity.
 pub(crate) const OVERLOADED: &str = "capacity_block";
-/// The group in which Antigravity reports the limits of the models of other makers.
-pub(crate) const HOSTED_MODELS: &str = "Claude and GPT models";
 /// The plan has no account of the client.
 pub(crate) const NO_ACCOUNT_IN_PLAN: &str = "no_account_in_plan";
 /// The refusal of a chosen client that has no model in the kind's table.
@@ -471,42 +469,21 @@ impl PlanAccount {
         windows.any(|window| window.name == name)
     }
 
-    /// The model group a window binds. Antigravity reports its limits per group, named as in
-    /// `agy usage --json`. `None` binds every model, as a group this core does not know does.
-    fn model_group(&self, window: &AccountLimitWindow) -> Option<ModelGroup> {
-        if self.client != AccountClient::Antigravity {
-            return None;
-        }
-        match window.name.split_once('.')? {
-            ("Gemini Models", _) => Some(ModelGroup::Gemini),
-            (HOSTED_MODELS, _) => Some(ModelGroup::Hosted),
-            _ => None,
-        }
+    /// Whether the window limits a group of models, which Antigravity alone reports.
+    fn of_group(&self, window: &AccountLimitWindow) -> bool {
+        self.client == AccountClient::Antigravity && gate::ModelGroup::of_window(window).is_some()
     }
 
     /// The windows that bind a model: of an Antigravity account those of its group, of any other
     /// all that `of_model` left.
     fn windows(&self, model: &str) -> Vec<&AccountLimitWindow> {
-        let name = base_name(model);
-        let gemini = name.starts_with("gemini-");
-        let hosted = name.starts_with("claude-") || name.starts_with("gpt-");
-        let binds = |window: &&AccountLimitWindow| match self.model_group(window) {
-            Some(ModelGroup::Gemini) => !hosted,
-            Some(ModelGroup::Hosted) => !gemini,
-            None => true,
-        };
+        let group =
+            gate::ModelGroup::of_model(model).filter(|_| self.client == AccountClient::Antigravity);
         (self.reading.iter())
             .flat_map(|reading| &reading.windows)
-            .filter(binds)
+            .filter(|window| gate::ModelGroup::holds(window, group))
             .collect()
     }
-}
-
-/// Models that Antigravity limits together.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ModelGroup {
-    Gemini,
-    Hosted,
 }
 
 /// A 30-minute block of a model at the effort that met no capacity, and above.
@@ -1543,8 +1520,7 @@ impl ForNewWorkers<'_> {
                 slowed.push(Slowed {
                     reason,
                     window: window.name.clone(),
-                    some_models: account.model_group(window).is_some()
-                        || gate::of_one_model(window),
+                    some_models: account.of_group(window) || gate::of_one_model(window),
                     used_percent: used,
                     until: reset(window),
                     runs_out_at,

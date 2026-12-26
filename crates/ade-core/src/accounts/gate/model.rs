@@ -42,6 +42,47 @@ pub(crate) fn for_everyone(window: &AccountLimitWindow) -> bool {
     !of_apps(window) && !of_one_model(window)
 }
 
+/// The group in which Antigravity reports the limits of the models of other makers.
+pub(crate) const HOSTED_MODELS: &str = "Claude and GPT models";
+
+/// Models that Antigravity limits together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ModelGroup {
+    Gemini,
+    Hosted,
+}
+
+impl ModelGroup {
+    /// The group whose limit a window is, named as in `agy usage --json`. `None` holds every model,
+    /// as a group that this core does not know does.
+    pub(crate) fn of_window(window: &AccountLimitWindow) -> Option<Self> {
+        match window.name.split_once('.')? {
+            ("Gemini Models", _) => Some(Self::Gemini),
+            (HOSTED_MODELS, _) => Some(Self::Hosted),
+            _ => None,
+        }
+    }
+
+    /// The group of a model. `None`: adehq cannot tell, and the windows of both hold it.
+    pub(crate) fn of_model(model: &str) -> Option<Self> {
+        let name = model.rsplit('/').next().unwrap_or(model);
+        let name = name.to_ascii_lowercase();
+        if name.starts_with("gemini-") {
+            Some(Self::Gemini)
+        } else if name.starts_with("claude-") || name.starts_with("gpt-") {
+            Some(Self::Hosted)
+        } else {
+            None
+        }
+    }
+
+    /// Whether the vendor's limit in this window holds a model of `group`. The one rule, for the
+    /// choice of a model and for its start.
+    pub(crate) fn holds(window: &AccountLimitWindow, group: Option<Self>) -> bool {
+        Self::of_window(window).is_none_or(|own| group.is_none_or(|group| group == own))
+    }
+}
+
 /// What a window means for a start of which adehq cannot tell whether it runs on that model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Unsure {
@@ -110,6 +151,8 @@ pub(crate) struct Model {
     known: bool,
     /// Every name of the account's models.
     listed: Vec<Words>,
+    /// The models that Antigravity limits together with this one.
+    group: Option<ModelGroup>,
 }
 
 impl Model {
@@ -140,6 +183,7 @@ impl Model {
                 names: Vec::new(),
                 known: false,
                 listed: listed_names,
+                group: None,
             };
         };
         let same: Vec<_> = (listed.iter())
@@ -156,6 +200,23 @@ impl Model {
             names: std::iter::once(asked).chain(same).collect(),
             known,
             listed: listed_names,
+            group: None,
+        }
+    }
+
+    /// A model of Antigravity, which limits its models in groups. Where the reading does not name
+    /// the model's own group, every window of it holds the start.
+    pub(crate) fn of_antigravity(
+        model: Option<&str>,
+        reading: Option<&AccountLimitReading>,
+    ) -> Self {
+        let read = |group: &ModelGroup| {
+            let mut windows = reading.into_iter().flat_map(|reading| &reading.windows);
+            windows.any(|window| ModelGroup::of_window(window) == Some(*group))
+        };
+        Self {
+            group: model.and_then(ModelGroup::of_model).filter(read),
+            ..Self::new(None, &[])
         }
     }
 
@@ -192,7 +253,7 @@ impl Model {
 
     /// Whether the window counts for a start on this model.
     pub(crate) fn counts(&self, window: &AccountLimitWindow, unsure: Unsure) -> bool {
-        for_everyone(window)
+        for_everyone(window) && ModelGroup::holds(window, self.group)
             || of_one_model(window)
                 && self
                     .limited_by(window.model.as_deref())
@@ -220,6 +281,21 @@ pub(crate) fn named_models(reading: Option<&AccountLimitReading>) -> BTreeSet<St
 pub(crate) fn stands_apart(reading: Option<&AccountLimitReading>) -> bool {
     let mut windows = reading.into_iter().flat_map(|reading| &reading.windows);
     windows.any(|window| !for_everyone(window))
+}
+
+/// Whether a start on some model can see less of the reading than the whole.
+pub(crate) fn differs_by_model(reading: Option<&AccountLimitReading>) -> bool {
+    let mut windows = reading.into_iter().flat_map(|reading| &reading.windows);
+    stands_apart(reading) || windows.any(|window| ModelGroup::of_window(window).is_some())
+}
+
+/// The windows by which the person's own bounds go: a ceiling, a share and a maximum count both
+/// groups of Antigravity, also the one whose limit does not hold the start. `true` beside it.
+pub(crate) fn bounded(
+    reading: &AccountLimitReading,
+) -> impl Iterator<Item = (&AccountLimitWindow, bool)> {
+    let other = (reading.set_aside.iter()).filter(|window| ModelGroup::of_window(window).is_some());
+    (reading.windows.iter().map(|window| (window, false))).chain(other.map(|window| (window, true)))
 }
 
 /// Leaves the windows that count and gives the reading the verdict of those.
