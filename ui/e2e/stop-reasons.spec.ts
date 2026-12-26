@@ -1585,3 +1585,77 @@ for (const [width, height] of [
       await frame(page, info, `835-card-${String(width)}`);
     },
   );
+
+// ADE-858 frames: probe only, never merged. The row of a recovery that gave up, with and without a
+// limit that still holds, beside the agent's own state.
+for (const [width, height] of [
+  [390, 844],
+  [800, 600],
+] as const)
+  for (const held of [true, false]) {
+    const name = `${held ? "limit-holds" : "limit-gone"}-${String(width)}x${String(height)}`;
+    test(`ade-858 frames of the given up row, ${name}`, async ({
+      page,
+    }, info) => {
+      const stopped: Stop = {
+        reason: "gate_stop",
+        record: {
+          evidence: "adapter_state",
+          gate: "five_hour_share",
+          until: ahead(150),
+          gave_up: true,
+          ...(held ? { bound_holds: true } : {}),
+        },
+        state: "ended",
+        words: { ru: "Не восстановлен", en: "Not recovered" },
+      };
+      await page.setViewportSize({ width, height });
+      await page.addInitScript(() =>
+        localStorage.setItem("ade.ui.language.v1", "ru"),
+      );
+      const { setup, listed } = world("ru", [stopped]);
+      await addControlCore(page, {
+        available: true,
+        sessions: [],
+        consents: [],
+        roles: listed.map((role) => ({
+          ...role,
+          recovery: {
+            on_reboot: false,
+            on_reset: true,
+            on_crash: false,
+            pm_role_id: null,
+            authority: "ade" as const,
+            revision: 1,
+            state: "idle" as const,
+            duty_role_id: null,
+            cause: null,
+            attempts: 3,
+            waiting: null,
+            next_check_at: null,
+            deadline_at: null,
+            last: {
+              outcome: "failed" as const,
+              cause: "reset" as const,
+              reason: "attempts",
+              at: ago(1),
+            },
+          },
+        })),
+        ...setup,
+      });
+      await page.goto(`/?project=${teamId}&tab=agents`);
+      await expect(page.locator("[data-ui-ready]")).toBeVisible();
+      const row = page.locator(".roster-task-ended").first();
+      await expect(row).toContainText("три попытки не удались");
+      await page.goto(`/?project=${teamId}&tab=terminals&terminal=${tabId(0)}`);
+      const header = page.locator(".project-terminals .role-tab-header");
+      await expect(header.first()).toBeVisible();
+      await header.first().scrollIntoViewIfNeeded();
+      await page.evaluate(() => document.fonts.ready);
+      await shot(page, {
+        path: info.outputPath(`ade-858-tab-${name}.png`),
+        animations: "disabled",
+      });
+    });
+  }

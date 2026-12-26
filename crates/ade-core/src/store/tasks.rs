@@ -1008,6 +1008,20 @@ impl Store {
         )
     }
 
+    /// The tasks with an open assignment whose recovery gave up and whose agent is still down.
+    pub(crate) fn tasks_given_up(&self) -> Result<Vec<String>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT DISTINCT a.task_id FROM task_assignments a
+             JOIN terminals term ON term.role_id = a.role_id AND term.closed_at IS NULL
+             JOIN generations g ON g.terminal_id = term.id AND g.n = term.generation
+             WHERE a.ended_at IS NULL AND g.ended_at IS NOT NULL
+               AND json_extract(a.worker_ended, '$.gave_up') = 1",
+            [],
+            |row| Ok(row.get(0)?),
+        )
+    }
+
     /// The tabs that still hold open work after their agent has ended.
     pub(crate) fn ended_with_work(&self) -> Result<Vec<String>, StoreError> {
         read_many(

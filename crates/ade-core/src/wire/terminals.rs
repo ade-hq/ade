@@ -103,7 +103,8 @@ pub struct Waits {
     pub id: String,
     pub reason: WaitReason,
     pub since: Timestamp,
-    /// Why adehq did not restart the role by itself: with `limit_reset` in a terminal only.
+    /// Why adehq did not restart the role by itself: with `limit_reset` in a terminal, and with
+    /// `limit` once an announced time has passed that no reading could prove.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub obstacle: Option<RestartObstacle>,
 }
@@ -171,6 +172,10 @@ pub struct Terminal {
     /// An unsent line may stand in Claude Code's input (control.md 7.1).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unsent_line: bool,
+    /// The announced time of a limit has passed on an account that cannot be asked, and adehq is
+    /// trying to go on: from the start of the one try to its outcome.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub limit_try: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unread_mail: bool,
     /// How many messages `unread_mail` stands for. Absent without unread mail.
@@ -242,6 +247,7 @@ impl Terminal {
             self.waits = None;
             self.return_stop_pending = false;
             self.unsent_line = false;
+            self.limit_try = false;
             self.unread_mail = false;
             self.unread_mail_count = None;
             self.deaf = false;

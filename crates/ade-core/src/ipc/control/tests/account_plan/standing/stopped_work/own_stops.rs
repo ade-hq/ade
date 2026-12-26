@@ -7,6 +7,7 @@ mod after_a_try;
 mod after_reset;
 mod announced_reset;
 mod command;
+mod gave_up;
 mod signed_out;
 
 const CEILING: &str = "adehq stopped it: its account reached the ceiling that the person set.";
@@ -1435,6 +1436,11 @@ async fn an_agent_stopped_at_a_full_account_without_automatic_moves_is_told_once
     let pair = Pair::claude(&core, &mut owner, false).await;
     let worker = Worker::idle(&core, &mut owner, &pair).await;
     nowhere_to_go(&core, &pair, false, None);
+    // The account can charge past its plan, so the full window still stops the agent.
+    under_lock(&core, || {
+        let paid = "UPDATE accounts SET overage = 'possible' WHERE id = ?1";
+        assert_eq!(core.db().execute(paid, [&pair.first.id]).unwrap(), 1);
+    });
     let reset = now() + 60 * MINUTE;
     pair.first.reading(&core, 100, reset);
     check_gates(&core, &pair.project);
@@ -1565,4 +1571,16 @@ async fn a_codex_agent_stopped_right_after_its_turn_is_told_once_and_not_lost() 
     let record = json!({"reason": "gate_stop", "evidence": "adapter_state", "gate": "ceiling"});
     let told = (CEILING, Some(reset));
     told_once_for_good(&mut core, terminal, &work, record, told).await;
+}
+
+/// The same scene on an account that cannot charge: the agent is not stopped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_at_a_full_account_without_automatic_moves_works_on() {
+    let core = looks_often("");
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let worker = Worker::idle(&core, &mut owner, &pair).await;
+    nowhere_to_go(&core, &pair, false, None);
+    pair.first.reading(&core, 100, now() + 60 * MINUTE);
+    works_on(&core, &pair, &worker.terminal, &worker.work).await;
 }
