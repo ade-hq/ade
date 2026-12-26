@@ -1,0 +1,71 @@
+name: ADE-938 PM review and frames
+
+on:
+  push:
+    branches:
+      - DXVSI/probe-ade-938-pm-frames
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus
+      - run: bun install --frozen-lockfile
+      - name: Inventory the product browser cases
+        run: node scripts/check-browser-cases.mjs bbc552b4f69b7b1eeb821f4db5ce0d6794855822 HEAD^
+      - name: Show the reported problems on the preceding product
+        run: |
+          git restore --source=62abf16ca81c47a336d8bcaf20027f831a3dc1d4 -- ui/src
+          bun run build
+          status=0
+          ADE_938_PM_BASE=1 bun run e2e:browser --project=chromium --retries=0 --reporter=list --grep='ADE-938 PM review (account name|permission settings|Overview frames)' ui/e2e/usage.spec.ts ui/e2e/approvals.spec.ts > "$RUNNER_TEMP/pm-red.log" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/pm-red.log"
+          test "$status" -eq 1
+          grep -F '3 failed' "$RUNNER_TEMP/pm-red.log"
+          grep -F 'Error: ordinary account name has its full width' "$RUNNER_TEMP/pm-red.log"
+          grep -F 'Error: inactive permission reason is visible' "$RUNNER_TEMP/pm-red.log"
+          grep -F 'Error: permission timestamp includes the calendar date today' "$RUNNER_TEMP/pm-red.log"
+          grep -F 'Error: account outside the plan uses the project-account wording' "$RUNNER_TEMP/pm-red.log"
+          grep -F 'Error: a single worker uses singular wording' "$RUNNER_TEMP/pm-red.log"
+          grep -F 'Error: idle history note leaves room before the first account' "$RUNNER_TEMP/pm-red.log"
+      - name: Build the repaired product
+        if: always()
+        run: |
+          git restore --source=HEAD -- ui/src
+          bun run build
+      - name: Check WebKit fit, name and permission settings
+        if: always()
+        run: |
+          status=0
+          bun run e2e:browser --project=webkit --retries=0 --reporter=list --grep='ADE-938 PM review (account name|permission settings)|fits when collapsed and grows when expanded|CI keeps its own height' ui/e2e/usage.spec.ts ui/e2e/approvals.spec.ts ui/e2e/shell.spec.ts || status=$?
+          if [ -d artifacts/browser ]; then mv artifacts/browser artifacts/pm-webkit; fi
+          exit "$status"
+      - name: Check Chromium fit and capture the requested Overview and settings frames
+        if: always()
+        run: >-
+          bun run e2e:browser --project=chromium --retries=0 --reporter=list
+          --grep='ADE-938 PM review|keeps all four working accounts above the idle group|an active account with no usage yet|shows the PM.s week and both development windows|fits when collapsed and grows when expanded|CI keeps its own height|overage consents and the project mode'
+          ui/e2e/usage.spec.ts ui/e2e/approvals.spec.ts ui/e2e/shell.spec.ts
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-938-pm-frames
+          path: artifacts/**/ade-938-pm-*.png
+          if-no-files-found: error
+          retention-days: 7

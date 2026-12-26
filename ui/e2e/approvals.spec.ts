@@ -7,7 +7,13 @@
 // shows and Settings says why in one sentence (3.3). Everything is reachable
 // by keyboard with a visible ring.
 import { readFileSync, writeFileSync } from "node:fs";
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
 import type { Session_setting_definition } from "../src/ipc/wire.generated";
 import { expectColumns } from "./support/columns";
 import { shot } from "./support/core-build";
@@ -1952,3 +1958,188 @@ test(
     );
   },
 );
+async function captureScrollSlices(
+  target: Locator,
+  info: TestInfo,
+  prefix: string,
+) {
+  const page = target.page();
+  await page.evaluate(() => document.fonts.ready);
+  await target.evaluate((element) =>
+    element.scrollIntoView({ block: "start", behavior: "instant" }),
+  );
+
+  let offset = 0;
+  for (let part = 0; part < 12; part++) {
+    const step = await target.evaluate(async (element, offset) => {
+      let scroll = element.parentElement;
+      while (
+        scroll &&
+        !/^(auto|scroll)$/.test(getComputedStyle(scroll).overflowY)
+      )
+        scroll = scroll.parentElement;
+
+      const top = () => {
+        const scrollTop = scroll?.getBoundingClientRect().top ?? 0;
+        const stickyBars =
+          window.innerWidth >= 1024
+            ? []
+            : [
+                ...document.querySelectorAll(
+                  ".app-header.topbar, .project-head-main",
+                ),
+              ]
+                .filter((bar) => getComputedStyle(bar).position === "sticky")
+                .map((bar) => bar.getBoundingClientRect().bottom);
+        return Math.ceil(Math.max(0, scrollTop, ...stickyBars));
+      };
+      const scroller = scroll ?? document.scrollingElement;
+      const pos = element.getBoundingClientRect();
+      scroller?.scrollBy({
+        top: Math.ceil(pos.top) + offset - top(),
+        behavior: "instant",
+      });
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => resolve()),
+      );
+
+      const box = element.getBoundingClientRect();
+      const origin = Math.ceil(box.top);
+      const x = Math.ceil(box.left);
+      const y = origin + offset;
+      const bottom = Math.floor(
+        Math.min(
+          box.bottom,
+          innerHeight,
+          scroll?.getBoundingClientRect().bottom ?? innerHeight,
+        ),
+      );
+      return {
+        clip: { x, y, width: Math.floor(box.right) - x, height: bottom - y },
+        visibleTop: top(),
+        done: bottom >= Math.floor(box.bottom),
+      };
+    }, offset);
+    expect(
+      step.clip.y,
+      "the next slice is below the sticky header",
+    ).toBeGreaterThanOrEqual(step.visibleTop - 1);
+    expect(
+      step.clip.height,
+      "the next slice contains card pixels",
+    ).toBeGreaterThan(0);
+    await shot(page, {
+      path: info.outputPath(
+        `${prefix}-slice-${String(part).padStart(2, "0")}.png`,
+      ),
+      clip: step.clip,
+      animations: "disabled",
+    });
+    if (part === 0 || step.done)
+      await shot(page, {
+        path: info.outputPath(
+          `${prefix}-${part === 0 ? "top" : "bottom"}-viewport.png`,
+        ),
+        animations: "disabled",
+      });
+    if (step.done) return;
+    offset += step.clip.height;
+  }
+  throw new Error(`Could not capture all of ${prefix}`);
+}
+
+test("ADE-938 PM review permission settings", async ({ context }, info) => {
+  test.setTimeout(180_000);
+  const viewports = [
+    { width: 390, height: 844 },
+    { width: 800, height: 600 },
+    { width: 1024, height: 768 },
+    { width: 1200, height: 800 },
+    { width: 1440, height: 900 },
+  ];
+  for (const locale of ["ru", "en"] as const) {
+    const ru = locale === "ru";
+    for (const viewport of viewports) {
+      if (process.env.ADE_938_PM_BASE && (!ru || viewport.width !== 1200))
+        continue;
+      const page = await context.newPage();
+      try {
+        await page.setViewportSize(viewport);
+        await page.clock.setFixedTime(new Date("2026-12-27T14:08:00.000Z"));
+        await page.addInitScript((value) => {
+          localStorage.setItem("ade.ui.language.v1", value);
+        }, locale);
+        const today = "2026-12-27T13:08:00.000Z";
+        await addControlCore(page, {
+          available: true,
+          approvals: [],
+          sessions: [],
+          consents: [
+            ...consents,
+            {
+              account_id: mainAccount,
+              overage: "unknown",
+              in_force: true,
+              consented_at: today,
+            },
+          ],
+        });
+        await page.goto(`/?project=${teamId}&tab=settings`);
+        const settings = page.getByRole("group", {
+          name: ru
+            ? "Платная работа после лимита"
+            : "Paid work after the limit",
+        });
+        await expect(settings.locator(".control-item")).toHaveCount(3);
+        const reason = ru
+          ? "Условия аккаунта изменились после разрешения."
+          : "The account terms changed after you gave permission.";
+        const visibleReason = settings.getByText(reason, { exact: true });
+        await expect
+          .soft(visibleReason, "inactive permission reason is visible")
+          .toBeVisible({ timeout: 1_500 });
+        await expect
+          .soft(
+            settings.locator(".ov-badge"),
+            "inactive reason is not duplicated in the badge tooltip",
+          )
+          .not.toHaveAttribute("title", reason);
+        await expect
+          .soft(
+            settings.getByText(ru ? /^Не действует:/ : /^Not in force:/),
+            "no second hidden copy for assistive technology",
+          )
+          .toHaveCount(0, { timeout: 1_500 });
+        const unknown = settings.locator(`[data-consent="${mainAccount}"]`);
+        await expect
+          .soft(
+            unknown,
+            "unknown payment sentence has a full stop before the link",
+          )
+          .toContainText(
+            ru
+              ? /adehq не знает, включена ли оплата\. Настройки аккаунта/
+              : /adehq does not know whether extra charges are enabled\. Account settings/,
+            { timeout: 1_500 },
+          );
+        await expect
+          .soft(
+            unknown,
+            "permission timestamp includes the calendar date today",
+          )
+          .toContainText(
+            ru ? /Разрешено с 27 дек\., 13:08/ : /Allowed since Dec 27, 13:08/,
+            { timeout: 1_500 },
+          );
+        if (!process.env.ADE_938_PM_BASE)
+          await captureScrollSlices(
+            settings,
+            info,
+            `ade-938-pm-${locale}-${viewport.width}x${viewport.height}-settings`,
+          );
+      } finally {
+        await page.close();
+      }
+    }
+  }
+});

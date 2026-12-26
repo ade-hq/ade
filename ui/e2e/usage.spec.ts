@@ -4796,3 +4796,460 @@ test.describe("ADE-938 review plan and limits timing", () => {
     },
   );
 });
+async function captureScrollSlices(
+  target: Locator,
+  info: TestInfo,
+  prefix: string,
+) {
+  const page = target.page();
+  await page.evaluate(() => document.fonts.ready);
+  await target.evaluate((element) =>
+    element.scrollIntoView({ block: "start", behavior: "instant" }),
+  );
+
+  let offset = 0;
+  for (let part = 0; part < 12; part++) {
+    const step = await target.evaluate(async (element, offset) => {
+      let scroll = element.parentElement;
+      while (
+        scroll &&
+        !/^(auto|scroll)$/.test(getComputedStyle(scroll).overflowY)
+      )
+        scroll = scroll.parentElement;
+
+      const top = () => {
+        const scrollTop = scroll?.getBoundingClientRect().top ?? 0;
+        const stickyBars =
+          window.innerWidth >= 1024
+            ? []
+            : [
+                ...document.querySelectorAll(
+                  ".app-header.topbar, .project-head-main",
+                ),
+              ]
+                .filter((bar) => getComputedStyle(bar).position === "sticky")
+                .map((bar) => bar.getBoundingClientRect().bottom);
+        return Math.ceil(Math.max(0, scrollTop, ...stickyBars));
+      };
+      const scroller = scroll ?? document.scrollingElement;
+      const pos = element.getBoundingClientRect();
+      scroller?.scrollBy({
+        top: Math.ceil(pos.top) + offset - top(),
+        behavior: "instant",
+      });
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => resolve()),
+      );
+
+      const box = element.getBoundingClientRect();
+      const origin = Math.ceil(box.top);
+      const x = Math.ceil(box.left);
+      const y = origin + offset;
+      const bottom = Math.floor(
+        Math.min(
+          box.bottom,
+          innerHeight,
+          scroll?.getBoundingClientRect().bottom ?? innerHeight,
+        ),
+      );
+      return {
+        clip: { x, y, width: Math.floor(box.right) - x, height: bottom - y },
+        visibleTop: top(),
+        done: bottom >= Math.floor(box.bottom),
+      };
+    }, offset);
+    expect(
+      step.clip.y,
+      "the next slice is below the sticky header",
+    ).toBeGreaterThanOrEqual(step.visibleTop - 1);
+    expect(
+      step.clip.height,
+      "the next slice contains card pixels",
+    ).toBeGreaterThan(0);
+    await shot(page, {
+      path: info.outputPath(
+        `${prefix}-slice-${String(part).padStart(2, "0")}.png`,
+      ),
+      clip: step.clip,
+      animations: "disabled",
+    });
+    await shot(page, {
+      path: info.outputPath(`${prefix}-viewport-${part}-viewport.png`),
+      animations: "disabled",
+    });
+    if (step.done) return;
+    offset += step.clip.height;
+  }
+  throw new Error(`Could not capture all of ${prefix}`);
+}
+
+function managedOverviewFixture() {
+  const fixture = overviewFixture();
+  const [terminal] = fixture.terminals ?? [];
+  const [role] = fixture.roles ?? [];
+  const [initial] = fixture.limits.accounts;
+  if (!terminal?.agent || !role || !initial)
+    throw new Error("Missing team fixture");
+  const candidates = [1, 2, 3, 4, 5].map(
+    (index) =>
+      ({
+        ...initial,
+        account_id: `01a254bc-f780-7004-8004-13300000090${String(index)}`,
+        label: `Account ${String(index)}`,
+        place: index === 4 ? "bound" : "allowed",
+        projects: [
+          {
+            project_id: projectId,
+            name: fixture.project.name,
+            relations:
+              index === 4
+                ? ["bound" as const]
+                : index === 5
+                  ? ["allowed" as const]
+                  : ["allowed" as const, "bound" as const],
+          },
+        ],
+      }) satisfies typeof initial,
+  );
+  const working = candidates.slice(0, 4);
+  const roles = working.map((account, index) => ({
+    ...role,
+    id: `01a254bc-f780-7003-8003-13300000090${String(index)}`,
+    title: `Agent ${account.label.slice(-1)}`,
+    key: `agent-${String(index)}`,
+    terminal_id: `01a254bc-f780-7002-8002-13300000090${String(index)}`,
+    state: "running" as const,
+  }));
+  const terminals = roles.map((role, index) => ({
+    ...terminal,
+    id: role.terminal_id,
+    state: "running" as const,
+    title: role.title,
+    title_user: role.title,
+    agent: {
+      ...terminal.agent!,
+      role_id: role.id,
+      state: "running" as const,
+    },
+    accounts: [
+      {
+        client: role.client,
+        account_id: working[index]!.account_id,
+        resolved_by: "role" as const,
+      },
+    ],
+  }));
+  const setup: Omit<Setup, keyof FixtureBuild> = {
+    ...fixture,
+    roles,
+    terminals,
+    accounts: candidates.map((row) =>
+      account(row.account_id, row.client, row.label),
+    ),
+    limits: { ...fixture.limits, accounts: candidates },
+    features: [...fixture.features, "account_plan"],
+    accountPlan: {
+      revision: 1,
+      mode: "managed",
+      plan: {
+        auto_move: false,
+        allowed: candidates.slice(0, 3).map(({ account_id, client }) => ({
+          account_id,
+          client,
+          spend_cap: null,
+          limit_share_percent: null,
+          five_hour_share_percent: null,
+        })),
+        overflow: [
+          {
+            account_id: candidates[4]!.account_id,
+            client: candidates[4]!.client,
+            maximum: null,
+          },
+        ],
+      },
+      roles: [],
+      limits: [],
+    },
+  };
+  return { setup };
+}
+
+const pmSizes = [
+  { width: 390, height: 844 },
+  { width: 800, height: 600 },
+  { width: 1024, height: 768 },
+  { width: 1200, height: 800 },
+  { width: 1440, height: 900 },
+];
+
+function setupPmLimits(mode: "failed" | "eight" | "details" | "managed") {
+  const { setup } = managedOverviewFixture();
+  const [target] = setup.limits.accounts;
+  if (!target || target.reading.state !== "fresh")
+    throw new Error("Missing quota reading");
+  if (mode !== "managed") {
+    setup.features = setup.features.filter(
+      (feature) => feature !== "account_plan",
+    );
+    delete setup.accountPlan;
+    for (const row of setup.limits.accounts) {
+      const bound =
+        mode !== "eight" &&
+        row.projects.some(({ relations }) => relations.includes("bound"));
+      row.place = bound ? "bound" : "other";
+      row.projects = bound
+        ? [
+            {
+              project_id: projectId,
+              name: setup.project.name,
+              relations: ["bound"],
+            },
+          ]
+        : [];
+    }
+    target.is_default = true;
+  }
+  if (mode === "eight") {
+    setup.roles = [];
+    setup.terminals = [];
+    for (let index = 6; index <= 8; index++) {
+      const id = `01a254bc-f780-7004-8004-13300000300${index}`;
+      const label = `Account ${index}`;
+      setup.limits.accounts.push({
+        ...target,
+        account_id: id,
+        label,
+        is_default: false,
+      });
+      setup.accounts.push(account(id, target.client, label));
+    }
+    setup.limits.accounts[5]!.sign_in = "signed_out";
+  }
+
+  const used = [96, 86, 63, 43, 22, 80, 72, 57];
+  setup.limits.accounts.forEach((row, index) => {
+    if (row.reading.state === "fresh")
+      row.reading = {
+        ...row.reading,
+        windows: [overviewWindow("week", used[index]!)],
+      };
+  });
+  if (mode === "failed" || mode === "details") {
+    if (target.reading.state !== "fresh")
+      throw new Error("Missing account reading");
+    target.reading = { ...target.reading, state: "stale" };
+    setup.refuseLimitRead = target.account_id;
+  }
+  if (mode === "details") {
+    const [agent] = setup.roles ?? [];
+    const [terminal] = setup.terminals ?? [];
+    if (!agent || !terminal?.agent || !("windows" in target.reading))
+      throw new Error("Missing multi-agent fixture");
+    target.label = "dev-limits-team-01@example.com";
+    setup.accounts[0]!.label = target.label;
+    target.reading = {
+      ...target.reading,
+      windows: [overviewWindow("five_hour", 83), ...target.reading.windows],
+    };
+    setup.roles = Array.from({ length: 6 }, (_, index) => ({
+      ...agent,
+      id: `01a254bc-f780-7003-8003-13300000300${index + 1}`,
+      title: `Agent ${index + 1}`,
+      key: `agent-${index + 1}`,
+      terminal_id: `01a254bc-f780-7002-8002-13300000300${index + 1}`,
+    }));
+    setup.terminals = setup.roles.map((role) => ({
+      ...terminal,
+      id: role.terminal_id!,
+      title: role.title,
+      title_user: role.title,
+      agent: { ...terminal.agent!, role_id: role.id },
+    }));
+    for (const row of setup.limits.accounts.slice(1)) {
+      row.place = "other";
+      row.projects = [];
+    }
+  }
+  return setup;
+}
+
+async function reviewPmLimits(
+  page: Page,
+  info: TestInfo,
+  locale: "ru" | "en",
+  viewport: (typeof pmSizes)[number],
+  mode: Parameters<typeof setupPmLimits>[0],
+) {
+  await page.setViewportSize(viewport);
+  await page.addInitScript((value) => {
+    localStorage.setItem("ade.ui.language.v1", value);
+  }, locale);
+  const setup = setupPmLimits(mode);
+  await addCoreBridge(page, coreBridge, setup);
+  await page.goto(`/?project=${projectId}`);
+  const ru = locale === "ru";
+  const card = page.getByRole("region", {
+    name: ru ? "Лимиты проекта" : "Project limits",
+  });
+  const rows = card.locator("[data-account]:visible");
+  const first = rows.first();
+  const prefix = `ade-938-pm-${locale}-${viewport.width}x${viewport.height}-${mode}`;
+  if (mode === "failed" || mode === "details") {
+    const name = first.locator(".ov-limit-name");
+    await expect(name).toBeVisible();
+    await expect(first).toContainText(
+      ru
+        ? "Не удалось прочитать лимиты этого аккаунта."
+        : "Could not read this account's limits.",
+    );
+    await expect(first.locator(".usage-chip")).toBeVisible();
+    await expect(first.locator(".ov-limit-default")).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    const measured = await name.evaluate((element) => {
+      const row = element.closest(".ov-limit-who")!;
+      const text = element.getBoundingClientRect();
+      const badge = row.querySelector(".usage-chip")!.getBoundingClientRect();
+      const mark = row
+        .querySelector(".ov-limit-default")!
+        .getBoundingClientRect();
+      return {
+        full: element.scrollWidth,
+        visible: element.clientWidth,
+        room: row.getBoundingClientRect().right - text.left,
+        badgeBelow: badge.top >= text.bottom,
+        sameMarkLine:
+          Math.abs(badge.top + badge.bottom - (mark.top + mark.bottom)) < 2,
+      };
+    });
+    console.log(
+      "ADE-938 name geometry",
+      locale,
+      viewport.width,
+      mode,
+      measured,
+    );
+    if (mode === "failed") {
+      expect
+        .soft(measured.visible, "ordinary account name has its full width")
+        .toBeGreaterThanOrEqual(measured.full);
+      if (ru && viewport.width === 1200)
+        expect
+          .soft(
+            measured.badgeBelow,
+            "both narrow Russian marks fall below the account name",
+          )
+          .toBe(true);
+    } else {
+      expect(
+        measured.visible,
+        "long name gets the whole available line when needed",
+      ).toBeGreaterThanOrEqual(
+        Math.min(measured.full, Math.floor(measured.room)) - 1,
+      );
+      await expect(first.locator(".ov-limit-window")).toHaveCount(2);
+      await expect(first).toContainText(
+        /Работают: Agent 1.*Agent 2.*Agent 3.*Agent 4.*Agent 5.*Agent 6/,
+      );
+    }
+    expect
+      .soft(measured.sameMarkLine, "the stale and default marks stay together")
+      .toBe(true);
+  }
+  if (mode === "managed") {
+    await expect
+      .soft(
+        rows.last(),
+        "account outside the plan uses the project-account wording",
+      )
+      .toContainText(ru ? "Не из аккаунтов проекта" : "Not a project account", {
+        timeout: 1_500,
+      });
+    await expect
+      .soft(rows.first(), "a single worker uses singular wording")
+      .toContainText(ru ? "Работает: Agent 1" : "Working: Agent 1", {
+        timeout: 1_500,
+      });
+  }
+  if (mode === "eight") {
+    await expect(rows).toHaveCount(3);
+    const gap = await card.locator(".ov-limit-group-note").evaluate((note) => {
+      const row = note.nextElementSibling!;
+      return (
+        row.getBoundingClientRect().top - note.getBoundingClientRect().bottom
+      );
+    });
+    expect
+      .soft(gap, "idle history note leaves room before the first account")
+      .toBeGreaterThanOrEqual(4);
+    if (process.env.ADE_938_PM_BASE) return;
+    await shot(page, {
+      path: info.outputPath(`${prefix}-overview.png`),
+      animations: "disabled",
+    });
+  }
+  if (process.env.ADE_938_PM_BASE) return;
+  await captureScrollSlices(card, info, `${prefix}-folded`);
+  if (mode === "eight") {
+    await card
+      .getByRole("button", { name: ru ? "Показать все (8)" : "Show all (8)" })
+      .click();
+    await expect(rows).toHaveCount(8);
+    await expect(rows.last()).toContainText(
+      ru
+        ? "Аккаунт не вошёл: лимиты появятся после входа"
+        : "Not signed in: limits will appear after sign-in",
+    );
+    await captureScrollSlices(card, info, `${prefix}-unfolded`);
+  }
+}
+
+test("ADE-938 PM review account name and marks", async ({ context }, info) => {
+  test.setTimeout(120_000);
+  for (const locale of ["ru", "en"] as const) {
+    for (const viewport of pmSizes.filter(
+      ({ width }) => width === 1024 || width === 1200,
+    )) {
+      if (
+        process.env.ADE_938_PM_BASE &&
+        (locale !== "ru" || viewport.width !== 1200)
+      )
+        continue;
+      const page = await context.newPage();
+      try {
+        await reviewPmLimits(page, info, locale, viewport, "failed");
+      } finally {
+        await page.close();
+      }
+    }
+  }
+});
+
+test("ADE-938 PM review Overview frames", async ({ context }, info) => {
+  test.setTimeout(180_000);
+  for (const locale of ["ru", "en"] as const) {
+    for (const viewport of pmSizes) {
+      for (const mode of ["eight", "managed", "details"] as const) {
+        if (
+          process.env.ADE_938_PM_BASE &&
+          (locale !== "ru" || viewport.width !== 1200 || mode === "details")
+        )
+          continue;
+        if (mode === "eight" && viewport.width === 1024) continue;
+        if (
+          mode !== "eight" &&
+          viewport.width !== 390 &&
+          viewport.width !== 1200
+        )
+          continue;
+        if (mode === "details" && locale !== "ru") continue;
+        const page = await context.newPage();
+        try {
+          await reviewPmLimits(page, info, locale, viewport, mode);
+        } finally {
+          await page.close();
+        }
+      }
+    }
+  }
+});
