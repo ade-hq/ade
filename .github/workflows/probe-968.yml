@@ -1,7 +1,7 @@
 name: ADE-968 the limit that is over
 on:
   push:
-    branches: [DXVSI/probe-ade-968-mend]
+    branches: [DXVSI/probe-ade-968-mend-2]
 permissions:
   contents: read
 env:
@@ -14,11 +14,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, windows-2025, macos-15]
-        mode: [with, without]
+        runner: [ubuntu-24.04, windows-2025]
+        mode: [with, without, beside]
         include:
           - runner: ubuntu-24.04
             mode: unguarded
+          - runner: ubuntu-24.04
+            mode: anystop
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     defaults:

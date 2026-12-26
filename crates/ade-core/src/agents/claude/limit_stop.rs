@@ -81,9 +81,11 @@ impl LimitStop {
 
 impl Generation {
     /// The limit of the session is over once the model has answered a turn that began after it. The
-    /// prompt alone proves nothing, since it can meet the same limit again. A tool or a request
-    /// counts only after such a prompt: work in the background of the turn that the limit cut can
-    /// still report one. A long report comes as its name alone, which is enough here.
+    /// prompt alone proves nothing, since it can meet the same limit again. Without a prompt nothing
+    /// counts: work in the background of the turn that the limit cut can still report a tool, and
+    /// its `Stop` can come late. A prompt whose report is lost so leaves the limit until the next
+    /// one, which is the lesser harm: the other way an agent at its limit would be brought back.
+    /// A long report comes as its name alone, which is enough here.
     pub(super) fn answered_after_limit(&mut self, report: &ReportArgs, at: i64) {
         use AdapterState::{Running, WaitingApproval};
         let answered = match report.event.as_deref() {
@@ -98,16 +100,13 @@ impl Generation {
                 self.prompted_at_limit = false;
                 false
             }
-            Some("PostToolUse" | "PermissionRequest") => self.prompted_at_limit,
-            Some("Stop") => true,
+            Some("PostToolUse" | "PermissionRequest" | "Stop") => self.prompted_at_limit,
             _ => false,
         };
         if answered {
             self.prompted_at_limit = false;
-            if self.binding.limit.is_some() {
-                self.over_before = self.stands_until(at);
-                self.binding.limit = None;
-            }
+            self.over_before = self.stands_until(at);
+            self.binding.limit = None;
         }
     }
 
