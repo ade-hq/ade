@@ -870,8 +870,28 @@ async fn a_try_that_runs_into_its_limit_gets_no_other_try_by_the_old_time() {
             (adapter(&core, &terminal)?["binding"]["state"] == "ended").then_some(())
         })
         .await;
-        // The recovery has judged the end of the try: until then its wait names no reason.
-        waits_for(&core, "limit").await;
+        // PROBE: the starts over twenty forced looks after the limit, and the episode at each.
+        let mut starts = 0;
+        let all = "SELECT ifnull(group_concat(state || ':' || ifnull(wait_reason, '-') || ':'
+                   || attempts || ':open=' || (closed_at IS NULL)), 'none') FROM recovery_episodes";
+        let admitted_before = admitted(&core).len();
+        for tick in 0..20 {
+            while core.launches.try_recv().is_ok() {
+                starts += 1;
+            }
+            let episodes: String = core.db().query_row(all, [], |row| row.get(0)).unwrap();
+            eprintln!("PROBE tick {tick}: starts {starts} episodes {episodes}");
+            under_lock(&core, || looks_again(&core));
+            two_looks(&core).await;
+        }
+        while core.launches.try_recv().is_ok() {
+            starts += 1;
+        }
+        eprintln!(
+            "PROBE after the limit: starts {starts}, admitted {:?}",
+            admitted(&core).split_off(admitted_before)
+        );
+        assert_eq!(starts, 0);
         under_lock(&core, || looks_again(&core));
         two_looks(&core).await;
         under_lock(&core, || looks_again(&core));
@@ -1281,15 +1301,19 @@ async fn a_key_is_no_way_back_by_the_time() {
             eprintln!("ran: body of the way back, settings {settings}, {method:?}");
             let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
             of_an_organisation(&pair.first, settings);
-            works_again(&core);
+            client_says(&pair.second, "claude.ai");
+            ends_at_its_start_as_told(&core);
             signs_in(&core, &pair.first, method).await;
+            works_after_the_failed_tries(&core).await;
             eprintln!(
                 "ran: the left account is {}, the second {}",
                 pair.first.id, pair.second.id
             );
             tells(&core, "before");
+            let before = admitted(&core).len();
             let since = now();
-            past_reset(&core, reset, || {}).await;
+            let came = past_reset(&core, reset, || {}).await;
+            eprintln!("ran: the reset came at {came}");
             if method == Some("claude.ai") {
                 assert_resume(&last_launch(&core), &pair.first, &worker.launch);
                 shows(
@@ -1300,6 +1324,7 @@ async fn a_key_is_no_way_back_by_the_time() {
                 )
                 .await;
                 tells(&core, "after");
+                all_rest_on_the_time(&core, before);
                 continue;
             }
             let launch = last_launch(&core);
@@ -1313,6 +1338,7 @@ async fn a_key_is_no_way_back_by_the_time() {
             }
             two_looks(&core).await;
             tells(&core, "after");
+            all_rest_on_the_time(&core, before);
             assert!(core.launches.try_recv().is_err(), "{method:?}");
         }
     }
@@ -1393,11 +1419,46 @@ async fn a_new_core_waits_for_the_answer_of_a_silent_client() {
     }
 }
 
+/// The client works again only after the failed tries. A change that a scene makes to an account can
+/// wake the recovery for one more try where the agent is, before the announced time: that one runs
+/// while the client still fails, and is over before the client works.
+async fn works_after_the_failed_tries(core: &Core) {
+    tries_are_over(core).await;
+    works_again(core);
+}
+
+/// The recovery has looked, and no try of it runs.
+async fn tries_are_over(core: &Core) {
+    two_looks(core).await;
+    let running = "recovery_episodes WHERE state IN ('starting', 'verifying', 'watching')";
+    wait("the end of the tries", || {
+        (counted_rows(core, running) == 0).then_some(())
+    })
+    .await;
+    two_looks(core).await;
+}
+
+/// The starts that a recovery has admitted on the accounts of this core: the account, when, whether
+/// its announced reset let the start go on, and whether Claude Code was asked for it first.
+fn admitted(core: &Core) -> Vec<(String, i64, bool, bool)> {
+    let all = crate::supervisor::duty::ADMITTED.lock().unwrap().clone();
+    let ours = |account: &str| counted_rows(core, &format!("accounts WHERE id = '{account}'")) == 1;
+    all.into_iter().filter(|one| ours(&one.0)).collect()
+}
+
+/// The starts admitted since there were `before` of them all rest on the announced time: each went
+/// on by the reset of its own account, or asked Claude Code first as a try by the time does.
+#[track_caller]
+fn all_rest_on_the_time(core: &Core, before: usize) {
+    let made = admitted(core).split_off(before);
+    assert!(made.iter().all(|one| one.2 || one.3), "{made:?}");
+}
+
 /// The tries on the second account are spent, and the first is never asked in this way.
 async fn ready_for_the_way_back(way: Unasked) -> (Core, Pair, Worker, i64) {
     let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
     never_asked_by(&core, &pair.first, way);
-    works_again(&core);
+    works_after_the_failed_tries(&core).await;
     assert_eq!(stored_reset(&core, &pair.first), Some(timestamp(reset)));
     (core, pair, worker, reset)
 }
@@ -1411,7 +1472,9 @@ async fn a_key_signed_in_outside_adehq_is_no_way_back() {
         let (core, pair, worker, reset) = ready_for_the_way_back(way).await;
         client_says(&pair.first, "api_key");
         client_says(&pair.second, "claude.ai");
-        past_reset(&core, reset, || {}).await;
+        let before = admitted(&core).len();
+        let came = past_reset(&core, reset, || {}).await;
+        eprintln!("ran: the reset came at {came}");
         let launch = last_launch(&core);
         let home = launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR"));
         let (first, second) = (questions(&pair.first), questions(&pair.second));
@@ -1419,6 +1482,7 @@ async fn a_key_signed_in_outside_adehq_is_no_way_back() {
             "ran: signed in outside, {way:?}: a start on {home:?}, asked {first} and {second}"
         );
         tells(&core, "after");
+        all_rest_on_the_time(&core, before);
         assert_resume(&launch, &pair.second, &worker.launch);
         assert_eq!(first, 1, "{way:?}");
     }
@@ -1480,6 +1544,7 @@ async fn a_silent_left_account_is_passed_over_and_keeps_its_try() {
         never_asked_by(&core, &pair.first, way);
         client_says(&pair.first, "silent");
         client_says(&pair.second, "claude.ai");
+        tries_are_over(&core).await;
         let starts = ends_at_its_start_as_told(&core);
         assert_eq!(stored_reset(&core, &pair.first), Some(timestamp(reset)));
         let since = now();
@@ -1547,16 +1612,22 @@ async fn a_silent_left_account_with_no_other_to_go_to_is_waited_for() {
 async fn a_key_on_both_accounts_known_only_to_the_clients_starts_nothing() {
     for &way in unasked_ways() {
         eprintln!("ran: body of two keys signed in outside, {way:?}");
-        let (core, pair, worker, reset) = ready_for_the_way_back(way).await;
+        let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
+        never_asked_by(&core, &pair.first, way);
         never_asked_by(&core, &pair.second, way);
+        works_after_the_failed_tries(&core).await;
         client_says(&pair.first, "api_key");
         client_says(&pair.second, "api_key");
-        past_reset(&core, reset, || {}).await;
+        let before = admitted(&core).len();
+        let came = past_reset(&core, reset, || {}).await;
+        eprintln!("ran: the reset came at {came}");
         let started = judged(&core, &pair.first).await;
         let (first, second) = (questions(&pair.first), questions(&pair.second));
         eprintln!("ran: two keys, {way:?}: asked {first} and {second}");
         tells(&core, "after");
         shows(&core, &pair, &worker, "two keys").await;
+        let made = admitted(&core).split_off(before);
+        assert!(made.is_empty(), "{way:?}: started on a key: {made:?}");
         assert!(started.is_none(), "{way:?}: started on a key");
         assert_eq!((first, second), (1, 1), "{way:?}");
     }
@@ -1567,7 +1638,8 @@ async fn a_key_on_both_accounts_known_only_to_the_clients_starts_nothing() {
 /// of Claude Code is not put to it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_kept_try_goes_to_a_codex_account_while_a_key_pays_for_the_left_one() {
-    let (core, pair, _, reset) = ready_for_the_way_back(Unasked::Rule).await;
+    let (core, pair, _, reset, _) = tries_spent_on_the_second_account().await;
+    never_asked_by(&core, &pair.first, Unasked::Rule);
     pack_git(&core, true);
     let codex_launches = fake_codex(&core);
     let mut owner = core.owner().await;
@@ -1580,8 +1652,11 @@ async fn the_kept_try_goes_to_a_codex_account_while_a_key_pays_for_the_left_one(
         (&codex, None),
     ];
     plan(&core, &pair.project, &three, &[], true);
+    works_after_the_failed_tries(&core).await;
+    assert_eq!(stored_reset(&core, &pair.first), Some(timestamp(reset)));
     client_says(&pair.first, "api_key");
-    past_reset(&core, reset, || {}).await;
+    let came = past_reset(&core, reset, || {}).await;
+    eprintln!("ran: the reset came at {came}");
     let started = codex_launches.recv_timeout(BOUND);
     tells(&core, "after");
     let elsewhere = core.launches.try_recv().ok().and_then(|launch| {
@@ -1607,10 +1682,15 @@ async fn asked_again_before_the_start(core: &Core, pair: &Pair, worker: &Worker,
     reset_comes(core, reset);
     let refused =
         format!("recovery_history WHERE at >= {since} AND kind = 'waiting' AND reason = 'busy'");
-    wait("the start that is not made", || {
-        (counted_rows(core, &refused) > 0).then_some(())
-    })
-    .await;
+    let until = Instant::now() + BOUND;
+    while counted_rows(core, &refused) == 0 {
+        if Instant::now() >= until {
+            tells(core, "no refusal");
+            let started = core.launches.try_recv().is_ok();
+            panic!("waiting for the start that is not made; a launch: {started}");
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     two_looks(core).await;
     assert!(!aged.lock().unwrap().contains(&pair.first.id));
     shows(core, pair, worker, "an aged answer").await;
@@ -1654,9 +1734,12 @@ async fn the_way_back_control() {
             "ran: the left account is {}, the second {}",
             pair.first.id, pair.second.id
         );
-        past_reset(&core, reset, || {}).await;
+        let before = admitted(&core).len();
+        let came = past_reset(&core, reset, || {}).await;
+        eprintln!("ran: the reset came at {came}");
         let launch = last_launch(&core);
         tells(&core, "control");
+        all_rest_on_the_time(&core, before);
         assert_resume(&launch, &pair.first, &worker.launch);
         two_looks(&core).await;
         let asked = questions(&pair.first);
@@ -1667,6 +1750,9 @@ async fn the_way_back_control() {
 
 /// The recovery's episodes, with the count that the core keeps, and its history with every attempt.
 fn tells(core: &Core, what: &str) {
+    for (account, at, by_time, asked) in admitted(core) {
+        eprintln!("ran: {what} start account={account} at={at} by_time={by_time} asked={asked}");
+    }
     let db = core.db();
     let episodes = "SELECT json_object('id', id, 'opened', opened_at, 'closed', closed_at,
                         'state', state, 'attempts', attempts, 'wait', wait_reason, 'due', due_at,

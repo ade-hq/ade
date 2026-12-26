@@ -146,6 +146,11 @@ pub(in crate::pty::lifecycle) struct Admission {
 /// The refusal of a start whose answer about the sign-in has aged.
 const ANSWER_AGED: &str = "sign_in_aged";
 
+fn answer_aged(cause: &Failure) -> bool {
+    let why = cause.details.get("recovery");
+    why.and_then(serde_json::Value::as_str) == Some(ANSWER_AGED)
+}
+
 struct ExactResume {
     role: AdapterRole,
     row: TerminalRecord,
@@ -532,6 +537,16 @@ impl Admission {
         {
             return Err(refused("account_policy"));
         }
+        #[cfg(test)]
+        duty::ADMITTED
+            .lock()
+            .expect("admitted starts poisoned")
+            .push((
+                self.account_id.clone(),
+                at,
+                self.by_time,
+                self.asked.is_some(),
+            ));
         episode.state = EpisodeState::Starting;
         episode.attempts += 1;
         episode.op_id = Some(self.op_id.clone());
@@ -1324,7 +1339,13 @@ impl Manager {
                 exact.location.cwd.as_path(),
                 (excluded.clone(), Some(asked.clone()), by_time.as_deref()),
             ) {
-                Ok(pick) => Arc::new(pick),
+                Ok(pick) => {
+                    eprintln!(
+                        "PROBE successor pick={} by_time={by_time:?} excluded={excluded:?}",
+                        pick.selected.account_id
+                    );
+                    Arc::new(pick)
+                }
                 Err(cause) if cause.code == ErrorCode::NoAccount => {
                     let mut skipped = Vec::new();
                     managed_plan::move_skips(&cause, &excluded, &Default::default(), &mut skipped);
@@ -1353,6 +1374,22 @@ impl Manager {
                 .map_err(store_failure)?
                 .is_some()
             {
+                let waits = duty::kept_try_waits(
+                    service,
+                    &store.lock().expect("store poisoned"),
+                    episode,
+                    left,
+                );
+                eprintln!(
+                    "PROBE set aside {} client={:?}: the kept try waits {waits:?}, left {} {}, now {}, episode account {:?} until {:?}",
+                    pick.selected.account_id,
+                    pick.selected.tuple.client,
+                    left.account,
+                    left.reset,
+                    now(),
+                    episode.account_id,
+                    episode.wait_due_at
+                );
                 excluded.insert(pick.selected.account_id.clone());
                 continue;
             }
@@ -1362,6 +1399,7 @@ impl Manager {
                 Package::There => {}
                 Package::Fetched => continue,
                 Package::Missing => {
+                    eprintln!("PROBE package missing {}", pick.selected.account_id);
                     excluded.insert(pick.selected.account_id.clone());
                     continue;
                 }
@@ -1541,9 +1579,12 @@ impl Manager {
             if terminal(&db, &exact.row.id)?.generation != exact.row.generation {
                 return Ok(Some(Attempt::Cancel("superseded")));
             }
+            eprintln!(
+                "PROBE launch refused on {}: {:?} {:?}",
+                account.account.id, cause.code, cause.details
+            );
             // The next look asks again, and the account stays in the choice.
-            let why = cause.details.get("recovery");
-            if why.and_then(serde_json::Value::as_str) == Some(ANSWER_AGED) {
+            if answer_aged(&cause) {
                 return Ok(Some(Attempt::busy(&exact.source)));
             }
             unanswered |= codex_rights::unanswered(&cause);
@@ -1586,7 +1627,11 @@ impl Manager {
             // Check the same authority before writing into the successor's history.
             let mut next = current;
             next.generation += 1;
-            admission.admit(service, &db, &next)?;
+            match admission.admit(service, &db, &next) {
+                // Judged where the attempt is made, as a launch that was refused.
+                Err(cause) if answer_aged(&cause) => return Ok(Err(cause)),
+                admitted => admitted?,
+            };
             let target = match pick.recheck(service, &db, None) {
                 Err(cause) if managed_plan::held_since_choice(&cause) => return Ok(Err(cause)),
                 checked => checked?,
