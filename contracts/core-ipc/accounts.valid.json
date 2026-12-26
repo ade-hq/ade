@@ -1726,6 +1726,42 @@
       }
     },
     {
+      "name": "account.move.blocked event for a client that does not say who is signed in",
+      "ref": "events.schema.json#/$defs/account_move_blocked",
+      "message": {
+        "t": "evt",
+        "sub": 1,
+        "ev": 1,
+        "name": "account.move.blocked",
+        "data": {
+          "block": {
+            "block_id": "019c0000-0000-7000-8000-000000000003",
+            "terminal_id": "019c0000-0000-7000-8000-000000000002",
+            "role_id": "019c0000-0000-7000-8000-000000000005",
+            "client": "claude_code",
+            "from_account_id": "019c0000-0000-7000-8000-000000000001",
+            "evidence": {
+              "signal": "slowed",
+              "detail": "The client of the account that could take this agent did not say who is signed in",
+              "reading": null
+            },
+            "skipped": [
+              {
+                "account_id": "019c0000-0000-7000-8000-000000000004",
+                "reason": "reading_unknown",
+                "until": "2026-01-01T00:01:00.000Z",
+                "unanswered": {
+                  "client": "claude_code",
+                  "since": "2026-01-01T00:00:00.000Z"
+                }
+              }
+            ],
+            "created_at": "2026-01-01T00:00:00.000Z"
+          }
+        }
+      }
+    },
+    {
       "name": "account.move.blocked event for an account that is still unread after its reserve",
       "ref": "events.schema.json#/$defs/account_move_blocked",
       "message": {

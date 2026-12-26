@@ -73,7 +73,8 @@ impl Case {
     /// The question before every start that nobody pressed.
     async fn asks_who_pays(&self) -> std::result::Result<(), String> {
         self.asks(|service, row, cwd, billing| {
-            (service.check_payer(row, cwd, billing)).map_err(|cause| cause.details.to_string())
+            (service.check_payer(row, cwd, billing))
+                .map_err(|cause| Value::Object(cause.details).to_string())
         })
         .await
     }
@@ -222,6 +223,44 @@ async fn a_reading_with_room_begins_no_session_after_a_stop_where_a_key_pays_by_
             assert_ne!(next.session, role.launch.session);
         }
     }
+}
+
+/// Event: nobody has used the other account for hours, and its client gives no new numbers either,
+/// so the choice passes over it before anyone asks who is signed in. It is asked again all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_old_reading_beside_a_silent_client_is_asked_for_again() {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        // No question about the limits is put there.
+        return;
+    }
+    let mut case = Case::new(AccountClient::ClaudeCode).await;
+    let role = case.working().await;
+    let both = [(&case.own, None), (&case.other, None)];
+    plan(&case.core, &case.project, &both, &[], true);
+    case.core.service().accounts.proofs.age(MINUTE);
+    (case.other).reading_at(&case.core, 20, now() + HOUR, now() - 3 * HOUR);
+    *case.answer.lock().unwrap() = Some(OLD_NUMBERS);
+    case.own.reading(&case.core, 100, now() + HOUR);
+    check_gates(&case.core, &case.project);
+    let skip = wait("the wait for the client", || {
+        let skipped = "SELECT skipped FROM account_move_blocks
+                       WHERE terminal_id = ?1 AND cleared_at IS NULL";
+        let skipped: String = (case.core.db())
+            .query_row(skipped, [role.terminal()["id"].as_str()], |row| row.get(0))
+            .ok()?;
+        let skipped: Vec<Value> = serde_json::from_str(&skipped).unwrap();
+        (skipped.into_iter()).find(|skip| skip["account_id"] == json!(case.other.id))
+    })
+    .await;
+    println!("the account that is asked again: {skip}");
+    assert_eq!(skip["reason"], "reading_unknown", "{skip}");
+    assert_eq!(skip["unanswered"]["client"], "claude_code", "{skip}");
+    assert!(skip["until"].is_string(), "{skip}");
+    case.nobody_launched();
+
+    *case.answer.lock().unwrap() = Some("claude.ai");
+    let next = case.launched();
+    assert_resume(&next, &case.other, &role.launch);
 }
 
 /// Event: the same in a folder with an organisation's settings, where no question about the limits is

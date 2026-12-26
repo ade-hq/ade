@@ -37,6 +37,7 @@ mod bans;
 pub(super) mod history;
 mod other_model;
 pub(super) mod route;
+pub(super) mod silence;
 mod successor;
 
 pub(super) use bans::Launching;
@@ -763,6 +764,7 @@ pub(super) fn move_skips(
                 account_id: id.into(),
                 reason: MoveSkipReason::AccountHeld,
                 until: held["until"].as_str().map(str::to_owned),
+                unanswered: None,
             });
             continue;
         }
@@ -775,6 +777,7 @@ pub(super) fn move_skips(
                 account_id: id.into(),
                 reason,
                 until,
+                unanswered: None,
             });
             continue;
         }
@@ -785,6 +788,7 @@ pub(super) fn move_skips(
                 account_id: id.into(),
                 reason: MoveSkipReason::ReadingUnknown,
                 until: Some(crate::supervisor::timestamp(next_try())),
+                unanswered: None,
             });
             continue;
         }
@@ -817,6 +821,7 @@ pub(super) fn move_skips(
             account_id: id.into(),
             reason,
             until: None,
+            unanswered: None,
         });
     }
 }
@@ -852,6 +857,7 @@ pub(super) fn held_skip(store: &Store, account: &str) -> Result<Option<AccountMo
         account_id: hold.account_id,
         reason: MoveSkipReason::AccountHeld,
         until: Some(crate::supervisor::timestamp(hold.until)),
+        unanswered: None,
     }))
 }
 
@@ -925,6 +931,7 @@ pub(super) fn wait_for_account(
                 MoveSignal::ModelOverloaded => {
                     "The model that could take this agent has no capacity at its provider"
                 }
+                _ if skipped.iter().any(|skip| skip.unanswered.is_some()) => silence::DETAIL,
                 _ => "The account that could take this agent keeps the rest of its limit",
             };
             AccountMoveEvidence {
@@ -995,7 +1002,10 @@ fn look_again(
         let earliest = next_try();
         for skip in &mut block.skipped {
             let until = skip.until.as_deref().and_then(parse_limit_timestamp);
-            if skip.keeps_reserve() && until.is_some_and(|until| until < earliest) {
+            if skip.keeps_reserve()
+                && skip.unanswered.is_none()
+                && until.is_some_and(|until| until < earliest)
+            {
                 skip.until = Some(crate::supervisor::timestamp(earliest));
             }
         }
@@ -1043,7 +1053,6 @@ pub(crate) fn follow_ends(service: &std::sync::Arc<Service>) {
     if service.pty.check_stopping().is_err() {
         return;
     }
-    service.pty.follow_silence(service, &shared);
     let ended = ended_waits(service, &mut shared.lock().expect("store poisoned"));
     let Ok(ended) = ended else {
         service.trace("account.end_follow_failed");
@@ -1060,7 +1069,7 @@ pub(crate) fn follow_ends(service: &std::sync::Arc<Service>) {
 
 /// The tabs with an end that has come, each with the accounts whose kept reserve ended.
 fn ended_waits(
-    service: &Service,
+    service: &std::sync::Arc<Service>,
     store: &mut Store,
 ) -> Result<Vec<(TerminalRecord, BTreeSet<String>)>> {
     let at = now();
@@ -1088,12 +1097,36 @@ fn ended_waits(
                 MoveSkipReason::ModelOverloaded => at.saturating_add(pick::CAPACITY_BLOCK_MS),
                 _ => i64::MAX,
             };
+            if skip.unanswered.is_some() {
+                continue;
+            }
             if gives_a_try(skip) && until.is_some_and(|until| until <= at || until > latest) {
                 skip.until = None;
                 changed = true;
                 if skip.keeps_reserve() {
                     waited.insert(skip.account_id.clone());
                 }
+            }
+        }
+        match silence::due(store, &mut block, at)? {
+            silence::Due::Nothing => {}
+            silence::Due::Asks(accounts) => {
+                waited.extend(accounts);
+                changed = true;
+            }
+            silence::Due::Stops if changed => {}
+            silence::Due::Stops => {
+                store
+                    .update_move_block_skips(&block)
+                    .map_err(store_failure)?;
+                crate::tasks::ended::account_follows(service, store, &block.terminal_id);
+                let row = super::terminal(store, &block.terminal_id)?;
+                service.pty.publish_updated(service, store, row)?;
+                continue;
+            }
+            silence::Due::Over => {
+                silence::end_block(service, store, block)?;
+                continue;
             }
         }
         if changed {

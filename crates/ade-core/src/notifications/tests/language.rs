@@ -201,6 +201,7 @@ fn a_stop_of_the_core_says_why() {
         no_account: false,
         goes_on: false,
         until: None,
+        unanswered: None,
     };
     let share = [
         "Stopped at the end of its turn: the project reached its 30% limit on Work",
@@ -287,6 +288,7 @@ fn a_stop_that_ended_a_command_says_so_between_its_reason_and_what_follows() {
         no_account: false,
         goes_on: false,
         until: None,
+        unanswered: None,
     };
     let why = Stopped::Gate(LimitGateKind::Ceiling, 90, "Work");
     let words = [
@@ -801,4 +803,37 @@ async fn a_connected_chat_is_greeted_and_told_in_russian() {
     let (stream, sent) = bot_request(&listener, &token, "sendMessage").await;
     assert_eq!(sent["text"], "Project · Role\nЖдёт вашего сообщения");
     bot_reply(stream, &json!({"message_id": 2})).await;
+}
+
+/// Event: the client of the only free account does not say who is signed in, when the agent stops
+/// and for an hour after it.
+#[test]
+fn a_silent_client_is_named_with_the_next_question_and_after_the_last_one() {
+    use chrono::{Local, TimeZone};
+    let now = Local.with_ymd_and_hms(2026, 12, 24, 14, 0, 0).unwrap();
+    let after = AfterStop {
+        no_account: true,
+        goes_on: true,
+        until: Some((now + chrono::Duration::minutes(5)).to_rfc3339()),
+        unanswered: Some(AccountClient::ClaudeCode),
+    };
+    let last = super::super::stopped::not_moved;
+    for (language, asks, stays) in [
+        (
+            Language::English,
+            "Claude Code did not say who is signed in. adehq will ask again at 14:05.",
+            "The agent did not move to another account: Claude Code did not say who is signed in \
+             there. Start the agent yourself.",
+        ),
+        (
+            Language::Russian,
+            "Claude Code не ответил, кто вошёл в аккаунт. adehq спросит ещё раз в 14:05.",
+            "Агент не перешёл на другой аккаунт: Claude Code не ответил, кто в него вошёл. \
+             Запустите агента сами.",
+        ),
+    ] {
+        let text = Stopped::NoSuccessor.text(&after, &now, language);
+        assert!(text.ends_with(asks), "{text}");
+        assert_eq!(last(AccountClient::ClaudeCode, language), stays);
+    }
 }

@@ -56,7 +56,7 @@ impl StopText<'_> {
             .until
             .as_deref()
             .and_then(|until| millis(until).ok())
-            .filter(|until| *until > recorded)
+            .filter(|until| *until > recorded && self.ended.unanswered.is_none())
         {
             text.push_str(&format!(" Until {}.", clock(until, recorded)));
         }
@@ -82,6 +82,7 @@ impl StopText<'_> {
         } else {
             ""
         };
+        let silent = (self.ended.unanswered).map_or("", crate::notifications::client_name);
         match self.ended.reason {
             Reason::TurnEnded => "It ended its turn and did not hand in the task.".into(),
             Reason::Exited if goes_on => "Its process ended. adehq will start it again.".into(),
@@ -99,6 +100,7 @@ impl StopText<'_> {
             // Whoever may go on with it, nobody can promise that it will.
             Reason::AtLimit => "Its usage limit is used up.".into(),
             Reason::LimitReset => format!("Its limit has reset, but it did not go on{gone}."),
+            Reason::NoAccount if !silent.is_empty() => self.silence(silent),
             Reason::NoAccount if self.overloaded && goes_on => {
                 "The provider's model is overloaded. adehq will try again by itself.".into()
             }
@@ -147,6 +149,23 @@ impl StopText<'_> {
                 "The person stopped it. Its usage limit was used up.".into()
             }
             Reason::StoppedByPerson => "The person stopped it.".into(),
+        }
+    }
+
+    /// The client of another account did not say who is signed in there: it is asked again, or the
+    /// person has to start the agent.
+    fn silence(&self, program: &str) -> String {
+        let until = self.ended.until.as_deref();
+        let until = until.and_then(|until| millis(until).ok());
+        match until.filter(|_| self.ended.goes_on == Some(true)) {
+            Some(until) => format!(
+                "{program} did not say who is signed in. adehq will ask again at {}.",
+                clock(until, millis(&self.ended.at).unwrap_or(until)),
+            ),
+            None => format!(
+                "The agent did not move to another account: {program} did not say who is signed in \
+                 there. Start the agent yourself."
+            ),
         }
     }
 }

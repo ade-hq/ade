@@ -269,6 +269,9 @@ const GAVE_UNREAD: &str = "claude-gave-unread-limits";
 const ORGANISATION: &str = "organisation";
 const GAVE_AN_ORGANISATION: &str = "claude-named-an-organisation";
 
+/// The client has no new numbers, only those of two hours ago, and does not say who is signed in.
+const OLD_NUMBERS: &str = "old numbers";
+
 /// A Claude whose sign-in is `answer`.
 fn fake_claude(core: &mut Core, answer: Answer) {
     let (send, launches) = mpsc::channel();
@@ -281,10 +284,17 @@ fn fake_claude(core: &mut Core, answer: Answer) {
             // A client whose limits nobody can read, and which still says who is signed in.
             let unread = told.is_some_and(|told| told.starts_with(UNREAD));
             let told = told.map(|told| told.trim_start_matches(UNREAD));
+            let age = if told == Some(OLD_NUMBERS) {
+                2 * HOUR
+            } else {
+                0
+            };
             match words.as_slice() {
                 ["--version"] => ctx.write_out(b"2.1.341 (Claude Code)\n").unwrap(),
                 ["auth", "status"] => {
-                    let Some(method) = told.filter(|method| *method != "silent") else {
+                    let Some(method) =
+                        told.filter(|method| !["silent", OLD_NUMBERS].contains(method))
+                    else {
                         ctx.exit(2);
                         return;
                     };
@@ -307,7 +317,7 @@ fn fake_claude(core: &mut Core, answer: Answer) {
                     Some(_) if !unread => claude_answers::answer_with(
                         &ctx,
                         claude_answers::Limits {
-                            given: now(),
+                            given: now() - age,
                             five_hour: (20, now() + HOUR),
                             seven_day: None,
                         },

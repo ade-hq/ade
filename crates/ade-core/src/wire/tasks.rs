@@ -254,6 +254,10 @@ pub struct TaskWorkerEnded {
     /// The client's own code of a failed turn, never its message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// `no_account`: this client of another account did not say who is signed in there. With
+    /// `goes_on` it is asked again at `until`; without, the person has to start the agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unanswered: Option<AccountClient>,
 }
 
 wire_enum!(TaskWorkerWarningKind {

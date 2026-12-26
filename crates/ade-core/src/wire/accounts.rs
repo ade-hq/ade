@@ -657,6 +657,17 @@ pub struct AccountMoveSkip {
     /// reading is still to come.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<Timestamp>,
+    /// `reading_unknown`: the account's client did not say who is signed in. With `until` the core
+    /// asks it again then; without, it asks no more, and the person has to start the agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unanswered: Option<UnansweredSignIn>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnansweredSignIn {
+    pub client: AccountClient,
+    /// When the client was silent for the first time.
+    pub since: Timestamp,
 }
 
 impl AccountMoveSkip {
