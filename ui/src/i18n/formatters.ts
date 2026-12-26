@@ -121,6 +121,8 @@ export function createFormatters(locale: string, justNow: string) {
     return daysBefore(new Date(iso), now) === 0;
   }
 
+  const datedMoment = (iso: string) => dayClock.format(new Date(iso));
+
   /** «14:00» today, «12 дек., 14:00» on another day. */
   function moment(iso: string, now: Date = new Date()): string {
     const date = new Date(iso);
@@ -184,6 +186,7 @@ export function createFormatters(locale: string, justNow: string) {
     clock,
     isToday,
     moment,
+    datedMoment,
     wholeDay,
     ago,
     when,

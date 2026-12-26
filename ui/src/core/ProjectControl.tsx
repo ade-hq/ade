@@ -356,18 +356,10 @@ function ConsentItem(props: {
               )}
             </Show>
           </span>
-          {/* ADE-167: a badge; its reason is the title a pointer shows, the
-              line below on a phone, and the text a screen reader reads. */}
           <Show when={!props.consent.in_force}>
-            <span
-              class="ov-badge"
-              data-status="warn"
-              title={text.consents.notInForceWhy}
-              aria-hidden="true"
-            >
+            <span class="ov-badge" data-status="warn">
               {text.consents.notInForceBadge}
             </span>
-            <span class="visually-hidden">{text.consents.notInForce}</span>
           </Show>
         </span>
         <span class="muted">
@@ -376,7 +368,7 @@ function ConsentItem(props: {
               <>
                 {paidWork[value()]}
                 <Show when={value() === "unknown"}>
-                  {" "}
+                  {". "}
                   <a
                     href={href()}
                     onClick={(event) => followInApp(event, href())}
@@ -393,11 +385,8 @@ function ConsentItem(props: {
             props.consent.in_force,
           )}
         </span>
-        {/* A phone has no hover to show the badge's title. */}
         <Show when={!props.consent.in_force}>
-          <span class="muted control-item-why" aria-hidden="true">
-            {text.consents.notInForceWhy}
-          </span>
+          <span class="muted">{text.consents.notInForceWhy}</span>
         </Show>
       </span>
       <button

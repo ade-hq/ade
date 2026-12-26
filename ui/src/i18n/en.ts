@@ -93,6 +93,7 @@ const {
   isToday,
   clock,
   moment,
+  datedMoment,
   wholeDay,
   ago,
   when,
@@ -4933,10 +4934,10 @@ export const en = {
         "If no account is chosen for the role, adehq uses the default account of each program. You can choose another at the start.",
       newAgentDefault: "A new agent uses the default account.",
       defaultAccountMark: "Default",
-      outsidePlan: "Outside the plan",
+      outsidePlan: "Not a project account",
       workingNow: "Working now",
       otherAccounts: "Other accounts",
-      working: (names: string) => `Working: ${names}`,
+      working: (names: string, _count: number) => `Working: ${names}`,
       leftLabel: "left",
       left: (percent: string) => `${percent} left`,
       projectUsed: (percent: string, window: string) =>
@@ -8065,12 +8066,10 @@ export const en = {
         "No permissions. Before a start on an account where such payment is on or unknown to adehq, adehq asks you.",
       since: (at: string, active: boolean) =>
         active
-          ? `Allowed since ${moment(at)}`
-          : `Was allowed from ${moment(at)}`,
+          ? `Allowed since ${datedMoment(at)}`
+          : `Was allowed from ${datedMoment(at)}`,
       notInForceBadge: "Not in force",
       notInForceWhy: "The account terms changed after you gave permission.",
-      notInForce:
-        "Not in force: the account terms changed after you gave permission.",
       removedAccount: "Account removed",
       revoke: "Disallow",
       revokeLabel: (account: string) =>

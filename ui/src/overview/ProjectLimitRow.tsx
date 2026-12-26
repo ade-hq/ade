@@ -117,21 +117,29 @@ export function ProjectLimitRow(props: {
     >
       <div class="ov-limit-who">
         {props.before}
-        <ClientMark client={props.account.client} />
-        <span class="ov-limit-name" translate="no" title={props.account.label}>
-          {props.account.label}
-        </span>
-        <Show when={windows().length > 0 && reading()}>
-          {(current) => <StaleChip reading={current()} />}
-        </Show>
-        <Show when={props.defaultAccount}>
-          <span class="muted ov-limit-default">{text.defaultAccountMark}</span>
-        </Show>
-        <Show when={props.outsidePlan}>
-          <span class="ov-limit-text ov-limit-outside muted">
-            {text.outsidePlan}
+        <span class="ov-limit-identity">
+          <ClientMark client={props.account.client} />
+          <span
+            class="ov-limit-name"
+            translate="no"
+            title={props.account.label}
+          >
+            {props.account.label}
           </span>
-        </Show>
+        </span>
+        <span class="ov-limit-marks">
+          <Show when={windows().length > 0 && reading()}>
+            {(current) => <StaleChip reading={current()} />}
+          </Show>
+          <Show when={props.defaultAccount}>
+            <span class="muted ov-limit-default">
+              {text.defaultAccountMark}
+            </span>
+          </Show>
+          <Show when={props.outsidePlan}>
+            <span class="ov-limit-text muted">{text.outsidePlan}</span>
+          </Show>
+        </span>
         {props.after}
       </div>
       <Show
@@ -156,7 +164,7 @@ export function ProjectLimitRow(props: {
       </Show>
       <Show when={working().length > 0}>
         <span class="ov-limit-text">
-          {text.working(strings.usage.list(working()))}
+          {text.working(strings.usage.list(working()), working().length)}
         </span>
       </Show>
       {props.children}

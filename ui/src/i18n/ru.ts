@@ -93,6 +93,7 @@ const {
   pluralRules,
   clock,
   moment,
+  datedMoment,
   wholeDay,
   ago,
   when,
@@ -4975,10 +4976,11 @@ export const ru: typeof en = {
         "Если для роли аккаунт не выбран, adehq берёт аккаунт по умолчанию для каждой программы. При запуске можно выбрать другой.",
       newAgentDefault: "Новый агент берёт аккаунт по умолчанию.",
       defaultAccountMark: "По умолчанию",
-      outsidePlan: "Вне плана",
+      outsidePlan: "Не из аккаунтов проекта",
       workingNow: "Работают сейчас",
       otherAccounts: "Другие аккаунты",
-      working: (names: string) => `Работают: ${names}`,
+      working: (names: string, count: number) =>
+        `${count === 1 ? "Работает" : "Работают"}: ${names}`,
       leftLabel: "осталось",
       left: (percent: string) => `осталось ${percent}`,
       projectUsed: (percent: string, window: string) =>
@@ -8106,10 +8108,11 @@ export const ru: typeof en = {
       empty:
         "Разрешений нет. Перед запуском на аккаунте, где такая оплата включена или adehq этого не знает, adehq спросит вас.",
       since: (at: string, active: boolean) =>
-        active ? `Разрешено с ${moment(at)}` : `Было разрешено с ${moment(at)}`,
+        active
+          ? `Разрешено с ${datedMoment(at)}`
+          : `Было разрешено с ${datedMoment(at)}`,
       notInForceBadge: "Не действует",
       notInForceWhy: "Условия аккаунта изменились после разрешения.",
-      notInForce: "Не действует: условия аккаунта изменились после разрешения.",
       removedAccount: "Аккаунт удалён",
       revoke: "Запретить",
       revokeLabel: (account: string) =>

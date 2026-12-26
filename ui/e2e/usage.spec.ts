@@ -4120,8 +4120,8 @@ test(
     const rows = card.locator("[data-account]:visible");
     const names = rows.locator(".ov-limit-name");
     await expect.soft(names).toHaveText(working.map(({ label }) => label));
-    await expect.soft(rows.last()).toContainText("Вне плана");
-    await expect.soft(rows.last()).toContainText("Работают: Agent 4");
+    await expect.soft(rows.last()).toContainText("Не из аккаунтов проекта");
+    await expect.soft(rows.last()).toContainText("Работает: Agent 4");
     await expect
       .soft(card.getByText("Работают сейчас", { exact: true }))
       .toBeVisible();
@@ -4488,7 +4488,7 @@ for (const locale of ["ru", "en"] as const) {
         card.locator(`[data-account="${idle.account_id}"]`),
       ).toContainText(noUsage);
       const working = card.locator(`[data-account="${active.account_id}"]`);
-      await expect(working).toContainText(ru ? "Работают: PM" : "Working: PM");
+      await expect(working).toContainText(ru ? "Работает: PM" : "Working: PM");
       await expect(
         working,
         "the live account only says the agent is working",
