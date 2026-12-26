@@ -70,6 +70,8 @@ type Setup = FixtureBuild & {
   usage: Result<"usage.limits">;
   read: Read;
   oldLimit: number | null;
+  /** The accounts that a project without a plan had listed. */
+  oldList: Common_Account[];
   /** Agents whose account a person named. */
   byPerson: string[];
   /** The first save is done, and its answer never comes: the connection ends. */
@@ -189,7 +191,11 @@ function bridge(setup: Setup) {
         return result({
           settings: {
             project_id: setup.project.id,
-            allowed: [],
+            allowed: setup.oldList.map(({ id, client }) => ({
+              account_id: id,
+              client,
+              spend_cap: null,
+            })),
             auto_move: false,
             ...(setup.oldLimit === null
               ? {}
@@ -359,6 +365,7 @@ interface Scene {
   plan?: Plan;
   accounts?: Common_Account[];
   oldLimit?: number;
+  oldList?: Common_Account[];
   /** The accounts of the two agents that work now. */
   working?: [Common_Account, Common_Account];
   byPerson?: boolean;
@@ -466,6 +473,7 @@ async function open(page: Page, scene: Scene): Promise<Locator> {
       limits: [],
     },
     oldLimit: scene.oldLimit ?? null,
+    oldList: scene.oldList ?? [],
     byPerson: scene.byPerson ? team.map(({ id }) => id) : [],
     loseReply: scene.loseReply ?? false,
     features: [
@@ -529,6 +537,40 @@ test("@chromium a project without a choice shows the new block alone, and its ol
       project_id: teamProject.id,
       revision: 0,
       plan: list([row(work, 40), row(studio, 40), row(home, 40)]),
+    },
+  ]);
+});
+
+test("@chromium the accounts and the order of the old list stand in the new block and go into the choice", async ({
+  page,
+}) => {
+  const block = await open(page, {
+    oldList: [night, key, work],
+    oldLimit: 40,
+  });
+  await expect(page.locator(".project-accounts")).toHaveCount(0);
+  await expect(block).toContainText(
+    words.nowListed([night.label, key.label, work.label], false),
+  );
+  const ids = () =>
+    block
+      .locator("li[data-account]")
+      .evaluateAll((rows) =>
+        rows.map((row) => (row as HTMLElement).dataset.account),
+      );
+  expect((await ids()).slice(0, 2)).toEqual([night.id, work.id]);
+  await block.getByRole("button", { name: words.toChosen }).click();
+  // The other agent works on an account that the list did not name.
+  const chosen = [night, key, work, studio];
+  await expect(block.getByRole("checkbox", { checked: true })).toHaveCount(4);
+  expect((await ids()).slice(0, 4)).toEqual(chosen.map(({ id }) => id));
+  await save(block).click();
+  await expect(block.getByText(words.saved, { exact: true })).toBeVisible();
+  expect(await saves(page)).toEqual([
+    {
+      project_id: teamProject.id,
+      revision: 0,
+      plan: list([row(night, 40), row(key), row(work, 40), row(studio, 40)]),
     },
   ]);
 });

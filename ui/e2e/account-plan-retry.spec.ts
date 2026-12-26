@@ -740,7 +740,11 @@ test("@chromium @nightly-webkit ADE-945 removed entries leave the project withou
   await expect(plan.getByText(noAccount)).toBeVisible();
   await expect(
     plan.getByRole("checkbox", { checked: true }),
-    "a removed account is no row, and no other one takes its tick",
+    "no other account takes the tick of a removed one",
+  ).toHaveCount(0);
+  await expect(
+    plan.locator(`li[data-account="${accounts[0]!.id}"]`),
+    "a removed account is no row",
   ).toHaveCount(0);
 });
 

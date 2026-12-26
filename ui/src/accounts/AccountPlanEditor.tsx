@@ -152,8 +152,16 @@ export function AccountPlanEditor(props: {
   const accounts = () => props.actions.list();
   const accountById = (id: string) => accounts().find((row) => row.id === id);
   const legacy = () => saved()?.mode === "legacy";
+  /** The accounts that the project had chosen before there was this choice, in their order. */
+  const oldList = createMemo(
+    () =>
+      (legacy() ? (old()?.allowed ?? []) : [])
+        .map((row) => row.account_id)
+        .filter((id) => accountById(id)),
+    { equals: sameStamp },
+  );
   const base = createMemo(() => {
-    const choice = choiceOf(saved()?.plan ?? null, accounts());
+    const choice = choiceOf(saved()?.plan ?? null, accounts(), oldList());
     // A core that does not know «all» has only the list.
     return choice.all && !props.actions.planAllAvailable()
       ? { ...choice, all: false }
@@ -460,12 +468,22 @@ export function AccountPlanEditor(props: {
     action.clear();
   }
   const setMode = (to: boolean) => {
-    const first = new Set([
-      ...(legacy() ? (old()?.allowed ?? []).map((row) => row.account_id) : []),
-      ...working().keys(),
-    ]);
+    const listed = oldList();
+    const first = [
+      ...listed,
+      ...accounts()
+        .map(({ id }) => id)
+        .filter((id) => working().has(id) && !listed.includes(id)),
+    ];
     setLimitOpen(undefined);
-    edit((held) => withAll(held, to, accounts(), first, limitFor));
+    edit((held) =>
+      withAll(held, to, accounts(), first, (id) => ({
+        week: limitFor(id),
+        spendCap:
+          old()?.allowed.find((row) => row.account_id === id)?.spend_cap ??
+          null,
+      })),
+    );
   };
   /** The button that was pressed is gone, so the focus goes to what it opened. */
   const start = (to: boolean) => {
@@ -533,6 +551,7 @@ export function AccountPlanEditor(props: {
     const state = accountById(id)?.sign_in.state;
     return (
       working().has(id) ||
+      (now() && oldList().includes(id)) ||
       !!heldUntil(id) ||
       state === "signed_out" ||
       state === "expired"
@@ -708,7 +727,14 @@ export function AccountPlanEditor(props: {
               when={!now()}
               fallback={
                 <div class="account-choice-now">
-                  <p>{words.now}</p>
+                  <p>
+                    {oldList().length > 0
+                      ? words.nowListed(
+                          oldList().map((id) => accountById(id)!.label),
+                          old()?.auto_move ?? false,
+                        )
+                      : words.now}
+                  </p>
                   <Show when={oldLimit() !== null}>
                     <p>{words.nowLimit(oldLimit()!)}</p>
                   </Show>

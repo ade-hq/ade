@@ -6226,6 +6226,8 @@ export const en = {
       nowhere:
         "There is nowhere to continue yet: no other account has been checked. When the limit runs out, the agent stops and waits for the reset.",
       now: "Now an agent starts on the account it used last time, and a new one on the default account of its program. When the limit runs out, the agent waits for the reset.",
+      nowListed: (accounts: readonly string[], moves: boolean) =>
+        `The project has ${namedAccounts(accounts)} chosen, in this order. An agent starts on the account it used last time, and a new one on the first of them for its program. When the limit runs out, the agent ${moves ? "moves to another of them" : "waits for the reset"}.`,
       nowLimit: (percent: number) =>
         `Now the project uses at most ${percentOf(percent)} of every account.`,
       toAll: "Switch to all subscriptions",
