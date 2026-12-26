@@ -3165,6 +3165,20 @@ button.quiet.row-fold-toggle:not(:disabled):hover {
   > .agent-row-model
   > .client-name {
   display: inline;
+  vertical-align: baseline;
+}
+
+.roster-table[data-live]
+  .roster-branch
+  .agent-row-more
+  > .agent-row-model
+  .client-mark {
+  margin-inline-end: var(--space-1);
+  vertical-align: calc(0.35em - var(--client-mark-size, 1.25rem) / 2);
+}
+
+.roster-table[data-live] .roster-branch .agent-row-more > .agent-row-task {
+  flex: 0 1 auto;
 }
 
 .roster-table[data-live] .roster-branch .agent-row[data-under][data-gone] {

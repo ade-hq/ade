@@ -962,6 +962,9 @@ export function CoreRoster(props: {
   const [list, setList] = createSignal<HTMLUListElement>();
   /** Opens the branch and goes to who waits there; the next press, to the next. */
   let visited: string | undefined;
+  const [goal, setGoal] = createSignal<
+    { head: string; terminal: string } | undefined
+  >();
   const goToAttention = (roleId: string) => {
     const waits = (tree().under.get(roleId) ?? []).filter(needsAttention);
     const next =
@@ -969,15 +972,29 @@ export function CoreRoster(props: {
     if (!next?.terminal) return;
     visited = next.roleId;
     if (!isOpen(roleId)) toggle(roleId);
-    const selector = `[data-opener="roster:${CSS.escape(next.terminal.id)}"]`;
-    requestAnimationFrame(() => {
-      const row = list()?.querySelector<HTMLElement>(selector);
-      if (!row) return;
-      row.scrollIntoView({ block: "nearest" });
-      row.focus({ preventScroll: true });
-      keepShown(row, selector);
-    });
+    setGoal({ head: roleId, terminal: next.terminal.id });
   };
+  // The press itself still holds the list: the row comes once it has ended.
+  createEffect(
+    () => {
+      const target = goal();
+      return target && rows().branches.has(target.head) ? target : undefined;
+    },
+    (target) => {
+      if (!target) return;
+      const selector = `[data-opener="roster:${CSS.escape(target.terminal)}"]`;
+      const frame = requestAnimationFrame(() => {
+        const row = list()?.querySelector<HTMLElement>(selector);
+        if (!row) return;
+        row.scrollIntoView({ block: "nearest" });
+        row.focus({ preventScroll: true });
+        keepShown(row, selector);
+      });
+      return () => {
+        cancelAnimationFrame(frame);
+      };
+    },
+  );
   createEffect(list, (element) =>
     element ? holdPlace(element, ".roster-item, .row-fold") : undefined,
   );
