@@ -2671,19 +2671,14 @@ mod stop_first {
     fn stop_during_wait(handover: bool, same_role: bool) {
         let mut fixture = Fixture::new();
         if !same_role {
-            let mut owner = fixture.core.connect();
-            let mut greeting = hello();
-            greeting["features"] = json!(["agents", "accounts", "control"]);
-            fixture.core.write(&mut *owner, &greeting);
-            let welcome = fixture.core.read(&mut *owner);
-            assert_eq!(welcome["features"], greeting["features"], "{welcome}");
-            let team = fixture.core.request(
-                &mut *owner,
-                10,
-                "project.set_agent_mode",
-                json!({"project_id":fixture.project, "mode":"team"}),
+            // This fake PTY has no control feature. Seed the project's mode;
+            // all role starts, restart requests and Stops use the real IPC.
+            let project = fixture.project.as_str().expect("fixture project id");
+            let changed = fixture.db.execute(
+                "UPDATE projects SET agent_mode = 'team' WHERE id = ?1",
+                [project],
             );
-            assert_eq!(ok(&team)["project"]["agent_mode"], "team");
+            assert!(matches!(changed, Ok(1)), "team fixture: {changed:?}");
         }
         let (source, _launch, session) = outgoing_fixture(&mut fixture);
         fixture.report(
