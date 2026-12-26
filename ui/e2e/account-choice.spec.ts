@@ -76,6 +76,8 @@ type Setup = FixtureBuild & {
   byPerson: string[];
   /** The first save is done, and its answer never comes: the connection ends. */
   loseReply: boolean;
+  /** Reading the choice is refused with this code, or gets no answer at all. */
+  unread: { code: string; retryable: boolean } | "silent" | null;
   features: string[];
 };
 
@@ -220,6 +222,20 @@ function bridge(setup: Setup) {
         return result({ account });
       }
       case "account.plan.get":
+        if (setup.unread === "silent") return;
+        if (setup.unread)
+          return send({
+            t: "res",
+            id,
+            ev,
+            ok: false,
+            error: {
+              ...setup.unread,
+              message: "Refused",
+              admitted: false,
+              details: {},
+            },
+          });
         return result(read);
       case "account.plan.preview": {
         const { role_id } = args as { role_id: string };
@@ -370,6 +386,8 @@ interface Scene {
   working?: [Common_Account, Common_Account];
   byPerson?: boolean;
   loseReply?: boolean;
+  limits?: Read["limits"];
+  unread?: Setup["unread"];
   size?: { width: number; height: number };
 }
 
@@ -379,7 +397,7 @@ const team = roles
   .slice(0, 2)
   .map((role, index) => ({ ...role, title: names[index]! }));
 
-async function open(page: Page, scene: Scene): Promise<Locator> {
+async function prepare(page: Page, scene: Scene) {
   const accounts = scene.accounts ?? few;
   const working = scene.working ?? [work, studio];
   const source = terminals.find((one) => one.project_id === teamProject.id)!;
@@ -480,12 +498,13 @@ async function open(page: Page, scene: Scene): Promise<Locator> {
             }
           : (scene.plan ?? null),
       roles: team.map(({ id, title }) => ({ id, title })),
-      limits: [],
+      limits: scene.limits ?? [],
     },
     oldLimit: scene.oldLimit ?? null,
     oldList: scene.oldList ?? [],
     byPerson: scene.byPerson ? team.map(({ id }) => id) : [],
     loseReply: scene.loseReply ?? false,
+    unread: scene.unread ?? null,
     features: [
       "agents",
       "accounts",
@@ -495,6 +514,10 @@ async function open(page: Page, scene: Scene): Promise<Locator> {
     ],
   });
   await page.clock.setFixedTime(now);
+}
+
+async function open(page: Page, scene: Scene): Promise<Locator> {
+  await prepare(page, scene);
   await page.goto(`/?project=${teamProject.id}&tab=settings`);
   const block = page.locator("#project-account-plan");
   await expect(
@@ -718,4 +741,57 @@ test("@chromium a choice of another window stops the save and is shown on reques
   await expect(mode(block, words.all)).toBeChecked();
   await expect(block.getByRole("alert")).toHaveCount(0);
   expect(await saves(page)).toEqual([]);
+});
+
+test("@chromium a spare account past its limit says why it is not used now", async ({
+  page,
+}) => {
+  const block = await open(page, {
+    plan: list([row(work), row(studio)], {
+      overflow: [
+        {
+          account_id: home.id,
+          client: home.client,
+          maximum: { window: "seven_day", max_percent: 10 },
+        },
+      ],
+    }),
+    limits: [
+      {
+        account_id: home.id,
+        gates: [
+          {
+            kind: "overflow_maximum",
+            limit_percent: 10,
+            gate: {
+              state: "at",
+              percent: 24,
+              window: "seven_day",
+              resets_at: later(90),
+            },
+            vendor_percent: 24,
+          },
+        ],
+      },
+    ],
+  });
+  await expect(block.locator(`li[data-account="${home.id}"]`)).toContainText(
+    words.spareOver(10, later(90)),
+  );
+});
+
+test("@chromium the list for new projects that cannot be read speaks of new projects", async ({
+  page,
+}) => {
+  await prepare(page, {
+    unread: { code: "response_too_large", retryable: false },
+  });
+  await page.goto("/?section=settings&settings=accounts");
+  const block = page.locator(".account-plan");
+  await expect(block.getByRole("alert")).toHaveText(
+    ru.accounts.plan.forNew.readTooLarge,
+  );
+  await expect(
+    block.getByRole("button", { name: ru.accounts.plan.reload, exact: true }),
+  ).toBeVisible();
 });
