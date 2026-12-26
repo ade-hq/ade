@@ -36,7 +36,7 @@
   align-items: center;
   gap: 0 var(--space-2);
   inline-size: 100%;
-  padding: 0.375rem var(--space-3);
+  padding: var(--space-2) var(--space-3);
   border-color: transparent;
   color: var(--text);
   font-size: var(--text-sm);
@@ -45,9 +45,12 @@
   text-align: start;
 }
 
+/* The arrow stands on the first line, whatever the line's height is. */
 .wt-row > .chevron {
   grid-area: chevron;
   align-self: start;
+  align-items: center;
+  block-size: 1lh;
   margin: 0;
   transform: rotate(-90deg);
 }
@@ -89,6 +92,11 @@
   :is(.wt-row-title, .wt-row-why, .wt-row-branch, .wt-row-name) {
   overflow-wrap: anywhere;
   white-space: normal;
+}
+
+/* A smaller font on the title's baseline would make its line taller. */
+.wt-row-title > :is(.task-id, .ov-tag, .badge) {
+  line-height: 1;
 }
 
 .wt-row-words {
@@ -143,11 +151,22 @@
   text-overflow: ellipsis;
 }
 
-.wt-panel {
+/* One step between everything in the opened row. */
+.wt-panel,
+.wt-panel .wt-people,
+.wt-panel .wt-values:not(.wt-value) {
   display: grid;
-  gap: var(--space-2);
+  gap: var(--space-3);
+}
+
+/* What is pressed keeps its height for a finger, and the text its step. */
+.wt-panel :is(.team-link, .wt-more, .wt-pin > label) {
+  margin-block: calc((1lh - var(--touch-target)) / 2);
+}
+
+.wt-panel {
   min-inline-size: 0;
-  padding: var(--space-2) var(--space-3) var(--space-3)
+  padding: var(--space-3) var(--space-3) var(--space-3)
     calc(var(--space-3) + 1.25rem + var(--space-2));
   font-size: var(--text-sm);
 }
@@ -259,14 +278,13 @@
 
   .wt-row {
     grid-template-areas: "chevron task branch who unsaved";
+    align-items: start;
     min-block-size: 3.5rem;
-    padding-block: var(--space-1);
   }
 
   .wt-row-task {
     display: grid;
     grid-area: task;
-    align-self: start;
   }
 
   .wt-row-title,

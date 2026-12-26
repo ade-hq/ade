@@ -903,7 +903,11 @@ export function ProjectPage(props: {
               project={props.project}
               open={props.active && tabs.selected() === "worktree"}
               tasks={folderTaskRead()}
-              links={{ terminal: showTerminal, task: links.onTask }}
+              links={{
+                terminal: showTerminal,
+                task: links.onTask,
+                folder: showFolder,
+              }}
             />
           ) : (
             <WorktreeTab project={props.project} />

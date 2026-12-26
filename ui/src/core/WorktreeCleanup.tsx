@@ -43,6 +43,9 @@ const text = words.cleanup;
 /** The most that `worktree.cleanup.log` answers at once. */
 const LOG_LIMIT = 100;
 
+/** Folders that the line on top names before «Ещё N». */
+const LINKED = 3;
+
 const live = (core: CoreActions) => core.terminalClient() !== undefined;
 
 /** Whether the core has the cleanup; without a connection, whether it had. */
@@ -512,7 +515,12 @@ function History(props: {
  * One line above the folders: what can go, with a button only then. The button
  * opens the list to choose from, which is also the question.
  */
-export function CleanupLine(props: { core: CoreActions; cleanup: Cleanup }) {
+export function CleanupLine(props: {
+  core: CoreActions;
+  cleanup: Cleanup;
+  /** Leads to the folder's own row. */
+  onFolder: (worktree: Worktree) => void;
+}) {
   const [asking, setAsking] = createSignal(false);
   let openButton: HTMLButtonElement | undefined;
   const { cleanup } = props;
@@ -520,6 +528,12 @@ export function CleanupLine(props: { core: CoreActions; cleanup: Cleanup }) {
     cleanup.rows().filter((row) => groupOf(row.folder) !== "stays"),
   );
   const chosen = () => removable().filter(cleanup.ticked);
+  // Its row can be far below the edge of the window.
+  const unfinished = createMemo(() =>
+    cleanup.removing() ? [] : cleanup.rows().filter(cleanup.unfinished),
+  );
+  const [all, setAll] = createSignal(false);
+  const linked = () => (all() ? unfinished() : unfinished().slice(0, LINKED));
   const line = () => {
     const plan = cleanup.plan();
     if (plan?.mode === "off") return text.off;
@@ -598,6 +612,40 @@ export function CleanupLine(props: { core: CoreActions; cleanup: Cleanup }) {
             </Show>
           </div>
         )}
+      </Show>
+      <Show when={unfinished().length > 0}>
+        <div class="wt-cleanup-unfinished">
+          {/* One that was cut off before says so without a removal here. */}
+          <Show when={!cleanup.outcome()?.kept}>
+            <p>{text.kept(unfinished().length)}</p>
+          </Show>
+          <ul>
+            <For each={linked()} keyed={(row) => row.worktree.id}>
+              {(row) => (
+                <li>
+                  <button
+                    type="button"
+                    class="team-link"
+                    onClick={() => props.onFolder(row().worktree)}
+                  >
+                    {cleanup.title(row().worktree)}
+                  </button>
+                </li>
+              )}
+            </For>
+            <Show when={unfinished().length > linked().length}>
+              <li>
+                <button
+                  type="button"
+                  class="team-link"
+                  onClick={() => setAll(true)}
+                >
+                  {words.people.more(unfinished().length - LINKED)}
+                </button>
+              </li>
+            </Show>
+          </ul>
+        </div>
       </Show>
       <Show when={asking()}>
         <div class="core-confirm" role="group" aria-label={text.title}>
