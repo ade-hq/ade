@@ -102,8 +102,46 @@
 }
 
 .dropdown-list {
+  --dropdown-list-pad: 0px;
+
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+
+/* In a list that asks for it, an edge with rows beyond it, marked by
+   Dropdown.tsx, fades into the list's surface, so a list cut after a whole row
+   is seen to go on. */
+.dropdown-list[data-fade] {
+  --dropdown-fade: 40px;
+}
+
+.dropdown-list[data-more-start]::before,
+.dropdown-list[data-more-end]::after {
+  content: "";
+  position: sticky;
+  z-index: 1;
+  display: block;
+  block-size: var(--dropdown-fade);
+  pointer-events: none;
+}
+
+.dropdown-list[data-more-start]::before {
+  inset-block-start: calc(-1 * var(--dropdown-list-pad));
+  margin-block-end: calc(-1 * var(--dropdown-fade));
+  background: linear-gradient(var(--surface-raised), transparent);
+}
+
+.dropdown-list[data-more-end]::after {
+  inset-block-end: calc(-1 * var(--dropdown-list-pad));
+  margin-block-start: calc(-1 * var(--dropdown-fade));
+  background: linear-gradient(transparent, var(--surface-raised));
+}
+
+@media (forced-colors: active) {
+  .dropdown-list::before,
+  .dropdown-list::after {
+    display: none;
+  }
 }
 
 .dropdown-list:focus {
@@ -136,6 +174,13 @@
   cursor: pointer;
   -webkit-user-select: none;
   user-select: none;
+}
+
+/* The marked row stands over a fade, its highlight and text whole. */
+.dropdown-list[data-fade] .dropdown-option[data-active],
+.dropdown-list[data-fade] .dropdown-option[aria-selected="true"] {
+  position: relative;
+  z-index: 2;
 }
 
 .dropdown-option[data-active] {
@@ -199,7 +244,9 @@
 .dropdown[data-anchored] .dropdown-list {
   border: 1px solid var(--border);
   border-radius: inherit;
-  padding: var(--space-1);
+  --dropdown-list-pad: var(--space-1);
+
+  padding: var(--dropdown-list-pad);
 }
 
 @media (max-width: 43.99rem) {

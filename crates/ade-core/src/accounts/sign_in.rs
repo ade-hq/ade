@@ -182,6 +182,10 @@ impl Service {
         {
             self.accounts.proofs.login_ended(&row, at);
         }
+        // A sign-in in the same folder can be another person's, and the check below may ask.
+        if row.account.client == AccountClient::ClaudeCode && after == After::SignIn {
+            self.forget_claude_models(&row.account.id);
+        }
         match self.probe_sign_in(row, None, after) {
             Ok(result)
                 if after == After::SignIn
@@ -570,7 +574,7 @@ impl Service {
                     |_| {},
                 );
                 match run {
-                    Run::Ended(output, _) => output,
+                    Run::Ended(output, _, _) => output,
                     Run::Held(..) | Run::GoesOn => return None,
                 }
             }
