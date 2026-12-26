@@ -6,7 +6,8 @@ use crate::store::{
 };
 
 /// An account as a person connects it: nobody has said yet whether it can charge extra.
-pub(super) async fn unchecked(core: &Core, owner: &mut Client, name: &str) -> Account {
+/// Nobody has read its limits yet either.
+async fn connected(core: &Core, owner: &mut Client, name: &str) -> Account {
     let path = core.root.path().join(name);
     fs::create_dir_all(&path).unwrap();
     let args = json!({"client":"claude_code", "kind":"subscription", "path":path, "label":name});
@@ -14,7 +15,12 @@ pub(super) async fn unchecked(core: &Core, owner: &mut Client, name: &str) -> Ac
         .mutation("account.register", args, Uuid::now_v7())
         .await;
     assert_eq!(ok(&response)["account"]["overage"], "unknown");
-    let account = Account::from_response(&response, AccountClient::ClaudeCode);
+    Account::from_response(&response, AccountClient::ClaudeCode)
+}
+
+/// The same with a known limit that has room.
+pub(super) async fn unchecked(core: &Core, owner: &mut Client, name: &str) -> Account {
+    let account = connected(core, owner, name).await;
     account.reading(core, 20, now() + 3_600_000);
     account
 }
@@ -56,7 +62,7 @@ async fn the_first_agent_starts_by_hand_on_the_only_unchecked_subscription() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
     let project = core.project("team");
-    let only = unchecked(&core, &mut owner, "only").await;
+    let only = connected(&core, &mut owner, "only").await;
     works_on_all(&core, &project);
 
     let response = start_as(&mut owner, &project, "worker").await;
@@ -67,6 +73,13 @@ async fn the_first_agent_starts_by_hand_on_the_only_unchecked_subscription() {
     let again = relaunch(&mut owner, &started, "new", json!({})).await;
     assert_account(&again, &only);
     assert_home(&last_launch(&core), &only);
+
+    // A limit known as used up still refuses.
+    only.reading(&core, 100, now() + 3_600_000);
+    let refused = start_as(&mut owner, &project, "second").await;
+    let error = &refused["error"];
+    assert_eq!(error["code"], "account_unusable", "{refused}");
+    assert_eq!(error["details"]["reason"], "vendor_limit_reached");
 }
 
 /// The PM's start asks the person about extra charges, as in a project that chose no accounts, and
@@ -77,7 +90,7 @@ async fn a_pm_starts_a_worker_on_the_only_unchecked_subscription_as_before() {
         let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
         let mut owner = core.owner().await;
         let project = core.project("team");
-        let only = unchecked(&core, &mut owner, "only").await;
+        let only = connected(&core, &mut owner, "only").await;
         if all {
             works_on_all(&core, &project);
         }

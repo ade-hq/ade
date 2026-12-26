@@ -474,6 +474,9 @@ pub(crate) fn checks(
     if let Some((project, saved)) = &managed
         && let Some(entry) = managed::entry(&saved.plan, &row.account.id)
     {
+        // On all accounts, one that nobody has checked for extra charges starts as in a project
+        // without a plan, where a limit that nobody has read refuses nothing (accounts.md 3.4).
+        let open = saved.plan.accounts.is_some() && super::moves::metered_refusal(row).is_some();
         return Ok(managed::project(store, row, project, entry, at, fresh_ms)?
             .gates
             .into_iter()
@@ -484,6 +487,7 @@ pub(crate) fn checks(
                     gate: gate.gate,
                 })
             })
+            .filter(|check| !(open && check.reason() == Some(VENDOR_UNKNOWN)))
             .collect());
     }
     if let Some(limit) = row.account.limit_ceiling_percent

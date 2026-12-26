@@ -41,14 +41,18 @@ halves)
   red
   failed=0
   ;;
-wizard_red)
-  # The cases of the wizard's account check on the code before it.
-  git checkout -q e84a5d026269596baa107caa7c5e2cb5f837ecf8 -- crates/ade-core || exit 1
-  run --features sandbox --lib -- account_plan::new_project
+unread_red)
+  # The cases of a new person, whose limits nobody has read, on the limit check before the fix.
+  git checkout -q bd7abc54b2607dd832f200a5891a2461f0167c9c -- crates/ade-core/src/accounts/gate.rs || exit 1
+  run --features sandbox --lib -- all_accounts::the_first_agent_starts_by_hand all_accounts::a_pm_starts_a_worker
   red
-  run --features test-loopback,sandbox --test project_create never_starts_on_a_paid_default
+  run --features test-loopback,sandbox --test project_create the_wizards_first_agent
   red
   failed=0
+  ;;
+rest)
+  run --features sandbox --lib -- --skip account_plan:: --skip store:: --skip usage:: --skip pick:: \
+    --skip accounts:: --skip wire:: --skip ipc::tests --skip introduction::
   ;;
 esac
 exit "$failed"
