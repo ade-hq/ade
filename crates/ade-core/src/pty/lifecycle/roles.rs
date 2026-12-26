@@ -332,7 +332,12 @@ fn relaunchable(
     receipt: &Receipt,
     args: &RelaunchArgs,
     approval_id: Option<&str>,
-) -> Result<(AdapterRole, TerminalRecord, Option<AdapterSession>)> {
+) -> Result<(
+    AdapterRole,
+    TerminalRecord,
+    Option<AdapterSession>,
+    Option<u64>,
+)> {
     let principal = &receipt.request.principal;
     let resumes = args.session == AdapterSessionMode::Resume;
     crate::ipc::control::grants::check_role_mutation(
@@ -364,14 +369,30 @@ fn relaunchable(
         sandbox_preflight(service, preference.mode, store, row.worktree_id.as_deref())?;
     }
     if !resumes {
-        return Ok((role, row, None));
+        return Ok((role, row, None, None));
     }
-    let binding = verified_binding(&role)?.clone();
+    let (binding, pristine) = match verified_binding(&role) {
+        Ok(binding) => (binding.clone(), None),
+        Err(refusal)
+            if !by_core(principal)
+                && args.prompt.is_none()
+                && args.account_id.is_none()
+                && !args.by_plan
+                && args.go_on.is_none()
+                && args.wait_ms.unwrap_or(0) == 0 =>
+        {
+            let Some(idle) = service.pty.pristine_resume(service, store, &row, &role)? else {
+                return Err(refusal);
+            };
+            (idle.binding, Some(idle.position))
+        }
+        Err(refusal) => return Err(refusal),
+    };
     if args.client.is_some_and(|client| client != binding.client) {
         return Err(invalid("/args/client"));
     }
     check_lease(store, &role, &row, &binding, true)?;
-    Ok((role, row, Some(binding)))
+    Ok((role, row, Some(binding), pristine))
 }
 
 fn client_required(message: &str) -> Failure {
@@ -1882,7 +1903,7 @@ impl Manager {
             }
             if route::concerns(&store, args)? {
                 // The route asks vendors, so what no account changes is refused before it.
-                let (_, row, _) = relaunchable(service, &store, receipt, args, approval_id)?;
+                let (_, row, _, _) = relaunchable(service, &store, receipt, args, approval_id)?;
                 let session = self.session(&row)?;
                 super::moves::refuse_moving(&session)?;
                 let gates = if core { Gates::Strict } else { Gates::Asked };
@@ -1909,12 +1930,13 @@ impl Manager {
         };
         let pick = route.as_ref().and_then(|route| route.pick.clone());
         let mut reset = None;
-        let (mut role, row, location, resume, project_record) = {
+        let (mut role, row, location, resume, project_record, pristine) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
                 return Ok(result);
             }
-            let (role, row, binding) = relaunchable(service, &store, receipt, args, approval_id)?;
+            let (role, row, binding, pristine) =
+                relaunchable(service, &store, receipt, args, approval_id)?;
             let resume = if role.local.is_some() {
                 binding
             } else if let Some(binding) = &binding {
@@ -1988,7 +2010,7 @@ impl Manager {
             };
             let location = role_location(service, &store, &project, &role_cwd(&row))?;
             let project_record = role_project_record(&store, &project)?;
-            (role, row, location, resume, project_record)
+            (role, row, location, resume, project_record, pristine)
         };
         let client = args
             .client
@@ -2043,7 +2065,17 @@ impl Manager {
                 crate::notifications::Language::chosen(service),
             )
         });
-        let prompt = args.prompt.clone().or(line);
+        let mut prompt = args.prompt.clone().or(line);
+        if !core && resume.is_some() && prompt.is_none() {
+            let store = store.lock().expect("store poisoned");
+            if store.has_unread_dispatch(&role.id).map_err(store_failure)? {
+                let count = store
+                    .role_queued_mail(&role.id)
+                    .map_err(store_failure)?
+                    .len() as u64;
+                prompt = Some(crate::agents::open_wait::read_mail(count));
+            }
+        }
         // As on a first start: an agent's authority is checked before the chosen server is asked or
         // its key read.
         if role.local.is_some() && !is_person(&receipt.request.principal) {
@@ -2148,15 +2180,29 @@ impl Manager {
             )
             .map(|_| ())
         };
+        let check_resume = |store: &Store, launch: &RoleLaunch| -> Result<()> {
+            let Some(expected) = &resume else {
+                return Ok(());
+            };
+            if let Some(position) = pristine {
+                let role = live_role(store, &launch.role.id)?;
+                let current = terminal(store, &launch.row.id)?;
+                expect_generation(current.generation, Some(args.expect_generation))?;
+                let idle = self
+                    .pristine_resume(service, store, &current, &role)?
+                    .filter(|idle| idle.position == position && idle.binding == *expected)
+                    .ok_or_else(|| not_resumable("unverified"))?;
+                check_resume_binding(service, store, &role, &idle.binding, &launch.plan)?;
+                check_lease(store, &role, &current, expected, true)
+            } else {
+                check_waiting_resume(service, store, Some((launch, expected)))
+            }
+        };
         let progress = progress("relaunching");
         {
             let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
             let mut store = store.lock().expect("store poisoned");
-            check_waiting_resume(
-                service,
-                &store,
-                resume.as_ref().map(|expected| (&launch, expected)),
-            )?;
+            check_resume(&store, &launch)?;
             check_go_on(&store, &launch)?;
             launch.check_model(service, &store, &receipt.request.principal)?;
             // The authority and its revision again under the launch fence.
@@ -2202,11 +2248,7 @@ impl Manager {
                         let process = session.running();
                         position.set(process.map(|one| one.writer.owner_input().position));
                     }
-                    check_waiting_resume(
-                        service,
-                        store,
-                        resume.as_ref().map(|expected| (&launch, expected)),
-                    )?;
+                    check_resume(store, &launch)?;
                     check_pause(service, store, &receipt.request.principal, &project)?;
                     launch.check_model(service, store, &receipt.request.principal)?;
                     if let Some(pick) = &launch.account_pick {
@@ -2226,6 +2268,14 @@ impl Manager {
             )?;
             let replacing = session.replace_running(store);
             launch.replaces_running = replacing.is_some();
+            if let Some(position) = pristine
+                && !session
+                    .running()
+                    .filter(|process| process.generation == args.expect_generation)
+                    .is_some_and(|process| process.writer.stop_after_return(position))
+            {
+                return Err(not_resumable("unverified"));
+            }
             if let Some(position) = position.get() {
                 self.stop_to_restart(service, store, &session, position)?;
             } else {

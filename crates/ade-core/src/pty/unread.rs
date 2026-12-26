@@ -218,6 +218,44 @@ impl Unwoken {
 }
 
 impl Manager {
+    pub(crate) fn pristine_resume(
+        &self,
+        service: &Service,
+        store: &Store,
+        row: &TerminalRecord,
+        role: &AdapterRole,
+    ) -> Result<Option<DispatchIdle>> {
+        let Some(session) = self.get(&row.id) else {
+            return Ok(None);
+        };
+        let Some(process) = session
+            .running()
+            .filter(|process| process.generation == row.generation)
+        else {
+            return Ok(None);
+        };
+        let Some(adapter) = store
+            .claude_generation(&row.id, row.generation)
+            .map_err(store_failure)?
+        else {
+            return Ok(None);
+        };
+        if self.about_to_end(service, &session, &process)
+            || process.keeps_stop()
+            || process.writer.line_stands()
+            || process.writer.message_queued()
+            || process.writer.handover_held()
+            || service.mail.waits.open_for_role(&role.id)
+            || store
+                .role_waits_for_answer(&role.id)
+                .map_err(store_failure)?
+            || process.work_since(service, &adapter, &row.id).is_some()
+        {
+            return Ok(None);
+        }
+        Ok(pristine(&process, &adapter))
+    }
+
     /// Read the wake and idle evidence before a dispatch writes its journal entry.
     pub(crate) fn dispatch_idle(
         &self,

@@ -1094,7 +1094,53 @@ impl Service {
                             checks,
                             at,
                         },
-                    )?;
+                    )
+                    .map_err(|mut refusal| {
+                        if refusal.code != ErrorCode::RoleBusy {
+                            return refusal;
+                        }
+                        let Some(role) = role
+                            .as_ref()
+                            .filter(|role| store.has_unread_dispatch(&role.id).unwrap_or(false))
+                        else {
+                            return refusal;
+                        };
+                        let verified = role.session.as_ref().is_some_and(|session| {
+                            session.verification
+                                == crate::wire::agents::AdapterVerification::Verified
+                                && session.resumable
+                        });
+                        let pristine = role
+                            .terminal_id
+                            .as_deref()
+                            .and_then(|id| store.terminal(id).ok().flatten())
+                            .is_some_and(|row| {
+                                self.pty
+                                    .pristine_resume(self, &store, &row, role)
+                                    .is_ok_and(|idle| idle.is_some())
+                            });
+                        if verified || pristine {
+                            if crate::ipc::control::grants::check_role_mutation(
+                                &store,
+                                &receipt.request.principal,
+                                "agent.relaunch",
+                                &role.id,
+                            )
+                            .is_ok()
+                            {
+                                refusal
+                                    .details
+                                    .insert("resume_role".into(), role.key.clone().into());
+                                refusal.details.insert("resume_only".into(), true.into());
+                            } else {
+                                refusal
+                                    .details
+                                    .insert("resume_by_owner".into(), true.into());
+                                refusal.details.insert("resume_only".into(), true.into());
+                            }
+                        }
+                        refusal
+                    })?;
                     let mut idle_input = None;
                     let mut resume = returning;
                     if resume.is_none()
