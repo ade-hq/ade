@@ -333,7 +333,9 @@ impl Admission {
             return Err(refused("plan_changed"));
         }
         if let Some(plan) = plan
-            && gate::managed::entry(&plan.plan, &self.account_id).is_none()
+            && store
+                .outside_plan(&plan.plan, &self.episode.role_id, &self.account_id)
+                .map_err(store_failure)?
         {
             return Err(refused("account_policy"));
         }
@@ -1676,10 +1678,13 @@ impl Manager {
         {
             return give_up("binding_changed");
         }
-        let refusal = if plan
-            .as_ref()
-            .is_some_and(|plan| gate::managed::entry(&plan.plan, &source).is_none())
-        {
+        let outside = match &plan {
+            Some(plan) => store
+                .outside_plan(&plan.plan, &role.id, &source)
+                .map_err(store_failure)?,
+            None => false,
+        };
+        let refusal = if outside {
             Some("account_policy")
         } else {
             match &account {

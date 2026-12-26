@@ -535,7 +535,7 @@ impl Manager {
                 (ManagedSource::Gate, None) => {
                     check_respawn(&current, args.generation)?;
                     let account = snapshot.from.account_id.as_deref().ok_or_else(stale)?;
-                    if !managed_plan::source_blocked(service, &db, &project, account)? {
+                    if !managed_plan::source_blocked(service, &db, (&project, &role.id), account)? {
                         return Err(stale());
                     }
                 }

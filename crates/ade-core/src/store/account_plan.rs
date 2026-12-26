@@ -128,6 +128,30 @@ impl Store {
         self.read_snapshot(|store| store.project_account_plan_in_snapshot(project))
     }
 
+    /// The plan with its accounts of now, for a draft that names a rule and not a list.
+    pub(crate) fn with_accounts(&self, mut plan: AccountPlan) -> Result<AccountPlan, StoreError> {
+        if plan.accounts.is_some() {
+            plan.allowed = subscriptions(&self.connection)?;
+        }
+        Ok(plan)
+    }
+
+    /// Whether the plan keeps the role's agent off this account. An account outside the list stays
+    /// allowed for the one role that a person named it for (accounts.md 3.4).
+    pub(crate) fn outside_plan(
+        &self,
+        plan: &AccountPlan,
+        role: &str,
+        account: &str,
+    ) -> Result<bool, StoreError> {
+        if crate::accounts::gate::managed::entry(plan, account).is_some() {
+            return Ok(false);
+        }
+        Ok(self
+            .role_choice(role)?
+            .is_none_or(|(_, chosen)| chosen != account))
+    }
+
     pub(crate) fn project_account_plan_in_snapshot(
         &self,
         project: &str,
@@ -439,6 +463,19 @@ pub(super) fn replace_in_transaction(
     if saved.mode == AccountPlanMode::Managed && unchanged {
         return Ok(());
     }
+    let listed = saved.mode == AccountPlanMode::Managed && saved.plan.accounts.is_none();
+    let mut before: Vec<String> = if listed {
+        account_ids(&saved.plan)
+    } else {
+        // Until now the project could work on every subscription.
+        subscription_ids(tx)?
+    };
+    let after = if plan.accounts.is_some() {
+        subscription_ids(tx)?
+    } else {
+        account_ids(&plan)
+    };
+    before.retain(|account| !after.contains(account));
     let legacy = saved.legacy_policy.or_else(|| {
         (saved.mode == AccountPlanMode::Legacy).then(|| AccountProjectSettings {
             project_id: project.into(),
@@ -453,7 +490,27 @@ pub(super) fn replace_in_transaction(
         })
     });
     write_project(tx, project, &plan, legacy.as_ref())?;
+    // The person has just taken these away, so an earlier choice of one no longer holds an agent
+    // there.
+    for account in before {
+        tx.execute(
+            "UPDATE role_accounts SET chosen_by = NULL WHERE account_id = ?1
+             AND role_id IN (SELECT id FROM roles WHERE project_id = ?2)",
+            [account.as_str(), project],
+        )?;
+    }
     Ok(())
+}
+
+fn account_ids(plan: &AccountPlan) -> Vec<String> {
+    let allowed = plan.allowed.iter().map(|entry| &entry.account.account_id);
+    let overflow = plan.overflow.iter().map(|entry| &entry.account_id);
+    allowed.chain(overflow).cloned().collect()
+}
+
+fn subscription_ids(connection: &Connection) -> Result<Vec<String>, StoreError> {
+    let rows = subscriptions(connection)?.into_iter();
+    Ok(rows.map(|entry| entry.account.account_id).collect())
 }
 
 fn write_project(

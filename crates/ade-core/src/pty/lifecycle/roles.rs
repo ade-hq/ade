@@ -518,6 +518,40 @@ pub(super) fn sandbox_account_preflight(
     Ok(())
 }
 
+/// The kind of work a start will be, before its role is made: only the choice of clients that can
+/// do it depends on that here.
+fn start_kind(
+    store: &Store,
+    caller: &crate::ipc::Caller,
+    args: &StartArgs,
+    principal: &crate::wire::common::Principal,
+    had: Option<crate::pick::Kind>,
+) -> Result<crate::pick::Kind> {
+    use crate::pick::Kind;
+    use crate::wire::{control::ControlStartedBy, tasks::TaskDispatchPurpose};
+    let owner = crate::ipc::control::grants::started_by(principal) == ControlStartedBy::Owner;
+    let set = match &args.control {
+        Some(control) => control.set,
+        None if owner => ControlSet::for_owner_key(&args.role.key),
+        None => ControlSet::Worker,
+    };
+    let kind = had.unwrap_or(match set {
+        ControlSet::Pm | ControlSet::Lead | ControlSet::Duty => Kind::Standing,
+        _ => Kind::Implementation,
+    });
+    let Some(task) = &args.task else {
+        return Ok(kind);
+    };
+    if task.purpose == TaskDispatchPurpose::Review {
+        return Ok(Kind::Review);
+    }
+    if kind == Kind::Standing {
+        return Ok(kind);
+    }
+    let task = crate::tasks::chain::find(store, caller, "agent.start", &task.task_id)?;
+    Ok(super::managed_plan::task_kind(task.summary.kind))
+}
+
 impl Manager {
     pub(crate) fn set_role_sandbox(
         &self,
@@ -983,6 +1017,7 @@ impl Manager {
             Gates::Asked
         };
         let mut held_client = None;
+        let mut unchecked = None;
         let (managed_plan, chosen) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
@@ -1002,6 +1037,8 @@ impl Manager {
                     .map_err(store_failure)?
                     .into_iter()
                     .find(|role| role.key == args.role.key);
+                let had = role.as_ref().map(super::managed_plan::kind);
+                let usual = role.as_ref().map(|role| role.client);
                 // A person's start says itself whether they choose a client. Every other one that
                 // names nothing stays on the client they chose before.
                 if let Some(role) = &role
@@ -1025,12 +1062,26 @@ impl Manager {
                 let bound = held_client.or(args.client.filter(|_| bound));
                 let chosen =
                     chosen.filter(|(client, _)| bound.is_none_or(|bound| bound == *client));
-                (plan.filter(|_| chosen.is_none()), chosen)
+                let mut plan = plan.filter(|_| chosen.is_none());
+                if let Some(all) = plan.as_ref().filter(|plan| plan.plan.accounts.is_some()) {
+                    let kind = start_kind(&store, caller, args, &receipt.request.principal, had)?;
+                    unchecked = super::managed_plan::unchecked_account(
+                        service,
+                        &store,
+                        (&project.id, &all.plan),
+                        kind,
+                        (bound, args.client.or(usual)),
+                    )?;
+                    if unchecked.is_some() {
+                        plan = None;
+                    }
+                }
+                (plan, chosen)
             } else {
                 (None, None)
             }
         };
-        if args.by_plan && managed_plan.is_none() {
+        if args.by_plan && managed_plan.is_none() && unchecked.is_none() {
             return Err(route::no_plan());
         }
         // Only the plan or the person's account gives the client, and neither says whose a named
@@ -1041,7 +1092,7 @@ impl Manager {
                     "A model or an account needs its client named",
                 ));
             }
-            if managed_plan.is_none() && chosen.is_none() {
+            if managed_plan.is_none() && chosen.is_none() && unchecked.is_none() {
                 return Err(client_required(
                     "Without an account plan in the project the start has to name a client",
                 ));
@@ -1072,6 +1123,18 @@ impl Manager {
                 ..args.clone()
             };
             &own_account
+        } else {
+            args
+        };
+        // Nobody chose this account, so it is saved for the role as nobody's choice.
+        let open_account;
+        let args = if let Some((client, account)) = &unchecked {
+            open_account = StartArgs {
+                client: Some(*client),
+                account_id: Some(account.clone()),
+                ..args.clone()
+            };
+            &open_account
         } else {
             args
         };
@@ -1689,7 +1752,8 @@ impl Manager {
             let principal = &receipt.request.principal;
             launch.client_choice = Choice::of(principal, args.client_chosen, !args.client_chosen);
         }
-        launch.saves_account = chosen.is_none() && launch.role.local.is_none();
+        launch.saves_account =
+            chosen.is_none() && unchecked.is_none() && launch.role.local.is_none();
         launch.non_metered = past.as_ref().is_some_and(past::Selection::moving);
         launch.past = past;
         if let Some(pick) = account_pick {
