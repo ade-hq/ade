@@ -206,8 +206,19 @@ impl Registry {
     /// Whether this generation of a role has a wait open that takes its mail (tasks.md 3.3). A
     /// wait of an ended generation stays here until its slice is over.
     pub(crate) fn takes_mail_now(&self, role: &str, terminal: &str, generation: u64) -> bool {
+        self.takes_notice_now(role, terminal, generation, None)
+    }
+
+    /// A dispatch is a notice, so a wait for its task can receive it too.
+    pub(crate) fn takes_notice_now(
+        &self,
+        role: &str,
+        terminal: &str,
+        generation: u64,
+        task: Option<&str>,
+    ) -> bool {
         self.state().main.get(role).is_some_and(|main| {
-            main.mail
+            (main.mail || task.is_some_and(|task| main.tasks.iter().any(|id| id == task)))
                 && main.generation.as_ref().is_some_and(|waits| {
                     waits.terminal == terminal && waits.generation == generation
                 })

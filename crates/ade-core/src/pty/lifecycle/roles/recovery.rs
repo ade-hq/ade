@@ -385,7 +385,24 @@ fn go_on(
         let line = (*generation, *at, turn.as_deref());
         choice = before.after_line(service, episode, line, choice);
     }
-    let line = (choice == Choice::Sent).then(|| continuation::launch_line(episode.cause));
+    let line = if choice == Choice::Sent {
+        let line = continuation::launch_line(episode.cause);
+        Some(
+            if episode.cause == RecoveryCause::Reset
+                && store
+                    .lock()
+                    .expect("store poisoned")
+                    .has_unread_dispatch(&episode.role_id)
+                    .map_err(store_failure)?
+            {
+                continuation::with_unread_dispatch(line)
+            } else {
+                line
+            },
+        )
+    } else {
+        None
+    };
     Ok((choice, line))
 }
 

@@ -438,6 +438,8 @@ struct Dialogue {
     /// While this is set, each message waits for what the client then says of the limits, and is
     /// refused.
     refusals: Mutex<Option<mpsc::Receiver<Value>>>,
+    /// Lets a case wait for the work inside the next turn before the client returns its result.
+    finish: Mutex<Option<mpsc::Receiver<()>>>,
     started: mpsc::Sender<Launch>,
     launches: Mutex<mpsc::Receiver<Launch>>,
 }
@@ -450,6 +452,7 @@ impl Dialogue {
             told: Mutex::default(),
             deaf: AtomicBool::new(false),
             refusals: Mutex::default(),
+            finish: Mutex::default(),
             started,
             launches: Mutex::new(launches),
         });
@@ -523,6 +526,15 @@ impl Dialogue {
                     } else if !self.deaf.load(Ordering::SeqCst) {
                         write(json!({"type": "user", "uuid": turn, "session_id": session,
                                      "isReplay": true}));
+                        if self
+                            .finish
+                            .lock()
+                            .unwrap()
+                            .take()
+                            .is_some_and(|finish| finish.recv_timeout(BOUND).is_err())
+                        {
+                            return;
+                        }
                         write(json!({"type": "result", "subtype": "success",
                                      "session_id": session, "user_message_uuid": turn}));
                     }
