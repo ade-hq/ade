@@ -683,6 +683,7 @@ async fn moved_to_a_failing_client(
     let core = recovering_with(confirm_ms);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
+    probe_unaskable(&pair);
     let worker = Worker::idle(&core, &mut owner, &pair).await;
     recovers_after_a_reset(&mut owner, &worker.started["role"]["id"]).await;
     let reset = far_reset();
@@ -1565,4 +1566,55 @@ async fn a_codex_agent_stopped_right_after_its_turn_is_told_once_and_not_lost() 
     let record = json!({"reason": "gate_stop", "evidence": "adapter_state", "gate": "ceiling"});
     let told = (CEILING, Some(reset));
     told_once_for_good(&mut core, terminal, &work, record, told).await;
+}
+
+/// Probe only: nobody can ask either account.
+pub(super) fn probe_unaskable(pair: &Pair) {
+    if std::env::var_os("PROBE_UNASKABLE").is_some() {
+        for account in [&pair.first, &pair.second] {
+            std::fs::write(account.home.join("remote-settings.json"), "{}").unwrap();
+        }
+    }
+}
+
+/// Probe only: what a person meets while the looks go by, and at the end.
+pub(super) async fn probe_settle(core: &Core, pair: &Pair, worker: &Worker, at: &str) {
+    let mut owner = core.owner().await;
+    for pass in 0..10 {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        if pass == 0 || pass == 2 || pass == 9 {
+            let listed = owner.req("role.list", json!({"project_id": pair.project})).await;
+            let roles = ok(&listed)["roles"].as_array().unwrap().clone();
+            let id = &worker.started["role"]["id"];
+            let role = roles.iter().find(|role| &role["id"] == id).cloned().unwrap_or_default();
+            let recovery = &role["recovery"];
+            eprintln!(
+                "PROBE {at} pass={pass} record={} told={} rows={} state={} waiting={} next={} last={}",
+                worker.work.ended(core),
+                worker.work.told(core).len(),
+                worker.work.rows(core).len(),
+                recovery["state"],
+                recovery["waiting"],
+                recovery["next_check_at"],
+                recovery["last"],
+            );
+            probe_rows(core, at);
+        }
+        under_lock(core, || looks_again(core));
+    }
+}
+
+fn probe_rows(core: &Core, at: &str) {
+    let queries = [
+        ("gen", "SELECT substr(terminal_id, -4) || ' n=' || n || ' account=' || substr(json_extract(launch,'$.account_id'), -4) || ' ' || json_extract(launch,'$.adapter.binding.state') || ' ' || json_extract(launch,'$.adapter.binding.notes') || ' ran_ms=' || coalesce(ended_at - started_at, 'running') FROM generations ORDER BY started_at"),
+        ("history", "SELECT group_concat(kind || ':' || coalesce(to_generation, '-') || ':' || coalesce(reason, '-'), ' | ') FROM (SELECT * FROM recovery_history ORDER BY seq)"),
+    ];
+    for (label, sql) in queries {
+        let db = core.db();
+        let mut statement = db.prepare(sql).unwrap();
+        let mut rows = statement.query([]).unwrap();
+        while let Ok(Some(row)) = rows.next() {
+            eprintln!("PROBE {at} {label}: {:?}", row.get::<_, Option<String>>(0));
+        }
+    }
 }

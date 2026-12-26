@@ -61,6 +61,7 @@ async fn an_agent_whose_left_account_is_signed_out_after_its_reset_goes_on_on_th
         pair.second.reading(&core, 20, now() + 300 * MINUTE);
     })
     .await;
+    probe_settle(&core, &pair, &worker, "signed-out").await;
     assert_resume(&last_launch(&core), &pair.second, &worker.launch);
 }
 

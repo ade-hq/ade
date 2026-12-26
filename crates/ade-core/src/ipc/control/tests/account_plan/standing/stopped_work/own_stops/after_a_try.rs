@@ -46,6 +46,7 @@ async fn stopped_at(bound: Bound, confirm_ms: u32, mortal: bool) -> Stopped {
     }
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
+    probe_unaskable(&pair);
     let worker = Worker::idle(&core, &mut owner, &pair).await;
     let recovery = json!({"role_id": worker.started["role"]["id"], "on_reboot": false,
         "on_reset": true, "on_crash": true, "authority": "ade", "expect_revision": 0});
@@ -129,6 +130,7 @@ async fn a_failed_try_at_a_share_stop_says_that_stop_again() {
     let mut at = stopped_at(Bound::Share, 5000, false).await;
     ends_at_its_start(&at.core, None);
     at.reset_passes().await;
+    probe_settle(&at.core, &at.pair, &at.worker, "share").await;
     written_off_once(&at.core).await;
     let expected = at.without(&["until"]);
     at.says(&expected);
@@ -167,6 +169,7 @@ async fn a_try_that_does_not_start_says_that_stop_again() {
         at.core.machine.move_program(&program, &aside);
         drop(held);
     }
+    probe_settle(&at.core, &at.pair, &at.worker, "nostart").await;
     written_off_once(&at.core).await;
     let ended = second_end(&at.core, &at.worker.terminal);
     assert_eq!(ended, Some(Some("spawn_failed".into())));
@@ -207,6 +210,7 @@ async fn a_failed_try_at_a_vendor_limit_says_the_limit_again() {
     assert_eq!(at.record["reason"], "at_limit", "{}", at.record);
     ends_at_its_start(&at.core, None);
     at.reset_passes().await;
+    probe_settle(&at.core, &at.pair, &at.worker, "vendor").await;
     written_off_once(&at.core).await;
     at.says(&at.record);
     at.core.restart();
@@ -241,6 +245,7 @@ async fn a_failed_try_after_the_reset_was_told_tells_nothing_more() {
     });
     ends_at_its_start(&at.core, None);
     at.reset_passes().await;
+    probe_settle(&at.core, &at.pair, &at.worker, "told").await;
     let mut record = at.record.clone();
     record["wait_over"] = json!(true);
     written_off_once(&at.core).await;
@@ -254,6 +259,7 @@ async fn a_failed_try_of_an_agent_without_an_account_says_so_again() {
     assert_eq!(at.record["reason"], "no_account", "{}", at.record);
     ends_at_its_start(&at.core, None);
     at.reset_passes().await;
+    probe_settle(&at.core, &at.pair, &at.worker, "noaccount").await;
     written_off_once(&at.core).await;
     let record = at.worker.work.ended(&at.core);
     let kept = |record: &Value| {
@@ -388,6 +394,7 @@ async fn a_recovery_that_gives_up_without_a_client_says_the_stop() {
     let mut at = stopped_at(Bound::Share, 5000, false).await;
     ends_at_its_start(&at.core, None);
     at.reset_passes().await;
+    probe_settle(&at.core, &at.pair, &at.worker, "noclient").await;
     written_off_once(&at.core).await;
     let (program, aside) = client(&at.core);
     at.core.machine.move_program(&program, &aside);
@@ -407,12 +414,14 @@ async fn a_time_learnt_after_a_failed_try_follows_into_the_record() {
     let mut at = stopped_at(Bound::Share, 5000, false).await;
     ends_at_its_start(&at.core, None);
     at.reset_passes().await;
+    probe_settle(&at.core, &at.pair, &at.worker, "time-first").await;
     written_off_once(&at.core).await;
     let next = now() + 30 * MINUTE;
     under_lock(&at.core, || {
         at.pair.first.reading(&at.core, 100, next);
         looks_again(&at.core);
     });
+    probe_settle(&at.core, &at.pair, &at.worker, "time-second").await;
     let mut record = at.record.clone();
     record["until"] = json!(timestamp(next));
     wait("the next reset", || {
