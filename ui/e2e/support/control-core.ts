@@ -626,6 +626,7 @@ type AccountProbe = (account: Common_Account) => void;
 export type ControlSetup = {
   branchPicker?: {
     offered?: boolean;
+    manualPrepare?: boolean;
     reading: Result<"project.branches">;
     policy: Result<"task.policy.get">["policy"];
   };
@@ -1433,7 +1434,8 @@ function controlBridge(setup: BridgeSetup) {
           const choice = fixture.reading.branches.find(
             ({ name, remote }) => name === args.name && remote === args.remote,
           );
-          if (!choice) return reply(id, { reason: "gone" });
+          if (!choice || choice.name === "recently-deleted")
+            return reply(id, { reason: "gone" });
           const result =
             choice.name === "refused"
               ? { reason: "sign_in_required" }
@@ -1443,6 +1445,15 @@ function controlBridge(setup: BridgeSetup) {
                     : `refs/heads/${choice.name}`,
                 };
           if (choice.on_disk) return reply(id, result);
+          if (fixture.manualPrepare) {
+            Object.assign(window, {
+              ADE_BRANCH_FINISH: () => {
+                Object.assign(window, { ADE_BRANCH_FINISH: undefined });
+                reply(id, result);
+              },
+            });
+            return;
+          }
           setTimeout(() => reply(id, result), 1_500);
           return;
         }

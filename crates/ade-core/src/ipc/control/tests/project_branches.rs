@@ -18,6 +18,7 @@ const PREPARE: &str = "project.branch.prepare";
 #[derive(Clone)]
 enum Remote {
     Names(Vec<String>),
+    Partial,
     Refused,
     Silent,
 }
@@ -84,6 +85,7 @@ impl Repo {
                             .iter()
                             .map(|branch| format!("{OID}\trefs/heads/{branch}\n"))
                             .collect(),
+                        Remote::Partial => format!("{OID}\trefs/heads/visible\ntruncated"),
                         Remote::Refused => return ctx.exit(128),
                         Remote::Silent => {
                             drop(git);
@@ -382,6 +384,32 @@ async fn a_detached_checkout_lists_local_branches() {
     assert_eq!(done["branches"][0]["name"], "main");
     assert_eq!(done["branches"][0]["on_disk"], true);
     assert_eq!(done["branches"][1]["name"], "remote-only");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn preparation_needs_a_complete_answer_to_say_a_remote_branch_is_gone() {
+    let repo = Repo::new();
+    repo.remote("origin", Remote::Partial);
+    let mut window = repo.window().await;
+    let args = json!({"project_id":repo.id,"name":"unseen","remote":"origin"});
+    assert_eq!(
+        ok(&window.req(PREPARE, args.clone()).await)["reason"],
+        "failed"
+    );
+    repo.list(&mut window, "open", "").await;
+    let partial = repo.completed(&mut window).await;
+    assert_eq!(partial["remotes"][0]["cut"], true);
+    assert_eq!(partial["cut"], false);
+    assert_eq!(
+        ok(&window.req(PREPARE, args.clone()).await)["reason"],
+        "failed"
+    );
+    repo.remote("origin", Remote::Names(vec!["visible".into()]));
+    repo.list(&mut window, "force", "").await;
+    let complete = repo.completed(&mut window).await;
+    assert_eq!(complete["remotes"][0]["cut"], false);
+    assert_eq!(ok(&window.req(PREPARE, args).await)["reason"], "gone");
+    assert!(repo.git.lock().unwrap().fetched.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
