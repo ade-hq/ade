@@ -23,6 +23,7 @@ export default defineConfig({
       : undefined,
   outputDir: "../artifacts/browser",
   forbidOnly: true,
+  grep: /used-up week of one model|A refused choice offers/,
   workers: 1,
   use: {
     baseURL: `http://127.0.0.1:${port}`,

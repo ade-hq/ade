@@ -696,6 +696,7 @@ const refusedChoice: Refusal = {
     chosen_by: "person",
     role_id: terminals[0]!.agent!.role_id,
     account_id: chosen.id,
+    model: "Fable",
     resets_at: until,
   },
 };
@@ -762,7 +763,7 @@ for (const [language, width] of sizes) {
     await expect(refusal).toContainText(
       view.words.refusedRunning(
         chosen.label,
-        view.words.reasons.limitUntil(until),
+        view.words.reasons.modelLimitUntil("Fable", until),
       ),
     );
     const byPlanButton = refusal.getByRole("button", {
