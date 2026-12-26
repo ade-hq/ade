@@ -23,6 +23,10 @@ import { Dropdown } from "../shell/Dropdown";
 import { ChevronDown, TrashIcon } from "../shell/icons";
 import { MoreMenu } from "../shell/MoreMenu";
 import { strings } from "../strings";
+import {
+  emptyProjectPlanText,
+  projectPlanHasNoAccounts,
+} from "./empty-project-plan";
 import { createPacer, LIMITS_MS } from "../usage/refresh";
 import {
   AccountPlanStatus,
@@ -98,6 +102,7 @@ export function AccountPlanEditor(props: {
   legacy?: () => import("@solidjs/web").JSX.Element;
 }) {
   const title = createUniqueId();
+  const emptySaveHint = createUniqueId();
   onSettled(() => {
     if (props.projectId && location.hash === "#project-account-plan")
       document.getElementById("project-account-plan")?.scrollIntoView();
@@ -118,6 +123,8 @@ export function AccountPlanEditor(props: {
     props.actions.list().find((row) => row.id === id);
   const accountName = (id: string) => account(id)?.label ?? text.removed;
   const plan = () => (draft() ? draft()?.plan : saved()?.plan) ?? empty;
+  const emptyPlan = () => !plan().allowed.length && !plan().overflow.length;
+  const emptyDraft = () => draft()?.plan != null && emptyPlan();
   const clients = () =>
     new Set(
       [...plan().allowed, ...plan().overflow]
@@ -351,7 +358,14 @@ export function AccountPlanEditor(props: {
   function save(event: SubmitEvent) {
     event.preventDefault();
     const current = draft();
-    if (!current || conflict() || action.running()) return;
+    if (
+      !current ||
+      emptyDraft() ||
+      conflict() ||
+      action.running() ||
+      loadError()
+    )
+      return;
     void action.run(async () => {
       const result = await props.actions.savePlan({
         ...(projectId() ? { project_id: projectId() } : {}),
@@ -817,6 +831,15 @@ export function AccountPlanEditor(props: {
               </Show>
               <Show
                 when={
+                  projectId() &&
+                  !draft() &&
+                  projectPlanHasNoAccounts(value(), props.actions.list())
+                }
+              >
+                <p class="muted">{emptyProjectPlanText()}</p>
+              </Show>
+              <Show
+                when={
                   (value().mode === "managed" || !!value().plan || !!draft()) &&
                   (!draft() || draft()?.plan !== null) &&
                   (value().mode !== "legacy" || !!draft())
@@ -881,25 +904,6 @@ export function AccountPlanEditor(props: {
                       />
                     </Show>
                   </details>
-                  <Show
-                    when={
-                      plan().allowed.length + plan().overflow.length === 0 &&
-                      roles().length > 0
-                    }
-                  >
-                    <ul>
-                      <For each={roles()}>
-                        {(item) => (
-                          <li>
-                            {text.blocked(
-                              roleTitle(item.title),
-                              text.noCandidate,
-                            )}
-                          </li>
-                        )}
-                      </For>
-                    </ul>
-                  </Show>
                 </Show>
               </Show>
               <div class="account-plan-footer">
@@ -919,7 +923,13 @@ export function AccountPlanEditor(props: {
                   <button
                     type="submit"
                     class="ov-button"
-                    disabled={action.running() || !!conflict() || !!loadError()}
+                    aria-describedby={emptyDraft() ? emptySaveHint : undefined}
+                    disabled={
+                      emptyDraft() ||
+                      action.running() ||
+                      !!conflict() ||
+                      !!loadError()
+                    }
                   >
                     {text.save}
                   </button>
@@ -947,6 +957,11 @@ export function AccountPlanEditor(props: {
                   </Show>
                 </Show>
               </div>
+              <Show when={emptyDraft()}>
+                <p id={emptySaveHint} class="muted">
+                  {text.emptySave}
+                </p>
+              </Show>
               <Show when={conflict()}>
                 <p class="press-answer" role="alert" ref={answer.place}>
                   {text.conflict}

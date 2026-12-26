@@ -1198,3 +1198,8 @@
   flex-basis: 100%;
   color: var(--text-muted);
 }
+.account-remove-impact {
+  flex-basis: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

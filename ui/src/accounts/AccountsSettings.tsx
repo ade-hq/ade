@@ -36,6 +36,7 @@ import { AccountForm, ClaudeSignInNote, billingText } from "./AccountForm";
 import { createAddAccount } from "./AddAccount";
 import { AccountPlanEditor } from "./AccountPlanEditor";
 import { accountSettingsId } from "./AccountPlanStatus";
+import { createRemovalImpact } from "./removal-impact";
 import { AccountImport } from "./AccountImport";
 import { canPickFolder } from "./folderPicker";
 import { GeneratorChoices } from "./GeneratorChoices";
@@ -543,6 +544,12 @@ function AccountItem(props: {
     action.running,
   );
   const [confirming, setConfirming] = createSignal(false);
+  const removalImpact = createRemovalImpact(
+    props.core,
+    props.actions,
+    confirming,
+    () => account().id,
+  );
   const [editing, setEditing] = createSignal(false);
   // The folder, billing and the vendor's steps open under the line.
   const [details, setDetails] = createSignal(false);
@@ -1284,7 +1291,14 @@ function AccountItem(props: {
           aria-label={text.removeLabel(account().label)}
         >
           <p>{text.confirmRemove(account().label, account().home.path)}</p>
-          <button type="button" onClick={() => void remove()}>
+          <button
+            type="button"
+            onClick={() => void remove()}
+            disabled={
+              removalImpact().phase === "waiting" ||
+              removalImpact().phase === "checking"
+            }
+          >
             {text.confirmRemoveButton}
           </button>
           <button
@@ -1294,6 +1308,32 @@ function AccountItem(props: {
           >
             {text.cancel}
           </button>
+          <Show when={removalImpact().phase === "checking"}>
+            <p role="status">{text.removeImpact.checking}</p>
+          </Show>
+          <Show when={removalImpact().projects.length === 1}>
+            <p role="status">
+              {text.removeImpact.single(removalImpact().projects[0]!)}
+            </p>
+          </Show>
+          <Show when={removalImpact().projects.length > 1}>
+            <div class="account-remove-impact" role="status">
+              <p>{text.removeImpact.multiple}</p>
+              <ul>
+                <For each={removalImpact().projects.slice(0, 3)}>
+                  {(project) => <li>{project}</li>}
+                </For>
+              </ul>
+              <Show when={removalImpact().projects.length > 3}>
+                <p>
+                  {text.removeImpact.more(removalImpact().projects.length - 3)}
+                </p>
+              </Show>
+            </div>
+          </Show>
+          <Show when={removalImpact().incomplete}>
+            <p role="status">{text.removeImpact.incomplete}</p>
+          </Show>
         </div>
       </Show>
       <Progress action={action} what={text[activity()]} />

@@ -155,6 +155,119 @@ async fn save_plan(
     ok(&owner.req("account.plan.set", args).await);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ade_945_a_running_agent_keeps_its_plan_when_an_older_window_saves_it_empty() {
+    let core = core(50);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let project = pair.project.as_str();
+    let running = agent(&core, &mut owner, (project, &pair.first), "worker").await;
+    let mut older_window = directory_test_picker(&core).await;
+    let project_args = json!({"project_id": project});
+    let before = older_window
+        .req("account.plan.get", project_args.clone())
+        .await;
+    let remove = owner
+        .mutation(
+            "account.remove",
+            json!({"account_id": pair.first.id}),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(remove["error"]["details"]["state"], "in_use", "{remove}");
+    let empty = json!({"project_id": project, "revision": ok(&before)["revision"],
+        "plan": {"auto_move": false, "allowed": [], "overflow": []}});
+    let refusal = older_window.req("account.plan.set", empty).await;
+    assert_eq!(
+        refusal["error"]["details"]["reason"], "account_plan_empty",
+        "{refusal}"
+    );
+    assert_eq!(refusal["error"]["code"], "invalid_argument", "{refusal}");
+    assert_eq!(
+        refusal["error"]["message"],
+        "Add an account to save the plan."
+    );
+    let after = older_window
+        .req("account.plan.get", project_args.clone())
+        .await;
+    assert_eq!(ok(&after), ok(&before));
+    let tabs = owner.req("terminal.list", project_args).await;
+    assert!(
+        ok(&tabs)["terminals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tab| tab["id"] == running.started["terminal"]["id"] && tab["state"] == "running"),
+        "{tabs}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ade_945_an_empty_template_is_refused_but_null_still_clears_it() {
+    let core = core(50);
+    drop(core.owner().await);
+    let mut owner = directory_test_picker(&core).await;
+    let before = owner.req("account.plan.get", json!({})).await;
+    let revision = ok(&before)["revision"].clone();
+    let empty = owner
+        .req(
+            "account.plan.set",
+            json!({"revision":revision,
+        "plan": {"auto_move": false, "allowed": [], "overflow": []}}),
+        )
+        .await;
+    assert_eq!(
+        empty["error"]["details"]["reason"], "account_plan_empty",
+        "{empty}"
+    );
+    let cleared = owner
+        .req(
+            "account.plan.set",
+            json!({"revision":revision, "plan":null}),
+        )
+        .await;
+    assert!(ok(&cleared)["plan"].is_null(), "{cleared}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ade_945_global_removal_keeps_the_managed_plan_and_its_removed_row() {
+    let core = core(50);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    plan(&core, &pair.project, &[(&pair.first, None)], &[], false);
+    let mut picker = directory_test_picker(&core).await;
+    let project = json!({"project_id":pair.project});
+    let before = picker.req("account.plan.get", project.clone()).await;
+    let removal = owner
+        .mutation(
+            "account.remove",
+            json!({"account_id":pair.first.id}),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(ok(&removal)["account_id"], pair.first.id);
+    let removed = picker.req("account.plan.get", project.clone()).await;
+    assert_eq!(ok(&removed)["plan"], ok(&before)["plan"]);
+    assert_eq!(ok(&removed)["limits"][0]["unavailable"], "removed");
+
+    plan(&core, &pair.project, &[], &[], false);
+    let old = picker.req("account.plan.get", project.clone()).await;
+    assert_eq!(ok(&old)["mode"], "managed");
+    assert_eq!(ok(&old)["plan"]["allowed"], json!([]));
+    let fixed = picker
+        .req(
+            "account.plan.set",
+            json!({"project_id":pair.project,
+            "revision":ok(&old)["revision"], "plan":{"auto_move":false,
+              "allowed":[{"account_id":pair.second.id,"client":"claude_code"}], "overflow":[]}}),
+        )
+        .await;
+    assert_eq!(
+        ok(&fixed)["plan"]["allowed"][0]["account_id"],
+        pair.second.id
+    );
+}
+
 /// Events: another account of the plan is read with room, somebody signs in on it, or the person
 /// raises its ceiling.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
