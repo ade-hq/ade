@@ -1,0 +1,91 @@
+name: ADE probe 858 hunk
+
+# On the probe branch only, never merged.
+on:
+  push:
+    branches: ["DXVSI/probe-ade-858-hunk"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  hunk:
+    name: ${{ matrix.variant }} ${{ matrix.os }}
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [hunk, hunk-timeless, kept-timeless, ceiling, base-timeless]
+        os: [ubuntu-24.04, windows-2025]
+        include:
+          - variant: hunk
+            sha: 544bfa840942c64ae14ca5d907d054390a901715
+          - variant: hunk-timeless
+            sha: 544bfa840942c64ae14ca5d907d054390a901715
+          - variant: kept-timeless
+            sha: 544bfa840942c64ae14ca5d907d054390a901715
+          - variant: ceiling
+            sha: 544bfa840942c64ae14ca5d907d054390a901715
+          - variant: base-timeless
+            sha: 7d3466f6343ac44b7504b7973346231c6ac5bb36
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The variant under test
+        run: |
+          cp .github/probe/h858.py "$RUNNER_TEMP/h858.py"
+          git checkout -q ${{ matrix.sha }} && git log -1 --format=%H
+          PY=python3; if [ "$RUNNER_OS" = Windows ]; then PY=python; fi
+          "$PY" -I "$RUNNER_TEMP/h858.py" ${{ matrix.variant }}
+          git diff
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Build
+        timeout-minutes: 30
+        run: cargo test --locked -p ade-core --features sandbox --lib --no-run
+      - name: The case
+        timeout-minutes: 15
+        run: |
+          set +o pipefail
+          export CARGO_TERM_COLOR=never
+          cargo test --locked -p ade-core --features sandbox --lib --no-fail-fast -- --nocapture --test-threads=1 \
+            a_limit_without_any_time_is_not_tried > case.log 2>&1 && code=0 || code=$?
+          grep -a "^test \|^test result\|panicked at\|^waiting\|^assertion\|^  left\|^ right\|^error" -A1 case.log | grep -a -v "request\." | cut -c1-500 | head -60
+          grep -a -q "^running 1 test" case.log
+          exit "$code"
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hunk-${{ matrix.variant }}-${{ matrix.os }}
+          path: '*.log'
