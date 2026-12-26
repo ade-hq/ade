@@ -10,12 +10,15 @@ export function RowFold(props: {
   onToggle: () => void;
   /** Read before the words, since the button stands outside its row. */
   of: string;
-  /** What the line says; with nothing to open it is no button. */
+  /** What the button says; with nothing to open there is none. */
   children: JSX.Element;
+  /** What the line says after it; a button in it does its own thing. */
+  facts?: JSX.Element;
   empty?: string;
   panel: () => JSX.Element;
 }) {
   const panelId = createUniqueId();
+  const factsId = createUniqueId();
   return (
     <>
       <div class="row-fold">
@@ -28,6 +31,7 @@ export function RowFold(props: {
             class="quiet row-fold-toggle"
             aria-expanded={props.open ? "true" : "false"}
             aria-controls={panelId}
+            aria-describedby={factsId}
             onClick={() => props.onToggle()}
           >
             <span class="chevron" aria-hidden="true">
@@ -38,6 +42,9 @@ export function RowFold(props: {
               {props.children}
             </span>
           </button>
+          <span id={factsId} class="row-fold-facts">
+            {props.facts}
+          </span>
         </Show>
       </div>
       <div id={panelId} class="row-fold-panel" hidden={!props.open}>

@@ -35,9 +35,8 @@ const heads: ReadonlySet<Common_ControlSet> = new Set([
   "agent",
 ]);
 
-/** A PM or a lead: its row has room for the agents it starts. */
-export const startsAgents = (row: TreeRow) =>
-  row.control?.set === "pm" || row.control?.set === "lead";
+/** A lead: its row has room for the agents it starts, before the first of them. */
+export const startsAgents = (row: TreeRow) => row.control?.set === "lead";
 
 function byAge(a: TreeRow, b: TreeRow): number {
   if (a.at === undefined || b.at === undefined)
@@ -85,6 +84,10 @@ export function treeRows(
   ].sort(byAge);
 }
 
+/** The PM first, then the leads, then whoever else stands at the top. */
+const place = ({ control }: TreeRow) =>
+  control?.set === "pm" ? 0 : control?.set === "lead" ? 1 : 2;
+
 export function rosterTree(rows: readonly TreeRow[]): RosterTree {
   const byRole = new Map(rows.map((row) => [row.roleId, row]));
   // Whoever started a role may be gone: its agents pass to the oldest lead,
@@ -118,12 +121,14 @@ export function rosterTree(rows: readonly TreeRow[]): RosterTree {
     if (branch) branch.push(row);
     else under.set(head.roleId, [row]);
   }
-  return { top, under };
+  // The sort is stable: by age among the same.
+  return { top: top.sort((a, b) => place(a) - place(b)), under };
 }
 
 /**
- * The rows of each open branch. One whose agent went meanwhile stays, marked,
- * until the branch is folded, so the rows below it keep their place.
+ * The rows of each branch that is open or was opened on this visit. One whose
+ * agent went meanwhile stays, marked, until the page is left (`last` is then
+ * undefined), so the rows below it keep their place.
  */
 export function openBranches(
   tree: RosterTree,
@@ -135,12 +140,12 @@ export function openBranches(
   );
   const branches = new Map<string, readonly TreeRow[]>();
   for (const { roleId } of tree.top) {
-    if (!open(roleId)) continue;
+    if (!open(roleId) && !last?.has(roleId)) continue;
     const gone = (last?.get(roleId) ?? [])
       .filter((row) => !here.has(row.roleId))
       .map((row) => ({ ...row, gone: true as const }));
     const rows = [...(tree.under.get(roleId) ?? []), ...gone];
-    if (rows.length > 0) branches.set(roleId, rows.sort(byAge));
+    branches.set(roleId, rows.sort(byAge));
   }
   return branches;
 }
@@ -148,31 +153,34 @@ export function openBranches(
 export interface BranchNumbers {
   total: number;
   working: number;
+  free: number;
   stopped: number;
   attention: number;
 }
 
-/** What the starter's row says of its agents. A free one is only in the total. */
+/** What the starter's row says of its agents: each is in one number only. */
 export function branchNumbers(
   rows: readonly TreeRow[],
   /** Something about the agent waits for somebody. */
   needsAttention: (row: TreeRow) => boolean,
 ): BranchNumbers {
-  const count = (test: (row: TreeRow) => boolean) => rows.filter(test).length;
-  const stopped = ({ terminal }: TreeRow) =>
-    terminal?.state === "exited" || terminal?.state === "lost";
-  return {
-    total: rows.length,
-    working: count(
-      (row) =>
-        !stopped(row) &&
-        (row.terminal?.agent?.state === "running" ||
-          row.terminal?.agent?.state === "starting" ||
-          Boolean(row.terminal?.background)),
-    ),
-    stopped: count(stopped),
-    attention: count(needsAttention),
+  const numbers = { working: 0, free: 0, stopped: 0, attention: 0 };
+  const place = (row: TreeRow): keyof typeof numbers => {
+    const { terminal } = row;
+    if (needsAttention(row)) return "attention";
+    if (
+      !terminal ||
+      terminal.state === "exited" ||
+      terminal.state === "lost" ||
+      terminal.agent?.state === "ended"
+    )
+      return "stopped";
+    return terminal.agent?.state === "waiting_input" && !terminal.background
+      ? "free"
+      : "working";
   };
+  for (const row of rows) numbers[place(row)] += 1;
+  return { total: rows.length, ...numbers };
 }
 
 // Which branches the person opened, per project and on this device.

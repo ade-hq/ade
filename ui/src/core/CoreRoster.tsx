@@ -29,6 +29,7 @@ import { holdPlace } from "../shell/hold-place";
 import { createPress, type Hold } from "../shell/press";
 import { strings } from "../strings";
 import { AgentRowName, agentShort } from "../team/parts";
+import { keepShown } from "../team/roster-target";
 import {
   createMinuteClock,
   createStopClock,
@@ -165,8 +166,10 @@ function RoleRow(props: {
   accountPlan: ReturnType<typeof useRoleAccountPlan>;
   hold: Hold;
   sandbox?: true;
-  /** It stands under its starter: its tab starts it again, and the row keeps its height. */
-  nested?: true;
+  /** It stands in this role's branch: its tab starts it, and it keeps its height. */
+  under?: string;
+  /** What a row in a branch says beside its rights, on their line. */
+  task?: RoleTask | null;
   /** The role is gone; this is what was last known of it. */
   gone?: { control?: Common_ControlRole };
   onOpen: (terminalId: string) => void;
@@ -175,6 +178,7 @@ function RoleRow(props: {
   const detailsId = createUniqueId();
   const controlId = createUniqueId();
   const modelId = createUniqueId();
+  const stateId = createUniqueId();
   const agent = () => props.terminal.agent!;
   const live = useRoleControl(() => agent().role_id);
   const control = () => (props.gone ? props.gone.control : live());
@@ -192,8 +196,7 @@ function RoleRow(props: {
       ? branch.removed
       : roleStateLabel(props.terminal, recovery(), now());
   const showStart = createMemo(
-    () =>
-      props.open && !props.nested && offersStart(props.terminal, recovery()),
+    () => props.open && !props.under && offersStart(props.terminal, recovery()),
   );
   let openerButton: HTMLButtonElement | undefined;
   let startBox: HTMLDivElement | undefined;
@@ -230,6 +233,85 @@ function RoleRow(props: {
     local()
       ? strings.terminal.single.local.source
       : (account() ?? text.noAccount);
+  const byHead = () => {
+    const by = control()?.started_by;
+    return by?.kind === "role" && by.role_id === props.under;
+  };
+  const notStarted = () =>
+    !props.gone &&
+    !explainsLaunch(props.terminal) &&
+    unverifiedLaunch(control(), props.terminal) !== null;
+  const rights = () => (
+    <>
+      <Show when={control()}>
+        {(current) => (
+          <RoleControlLine
+            control={current()}
+            id={controlId}
+            noStarter={byHead()}
+            name={title()}
+          />
+        )}
+      </Show>
+      <Show
+        when={
+          !props.sandbox &&
+          props.terminal.state === "running" &&
+          agent().sandbox === "worktree"
+        }
+      >
+        <span class="worktree-sandbox-mark">
+          {strings.worktreeSandbox.mark}
+        </span>
+      </Show>
+    </>
+  );
+  const named = () => (
+    <AgentRowName id={nameId} name={title()}>
+      <UnreadMail
+        shown={props.terminal.unread_mail}
+        count={props.terminal.unread_mail_count}
+      />
+      <DeafMark shown={props.terminal.deaf} />
+      <HookStatusChip
+        terminal={props.terminal}
+        launchNoticeShown={unverifiedLaunch(control(), props.terminal) !== null}
+      />
+    </AgentRowName>
+  );
+  const stateCell = () => (
+    <span id={stateId} class="agent-row-state">
+      <span class="agent-state" data-tone={tone()}>
+        <span class="state-dot" aria-hidden="true" />
+        <span title={props.under ? stateWords() : undefined}>
+          {stateWords()}
+        </span>
+      </span>
+    </span>
+  );
+  const runsOnCells = () => (
+    <>
+      <span
+        class="agent-row-model"
+        {...modelIdAttributes(plainModel(agent().model))}
+      >
+        <ClientName client={agent().client}>{rosterModel(agent())}</ClientName>
+      </span>
+      <span
+        class="agent-row-account"
+        data-missing={local() || bound() ? undefined : ""}
+        translate="no"
+        title={runsOn()}
+      >
+        {runsOn()}
+      </span>
+    </>
+  );
+  /** Not the project's own folder. */
+  const ownFolder = () =>
+    props.controls
+      .worktrees()
+      .some((item) => item.id === props.terminal.worktree_id);
   const opener = () => (
     <button
       ref={(element) => (openerButton = element)}
@@ -240,75 +322,78 @@ function RoleRow(props: {
       data-stopped={isStopped(props.terminal) ? "" : undefined}
       data-roster-start={showStart() || running() ? "" : undefined}
       data-gone={props.gone ? "" : undefined}
+      data-under={props.under ? "" : undefined}
       disabled={Boolean(props.gone)}
       aria-labelledby={showStart() ? undefined : nameId}
       aria-label={
         showStart() ? strings.control.role.openTabLabel(title()) : undefined
       }
-      aria-describedby={`${controlId} ${detailsId}${agent().model ? ` ${modelId}` : ""}`}
+      aria-describedby={`${controlId} ${props.under ? `${stateId} ` : ""}${detailsId}${agent().model ? ` ${modelId}` : ""}`}
       onClick={() => props.onOpen(props.terminal.id)}
     >
       <span class="agent-mark" data-tone={tone()} aria-hidden="true">
         {agentShort(title())}
       </span>
-      <span class="agent-row-identity">
-        <AgentRowName id={nameId} name={title()}>
-          <UnreadMail
-            shown={props.terminal.unread_mail}
-            count={props.terminal.unread_mail_count}
-          />
-          <DeafMark shown={props.terminal.deaf} />
-          <HookStatusChip
-            terminal={props.terminal}
-            launchNoticeShown={
-              unverifiedLaunch(control(), props.terminal) !== null
-            }
-          />
-        </AgentRowName>
-        <Show when={control()}>
-          {(current) => <RoleControlLine control={current()} id={controlId} />}
-        </Show>
-        <Show
-          when={
-            !props.sandbox &&
-            props.terminal.state === "running" &&
-            agent().sandbox === "worktree"
-          }
-        >
-          <span class="worktree-sandbox-mark">
-            {strings.worktreeSandbox.mark}
-          </span>
-        </Show>
-      </span>
-      <span id={detailsId} class="agent-row-details">
-        <span
-          class="agent-row-model"
-          {...modelIdAttributes(plainModel(agent().model))}
-        >
-          <ClientName client={agent().client}>
-            {rosterModel(agent())}
-          </ClientName>
-        </span>
-        <span
-          class="agent-row-account"
-          data-missing={local() || bound() ? undefined : ""}
-          translate="no"
-          title={runsOn()}
-        >
-          {runsOn()}
-        </span>
-        <span class="agent-row-state">
-          <span class="agent-state" data-tone={tone()}>
-            <span class="state-dot" aria-hidden="true" />
-            <span title={props.nested ? stateWords() : undefined}>
-              {stateWords()}
+      <Show
+        when={props.under}
+        fallback={
+          <>
+            <span class="agent-row-identity">
+              {named()}
+              {rights()}
             </span>
+            <span id={detailsId} class="agent-row-details">
+              {runsOnCells()}
+              {stateCell()}
+              <span
+                class="agent-row-task"
+                translate="no"
+                title={props.terminal.cwd}
+              >
+                {folder(props.terminal.cwd)}
+              </span>
+            </span>
+          </>
+        }
+      >
+        <span class="agent-row-line">
+          {named()}
+          <span class="agent-row-note">
+            {rights()}
+            <Show
+              when={notStarted()}
+              fallback={
+                <Show when={props.task}>
+                  {(task) => (
+                    <span class="roster-task">
+                      <TaskWords task={task()} />
+                    </span>
+                  )}
+                </Show>
+              }
+            >
+              <span class="roster-launch" data-launch="unverified">
+                <span class="agent-row-launch" role="status">
+                  {strings.control.role.unverified}
+                </span>
+              </span>
+            </Show>
           </span>
         </span>
-        <span class="agent-row-task" translate="no" title={props.terminal.cwd}>
-          {folder(props.terminal.cwd)}
+        {stateCell()}
+        <span id={detailsId} class="agent-row-more">
+          {runsOnCells()}
+          <Show when={ownFolder()}>
+            <span
+              class="agent-row-task"
+              translate="no"
+              title={props.terminal.cwd}
+            >
+              {folder(props.terminal.cwd)}
+            </span>
+          </Show>
         </span>
-      </span>
+      </Show>
       <span class="agent-row-open">
         <ChevronRight />
       </span>
@@ -337,7 +422,7 @@ function RoleRow(props: {
           />
         </div>
       </Show>
-      <Show when={managed() || running() || refusal()}>
+      <Show when={!props.under && (managed() || running() || refusal())}>
         <div
           class="press-answer"
           onClick={(event) => {
@@ -464,7 +549,9 @@ function WaitingRow(props: {
             />
           </AgentRowName>
           <Show when={control()}>
-            {(current) => <RoleControlLine control={current()} />}
+            {(current) => (
+              <RoleControlLine control={current()} name={title()} />
+            )}
           </Show>
         </span>
         <span class="agent-row-details">
@@ -736,13 +823,21 @@ export interface RoleTask {
  * what looks wrong about it.
  */
 function RoleTaskLine(props: { task: RoleTask }) {
+  return (
+    <p class="roster-task" data-ended={props.task.ended ? "" : undefined}>
+      <TaskWords task={props.task} />
+    </p>
+  );
+}
+
+function TaskWords(props: { task: RoleTask }) {
   const now = createStopClock(
     () => props.task.ended?.why,
     () => props.task.warning,
   );
   const mark = () => holderMark(props.task.ended, props.task.warning, now());
   return (
-    <p class="roster-task" data-ended={props.task.ended ? "" : undefined}>
+    <>
       <span class="roster-task-key" translate="no">
         {props.task.key}
       </span>{" "}
@@ -757,13 +852,14 @@ function RoleTaskLine(props: { task: RoleTask }) {
           <span
             class="roster-task-ended stop-words"
             data-tone={mark().tone}
+            title={mark().words}
             role="status"
           >
             {mark().words}
           </span>
         )}
       </Show>
-    </p>
+    </>
   );
 }
 
@@ -842,6 +938,7 @@ export function CoreRoster(props: {
     setOpened(next);
     writeOpenBranches(props.controls.projectId(), next);
   };
+  // Whoever went stays marked while the page is looked at, folded or not.
   const branches = createMemo<ReturnType<typeof openBranches>>((last) =>
     openBranches(tree(), isOpen, props.open ? last : undefined),
   );
@@ -861,6 +958,24 @@ export function CoreRoster(props: {
     );
   };
   const [list, setList] = createSignal<HTMLUListElement>();
+  /** Opens the branch and goes to who waits there; the next press, to the next. */
+  let visited: string | undefined;
+  const goToAttention = (roleId: string) => {
+    const waits = (tree().under.get(roleId) ?? []).filter(needsAttention);
+    const next =
+      waits[waits.findIndex((row) => row.roleId === visited) + 1] ?? waits[0];
+    if (!next?.terminal) return;
+    visited = next.roleId;
+    if (!isOpen(roleId)) toggle(roleId);
+    const selector = `[data-opener="roster:${CSS.escape(next.terminal.id)}"]`;
+    requestAnimationFrame(() => {
+      const row = list()?.querySelector<HTMLElement>(selector);
+      if (!row) return;
+      row.scrollIntoView({ block: "nearest" });
+      row.focus({ preventScroll: true });
+      keepShown(row, selector);
+    });
+  };
   createEffect(list, (element) =>
     element ? holdPlace(element, ".roster-item, .row-fold") : undefined,
   );
@@ -905,25 +1020,10 @@ export function CoreRoster(props: {
     onSettled(() => (button?.isConnected ? button : addButton)?.focus());
   };
   /** A role with a tab: its row, and under it what is said of its launch and its task. */
-  const roleItem = (row: () => TreeRow, nested?: true) => {
+  const roleItem = (row: () => TreeRow, under?: string) => {
     const item = () => row().terminal!;
     const task = () =>
       row().gone ? null : (props.taskOf?.(row().roleId) ?? null);
-    const launch = () => (
-      <Show when={!row().gone}>
-        <RosterLaunch
-          roleId={row().roleId}
-          terminal={item()}
-          onScreen={(terminalId) => {
-            props.controls.setRoleView("terminal");
-            props.onOpen(terminalId);
-          }}
-        />
-      </Show>
-    );
-    const taskLine = () => (
-      <Show when={task()}>{(held) => <RoleTaskLine task={held()} />}</Show>
-    );
     return (
       <li class="roster-item">
         <RoleRow
@@ -933,24 +1033,21 @@ export function CoreRoster(props: {
           accountPlan={startPlan}
           hold={press.hold}
           sandbox={props.sandbox}
-          nested={nested}
+          under={under}
+          task={under ? task() : null}
           gone={row().gone && { control: row().control }}
           onOpen={props.onOpen}
         />
-        <Show
-          when={nested}
-          fallback={
-            <>
-              {launch()}
-              {taskLine()}
-            </>
-          }
-        >
-          {/* One line high whatever stands in it, so no row below moves. */}
-          <div class="roster-slot">
-            {launch()}
-            {taskLine()}
-          </div>
+        <Show when={!under}>
+          <RosterLaunch
+            roleId={row().roleId}
+            terminal={item()}
+            onScreen={(terminalId) => {
+              props.controls.setRoleView("terminal");
+              props.onOpen(terminalId);
+            }}
+          />
+          <Show when={task()}>{(held) => <RoleTaskLine task={held()} />}</Show>
         </Show>
       </li>
     );
@@ -1010,12 +1107,12 @@ export function CoreRoster(props: {
       </li>
     );
   };
-  const treeRow = (row: () => TreeRow, nested?: true) => (
+  const treeRow = (row: () => TreeRow, under?: string) => (
     <Show
       when={row().terminal !== undefined}
       fallback={waitingItem(() => row().waiting!)}
     >
-      {roleItem(row, nested)}
+      {roleItem(row, under)}
     </Show>
   );
   /** The agents a role started, folded until the person opens them. */
@@ -1035,6 +1132,30 @@ export function CoreRoster(props: {
           open={isOpen(id())}
           onToggle={() => toggle(id())}
           of={branch.of(title())}
+          facts={
+            <>
+              <Show when={numbers().attention > 0}>
+                <button
+                  type="button"
+                  class="quiet row-fold-attention"
+                  onClick={() => goToAttention(id())}
+                >
+                  <span class="state-dot" aria-hidden="true" />
+                  <span class="visually-hidden">{branch.of(title())} </span>
+                  <span>{branch.attention(numbers().attention)}</span>
+                </button>
+              </Show>
+              <span class="row-fold-numbers">
+                <For each={["working", "free", "stopped"] as const}>
+                  {(kind) => (
+                    <Show when={numbers()[kind] > 0}>
+                      <span>{branch[kind](numbers()[kind])}</span>
+                    </Show>
+                  )}
+                </For>
+              </span>
+            </>
+          }
           empty={
             numbers().total === 0 && shown().length === 0
               ? branch.none
@@ -1043,24 +1164,12 @@ export function CoreRoster(props: {
           panel={() => (
             <ul class="roster-branch" aria-label={branch.of(title())}>
               <For each={shown()} keyed={(item) => item.key}>
-                {(item) => treeRow(item, true)}
+                {(item) => treeRow(item, id())}
               </For>
             </ul>
           )}
         >
-          <span class="row-fold-total">
-            {text.roster.count(numbers().total)}
-          </span>
-          <Show when={numbers().attention > 0}>
-            <span class="row-fold-attention">
-              <span class="state-dot" aria-hidden="true" />
-              <span>{branch.attention(numbers().attention)}</span>
-            </span>
-          </Show>
-          <span class="row-fold-numbers">
-            <span>{branch.working(numbers().working)}</span>
-            <span>{branch.stopped(numbers().stopped)}</span>
-          </span>
+          {text.roster.count(numbers().total)}
         </RowFold>
       </li>
     );
