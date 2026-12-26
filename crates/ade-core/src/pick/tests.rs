@@ -1735,7 +1735,7 @@ fn a_snapshot_reads_billing_starts_and_model_groups() {
              WHERE id = '{CODEX_2}'"
         ),
     );
-    assert_eq!(reasons(&read(), SOL, CODEX_2), ["billing_unverified"]);
+    assert_eq!(reasons(&read(), SOL, CODEX_2), ["metered"]);
     assert_eq!(outcome(&read()), NEON);
     execute(&fixture, "UPDATE accounts SET overage = 'unknown'");
     assert_eq!(reasons(&read(), NEON_XHIGH, AGY_1), ["metered"]);

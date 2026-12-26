@@ -66,7 +66,7 @@ impl Working {
         owner.mutation("agent.relaunch", args, Uuid::now_v7()).await
     }
 
-    async fn preview(&self, core: &Core, project: &str, session: &str) -> Value {
+    pub(super) async fn preview(&self, core: &Core, project: &str, session: &str) -> Value {
         let mut picker = directory_test_picker(core).await;
         let args = json!({"project_id":project, "role_id":self.started["role"]["id"],
             "session":session});
@@ -938,86 +938,4 @@ async fn only_the_person_changes_their_choice_in_a_project_with_a_plan() {
     };
     assert_eq!(write(other), Some(pair.second.id.clone()));
     assert_eq!(write(Change::ClearRoleAccounts(id)), None);
-}
-
-/// What a press for the same session comes to: the account that runs, or the reason of the refusal.
-fn outcome(response: &Value, pair: &Pair) -> String {
-    if response["ok"] == true {
-        let account = &response["result"]["terminal"]["accounts"][0]["account_id"];
-        let own = *account == json!(pair.first.id);
-        return if own {
-            "runs on its own"
-        } else {
-            "runs on the other"
-        }
-        .into();
-    }
-    let error = &response["error"];
-    let (reason, reasons) = (&error["details"]["reason"], &error["details"]["reasons"]);
-    format!("{} {reason} {reasons}", error["code"])
-}
-
-/// Event: an account stands as a subscription, and Claude Code signs in there with a key, which
-/// costs money. A press for the same session treats it as an account stored as a key
-/// (docs/contracts/accounts.md 1.4, control.md 5.1).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_subscription_signed_in_with_a_key_is_treated_as_a_key() {
-    let mut seen = Vec::new();
-    for (kind, method) in [
-        ("subscription", "claude.ai"),
-        ("api_key", "api_key"),
-        ("subscription", "api_key"),
-        ("subscription", "api_key_helper"),
-    ] {
-        let mut row = Vec::new();
-        for (by_agent, named) in [(false, false), (true, false), (false, true), (true, true)] {
-            let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
-            let mut owner = core.owner().await;
-            let pair = Pair::claude(&core, &mut owner, false).await;
-            let (own, other) = (&pair.first, &pair.second);
-            let (_, process) = core
-                .launch(&mut owner, &pair.project, &other.id, "pm", "pm")
-                .await;
-            let (mut pm, _) = core.capability(&process).await;
-            let role = Working::start(&core, &mut owner, &pair.project, None, own).await;
-            let stored = "UPDATE accounts SET kind = ?2,
-                 sign_in = json_set(sign_in, '$.state', 'signed_in', '$.method', ?3) WHERE id = ?1";
-            let stored = core.db().execute(stored, params![own.id, kind, method]);
-            assert_eq!(stored.unwrap(), 1);
-
-            let next = role.preview(&core, &pair.project, "resume").await["next"].clone();
-            let mut press = json!({"session":"resume"});
-            if named {
-                press["account_id"] = json!(own.id);
-            }
-            let client = if by_agent { &mut pm } else { &mut owner };
-            let response = role.relaunch(client, 1, press).await;
-            let account = core.db().query_row(
-                "SELECT kind, overage, json_extract(sign_in, '$.method') FROM accounts WHERE id = ?1",
-                [&own.id],
-                |row| Ok([row.get(0)?, row.get(1)?, row.get::<_, String>(2)?]),
-            );
-            let shown = next["account_id"] == json!(own.id);
-            let came = outcome(&response, &pair);
-            println!(
-                "own account {} {:?}; by agent: {by_agent}; named: {named}; preview: {next}; \
-                 press: {came}; answer: {response}",
-                own.id,
-                account.unwrap()
-            );
-            row.push((by_agent, named, shown, came));
-        }
-        seen.push(row);
-    }
-    let own = |row: &[(bool, bool, bool, String)]| {
-        (row.iter()).all(|(.., shown, came)| *shown && came == "runs on its own")
-    };
-    assert!(
-        own(&seen[0]),
-        "the set-up: a subscription goes on: {:?}",
-        seen[0]
-    );
-    assert!(!own(&seen[1]), "the measure: a key does not: {:?}", seen[1]);
-    assert_eq!(seen[2], seen[1], "signed in with a key");
-    assert_eq!(seen[3], seen[1], "signed in with the helper of a key");
 }

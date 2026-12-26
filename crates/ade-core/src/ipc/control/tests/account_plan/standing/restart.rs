@@ -967,3 +967,64 @@ async fn a_reset_gives_one_restart_across_a_restart_of_the_core() {
     let sent = reasons(&core, &role);
     assert_eq!(sent.iter().filter(|reason| *reason == "sent").count(), 1);
 }
+
+/// What the client of the account said last of who pays; `None`: it never said it.
+fn signed_in_with(core: &Core, account: &Account, method: Option<&str>) {
+    under_lock(core, || {
+        let state = if method.is_some() {
+            "signed_in"
+        } else {
+            "unknown"
+        };
+        let told = "UPDATE accounts SET sign_in =
+            json_set(json_remove(sign_in, '$.method'), '$.state', ?2) WHERE id = ?1";
+        assert_eq!(
+            core.db().execute(told, params![account.id, state]).unwrap(),
+            1
+        );
+        if let Some(method) = method {
+            let told =
+                "UPDATE accounts SET sign_in = json_set(sign_in, '$.method', ?2) WHERE id = ?1";
+            core.db()
+                .execute(told, params![account.id, method])
+                .unwrap();
+        }
+    });
+    println!(
+        "{} is a subscription, overage none, signed in with {method:?}",
+        account.id
+    );
+}
+
+/// Event: an agent still stands at its limit, and the person has put a key into the account's
+/// settings. The reset lets nobody go on there: the next turn would cost money. Where the client
+/// never said who pays, adehq asks it first and goes on by its answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reset_sends_no_agent_on_where_a_key_pays_or_nobody_said_who_does() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    signed_in_with(&core, &pair.first, Some("api_key"));
+    let reset = now() - 30 * MINUTE;
+    has_room(&core, &pair, &role, reset).await;
+    for method in ["api_key", "api_key_helper", "third_party"] {
+        signed_in_with(&core, &pair.first, Some(method));
+        held_back(&core, &mut owner, &pair, &role, "metered").await;
+    }
+    assert!(lines(&core, &role).is_empty());
+
+    signed_in_with(&core, &pair.first, None);
+    let method = "SELECT json_extract(sign_in, '$.method') FROM accounts WHERE id = ?1";
+    wait("the client's word on who pays", || {
+        let told = (core.db()).query_row(method, [&pair.first.id], |row| {
+            row.get::<_, Option<String>>(0)
+        });
+        (told.unwrap().as_deref() == Some("claude.ai")).then_some(())
+    })
+    .await;
+    room(&core, &pair, 0);
+    restarted(&core, role, reset).await;
+}

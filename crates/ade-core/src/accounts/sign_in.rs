@@ -213,10 +213,7 @@ impl Service {
         let row = get(&store.lock().expect("store poisoned"), id);
         if let Ok(row) = row
             && row.account.payer() == Payer::Untold
-            && !matches!(
-                row.account.sign_in.state,
-                SignInState::SignedOut | SignInState::Expired
-            )
+            && row.account.sign_in.state != SignInState::Expired
             && self.probe_sign_in(row, None, After::Request).is_err()
         {
             self.trace("account.sign_in_check_failed");

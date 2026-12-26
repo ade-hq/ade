@@ -336,7 +336,8 @@ wire_enum!(AccountPlanUnavailable {
 /// the client gives another one, however old it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Payer {
-    /// The plan, or a client that cannot say it: then the stored kind alone tells.
+    /// The plan. Also a client that has no such report, whose account keeps the kind that the person
+    /// gave it, and an account in which nobody is signed in: its refusal is about the sign-in.
     Plan,
     /// A plan, by a token that can be another person's. adehq cannot check whose it is.
     Token,
@@ -353,8 +354,12 @@ impl Account {
             AccountClient::Codex => "chatgpt",
             _ => return Payer::Plan,
         };
+        if self.sign_in.state == SignInState::SignedOut {
+            return Payer::Plan;
+        }
         match self.sign_in.method.as_deref() {
-            None | Some("none") => Payer::Untold,
+            None => Payer::Untold,
+            Some("none") => Payer::Plan,
             Some(method) if method == plan => Payer::Plan,
             Some("oauth_token") if self.client == AccountClient::ClaudeCode => Payer::Token,
             Some(_) => Payer::Key,
