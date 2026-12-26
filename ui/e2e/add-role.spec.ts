@@ -2215,9 +2215,15 @@ test(
       form.getByRole("combobox", { name: "Язык общения с вами", exact: true }),
     ).toHaveText("Русский, как в интерфейсе");
     await capture(page, info, "ade-925-pm-ru-800");
+    await task.scrollIntoViewIfNeeded();
+    await expect(task).toBeInViewport({ ratio: 1 });
+    await capture(page, info, "ade-925-pm-ru-800-task");
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(task).toBeVisible();
     await capture(page, info, "ade-925-pm-ru-390");
+    await task.scrollIntoViewIfNeeded();
+    await expect(task).toBeInViewport({ ratio: 1 });
+    await capture(page, info, "ade-925-pm-ru-390-task");
     await page.setViewportSize({ width: 800, height: 600 });
     await task.fill("  Проверьте эту форму.  ");
     await expect(task).toHaveValue("  Проверьте эту форму.  ");
@@ -2248,5 +2254,39 @@ test(
       }),
     ).toHaveText("English, as in the interface");
     await capture(english, info, "ade-925-pm-en-800");
+    const englishTask = english.getByLabel("First assignment", { exact: true });
+    await englishTask.scrollIntoViewIfNeeded();
+    await expect(englishTask).toBeInViewport({ ratio: 1 });
+    await capture(english, info, "ade-925-pm-en-800-task");
   },
 );
+
+test("ADE-925 Worker form frames @webkit", async ({ context }, info) => {
+  for (const viewport of [
+    { width: 800, height: 600 },
+    { width: 390, height: 844 },
+  ]) {
+    const page = await context.newPage();
+    await page.setViewportSize(viewport);
+    await openProject(page, "ru");
+    await page.getByRole("tab", { name: "Агенты", exact: true }).click();
+    const panel = page.getByRole("tabpanel", { name: "Агенты", exact: true });
+    await panel
+      .getByRole("button", { name: "Добавить роль", exact: true })
+      .click();
+    const form = panel.getByRole("form", {
+      name: "Добавить роль",
+      exact: true,
+    });
+    const task = form.getByLabel("Первое задание", { exact: true });
+    await expect(task).toHaveValue(
+      /^You are a worker of this project in adehq/,
+    );
+    await expect(task).not.toHaveValue(/\p{Script=Cyrillic}/u);
+    await capture(page, info, `ade-925-worker-ru-${viewport.width}`);
+    await task.scrollIntoViewIfNeeded();
+    await expect(task).toBeInViewport({ ratio: 1 });
+    await capture(page, info, `ade-925-worker-ru-${viewport.width}-task`);
+    await page.close();
+  }
+});
