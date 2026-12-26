@@ -1733,6 +1733,7 @@ export const ru: typeof en = {
       /** The limit has reset and the agent stands (docs/contracts/recovery.md). */
       limitReset: (account: string | null, restart: boolean) =>
         `Лимит аккаунта${account ? ` «${account}»` : ""} сброшен, но агент ещё не продолжил. ${restart ? "Напишите ему или нажмите «Перезапустить и продолжить»." : "Напишите ему."}`,
+      limitTry: "Объявленное время сброса прошло. Пробуем продолжить.",
       notRestarted: (reason: string) =>
         `adehq не перезапустил его сам: ${reason}.`,
       goOn: "Перезапустить и продолжить",
