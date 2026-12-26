@@ -2201,7 +2201,7 @@ test(
         "The brief requires the editable first task in Chromium and in the WebKit engine used by the desktop shell.",
     },
   },
-  async ({ page }) => {
+  async ({ page, context }, info) => {
     await page.setViewportSize({ width: 800, height: 600 });
     await openProject(page, "ru", { singleOverview: "hand" });
     await page
@@ -2211,7 +2211,33 @@ test(
     const task = form.getByLabel("Первое задание", { exact: true });
     await expect(task).toHaveValue(/^You are this project's PM in adehq/);
     await expect(task).not.toHaveValue(/\p{Script=Cyrillic}/u);
+    await capture(page, info, "ade-925-pm-ru-800");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(task).toBeVisible();
+    await capture(page, info, "ade-925-pm-ru-390");
+    await page.setViewportSize({ width: 800, height: 600 });
     await task.fill("  Проверьте эту форму.  ");
     await expect(task).toHaveValue("  Проверьте эту форму.  ");
+    await form.getByRole("button", { name: "Запустить", exact: true }).click();
+    await expect
+      .poll(() => requests(page))
+      .toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            op: "agent.start",
+            args: expect.objectContaining({ prompt: "Проверьте эту форму." }),
+          }),
+        ]),
+      );
+    const english = await context.newPage();
+    await english.setViewportSize({ width: 800, height: 600 });
+    await openProject(english, "en", { singleOverview: "hand" });
+    await english
+      .getByRole("button", { name: en.team.roster.addPm, exact: true })
+      .click();
+    await expect(english.getByLabel("First task", { exact: true })).toHaveValue(
+      /^You are this project's PM in adehq/,
+    );
+    await capture(english, info, "ade-925-pm-en-800");
   },
 );
