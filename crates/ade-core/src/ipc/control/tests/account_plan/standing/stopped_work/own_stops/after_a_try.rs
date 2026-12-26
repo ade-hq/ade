@@ -18,6 +18,11 @@ fn one_try_at_a_time(confirm_ms: u32) -> Core {
     )
 }
 
+/// Claude Code is never asked for an account's limits on Windows. There the announced time alone
+/// brings a try (docs/contracts/recovery.md, "Limits and resets"), and a reading with room that
+/// comes after it brings another.
+const NEVER_ASKED: bool = cfg!(windows);
+
 #[derive(Clone, Copy)]
 enum Bound {
     /// The project's share of the first account; the second one is full.
@@ -92,6 +97,35 @@ impl Stopped {
         self.reset = came;
     }
 
+    /// The reset passes and a try fails, and nothing is left to happen at once. Where nobody can
+    /// ask the account, that is the second of the episode's three tries.
+    async fn reset_passes_and_a_try_fails(&mut self) {
+        if !NEVER_ASKED {
+            self.reset_passes().await;
+            written_off_once(&self.core).await;
+            return;
+        }
+        let came = reset_comes(&self.core, self.reset);
+        wait("the try at the announced time", || {
+            (written_off(&self.core) == 1).then_some(())
+        })
+        .await;
+        let later = now() + 300 * MINUTE;
+        under_lock(&self.core, || {
+            self.pair.first.reading(&self.core, 20, later);
+            looks_again(&self.core);
+        });
+        wait("the try after the reading", || {
+            (written_off(&self.core) == 2).then_some(())
+        })
+        .await;
+        two_looks(&self.core).await;
+        if self.record["until"] == json!(timestamp(self.reset)) {
+            self.record["until"] = json!(timestamp(came));
+        }
+        self.reset = came;
+    }
+
     /// The record without these fields.
     fn without(&self, fields: &[&str]) -> Value {
         let mut record = self.record.clone();
@@ -128,8 +162,7 @@ async fn written_off_once(core: &Core) {
 async fn a_failed_try_at_a_share_stop_says_that_stop_again() {
     let mut at = stopped_at(Bound::Share, 5000, false).await;
     ends_at_its_start(&at.core, None);
-    at.reset_passes().await;
-    written_off_once(&at.core).await;
+    at.reset_passes_and_a_try_fails().await;
     let expected = at.without(&["until"]);
     at.says(&expected);
     at.core.restart();
@@ -151,15 +184,22 @@ async fn a_try_that_shows_no_session_says_that_stop_again() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_try_that_does_not_start_says_that_stop_again() {
     let at = stopped_at(Bound::Share, 5000, false).await;
-    past_reset(&at.core, at.reset, || {}).await;
+    // Where nobody can ask the account, the try to hold up is the one at the announced time.
+    if !NEVER_ASKED {
+        past_reset(&at.core, at.reset, || {}).await;
+    }
     let launch_lock = at.core.service().before_launch(&at.pair.first.id);
     {
         let held = launch_lock.lock().unwrap();
-        under_lock(&at.core, || {
-            let later = now() + 300 * MINUTE;
-            at.pair.first.reading(&at.core, 20, later);
-            looks_again(&at.core);
-        });
+        if NEVER_ASKED {
+            reset_comes(&at.core, at.reset);
+        } else {
+            under_lock(&at.core, || {
+                let later = now() + 300 * MINUTE;
+                at.pair.first.reading(&at.core, 20, later);
+                looks_again(&at.core);
+            });
+        }
         wait_blocking("the try", || {
             second_end(&at.core, &at.worker.terminal).is_some()
         });
@@ -206,8 +246,7 @@ async fn a_failed_try_at_a_vendor_limit_says_the_limit_again() {
     let mut at = stopped_at(Bound::Vendor, 5000, false).await;
     assert_eq!(at.record["reason"], "at_limit", "{}", at.record);
     ends_at_its_start(&at.core, None);
-    at.reset_passes().await;
-    written_off_once(&at.core).await;
+    at.reset_passes_and_a_try_fails().await;
     at.says(&at.record);
     at.core.restart();
     two_looks(&at.core).await;
@@ -240,10 +279,9 @@ async fn a_failed_try_after_the_reset_was_told_tells_nothing_more() {
         assert_eq!(told.unwrap(), 1);
     });
     ends_at_its_start(&at.core, None);
-    at.reset_passes().await;
+    at.reset_passes_and_a_try_fails().await;
     let mut record = at.record.clone();
     record["wait_over"] = json!(true);
-    written_off_once(&at.core).await;
     at.says(&record);
 }
 
@@ -253,8 +291,7 @@ async fn a_failed_try_of_an_agent_without_an_account_says_so_again() {
     let mut at = stopped_at(Bound::NoAccount, 5000, false).await;
     assert_eq!(at.record["reason"], "no_account", "{}", at.record);
     ends_at_its_start(&at.core, None);
-    at.reset_passes().await;
-    written_off_once(&at.core).await;
+    at.reset_passes_and_a_try_fails().await;
     let record = at.worker.work.ended(&at.core);
     let kept = |record: &Value| {
         let fields = ["reason", "evidence", "at", "goes_on"];
@@ -387,8 +424,7 @@ async fn a_recovery_that_gives_up_says_the_stop_and_promises_nothing() {
 async fn a_recovery_that_gives_up_without_a_client_says_the_stop() {
     let mut at = stopped_at(Bound::Share, 5000, false).await;
     ends_at_its_start(&at.core, None);
-    at.reset_passes().await;
-    written_off_once(&at.core).await;
+    at.reset_passes_and_a_try_fails().await;
     let (program, aside) = client(&at.core);
     at.core.machine.move_program(&program, &aside);
     under_lock(&at.core, || looks_again(&at.core));
@@ -406,8 +442,7 @@ async fn a_recovery_that_gives_up_without_a_client_says_the_stop() {
 async fn a_time_learnt_after_a_failed_try_follows_into_the_record() {
     let mut at = stopped_at(Bound::Share, 5000, false).await;
     ends_at_its_start(&at.core, None);
-    at.reset_passes().await;
-    written_off_once(&at.core).await;
+    at.reset_passes_and_a_try_fails().await;
     let next = now() + 30 * MINUTE;
     under_lock(&at.core, || {
         at.pair.first.reading(&at.core, 100, next);
