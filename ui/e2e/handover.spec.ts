@@ -3512,16 +3512,22 @@ test("ADE-949 frames show Stop while a restart waits for idle @webkit", async ({
     });
   expect((await requests(page)).at(-1)?.args).not.toHaveProperty("handover");
 
-  const progress = page.locator(".core-progress").filter({
-    hasText: "Меняем сессию агента",
-  });
+  // Dismiss the form so the card's Stop and status fit together in the frame.
+  await form.getByRole("button", { name: "Отмена", exact: true }).click();
+  await expect(form).toHaveCount(0);
+  const card = page.getByRole("region", { name: "Агент проекта", exact: true });
+  const progress = card.locator(".core-progress");
   for (const [width, height] of [
     [390, 844],
     [800, 600],
   ] as const) {
     await page.setViewportSize({ width, height });
-    await expect(progress).toBeVisible();
-    await expect(stop).toBeVisible();
+    await expect(progress).toHaveText(
+      "Меняем сессию агента, этап: relaunching…",
+    );
+    await progress.scrollIntoViewIfNeeded();
+    await expect(progress).toBeInViewport();
+    await expect(stop).toBeInViewport();
     await expect(stop).toBeDisabled();
     await expect(stop).toHaveAccessibleDescription(
       "Дождитесь завершения операции.",
