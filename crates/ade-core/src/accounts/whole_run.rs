@@ -482,8 +482,11 @@ fn to_its_end(
                         (heeds.lingers)(said[..length].to_vec(), more, given);
                     }
                 }
+                // A stop lets an introduced client go, which ends its renewal first by itself.
                 None if said.len() <= max_bytes
-                    && (Instant::now() < closes || answered && !(heeds.departs)()) => {}
+                    && (Instant::now() < closes
+                        && !(input.introduces && answered && (heeds.stops)())
+                        || answered && !(heeds.departs)()) => {}
                 _ => open = None,
             }
             for more in hears.try_iter() {

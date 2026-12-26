@@ -42,6 +42,8 @@ struct State {
     lost: bool,
     /// How long after the answer of the introduced client a status ends. None: at once.
     status_ends: Option<Duration>,
+    /// What the introduced client still has to do once its input is closed: the rest of a renewal.
+    saves: Option<Duration>,
     /// When the introduced client gave its answer, and when its input was closed.
     answered: Option<Instant>,
     closed: Option<Instant>,
@@ -146,6 +148,13 @@ impl Claude {
                     let mut state = self.state();
                     state.log.push("closed");
                     state.closed = Some(Instant::now());
+                    let saves = state.saves;
+                    drop(state);
+                    if let Some(saves) = saves {
+                        let saved = matches!(ctx.sleep(saves), Ok(None));
+                        let word = if saved { "saved" } else { "cut" };
+                        self.state().log.push(word);
+                    }
                     break;
                 }
                 Ok(_) => {}
@@ -183,6 +192,7 @@ fn account() -> (Fixture, Arc<Claude>, String) {
         ran_out: false,
         lost: false,
         status_ends: None,
+        saves: None,
         answered: None,
         closed: None,
         log: Vec::new(),
@@ -282,6 +292,41 @@ fn the_introduced_client_does_not_leave_before_a_slow_status() {
     assert!(stayed >= ends, "it was let go after {stayed:?}");
 }
 
+/// Event: the core stops while it holds the introduced client. It closes the input at once instead of
+/// waiting out the client's time, and waits for what the client still has to do: a status beside it,
+/// and the rest of a renewal.
+#[test]
+fn a_stop_of_the_core_lets_the_introduced_client_go_and_waits_for_its_end() {
+    let slow = Duration::from_secs(4);
+    for (status_ends, saves, log) in [
+        (None, None, &["introduced", "status", "closed"][..]),
+        (
+            None,
+            Some(Duration::from_secs(3)),
+            &["introduced", "status", "closed", "saved"],
+        ),
+        (
+            Some(slow),
+            None,
+            &["introduced", "status", "status ended", "closed"],
+        ),
+    ] {
+        let (mut fx, claude, id) = account();
+        claude.stands(Introduced::Stays);
+        {
+            let mut state = claude.state();
+            (state.status_ends, state.saves) = (status_ends, saves);
+        }
+        check(&mut fx, &id);
+        let asked = Instant::now();
+        fx.restart();
+        let took = asked.elapsed();
+        println!("{status_ends:?} {saves:?}: {took:?}, {:?}", claude.log());
+        assert_eq!(claude.log(), log, "{status_ends:?} {saves:?}");
+        assert!(took < HOLD / 2, "{status_ends:?} {saves:?}: {took:?}");
+    }
+}
+
 /// Event: the introduced client gives no answer in time, or it ends too early. The answer is unknown:
 /// nothing is asked without that client, what is stored stays with its time, and nobody is cut off.
 #[test]
@@ -315,9 +360,10 @@ fn without_the_introduced_client_nobody_says_who_is_signed_in() {
 }
 
 /// Event: the same with the client that the other cases share, which counts these clients apart from
-/// the questions and the statuses. Every check takes one of them and one status.
+/// the questions and the statuses. Every check asks for one status, and the checks of one time share
+/// the client.
 #[test]
-fn one_check_introduces_one_client_and_asks_for_one_status() {
+fn every_check_asks_for_one_status_beside_a_client_that_they_share() {
     let mut fx = Fixture::start("", true);
     let statuses = Arc::new(AtomicUsize::new(0));
     let counted = statuses.clone();
@@ -353,19 +399,24 @@ fn one_check_introduces_one_client_and_asks_for_one_status() {
     );
     assert_eq!(registered, (1, 1), "at the registration");
 
-    // The client of the registration leaves by itself.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while left.load(Ordering::SeqCst) == 0 {
-        assert!(Instant::now() < deadline, "waiting for the first client");
-        thread::sleep(LOOK);
-    }
-    thread::sleep(LEARNS);
+    // It is still there, so the next check goes beside it.
+    assert_eq!(check(&mut fx, &id)["state"], "signed_in");
+    let beside = (
+        claude_answers::introduced_in(&home),
+        statuses.load(Ordering::SeqCst),
+    );
+    assert_eq!(beside, (1, 2), "at the check beside it");
+    assert_eq!(left.load(Ordering::SeqCst), 0);
+
+    // It leaves with the core, and the next core introduces its own.
+    fx.restart();
+    assert_eq!(left.load(Ordering::SeqCst), 1);
     assert_eq!(check(&mut fx, &id)["state"], "signed_in");
     let checked = (
         claude_answers::introduced_in(&home),
         statuses.load(Ordering::SeqCst),
     );
-    assert_eq!(checked, (2, 2), "at the check");
+    assert_eq!(checked, (2, 3), "at the check of the next core");
 }
 
 /// Event: settings of an organisation or of the person name a key. The answer is known, and the client

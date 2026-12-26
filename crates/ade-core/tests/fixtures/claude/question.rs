@@ -177,12 +177,9 @@ fn named() -> Value {
     named
 }
 
-/// How long a client that was only introduced stays. The real one stays until its input is closed,
-/// which the core does after half a minute. Here nothing is renewed, and no case waits for it.
-const INTRODUCED: Duration = Duration::from_secs(2);
-
 /// The question, or `None` when the client is stopped before it. A client that is only introduced
-/// says so here, stays for the status beside it, and has no question for the case either.
+/// says so here, stays until its input is closed as the real one does, and has no question for the
+/// case either.
 pub fn request(ctx: &ProcCtx) -> Option<Value> {
     let mut line = Vec::new();
     while !line.contains(&b'\n') {
@@ -197,7 +194,10 @@ pub fn request(ctx: &ProcCtx) -> Option<Value> {
         let folder = folder(ctx).map(|folder| real(Path::new(&folder)));
         *introductions().entry(folder).or_default() += 1;
         introduced(ctx, &request);
-        while matches!(ctx.next_event(true, INTRODUCED), Ok(Event::Resize(_))) {}
+        while !matches!(
+            ctx.next_event(true, Duration::from_secs(10)),
+            Ok(Event::Eof | Event::Signal(_)) | Err(_)
+        ) {}
         return None;
     }
     assert_eq!(request["request"]["subtype"], "get_usage", "{request}");
