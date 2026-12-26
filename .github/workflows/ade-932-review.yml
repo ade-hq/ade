@@ -34,14 +34,24 @@ jobs:
           bun run build
       - name: Keep Rust test files in memory
         run: bash scripts/ci/tests-in-memory.sh
-      - name: Run the selected dispatch and schema cases
+      - name: Run the selected cases
         run: |
-          path=ipc::control::tests::account_plan::dispatch_wake
+          root=ipc::control::tests::account_plan
           result=0
-          for case in the_unread_dispatch_resume_uses_the_same_codex_account_in_a_planned_project a_question_on_a_closed_task_does_not_block_the_next_dispatch dispatch_for_lead_starts_an_idle_lead_with_the_task dispatch_checks_the_verified_claude_transcript_before_the_usage_pass dispatch_starts_verified_claude_that_has_never_had_a_turn dispatch_keeps_verified_claude_with_a_draft_before_its_first_turn idle_dispatch_asks_for_a_stored_key_before_stopping idle_dispatch_asks_for_unknown_overage_before_stopping idle_dispatch_spawn_failure_returns_the_task_and_tells_its_dispatcher; do
+          selected() {
+            target="$1"
+            case="$2"
             echo "::group::$case"
-            cargo test --locked -p ade-core --features test-loopback --lib "$path::$case" -- --exact --nocapture || result=1
+            cargo test --locked -p ade-core --features test-loopback $target "$case" -- --exact --nocapture || result=1
             echo "::endgroup::"
+          }
+          for case in a_question_on_a_closed_task_does_not_block_the_next_dispatch an_unchosen_paid_account_in_a_plan_keeps_the_assignment_as_mail an_open_wait_takes_the_dispatch_without_an_unread_warning codex_after_a_turn_warns_and_resume_starts_the_existing_assignment dispatch_warns_about_verified_claude_with_a_draft_before_its_first_turn a_possible_draft_keeps_the_assignment_unread_without_restarting; do
+            selected --lib "$root::dispatch_wake::$case"
           done
-          cargo test --locked -p ade-core --features test-loopback --lib store::database::tests:: -- --nocapture || result=1
+          selected --lib "$root::mail_wake::opencode_wakes_for_a_dispatch_without_an_unread_warning"
+          selected --lib "$root::team_dialogue::managed_dialogue_takes_a_dispatch_without_an_unread_warning"
+          for case in the_printed_claude_resume_starts_the_assignment_in_a_planned_project the_printed_codex_resume_starts_the_assignment dispatch_during_a_turn_prints_that_the_task_is_waiting a_return_without_an_answer_prints_commands_that_pass_as_printed report_review_and_commit_merge_commands; do
+            selected "--test ade_cli" "task_commands::$case"
+          done
+          bun run test:ui task-actions.test.ts -t '^an accepted unread dispatch names the agent and points to its existing restart action$' || result=1
           exit "$result"
