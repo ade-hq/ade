@@ -1415,12 +1415,62 @@ function controlBridge(setup: BridgeSetup) {
   Object.assign(window, { ADE_CONTROL_ACCOUNT: publishAccount });
 
   let initialBranchReadHeld = false;
+  let branchSubscription: number | undefined;
+  const branchReads = new Map<string, () => void>();
+  const branchHolds = new Set<string>();
+  const strictnessPlaces: Result<"strictness.get">["places"] = [
+    {
+      branch: null,
+      strictness: { step: "usual", by: { kind: "core" }, at: setup.at },
+      one_maker: false,
+    },
+  ];
+  if (setup.branchPicker)
+    Object.assign(window, {
+      ADE_BRANCH_HOLD: (key: string) => branchHolds.add(key),
+      ADE_BRANCH_READ_HELD: (key: string) => branchReads.has(key),
+      ADE_BRANCH_ANSWER_HELD: (key: string) => {
+        const answer = branchReads.get(key);
+        branchReads.delete(key);
+        answer?.();
+      },
+      ADE_BRANCH_UPDATE: (
+        reading: Result<"project.branches">,
+        projectId: string,
+      ) => {
+        if (!setup.branchPicker || branchSubscription === undefined) return;
+        setup.branchPicker.reading = reading;
+        send({
+          t: "evt",
+          sub: branchSubscription,
+          ev: ++ev,
+          name: "project.branches.updated",
+          data: { project_id: projectId, revision: reading.revision },
+        });
+      },
+    });
 
   function answer(id: number, op: string, args: Record<string, unknown>) {
     if (setup.branchPicker) {
       const fixture = setup.branchPicker;
       switch (op) {
+        case "events.subscribe":
+          if (
+            args.snapshot === false &&
+            (args.topics as string[]).join() === "projects"
+          ) {
+            branchSubscription = 2;
+            return reply(id, {
+              sub: branchSubscription,
+              cursor: { epoch: setup.epoch, ev },
+            });
+          }
+          break;
+        case "events.unsubscribe":
+          if (args.sub === branchSubscription) branchSubscription = undefined;
+          break;
         case "project.branches": {
+          requests.push({ op, args });
           const query =
             typeof args.search === "string" ? args.search.toLowerCase() : "";
           const branches = fixture.reading.branches.filter(({ name, remote }) =>
@@ -1431,6 +1481,11 @@ function controlBridge(setup: BridgeSetup) {
             branches: branches.slice(0, 200),
             cut: branches.length > 200,
           };
+          const key = query || String(args.refresh ?? "none");
+          if (branchHolds.delete(key)) {
+            branchReads.set(key, () => reply(id, result));
+            return;
+          }
           if (fixture.manualRead && !initialBranchReadHeld) {
             initialBranchReadHeld = true;
             Object.assign(window, {
@@ -1468,8 +1523,7 @@ function controlBridge(setup: BridgeSetup) {
             });
             return;
           }
-          setTimeout(() => reply(id, result), 1_500);
-          return;
+          return reply(id, result);
         }
         case "task.policy.get":
           return reply(id, { policy: fixture.policy });
@@ -1480,19 +1534,45 @@ function controlBridge(setup: BridgeSetup) {
         }
         case "strictness.get":
           return reply(id, {
-            places: [
-              {
-                branch: null,
-                strictness: {
-                  step: "usual",
-                  by: { kind: "core" },
-                  at: setup.at,
-                },
-                one_maker: false,
-              },
-            ],
+            places: strictnessPlaces,
             makers: ["anthropic", "openai"],
           });
+        case "strictness.set": {
+          requests.push({ op, args });
+          const branch = args.branch as string | undefined;
+          const index = strictnessPlaces.findIndex(
+            (place) => place.branch === (branch ?? null),
+          );
+          if (index >= 0) strictnessPlaces.splice(index, 1);
+          const step = args.step as
+            | Result<"strictness.get">["places"][number]["strictness"]["step"]
+            | null;
+          const strictness =
+            step === null
+              ? null
+              : ({ step, by: { kind: "core" }, at: setup.at } as const);
+          if (strictness)
+            strictnessPlaces.push({
+              branch: branch ?? null,
+              strictness,
+              one_maker: false,
+            });
+          return reply(id, { strictness });
+        }
+        case "worktree.create": {
+          requests.push({ op, args });
+          const main = mainFolders(args.project_id)[0];
+          if (!main) return refuse(id, "not_found");
+          return reply(id, {
+            worktree: {
+              ...main,
+              location: "sibling",
+              origin: "ade",
+              state: "ready",
+              task: args.task,
+            },
+          });
+        }
       }
     }
     if (
