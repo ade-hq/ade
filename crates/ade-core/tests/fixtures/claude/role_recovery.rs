@@ -626,7 +626,8 @@ fn an_older_store_migrates_with_every_role_off() {
     fixture
         .db()
         .execute_batch(
-            "ALTER TABLE roles DROP COLUMN local;
+            "ALTER TABLE recovery_episodes DROP COLUMN next_reset;
+             ALTER TABLE roles DROP COLUMN local;
              ALTER TABLE usage_buckets DROP COLUMN local_engine;
              DROP TABLE branch_strictness;
              ALTER TABLE task_assignments DROP COLUMN strictness;
@@ -673,7 +674,7 @@ fn an_older_store_migrates_with_every_role_off() {
         .unwrap();
     let platform = fixture.machine.another_instance();
     (fixture.core, fixture.connection) = connect(platform, &fixture.machine, &fixture.bin);
-    assert_eq!(fixture.count("PRAGMA user_version"), 38);
+    assert_eq!(fixture.count("PRAGMA user_version"), 39);
     assert_eq!(fixture.count("SELECT COUNT(*) FROM role_recovery"), 0);
     assert!(fixture.role_view(&role).get("recovery").is_none());
 
