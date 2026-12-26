@@ -186,17 +186,19 @@ button {
     transform var(--press);
 }
 
-button:not(:disabled):active {
+button:not(:disabled, .roster-start [aria-disabled="true"]):active {
   transform: scale(0.98);
 }
 
-button:disabled {
+button:disabled,
+.roster-start button[aria-disabled="true"] {
   background: color-mix(in srgb, var(--accent-primary) 28%, var(--surface));
   color: var(--text-muted);
   cursor: not-allowed;
 }
 
-button.quiet {
+button.quiet,
+.roster-start button.quiet[aria-disabled="true"] {
   background: transparent;
 }
 
@@ -1108,7 +1110,7 @@ select {
 }
 
 @media (hover: hover) and (pointer: fine) {
-  button:not(:disabled):hover {
+  button:not(:disabled, .roster-start [aria-disabled="true"]):hover {
     background: color-mix(in srgb, var(--text) 7%, var(--surface));
   }
 
@@ -1120,7 +1122,7 @@ select {
     background: var(--glass-button-hover);
   }
 
-  button.quiet:not(:disabled):hover,
+  button.quiet:not(:disabled, .roster-start [aria-disabled="true"]):hover,
   .row-toggle:not(:disabled):hover,
   .segmented button:not([aria-pressed="true"]):hover {
     background: color-mix(in srgb, var(--text) 7%, transparent);

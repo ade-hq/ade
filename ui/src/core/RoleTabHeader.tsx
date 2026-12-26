@@ -1555,6 +1555,7 @@ export function RoleTabHeader(props: {
       if (!open) return;
       const outside = (event: PointerEvent) => {
         if (
+          replacing() &&
           props.visible !== undefined &&
           event.target instanceof Element &&
           event.target.closest('.project-tabs [role="tab"]')
@@ -1652,6 +1653,7 @@ export function RoleTabHeader(props: {
       icon={<PlayIcon />}
       hint={props.startOnly ? startAccount() : undefined}
       reason={managedFallback() ? undefined : startReason()}
+      keepFocus={Boolean(props.rosterStart) && busyWith() === "busy"}
       describedBy={
         props.startOnly
           ? undefined
@@ -3133,6 +3135,8 @@ export function RoleAction(props: {
   reason?: string;
   /** Greyed for a reason said elsewhere, which `describedBy` names. */
   unavailable?: boolean;
+  /** Keeps a running action focusable until its row can move focus. */
+  keepFocus?: boolean;
   danger?: boolean;
   buttonRef?: (element: HTMLButtonElement) => void;
   run?: (event: MouseEvent & { currentTarget: HTMLButtonElement }) => void;
@@ -3154,6 +3158,7 @@ export function RoleAction(props: {
   showReason?: boolean;
 }) {
   const reason = createUniqueId();
+  const disabled = () => Boolean(props.reason) || props.unavailable;
   const detail = () => props.reason ?? props.hint;
   const line = () =>
     props.hintLead
@@ -3186,7 +3191,8 @@ export function RoleAction(props: {
         class={props.primary ? "primary" : props.danger ? "danger" : "quiet"}
         title={(drawn() ? undefined : props.reason) ?? accessibleLabel()}
         aria-label={accessibleLabel()}
-        disabled={Boolean(props.reason) || props.unavailable}
+        disabled={!props.keepFocus && disabled()}
+        aria-disabled={props.keepFocus && disabled() ? "true" : undefined}
         aria-describedby={description()}
         aria-expanded={
           props.expanded === undefined
@@ -3195,7 +3201,9 @@ export function RoleAction(props: {
               ? "true"
               : "false"
         }
-        onClick={(event) => props.run?.(event)}
+        onClick={(event) => {
+          if (!disabled()) props.run?.(event);
+        }}
       >
         {props.icon}
         <span class="role-action-label">{props.shortLabel ?? props.label}</span>
