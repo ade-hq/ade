@@ -1,0 +1,60 @@
+name: ADE-936 worktree CLI red probe
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-936-folder-scope]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  red:
+    name: Worktree CLI cases on the original code
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check for private content
+        run: node scripts/check-public.mjs
+      - name: Prepare the hosted Linux runner
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build the assets required by the core
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          bash scripts/ci/tests-in-memory.sh
+      - name: Require four actual case failures
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/ade-936-red.log"
+          set +e
+          cargo test --locked -p ade-core --features test-loopback,sandbox --test ade_cli worktree_create:: -- --nocapture 2>&1 | tee "$log"
+          status=${PIPESTATUS[0]}
+          set -e
+          test "$status" -eq 101
+          grep -F 'test result: FAILED. 0 passed; 4 failed;' "$log"
+          grep -F 'worktree_path_taken' "$log"
+          for case in uppercase_task_key_names_the_actual_folder_and_branch \
+            occupied_name_is_reported_and_two_creates_get_distinct_folders \
+            suffix_fits_a_maximum_length_key_and_keeps_an_explicit_branch \
+            refused_name_explains_the_rule_and_reserved_device; do
+            grep -F "test worktree_create::$case ... FAILED" "$log"
+          done
