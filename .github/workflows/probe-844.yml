@@ -1,4 +1,4 @@
-name: ADE-844 branch geometry in Chromium
+name: ADE-844 branch picker final frames
 
 on:
   push:
@@ -9,13 +9,19 @@ permissions:
 
 jobs:
   browser:
-    name: Three whole branch rows at each review width
+    name: Branch picker and frames in ${{ matrix.engine }}
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [webkit, chromium]
     env:
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -30,11 +36,11 @@ jobs:
       - run: node scripts/check-browser-cases.mjs 2d1a104d3ea82f594bf5aace4d2f7d7fa83a3b99 HEAD
       - run: bash scripts/browser-e2e.sh --pull-image
       - run: bun run build
-      - run: bun run e2e:browser --project=chromium --workers=1 --retries=0 --reporter=list ui/e2e/project-branches.spec.ts -g 'branch picker keeps the target through a refused fetch'
+      - run: bun run e2e:browser --project="${{ matrix.engine }}" --workers=1 --retries=0 --reporter=list ui/e2e/project-branches.spec.ts
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ade-844-chromium-widths
+          name: ade-844-final-${{ matrix.engine }}
           path: artifacts/
           if-no-files-found: warn
           retention-days: 7

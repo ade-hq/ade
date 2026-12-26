@@ -220,20 +220,26 @@ export function BranchPicker(props: {
     return row && gone(row);
   };
   const options = createMemo(() => {
-    const rows: DropdownOption<string>[] = filtered().map((row) => ({
-      value: branchKey(row),
-      label:
-        !open() && branchKey(row) === selectedKey() ? label(row) : row.name,
-      title: label(row),
-      description: gone(row),
-      hint:
-        gone(row) ??
-        ([row.remote, row.remote && !row.on_disk && text.fetchOnPick]
-          .filter(Boolean)
-          .join(" · ") ||
-          undefined),
-      disabled: row.gone || !canPrepare(props.client),
-    }));
+    const rows: DropdownOption<string>[] = filtered().map((row) => {
+      const value = branchKey(row);
+      const selected = value === selectedKey();
+      return {
+        value,
+        label: selected ? label(row) : row.name,
+        title: label(row),
+        description: gone(row),
+        hint:
+          gone(row) ??
+          ([
+            !selected && row.remote,
+            row.remote && !row.on_disk && text.fetchOnPick,
+          ]
+            .filter(Boolean)
+            .join(" · ") ||
+            undefined),
+        disabled: row.gone || !canPrepare(props.client),
+      };
+    });
     if (props.value && !rows.some(({ value }) => value === selectedKey())) {
       rows.push({
         value: selectedKey(),
@@ -372,16 +378,38 @@ export function BranchPicker(props: {
         )}
         tail={() => (
           <For each={reading()?.remotes ?? []}>
-            {(remote) => (
-              <Show when={remote.asked_at !== null}>
-                <p class="branch-picker-remote" role="status" translate="no">
-                  {remote.answered === false &&
-                    `${text.remoteRefused(remote.name)} · `}
-                  {text.listAt(remote.name, listTime(remote.asked_at!))}
-                  {remote.cut && ` · ${text.remoteCut(remote.name)}`}
-                </p>
-              </Show>
-            )}
+            {(remote) => {
+              const notice = () => {
+                if (remote.answered === false)
+                  return text.remoteRefused(remote.name);
+                if (
+                  remote.answered !== true ||
+                  remote.checking ||
+                  remote.asked_at === null
+                )
+                  return undefined;
+                const time = text.listAt(
+                  remote.name,
+                  listTime(remote.asked_at),
+                );
+                return remote.cut
+                  ? `${time} · ${text.remoteCut(remote.name)}`
+                  : time;
+              };
+              return (
+                <Show when={notice()}>
+                  {(line) => (
+                    <p
+                      class="branch-picker-remote"
+                      role="status"
+                      translate="no"
+                    >
+                      {line()}
+                    </p>
+                  )}
+                </Show>
+              );
+            }}
           </For>
         )}
       />

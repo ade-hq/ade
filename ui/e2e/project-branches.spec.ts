@@ -150,6 +150,7 @@ test(
       await page.setViewportSize({ width, height });
       await picker.click();
       await expect(search).toBeInViewport();
+      await expect(picker).toContainText("removed · origin");
     };
     const offline = page.getByText(
       /silent не ответил, показаны ветки с этого компьютера/,
@@ -191,6 +192,10 @@ test(
       await page.mouse.wheel(0, 2_000);
       await expect(offline).toBeInViewport();
       await expect(search).toBeInViewport();
+      await expect(offline).toHaveText(
+        "silent не ответил, показаны ветки с этого компьютера",
+      );
+      await expect(list.getByText(/silent: список на/)).toHaveCount(0);
       await frame(`branches-offline-${String(width)}x${String(height)}`);
       if (width === 390 || width === 800) {
         await picker.press("End");
@@ -355,6 +360,21 @@ test(
     };
     await leaveRoomBelow(picker);
     const before = await scrollTop();
+    const cardFields = page.locator(".merge-policy").getByRole("combobox");
+    const assertFieldAlignment = async () => {
+      const bounds = await cardFields.evaluateAll((fields) =>
+        fields.map((field) => {
+          const { width, right } = field.getBoundingClientRect();
+          return { width, right };
+        }),
+      );
+      expect(bounds).toHaveLength(4);
+      for (const field of bounds) {
+        expect(field.width).toBeCloseTo(bounds[0]!.width, 0);
+        expect(field.right).toBeCloseTo(bounds[0]!.right, 0);
+      }
+    };
+    await assertFieldAlignment();
     await picker.click();
     await expect(search).toBeInViewport();
     expect(await scrollTop(), "opening leaves the form in place").toBe(before);
@@ -370,6 +390,8 @@ test(
       if (typeof answer === "function") answer();
     });
     await expect(list.getByRole("option")).toHaveCount(12);
+    await expect(picker).toContainText("main · origin");
+    await assertFieldAlignment();
     expect(await scrollTop(), "loading leaves the form in place").toBe(before);
     await expect
       .poll(popupIsAbove, { message: "popup takes the upper side" })
@@ -381,10 +403,10 @@ test(
     await expect.poll(popupIsAbove).toBe(true);
     await expectThreeWholeOptions(list);
     const field = await picker.boundingBox();
-    const popupLeft = await list.evaluate(
-      (element) => element.parentElement?.getBoundingClientRect().left,
+    const popupRight = await list.evaluate(
+      (element) => element.parentElement?.getBoundingClientRect().right,
     );
-    expect(popupLeft).toBeCloseTo(field?.x ?? 0, 0);
+    expect(popupRight).toBeCloseTo((field?.x ?? 0) + (field?.width ?? 0), 0);
     expect(await scrollTop()).toBe(before);
     await picker.press("Escape");
 
