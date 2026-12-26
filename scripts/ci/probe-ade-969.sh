@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Probe for ADE-969, on its own branch only.
+set -uo pipefail
+failed=0
+run() {
+  echo "=== $*"
+  cargo test --locked -p ade-core "$@" > run.log 2>&1
+  local status=$?
+  echo "exit $status"
+  grep -aE "^test result|^test .*(FAILED|paid_sign_in|a_key|key_pays)" run.log
+  if ((status)); then
+    if grep -q '^error' run.log; then grep -aA14 '^error' run.log | head -200; fi
+    sed -n '/^failures:/,$p' run.log | grep -aE "^---- |panicked at|assertion |left|right|waiting for|error|^    |code" | cut -c1-600 | head -260
+    failed=1
+  fi
+}
+# The old case of ADE-835 with its six ways of signing in: every line it prints, and the whole panic.
+rounds() {
+  for round in 1 2 3; do
+    echo "=== round $round"
+    cargo test --locked -p ade-core --features sandbox --lib -- --nocapture --test-threads=1 \
+      a_new_core_starts_no_key_by_the_time > run.log 2>&1
+    echo "exit $?"
+    grep -q '^error' run.log && grep -aA14 '^error' run.log | head -60
+    grep -aE "ran:|^test result" run.log | cut -c1-700
+    grep -aA12 "panicked at" run.log | cut -c1-2500
+  done
+}
+case $PART in
+old_part_one) git checkout -q 1c0925e00baa8bd58f920ca95e168b528c6904be -- crates && rounds ;;
+old_before_words) git checkout -q c127d606c5dda2a99ba7d6cd37946f36e7807d7c -- crates && rounds ;;
+old_head) rounds ;;
+library) run --features sandbox --lib -- account_plan:: ;;
+stores) run --features sandbox --lib -- store:: usage:: pick:: accounts:: wire:: ipc::tests introduction:: --skip account_plan:: ;;
+rest)
+  run --features sandbox --lib -- --skip account_plan:: --skip store:: --skip usage:: --skip pick:: \
+    --skip accounts:: --skip wire:: --skip ipc::tests --skip introduction::
+  ;;
+files)
+  names=()
+  for file in crates/ade-core/tests/*.rs; do names+=(--test "$(basename "$file" .rs)"); done
+  run --features test-loopback,sandbox --no-fail-fast "${names[@]}"
+  ;;
+clippy)
+  cargo clippy --locked --workspace --all-targets -- -D warnings || failed=1
+  cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings || failed=1
+  ;;
+unit) bun run test:ui || failed=1 ;;
+browser)
+  bash scripts/browser-e2e.sh --retries=0 --reporter=list --project=chromium ui/e2e/self-restart.spec.ts || failed=1
+  ;;
+red | red_first | red_memory)
+  if [[ $PART == red_first ]]; then BEFORE=98f84420c; fi
+  if [[ $PART == red_memory ]]; then BEFORE=e6a2122039ce03b2235ef8079c86dc489ad02de4; fi
+  # The cases on the product as main has it: each has to fail as a test, not as a build.
+  files=$(git diff --name-only "$BEFORE" HEAD -- crates/ade-core/src ui/src | grep -vE '/tests/|/tests\.rs|\.test\.ts')
+  echo "$files"
+  for file in $files; do
+    if git cat-file -e "$BEFORE:$file" 2>/dev/null; then git checkout -q "$BEFORE" -- "$file" || exit 1; fi
+  done
+  if [[ $PART == red_memory ]]; then
+    run --features sandbox --lib -- a_key_that_the_client_named_on_one_road unreadable_limits_leave_the_word
+    exit 0
+  fi
+  if [[ $PART == red_first ]]; then
+    run --features sandbox --lib -- a_restart_asks_for_the_limits_first a_folder_without_the_question
+    exit 0
+  fi
+  run --features sandbox --lib -- paid_sign_in a_key_pays projects_settings_choose_a_key signed_in_with_a_key
+  bun run test:ui billing-text 2>&1 | tail -60
+  failed=0
+  ;;
+esac
+exit "$failed"
