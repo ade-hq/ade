@@ -197,6 +197,7 @@ async fn ade_945_a_running_agent_keeps_its_plan_when_an_older_window_saves_it_em
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ade_945_an_empty_template_is_refused_but_null_still_clears_it() {
     let core = core(50);
+    drop(core.owner().await);
     let mut owner = directory_test_picker(&core).await;
     let before = owner.req("account.plan.get", json!({})).await;
     let revision = ok(&before)["revision"].clone();

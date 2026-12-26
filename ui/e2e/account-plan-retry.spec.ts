@@ -17,6 +17,7 @@ type Setup = FixtureBuild & {
 };
 
 type Probe = {
+  arm: () => void;
   event: (
     kind: "account" | "role" | "terminal" | "usage",
     turn: number,
@@ -74,6 +75,7 @@ function bridge(setup: Setup) {
   const decoder = new TextDecoder();
   const pending: number[] = [];
   const log: unknown[] = [];
+  let hold = false;
   let asks = 0;
   let peak = 0;
   let ev = 1;
@@ -94,6 +96,9 @@ function bridge(setup: Setup) {
     send({ t: "evt", sub: 1, ev: ++ev, name, data });
   const probe: Probe = {
     log,
+    arm() {
+      hold = true;
+    },
     counts: () => ({ asks, open: pending.length, peak }),
     answer(code) {
       const id = pending.shift();
@@ -172,6 +177,7 @@ function bridge(setup: Setup) {
       case "account.plan.get":
         if ((args as { project_id?: string }).project_id !== setup.project.id)
           return reply(id, { ...plan, mode: "template", roles: [] });
+        if (!hold) return reply(id, plan);
         asks++;
         pending.push(id);
         peak = Math.max(peak, pending.length);
@@ -276,10 +282,13 @@ async function open(page: Page) {
     accounts,
   });
   await page.goto(`/?project=${teamProject.id}&tab=overview`);
-  await page.getByRole("tab", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("tab", { name: "Settings", exact: true });
+  await expect(settings).toBeEnabled();
+  await page.evaluate(() => window.ADE_PLAN_READ_PROBE.arm());
+  await settings.click();
   const plan = page.locator("#project-account-plan");
   await expect(plan).toBeVisible();
-  await expect.poll(() => counts(page)).toMatchObject({ open: 1 });
+  await expect.poll(async () => (await counts(page)).open).toBeGreaterThan(0);
   return plan;
 }
 
@@ -292,7 +301,8 @@ test("@chromium @nightly-webkit ADE-944 slow reads coalesce team events and show
   page,
 }, info) => {
   const plan = await open(page);
-  await page.evaluate(async () => {
+  const burstMs = await page.evaluate(async () => {
+    const start = performance.now();
     const probe = window.ADE_PLAN_READ_PROBE;
     for (let turn = 1; turn <= 68; turn++) {
       probe.event("terminal", turn);
@@ -301,13 +311,22 @@ test("@chromium @nightly-webkit ADE-944 slow reads coalesce team events and show
       probe.event("account", turn);
       await new Promise(requestAnimationFrame);
     }
+    return Math.round(performance.now() - start);
   });
-  const trace = { ...(await counts(page)), screen: await plan.innerText() };
+  const trace = {
+    burstMs,
+    events: 272,
+    ...(await counts(page)),
+    screen: await plan.innerText(),
+  };
   await info.attach("slow-core-counts", {
     body: JSON.stringify(trace, null, 2),
     contentType: "application/json",
   });
   console.log(JSON.stringify(trace));
+  expect(trace.screen, "waiting for a slow core must stay quiet").not.toContain(
+    "Unexpected error",
+  );
   expect(
     trace.peak,
     "unanswered account.plan.get requests after normal team events",
