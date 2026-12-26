@@ -15,7 +15,7 @@ import {
 } from "@playwright/test";
 import { expectColumns } from "./support/columns";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
-import type { Args } from "../src/ipc/wire";
+import type { Args, Result } from "../src/ipc/wire";
 import type {
   Common_Account,
   Common_AdapterRole,
@@ -504,6 +504,25 @@ function coreBridge(setup: Setup) {
         return reply(id, { worktrees: [] });
       case "account.list":
         return reply(id, { accounts: setup.accounts });
+      case "account.plan.get":
+        return reply(id, {
+          revision: 1,
+          mode: "managed",
+          plan: { auto_move: true, allowed: [], overflow: [] },
+          roles: [],
+          limits: [],
+        } satisfies Result<"account.plan.get">);
+      case "account.plan.preview":
+        return reply(id, {
+          outcome: null,
+          active: null,
+          next: null,
+          reason: "no_account_in_plan",
+          retry_at: null,
+          limits: [],
+          auto_move: true,
+          skipped: [],
+        } satisfies Result<"account.plan.preview">);
       case "account.resolve":
         if (setup.holdMissingAccount && args.client === "qwen_code")
           return heldAccounts.push(() =>
@@ -642,6 +661,7 @@ function coreBridge(setup: Setup) {
                   "agents",
                   "accounts",
                   "tasks",
+                  ...(setup.holdMissingAccount ? ["account_plan"] : []),
                   ...(setup.starts.length ? ["control"] : []),
                 ],
                 limits,
@@ -912,13 +932,20 @@ test(
       page.getByRole("button", { name: pmTab.title, exact: true }),
     ).toBeAttached();
 
-    // Put the bottom of the still-pending card where a small growth clips it.
+    // A managed plan has only a status line while the account answer is held.
+    // Put the bottom of that one-line card where a new row will clip it.
+    await expect(card.getByRole("status")).toBeVisible();
+    await expect(card.getByRole("button")).toHaveCount(0);
     // A scroll event alone does not cancel the product's resize observer.
-    const initialHeight = await card.evaluate((element) => {
+    const pending = await card.evaluate((element) => {
       const pane = element.closest<HTMLElement>(".pane")!;
       const box = element.getBoundingClientRect();
+      const line = element.querySelector('[role="status"]')!;
       pane.scrollTop += box.bottom - pane.getBoundingClientRect().bottom + 2;
-      return box.height;
+      return {
+        height: box.height,
+        lineHeight: line.getBoundingClientRect().height,
+      };
     });
     await expect(card).toBeInViewport({ ratio: 1 });
     await expect
@@ -935,7 +962,7 @@ test(
       .poll(() =>
         card.evaluate((element) => element.getBoundingClientRect().height),
       )
-      .toBeGreaterThan(initialHeight);
+      .toBeGreaterThanOrEqual(pending.height + pending.lineHeight);
     await expect(card).toBeFocused();
     await expect(
       card,
