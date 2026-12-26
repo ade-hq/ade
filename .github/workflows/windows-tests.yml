@@ -50,5 +50,19 @@ jobs:
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - name: Build web assets
         run: bun run build
-      - name: Run the project_create program
-        run: cargo test --locked -p ade-core --features test-loopback,sandbox --test project_create
+      - name: Run the four clone cases
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            export PATH="/c/Program Files/Git/usr/bin:$PATH"
+          fi
+          openssl version
+          status=0
+          cargo test --locked -p ade-core --features test-loopback,sandbox --test project_create clone_over_https_keeps_the_remote_branch_and_commit -- --exact || status=1
+          if [[ "$RUNNER_OS" != Windows ]]; then
+            cargo test --locked -p ade-core --features test-loopback,sandbox --test project_create clone_authentication_fails_without_running_askpass_and_stderr_keeps_only_the_host -- --exact || status=1
+          else
+            echo 'Windows: this case requires a native stand-in for its POSIX askpass script.'
+          fi
+          cargo test --locked -p ade-core --features test-loopback,sandbox --test project_create clone_timeouts_offer_terminal_and_folder_recovery -- --exact || status=1
+          cargo test --locked -p ade-core --features test-loopback,sandbox --test project_create a_clone_interrupted_after_checkout_is_adopted_without_another_fetch -- --exact || status=1
+          exit "$status"

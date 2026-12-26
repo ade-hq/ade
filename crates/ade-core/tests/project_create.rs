@@ -748,9 +748,6 @@ fn clone_plan_accepts_ssh_and_refuses_credentials_without_a_receipt_or_folder() 
 
 #[test]
 fn clone_over_https_keeps_the_remote_branch_and_commit() {
-    if std::env::consts::OS != "linux" {
-        return;
-    }
     let (_scratch, server, commit) = https_git();
     let mut core = Core::start_with(&clone_setup(&server, None), None).unwrap();
     let url = server.url("sample.git");
@@ -783,9 +780,6 @@ fn clone_over_https_keeps_the_remote_branch_and_commit() {
 
 #[test]
 fn clone_authentication_fails_without_running_askpass_and_stderr_keeps_only_the_host() {
-    if std::env::consts::OS != "linux" {
-        return;
-    }
     let (scratch, server, _) = https_git();
     let askpass = scratch.path().join("askpass");
     let ran = scratch.path().join("askpass-ran");
@@ -826,9 +820,6 @@ fn clone_authentication_fails_without_running_askpass_and_stderr_keeps_only_the_
 
 #[test]
 fn clone_timeouts_offer_terminal_and_folder_recovery() {
-    if std::env::consts::OS != "linux" {
-        return;
-    }
     let (_scratch, server, _) = https_git();
     let setup = clone_setup(&server, None);
     let args = clone_args("stalled", &server.url("stalled.git"));
@@ -868,9 +859,6 @@ fn clone_timeouts_offer_terminal_and_folder_recovery() {
 
 #[test]
 fn a_clone_interrupted_after_checkout_is_adopted_without_another_fetch() {
-    if std::env::consts::OS != "linux" {
-        return;
-    }
     let (_scratch, server, commit) = https_git();
     let mut core =
         Core::start_with(&clone_setup(&server, None), Some("after_clone=crash")).unwrap();
