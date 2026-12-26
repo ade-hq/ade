@@ -2180,6 +2180,44 @@ mod tests {
     }
 
     #[test]
+    fn version_39_assigns_live_role_titles_before_removed_roles() {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let paths = platform.paths.as_ref();
+        let before = populated_profile_store(paths, 38);
+        for (id, title, created_at, removed_at) in [
+            ("old-development", "Разработка", 1, Some(2)),
+            ("old-lead", "Lead", 1, Some(2)),
+            ("development", "Разработка", 3, None),
+            ("lead", "Лид", 3, None),
+        ] {
+            before
+                .execute(
+                    "INSERT INTO roles (id, project_id, key, title, client, state,
+                                        created_at, updated_at, removed_at)
+                     VALUES (?1, 'p', ?1, ?2, 'codex', 'waiting_input', ?3, ?3, ?4)",
+                    params![id, title, created_at, removed_at],
+                )
+                .unwrap();
+        }
+        drop(before);
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let store = Store::open(paths, &guard).unwrap();
+        assert_eq!(store.status().unwrap().schema_version, Some(39));
+        for (id, saved, legacy, removed) in [
+            ("development", "Разработка", Some("Development"), false),
+            ("lead", "Лид", Some("Lead"), false),
+            ("old-development", "Разработка", Some("Development 2"), true),
+            ("old-lead", "Lead", None, true),
+        ] {
+            let role = store.role_record(id, true).unwrap().unwrap();
+            assert_eq!(role.title, saved, "{id}");
+            assert_eq!(role.legacy_title.as_deref(), legacy, "{id}");
+            assert_eq!(role.removed_at.is_some(), removed, "{id}");
+        }
+    }
+
+    #[test]
     fn a_v38_dispatch_queue_keeps_all_rows_and_can_hold_an_idle_lead() {
         use rusqlite::types::Value;
 

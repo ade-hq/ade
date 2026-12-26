@@ -16,31 +16,38 @@ pub(crate) fn alias(title: &str) -> Option<&'static str> {
 
 /// Give each existing default a stable English label in the v39 transaction.
 pub(crate) fn assign_legacy_titles(connection: &Connection) -> rusqlite::Result<()> {
-    let mut list = connection
-        .prepare("SELECT id, project_id, title FROM roles ORDER BY project_id, created_at, id")?;
+    let mut list = connection.prepare(
+        "SELECT id, project_id, title, removed_at IS NOT NULL AS removed
+         FROM roles ORDER BY removed, project_id, created_at, id",
+    )?;
     let roles = list
         .query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
+                row.get::<_, bool>(3)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    // A removed role can take a historical label after the live titles are fixed.
+    let (live, removed) = roles.split_at(roles.partition_point(|row| !row.3));
     let mut used = HashMap::<&str, HashSet<String>>::new();
-    for (_, project, title) in &roles {
-        used.entry(project)
-            .or_default()
-            .insert(title.trim().to_ascii_lowercase());
-    }
     let mut update = connection.prepare("UPDATE roles SET legacy_title = ?2 WHERE id = ?1")?;
-    for (id, project, title) in &roles {
-        if let Some(default) = alias(title) {
-            let label = reserve(
-                used.get_mut(project.as_str()).expect("project titles"),
-                default,
-            );
-            update.execute(params![id, label])?;
+    for group in [live, removed] {
+        for (_, project, title, _) in group {
+            used.entry(project)
+                .or_default()
+                .insert(title.trim().to_ascii_lowercase());
+        }
+        for (id, project, title, _) in group {
+            if let Some(default) = alias(title) {
+                let label = reserve(
+                    used.get_mut(project.as_str()).expect("project titles"),
+                    default,
+                );
+                update.execute(params![id, label])?;
+            }
         }
     }
     Ok(())

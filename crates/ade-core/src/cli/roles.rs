@@ -553,38 +553,41 @@ pub(super) async fn execute(
         } => {
             let mut input = json!({"project_id":project,"dry_run":dry_run});
             if !names.is_empty() {
-                let mut roles = client.call("role.list", scope.clone()).await?;
-                if names
-                    .iter()
-                    .any(|name| !is_uuid(name) && find(&roles["roles"], "key", name).is_none())
-                {
-                    roles = client
-                        .call(
-                            "role.list",
-                            json!({"project_id":project,"include_removed":true}),
-                        )
-                        .await?;
+                let live = client.call("role.list", scope.clone()).await?;
+                let mut history = None;
+                let mut ids = Vec::with_capacity(names.len());
+                let command = |key: &str| format!("ade role reap {key}");
+                for name in names {
+                    if is_uuid(name) {
+                        ids.push(json!(name));
+                        continue;
+                    }
+                    if let Some(target) = match_role(&live, name, command)? {
+                        ids.push(target["id"].clone());
+                        continue;
+                    }
+                    if history.is_none() {
+                        let mut listing = client
+                            .call(
+                                "role.list",
+                                json!({"project_id":project,"include_removed":true}),
+                            )
+                            .await?;
+                        if let Some(roles) = listing["roles"].as_array_mut() {
+                            roles.retain(|role| !role["removed_at"].is_null());
+                        }
+                        history = Some(listing);
+                    }
+                    let history = history.as_ref().expect("history was loaded");
+                    let latest_with_key = items(history, "roles")
+                        .filter(|target| target["key"] == name.as_str())
+                        .max_by_key(|&target| target["removed_at"].as_str());
+                    let target = match latest_with_key {
+                        Some(target) => target,
+                        None => match_role(history, name, command)?.ok_or_else(role_not_found)?,
+                    };
+                    ids.push(target["id"].clone());
                 }
-                let ids = names
-                    .iter()
-                    .map(|name| {
-                        if is_uuid(name) {
-                            return Ok(json!(name));
-                        }
-                        let latest_with_key = items(&roles, "roles")
-                            .filter(|target| target["key"] == name.as_str())
-                            .max_by_key(|&target| {
-                                let removed = target["removed_at"].as_str();
-                                (removed.is_none(), removed)
-                            });
-                        if let Some(target) = latest_with_key {
-                            return Ok(target["id"].clone());
-                        }
-                        match_role(&roles, name, |key| format!("ade role reap {key}"))?
-                            .map(|target| target["id"].clone())
-                            .ok_or_else(role_not_found)
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
                 input["role_ids"] = json!(ids);
             }
             let mut result = client.call("role.reap", input).await?;

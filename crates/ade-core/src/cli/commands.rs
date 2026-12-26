@@ -319,7 +319,7 @@ pub(super) fn match_role<'a>(
                     .join(", ");
                 let example = command(output::field(first, "key"));
                 return Err(Failure::new(
-                    4,
+                    1,
                     "ambiguous_role",
                     format!(
                         "More than one role matches {name:?}: {choices}. Use a key, for example {example}."
