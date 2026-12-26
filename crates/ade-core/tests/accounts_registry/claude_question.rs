@@ -88,6 +88,10 @@ impl Claude {
                 return;
             }
             ["auth", "login"] => return,
+            ["mcp", "serve"] => {
+                claude_answers::answer(ctx);
+                return;
+            }
             ["auth", "status"] | ["--safe-mode", "auth", "status"] => "status",
             [.., "--input-format", "stream-json"] => "question",
             _ => panic!("unexpected Claude arguments: {words:?}"),
@@ -850,6 +854,8 @@ fn status_client(fx: &Fixture, status: impl Fn(&ProcCtx) + Send + Sync + 'static
                 ctx.write_out(b"2.1.300 (Claude Code)\n").unwrap();
             } else if args == ["auth", "login"] {
                 ctx.exit(0);
+            } else if args == ["mcp", "serve"] {
+                claude_answers::answer(&ctx);
             } else {
                 assert_eq!(args, ["auth", "status"]);
                 status(&ctx);

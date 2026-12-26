@@ -11,11 +11,11 @@
 #![allow(dead_code)]
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     ffi::{OsStr, OsString},
     fs,
-    path::PathBuf,
-    sync::Mutex,
+    path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard},
     time::Duration,
 };
 
@@ -194,12 +194,38 @@ pub fn request(ctx: &ProcCtx) -> Option<Value> {
     }
     let request: Value = serde_json::from_slice(&line).unwrap();
     if introduces(&request) {
+        let folder = folder(ctx).map(|folder| real(Path::new(&folder)));
+        *introductions().entry(folder).or_default() += 1;
         introduced(ctx, &request);
         while matches!(ctx.next_event(true, INTRODUCED), Ok(Event::Resize(_))) {}
         return None;
     }
     assert_eq!(request["request"]["subtype"], "get_usage", "{request}");
     Some(request)
+}
+
+/// The clients that were only introduced, by their account's folder. They are no question and no
+/// status, so no case that counts those counts them.
+static INTRODUCTIONS: Mutex<BTreeMap<Option<PathBuf>, usize>> = Mutex::new(BTreeMap::new());
+
+fn introductions() -> MutexGuard<'static, BTreeMap<Option<PathBuf>, usize>> {
+    INTRODUCTIONS.lock().unwrap()
+}
+
+/// How many clients were introduced in `folder`.
+pub fn introduced_in(folder: &Path) -> usize {
+    let folder = Some(real(folder));
+    introductions().get(&folder).copied().unwrap_or_default()
+}
+
+/// One folder has one name here, whichever way a case and the core came to it.
+fn real(folder: &Path) -> PathBuf {
+    fs::canonicalize(folder).unwrap_or_else(|_| folder.to_owned())
+}
+
+fn folder(ctx: &ProcCtx) -> Option<OsString> {
+    let folder = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+    folder.map(Into::into)
 }
 
 pub fn introduces(request: &Value) -> bool {
@@ -230,16 +256,11 @@ pub struct Registrations(Mutex<HashSet<Option<OsString>>>);
 
 impl Registrations {
     pub fn status(&self, ctx: &ProcCtx) {
-        self.0.lock().unwrap().insert(Self::folder(ctx));
+        self.0.lock().unwrap().insert(folder(ctx));
     }
 
     pub fn open(&self, ctx: &ProcCtx) -> bool {
-        !self.0.lock().unwrap().contains(&Self::folder(ctx))
-    }
-
-    fn folder(ctx: &ProcCtx) -> Option<OsString> {
-        let folder = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
-        folder.map(Into::into)
+        !self.0.lock().unwrap().contains(&folder(ctx))
     }
 }
 
