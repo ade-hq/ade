@@ -2102,7 +2102,7 @@ impl Manager {
             .go_on
             .as_ref()
             .and(launch.account.as_ref())
-            .map(|account| account.account_id.as_str());
+            .map(|account| account.account_id.clone());
         let check_go_on = |store: &Store,
                            launch: &RoleLaunch,
                            policy: Option<&ClaudeModelPolicy>|
@@ -2127,7 +2127,7 @@ impl Manager {
         let progress = progress("relaunching");
         {
             let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
-            let policy = go_on_policy(service, store, go_on_account)?;
+            let policy = go_on_policy(service, store, go_on_account.as_deref())?;
             let mut store = store.lock().expect("store poisoned");
             check_waiting_resume(
                 service,
@@ -2173,7 +2173,7 @@ impl Manager {
                 service,
                 store,
                 &session,
-                (args.wait_ms.unwrap_or(0), go_on_account),
+                (args.wait_ms.unwrap_or(0), go_on_account.as_deref()),
                 |store, policy| {
                     if core {
                         let process = session.running();
