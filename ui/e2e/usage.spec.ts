@@ -4575,10 +4575,8 @@ test(
       .getByRole("link", { name: "Аккаунты проекта" })
       .click();
     await expect(page).toHaveURL(/tab=settings#project-account-plan$/);
-    await expect(
-      page.locator(".project-accounts"),
-      "the form of before is not on the page",
-    ).toHaveCount(0);
+    const legacy = page.locator(".project-accounts.settings-section");
+    await expect(legacy).toBeVisible();
     const target = page.locator('[id="project-account-plan"]');
     await expect(target, "the Overview link has a unique target").toHaveCount(
       1,

@@ -4,6 +4,7 @@ import type { CoreClient } from "../ipc/client";
 import { language, setLanguage, type Language } from "../strings";
 import {
   closedAt,
+  firstLine,
   freedBy,
   groupOf,
   ignoredNames,
@@ -102,15 +103,13 @@ test("a removal that was cut off can be finished until something new is there", 
 
 test("a reason names what it knows and reads whole without it", () => {
   const terminals = folder("in_use", { terminal_ids: ["t1", "t2"] });
-  expect(lines(terminals)).toEqual([
-    "A terminal is open here. Finish the work in it.",
-  ]);
+  expect(lines(terminals)).toEqual(["It stays: a terminal is open here."]);
   const terminal = (id: string) => (id === "t1" ? "Developer 2" : undefined);
   expect(lines(terminals, { terminal })).toEqual([
-    "A terminal is open here: Developer 2. Finish the work in it.",
+    "It stays: terminal “Developer 2” is open here.",
   ]);
   expect(lines(terminals, { terminal: (id) => `Tab ${id}` })).toEqual([
-    "Terminals are open here: Tab t1, Tab t2. Finish the work in them.",
+    "It stays: terminals “Tab t1” and “Tab t2” are open here.",
   ]);
 
   const tasks = folder("task_open", { task_ids: ["k1", "k2"] });
@@ -131,7 +130,33 @@ test("a reason names what it knows and reads whole without it", () => {
   ]);
   expect(
     lines(folder("outside_program", { programs: ["vite", "node"] })),
-  ).toEqual(["Programs are running in the folder: vite, node. Close them."]);
+  ).toEqual([
+    "It stays: programs “vite” and “node” are running in the folder.",
+  ]);
+});
+
+test("what comes before a removal is said only where the page knows it", () => {
+  const first = (of: CleanupFolder) => firstLine(of, nobody);
+  expect(
+    firstLine(folder("in_use", { terminal_ids: ["t1"] }), {
+      ...nobody,
+      terminal: () => "Developer 2",
+    }),
+  ).toBe("First finish the work in terminal “Developer 2”.");
+  expect(first(folder("in_use"))).toBe(
+    "First finish the work in the terminal.",
+  );
+  // The core lets a person remove it, so the page only asks.
+  expect(first(folder("outside_program", { programs: ["vite"] }))).toBeNull();
+  expect(first(folder("uncommitted", { modified: 7 }))).toBe(
+    "First commit the files or delete them.",
+  );
+  expect(first(folder("ignored_files"))).toBeNull();
+  expect(first(folder(null))).toBeNull();
+  // One that was cut off says it in its own words.
+  expect(
+    first(folder("uncommitted", { untracked: 2 }, { partly_removed: true })),
+  ).toBeNull();
 });
 
 test("the same reason says what it keeps the folder from", () => {
@@ -190,7 +215,7 @@ test("a refused removal says why in place of the list", () => {
     untracked: 1,
   })!;
   expect(lines(files)).toEqual([
-    "Files not saved in Git: 1. Commit or delete them.",
+    "It stays: some files are not saved in Git (1).",
   ]);
   expect(refusedFolder(listed, { reason: "from_a_newer_core" })).toBeNull();
   expect(refusedFolder(listed, {})).toBeNull();

@@ -733,8 +733,6 @@ impl Pins<'_, '_> {
             return Ok(());
         }
         draft.allowed = allowed;
-        // A pin names its accounts, so the project no longer works on all of them.
-        draft.accounts = None;
         let current_auto_move = draft.auto_move;
         draft.auto_move = choice.auto_move.unwrap_or(current_auto_move);
         let Some(policy) = &self.policy else {
@@ -804,7 +802,7 @@ impl Pins<'_, '_> {
                 plan.at,
                 snapshot.fresh_ms,
             )?;
-            if account.is_metered() || limits.unavailable.is_some() {
+            if !account.plan_may_take() || limits.unavailable.is_some() {
                 continue;
             }
             labels.insert(id, &account.label);

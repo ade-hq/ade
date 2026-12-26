@@ -3,6 +3,7 @@
 //! agent again, so each is told from here.
 use super::*;
 use crate::{
+    accounts::gate::managed,
     store::{EndReason, Episode, GenerationRecord, account_plan::AccountPlanMode},
     supervisor::{duty, now},
     wire::{
@@ -496,7 +497,7 @@ fn left_the_plan(store: &Store, episode: &Episode) -> Result<bool, StoreError> {
     };
     let saved = store.project_account_plan(&episode.project_id)?;
     Ok(saved.mode == AccountPlanMode::Managed
-        && store.outside_plan(&saved.plan, &episode.role_id, &account.account_id)?)
+        && managed::entry(&saved.plan, &account.account_id).is_none())
 }
 
 /// Whether the recovery of the agent which ended as generation `n` waits for a sign-in: no time is

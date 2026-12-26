@@ -768,7 +768,6 @@ async function openSignIn(
   page: Page,
   client: Common_Account["client"],
   signIn: Partial<Common_Account["sign_in"]>,
-  overage: Common_Account["overage"] = "none",
 ) {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.addInitScript(() => {
@@ -781,7 +780,6 @@ async function openSignIn(
       ...account,
       client,
       label: "Рабочий",
-      overage,
       sign_in: { ...account.sign_in, ...signIn },
     },
     epoch,
@@ -844,37 +842,6 @@ async function signInFrames(
     });
   }
 }
-
-test("@chromium an account just signed in to is asked about extra charges, and any other press passes it by", async ({
-  page,
-}) => {
-  const { row } = await openSignIn(
-    page,
-    "claude_code",
-    { state: "signed_out" },
-    "unknown",
-  );
-  await endSignIn(page, { kind: "unix_code", code: 0 });
-  await reportSignIn(page, { state: "signed_in", identity: "Fixture User" });
-  const question = row.getByText(
-    "Не проверено, возможна ли на этом аккаунте доплата после лимита.",
-    { exact: true },
-  );
-  await expect(question).toBeVisible();
-  await row.getByRole("button", { name: "Проверить", exact: true }).click();
-  const dialog = page.getByRole("dialog", {
-    name: "Возможна ли доплата после лимита?",
-    exact: true,
-  });
-  const answers = dialog.getByRole("group", { name: "Рабочий", exact: true });
-  await expect(
-    answers.getByRole("radio", { name: "Не проверено" }),
-  ).toBeChecked();
-  await dialog.getByRole("button", { name: "Не сейчас", exact: true }).click();
-  await expect(dialog).toHaveCount(0);
-  await expect(question).toHaveCount(0);
-  await expect(row).toBeFocused();
-});
 
 test(
   "a previously signed-out account succeeds when its check confirms sign-in after a nonzero exit",

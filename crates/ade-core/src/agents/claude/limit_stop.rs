@@ -7,7 +7,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::Generation;
-use crate::wire::JsonObject;
+use crate::wire::{
+    JsonObject,
+    agents::{AdapterState, ReportArgs},
+};
 
 /// A person who has just seen the stop can still press a key.
 const QUIET_MS: i64 = if cfg!(test) { 1_000 } else { 10_000 };
@@ -76,7 +79,59 @@ impl LimitStop {
     }
 }
 
+/// The turn that a prompt began while the limit stood.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct TurnAfterLimit {
+    prompt: Option<String>,
+}
+
+impl TurnAfterLimit {
+    /// Claude Code names the prompt in every hook of a turn since 2.1.196, and adehq hooks no older
+    /// one (`MIN_VERSION`). A report that was too long for the forwarder comes as its name alone. It
+    /// can be of the turn before or of a subagent, so it says nothing of this turn.
+    fn is_named(&self, prompt: Option<&str>) -> bool {
+        prompt.is_some() && self.prompt.as_deref() == prompt
+    }
+}
+
 impl Generation {
+    /// The limit of the session is over once the model has answered a turn that began after it. The
+    /// prompt alone proves nothing, since it can meet the same limit again. Work that the turn cut by
+    /// the limit left behind can still report a tool, and its `Stop` can come late, before the next
+    /// prompt or after it. So an answer counts only for the turn that this prompt began, and only from
+    /// the session's own agent: the client names the prompt it is processing, which may be the new one
+    /// for a tool of an agent that the old turn started. A prompt that was lost or came without its id,
+    /// an answer that did, or a turn that opens with a long subagent so keeps the limit for longer,
+    /// which is the lesser harm: the other way an agent at its limit would be brought back.
+    pub(super) fn answered_after_limit(&mut self, report: &ReportArgs, at: i64) {
+        use AdapterState::{Running, WaitingApproval};
+        let said = |name: &str| report.payload.get(name).and_then(Value::as_str);
+        let prompt = said("prompt_id");
+        let event = report.event.as_deref();
+        if event == Some("UserPromptSubmit") {
+            // A notice that joins a running turn begins none.
+            let joins = crate::agents::client_began(report)
+                && matches!(self.binding.state, Running | WaitingApproval);
+            if self.binding.limit.is_some() && !joins {
+                let prompt = prompt.map(str::to_owned);
+                self.turn_after_limit = Some(TurnAfterLimit { prompt });
+            }
+            return;
+        }
+        if !(self.turn_after_limit.as_ref()).is_some_and(|turn| turn.is_named(prompt)) {
+            return;
+        }
+        match event {
+            Some("StopFailure" | "Interrupt") => self.turn_after_limit = None,
+            Some("PostToolUse" | "PermissionRequest" | "Stop") if said("agent_id").is_none() => {
+                self.turn_after_limit = None;
+                self.over_before = self.limit_reset(at);
+                self.binding.limit = None;
+            }
+            _ => {}
+        }
+    }
+
     /// The dialogue's stream and the hooks come by two ways, so either can be here first.
     pub(crate) fn refused_at_limit(&mut self, refusal: LimitRefusal, at: i64) {
         // A turn that has begun since says for itself how it ends.

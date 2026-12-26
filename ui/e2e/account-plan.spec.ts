@@ -38,10 +38,7 @@ function fixtureAccount(label: string, index: number): Common_Account {
 const claude = fixtureAccount("Claude Code 1", 0);
 const active = fixtureAccount("Codex 1", 1);
 const next = fixtureAccount("Codex 2", 2);
-const overflow: Common_Account = {
-  ...fixtureAccount("Codex 3", 3),
-  overage: "none",
-};
+const overflow = fixtureAccount("Codex 3", 3);
 const extra = fixtureAccount("Codex 4", 4);
 
 const plan: Common_AccountPlan = {
@@ -70,11 +67,6 @@ type Setup = FixtureBuild & {
   terminal: Common_Terminal;
   initial: Read;
   preview: Preview;
-  /** The same role while the saved list has no account of the first preview. */
-  previewWithoutNext: Preview;
-  /** A tab of the second role, which runs no more. */
-  otherTerminal?: Common_Terminal;
-  heldUntil?: string;
   collide: boolean;
   holdEditedPreview?: boolean;
   reviewerSignedOutAccount?: string;
@@ -120,9 +112,6 @@ function bridge(setup: Setup) {
     roles: [],
     limits: [],
   };
-  const tabs = setup.otherTerminal
-    ? [setup.terminal, setup.otherTerminal]
-    : [setup.terminal];
   let collide = setup.collide;
   const callbacks = new Map<number, (message: unknown) => void>();
   let channel: ((message: unknown) => void) | undefined;
@@ -178,7 +167,7 @@ function bridge(setup: Setup) {
             projects: [setup.project],
             accounts: setup.accounts,
             operations: [],
-            terminals: tabs,
+            terminals: [setup.terminal],
             worktrees: [],
             roles: setup.roles,
           },
@@ -188,26 +177,11 @@ function bridge(setup: Setup) {
       case "account.list":
         return result({ accounts: setup.accounts });
       case "terminal.list":
-        return result({ terminals: tabs });
+        return result({ terminals: [setup.terminal] });
       case "role.list":
         return result({ roles: setup.roles });
       case "account.detect":
         return result({ clients: [], candidates: [] });
-      case "pick.hold.list":
-        return result({
-          holds: setup.heldUntil
-            ? [
-                {
-                  hold_id: epoch,
-                  account_id: setup.preview.outcome!.from_account_id!,
-                  issuer: { kind: "owner" },
-                  why: "Fixture",
-                  issued_at: at,
-                  until: setup.heldUntil,
-                },
-              ]
-            : [],
-        });
       case "account.project.get":
         return result({
           settings: {
@@ -227,35 +201,22 @@ function bridge(setup: Setup) {
           args.plan?.allowed.some((row) => row.limit_share_percent === 35) &&
           setup.preview.next
         ) {
-          const limits = setup.preview.limits.map((row) => ({
-            ...row,
-            gates: row.gates.map((gate) => ({
-              ...gate,
-              limit_percent: 35,
-              gate: {
-                ...gate.gate,
-                state: eventSequence === 1 ? "unknown" : "at",
-              },
-            })),
-          }));
+          const next = {
+            ...setup.preview.next,
+            model: eventSequence === 1 ? "gpt-5.6-outdated" : "gpt-5.6-updated",
+          };
           document.addEventListener(
             "release-edited-preview",
-            () => result({ ...setup.preview, limits }),
+            () => result({ ...setup.preview, next }),
             { once: true },
           );
           document.documentElement.dataset.editedPreview =
             eventSequence === 1 ? "held" : "held-after-account-update";
           return;
         }
-        const listed = args.plan ?? plan.plan;
         return result(
           args.role_id === setup.roles[0]?.id
-            ? !setup.preview.next ||
-              listed?.allowed.some(
-                (row) => row.account_id === setup.preview.next!.account_id,
-              )
-              ? setup.preview
-              : setup.previewWithoutNext
+            ? setup.preview
             : {
                 ...setup.preview,
                 next: null,
@@ -368,8 +329,6 @@ async function open(
     collide?: boolean;
     reviewerSignedOut?: boolean;
     holdEditedPreview?: boolean;
-    /** The second role has a tab too, and nobody works in it. */
-    reviewerTab?: boolean;
     /** The only other account of the plan is on hold until this moment. */
     heldUntil?: string;
   } = {},
@@ -407,11 +366,6 @@ async function open(
     { ...worker, title: "Worker 1" },
     { ...reviewer, title: "Reviewer 1" },
   ];
-  const reviewerAgent = {
-    ...terminal.agent!,
-    role_id: reviewer.id,
-    state: "ended" as const,
-  };
   const observed: Read["limits"] = [
     {
       account_id: active.id,
@@ -460,18 +414,6 @@ async function open(
       overflow,
       extra,
     ],
-    ...(options.reviewerTab
-      ? {
-          otherTerminal: {
-            ...terminal,
-            id: reviewerTerminal,
-            title: "Reviewer 1",
-            state: "exited",
-            agent: reviewerAgent,
-          },
-        }
-      : {}),
-    heldUntil: options.heldUntil,
     collide: options.collide ?? false,
     holdEditedPreview: options.holdEditedPreview,
     reviewerSignedOutAccount: options.reviewerSignedOut ? claude.id : undefined,
@@ -481,21 +423,6 @@ async function open(
       plan,
       roles: team.map(({ id, title }) => ({ id, title })),
       limits: observed,
-    },
-    previewWithoutNext: {
-      active: { account_id: active.id, client: active.client },
-      next: {
-        account_id: claude.id,
-        client: claude.client,
-        model: "claude-opus-4-8",
-        transition: "handover",
-      },
-      reason: null,
-      retry_at: null,
-      limits: observed,
-      auto_move: true,
-      skipped: [],
-      outcome: null,
     },
     preview: {
       active: { account_id: active.id, client: active.client },
@@ -527,31 +454,14 @@ async function open(
 }
 
 const projectSettings = `/?project=${teamProject.id}&tab=settings`;
-const reviewerTerminal = "01a254bc-f780-7002-8002-5eed00000088";
-const agentTab = (terminal: string) =>
-  `/?project=${teamProject.id}&tab=terminals&terminal=${terminal}`;
-const rowOf = (page: Page, id: string) =>
-  page.locator(`.account-plan li[data-account="${id}"]`);
-const tickOf = (page: Page, account: Common_Account) =>
-  rowOf(page, account.id).getByRole("checkbox", {
-    name: account.label,
-    exact: true,
-  });
-/** Back to a place in the same window, so that the saved list stays. */
-async function goInside(page: Page, path: string) {
-  await page.evaluate((to) => {
-    history.pushState(null, "", to);
-    window.dispatchEvent(new PopStateEvent("popstate"));
-  }, path);
-}
 
 test("@webkit the account plan names the program that can resume the session", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 960 });
-  await open(page, "en", agentTab(workerTerminal));
-  const status = page.locator(".account-plan-status:visible");
-  await expect(status).toContainText(
+  await open(page, "en", projectSettings);
+  const preview = page.locator(".account-plan-preview");
+  await expect(preview.locator(".account-plan-status")).toContainText(
     "The session continues if Codex verifies the move",
   );
   await expect(
@@ -564,26 +474,14 @@ test("@webkit the account plan names the program that can resume the session", a
   await expect(
     page.getByText("Could not load projects.", { exact: true }),
   ).toHaveCount(0);
-  // Without that account the next one is of another program, and the tab says so.
-  await goInside(page, projectSettings);
-  await tickOf(page, next).uncheck();
-  await page
-    .locator(".account-plan")
-    .getByRole("button", { name: en.accounts.choice.save, exact: true })
-    .click();
-  await expect(page.locator(".account-plan")).toContainText(
-    en.accounts.choice.saved,
-  );
-  await goInside(page, agentTab(workerTerminal));
-  await expect(status).toContainText(en.accounts.plan.handover);
-  await expect(status).not.toContainText(
-    "The session continues if Codex verifies the move",
-  );
+  await preview.locator("summary").click();
+  await expect(
+    preview.getByText(/The session continues if Codex verifies the move/),
+  ).toBeVisible();
 });
 
 for (const language of ["ru", "en"] as const) {
   const text = catalogs[language].accounts.plan;
-  const words = catalogs[language].accounts.choice;
   for (const width of [390, 1024, 1200, 1440]) {
     test(`Account plan editor and template, ${language} ${width}`, async ({
       page,
@@ -591,39 +489,37 @@ for (const language of ["ru", "en"] as const) {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 960 });
       await open(page, language, projectSettings);
       const editor = page.locator(".account-plan");
-      const account = (id: string) => rowOf(page, id);
+      const account = (id: string) =>
+        editor.locator(`[data-account-id="${id}"]`);
       await expect(
-        editor.getByRole("heading", { name: words.title, exact: true }),
+        account(active.id).getByText(text.current, { exact: true }),
       ).toBeVisible();
-      for (const row of [claude, active, next, overflow])
-        await expect(tickOf(page, row)).toBeChecked();
-      await expect(tickOf(page, extra)).not.toBeChecked();
-      await expect(account(overflow.id)).toContainText(words.spare);
-      await expect(account(overflow.id)).toContainText(
-        words.spareIs(80, text.weekWindow.toLowerCase()),
+      await expect(
+        account(next.id).getByText(text.next, { exact: true }),
+      ).toBeVisible();
+      await expect(account(claude.id)).toContainText(text.skipped("Codex"));
+      await editor.getByRole("button", { name: text.edit }).click();
+      if (width === 1440) {
+        const actions = account(active.id).locator(".account-plan-actions");
+        for (const name of [text.up, text.down, text.remove]) {
+          const button = actions.getByRole("button", { name, exact: true });
+          await expect(button.locator("svg")).toBeVisible();
+        }
+      }
+      await expect(
+        account(active.id).locator(".account-plan-usage"),
+      ).toContainText(
+        language === "ru" ? "На этом проекте (неделя)" : "This project (week)",
       );
-      await expect(account(active.id)).toContainText(
-        words.limitIs(30, text.weekWindow.toLowerCase()),
-      );
-      await account(active.id)
-        .getByRole("button", { name: `${words.setLimit} · Codex 1` })
-        .click();
-      const week = account(active.id).getByRole("spinbutton", {
-        name: words.limitWeek,
-      });
-      await expect(week).toBeFocused();
-      await expect(week).toHaveValue("30");
-      await week.fill("");
-      await expect(account(active.id)).not.toContainText(
-        words.limitIs(30, text.weekWindow.toLowerCase()),
-      );
-      await week.fill("40");
-      const save = editor.getByRole("button", {
-        name: words.save,
-        exact: true,
-      });
-      await expect(save).toBeEnabled();
-      await expect(save).toBeInViewport({ ratio: 1 });
+      const unlimited = account(active.id)
+        .getByLabel(text.unlimited, { exact: true })
+        .first();
+      await expect(unlimited).toBeVisible();
+      await unlimited.check();
+      await expect(
+        account(active.id).getByRole("spinbutton", { name: text.weekly }),
+      ).toBeDisabled();
+      await unlimited.uncheck();
 
       if (width >= 1024) await expect(page.locator("#projects")).toBeVisible();
       if (width >= 1200) await expect(page.locator(".sections")).toBeVisible();
@@ -650,22 +546,28 @@ for (const language of ["ru", "en"] as const) {
         await capture("project-rail");
         await page.keyboard.press("Escape");
       }
-      await save.click();
-      await expect(editor.getByRole("status")).toHaveText(words.saved);
-      await expect(save).toHaveCount(0);
-      await expect(account(active.id)).toContainText(
-        words.limitIs(40, text.weekWindow.toLowerCase()),
+      await editor.locator(".account-plan-preview summary").click();
+      await expect(editor.locator(".account-plan-preview")).toContainText(
+        text.ranking,
       );
-      await capture("saved");
+      await editor
+        .locator(".account-plan-preview")
+        .evaluate((element) => element.scrollIntoView({ block: "center" }));
+      await capture("preview");
       await page.goto("/?section=settings&settings=accounts");
       await expect(
-        editor.getByRole("heading", { name: words.template }),
+        editor.getByRole("heading", { name: text.template }),
       ).toBeVisible();
-      await tickOf(page, active).check();
-      await save.click();
-      await expect(editor.getByRole("status")).toHaveText(words.saved);
-      await expect(tickOf(page, active)).toBeChecked();
-      await expect(tickOf(page, next)).not.toBeChecked();
+      await editor.getByRole("button", { name: text.edit }).click();
+      const primary = editor.getByRole("region", { name: text.primary });
+      await primary.getByRole("combobox", { name: text.account }).click();
+      await page.getByRole("option", { name: /Codex 1/ }).click();
+      await primary
+        .getByRole("button", { name: text.add, exact: true })
+        .click();
+      await editor.getByRole("button", { name: text.save }).click();
+      await expect(account(active.id)).toBeVisible();
+      await expect(editor.getByText(text.preview)).toHaveCount(0);
       await editor
         .locator("h4")
         .evaluate((element) => element.scrollIntoView({ block: "start" }));
@@ -689,24 +591,24 @@ for (const language of ["ru", "en"] as const) {
       await open(page, language, projectSettings, {
         heldUntil: new Date(Date.now() + 3_600_000).toISOString(),
       });
-      const blocked = rowOf(page, next.id)
-        .locator("p")
-        .filter({
-          has: page.getByRole("link", {
-            name: text.core.pickPolicy.lift,
-            exact: true,
-          }),
-        });
-      await expect(blocked).toContainText(
-        language === "ru" ? /На паузе до .*\d/ : /On hold until .*\d/,
+      const editor = page.locator(".account-plan");
+      await editor
+        .getByRole("button", { name: text.accounts.plan.edit })
+        .click();
+      const preview = editor.locator(".account-plan-preview");
+      await preview.locator("summary").click();
+      const blocked = preview.getByRole("status").filter({
+        hasText: text.accounts.plan.held,
+      });
+      await expect(blocked.first()).toContainText(
+        language === "ru" ? /До .*\d/ : /Until .*\d/,
       );
       await expect(
-        blocked.getByRole("link", {
-          name: text.core.pickPolicy.lift,
-          exact: true,
-        }),
+        blocked
+          .first()
+          .getByRole("link", { name: text.core.pickPolicy.lift, exact: true }),
       ).toHaveAttribute("href", /settings=pick_policy/);
-      await blocked.scrollIntoViewIfNeeded();
+      await blocked.first().scrollIntoViewIfNeeded();
       await page.evaluate(() => document.fonts.ready.then(() => undefined));
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth),
@@ -722,19 +624,16 @@ for (const language of ["ru", "en"] as const) {
 test("An edited share keeps the previous preview rows in place until the reply", async ({
   page,
 }) => {
-  const words = en.accounts.choice;
+  const text = catalogs.en.accounts.plan;
   await page.setViewportSize({ width: 1440, height: 960 });
   await open(page, "en", projectSettings, { holdEditedPreview: true });
-  const row = rowOf(page, active.id);
-  await row
-    .getByRole("button", { name: `${words.setLimit} · Codex 1` })
-    .click();
-  const week = row.getByRole("spinbutton", { name: words.limitWeek });
-  // This edit is answered at once; the case is about the one after it.
-  await tickOf(page, extra).check();
-  const rows = page.locator(".account-plan li[data-account] > p");
-  const limit = row.locator("p", { hasText: /Project limit/ }).first();
-  await expect(limit).toHaveText("Project limit: 30% (week)");
+  const editor = page.locator(".account-plan");
+  await editor.getByRole("button", { name: text.edit }).click();
+  const preview = editor.locator(".account-plan-preview");
+  await preview.locator("summary").click();
+  const rows = preview.locator(".account-plan-status p");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.last()).toContainText("GPT-5.6");
   await page.evaluate(() => document.fonts.ready);
   const readRows = () =>
     rows.evaluateAll((elements) =>
@@ -745,45 +644,41 @@ test("An edited share keeps the previous preview rows in place until the reply",
           element.closest(".account-plan")!.getBoundingClientRect().top,
       })),
     );
-  const placed = async () => (await readRows()).map(({ top }) => top);
-  await week.fill("36");
-  await expect(limit).toHaveText("Project limit: 36% (week)");
-  const previous = await placed();
+  const previous = await readRows();
 
-  await week.fill("35");
+  await editor
+    .locator(`[data-account-id="${active.id}"]`)
+    .getByRole("spinbutton", { name: text.weekly })
+    .fill("35");
   await expect(page.locator("html")).toHaveAttribute(
     "data-edited-preview",
     "held",
   );
-  await expect(limit).toHaveText("Project limit: 35% (week)");
-  expect(await placed()).toEqual(previous);
+  expect(await readRows()).toEqual(previous);
 
-  await page.evaluate(() => {
+  await page.evaluate(async () => {
     document.dispatchEvent(new Event("update-preview-account"));
-  });
-  await expect(rowOf(page, extra.id)).toContainText("Codex 4 updated");
-  // The page asks again only after this answer, which is out of date by now.
-  await page.evaluate(() => {
+    await new Promise(requestAnimationFrame);
     document.dispatchEvent(new Event("release-edited-preview"));
   });
   await expect(page.locator("html")).toHaveAttribute(
     "data-edited-preview",
     "held-after-account-update",
   );
-  expect(await placed()).toEqual(previous);
-  await expect(row).not.toContainText(en.accounts.gate.shareUnknown(35));
+  expect(await readRows()).toEqual(previous);
+  await expect(preview.getByText("gpt-5.6-outdated")).toHaveCount(0);
 
   await page.evaluate(() => {
     document.dispatchEvent(new Event("release-edited-preview"));
   });
-  await expect(limit).toHaveText(en.accounts.gate.shareReached(35, null));
-  expect(await placed()).toEqual(previous);
+  await expect(rows.last()).toContainText("gpt-5.6-updated");
 });
 
 function observePrimaryDrag(page: Page) {
+  const { primary, current, next: nextBadge } = en.accounts.plan;
   return page.evaluateHandle(
-    ({ fixtureIds, source, target }) => {
-      const selector = "#project-account-plan ul.account-choice-list";
+    ({ primary, current, nextBadge, fixtureIds, source, target }) => {
+      const selector = `#project-account-plan .account-plan-list[aria-label="${CSS.escape(primary)}"] > ol`;
       const list = () => document.querySelector(selector);
       const identities = new WeakMap<Element, number>();
       const statuses = new WeakMap<
@@ -798,7 +693,7 @@ function observePrimaryDrag(page: Page) {
         return id;
       }
       function account(row: Element | null) {
-        const id = row?.getAttribute("data-account");
+        const id = row?.getAttribute("data-account-id");
         return id && fixtureIds.includes(id) ? id : null;
       }
       function statusRevision(status: Element | null) {
@@ -817,13 +712,18 @@ function observePrimaryDrag(page: Page) {
         return {
           list: identity(element),
           rows: Array.from(element?.children ?? [], (row) => {
+            const badges = Array.from(
+              row.querySelectorAll(
+                ":scope > .account-plan-row-head > .ov-badge",
+              ),
+              (badge) => badge.textContent,
+            );
             return {
               account: account(row),
               row: identity(row),
               grip: identity(grip(row)),
-              chosen:
-                row.querySelector<HTMLInputElement>("input[type=checkbox]")
-                  ?.checked ?? null,
+              current: badges.includes(current),
+              next: badges.includes(nextBadge),
               statusRevision: statusRevision(
                 row.querySelector(":scope > p.muted"),
               ),
@@ -842,7 +742,7 @@ function observePrimaryDrag(page: Page) {
       function sample(event: MouseEvent, eventId: number) {
         const element = event.target instanceof Element ? event.target : null;
         const row =
-          element?.closest("#project-account-plan li[data-account]") ?? null;
+          element?.closest("#project-account-plan li[data-account-id]") ?? null;
         const rowList = row?.parentElement ?? null;
         const primaryList = list();
         const order = Array.from(primaryList?.children ?? [], account);
@@ -899,7 +799,7 @@ function observePrimaryDrag(page: Page) {
           childList: true,
           characterData: true,
           attributes: true,
-          attributeFilter: ["aria-label", "data-account", "draggable"],
+          attributeFilter: ["aria-label", "data-account-id", "draggable"],
         });
         const phases = types.map((type) => {
           const eventIds = new WeakMap<Event, number>();
@@ -965,6 +865,9 @@ function observePrimaryDrag(page: Page) {
       }
     },
     {
+      primary,
+      current,
+      nextBadge,
       source: next.id,
       target: active.id,
       fixtureIds: [claude.id, active.id, next.id, overflow.id, extra.id],
@@ -978,42 +881,36 @@ test("Keyboard and drag reorder, addition, removal and revision conflict", async
   await page.setViewportSize({ width: 1440, height: 960 });
   await open(page, "en", projectSettings, { collide: true });
   const text = en.accounts.plan;
-  const words = en.accounts.choice;
   const editor = page.locator(".account-plan");
-  const primary = editor.locator("ul.account-choice-list");
-  const row = (id: string) => rowOf(page, id);
+  const primary = editor.getByRole("region", { name: text.primary });
+  const row = (id: string) => primary.locator(`[data-account-id="${id}"]`);
+  await editor.getByRole("button", { name: text.edit }).click();
+  const up = row(active.id).getByRole("button", { name: text.up, exact: true });
   const trace = await observePrimaryDrag(page).catch(() => null);
   let failed = true;
   try {
-    const menu = row(active.id).getByRole("button", {
-      name: `${text.actions} · Codex 1`,
-    });
-    await menu.focus();
-    await page.keyboard.press("Enter");
-    const up = row(active.id).getByRole("button", {
-      name: text.up,
-      exact: true,
-    });
     await up.focus();
     await page.keyboard.press("Enter");
     await expect(primary.locator("li").first()).toHaveAttribute(
-      "data-account",
+      "data-account-id",
       active.id,
     );
     const dropTarget = row(active.id);
-    await primary.evaluate((list) => list.scrollIntoView({ block: "center" }));
-    await expect(row(next.id).locator(".account-plan-grip")).toBeInViewport({
+    await primary
+      .locator("ol")
+      .evaluate((list) => list.scrollIntoView({ block: "center" }));
+    await expect(row(next.id).locator("[draggable]")).toBeInViewport({
       ratio: 1,
     });
     await expect(dropTarget).toBeInViewport({ ratio: 1 });
-    await row(next.id).locator(".account-plan-grip").hover();
+    await row(next.id).locator("[draggable]").hover();
     await page.mouse.down();
     // The first move can start the drag. Move again to deliver dragover.
     await dropTarget.hover();
     await dropTarget.hover();
     await page.mouse.up();
     await expect(primary.locator("li").first()).toHaveAttribute(
-      "data-account",
+      "data-account-id",
       next.id,
     );
     failed = false;
@@ -1033,20 +930,20 @@ test("Keyboard and drag reorder, addition, removal and revision conflict", async
       }
     }
   }
-  await tickOf(page, extra).check();
-  await tickOf(page, claude).uncheck();
-  await editor.getByRole("button", { name: words.save, exact: true }).click();
-  await expect(editor.getByRole("alert")).toContainText(words.conflict);
-  // The draft stays in sight until the person asks for the new choice.
-  await expect(tickOf(page, extra)).toBeChecked();
-  await expect(tickOf(page, claude)).not.toBeChecked();
-  await editor.getByRole("button", { name: words.showNew }).click();
-  await expect(tickOf(page, claude)).toBeChecked();
-  await expect(tickOf(page, extra)).not.toBeChecked();
-  await expect(primary.locator("li").first()).toHaveAttribute(
-    "data-account",
-    claude.id,
-  );
+  await primary.getByRole("combobox", { name: text.account }).click();
+  await page.getByRole("option", { name: /Codex 4/ }).click();
+  await primary.getByRole("button", { name: text.add, exact: true }).click();
+  await expect(row(extra.id)).toBeVisible();
+  await row(claude.id)
+    .getByRole("button", { name: text.remove, exact: true })
+    .click();
+  await expect(row(claude.id)).toHaveCount(0);
+  await editor.getByRole("button", { name: text.save }).click();
+  await expect(editor.getByRole("alert")).toContainText(text.conflict);
+  await expect(row(extra.id)).toBeVisible();
+  await editor.getByRole("button", { name: text.reload }).click();
+  await expect(row(claude.id)).toBeVisible();
+  await expect(row(extra.id)).toHaveCount(0);
 });
 
 // ADE-715: at its limit, a Claude Code agent keeps its own session.
@@ -1064,6 +961,7 @@ for (const [language, line] of [
     test(`A plan with Claude and another client says who keeps its client, ${language} ${width}`, async ({
       page,
     }, info) => {
+      const text = catalogs[language].accounts.plan;
       await page.setViewportSize({ width, height: width === 390 ? 844 : 960 });
       await open(page, language, projectSettings);
       const editor = page.locator(".account-plan");
@@ -1081,35 +979,39 @@ for (const [language, line] of [
         await page.evaluate(() => document.documentElement.scrollWidth),
       ).toBeLessThanOrEqual(width);
       if (width !== 1440) return;
-      await tickOf(page, claude).uncheck();
+      await editor.getByRole("button", { name: text.edit }).click();
+      await editor
+        .locator(`[data-account-id="${claude.id}"]`)
+        .getByRole("button", { name: text.remove, exact: true })
+        .click();
       await expect(said).toHaveCount(0);
     });
 
 test("Phone row menu and named blocked role", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await open(page, "ru", agentTab(reviewerTerminal), { reviewerTab: true });
+  await open(page, "ru", projectSettings);
   const text = ru.accounts.plan;
-  const words = ru.accounts.choice;
-  const blocked = page
-    .locator(".account-plan-status:visible")
-    .getByText(text.blocked("Reviewer 1", text.billing));
-  await expect(blocked).toBeVisible();
-
-  await goInside(page, projectSettings);
   const editor = page.locator(".account-plan");
-  const row = rowOf(page, active.id);
+  await editor.getByRole("button", { name: text.edit }).click();
+  const row = editor.locator(`[data-account-id="${active.id}"]`);
+  await expect(row.locator(".account-plan-actions")).toBeHidden();
   await row.getByRole("button", { name: `${text.actions} · Codex 1` }).click();
-  for (const name of [text.up, text.down, words.makeSpare])
+  for (const name of [text.up, text.down, text.remove])
     await expect(row.getByRole("button", { name, exact: true })).toBeVisible();
   await row.getByRole("button", { name: text.up, exact: true }).press("Enter");
-  await expect(editor.locator("li[data-account]").first()).toHaveAttribute(
-    "data-account",
+  await expect(editor.locator(".account-plan-row").first()).toHaveAttribute(
+    "data-account-id",
     active.id,
   );
-  await editor.getByRole("button", { name: words.save, exact: true }).click();
-  await expect(editor.getByRole("status")).toHaveText(words.saved);
-  await goInside(page, agentTab(reviewerTerminal));
-  await expect(blocked).toBeVisible();
+  await editor.locator(".account-plan-preview summary").click();
+  await expect(
+    editor.getByRole("combobox", { name: text.preview }),
+  ).toContainText("Исполнитель 1");
+  await editor.getByRole("combobox", { name: text.preview }).click();
+  await page.getByRole("option", { name: "Reviewer 1" }).click();
+  await expect(
+    editor.getByText(text.blocked("Reviewer 1", text.billing)),
+  ).toBeVisible();
 });
 
 test(
@@ -1142,28 +1044,22 @@ test("Five-hour controls and the blocked account sign-in link", async ({
   await page.setViewportSize({ width: 1440, height: 960 });
   await open(page, "ru", projectSettings, { reviewerSignedOut: true });
   const text = ru.accounts.plan;
-  const words = ru.accounts.choice;
-  const supported = rowOf(page, active.id);
-  await supported
-    .getByRole("button", { name: `${words.setLimit} · Codex 1` })
-    .click();
+  const editor = page.locator(".account-plan");
+  await editor.getByRole("button", { name: text.edit }).click();
+  const supported = editor.locator(`[data-account-id="${active.id}"]`);
+  await supported.getByText(text.advanced, { exact: true }).click();
   await expect(
-    supported.getByRole("spinbutton", { name: words.limitFive }),
+    supported.getByRole("spinbutton", { name: text.short }),
   ).toBeVisible();
-  const unsupported = rowOf(page, next.id);
-  await unsupported
-    .getByRole("button", { name: `${words.setLimit} · Codex 2` })
-    .click();
+  const unsupported = editor.locator(`[data-account-id="${next.id}"]`);
   await expect(
-    unsupported.getByRole("spinbutton", { name: words.limitWeek }),
-  ).toBeVisible();
-  await expect(
-    unsupported.getByRole("spinbutton", { name: words.limitFive }),
+    unsupported.getByText(text.advanced, { exact: true }),
   ).toHaveCount(0);
 
-  const signIn = rowOf(page, claude.id).getByRole("link", {
-    name: text.signIn,
-  });
+  await editor.locator(".account-plan-preview summary").click();
+  await editor.getByRole("combobox", { name: text.preview }).click();
+  await page.getByRole("option", { name: "Reviewer 1" }).click();
+  const signIn = editor.getByRole("link", { name: text.signIn });
   await expect(signIn).toBeVisible();
   await signIn.click();
   const target = page.locator(`#account-${claude.id}`);
@@ -1175,7 +1071,7 @@ test("Five-hour controls and the blocked account sign-in link", async ({
 
 // ADE-512: the plan's time and fields are those of the other forms.
 for (const language of ["ru", "en"] as const) {
-  const words = catalogs[language].accounts.choice;
+  const text = catalogs[language].accounts.plan;
   for (const width of [390, 1024, 1200, 1440])
     test(`The plan's time and fields look like the other forms, ${language} ${width}`, async ({
       page,
@@ -1185,15 +1081,14 @@ for (const language of ["ru", "en"] as const) {
         heldUntil: new Date(2030, 11, 24, 6, 17).toISOString(),
       });
       const editor = page.locator(".account-plan");
-      const row = rowOf(page, active.id);
-      const tick = tickOf(page, active);
-      await row
-        .getByRole("button", { name: `${words.setLimit} · Codex 1` })
-        .click();
-      const percent = row.getByRole("spinbutton", { name: words.limitWeek });
+      await editor.getByRole("button", { name: text.edit }).click();
+      const row = editor.locator(`[data-account-id="${active.id}"]`);
+      const unlimited = row.getByLabel(text.unlimited, { exact: true }).first();
+      await unlimited.uncheck();
+      const percent = row.getByRole("spinbutton", { name: text.weekly });
       await percent.fill("100");
       expect((await percent.boundingBox())!.height).toBeGreaterThanOrEqual(44);
-      expect((await tick.boundingBox())!.width).toBe(20);
+      expect((await unlimited.boundingBox())!.width).toBe(20);
       expect(
         await percent.evaluate((node) => node.scrollWidth - node.clientWidth),
       ).toBeLessThanOrEqual(0);
@@ -1209,13 +1104,15 @@ for (const language of ["ru", "en"] as const) {
           animations: "disabled",
         });
       await capture("fields");
-      const blocked = rowOf(page, next.id);
-      await expect(blocked).toContainText(
-        language === "ru"
-          ? "На паузе до 24 дек., 06:17"
-          : "On hold until Dec 24, 06:17",
+      const preview = editor.locator(".account-plan-preview");
+      await preview.locator("summary").click();
+      const blocked = preview.getByRole("status").filter({
+        hasText: text.held,
+      });
+      await expect(blocked.first()).toContainText(
+        language === "ru" ? "До 24 дек., 06:17" : "Until Dec 24, 06:17",
       );
-      await blocked.scrollIntoViewIfNeeded();
+      await blocked.first().scrollIntoViewIfNeeded();
       await capture("time");
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth),

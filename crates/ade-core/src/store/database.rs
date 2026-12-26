@@ -1209,6 +1209,7 @@ mod tests {
         let mut v31_rows = v29_rows.clone();
         v31_rows[1].push(Value::Null);
         v31_rows[1].push(Value::Null);
+        v31_rows[1].push(Value::Null);
         v31_rows[0].push(Value::Null);
         v31_rows[0].push(Value::Null);
 
@@ -1291,6 +1292,7 @@ mod tests {
         let mut v29_rows = v28_rows.clone();
         v29_rows[1].extend([Value::Text("off".into()), Value::Null]);
         let mut v31_rows = v29_rows.clone();
+        v31_rows[1].push(Value::Null);
         v31_rows[1].push(Value::Null);
         v31_rows[1].push(Value::Null);
         v31_rows[0].push(Value::Null);
@@ -1887,7 +1889,7 @@ mod tests {
         let db = paths.dirs().state.join(DATABASE);
         let old = {
             let connection = populated_profile_store(paths, 28);
-            // The fourth of the eleven steps creates this table.
+            // The fourth of the ten steps creates this table.
             connection
                 .execute_batch("CREATE TABLE role_profiles (role_id TEXT) STRICT;")
                 .unwrap();
@@ -2047,7 +2049,7 @@ mod tests {
         let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
         let guard = platform.lifetime.acquire_instance().unwrap();
         let fresh = Store::open(platform.paths.as_ref(), &guard).unwrap();
-        for from in 27..38 {
+        for from in 27..39 {
             let root = tempfile::tempdir().unwrap();
             let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
             let paths = platform.paths.as_ref();
@@ -2084,29 +2086,96 @@ mod tests {
         assert_stored_rows(&backups[0], 37, &old);
     }
 
-    /// Every project keeps the accounts it had: none of them starts to work on all by itself.
     #[test]
-    fn a_v38_project_does_not_work_on_all_accounts_after_the_update() {
+    fn a_v38_dispatch_queue_keeps_all_rows_and_can_hold_an_idle_lead() {
+        use rusqlite::types::Value;
+
         let root = tempfile::tempdir().unwrap();
         let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
         let paths = platform.paths.as_ref();
-        let older = populated_profile_store(paths, 38);
-        older
+        let before = populated_profile_store(paths, 38);
+        before.execute_batch(
+            "INSERT INTO tasks (id,project_id,key,title,kind,state,last_step,created_by,
+                                created_at,opened_at,updated_at)
+             VALUES ('task','p','P-1','Retain the task','routine','open','created','{\"kind\":\"owner\"}',1,1,1);
+             INSERT INTO task_assignments (id,task_id,role_id,purpose,attempt,by_actor,started_at)
+             VALUES ('assigned','task','r','work',1,'{\"kind\":\"owner\"}',1);",
+        ).unwrap();
+        for state in ["queued", "admitted", "refused", "withdrawn", "superseded"] {
+            before.execute(
+                "INSERT INTO task_dispatch_queue (op_id,task_id,dispatcher,principal,target_role_id,
+                         target_generation,purpose,attempt,args,created_at,superseded_at,state,
+                         reason,assignment_id,approval_revision,launch_op_id,error)
+                 VALUES (?1,'task','{\"kind\":\"owner\"}','{\"kind\":\"owner\"}','r',
+                         1,'work',2,'{\"task_id\":\"task\",\"to\":{\"kind\":\"role\",\"role_id\":\"r\"},\"purpose\":\"work\"}',3,?2,?1,
+                         ?3,?4,'revision',?5,?6)",
+                params![
+                    state,
+                    (state == "superseded").then_some(4),
+                    (state == "queued").then_some("approval_pending"),
+                    (state == "admitted").then_some("assigned"),
+                    (state == "admitted").then_some("launch"),
+                    (state == "refused").then_some(r#"{"code":"not_idle","message":"The agent is busy","retryable":true}"#)
+                ],
+            ).unwrap();
+        }
+        let saved = table_rows(&before);
+        drop(before);
+
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let store = Store::open(paths, &guard).unwrap();
+        assert_eq!(
+            store.status().unwrap().schema_version,
+            Some(39),
+            "the existing v38 dispatch queue must migrate in a single step"
+        );
+        assert_table_rows(&store.connection, 39, &saved);
+        assert_eq!(
+            profile_rows(
+                &store.connection,
+                "SELECT idle_input FROM task_dispatch_queue"
+            ),
+            vec![vec![Value::Null]; 5]
+        );
+        let backups = assert_migration_backups(&store, &[(38, 39)]);
+        assert_stored_rows(&backups[0], 38, &saved);
+        let lead = "INSERT INTO task_dispatch_queue
+            (op_id, task_id, dispatcher, principal, target_role_id, target_generation,
+             purpose, attempt, args, created_at, state, approval_revision, idle_input)
+            VALUES ('lead-dispatch','task','{\"kind\":\"owner\"}','{\"kind\":\"owner\"}','r',2,
+                     'lead',1,'{}',5,'queued','lead-revision',42)";
+        let error = store.connection.execute(lead, []).unwrap_err();
+        assert_eq!(
+            error.sqlite_error().unwrap().extended_code,
+            rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE,
+            "v39 must keep the unique active dispatch index"
+        );
+        store
+            .connection
             .execute(
-                "INSERT INTO project_account_settings (project_id, plan_mode) VALUES ('p', 'managed')
-                 ON CONFLICT (project_id) DO UPDATE SET plan_mode = 'managed'",
+                "UPDATE task_dispatch_queue SET state = 'superseded' WHERE state = 'queued'",
                 [],
             )
             .unwrap();
-        drop(older);
-        let guard = platform.lifetime.acquire_instance().unwrap();
-        let store = Store::open(paths, &guard).unwrap();
-        let saved = store.project_account_plan("p").unwrap();
+        store.connection.execute(lead, []).unwrap();
         assert_eq!(
-            saved.mode,
-            crate::store::account_plan::AccountPlanMode::Managed
+            profile_rows(
+                &store.connection,
+                "SELECT idle_input FROM task_dispatch_queue WHERE purpose = 'lead'"
+            ),
+            vec![vec![Value::Integer(42)]]
         );
-        assert_eq!(saved.plan.accounts, None);
+        drop(store);
+        let reopened = Store::open(paths, &guard).unwrap();
+        assert_eq!(reopened.status().unwrap().schema_version, Some(39));
+        assert_eq!(
+            profile_rows(
+                &reopened.connection,
+                "SELECT idle_input FROM task_dispatch_queue WHERE purpose = 'lead'"
+            ),
+            vec![vec![Value::Integer(42)]]
+        );
+        assert_eq!(assert_migration_backups(&reopened, &[(38, 39)]), backups);
     }
 
     #[test]
@@ -2488,6 +2557,7 @@ mod tests {
                         Value::Null,
                         Value::Null,
                         Value::Null,
+                        Value::Null,
                     ]);
                 }
             }
@@ -2540,6 +2610,15 @@ mod tests {
             Verdict::Valid
         ));
         assert_eq!(tables.map(|table| rows(&store.connection, table)), expected);
+        let roles_sql: String = store
+            .connection
+            .query_row(
+                "SELECT sql FROM sqlite_schema WHERE name = 'roles'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(roles_sql.contains(", legacy_title TEXT"), "{roles_sql}");
         assert_eq!(
             schema_before,
             objects(&store.connection)
@@ -3434,6 +3513,7 @@ mod tests {
         let store = Store::open(paths, &guard).unwrap();
         assert_eq!(store.status().unwrap().schema_version, Some(39));
         let mut new = old.clone();
+        new[1].push(Value::Null);
         new[1].push(Value::Null);
         new[1].push(Value::Null);
         new[0].push(Value::Null);

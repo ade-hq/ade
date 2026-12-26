@@ -176,6 +176,7 @@ async function open(
         ...roles[1]!.control!,
         set: terminal === pm ? ("pm" as const) : ("worker" as const),
         launch: null,
+        started_by: { kind: "owner" as const },
       },
     };
   });
@@ -1239,7 +1240,12 @@ test(
         .slice(after)
         .map(({ op }) => op)
         .filter((op) => observed.includes(op));
+    const leftAt = (await controlRequests(page)).length;
     await projectTab(page, "Обзор").click();
+    // The limits on Overview read the plan once as their page opens.
+    await expect
+      .poll(() => reads(leftAt), { message: "Overview reads the plan once" })
+      .toEqual(["account.plan.get"]);
     const closedAt = (await controlRequests(page)).length;
     await page.clock.runFor(1250);
     expect(

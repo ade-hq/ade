@@ -180,10 +180,14 @@ impl Manager {
             }
             let location = role_location(service, &db, &src.role.project_id, &role_cwd(&src.row))?;
             let receipt = role_receipt(receipt, &src.row, &src.role, location.task);
+            let prompt = match &args.prompt {
+                Some(prompt) => Some(prompt.clone()),
+                None => super::super::roles::read_dispatch_mail(&db, &src.role.id)?,
+            };
             let mut launch = Launch {
                 receipt,
                 approval: None,
-                prompt: args.prompt.clone(),
+                prompt: prompt.clone(),
                 grace_ms: args.grace_ms,
                 model: picked
                     .as_ref()
@@ -226,7 +230,7 @@ impl Manager {
                 }),
                 new_role: false,
                 managed: crate::pty::managed::writes_in_dialogue(&adapter),
-                prompt: args.prompt.clone(),
+                prompt,
                 same_maker: None,
                 checked: None,
             };

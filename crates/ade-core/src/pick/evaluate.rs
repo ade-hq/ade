@@ -16,7 +16,7 @@ use crate::{
     wire::{
         accounts::{
             AccountLimitReading, AccountLimitWindow, AccountPlanGate, LimitGateKind,
-            LimitGateState, LimitVerdict, SignInState, parse_limit_timestamp,
+            LimitGateState, LimitVerdict, Payer, SignInState, parse_limit_timestamp,
         },
         agents::AccountClient,
         pick::HoldRecord,
@@ -785,6 +785,9 @@ fn unavailable(row: &AccountRecord, verified: bool) -> Option<&'static str> {
     let account = &row.account;
     if let Some(reason) = unusable_reason(account) {
         return Some(reason);
+    }
+    if account.payer() == Payer::Key {
+        return Some("billing_unverified");
     }
     if account.is_metered() {
         return Some("metered");

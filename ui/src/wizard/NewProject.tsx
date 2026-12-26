@@ -196,7 +196,7 @@ export function NewProject(props: {
     (step, previous) => {
       const answers = draft();
       if (step !== "plan" && answers.deferStart && !answers.creation)
-        changeDraft({ step, deferStart: false, deferFull: null });
+        changeDraft({ step, deferStart: false });
       else if (step !== answers.step) changeDraft({ step });
       if (previous === undefined || step === previous) return;
       const role = step === "agents" ? openRole() : null;

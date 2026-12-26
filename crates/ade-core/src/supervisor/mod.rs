@@ -7,6 +7,7 @@ pub(crate) mod dispatch_tests;
 pub(crate) mod duty;
 mod machine;
 mod recovery;
+pub(crate) mod recovery_reason;
 pub(crate) mod settings;
 mod views;
 mod window_close;

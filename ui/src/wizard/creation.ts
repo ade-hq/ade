@@ -17,11 +17,8 @@ import type {
   Common_ProjectCreationRef,
   Common_Error,
 } from "../ipc/wire.generated";
-import { chargedAccounts, type PassedOver } from "../accounts/extra-charges";
 import { refusedCeiling } from "../accounts/unmeasured";
 import { describeError, reasonText } from "../core/errors";
-import { planRefusal } from "../core/holds";
-import { choiceReason } from "../core/launch-account";
 import { modelName } from "../clients/model-name";
 import { introductions } from "../i18n/introductions/en";
 import { strings } from "../strings";
@@ -375,58 +372,13 @@ function detailString(
   return typeof value === "string" ? value : null;
 }
 
-/** Why the accounts that the new project will work on start nobody (projects.md 2.1). */
-const listRefusal = ({
-  code,
-  details,
-}: Pick<Common_ProjectCreateProblem, "code" | "details">) =>
-  Array.isArray(details.candidates) ? planRefusal(code, details) : undefined;
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null;
-
-/** The accounts that the refusal weighed, each with the first reason against it. */
-const passedOver = ({
-  details,
-}: Pick<Common_ProjectCreateProblem, "details">): PassedOver[] =>
-  (Array.isArray(details.candidates) ? (details.candidates as unknown[]) : [])
-    .filter(isRecord)
-    .map(({ account_id, reasons }) => ({
-      account_id,
-      reason: Array.isArray(reasons) ? (reasons as unknown[])[0] : undefined,
-    }));
-
-/** The accounts that adehq leaves to the person, since they can charge extra (accounts.md 3.4). */
-export const chargedProblem = (
-  problem: Common_ProjectCreateProblem,
-  client: Common_AccountClient,
-  accounts: readonly Common_Account[],
-): Common_Account[] =>
-  listRefusal(problem)
-    ? chargedAccounts(passedOver(problem), client, accounts)
-    : [];
-
-/** A problem of the plan in words (projects.md 2.2 check 3). `role`: the one it is about. */
+/** A problem of the plan in words (projects.md 2.2 check 3). */
 export function problemText(
   problem: Common_ProjectCreateProblem,
   accounts: readonly Common_Account[] = [],
-  role?: Pick<Common_ProjectCreatePlanRole, "title" | "client">,
 ): string {
   const { code, details } = problem;
   const reason = detailString(details, "reason");
-  const refusal = role && listRefusal(problem);
-  const charged = role ? chargedProblem(problem, role.client, accounts) : [];
-  if (role && charged.length > 0)
-    return strings.accounts.extraCharges.charged(
-      charged.map((account) => account.label),
-    );
-  if (refusal)
-    return refusal.cause === "limits"
-      ? text.problem.listFull(role.title)
-      : text.problem.listNone(
-          role.title,
-          strings.accounts.clients[role.client],
-        );
   if (details.what === "local_role")
     return reasonText(code, details) ?? strings.terminal.single.local.server;
   if (code === "invalid_argument" && problem.pointer === "/key")
@@ -502,7 +454,7 @@ export function setupNeed(
 }
 
 /** The role a problem is about: the plan names it by its place in the list. */
-export function problemRole<Role extends PlannedRole>(
+function problemRole<Role extends PlannedRole>(
   problem: Common_ProjectCreateProblem,
   roles: readonly Role[],
 ): Role | undefined {
@@ -523,77 +475,6 @@ export function canDeferStarts(
         problemRole(problem, plan.roles)?.start === "now",
     )
   );
-}
-
-/** A role that needs no new account: the accounts are full until then, or one is the person's. */
-export interface FullList {
-  /** Absent for the project's one agent. */
-  title?: string;
-  until?: string;
-  charged?: true;
-}
-
-export function fullList(
-  plan: Pick<Common_ProjectCreatePlan, "problems" | "roles">,
-  accounts: readonly Common_Account[] = [],
-): FullList | null {
-  const named = ({ key, title }: { key: string; title: string }) =>
-    key === "agent" ? {} : { title };
-  for (const problem of plan.problems) {
-    const role = problemRole(problem, plan.roles);
-    const refusal = listRefusal(problem);
-    if (role && chargedProblem(problem, role.client, accounts).length > 0)
-      return { ...named(role), charged: true };
-    if (role && refusal?.cause === "limits")
-      return {
-        ...named(role),
-        ...(refusal.until ? { until: refusal.until } : {}),
-      };
-  }
-  return null;
-}
-
-/** What to do about a start that was put off. */
-export function deferHint(full: FullList | null): string {
-  if (!full) return text.deferStart.hint;
-  return full.charged
-    ? text.deferStart.hintCharged(full.title)
-    : text.deferStart.hintFull(full.title, full.until);
-}
-
-/**
- * The accounts a person can name for a role that the project's own list does
- * not start. One of the list says why it cannot now, a paid one that it is.
- */
-export function accountsToName(
-  problem: Common_ProjectCreateProblem,
-  client: Common_AccountClient,
-  accounts: readonly Common_Account[],
-): { value: string; label: string; hint?: string }[] {
-  if (!listRefusal(problem)) return [];
-  const rows = (problem.details.candidates as unknown[]).filter(isRecord);
-  const charged = chargedProblem(problem, client, accounts);
-  return accounts
-    .filter((account) => account.client === client)
-    .map((account) => {
-      const row = rows.find((each) => each.account_id === account.id);
-      const [reason] = Array.isArray(row?.reasons) ? row.reasons : [];
-      const hint = [
-        ...(account.kind === "subscription"
-          ? []
-          : [strings.accounts.kind[account.kind]]),
-        ...(charged.includes(account)
-          ? [strings.accounts.extraCharges.mark]
-          : reason
-            ? [choiceReason(reason, row?.until, client)]
-            : []),
-      ].join(", ");
-      return {
-        value: account.id,
-        label: account.label,
-        ...(hint ? { hint } : {}),
-      };
-    });
 }
 
 /** The clients whose accounts or program stop the plan (ADE-664). */

@@ -66,7 +66,7 @@ impl Working {
         owner.mutation("agent.relaunch", args, Uuid::now_v7()).await
     }
 
-    async fn preview(&self, core: &Core, project: &str, session: &str) -> Value {
+    pub(super) async fn preview(&self, core: &Core, project: &str, session: &str) -> Value {
         let mut picker = directory_test_picker(core).await;
         let args = json!({"project_id":project, "role_id":self.started["role"]["id"],
             "session":session});

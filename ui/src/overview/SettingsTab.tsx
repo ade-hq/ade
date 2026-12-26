@@ -203,25 +203,25 @@ export function SettingsTab(props: {
           </Show>
         }
       >
-        {(actions) => (
-          // A core without the plan keeps the form it knows.
-          <Show
-            when={actions().planAvailable()}
-            fallback={
-              <ProjectAccounts
-                core={props.core!}
-                actions={actions()}
-                projectId={props.project.id}
-              />
-            }
-          >
-            <AccountPlanEditor
+        {(actions) => {
+          const legacy = () => (
+            <ProjectAccounts
               core={props.core!}
               actions={actions()}
               projectId={props.project.id}
             />
-          </Show>
-        )}
+          );
+          return (
+            <Show when={actions().planAvailable()} fallback={legacy()}>
+              <AccountPlanEditor
+                core={props.core!}
+                actions={actions()}
+                projectId={props.project.id}
+                legacy={legacy}
+              />
+            </Show>
+          );
+        }}
       </Show>
       <Show when={!props.project.sandbox && control()}>
         {(actions) => (

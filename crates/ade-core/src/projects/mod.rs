@@ -209,8 +209,7 @@ fn register_as(
             });
         }
         if let Some(record) = &registered {
-            // A restored or a relocated project keeps the accounts it had.
-            if outcome == RegisterOutcome::Registered {
+            if record.kind != crate::wire::projects::CreationKind::Folder {
                 changes.push(Change::SnapshotAccountPlan(&project.id));
             }
             changes.push(Change::PutCreation(record));

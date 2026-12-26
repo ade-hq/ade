@@ -42,19 +42,8 @@ pub struct AccountOverflowEntry {
     pub maximum: Option<OverflowMaximum>,
 }
 
-/// Accounts that a plan takes by a rule and not by a list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AccountPlanAccounts {
-    /// Every connected subscription, the ones connected later too. Never a paid key.
-    All,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountPlan {
-    /// With `all` a project's `allowed` is made of the accounts at every read and never stored.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub accounts: Option<AccountPlanAccounts>,
     pub auto_move: bool,
     pub allowed: Vec<AccountPlanEntry>,
     #[serde(default)]
@@ -128,39 +117,6 @@ impl Store {
         self.read_snapshot(|store| store.project_account_plan_in_snapshot(project))
     }
 
-    /// The plan with its accounts of now, for a draft that names a rule and not a list.
-    pub(crate) fn with_accounts(&self, mut plan: AccountPlan) -> Result<AccountPlan, StoreError> {
-        if plan.accounts.is_some() {
-            plan.allowed = subscriptions(&self.connection)?;
-        }
-        Ok(plan)
-    }
-
-    /// What a project made now would get, with its accounts of now.
-    pub(crate) fn new_project_plan(&self) -> Result<Option<AccountPlan>, StoreError> {
-        let plan = for_new_project(&self.connection)?;
-        plan.map(|plan| self.with_accounts(plan)).transpose()
-    }
-
-    /// Whether the plan keeps the role's agent off this account. In a project on all accounts one
-    /// outside them stays allowed for the one role that a person named it for (accounts.md 3.4).
-    pub(crate) fn outside_plan(
-        &self,
-        plan: &AccountPlan,
-        role: &str,
-        account: &str,
-    ) -> Result<bool, StoreError> {
-        if crate::accounts::gate::managed::entry(plan, account).is_some() {
-            return Ok(false);
-        }
-        if plan.accounts.is_none() {
-            return Ok(true);
-        }
-        Ok(self
-            .role_choice(role)?
-            .is_none_or(|(_, chosen)| chosen != account))
-    }
-
     pub(crate) fn project_account_plan_in_snapshot(
         &self,
         project: &str,
@@ -222,46 +178,10 @@ pub(super) fn is_managed(connection: &Connection, project: &str) -> Result<bool,
     )?)
 }
 
-fn takes_all(connection: &Connection, project: &str) -> Result<bool, StoreError> {
-    Ok(connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM project_account_settings
-         WHERE project_id = ?1 AND plan_mode = 'managed' AND all_accounts = 1)",
-        [project],
-        |row| row.get(0),
-    )?)
-}
-
-/// Every connected subscription: the default of its client first, then the oldest.
-fn subscriptions(connection: &Connection) -> Result<Vec<AccountPlanEntry>, StoreError> {
-    read_many(
-        connection,
-        "SELECT id, client FROM accounts
-         WHERE removed_at IS NULL AND profile_retired = 0 AND kind = 'subscription'
-         ORDER BY is_default DESC, created_at, id",
-        [],
-        |row| {
-            Ok(AccountPlanEntry {
-                account: AccountProjectEntry {
-                    account_id: row.get("id")?,
-                    client: Some(from_text(row, "client")?),
-                    spend_cap: None,
-                },
-                limit_share_percent: None,
-                five_hour_share_percent: None,
-            })
-        },
-    )
-}
-
-/// The project's accounts in their order. Every reader of the list goes through here, so a
-/// project that works on all subscriptions gives each of them the same ones.
 pub(super) fn read_primary(
     connection: &Connection,
     project: &str,
 ) -> Result<Vec<AccountPlanEntry>, StoreError> {
-    if takes_all(connection, project)? {
-        return subscriptions(connection);
-    }
     read_many(
         connection,
         "SELECT p.account_id, p.spend_cap, a.client, p.limit_share_percent, p.five_hour_share_percent
@@ -336,7 +256,6 @@ fn read_project(connection: &Connection, project: &str) -> Result<ProjectAccount
         },
         revision,
         plan: AccountPlan {
-            accounts: takes_all(connection, project)?.then_some(AccountPlanAccounts::All),
             auto_move,
             allowed: read_primary(connection, project)?,
             overflow,
@@ -375,9 +294,6 @@ fn validate(
     plan: &mut AccountPlan,
     saved: Option<&AccountPlan>,
 ) -> Result<(), StoreError> {
-    if plan.accounts.is_some() && !(plan.allowed.is_empty() && plan.overflow.is_empty()) {
-        return Err(StoreError::InvalidData("all accounts take no list"));
-    }
     let retained: HashSet<&str> = saved
         .into_iter()
         .flat_map(|plan| {
@@ -472,27 +388,9 @@ pub(super) fn replace_in_transaction(
     let saved = read_project(tx, project)?;
     require_revision(expected_revision, saved.revision)?;
     validate(tx, &mut plan, Some(&saved.plan))?;
-    let unchanged = if plan.accounts.is_some() {
-        (plan.accounts, plan.auto_move) == (saved.plan.accounts, saved.plan.auto_move)
-    } else {
-        plan == saved.plan
-    };
-    if saved.mode == AccountPlanMode::Managed && unchanged {
+    if saved.mode == AccountPlanMode::Managed && plan == saved.plan {
         return Ok(());
     }
-    let listed = saved.mode == AccountPlanMode::Managed && saved.plan.accounts.is_none();
-    let mut before: Vec<String> = if listed {
-        account_ids(&saved.plan)
-    } else {
-        // Until now the project could work on every subscription.
-        subscription_ids(tx)?
-    };
-    let after = if plan.accounts.is_some() {
-        subscription_ids(tx)?
-    } else {
-        account_ids(&plan)
-    };
-    before.retain(|account| !after.contains(account));
     let legacy = saved.legacy_policy.or_else(|| {
         (saved.mode == AccountPlanMode::Legacy).then(|| AccountProjectSettings {
             project_id: project.into(),
@@ -507,27 +405,7 @@ pub(super) fn replace_in_transaction(
         })
     });
     write_project(tx, project, &plan, legacy.as_ref())?;
-    // The person has just taken these away, so an earlier choice of one no longer holds an agent
-    // there.
-    for account in before {
-        tx.execute(
-            "UPDATE role_accounts SET chosen_by = NULL WHERE account_id = ?1
-             AND role_id IN (SELECT id FROM roles WHERE project_id = ?2)",
-            [account.as_str(), project],
-        )?;
-    }
     Ok(())
-}
-
-fn account_ids(plan: &AccountPlan) -> Vec<String> {
-    let allowed = plan.allowed.iter().map(|entry| &entry.account.account_id);
-    let overflow = plan.overflow.iter().map(|entry| &entry.account_id);
-    allowed.chain(overflow).cloned().collect()
-}
-
-fn subscription_ids(connection: &Connection) -> Result<Vec<String>, StoreError> {
-    let rows = subscriptions(connection)?.into_iter();
-    Ok(rows.map(|entry| entry.account.account_id).collect())
 }
 
 fn write_project(
@@ -537,12 +415,11 @@ fn write_project(
     legacy: Option<&AccountProjectSettings>,
 ) -> Result<(), StoreError> {
     connection.execute(
-        "INSERT INTO project_account_settings (project_id, auto_move, plan_mode, revision, legacy_policy, all_accounts)
-         VALUES (?1, ?2, 'managed', 1, ?3, ?4)
+        "INSERT INTO project_account_settings (project_id, auto_move, plan_mode, revision, legacy_policy)
+         VALUES (?1, ?2, 'managed', 1, ?3)
          ON CONFLICT (project_id) DO UPDATE SET auto_move = excluded.auto_move,
-         all_accounts = excluded.all_accounts,
          plan_mode = 'managed', revision = revision + 1, legacy_policy = excluded.legacy_policy",
-        params![project, plan.auto_move, legacy.map(to_json).transpose()?, plan.accounts.is_some()],
+        params![project, plan.auto_move, legacy.map(to_json).transpose()?],
     )?;
     replace_primary(
         connection,
@@ -592,24 +469,9 @@ pub(super) fn replace_primary<'a>(
     Ok(())
 }
 
-/// The accounts a new project works on: the template, and without one every connected subscription
-/// with moves at a limit. Where no subscription is connected the project gets no plan, so an agent
-/// still starts on a paid key that is its program's default (accounts.md 3.4).
-fn for_new_project(connection: &Connection) -> Result<Option<AccountPlan>, StoreError> {
-    Ok(match read_default(connection)?.plan {
-        Some(plan) => Some(plan),
-        None if subscriptions(connection)?.is_empty() => None,
-        None => Some(AccountPlan {
-            accounts: Some(AccountPlanAccounts::All),
-            auto_move: true,
-            ..AccountPlan::default()
-        }),
-    })
-}
-
 pub(super) fn snapshot_default(connection: &Connection, project: &str) -> Result<(), StoreError> {
-    match for_new_project(connection)? {
-        Some(plan) => write_project(connection, project, &plan, None),
-        None => Ok(()),
+    if let Some(plan) = read_default(connection)?.plan {
+        write_project(connection, project, &plan, None)?;
     }
+    Ok(())
 }

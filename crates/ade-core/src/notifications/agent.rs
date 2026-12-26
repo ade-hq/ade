@@ -24,7 +24,10 @@ use crate::{
     lan::records,
     store::{Store, TerminalRecord},
     supervisor::{Service, now, timestamp},
-    tasks::ended::AfterStop,
+    tasks::{
+        ended::AfterStop,
+        mail::{self, UnreadRecipient},
+    },
     wire::{
         agents::{AccountClient, AdapterReportSource, AdapterState, ReportArgs},
         control::ControlSet,
@@ -270,7 +273,7 @@ impl Agent {
             return;
         };
         let asked = service.pty.asked(&self.terminal, self.generation);
-        let (adapter, wait, wait_looked, silent) = {
+        let (adapter, wait, wait_looked, shown, silent) = {
             let mut store = shared.lock().expect("store poisoned");
             let Some(adapter) = self.adapter(&store) else {
                 return;
@@ -284,29 +287,48 @@ impl Agent {
                 prompted: adapter.prompt_passed(),
                 asked,
             };
-            let Ok(wait) = waits::read(&store, &tab, now()) else {
+            let at = now();
+            let Ok(reading) = waits::read_with_mail(&store, &tab, at, Some(&adapter)) else {
                 return;
             };
             let looked =
                 service
                     .pty
-                    .look_for_wait(service, &mut store, &self.terminal, &adapter, now());
-            // Its notice has a time of its own.
-            let silent = wait.as_ref().is_some_and(|wait| {
-                wait.reason == WaitReason::Unread
-                    && !service.pty.tells_unread(
+                    .look_for_wait(service, &mut store, &self.terminal, &adapter, at);
+            let (shown, silent) = if let Some(reading) = &reading
+                && reading.wait.reason == WaitReason::Unread
+            {
+                if let Ok(recipient) = mail::unread_recipient(&store, &adapter, &reading.queued, at)
+                {
+                    let shown = matches!(recipient, UnreadRecipient::Owner);
+                    // Its notice has a time of its own.
+                    let tells = service.pty.tells_unread(
+                        service,
                         &mut store,
-                        &self.terminal,
-                        self.generation,
-                        wait,
-                        now(),
-                    )
-            });
-            (adapter, wait, looked, silent)
+                        (&self.terminal, &adapter),
+                        reading,
+                        recipient,
+                        at,
+                    );
+                    (shown, !tells)
+                } else {
+                    (false, true)
+                }
+            } else {
+                (reading.is_some(), false)
+            };
+            (
+                adapter,
+                reading.map(|reading| reading.wait),
+                looked,
+                shown,
+                silent,
+            )
         };
         let changed = {
             let id = wait
                 .as_ref()
+                .filter(|_| shown)
                 .map(|wait| (wait.id.clone(), wait.reason, wait.obstacle));
             let mut activity = self.activity.lock().expect("agent activity poisoned");
             activity.shown != id && {

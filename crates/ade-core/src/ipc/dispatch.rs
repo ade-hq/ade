@@ -1964,7 +1964,6 @@ fn dispatch_module(
                 &mut store.lock().expect("store poisoned"),
                 principal,
                 &call.args,
-                features.features.account_plan_all,
             )?;
             if let Some(project) = &call.args.project_id {
                 service

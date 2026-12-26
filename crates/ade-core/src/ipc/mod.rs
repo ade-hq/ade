@@ -388,7 +388,6 @@ struct Features {
     account_profile_recovery: bool,
     account_profile_status: bool,
     account_plan: bool,
-    account_plan_all: bool,
     create_project: bool,
     usage: bool,
     control: bool,
@@ -422,7 +421,6 @@ impl Features {
                 && has(crate::wire::accounts::MODEL_CATALOG_FEATURE)
                 && has(crate::wire::accounts::PROFILE_STATUS_FEATURE),
             account_plan: has(crate::wire::accounts::PLAN_FEATURE),
-            account_plan_all: has(crate::wire::accounts::PLAN_ALL_FEATURE),
             create_project: has(crate::wire::projects::CREATE_FEATURE),
             usage: has(crate::wire::usage::FEATURE),
             control: has(crate::wire::control::FEATURE),
@@ -441,6 +439,7 @@ impl Features {
             agent_answer: has(crate::wire::agents::ANSWER_FEATURE),
             late_waits: LateWaits {
                 unread: has(crate::wire::terminals::UNREAD_WAIT_FEATURE),
+                unread_routing: has(crate::wire::terminals::UNREAD_WAIT_ROUTING_FEATURE),
                 try_failed: has(crate::wire::terminals::TRY_FAILED_WAIT_FEATURE),
             },
         }
@@ -457,7 +456,6 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
         account_profile_recovery: _,
         account_profile_status: _,
         account_plan: _,
-        account_plan_all: _,
         create_project,
         usage,
         tasks,
@@ -601,7 +599,6 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
         && principal.kind == PrincipalKind::Owner
         && principal.via == AuthScheme::Peer;
     let account_plan = requested.account_plan && accounts && owner;
-    let account_plan_all = requested.account_plan_all && account_plan;
     // The owner and paired phones need `agents` and `accounts` to create projects (projects.md 2).
     let create_project =
         owner && requested.create_project && agents && accounts && service.offers_create_project();
@@ -623,6 +620,10 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
     let agent_answer = requested.agent_answer && agents && owner;
     let late_waits = LateWaits {
         unread: requested.late_waits.unread && agents && owner,
+        unread_routing: requested.late_waits.unread_routing
+            && requested.late_waits.unread
+            && agents
+            && owner,
         try_failed: requested.late_waits.try_failed && agents && owner,
     };
     let control = requested.control
@@ -659,7 +660,6 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                     .then(|| crate::wire::accounts::PROFILE_RECOVERY_FEATURE.to_owned()),
             )
             .chain(account_plan.then(|| crate::wire::accounts::PLAN_FEATURE.to_owned()))
-            .chain(account_plan_all.then(|| crate::wire::accounts::PLAN_ALL_FEATURE.to_owned()))
             .chain(create_project.then(|| crate::wire::projects::CREATE_FEATURE.to_owned()))
             .chain(usage.then(|| crate::wire::usage::FEATURE.to_owned()))
             .chain(tasks.then(|| crate::wire::tasks::FEATURE.to_owned()))
@@ -679,6 +679,11 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 (late_waits.unread).then(|| crate::wire::terminals::UNREAD_WAIT_FEATURE.to_owned()),
             )
             .chain(
+                late_waits
+                    .unread_routing
+                    .then(|| crate::wire::terminals::UNREAD_WAIT_ROUTING_FEATURE.to_owned()),
+            )
+            .chain(
                 (late_waits.try_failed)
                     .then(|| crate::wire::terminals::TRY_FAILED_WAIT_FEATURE.to_owned()),
             )
@@ -696,7 +701,6 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 account_profile_recovery,
                 account_profile_status,
                 account_plan,
-                account_plan_all,
                 create_project,
                 usage,
                 tasks,

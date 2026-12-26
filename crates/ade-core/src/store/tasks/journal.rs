@@ -52,7 +52,7 @@ pub(crate) struct Notice {
 #[derive(Debug)]
 pub struct PlainNotice {
     pub(crate) project_id: String,
-    pub(crate) task_id: String,
+    pub(crate) task_id: Option<String>,
     pub(crate) at: Millis,
     pub(crate) notice: Notice,
 }
@@ -61,10 +61,10 @@ pub(in crate::store) fn put_plain_notice(
     connection: &Connection,
     plain: &PlainNotice,
 ) -> Result<(), StoreError> {
-    put_notice(
+    insert_notice(
         connection,
         &plain.project_id,
-        &plain.task_id,
+        plain.task_id.as_deref(),
         plain.at,
         None,
         &plain.notice,
@@ -392,6 +392,17 @@ pub(super) fn put_notice(
     connection: &Connection,
     project: &str,
     task: &str,
+    at: Millis,
+    sequence: Option<u64>,
+    notice: &Notice,
+) -> Result<(), StoreError> {
+    insert_notice(connection, project, Some(task), at, sequence, notice)
+}
+
+fn insert_notice(
+    connection: &Connection,
+    project: &str,
+    task: Option<&str>,
     at: Millis,
     sequence: Option<u64>,
     notice: &Notice,

@@ -535,12 +535,7 @@ impl Manager {
                 (ManagedSource::Gate, None) => {
                     check_respawn(&current, args.generation)?;
                     let account = snapshot.from.account_id.as_deref().ok_or_else(stale)?;
-                    if !managed_plan::source_blocked(
-                        service,
-                        &db,
-                        (&project, args.role_id),
-                        account,
-                    )? {
+                    if !managed_plan::source_blocked(service, &db, &project, account)? {
                         return Err(stale());
                     }
                 }
@@ -1468,6 +1463,7 @@ impl Flow<'_> {
             handover: Some(handover),
             r#move: None,
             assignment_id: None,
+            unread_dispatch_after_reset: None,
         }))
     }
 

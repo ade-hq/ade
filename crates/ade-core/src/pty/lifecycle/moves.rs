@@ -802,7 +802,7 @@ impl Manager {
                     if !managed_plan::source_blocked(
                         service,
                         &db,
-                        (&role.project_id, &role.id),
+                        &role.project_id,
                         &source.account_id,
                     )? || session.running().is_some()
                         || !db
@@ -3034,6 +3034,7 @@ impl Run {
                                 r#move: Some(self.record.view()),
                                 handover: None,
                                 assignment_id: None,
+                                unread_dispatch_after_reset: None,
                             }))
                         },
                     )

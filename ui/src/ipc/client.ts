@@ -285,8 +285,6 @@ export class CoreClient {
         "account_profile_recovery",
         "account_profile_status",
         "account_plan",
-        // accounts.md 3.4: this page can show and save «all connected subscriptions».
-        "account_plan_all",
         "sandbox",
         "size-owner",
         "create_project",
@@ -311,6 +309,7 @@ export class CoreClient {
         "agent_answer",
         // waiting.md 2: an idle agent with a letter that nothing wakes it for.
         "unread_wait",
+        "unread_wait_routing",
         // waiting.md 2: the one try after a reset failed and nobody else heard.
         "try_failed_wait",
       ],

@@ -70,6 +70,7 @@ test(
   { tag: ["@chromium", "@nightly-webkit"] },
   async ({ page }) => {
     await open(page, teamRoster, { ...unverified, reason: "no_source" });
+    await page.locator(".row-fold-toggle").click();
     await expect(
       page.locator(".roster-item").filter({ hasText: "Разработчик 2" }),
     ).toBeVisible();
@@ -93,7 +94,7 @@ test(
       .locator(".roster-launch")
       .filter({ visible: true });
     await expect(rosterNotice).toContainText(title);
-    await rosterNotice.getByRole("button", { name: openTab }).click();
+    await page.getByRole("button").filter({ has: rosterNotice }).click();
     await expect(page).toHaveURL(/tab=terminals/);
     const tabNotice = page
       .locator(`.role-launch${notice}`)

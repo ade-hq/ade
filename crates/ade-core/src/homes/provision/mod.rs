@@ -1,7 +1,7 @@
 //! ADE's own Node and Rulesync on the owner's machine (homes.md 1.11, card ADE-112).
 //!
 //! ```text
-//! <data>/runtime/node/<version>/bin/node, LICENSE
+//! <data>/runtime/node/<version>/bin/node (node.exe on Windows), LICENSE
 //! <data>/runtime/rulesync/46.0.0/node_modules/rulesync/...  and its dependencies
 //! ```
 //!
@@ -17,7 +17,7 @@
 //!
 //! The npm packages are written by ADE's own reader, so no install script of any package can run
 //! (the effect of `--ignore-scripts`, without launching npm). A Node on the owner's PATH is never
-//! looked at: the only Node used is `<data>/runtime/node/<version>/bin/node`.
+//! looked at: the only Node used is the one installed in `<data>/runtime/node/<version>`.
 //!
 //! Each part is built in a staging folder next to its final place and renamed into it only when
 //! complete, so a failed run leaves nothing half-installed.
@@ -30,6 +30,7 @@ mod tests;
 
 use std::{
     fmt, fs,
+    io::Cursor,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -40,9 +41,11 @@ pub use pins::{CLOSURE, NODE_VERSION, NodePin, Package, Pins};
 use uuid::Uuid;
 
 use self::{
-    archive::{ArchiveError, Links, Rule, extract_tgz, file_sha256, integrity_matches, sha256_hex},
+    archive::{
+        ArchiveError, Links, Rule, extract_tgz, extract_zip, file_sha256, integrity_matches,
+        sha256_hex,
+    },
     fetch::Fetcher,
-    pins::NODE_FILES,
 };
 use super::{
     HomeFs, ProjectionError, Reason, StdFs,
@@ -152,10 +155,6 @@ pub fn rulesync_dir(data_dir: &Path) -> PathBuf {
         .join(rulesync::PINNED_VERSION)
 }
 
-fn node_binary(dir: &Path) -> PathBuf {
-    dir.join("bin").join("node")
-}
-
 fn package_folder(root: &Path, package: &Package) -> PathBuf {
     let mut path = root.join("node_modules");
     for (index, folder) in package.folders().iter().enumerate() {
@@ -199,7 +198,7 @@ fn runtime_of(node: PathBuf, package_dir: PathBuf, pins: &Pins) -> Runtime {
 }
 
 fn find_node(data_dir: &Path, pins: &Pins) -> Result<PathBuf, RuntimeError> {
-    let binary = node_binary(&node_dir(data_dir, &pins.node.version));
+    let binary = node_dir(data_dir, &pins.node.version).join(pins.node.binary_entry());
     let fail = |failure, detail: &str| RuntimeError::new(Step::Node, failure, detail);
     match fs::symlink_metadata(&binary) {
         Ok(_) => {}
@@ -388,28 +387,38 @@ async fn install_node(
         ));
     }
     let final_dir = node_dir(data_dir, &pin.version);
+    let zip = pin.archive.ends_with(".zip");
+    let binary = pin.binary_entry();
     let binary_sha256 = pin.binary_sha256.clone();
     let staging = Staging::new(&final_dir).map_err(|error| install_failed(step, error))?;
     let staged = staging.path.clone();
     let result = tokio::task::spawn_blocking(move || {
+        let files = [binary, "LICENSE"];
         let rule = Rule {
             strip_first: true,
-            only: Some(&NODE_FILES[..]),
+            only: Some(&files),
             links: Links::Skip,
             file_limit: NODE_FILE_LIMIT,
             total_limit: NODE_FILE_LIMIT * 2,
             stream_limit: NODE_STREAM_LIMIT,
         };
-        let written =
-            extract_tgz(&bytes, &staged, &rule).map_err(|error| archive_failed(step, error))?;
-        if written.len() != NODE_FILES.len() {
+        let complete = if zip {
+            extract_zip(Cursor::new(bytes), &staged, &rule)
+                .map_err(|error| archive_failed(step, error))?;
+            files.iter().all(|file| staged.join(file).is_file())
+        } else {
+            let written =
+                extract_tgz(&bytes, &staged, &rule).map_err(|error| archive_failed(step, error))?;
+            written.len() == files.len()
+        };
+        if !complete {
             return Err(RuntimeError::new(
                 step,
                 Failure::InstallFailed,
                 "the Node archive lacks a file ADE keeps",
             ));
         }
-        match file_sha256(&node_binary(&staged)) {
+        match file_sha256(&staged.join(binary)) {
             Ok(digest) if digest == binary_sha256 => Ok(()),
             _ => Err(RuntimeError::new(
                 step,
@@ -424,7 +433,7 @@ async fn install_node(
     staging
         .install(&final_dir)
         .map_err(|error| install_failed(step, error))?;
-    Ok(node_binary(&final_dir))
+    Ok(final_dir.join(binary))
 }
 
 async fn install_rulesync(

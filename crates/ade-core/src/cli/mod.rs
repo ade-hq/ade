@@ -259,6 +259,7 @@ struct Failure {
     exit: u8,
     error: Error,
     hint: &'static str,
+    awaited_approval: bool,
 }
 
 impl Failure {
@@ -278,6 +279,7 @@ impl Failure {
                 details: JsonObject::new(),
             },
             hint,
+            awaited_approval: false,
         }
     }
 
@@ -355,7 +357,12 @@ impl Failure {
             ),
             _ => (1, "Check the reported error before trying again."),
         };
-        Self { exit, error, hint }
+        Self {
+            exit,
+            error,
+            hint,
+            awaited_approval: false,
+        }
     }
 
     fn unknown(op_id: Option<Uuid>) -> Self {
@@ -412,6 +419,16 @@ impl Failure {
                 .and_then(serde_json::Value::as_str)
             {
                 eprintln!("retry_at: {at}");
+            } else if let Some(at) = self
+                .error
+                .details
+                .get("resets_at")
+                .and_then(serde_json::Value::as_str)
+            {
+                let local = chrono::DateTime::parse_from_rfc3339(at)
+                    .map(|stamp| stamp.with_timezone(&chrono::Local).to_rfc3339())
+                    .unwrap_or_else(|_| at.to_owned());
+                eprintln!("resets_at: {local}");
             }
             for line in repeat::lines(&self.error.details) {
                 eprintln!("{line}");

@@ -14,7 +14,6 @@ import type {
 import type { AddedKind } from "../team/first-message";
 import type { RoleChoice } from "../team/roles";
 import type { RoleArea, StandingReason } from "../team/team-source";
-import type { FullList } from "./creation";
 import type { WizardStep } from "./wizard-nav";
 
 const draftKey = "ade.newProject";
@@ -111,8 +110,6 @@ export interface Draft {
   /** «Пока никого не запускать», offered for a folder that exists (ADE-549). */
   nobody: boolean;
   deferStart: boolean;
-  /** The start was put off because the accounts were only full. */
-  deferFull: FullList | null;
   agents: Record<AgentKey, AgentPick>;
   /** Standing roles added to a team on the real core. */
   added: AddedRole[];
@@ -150,7 +147,6 @@ export const emptyDraft: Draft = {
   mode: "team",
   nobody: false,
   deferStart: false,
-  deferFull: null,
   agents: { pm: pick(), lead: pick(), agent: pick() },
   added: [],
   adding: null,

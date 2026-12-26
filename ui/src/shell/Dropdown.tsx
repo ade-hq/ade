@@ -69,8 +69,6 @@ export function Dropdown<T extends string>(props: {
    */
   busy?: boolean;
   describedBy?: string;
-  /** The form was sent without a value that this field needs. */
-  invalid?: boolean;
   /** Fields that shorten their value still show the whole label on hover. */
   fullValueTitle?: boolean;
   class?: string;
@@ -654,7 +652,6 @@ export function Dropdown<T extends string>(props: {
         aria-labelledby={props.labelledBy}
         aria-label={props.labelledBy ? undefined : props.label}
         aria-describedby={describedBy()}
-        aria-invalid={props.invalid ? "true" : undefined}
         title={description()}
         aria-activedescendant={open() ? optionId(active()) : undefined}
         disabled={props.disabled}

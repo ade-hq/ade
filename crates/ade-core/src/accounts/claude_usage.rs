@@ -169,6 +169,22 @@ pub(crate) fn unaskable(row: &AccountRecord) -> Option<UsageNoneWhy> {
     (!askable).then_some(UsageNoneWhy::ProbeNotEligible)
 }
 
+/// Whether nothing but its plan keeps Claude Code from being asked about the account, and a session
+/// has told its numbers since. Those numbers keep the reason beside them (accounts.md 4.1), which
+/// says that the service gives this question no numbers. Who is signed in can still be asked.
+pub(super) fn told_since_refused(row: &AccountRecord) -> bool {
+    let told = (row.account.limits.as_ref())
+        .is_some_and(|reading| reading.source == LimitSource::ClaudeStatusline);
+    told && matches!(
+        row.limit_failure,
+        Some((UsageNoneWhy::ClaudePlanUnsupported, _))
+    ) && {
+        let mut without = row.clone();
+        without.limit_failure = None;
+        unaskable(&without).is_none()
+    }
+}
+
 /// Whether Claude Code is not asked about the account, whatever its folder holds: on Windows, for a
 /// plan of an organisation, or with a version that is refused or blocked.
 pub(super) fn not_asked(row: &AccountRecord) -> bool {

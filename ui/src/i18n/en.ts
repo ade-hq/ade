@@ -108,6 +108,8 @@ const atReady = (time: string) =>
   /^\d{2}:\d{2}$/.test(time) ? `at ${time}` : time;
 
 /** Behind the reason of a blocked move, or alone where that stands above. */
+/** A role's state, in its row and in the count of a folded branch (ADE-933). */
+const roleState = { running: "Running", idle: "Idle", ended: "Stopped" };
 const noMoveTarget = "No eligible account for an automatic move.";
 
 /** When a start is worth another try, where that is known. */
@@ -115,32 +117,6 @@ const again = (until?: string) => (until ? ` Try again ${at(until)}.` : "");
 
 const skillsAndRules = (skills: number, rules: number) =>
   `${counted(skills, { one: "skill", few: "skills", many: "skills", other: "skills" })}, ${counted(rules, { one: "rule", few: "rules", many: "rules", other: "rules" })}`;
-
-/** “A”, “B” and “C”; of four and more the first three. */
-const namedAccounts = (accounts: readonly string[]) => {
-  const quoted = accounts.map((name) => `“${name}”`);
-  if (quoted.length > 3)
-    return `${quoted.slice(0, 3).join(", ")} and ${numbers.format(quoted.length - 3)} more`;
-  return [quoted.slice(0, -1).join(", "), ...quoted.slice(-1)]
-    .filter(Boolean)
-    .join(" and ");
-};
-
-/** Names in the order in which they are used. */
-const orderedAccounts = (accounts: readonly string[]) =>
-  accounts.length > 3
-    ? namedAccounts(accounts)
-    : accounts.map((name) => `“${name}”`).join(", ");
-
-/** Up to three names, then how many more. */
-const firstNames = (names: readonly string[]) =>
-  names.length > 3
-    ? `${names.slice(0, 3).join(", ")} and ${numbers.format(names.length - 3)} more`
-    : names.join(", ");
-
-/** ADE-946: only the person starts an agent on an account that can charge extra. */
-const leftToPerson = (accounts: readonly string[]) =>
-  `Extra charges are possible on ${namedAccounts(accounts)}, so adehq does not choose ${accounts.length === 1 ? "it" : "them"} by itself`;
 
 /** ADE-519: when a start is possible after a slowdown near a limit. */
 const startable = (until?: string) =>
@@ -188,6 +164,10 @@ const paidWork = {
   unknown: "adehq does not know whether extra charges are enabled",
   accountSettings: "Account settings",
 };
+
+/** “A”, “B”, and “C” */
+const quoted = (names: readonly string[]): string =>
+  new Intl.ListFormat("en").format(names.map((name) => `“${name}”`));
 
 export const en = {
   desktopPickers: {
@@ -759,6 +739,20 @@ export const en = {
       confirmRemove: "Yes, delete",
       cancel: "Cancel",
       removing: "Deleting worktree",
+      /** ADE-935: what comes before a removal, after the press on it. */
+      first: {
+        terminals: (names: readonly string[]) =>
+          names.length > 1
+            ? `First finish the work in terminals ${quoted(names)}.`
+            : `First finish the work in ${names.length === 1 ? `terminal ${quoted(names)}` : "the terminal"}.`,
+        files: "First commit the files or delete them.",
+      },
+      /** ADE-935: a person's own programs do not stand in the way. */
+      confirmPrograms: (names: readonly string[]) =>
+        names.length > 1
+          ? `Programs ${quoted(names)} are running in the folder, and their unsaved work can be lost. Delete it anyway?`
+          : `${names.length === 1 ? `Program ${quoted(names)}` : "A program"} is running in the folder, and its unsaved work can be lost. Delete it anyway?`,
+      checkChanges: "Check what changed, then remove the folder.",
       /** ADE-685: the folder is gone, and the core kept its branch. */
       branchKept: {
         not_merged: (branch: string) =>
@@ -800,18 +794,35 @@ export const en = {
         noTask: "No task",
         tasksFailed: "Could not load the tasks",
       },
+      /** ADE-935: one row for a folder. */
+      table: {
+        columns: {
+          task: "Task",
+          branch: "Branch",
+          who: "Who is here",
+          unsaved: "Not saved in Git",
+        },
+        main: "Main",
+        nobody: "nobody",
+        offline: "unknown, no connection",
+        last: (title: string, at: string) => `last was ${title}, ${at}`,
+        more: (count: number) => `and ${numbers.format(count)} more`,
+        unknown: "changes not read",
+      },
       /** ADE-545: the cleanup of finished tasks' folders (core-ipc.md 4.4.9). */
       cleanup: {
         title: "Cleanup",
         summary: (ready: number, stay: number) =>
           `Can be removed: ${numbers.format(ready)}. Will stay: ${numbers.format(stay)}.`,
         nothing: "Nothing to remove yet",
+        choose: "Remove…",
+        byItself: `${appName} checks the folders by itself once a day and after a task closes.`,
         lastCheck: (iso: string) => `Last check: ${moment(iso)}`,
         checking: (done: number, total: number) =>
           `Checking the folders: ${numbers.format(done)} of ${numbers.format(total)}`,
         ready: "Can be removed",
-        readyNote:
-          "The tasks are closed and the changes are already in the main branch.",
+        readyNote: (tasks: number) =>
+          `${tasks > 1 ? "The tasks are" : "The task is"} closed and the changes are already in the main branch.`,
         byHand: "Can be removed by hand",
         stays: "Will stay",
         remove: (count: number) => `Remove selected (${numbers.format(count)})`,
@@ -821,7 +832,7 @@ export const en = {
         removed: (count: number, size: string | null) =>
           `Removed: ${numbers.format(count)}.${size ? ` ${size} freed.` : ""}`,
         kept: (count: number) =>
-          `Not removed: ${numbers.format(count)}. Each folder says why.`,
+          `Not removed: ${numbers.format(count)}. ${count === 1 ? "Its row says why." : "Each folder says why."}`,
         notRemoved: "Could not be removed.",
         finish: "Finish the removal",
         off: "Cleanup is off in Settings",
@@ -831,6 +842,8 @@ export const en = {
         historyEmpty: "Nothing was removed in 30 days",
         historyMore: "Show more",
         removedAt: (iso: string) => moment(iso),
+        /** After the title of a folder that has another one's. */
+        madeAt: (iso: string) => `created ${moment(iso)}`,
         sizeUnknown: "size unknown",
         by: {
           automatic: "automatically",
@@ -847,28 +860,31 @@ export const en = {
         closed: (iso: string) => `The task closed ${at(iso)}.`,
         cutOff:
           "The removal was cut off half way, and some files are already deleted. The branch is intact, and the removal can be finished.",
+        cutOffLine: "The removal was cut off half way:",
         cutOffNew: (count: number) =>
           `The removal was cut off half way, and the folder has new files: ${numbers.format(count)}. Move them elsewhere, then finish the removal.`,
         reasons: {
           pinned: () =>
             "You pinned it. Clear “Do not remove this folder” if you no longer need it.",
           external: () =>
-            "It is outside the projects folder. Remove it from its own row below.",
+            "It is outside the projects folder. You can remove it here.",
           busy: () => "The folder is being created or removed right now.",
           missing: () =>
             "The folder is not in its place. Connect the disk or put the folder back.",
           in_use: (names: readonly string[]) =>
             names.length === 0
-              ? "A terminal is open here. Finish the work in it."
+              ? "It stays: a terminal is open here."
               : names.length === 1
-                ? `A terminal is open here: ${names.join()}. Finish the work in it.`
-                : `Terminals are open here: ${names.join(", ")}. Finish the work in them.`,
+                ? `It stays: terminal ${quoted(names)} is open here.`
+                : `It stays: terminals ${quoted(names)} are open here.`,
           may_be_in_use: () =>
             `Some programs may still be running here. ${appName} checks again after the computer restarts.`,
           outside_program: (programs: readonly string[]) =>
-            programs.length === 1
-              ? `A program is running in the folder: ${programs.join()}. Close it.`
-              : `Programs are running in the folder: ${programs.join(", ")}. Close them.`,
+            programs.length > 1
+              ? `It stays: programs ${quoted(programs)} are running in the folder.`
+              : programs.length === 1
+                ? `It stays: program ${quoted(programs)} is running in the folder.`
+                : "It stays: a program is running in the folder.",
           will_resume: (name: string | undefined) =>
             `${name ? `Agent ${name}` : "An agent"} is due to continue here. Let it continue or stop it.`,
           task_open: (keys: readonly string[]) =>
@@ -884,13 +900,13 @@ export const en = {
           submodules: () =>
             `The folder has Git submodules, and ${appName} does not remove such folders. Remove it in a terminal.`,
           uncommitted: (count: number) =>
-            `Files not saved in Git: ${numbers.format(count)}. Commit or delete them.`,
+            `It stays: some files are not saved in Git (${numbers.format(count)}).`,
           changed_since_close: () =>
-            "The branch or commit in the folder changed after the task closed. Check what was added.",
+            "It stays: the folder changed after the task closed.",
           not_in_main: (recorded: boolean) => notInMain(recorded),
           pushed_only: (recorded: boolean) => notInMain(recorded),
           ignored_files: (names: string) =>
-            `It has files that are not in Git: ${names}. Check them, then remove the folder from its own row below.`,
+            `It has files that are not in Git: ${names}. Check them, then remove the folder here.`,
           not_by_ade: () =>
             `${appName} did not make this folder and will not remove it by itself.`,
           no_closed_task: () => "The folder has no task.",
@@ -1030,6 +1046,8 @@ export const en = {
     launchAccount: {
       byPlan: (account: string) => `By the project plan: “${account}”`,
       byPlanNone: "By the project plan: no account has room now",
+      byPlanNobody:
+        "The project plan has no account for this role. Pick one from the list.",
       byPlanNoneUntil: (until: string) =>
         `By the project plan: no account has room now.${startable(until)}`,
       byPlanNoAccountOf: (client: string) =>
@@ -1208,7 +1226,7 @@ export const en = {
       account_unusable: "This account is currently unavailable",
       move_in_progress: "This role is already moving to another account",
       no_move_target: "This account cannot take the session now",
-      metered_target: "This account may charge beyond its limit",
+      metered_target: "Work on this account can cost money",
       move_not_supported: "This session cannot be moved now",
       client_not_installed: "The agent program is not installed",
       path_not_found: "Folder not found",
@@ -1439,7 +1457,7 @@ export const en = {
       signed_out: "The chosen account is signed out.",
       left_on_limit:
         "The role already left this account at its limit, and the limit has not reset yet.",
-      metered: "The chosen account may charge for usage over its limit.",
+      metered: "Work on this account can cost money.",
       reading_full: "The chosen account has no limit left.",
       ceiling_reached: "The chosen account reached its ceiling.",
       share_reached: "The project used up its limit on this account.",
@@ -1721,6 +1739,10 @@ export const en = {
     defaultFromAccount: (account: string) => `from the settings of ${account}`,
     defaultFromProject: "from the project settings",
     defaultFromEnvironment: "from the launch environment",
+    defaultAccountSentence: (model: string, account: string) =>
+      `${model}, from the settings of the account “${account}”.`,
+    defaultProjectSentence: (model: string) =>
+      `${model}, from the project's settings.`,
     launchOrderDefault: "The default model may differ on another account.",
     defaultModelAndEffort: "Default model and effort",
     other: "Other model…",
@@ -1806,7 +1828,12 @@ export const en = {
       deaf: "does not hear messages",
       /** Under that mark in the role's own tab: what to do. */
       deafAdvice: `The role is not waiting for team messages. Write to it in the terminal: after its answer ${appName} reminds it to listen.`,
+      /** Nobody has to act: a worker, of whose letters the dispatcher or the PM is told. */
+      deafTeamTold:
+        "The agent is not listening for messages now. If a message lies unread for five minutes, whoever gave the task or the PM is told. You need do nothing for now.",
       unreadMail: "Unread mail",
+      unreadWaitMark: (count: number) =>
+        `has not read ${numbers.format(count)} ${count === 1 ? "message" : "messages"}`,
       /** The mark by a role's name; its label names what is counted. */
       unreadMailCount: (count: number) =>
         counted(count, {
@@ -1926,7 +1953,7 @@ export const en = {
           "This role already left this account at its limit, and the limit has not reset yet.",
         reading_full: "This account has no limit left.",
         reading_unknown: "Could not tell how much limit this account has left.",
-        metered: "This account may charge beyond its limit.",
+        metered: "Work on this account can cost money.",
       } as Partial<Record<string, string>>,
       autoMoveSkipped: {
         billing_route_unknown: "Subscription billing could not be verified.",
@@ -1963,7 +1990,7 @@ export const en = {
       moveInterrupted: "The move was interrupted.",
       moveFailed:
         "The move failed and the agent is stopped. Start it with Continue.",
-      idle: "Idle",
+      idle: roleState.idle,
       /** ADE-266: running, its session not linked before the first message. */
       firstMessage: "Waiting for the first message",
       /** The turn is over, and work of the agent's own goes on (tasks.md 9.2). */
@@ -2016,11 +2043,11 @@ export const en = {
       },
       state: {
         starting: "Starting",
-        running: "Running",
-        waiting_input: "Idle",
+        running: roleState.running,
+        waiting_input: roleState.idle,
         waiting_approval: "Waiting for approval",
         at_limit: "Limit reached",
-        ended: "Stopped",
+        ended: roleState.ended,
         unknown: "State unknown",
       },
     },
@@ -2383,6 +2410,7 @@ export const en = {
       terminalView: "Terminal",
       dialogueView: "Dialogue",
       readOnly: "Read only. Talk to the agent in the terminal.",
+      readOnlyStopped: "Read only.",
       loading: "Reading the dialogue…",
       noRecord: "There is no session record yet.",
       empty: "The session's record has no messages yet.",
@@ -2731,7 +2759,7 @@ export const en = {
           ? `${program} cannot be restarted with a message`
           : "the agent program cannot be restarted with a message",
       unverified: "the session is not confirmed",
-      metered: "the account can spend past its plan",
+      metered: "work on this account can cost money",
       account_held: "the account is on hold",
       home: "the account's folder is not usable",
       already_restarted: "it was already restarted after this reset",
@@ -3895,14 +3923,6 @@ export const en = {
         enableTeamAdoption: "Switch to team mode and make a role",
         enableTeamHint: "Team mode lets this project keep more than one role.",
         waiting: "Waiting to start",
-        /** A role in the sentences below; its own title can be any word. */
-        agentNamed: (title: string) => `Agent “${title}”`,
-        /** None of the project's accounts starts the role's program. */
-        nobody: (title: string, client: string) =>
-          `${title} is not started: none of the project's accounts is available for ${client}. Choose an account.`,
-        /** The project's accounts are only full, so the role waits for a person. */
-        full: (title: string, until?: string) =>
-          `${title} is not started: the project's accounts have run out of limit.${until ? ` You can start it after ${moment(until)}.` : ""}`,
         accountAtLaunch: "Chosen at launch",
         start: (title: string) => `Start “${title}”`,
         startShort: "Start",
@@ -3910,6 +3930,20 @@ export const en = {
         removeShort: "Remove",
         loading: "Reading the project’s roles…",
         failed: "The roles did not load.",
+        /** The agents a role started, folded under its row. */
+        branch: {
+          of: (title: string) => `Under “${title}”:`,
+          none: "No agents",
+          working: (count: number) =>
+            `${numbers.format(count)} ${roleState.running.toLowerCase()}`,
+          free: (count: number) =>
+            `${numbers.format(count)} ${roleState.idle.toLowerCase()}`,
+          stopped: (count: number) =>
+            `${numbers.format(count)} ${roleState.ended.toLowerCase()}`,
+          attention: (count: number) =>
+            `${numbers.format(count)} ${count === 1 ? "needs" : "need"} attention`,
+          removed: "Removed",
+        },
       },
       noTask: "no task",
       moreTasks: (count: number) => `and ${numbers.format(count)} more`,
@@ -4371,11 +4405,6 @@ export const en = {
       deferStart: {
         button: "Create without starting the agent",
         hint: "Start the agent later, once you have added an account.",
-        /** Without a title it is the project's one agent. */
-        hintFull: (title?: string, until?: string) =>
-          `Start ${title ?? "the agent"} on the project's page${until ? ` after ${moment(until)}` : " once the limit resets"}.`,
-        hintCharged: (title?: string) =>
-          `Start ${title ?? "the agent"} on the project's page.`,
       },
       clone: "Clone from a URL",
       cloneHint: "Git repository over HTTPS or SSH",
@@ -4446,11 +4475,6 @@ export const en = {
           "Use an HTTPS or SSH URL without a password, query, or fragment. Only SSH URLs can include a username.",
         key: (reason: string) => `The folder name does not fit: ${reason}`,
         noAccount: (client: string) => `${client} has no account`,
-        /** The accounts that the new project will work on have none for the role. */
-        listNone: (title: string, client: string) =>
-          `${title} will not start: none of the accounts for new projects is available for ${client}. Choose an account for it, or start it later.`,
-        listFull: (title: string) =>
-          `${title} will not start now: the accounts for new projects have run out of limit.`,
       },
       blocked: "Resolve what stops it first.",
       changed: "The plan changed. Check the new plan and approve it again.",
@@ -4853,16 +4877,12 @@ export const en = {
       chosenShort: (iso: string) => `you chose it ${at(iso)}`,
       fromStart: "Every new project starts this way",
       fromStartShort: "every new project starts this way",
-      unread: (names: string, count: number) =>
-        count === 1
-          ? `Does not know of the change yet: ${names}. It will after its turn or with the next message.`
-          : `Do not know of the change yet: ${names}. They will after their turn or with the next message.`,
-      unreadMore: (names: string, rest: number) =>
-        `${names} and ${numbers.format(rest)} more`,
-      unreadAgent:
-        "The agent does not know of the change yet. Tell it yourself or start it again.",
-      unreadShort: (count: number) =>
-        `${count === 1 ? "does not know yet" : "do not know yet"}: ${numbers.format(count)}`,
+      changeAfterTurn: (names: string, count: number) =>
+        `${names} ${count === 1 ? "is" : "are"} working by the previous strictness. The new one applies after the current turn.`,
+      changeWhenWorking: (names: string, count: number) =>
+        `${names} will learn about the new strictness when ${count === 1 ? "it starts" : "they start"} working again.`,
+      changeAfterRestart: (name: string) =>
+        `${name} still works by the previous strictness. Restart the agent or tell it about the new one.`,
       noCi: "CI is not connected, so the agent runs all tests itself.",
       lost: "Nobody can review: the project no longer has a model from another provider. Tasks are not merged.",
       lostShort: "needs another provider",
@@ -6178,137 +6198,6 @@ export const en = {
   },
   /** S10-c: the accounts screen in Settings (accounts.md). */
   accounts: {
-    /** ADE-946: whether a subscription can charge extra after its limit, asked for all at once. */
-    extraCharges: {
-      /** The whole sentence of a form with a list of accounts; `charged` stands beside buttons. */
-      leftToPerson,
-      /** At the account field of a form that was sent without one. */
-      unchosen: "Choose an account.",
-      charged: (accounts: readonly string[]) =>
-        `${leftToPerson(accounts)}. ${accounts.length === 1 ? "You can start on it" : "You can start on one of them"} or check the charges first.`,
-      mark: "extra charges are possible",
-      unchecked:
-        "Nobody has checked whether this account can charge extra after the limit.",
-      startOn: (account: string) => `Start on “${account}”`,
-      check: "Check",
-      title: "Can it charge extra after the limit?",
-      lead: "Look in the settings of each account. Where nothing extra can be charged, adehq can start agents by itself. Where it can, or you are not sure, it starts them only when you ask.",
-      signedIn: "Signed in as",
-      inBrowser: "Sign in to this account in the browser.",
-      where: {
-        claude_code: "the Usage credits section must be off.",
-        codex:
-          "Settings, Usage: no credits on the balance, automatic reload off.",
-        antigravity: "The /settings command: Use AI Credits is off.",
-      },
-      answers: {
-        none: "No extra charge",
-        possible: "It can",
-        unknown: "Not checked",
-      },
-      save: "Save the answers",
-      saving: "Saving…",
-      later: "Not now",
-    },
-    /** ADE-946: which accounts a project works on. */
-    choice: {
-      title: "Accounts this project works on",
-      template: "Accounts new projects work on",
-      lead: "adehq starts this project's agents on these accounts only.",
-      nowLead:
-        "This is where the project's agents start and how much is left there.",
-      templateLead:
-        "A new project starts with this choice. Projects you already have do not change.",
-      all: "All connected subscriptions",
-      allHint:
-        "Including ones you connect later. Paid keys are not part of this.",
-      chosen: "Only the ones I choose",
-      chosenHint: "Tick the ones you want and put them in order.",
-      pick: "adehq picks a model for the task, then the first account from the top that has that model and some limit left.",
-      move: "When a limit runs out, continue on another subscription",
-      moveHint:
-        "No extra charges. If only a subscription of another program is free, the agent starts a new session there and gets the notes of the old one.",
-      moveOff: "Off now: the agent stops and waits for the reset.",
-      moveUnsaved: "Off now. It turns on when you save.",
-      nowhere:
-        "There is nowhere to continue yet: no other account has been checked. When the limit runs out, the agent stops and waits for the reset.",
-      now: "Now an agent starts on the account it used last time, and a new one on the default account of its program. When the limit runs out, the agent waits for the reset.",
-      nowListed: (accounts: readonly string[], moves: boolean) =>
-        `Order of the accounts: ${orderedAccounts(accounts)}. An agent starts where it worked last time, and a new one on the first of them for its program. When the limit runs out, the agent ${moves ? "moves to another of them" : "waits for the reset"}.`,
-      nowLimit: (percent: number) =>
-        `Now the project uses at most ${percentOf(percent)} of every account.`,
-      toAll: "Switch to all subscriptions",
-      toChosen: "Choose accounts",
-      toAllNote:
-        "After the switch adehq itself picks the program, the model and an account with some limit left for starts where you name none, and continues on another subscription when a limit runs out.",
-      few: (checked: number, of: number) =>
-        `adehq picks only ${numbers.format(checked)} of ${numbers.format(of)} accounts by itself. Nobody has checked whether the others can charge extra after the limit.`,
-      noneChecked:
-        "Nobody has checked whether the accounts can charge extra after the limit. Agents can start on them, but adehq does not pick them by itself yet.",
-      oneUnchecked:
-        "Nobody has checked whether this account can charge extra after the limit. Agents can start on it, but adehq does not pick it by itself yet.",
-      unchecked:
-        "adehq does not pick it by itself: nobody has checked whether it can charge extra after the limit.",
-      possible:
-        "adehq does not pick it by itself: extra charges beyond the subscription are possible here.",
-      held: (until: string) =>
-        `On hold until ${moment(until)}. adehq does not use it before then.`,
-      unmeasured:
-        "adehq cannot see what is left here and does not pick this account by itself.",
-      key: "Paid key. Every request here costs money, so it is not part of “all subscriptions”.",
-      keys: "Paid keys",
-      spare: "Spare",
-      spareNote: "Used when the other ticked accounts have no room.",
-      makeSpare: "Make it a spare",
-      makeMain: "Do not keep it as a spare",
-      setLimit: "Set a limit",
-      limitWeek: "In a week this project may use here at most",
-      limitFive: "In 5 hours at most",
-      limitSpare: "Use it while the account has used at most",
-      limitNote:
-        "At the limit no new agents start here, and working ones finish their turn. Other projects go on.",
-      dropLimit: "Remove the limit",
-      limitIs: (percent: number, period: string) =>
-        `Project limit: ${percentOf(percent)} (${period})`,
-      spareIs: (percent: number, period: string) =>
-        `Used while the account has used at most ${percentOf(percent)} (${period})`,
-      spareOver: (percent: number, period: string, reset: string | null) =>
-        `More than ${percentOf(percent)} of the account is used (${period}), so adehq does not use it now${reset ? `. Resets ${moment(reset)}` : ""}.`,
-      showAll: (count: number) => `Show all (${numbers.format(count)})`,
-      showLess: "Show only the ones that matter now",
-      moves: (names: readonly string[]) =>
-        `These agents will finish their turn and move to another ticked account, or stop if there is no room: ${firstNames(names)}.`,
-      movesAll: (names: readonly string[]) =>
-        `These agents will finish their turn and move to another subscription, or stop if there is no room: ${firstNames(names)}.`,
-      stops: (names: readonly string[]) =>
-        `Will stop at the end of their turn: ${firstNames(names)}.`,
-      unticked: (accounts: readonly string[]) =>
-        accounts.length === 1
-          ? `Their account ${namedAccounts(accounts)} is no longer ticked.`
-          : `Their accounts ${namedAccounts(accounts)} are no longer ticked.`,
-      keyLeft: (accounts: readonly string[]) =>
-        accounts.length === 1
-          ? `Their account ${namedAccounts(accounts)} is not part of “all subscriptions”.`
-          : `Their accounts ${namedAccounts(accounts)} are not part of “all subscriptions”.`,
-      unstopped: (client: string) =>
-        `${appName} does not stop a running ${client} agent. Stop it yourself.`,
-      limitEnds: (percent: number) =>
-        `The ${percentOf(percent)} limit on every account will stop working. To keep it, choose “Only the ones I choose”.`,
-      limitsEnd:
-        "The limits on the accounts will stop working. To keep them, choose “Only the ones I choose”.",
-      nobody: "Tick at least one account to save.",
-      save: "Save",
-      saving: "Saving…",
-      again: "Try again",
-      cancel: "Cancel",
-      saved: "Saved.",
-      savedAll: "Saved. The project works on all connected subscriptions.",
-      failed:
-        "Could not save. Nothing has changed, and your edits are still here.",
-      conflict:
-        "The choice was changed in another window. We will show the new one, and your edits will not be saved.",
-      showNew: "Show the new one",
-    },
     plan: {
       primaryAvailable: "Primary accounts have room",
       reviewVendor: "The review requires a different model provider",
@@ -6333,7 +6222,17 @@ export const en = {
         overloaded: "the old one was overloaded",
       },
       title: "Account plan",
-      edit: "Change the project’s accounts",
+      template: "Plan for new projects",
+      templateHint: "New projects get a copy of this plan.",
+      unset: "No template set",
+      clear: "Clear template",
+      legacy:
+        "The project uses its existing account settings until you save this plan. Review the weekly project limits and add separate 5-hour limits where needed.",
+      adopt: "Set up account plan",
+      edit: "Edit plan",
+      primary: "Primary accounts",
+      overflow: "Overflow accounts",
+      overflowHint: "Used when every primary account is spent or blocked.",
       empty: "No accounts in this list",
       automatic: "Switch when the project limit or account limit is reached",
       handover:
@@ -6342,11 +6241,15 @@ export const en = {
         "If a Claude Code agent hits its account limit mid-task, it stays in Claude Code and waits for the reset or an available Claude account.",
       weekly: "Weekly project limit",
       short: "5-hour project limit",
+      maximum: "Maximum total account use",
       window: "Limit period",
       weekWindow: "Week",
       shortWindow: "5 hours",
       unlimited: "No limit",
+      advanced: "Advanced",
       preview: "Preview by role",
+      ranking:
+        "adehq picks a model for the task first, then takes the first account in the list that offers it.",
       current: "Current",
       /** After the account in that row: the person picked it for this agent. */
       youChose: "you chose it",
@@ -6354,6 +6257,7 @@ export const en = {
       account: "Account",
       choose: "Choose an account",
       add: "Add account",
+      addOverflow: "Add overflow account",
       remove: "Remove",
       up: "Move up",
       down: "Move down",
@@ -6361,23 +6265,18 @@ export const en = {
       actions: "Account actions",
       save: "Save",
       cancel: "Cancel",
-      reload: "Load again",
-      loading: "Loading the project’s accounts…",
-      emptySave: "Tick at least one account to save.",
+      reload: "Reload plan",
+      conflict:
+        "This plan changed in another settings view. Reload it and review your changes before saving.",
+      loading: "Reading account plan…",
+      emptySave: "Add an account to save the plan.",
+      addFromEmpty: "Add an account",
       noProjectAccount:
         "This project's agents have no available account. Add one for them to work on.",
-      retrying: "Loading the project’s accounts again…",
-      readTooLarge:
-        "The list of the project’s accounts is too long for adehq to show.",
-      readRefused: "Could not load the project’s accounts.",
-      /** The same lines where the list is the one that new projects start with. */
-      forNew: {
-        loading: "Loading the accounts for new projects…",
-        retrying: "Loading the accounts for new projects again…",
-        readTooLarge:
-          "The list of the accounts for new projects is too long for adehq to show.",
-        readRefused: "Could not load the accounts for new projects.",
-      },
+      retrying: "Trying to read the account plan again…",
+      readTooLarge: "The account plan is too large for the core to send.",
+      readRefused: (code: string) =>
+        `The core refused to read the account plan (${code}).`,
       checking: "Checking account eligibility…",
       unknown: "No data",
       unavailable: "Account unavailable",
@@ -6396,6 +6295,7 @@ export const en = {
       overloaded: "The provider's model is overloaded right now",
       paused: "The project is paused",
       noCandidate: "No eligible account",
+      noRoles: "Add a role to preview account selection.",
       resume: (program: string | undefined) =>
         program
           ? `The session continues if ${program} verifies the move`
@@ -6406,6 +6306,7 @@ export const en = {
       use: (name: string, value: number, cap: number | null) =>
         `This project (${name.toLowerCase()}): ${percentOf(value)}${cap === null ? "" : ` of ${percentOf(cap)}`}`,
       reset: (when: string) => `Reset: ${when}`,
+      skipped: (model: string) => `Skipped: this role uses a ${model} model`,
       blocked: (role: string, why: string) => `${role}: ${why}`,
       worker: (number: string) => `Worker ${number}`,
     },
@@ -6927,6 +6828,7 @@ export const en = {
         checked: "Layer check complete.",
       },
       checkLayer: "Check program folders",
+      layerNodeDownloadFailed: `${appName} couldn’t check the program folders because it couldn’t download Node.`,
       itemState: {
         present: "Present",
         owner: "Your item takes precedence",
@@ -7012,6 +6914,8 @@ export const en = {
         `The maximum is not checked on this account: ${client} use cannot be measured.`,
       zero: (clients: readonly string[]) =>
         `A ${percentOf(0)} limit does not stop a running ${[clients.slice(0, -1).join(", "), ...clients.slice(-1)].filter(Boolean).join(" or ")} agent. Stop it yourself.`,
+      removed: (client: string) =>
+        `Removing the account from the plan does not stop a running ${client} agent. Stop it yourself.`,
     },
     ceiling: {
       title: "Subscription ceiling",
@@ -8159,6 +8063,8 @@ export const en = {
         /** `act.sign_in` with the name of the account. */
         signInTo: (account: string) =>
           `Sign in to the account “${account}”: Settings, Accounts.`,
+        installMissingProgram: (name: string | undefined, button: string) =>
+          `${name ?? "The agent program"} was not found on the computer. Install it, then press ${button}.`,
         /** `button` is the name of the tab's own button. */
         press: (button: string) => `Press ${button}.`,
       },
@@ -8188,6 +8094,11 @@ export const en = {
         possible_survivors: "the old process may still run",
         session_open: "the conversation is open in a terminal",
         unverified: "the session is not confirmed",
+        lease_held: "the session is still in use by another run",
+        client_not_installed: "{client} was not found on the computer",
+        policy_removed: "the restart setting was removed",
+        role_removed: "the role was removed",
+        tab_missing: "the role's tab is unavailable",
         binding_changed: "the session changed",
         not_resumable: "the session cannot be resumed",
         unsupported_resume: "the agent program cannot resume this session",
@@ -8210,6 +8121,7 @@ export const en = {
         core_restart: "adehq restarted during the check",
         ended: "the role ended",
       } as Record<string, string>,
+      missingAgentProgram: "the agent program was not found on the computer",
       last: (
         outcome: string,
         cause: string,
