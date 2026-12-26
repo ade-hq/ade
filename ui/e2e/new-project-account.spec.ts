@@ -1284,3 +1284,47 @@ test(
     );
   },
 );
+
+test(
+  "ADE-914 switching the payment kind back to a subscription restores the checked offer",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await addCoreBridge<Setup>(page, coreBridge, {
+      scenario: {
+        installed: true,
+        account: false,
+        paidDefault: longPaidDefault,
+      },
+    });
+    await page.goto("/?section=settings&settings=accounts");
+    const accounts = page.getByRole("region", {
+      name: "Claude Code",
+      exact: true,
+    });
+    await accounts
+      .getByRole("button", {
+        name: "Добавить аккаунт Claude Code",
+        exact: true,
+      })
+      .click();
+    await accounts
+      .getByRole("button", { name: "Новый аккаунт", exact: true })
+      .click();
+    const form = accounts.locator("form");
+    const choice = form.getByRole("checkbox", {
+      name: "Сделать аккаунтом по умолчанию",
+    });
+    const reason = `Сейчас по умолчанию «${longPaidDefault}», этот аккаунт платный.`;
+    await expect(choice).toBeChecked();
+    await expect(choice).toHaveAccessibleDescription(reason);
+    await form
+      .getByRole("radio", { name: "Ключ API, оплата по использованию" })
+      .check();
+    await expect(choice).not.toBeChecked();
+    await expect(form.getByText(reason, { exact: true })).toHaveCount(0);
+    await form.getByRole("radio", { name: "Подписка", exact: true }).check();
+    await expect(choice).toBeChecked();
+    await expect(choice).toHaveAccessibleDescription(reason);
+  },
+);

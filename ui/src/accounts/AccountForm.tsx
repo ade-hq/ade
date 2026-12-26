@@ -219,20 +219,27 @@ export function AccountForm(props: {
   );
   const [confirmed, setConfirmed] = createSignal(false);
   const [chosenDefault, setChosenDefault] = createSignal<boolean>();
+  const currentPaidDefault = () =>
+    mode.kind === "update"
+      ? undefined
+      : paidDefault(props.actions.list(), props.client);
   const suggestion = () =>
-    mode.kind !== "update" && kind() === "subscription"
-      ? paidDefault(props.actions.list(), props.client)
-      : undefined;
-  const canSuggestDefault = () => !props.hasDefault || !!suggestion();
+    kind() === "subscription" ? currentPaidDefault() : undefined;
+  const beganWithoutDefault = !props.hasDefault;
+  const initialReasonHolds = () =>
+    beganWithoutDefault ? !props.hasDefault : !!currentPaidDefault();
   const [suggestedDefault, setSuggestedDefault] =
-    createSignal(canSuggestDefault());
-  // A changing account list can withdraw the initial suggestion. Only the
-  // person's checkbox can select it again while this form stays open.
-  createEffect(canSuggestDefault, (suggest) => {
-    if (!suggest) setSuggestedDefault(false);
+    createSignal(initialReasonHolds());
+  // Only an account-list change withdraws the initial offer. Changing the
+  // payment kind can hide it until the person returns to a subscription.
+  createEffect(initialReasonHolds, (holds) => {
+    if (!holds) setSuggestedDefault(false);
   });
   const makeDefault = () =>
-    chosenDefault() ?? (suggestedDefault() && canSuggestDefault());
+    chosenDefault() ??
+    (suggestedDefault() &&
+      initialReasonHolds() &&
+      (beganWithoutDefault || kind() === "subscription"));
 
   const generatorManagesHome =
     mode.kind !== "create" &&
