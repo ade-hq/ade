@@ -612,3 +612,70 @@ async fn a_limit_told_without_a_time_leaves_the_account_open() {
         assert_home(&last_launch(&core), &pair.first);
     }
 }
+
+/// account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_task_old_wait_line() {
+    for &settings in ways() {
+        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let (_, seat) = core
+            .launch(&mut owner, &pair.project, &pair.second.id, "lead", "lead")
+            .await;
+        let (mut lead, _) = core.capability(&seat).await;
+        let (started, launch) = core
+            .launch(
+                &mut owner,
+                &pair.project,
+                &pair.first.id,
+                "worker",
+                "worker",
+            )
+            .await;
+        let terminal = started["terminal"].clone();
+        let mut peer = verified_claude(&core, &terminal, &launch, false).await;
+        let (mut worker, _) = core.capability(&launch).await;
+        let task = json!({"project_id": pair.project, "kind": "research", "title": "Count"});
+        let created = lead.mutation("task.create", task, Uuid::now_v7()).await;
+        let task = ok(&created)["task"]["id"].clone();
+        let gives = json!({"task_id": task, "purpose": "work",
+            "to": {"kind": "role", "role_id": started["role"]["id"]}});
+        ok(&lead
+            .mutation("task.dispatch", gives.clone(), Uuid::now_v7())
+            .await);
+        let hand_in = json!({"task_id": task, "result": "ready", "summary": "Ready",
+            "report": "Two rows"});
+        ok(&worker
+            .mutation("task.return", hand_in, Uuid::now_v7())
+            .await);
+        let queued = lead.mutation("task.dispatch", gives, Uuid::now_v7()).await;
+        assert_eq!(
+            ok(&queued)["queued_dispatch"]["state"],
+            "queued",
+            "{queued}"
+        );
+        of_an_organisation(&pair.first, settings);
+        silent(&core, &pair.first);
+        let stop = json!({"hook_event_name": "Stop", "session_id": launch.session});
+        hook(&mut peer, &terminal, "Stop", stop).await;
+        // The core stops the idle worker for the queued task, and the end of its generation takes
+        // the idle mark with it, so the case waits for what becomes of the task.
+        idle(&core, &mut peer, &terminal, &launch).await;
+        let entry = || -> (String, Option<String>) {
+            let row = "SELECT state, error FROM task_dispatch_queue";
+            core.db()
+                .query_row(row, [], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap()
+        };
+        let (_, error) = wait("the end of the queued task", || {
+            Some(entry()).filter(|(state, _)| state == "refused")
+        })
+        .await;
+        assert!(
+            error.as_deref().unwrap().contains("vendor_limit_unknown"),
+            "{error:?}"
+        );
+        assert_no_launch(&core);
+    }
+}
