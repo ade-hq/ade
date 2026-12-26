@@ -1046,6 +1046,71 @@ for (const width of [390, 1024, 1200, 1440]) {
   });
 }
 
+test("the client's own notes are quiet lines, and a row of the same is counted @webkit", async ({
+  page,
+}, info) => {
+  const line = (offset: number, item: Common_DialogueItem): Line => ({
+    offset,
+    end: offset + 400,
+    items: [item],
+  });
+  const said = (offset: number, role: "user" | "assistant", text: string) =>
+    line(offset, {
+      kind: "message",
+      offset,
+      n: 0,
+      at,
+      role,
+      text,
+      truncated: false,
+    });
+  const note = (offset: number, notice: "command_ended" | "task_update") =>
+    line(offset, { kind: "notice", offset, n: 0, at, notice });
+  await open(page, {
+    width: 390,
+    lines: [
+      said(0, "user", "Собери проект и дождись конца."),
+      said(400, "assistant", "Сборка идёт в фоне."),
+      note(800, "command_ended"),
+      said(1200, "assistant", "Сборка прошла."),
+      note(1600, "task_update"),
+      note(2000, "task_update"),
+    ],
+  });
+  await page
+    .getByRole("group", { name: "Что показать у роли" })
+    .getByRole("button", { name: "Диалог" })
+    .click();
+  const dialogue = page.getByRole("region", { name: "Диалог" });
+  await expect(dialogue.getByText("Фоновая команда закончилась")).toBeVisible();
+  // Three messages were said. The notes are lines of their own, not messages.
+  await expect(dialogue.getByRole("article")).toHaveCount(3);
+  await expect(dialogue.getByRole("listitem")).toHaveCount(5);
+  const counted = dialogue.getByText("Сообщения от фоновых задач: 2");
+  await expect(counted).toBeVisible();
+  await counted.evaluate((node) => {
+    (node as unknown as { kept: boolean }).kept = true;
+  });
+  await page.evaluate(
+    (lines) =>
+      (
+        window as unknown as { ADE_DIALOGUE_APPEND(lines: unknown[]): void }
+      ).ADE_DIALOGUE_APPEND(lines),
+    [note(2400, "task_update")],
+  );
+  // The number grows in the line that stands, in a log that announces nothing.
+  const raised = dialogue.getByText("Сообщения от фоновых задач: 3");
+  await expect(raised).toBeVisible();
+  expect(
+    await raised.evaluate(
+      (node) => (node as unknown as { kept?: boolean }).kept,
+    ),
+  ).toBe(true);
+  await expect(dialogue.getByRole("listitem")).toHaveCount(5);
+  await expect(dialogue.getByRole("log")).toHaveAttribute("aria-live", "off");
+  await shot(page.locator(".project-terminals"), info, "notices-390");
+});
+
 test("«Диалог» in the role tab's header brings the dialogue to the keyboard", async ({
   page,
 }) => {
@@ -2276,8 +2341,20 @@ async function openRunningRole(
     projectRun?: boolean;
     editor?: boolean;
     warning?: "hooks" | "ceiling" | "task";
+    /** The role runs on a person's own server, which has stopped answering. */
+    ownServer?: boolean;
   } = {},
 ) {
+  const own = {
+    client: "open_code2" as const,
+    model: "ade-local/work",
+    effort: null,
+  };
+  const local = {
+    address: "http://nas:11434/v1",
+    model: "work",
+    context: 24000,
+  };
   const worker = roles.find((role) => role.id === workerRole);
   if (!worker?.control) throw new Error("Missing role fixture");
   if (setup.editor) {
@@ -2311,11 +2388,15 @@ async function openRunningRole(
             },
           }
         : {}),
+      ...(setup.ownServer
+        ? { ...own, last_error: "local_server_retry" as const }
+        : {}),
     },
     role:
       width === 800
         ? {
             ...worker,
+            ...(setup.ownServer ? { ...own, local } : {}),
             id: roleId,
             project_id: projectId,
             terminal_id: terminalId,
@@ -2323,7 +2404,9 @@ async function openRunningRole(
             control: {
               ...worker.control,
               started_by: { kind: "owner" },
-              launch: warning ? null : worker.control.launch,
+              // An agent that lost its server has worked, so its launch was
+              // seen to work.
+              launch: warning || setup.ownServer ? null : worker.control.launch,
             },
           }
         : undefined,
@@ -2333,7 +2416,7 @@ async function openRunningRole(
   await expect(screen).toHaveAttribute("data-rows", "14");
   await expect(screen.locator(".xterm-screen")).toBeVisible();
   await expect(screen.locator(".terminal-empty")).toBeHidden();
-  if (width === 800 && !warning) {
+  if (width === 800 && !warning && !setup.ownServer) {
     await expect(page.locator(".role-summary > .role-tab-state")).toHaveText(
       "Запуск не подтверждён",
     );
@@ -2387,6 +2470,28 @@ test("ADE-800 shows twelve complete terminal rows at 800×600 @webkit", async ({
   ).toBe(true);
   await shot(page, info, "ade-800-ru-terminal-800");
   await expectFullGrid(page);
+});
+
+test("ADE-791 keeps twelve terminal rows under the words of a person's own server at 800×600 @webkit", async ({
+  page,
+}, info) => {
+  await openRunningRole(page, 800, 600, { ownServer: true });
+  const line = page.locator(".role-warning");
+  await expect(line).toContainText(
+    "Сервер моделей не ответил. Агент пробует снова.",
+  );
+  await expect(line).toContainText("+1");
+  await expect(page.locator(".role-summary > .role-tab-state")).toHaveText(
+    "Работает",
+  );
+  await expect(page.locator(".role-tab-local:visible")).toHaveCount(0);
+  await shot(page, info, "ade-791-ru-own-server-800");
+  // The letters are no smaller than without a warning.
+  await expect(page.locator(".xterm-rows")).toHaveCSS("font-size", "13.5px");
+  await expectFullGrid(page);
+  await line.click();
+  await expect(page.locator(".role-details .role-tab-local")).toBeVisible();
+  await shot(page, info, "ade-791-ru-own-server-details-800");
 });
 
 test("ADE-800 keeps the full headers and side-by-side views at 1440×900 @webkit", async ({

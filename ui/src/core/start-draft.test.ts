@@ -170,6 +170,8 @@ test("a cleared draft is as a new one", () => {
       typeof field === "function" ? null : field[0](),
     );
   const before = values();
+  draft.local[1](true);
+  draft.destination[1]({ address: "http://localhost:11434/v1", model: "work" });
   draft.opened[1](true);
   draft.client[1]({ client: "codex" });
   draft.planAsked[1](true);

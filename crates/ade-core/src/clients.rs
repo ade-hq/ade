@@ -13,6 +13,7 @@ use crate::{
         claude::{LaunchPlan, LaunchRequest},
         codex, opencode, qwen,
     },
+    notifications::client_name,
     wire::{
         accounts::LimitSource,
         agents::{AccountClient, AdapterReportSource},
@@ -283,6 +284,15 @@ impl AccountClient {
         self.definition().executable
     }
 
+    /// Whether the client reports the end of each of its turns. A stop after a hand-in waits for
+    /// that report (tasks.md 2.2), so none is recorded for a client without it.
+    pub(crate) fn reports_turn_end(self) -> bool {
+        match self {
+            Self::ClaudeCode | Self::Codex | Self::QwenCode | Self::Antigravity => true,
+            Self::OpenCode2 => false,
+        }
+    }
+
     /// The client whose program file this is, by its name alone: `codex`, `codex.exe`, npm's
     /// `codex.cmd`, or any other ending the Windows search accepts.
     pub(crate) fn from_program(program: &Path) -> Option<Self> {
@@ -325,6 +335,25 @@ impl AccountClient {
     pub fn plain_home(self) -> &'static str {
         self.definition().default_home
     }
+}
+
+/// What the dispatcher of a worker or reviewer that no hand-in stops is told, also under
+/// `role list`.
+pub(crate) fn keeps_running(key: &str, client: AccountClient) -> String {
+    format!(
+        "{key} keeps running: {} does not report the end of a turn. Give it the next task, or \
+         stop it with: ade role stop {key}",
+        client_name(client)
+    )
+}
+
+/// What that worker or reviewer is told itself. It names no command: its set may stop nobody.
+pub(crate) fn you_keep_running(client: AccountClient) -> String {
+    format!(
+        "Your work is handed in. You keep running, because {} does not report the end of a turn. \
+         Do nothing more until a new task comes; whoever gave you this one stops you.",
+        client_name(client)
+    )
 }
 
 const CLAUDE_CODE: ClientDefinition = ClientDefinition {

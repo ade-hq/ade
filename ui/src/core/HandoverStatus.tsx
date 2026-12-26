@@ -31,6 +31,7 @@ import {
   runningLine,
   stepLine,
   unfinished,
+  shownAddress,
   vendor,
 } from "./handover";
 import { launchProfileLines } from "./role-permission";
@@ -214,7 +215,12 @@ export function HandoverStatus(props: {
     const lines: string[] = [];
     const current = read();
     if (handover().phase === "confirming") {
-      if (handover().kind === "other_client")
+      const server = handover().to.local;
+      if (server)
+        lines.push(
+          text.confirm.goesToServer(shownAddress(server.address), server.model),
+        );
+      else if (handover().kind === "other_client")
         lines.push(text.confirm.goesTo(vendor(handover().to.client)));
       lines.push(
         ...launchProfileLines(

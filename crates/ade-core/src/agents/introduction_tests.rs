@@ -138,6 +138,7 @@ fn introductions(plan: &LaunchPlan) -> Vec<String> {
 fn each_client_gets_the_text_once_at_every_launch() {
     let folder = Folder::new();
     let from = HandoverSide {
+        local: None,
         client: AccountClient::ClaudeCode,
         model: None,
         effort: None,

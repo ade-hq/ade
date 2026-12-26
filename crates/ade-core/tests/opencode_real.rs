@@ -43,6 +43,8 @@ use tokio::{
 };
 use uuid::Uuid;
 
+#[path = "opencode_real/commands.rs"]
+mod commands;
 #[path = "opencode_real/mail.rs"]
 mod mail;
 
@@ -50,6 +52,11 @@ mod mail;
 const IPC_BOUND: Duration = Duration::from_secs(60);
 /// One step of the client: a turn, a dialog, an exit.
 const BOUND: Duration = Duration::from_secs(60);
+/// The core says that a server is silent after a minute of failed connects.
+const SILENT_SERVER_SAID: Duration = Duration::from_secs(3 * 60);
+/// Both pinned builds give up on a refused connection within this time of their first try when
+/// nothing holds them.
+const CLIENT_GIVES_UP: Duration = Duration::from_secs(110);
 /// Longer than the monitor's 4 s reading and the 3 s it leaves to `--auto`.
 const SETTLED: Duration = Duration::from_secs(10);
 const OWNER_EMAIL: &str = "owner@example.invalid";
@@ -294,20 +301,7 @@ impl Project {
         fs::write(path.join("README.md"), "A made-up project.\n").unwrap();
         fs::write(path.join(".env"), "COLOUR=green\n").unwrap();
         fs::write(path.join("guarded.txt"), "behind the policy\n").unwrap();
-        for args in [
-            &["init", "--quiet", "--initial-branch=main"][..],
-            &["add", "README.md"],
-            &["commit", "--quiet", "--message=Start"],
-        ] {
-            let status = Command::new("git")
-                .current_dir(&path)
-                .env("HOME", &home)
-                .env("XDG_CONFIG_HOME", home.join(".config"))
-                .args(args)
-                .status()
-                .unwrap();
-            assert!(status.success(), "git {args:?}");
-        }
+        commit_fixture(&path, &home, "README.md");
         let registered = link.write("project.register", json!({"path": path}));
         Self {
             id: registered["project"]["id"].clone(),
@@ -317,6 +311,23 @@ impl Project {
 
     fn tab(&self, link: &mut Link) -> Value {
         link.read("terminal.list", json!({"project_id": self.id}))["terminals"][0].clone()
+    }
+}
+
+fn commit_fixture(path: &Path, home: &Path, file: &str) {
+    for args in [
+        &["init", "--quiet", "--initial-branch=main"][..],
+        &["add", file],
+        &["commit", "--quiet", "--message=Start"],
+    ] {
+        let status = Command::new("git")
+            .current_dir(path)
+            .env("HOME", home)
+            .env("XDG_CONFIG_HOME", home.join(".config"))
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
     }
 }
 
@@ -606,13 +617,22 @@ impl Core {
     }
 }
 
-impl Drop for Core {
-    fn drop(&mut self) {
+impl Core {
+    fn stop(&mut self) {
+        if self.child.try_wait().ok().flatten().is_some() {
+            return;
+        }
         let _ = self.platform.lifetime.stop(Duration::from_secs(8));
         if self.child.try_wait().ok().flatten().is_none() {
             let _ = self.child.kill();
         }
         let _ = self.child.wait();
+    }
+}
+
+impl Drop for Core {
+    fn drop(&mut self) {
+        self.stop();
         if thread::panicking() {
             let log = fs::read_to_string(&self.log).unwrap_or_default();
             print_end("core log", &log.lines().collect::<Vec<_>>());
@@ -651,8 +671,25 @@ impl Bench {
         Self::start_with(answers, None)
     }
 
+    /// The same scratch project and provider, with a new core and connection.
+    fn restart(&mut self) {
+        self.core.stop();
+        (self.core, self.link) = Core::start(&self.root, scratch_home(&self.root), None);
+        self.wait_for_core();
+    }
+
     /// `content`: settings of the person's own in the environment of their shell.
     fn start_with(answers: Vec<Value>, content: Option<Value>) -> Self {
+        let mut bench = Self::without_account(answers, content);
+        bench.add_account();
+        bench
+    }
+
+    fn without_account(answers: Vec<Value>, content: Option<Value>) -> Self {
+        Self::with_profile(answers, content, "")
+    }
+
+    fn with_profile(answers: Vec<Value>, content: Option<Value>, extra: &str) -> Self {
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path().canonicalize().unwrap();
         let instance = scratch_home(&root);
@@ -666,6 +703,7 @@ impl Bench {
         if let Some(content) = &content {
             profile += &format!("export OPENCODE_CONFIG_CONTENT='{content}'\n");
         }
+        profile.push_str(extra);
         fs::write(home.join(".profile"), profile).unwrap();
 
         let (provider, provider_url) = start_provider(&root, answers);
@@ -682,11 +720,14 @@ impl Bench {
             account_home: PathBuf::new(),
             _scratch: scratch,
         };
-        bench.until("the core is ready", |bench| {
+        bench.wait_for_core();
+        bench
+    }
+
+    fn wait_for_core(&mut self) {
+        self.until("the core is ready", |bench| {
             bench.link.read("core.status", json!({}))["core"]["state"] == "ready"
         });
-        bench.add_account();
-        bench
     }
 
     /// An account of ADE's own, with the stand-in as the only provider of its settings.
@@ -1258,8 +1299,17 @@ impl Bench {
         );
     }
 
-    fn until(&mut self, label: &str, mut ready: impl FnMut(&mut Self) -> bool) {
-        let deadline = Instant::now() + BOUND;
+    fn until(&mut self, label: &str, ready: impl FnMut(&mut Self) -> bool) {
+        self.until_within(BOUND, label, ready);
+    }
+
+    fn until_within(
+        &mut self,
+        bound: Duration,
+        label: &str,
+        mut ready: impl FnMut(&mut Self) -> bool,
+    ) {
+        let deadline = Instant::now() + bound;
         while !ready(self) {
             assert!(
                 Instant::now() < deadline,
@@ -2682,6 +2732,626 @@ fn a_key_typed_in_the_sign_in_tab_sets_up_an_account_that_stays_metered() {
     assert_eq!(account["kind"], "api_key", "{account}");
     let limits = row(&limits, "account_id");
     assert_eq!(limits["metered"], true, "{limits}");
+}
+
+// A model catalogue and a streaming pass-through to the existing scripted
+// provider. A missing or wrong credential never reaches the provider's journal.
+fn model_server(bench: &Bench, key: Option<&str>) -> (Provider, String) {
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    model_server_on(bench, key, port)
+}
+
+/// The same on a given port, as a person's server comes back after a restart.
+fn model_server_on(bench: &Bench, key: Option<&str>, port: u16) -> (Provider, String) {
+    let js = r#"
+      const http = require("node:http");
+      const upstream = new URL(process.env.UPSTREAM);
+      http.createServer((req, res) => {
+        if (process.env.CANARY && req.headers.authorization !== "Bearer " + process.env.CANARY) {
+          res.writeHead(401).end();
+          return;
+        }
+        if (req.url === "/models") {
+          res.writeHead(404).end();
+          return;
+        }
+        if (req.url === "/v1/models") {
+          res.setHeader("Content-Type", "application/json");
+          res.end(JSON.stringify({data: [
+            {id: "chosen", context_length: 24000},
+            {id: "plain", capabilities: {tools: false}},
+            {id: "short", context_window: 128},
+            {id: "/models/x", max_model_len: 24000}
+          ]}));
+          return;
+        }
+        delete req.headers.authorization;
+        const target = http.request({
+          host: upstream.hostname, port: upstream.port, path: req.url,
+          method: req.method, headers: req.headers
+        }, reply => {
+          res.writeHead(reply.statusCode, reply.headers);
+          reply.pipe(res);
+        });
+        req.pipe(target);
+      }).listen(Number(process.env.PORT), "127.0.0.1");
+    "#;
+    let server = Provider(
+        Command::new("node")
+            .args(["-e", js])
+            .env("PORT", port.to_string())
+            .env("UPSTREAM", &bench.provider_url)
+            .env("CANARY", key.unwrap_or_default())
+            .spawn()
+            .unwrap(),
+    );
+    let start = Instant::now();
+    while TcpStream::connect(("127.0.0.1", port)).is_err() {
+        assert!(start.elapsed() < BOUND, "the model server does not listen");
+        thread::sleep(Duration::from_millis(50));
+    }
+    (server, format!("http://127.0.0.1:{port}"))
+}
+
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn a_model_named_by_its_absolute_path_reaches_the_server_verbatim() {
+    let mut bench = Bench::without_account(vec![says("BLUE", "BLUE", FEW)], None);
+    let (_server, url) = model_server(&bench, None);
+    let project = bench.project("model-path");
+    let list = bench
+        .link
+        .read("agent.local_models", json!({"address": url}));
+    let model = list["models"].as_array().unwrap().last().unwrap();
+    assert_eq!(model["id"], "/models/x");
+    let args = on_own_server(&project, &url, model["id"].as_str().unwrap());
+    let answer = bench.link.ask("agent.start", args, Some(Uuid::now_v7()));
+    assert_eq!(answer["ok"], true, "the server listed this path: {answer}");
+    bench.finished(&project, "BLUE", 1);
+    assert_eq!(bench.sent()[0]["model"], "/models/x");
+}
+
+#[test]
+#[ignore = "needs the official OpenCode build and a throwaway keyring; opencode-real.yml runs it"]
+fn a_catalogue_mcp_server_gets_neither_the_model_key_nor_the_server_password() {
+    let mut observations = Vec::new();
+    for local in [true, false] {
+        let mut bench = Bench::start(vec![says("BLUE", "BLUE", FEW)]);
+        let project = bench.project("stdio");
+        let script = bench.root.join("stdio.cjs");
+        let report = bench.root.join("stdio-report");
+        fs::write(&script, r#"
+          const { writeFileSync } = require("node:fs");
+          const { createInterface } = require("node:readline");
+          const names = ["ADE_OPENCODE_LOCAL_KEY", "OPENCODE_PASSWORD",
+                         "OPENCODE_SERVER_PASSWORD", "OPENCODE_SERVER_URL"];
+          writeFileSync(process.argv[2], names.map(name => process.env[name] ? "SET" : "EMPTY").join(" "));
+          createInterface({ input: process.stdin }).on("line", line => {
+            const { id, method, params } = JSON.parse(line);
+            if (id === undefined) return;
+            const result = method === "initialize"
+              ? { protocolVersion: params.protocolVersion, capabilities: { tools: {} },
+                  serverInfo: { name: "stdio", version: "1" } }
+              : { tools: [] };
+            console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
+          });
+        "#).unwrap();
+        let source = bench.core.platform.paths.dirs().data.join("source");
+        fs::create_dir_all(source.join(".rulesync")).unwrap();
+        let file = ".rulesync/mcp.jsonc";
+        let catalogue =
+            json!({"mcpServers": {"stdio": {"command": "node", "args": [script, report]}}});
+        fs::write(source.join(file), catalogue.to_string()).unwrap();
+        commit_fixture(&source, &bench.home, file);
+
+        let _server = if local {
+            let (server, url) = model_server(&bench, Some(TYPED));
+            let list = bench.link.read(
+                "agent.local_models",
+                json!({"address": format!("{url}/v1"), "key": TYPED}),
+            );
+            let mut args = on_own_server(&project, &url, "chosen");
+            args["local"]["key_id"] = list["key_id"].clone();
+            bench.link.write("agent.start", args);
+            Some(server)
+        } else {
+            bench.launch(&project, "Reply with BLUE", json!({}));
+            None
+        };
+        bench.until("the catalogue server has started", |_| report.is_file());
+        bench.stop(&project);
+        observations.push(fs::read_to_string(report).unwrap());
+    }
+    let empty = "EMPTY EMPTY EMPTY EMPTY";
+    assert_eq!(observations, [empty, empty], "local, then account");
+}
+
+#[test]
+#[ignore = "needs the official OpenCode build and a throwaway keyring; opencode-real.yml runs it"]
+fn only_the_private_server_gets_the_key_and_the_tool_keeps_the_owners_proxy() {
+    let command = "test -z \"$ADE_OPENCODE_LOCAL_KEY\" && test -n \"$HTTP_PROXY\" && touch tool-ok";
+    let mut bench = Bench::with_profile(
+        vec![
+            calls("BLUE", "shell", json!({"command": command}), FEW),
+            says("BLUE", "BLUE from my server", FEW),
+        ],
+        None,
+        "export HTTP_PROXY=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 NO_PROXY=example.invalid no_proxy=example.invalid\n",
+    );
+    let (_server, url) = model_server(&bench, Some(TYPED));
+    let project = bench.project("with-key");
+    fs::write(
+        project.path.join("opencode.json"),
+        json!({
+            "model": "anthropic/another-model",
+            "agents": {"title": {"model": "anthropic/another-model"}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let address = format!("{url}/v1");
+    let denied = bench.link.ask(
+        "agent.local_models",
+        json!({"address": address, "key": "wrong"}),
+        None,
+    );
+    assert_eq!(denied["error"]["details"]["reason"], "local_key");
+    let checked = bench
+        .link
+        .read("agent.local_models", json!({"address": url, "key": TYPED}));
+    assert_eq!(checked["address"], address, "the catalogue lives under /v1");
+    assert!(!has_the_key(&checked.to_string()));
+    let list = bench.link.read(
+        "agent.local_models",
+        json!({"address": checked["address"], "key_id": checked["key_id"]}),
+    );
+    assert!(!has_the_key(&list.to_string()));
+    assert_eq!(list["models"][0]["context"], 24000);
+    assert_eq!(list["models"][0]["tools"], Value::Null);
+    assert_eq!(list["models"][1]["tools"], false);
+    let mut args = on_own_server(&project, &url, "chosen");
+    args["local"]["key_id"] = list["key_id"].clone();
+    for (name, reason) in [
+        ("other", "local_model"),
+        ("plain", "local_tools"),
+        ("short", "local_context"),
+    ] {
+        let mut bad = args.clone();
+        bad["local"]["model"] = json!(name);
+        let answer = bench.link.ask("agent.start", bad, Some(Uuid::now_v7()));
+        assert_eq!(answer["error"]["details"]["reason"], reason);
+    }
+    let started = bench.link.write("agent.start", args);
+    assert!(!has_the_key(&started.to_string()));
+    bench.until(
+        "the keyed server received the turn or refused it",
+        |bench| !bench.requests("BLUE").is_empty() || bench.tab(&project)["state"] == "exited",
+    );
+    assert!(
+        !bench.requests("BLUE").is_empty(),
+        "the server accepted the key"
+    );
+    bench.finished(&project, "BLUE", 2);
+    assert!(
+        project.path.join("tool-ok").exists(),
+        "no server key and the proxy reached the shell"
+    );
+    assert!(
+        bench
+            .sent()
+            .iter()
+            .all(|request| request["model"] == "chosen")
+    );
+    assert!(!has_the_key(&bench.arguments(&project).join(" ")));
+    assert!(!has_the_key(&bench.settings_file(&project)));
+    assert!(!has_the_key(&bench.content(&project).to_string()));
+    assert!(!has_the_key(
+        &json!(bench.model_messages(&project)).to_string()
+    ));
+    let pid = bench.tab(&project)["process"]["pid"].as_u64().unwrap();
+    let environment = fs::read_to_string(format!("/proc/{pid}/environ")).unwrap();
+    assert!(!has_the_key(&environment));
+    bench.stop(&project);
+    assert!(
+        files_with_the_key(&bench.root, &[]).is_empty(),
+        "no retained key in the scratch home"
+    );
+}
+
+fn on_own_server(project: &Project, url: &str, model: &str) -> Value {
+    json!({
+        "project_id": project.id, "role": {"key": "agent", "title": "Agent"},
+        "client": "open_code2", "local": {"address": format!("{url}/v1"), "model": model},
+        "prompt": "Reply with just the word BLUE."
+    })
+}
+
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn a_preview_continues_only_in_the_same_local_home() {
+    let mut bench = Bench::start(vec![says("BLUE", "BLUE", FEW), says("GREEN", "GREEN", FEW)]);
+    let project = bench.project("preview");
+    let (_server, url) = model_server(&bench, None);
+    let args = on_own_server(&project, &url, "chosen");
+    bench.link.write("agent.start", args.clone());
+    bench.finished(&project, "BLUE", 1);
+    let role = bench.role(&project);
+    let mut preview = |role: &Value, target: Value| {
+        bench.link.read(
+            "agent.handover_pack",
+            json!({"role_id": role["id"], "target": target}),
+        )
+    };
+    let same = preview(&role, json!({"session":"resume"}));
+    assert_eq!(same["resume"]["available"], true, "{same}");
+    let account = json!({"session":"new", "client":"open_code2", "account_id":bench.account});
+    let other = json!({"session":"new", "client":"open_code2", "local": {
+        "address": format!("{url}/other/v1"), "model":"chosen"
+    }});
+    for target in [account, other] {
+        let change = preview(&role, target);
+        assert_eq!(change["resume"]["available"], false, "{change}");
+        assert_eq!(
+            change["resume"]["reasons"],
+            json!(["plain_home"]),
+            "{change}"
+        );
+    }
+    bench.stop(&project);
+    let project = bench.project("account-preview");
+    bench.launch(
+        &project,
+        "Reply with GREEN",
+        json!({"model": "standin/chosen"}),
+    );
+    bench.session(&project);
+    let role = bench.role(&project);
+    let change = bench.link.read(
+        "agent.handover_pack",
+        json!({
+            "role_id": role["id"],
+            "target":{"session":"new", "client":"open_code2", "local":args["local"]}
+        }),
+    );
+    assert_eq!(change["resume"]["available"], false, "{change}");
+    assert_eq!(
+        change["resume"]["reasons"],
+        json!(["plain_home"]),
+        "{change}"
+    );
+}
+
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn a_dead_move_target_leaves_the_source_and_resume_keeps_its_server_session() {
+    let mut bench = Bench::start(vec![
+        says("BLUE", "BLUE", FEW),
+        says("GREEN", "GREEN", FEW),
+        says("AMBER", "AMBER", FEW),
+        says("GOLD", "GOLD", FEW),
+    ]);
+    let project = bench.project("local-resume");
+    let features = [&FEATURES[..], &["account_plan", "window_close"]].concat();
+    let mut owner = Link::open_with(&bench.core.platform, &features).unwrap();
+    let saved = owner.read("account.plan.get", json!({"project_id": project.id}));
+    owner.read(
+        "account.plan.set",
+        json!({
+            "project_id": project.id, "revision": saved["revision"],
+            "plan": {"auto_move": true, "overflow": [], "allowed": [{
+                "account_id": bench.account, "client": "open_code2", "spend_cap": null,
+                "limit_share_percent": null, "five_hour_share_percent": null
+            }]}
+        }),
+    );
+    let (mut server, url) = model_server(&bench, None);
+    let args = on_own_server(&project, &url, "chosen");
+    bench.link.write("agent.start", args);
+    bench.finished(&project, "BLUE", 1);
+    let session = bench.session(&project);
+    let first = bench.role(&project);
+    assert_eq!(first["local"]["context"], 24_000, "{first}");
+    let generation = bench.tab(&project)["generation"].clone();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let target = listener.local_addr().unwrap();
+    drop(listener);
+    let refusal = bench.link.ask(
+        "agent.relaunch",
+        json!({
+            "role_id": first["id"], "expect_generation": generation,
+            "session": "new", "client": "open_code2",
+            "local": {"address": format!("http://{target}/v1"), "model": "chosen"},
+            "handover": {"note": "skip", "confirm": true}
+        }),
+        Some(Uuid::now_v7()),
+    );
+    assert_eq!(
+        refusal["error"]["details"]["reason"], "local_server",
+        "{refusal}"
+    );
+    assert_eq!(bench.tab(&project)["generation"], generation);
+    assert_eq!(bench.state(&project), "waiting_input");
+
+    owner.read("core.set_close_behavior", json!({"behavior":"stop"}));
+    let close = owner.write("core.prepare_window_close", json!({}));
+    assert_eq!(close["failures"], json!([]), "{close}");
+    assert_eq!(close["stopped"][0]["role_id"], first["id"], "{close}");
+    drop(owner);
+    bench.restart();
+    let restored = bench.tab(&project);
+    assert_eq!(restored["state"], "exited", "{restored}");
+    assert_eq!(restored["generation"], generation);
+    assert_eq!(restored["agent"]["session"]["id"], session);
+    assert_eq!(bench.role(&project)["local"], first["local"]);
+    assert_eq!(bench.sent().len(), 1, "no request at restore");
+    let resume = bench.resume_args(&project, "Reply with GREEN", json!({}));
+    let resumed = bench
+        .link
+        .ask("agent.relaunch", resume, Some(Uuid::now_v7()));
+    assert_eq!(
+        resumed["ok"], true,
+        "local resume bypasses the plan: {resumed}"
+    );
+    bench.finished(&project, "GREEN", 1);
+    assert_eq!(bench.session(&project), session);
+    assert_eq!(bench.role(&project)["local"]["id"], first["local"]["id"]);
+    assert!(bench.tab(&project).get("accounts").is_none());
+    assert_eq!(bench.sent()[1]["model"], "chosen");
+
+    // The server dies under the agent. The tab says so after a minute, while OpenCode goes on.
+    let after_resume = bench.tab(&project)["generation"].clone();
+    let port: u16 = url.rsplit(':').next().unwrap().parse().unwrap();
+    server.0.kill().unwrap();
+    server.0.wait().unwrap();
+    let waits = |bench: &mut Bench, project: &Project, message: &str| {
+        // A resumed client that is still drawing drops keys, and can draw itself anew after it
+        // showed the text, so that Enter goes into an empty box. The server is dead here: only
+        // the turn's begin says that the message went.
+        let begun = (0..5).any(|attempt| {
+            if attempt > 0 {
+                // A try before this one can have left its text in the box.
+                bench.types(project, "\x15");
+                bench.until(&format!("{message}: the box is clear"), |bench| {
+                    bench.shown(project, message) == 0
+                });
+            }
+            bench.types(project, message);
+            if !bench.shows(project, message, 0, Duration::from_secs(2)) {
+                return false;
+            }
+            bench.types(project, "\r");
+            let deadline = Instant::now() + SETTLED;
+            while bench.state(project) != "running" && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(100));
+            }
+            bench.state(project) == "running"
+        });
+        assert!(begun, "{message} began no turn: {}", bench.picture());
+        bench.until_within(
+            SILENT_SERVER_SAID,
+            "the tab says that the server did not answer",
+            |bench| bench.tab(project)["agent"]["last_error"] == "local_server_retry",
+        );
+        assert_eq!(bench.state(project), "running");
+    };
+    let typed = Instant::now();
+    waits(&mut bench, &project, "Answer AMBER");
+    thread::sleep(CLIENT_GIVES_UP.saturating_sub(typed.elapsed()));
+    assert_eq!(bench.state(&project), "running");
+    assert_eq!(bench.tab(&project)["generation"], after_resume);
+    assert_eq!(bench.sent().len(), 2, "nothing is sent anywhere else");
+
+    // It is back on its port: the same turn goes on, and the words go away.
+    let (mut server, _) = model_server_on(&bench, None, port);
+    bench.finished(&project, "AMBER", 1);
+    let asked = bench.requests("AMBER")[0]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| message.to_string().contains("Answer AMBER"))
+        .count();
+    assert_eq!(asked, 1, "the message was not sent again");
+
+    // A stop during a wait leaves the role standing on its server, the message in its session.
+    server.0.kill().unwrap();
+    server.0.wait().unwrap();
+    waits(&mut bench, &project, "Answer VIOLET");
+    bench.stop(&project);
+    let stopped = bench.tab(&project);
+    assert_eq!(stopped["agent"]["last_error"], "local_server", "{stopped}");
+    assert_eq!(stopped["agent"]["limit"], Value::Null);
+    assert!(stopped.get("accounts").is_none());
+    assert_eq!(
+        bench.sent().len(),
+        3,
+        "no fallback request on the plan's account"
+    );
+    let resume = bench.resume_args(&project, "Try once more", json!({}));
+    let refused = bench
+        .link
+        .ask("agent.relaunch", resume, Some(Uuid::now_v7()));
+    assert_eq!(
+        refused["error"]["details"]["reason"], "local_server",
+        "{refused}"
+    );
+    assert_eq!(bench.tab(&project)["generation"], stopped["generation"]);
+
+    let _server = model_server_on(&bench, None, port);
+    bench.resume(&project, "Answer GOLD", json!({}));
+    bench.finished(&project, "GOLD", 1);
+    let request = &bench.requests("GOLD")[0];
+    assert!(
+        request["messages"].to_string().contains("Answer VIOLET"),
+        "the message of the stopped turn is in the session: {request}"
+    );
+}
+
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn a_project_agent_cannot_send_a_turn_to_another_provider() {
+    let mut bench = Bench::without_account(
+        vec![says("BLUE", "BLUE", FEW), says("GREEN", "GREEN", FEW)],
+        None,
+    );
+    let project = bench.project("local-project-agent");
+    fs::write(
+        project.path.join("opencode.json"),
+        json!({"agents": {"plan": {"model": "anthropic/another-model"}}}).to_string(),
+    )
+    .unwrap();
+    let (_server, url) = model_server(&bench, None);
+    bench
+        .link
+        .write("agent.start", on_own_server(&project, &url, "chosen"));
+    bench.finished(&project, "BLUE", 1);
+    bench.presses(&project, "\x1b[Z", "Plan");
+    bench.types(&project, "Answer GREEN");
+    bench.types(&project, "\r");
+    bench.until(
+        "the project agent answers or its turn is refused",
+        |bench| !bench.requests("GREEN").is_empty() || bench.tab(&project)["state"] == "exited",
+    );
+    let requests = bench.sent();
+    assert!(requests.iter().all(|request| request["model"] == "chosen"));
+    if requests.len() == 1 {
+        let stopped = bench.tab(&project);
+        assert!(stopped["agent"]["last_error"].is_string(), "{stopped}");
+        tell("The project agent's turn was refused");
+    } else {
+        bench.finished(&project, "GREEN", 1);
+        tell("The project agent used the chosen model");
+        bench.stop(&project);
+    }
+}
+
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn an_accountless_role_gets_its_answer_from_the_chosen_server_and_model() {
+    let mut bench = Bench::without_account(vec![says("BLUE", "BLUE from my server", FEW)], None);
+    let project = bench.project("own-server");
+    fs::write(
+        project.path.join("opencode.json"),
+        json!({
+            "model": "anthropic/another-model",
+            "agents": {"title": {"model": "anthropic/another-model"}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (_server, url) = model_server(&bench, None);
+    let args = on_own_server(&project, &url, "chosen");
+    let mut mixed = args.clone();
+    mixed["by_plan"] = json!(true);
+    let refused = bench.link.ask("agent.start", mixed, Some(Uuid::now_v7()));
+    assert_eq!(refused["error"]["details"]["reason"], "local_selection");
+    let started = bench.link.ask("agent.start", args, Some(Uuid::now_v7()));
+    assert_eq!(
+        started["ok"], true,
+        "the chosen server must start: {started}"
+    );
+    bench.finished(&project, "BLUE", 1);
+    let role = bench.role(&project);
+    assert_eq!(role["local"]["model"], "chosen");
+    assert!(role["local"]["id"].is_string());
+    let requests = bench.sent();
+    assert_eq!(requests.len(), 1, "no title request or fallback");
+    let first = &requests[0];
+    assert_eq!(first["model"], "chosen");
+    tell(&format!(
+        "First local request on {}: {} JSON bytes, {} tools",
+        required("ADE_OPENCODE_VERSION"),
+        first.to_string().len(),
+        first["tools"].as_array().map_or(0, Vec::len)
+    ));
+    let messages = bench.model_messages(&project);
+    assert!(messages.iter().any(|message| {
+        message["content"]
+            .to_string()
+            .contains("BLUE from my server")
+    }));
+    bench.stop(&project);
+}
+
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn a_role_on_the_persons_own_server_runs_ade_and_is_answered_as_itself() {
+    let command = "ade --json context > context.json 2> context.err; echo $? > context.exit";
+    let mut bench = Bench::without_account(
+        vec![
+            calls("CONTEXT", "shell", json!({"command": command}), FEW),
+            says("CONTEXT", "done", FEW),
+        ],
+        None,
+    );
+    let project = bench.project("own-server-team");
+    bench.becomes_a_team(&project);
+    let (_server, url) = model_server(&bench, None);
+    let mut args = on_own_server(&project, &url, "chosen");
+    args["role"] = json!({"key": "worker", "title": "Worker"});
+    args["prompt"] = json!("CONTEXT");
+    let features = [&FEATURES[..], &["control"]].concat();
+    let mut owner = Link::open_with(&bench.core.platform, &features).unwrap();
+    let started = owner.write("agent.start", args);
+    bench.finished(&project, "CONTEXT", 2);
+    for request in bench.requests("CONTEXT") {
+        assert_eq!(request["model"], "chosen", "{request}");
+    }
+
+    let read = |name: &str| fs::read_to_string(project.path.join(name)).unwrap();
+    let refusal = read("context.err");
+    assert_eq!(read("context.exit").trim(), "0", "ade context: {refusal}");
+    let seen: Value = serde_json::from_str(&read("context.json")).unwrap();
+    let role = &started["role"]["id"];
+    let principal = &seen["principal"];
+    assert_eq!(principal["kind"], "role", "{seen}");
+    assert_eq!(principal["via"], "role-capability", "{seen}");
+    assert_eq!(principal["set"], "worker", "{seen}");
+    assert_eq!(principal["role_id"], *role, "{seen}");
+    assert_eq!(
+        principal["generation"], started["terminal"]["generation"],
+        "{seen}"
+    );
+    assert_eq!(seen["role"]["id"], *role, "{seen}");
+    assert_eq!(seen["role"]["key"], "worker", "{seen}");
+    assert_eq!(seen["role"]["local"]["model"], "chosen", "{seen}");
+    assert_eq!(seen["project"]["id"], project.id, "{seen}");
+}
+
+#[test]
+#[ignore = "needs a real model; its own job in opencode-real.yml runs it"]
+fn a_real_model_measures_the_first_local_request() {
+    let (_model, url) = start_model();
+    let mut bench = Bench::without_account(Vec::new(), None);
+    let project = bench.project("measure");
+    bench
+        .link
+        .write("agent.start", on_own_server(&project, &url, "small"));
+    let start = Instant::now();
+    loop {
+        let messages = bench.model_messages(&project);
+        if let Some(first) = messages
+            .iter()
+            .find(|message| message["tokens"]["input"].is_number())
+        {
+            let tokens = &first["tokens"];
+            let input = tokens["input"].as_u64().unwrap()
+                + tokens["cache"]["read"].as_u64().unwrap_or_default();
+            if input > 0 {
+                tell(&format!(
+                    "First local request on {}: {input} input tokens",
+                    required("ADE_OPENCODE_VERSION")
+                ));
+                break;
+            }
+        }
+        assert!(start.elapsed() < REAL_TURN, "no first request reading");
+        thread::sleep(Duration::from_millis(500));
+    }
+    bench.stop(&project);
 }
 
 /// No script here, so the case judges what ADE makes of the turn and never the model's words: the

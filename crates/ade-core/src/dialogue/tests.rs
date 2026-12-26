@@ -12,7 +12,8 @@ use crate::{
     wire::agents::{
         AccountClient, AdapterBinding, AdapterBoundBy, AdapterReportSource, AdapterSession,
         AdapterSessionMode, AdapterState, AdapterVerification, CodexHookSetupState, DialogueItem,
-        DialogueReadArgs, DialogueRole, DialogueState, DialogueUnavailable, ReportArgs,
+        DialogueNotice, DialogueReadArgs, DialogueRole, DialogueState, DialogueUnavailable,
+        ReportArgs,
     },
 };
 
@@ -90,6 +91,7 @@ fn text_of(item: &DialogueItem) -> &str {
         | DialogueItem::Error { text, .. }
         | DialogueItem::Compaction { text, .. } => text,
         DialogueItem::ToolCall { summary, .. } => summary,
+        DialogueItem::Notice { .. } => panic!("a note has no text"),
     }
 }
 
@@ -130,6 +132,7 @@ fn a_recorded_claude_transcript_renders_turns_tool_calls_and_errors() {
             DialogueItem::ToolResult { .. } => "result",
             DialogueItem::Error { .. } => "error",
             DialogueItem::Compaction { .. } => "compaction",
+            DialogueItem::Notice { .. } => panic!("the transcript holds no note of the client"),
         })
         .collect();
     assert_eq!(
@@ -204,6 +207,7 @@ fn a_recorded_codex_rollout_renders_turns_tool_calls_and_errors() {
             DialogueItem::ToolResult { .. } => "result",
             DialogueItem::Error { .. } => "error",
             DialogueItem::Compaction { .. } => "compaction",
+            DialogueItem::Notice { .. } => panic!("the rollout holds no note of the client"),
         })
         .collect();
     assert_eq!(
@@ -669,6 +673,7 @@ fn kinds(items: &[DialogueItem]) -> Vec<&'static str> {
             DialogueItem::ToolResult { .. } => "result",
             DialogueItem::Error { .. } => "error",
             DialogueItem::Compaction { .. } => "compaction",
+            DialogueItem::Notice { .. } => "note",
         })
         .collect()
 }
@@ -1061,4 +1066,150 @@ fn measure_a_5000_line_transcript() {
         appended[10],
         appended[19]
     );
+}
+
+/// A row under the person's role, with the kind of sender Claude Code records beside it.
+fn claude_row(content: serde_json::Value, origin: Option<&str>) -> Vec<DialogueItem> {
+    let mut row = json!({"type": "user", "message": {"role": "user", "content": content}});
+    if let Some(kind) = origin {
+        row["origin"] = json!({"kind": kind});
+    }
+    Claude.decode(row.to_string().as_bytes(), 0)
+}
+
+fn notes(items: &[DialogueItem]) -> Vec<DialogueNotice> {
+    items
+        .iter()
+        .map(|item| match item {
+            DialogueItem::Notice { notice, .. } => *notice,
+            other => panic!("expected a note, got {other:?}"),
+        })
+        .collect()
+}
+
+fn notification(inside: &str) -> String {
+    format!("<task-notification>\n{inside}\n</task-notification>")
+}
+
+const COMMAND_ENDED: &str = "<task-id>t1</task-id>\n<status>completed</status>\n\
+    <summary>Background command \"Wait\" completed (exit code 0)</summary>";
+const MONITOR_EVENT: &str = "<task-id>t2</task-id>\n<summary>Monitor event: \"log\"</summary>\n\
+    <event><status>completed</status></event>";
+
+#[test]
+fn a_task_notification_is_a_quiet_note_of_what_it_tells() {
+    use DialogueNotice::{CommandEnded, TaskEnded, TaskUpdate};
+    let failed = "<status>failed</status>\n\
+        <summary>Background command \"Build\" failed with exit code 1</summary>";
+    let monitor_ended = "<status>completed</status>\n\
+        <summary>Monitor \"log\" stream ended</summary>\n<event>last line</event>";
+    let unknown = "<status>paused</status>\n<summary>Something new happened</summary>";
+    let unnamed = "<summary>Something new happened</summary>";
+    for (inside, expected) in [
+        (COMMAND_ENDED, CommandEnded),
+        (failed, CommandEnded),
+        (MONITOR_EVENT, TaskUpdate),
+        (monitor_ended, TaskEnded),
+        (unknown, TaskEnded),
+        (unnamed, TaskUpdate),
+    ] {
+        let items = claude_row(json!(notification(inside)), Some("task-notification"));
+        assert_eq!(notes(&items), [expected], "{inside}");
+    }
+    // A row of an older version names no sender, and a row may hold its text in a block.
+    let old = claude_row(json!(notification(COMMAND_ENDED)), None);
+    assert_eq!(notes(&old), [CommandEnded]);
+    let block = json!([{"type": "text", "text": notification(MONITOR_EVENT)}]);
+    assert_eq!(notes(&claude_row(block, None)), [TaskUpdate]);
+    let both = format!(
+        "{}\n{}",
+        notification(COMMAND_ENDED),
+        notification(MONITOR_EVENT)
+    );
+    let items = claude_row(json!(both), None);
+    assert_eq!(notes(&items), [CommandEnded, TaskUpdate]);
+    assert_eq!(
+        items.iter().map(DialogueItem::offset).collect::<Vec<_>>(),
+        [0, 0]
+    );
+}
+
+#[test]
+fn an_interruption_and_a_commands_output_are_quiet_notes() {
+    for said in [
+        "[Request interrupted by user]",
+        "[Request interrupted by user for tool use]",
+    ] {
+        let items = claude_row(json!([{"type": "text", "text": said}]), None);
+        assert_eq!(notes(&items), [DialogueNotice::Interrupted], "{said}");
+    }
+    let answered = "<local-command-stdout>Set model to opus</local-command-stdout>";
+    let items = claude_row(json!(answered), None);
+    assert_eq!(notes(&items), [DialogueNotice::CommandAnswer]);
+    let silent = claude_row(json!("<local-command-stdout></local-command-stdout>"), None);
+    assert_eq!(silent, []);
+}
+
+#[test]
+fn a_persons_words_stay_theirs_whole() {
+    let notice = notification(COMMAND_ENDED);
+    let theirs = |content: String, origin: Option<&str>| {
+        let items = claude_row(json!(content), origin);
+        assert_eq!(kinds(&items), ["user"], "{content}");
+        assert_eq!(text_of(&items[0]), content);
+    };
+    // Words beside a note, before it and after it.
+    theirs(format!("Why does this show?\n{notice}"), None);
+    theirs(format!("{notice}\nand what now?"), None);
+    let output = "<local-command-stdout>ok</local-command-stdout>";
+    theirs(format!("{output} is what it printed"), None);
+    // What Claude Code marks as the person's is theirs, whatever it looks like.
+    theirs(notice.clone(), Some("human"));
+    theirs("[Request interrupted by user]".into(), Some("human"));
+    theirs(output.into(), Some("human"));
+    // A tag that is not known, or not closed, is left as it is.
+    theirs("<brand-new-note>x</brand-new-note>".into(), None);
+    theirs("<bash-input>ls</bash-input>".into(), None);
+    theirs("<task-notification> with no end".into(), None);
+    // A block of its own beside a note keeps its words.
+    let blocks = json!([
+        {"type": "text", "text": notice},
+        {"type": "text", "text": "Go on"}
+    ]);
+    let items = claude_row(blocks, None);
+    assert_eq!(kinds(&items), ["note", "user"]);
+    assert_eq!(text_of(&items[1]), "Go on");
+}
+
+#[test]
+fn a_command_row_reads_as_the_person_typed_it() {
+    let row = |name: &str, args: &str| {
+        format!(
+            "<command-name>/{name}</command-name>\n            \
+             <command-message>{name}</command-message>\n            \
+             <command-args>{args}</command-args>"
+        )
+    };
+    for (content, typed) in [
+        (row("model", "opus"), "/model opus"),
+        (row("usage", ""), "/usage"),
+        // A command that calls a skill writes its message block before its name.
+        (
+            "<command-message>review</command-message>\n\
+             <command-name>/review</command-name>\n\
+             <command-args>the last commit</command-args>"
+                .to_owned(),
+            "/review the last commit",
+        ),
+    ] {
+        let items = claude_row(json!(content), None);
+        assert_eq!(kinds(&items), ["user"]);
+        assert_eq!(text_of(&items[0]), typed);
+    }
+    // Marked as the person's, it still reads as they typed it.
+    let items = claude_row(json!(row("model", "opus")), Some("human"));
+    assert_eq!(text_of(&items[0]), "/model opus");
+    let beside = format!("{} and then some words", row("model", "opus"));
+    let items = claude_row(json!(beside), None);
+    assert_eq!(text_of(&items[0]), beside);
 }

@@ -1064,12 +1064,38 @@ fn plan_roles(
             .record
             .as_ref()
             .is_some_and(|record| started(record, &input.admitted, &role.key));
-        let account_id = if role.start == CreateStart::Now && !happened {
+        let account_id = if let Some(choice) = &role.local {
+            use crate::agents::opencode::local;
+            let result = if role.client != crate::wire::agents::AccountClient::OpenCode2
+                || role.account_id.is_some()
+                || role.model.is_some()
+                || role.effort.is_some()
+            {
+                Err(local::selection())
+            } else {
+                local::validate_destination(choice).and_then(|()| {
+                    if role.start == CreateStart::Now && !happened {
+                        local::available()?;
+                        local::preflight(&service.platform, choice)?;
+                    }
+                    Ok(())
+                })
+            };
+            if let Err(failure) = result {
+                push(
+                    problems,
+                    super::plain(failure),
+                    Some(&format!("/roles/{index}/local")),
+                )?;
+            }
+            None
+        } else if role.start == CreateStart::Now && !happened {
             resolve(service, role, index, project_id, problems)
         } else {
             role.account_id.clone()
         };
         roles.push(PlanRole {
+            local: role.local.clone(),
             key: role.key.clone(),
             title: role.title.clone(),
             client: role.client,

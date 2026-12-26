@@ -268,6 +268,10 @@ impl Switches {
 }
 
 impl Choice {
+    pub(crate) fn disable_title(&mut self) {
+        self.title = false;
+    }
+
     /// Put the choice into ADE's own settings file.
     pub(crate) fn write(&self, settings: &mut Map<String, Value>) {
         if self.named {

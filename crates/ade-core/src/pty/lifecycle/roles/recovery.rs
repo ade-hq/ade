@@ -1530,6 +1530,9 @@ impl Manager {
         else {
             return stop(Attempt::Cancel("role_removed"));
         };
+        if role.local.is_some() {
+            return give_up("not_resumable");
+        }
         let Some(project) = store
             .project(&role.project_id)
             .map_err(store_failure)?

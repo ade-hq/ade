@@ -18,7 +18,7 @@ import type {
   Common_Error,
 } from "../ipc/wire.generated";
 import { refusedCeiling } from "../accounts/unmeasured";
-import { describeError } from "../core/errors";
+import { describeError, reasonText } from "../core/errors";
 import { modelName } from "../clients/model-name";
 import { strings } from "../strings";
 import { firstMessage } from "../team/first-message";
@@ -140,9 +140,13 @@ export function draftArgs(
       key,
       title,
       client: pick.client,
-      ...(model ? { model } : {}),
-      ...(pick.effort ? { effort: pick.effort } : {}),
-      ...chosen(pick.account),
+      ...(pick.local
+        ? { local: pick.local }
+        : {
+            ...(model ? { model } : {}),
+            ...(pick.effort ? { effort: pick.effort } : {}),
+            ...chosen(pick.account),
+          }),
       start,
       ...(key === "agent"
         ? ownIntroduction(pick.prompt, control)
@@ -157,9 +161,13 @@ export function draftArgs(
       key: keys[index] ?? `role-${index + 1}`,
       title: addedTitle(choice),
       client: choice.pick.client,
-      ...(model ? { model } : {}),
-      ...(choice.pick.effort ? { effort: choice.pick.effort } : {}),
-      ...chosen(choice.pick.account),
+      ...(choice.pick.local
+        ? { local: choice.pick.local }
+        : {
+            ...(model ? { model } : {}),
+            ...(choice.pick.effort ? { effort: choice.pick.effort } : {}),
+            ...chosen(choice.pick.account),
+          }),
       start: "later" as const,
       standing: { area: choice.area, reason: choice.reason },
       ...firstMessage(choice.introduction, choice.pick.prompt, control),
@@ -205,10 +213,18 @@ export function roleDetail(
     (role.client === "open_code2" ? undefined : text.write.modelDefault);
   const line = [
     strings.accounts.clients[role.client],
-    ...(model ? [model] : []),
-    role.account_id
-      ? accountName(accounts, role.account_id)
-      : text.write.accountAtStart,
+    ...(role.local
+      ? [
+          strings.terminal.single.local.source,
+          role.local.model,
+          role.local.address,
+        ]
+      : [
+          ...(model ? [model] : []),
+          role.account_id
+            ? accountName(accounts, role.account_id)
+            : text.write.accountAtStart,
+        ]),
     ...(role.start === "later"
       ? [text.waits]
       : showStart
@@ -271,8 +287,12 @@ export function planChanges(
     if (!earlier) continue;
     change(
       text.changes.account(role.title),
-      accountName(accounts, earlier.account_id),
-      accountName(accounts, role.account_id),
+      earlier.local
+        ? roleDetail(earlier, accounts, false)
+        : accountName(accounts, earlier.account_id),
+      role.local
+        ? roleDetail(role, accounts, false)
+        : accountName(accounts, role.account_id),
     );
   }
   return lines;
@@ -360,6 +380,8 @@ export function problemText(
 ): string {
   const { code, details } = problem;
   const reason = detailString(details, "reason");
+  if (details.what === "local_role")
+    return reasonText(code, details) ?? strings.terminal.single.local.server;
   if (code === "invalid_argument" && problem.pointer === "/key")
     return text.problem.key(reason ?? strings.wizard.name.errors.folder);
   if (code === "invalid_argument" && problem.pointer === "/code/url")

@@ -26,6 +26,9 @@ export type AgentMode = "team" | "single";
 export type AgentKey = "pm" | "lead" | "agent";
 
 export interface AgentPick {
+  local?: Args<"agent.start">["local"];
+  /** What the person's own server replaced, given back when it is switched off. */
+  before?: Pick<AgentPick, "client" | "account" | "model" | "effort">;
   client: Common_AccountClient;
   /** An account id, or empty for the launch order (accounts.md 3.1). */
   account: string;

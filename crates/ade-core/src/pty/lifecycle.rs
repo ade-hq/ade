@@ -791,6 +791,22 @@ impl Manager {
                         crate::agents::opencode::server::Refusal::Server,
                     ));
                 }
+                // The capability is made before the first process of the generation, OpenCode's
+                // server, which is asked before the tab starts (control.md 3.2).
+                let mut role_start = match &role {
+                    Some(plan) => Some(service.control_roles.prepare(
+                        service,
+                        &generation_directory(service, &row),
+                        (
+                            &plan.generation.binding.role_id,
+                            row.project_id.as_deref().ok_or_else(internal)?,
+                            &row.id,
+                            row.generation,
+                        ),
+                        &mut spec,
+                    )?),
+                    None => None,
+                };
                 if let Some(plan) = role.as_ref().filter(|plan| {
                     plan.generation.binding.client == crate::wire::agents::AccountClient::OpenCode2
                 }) {
@@ -799,12 +815,27 @@ impl Manager {
                         &mut spec,
                         plan,
                         &mut server,
+                        role_start.as_mut().ok_or_else(internal)?,
                     )
                     .and_then(|attached| {
                         crate::agents::opencode::monitor::Monitor::start(attached)
                             .map_err(Into::into)
                     })
-                    .map_err(roles::opencode_refused)?;
+                    .map_err(|cause| {
+                        use crate::agents::opencode::server::Refusal;
+                        match plan.recorded["local"]["model"].as_str() {
+                            // Neither says anything of the model.
+                            Some(model)
+                                if !matches!(cause, Refusal::LocalKey | Refusal::Server) =>
+                            {
+                                crate::agents::opencode::local::route(model)
+                            }
+                            _ => roles::opencode_refused(cause),
+                        }
+                    })?;
+                    if plan.recorded.get("local").is_some() {
+                        attached.watch_local();
+                    }
                     opencode = Some(attached);
                 }
                 let mut spawn = |spec: &LaunchSpec| {
@@ -882,20 +913,8 @@ impl Manager {
                         })?;
                     Ok(child)
                 };
-                match &role {
-                    Some(plan) => service.control_roles.spawn(
-                        service,
-                        &generation_directory(service, &row),
-                        (
-                            &plan.generation.binding.role_id,
-                            row.project_id.as_deref().ok_or_else(internal)?,
-                            &row.id,
-                            row.generation,
-                        ),
-                        &mut spec,
-                        sandbox,
-                        launch,
-                    ),
+                match role_start {
+                    Some(start) => start.tab(&spec, sandbox, launch),
                     None => launch(&spec),
                 }
             });
@@ -928,6 +947,12 @@ impl Manager {
                     self.keep(&row.id, row.generation, vec![left.tree]);
                 }
                 let gone = generation.survivors == Survivors::None;
+                if server.is_some() {
+                    // The server ran as the role: what is left of it stays the role's.
+                    service
+                        .control_roles
+                        .end(service, &row.id, row.generation, gone);
+                }
                 let mut store = store.lock().expect("store poisoned");
                 if let Some(mut adapter) = store
                     .claude_generation(&row.id, row.generation)
@@ -1166,9 +1191,18 @@ impl Manager {
                         .control
                         .close(Duration::ZERO)
                         .is_ok_and(|stop| stop.unit.proves_empty());
-                    service
-                        .control_roles
-                        .end(service, &row.id, row.generation, empty);
+                    let server_left = process
+                        .server
+                        .lock()
+                        .expect("OpenCode server poisoned")
+                        .as_mut()
+                        .and_then(Lease::end);
+                    service.control_roles.end(
+                        service,
+                        &row.id,
+                        row.generation,
+                        empty && server_left.is_none(),
+                    );
                     process.control.detach_output();
                     return Err(cause);
                 }
@@ -1508,12 +1542,10 @@ impl Manager {
         } else {
             stop_generation(&process, grace)
         };
-        service.control_roles.end(
-            service,
-            &session.id,
-            process.generation,
-            end.stop.unit.proves_empty(),
-        );
+        // The right goes with the tab. The processes stay the role's until the server too has ended.
+        service
+            .control_roles
+            .revoke(service, &session.id, process.generation);
         let final_seq = {
             let mut streams = session.lock_streams();
             self.pump(service, session, &mut streams);
@@ -1537,6 +1569,12 @@ impl Manager {
             monitor.reconcile_at_exit();
         }
         end_server(&process, &mut end);
+        service.control_roles.end(
+            service,
+            &session.id,
+            process.generation,
+            end.stop.unit.proves_empty(),
+        );
         let mut store = store.lock().expect("store poisoned");
         let mut row = terminal(&store, &session.id)?;
         let mut generation = store
@@ -2216,7 +2254,14 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                 {
                     agent.observe(&service, session.ring.head(), time);
                 }
-                if process.writer.unsettled()
+                let local_failed = process
+                    .opencode
+                    .lock()
+                    .expect("OpenCode monitor poisoned")
+                    .as_ref()
+                    .is_some_and(crate::agents::opencode::monitor::Monitor::failed_locally);
+                if local_failed
+                    || process.writer.unsettled()
                     || exit
                         .as_ref()
                         .is_some_and(|(deadline, _)| time >= *deadline || session.ring.is_closed())

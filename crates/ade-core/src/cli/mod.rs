@@ -12,6 +12,8 @@ mod pick;
 mod repeat;
 mod reviews;
 mod roles;
+#[cfg(test)]
+pub(crate) use roles::run_on;
 mod settings;
 mod sprints;
 mod strictness;

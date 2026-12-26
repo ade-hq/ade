@@ -1,5 +1,5 @@
 use ade_platform::{CanonicalPath, FileId};
-use rusqlite::{Connection, Row, params};
+use rusqlite::{Connection, Row, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -240,7 +240,11 @@ impl Store {
                 windows: Vec::new(),
             })
         });
-        let tx = self.connection.transaction()?;
+        // The history is read before the write, so the write lock is taken here: SQLite does not
+        // wait for it once a transaction has read.
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let id = &row.account.id;
         if let Some(reading) = stored {
             let mut history = limit_history(&tx, id)?;

@@ -23,6 +23,7 @@ use crate::{
         accounts::{
             Account, AccountClient, AccountKind, AccountLimitWindow, AccountOverage, AccountResult,
             AccountSignIn, LimitSource, ProbeHomeArgs, ProbeHomeResult, SignInSource, SignInState,
+            parse_limit_timestamp,
         },
         common::{ErrorCode, Principal},
         usage::UsageNoneWhy,
@@ -37,7 +38,9 @@ const FRESH_MS: i64 = 10 * 60 * 1000;
 pub(super) enum After {
     /// Somebody asked for it.
     Request,
-    /// A registration, or a sign-in tab that ended without a sign-in.
+    /// A registration can restore a reading even when the sign-in is unknown.
+    Registration,
+    /// A sign-in tab closed by the person or ended without a success code.
     Tab,
     /// A sign-in tab whose command ended with success.
     SignIn,
@@ -138,11 +141,11 @@ impl Method {
 impl Service {
     pub(super) fn account_registered(&self, account: Account) {
         if reads_sign_in(account.client) {
-            self.refresh_sign_in(&account.id);
+            self.refresh_when(&account.id, After::Registration, reads_sign_in);
         }
     }
 
-    /// The check after a registration or after the end of a sign-in tab. For Qwen Code it is the
+    /// The check after the person closes a sign-in tab. For Qwen Code it is the
     /// presence check, which may lift the mark of an expired sign-in (accounts.md 1.5).
     pub(crate) fn refresh_sign_in(&self, id: &str) {
         self.refresh_when(id, After::Tab, reads_sign_in);
@@ -163,6 +166,7 @@ impl Service {
     }
 
     fn refresh_when(&self, id: &str, after: After, reads: impl Fn(AccountClient) -> bool) {
+        let at = now();
         let Some(store) = self.store_handle() else {
             return;
         };
@@ -173,10 +177,25 @@ impl Service {
         if !reads(row.account.client) {
             return;
         }
-        if let Err(cause) = self.probe_sign_in(row, None, after)
-            && cause.code != ErrorCode::NotFound
+        if row.account.client == AccountClient::ClaudeCode
+            && matches!(after, After::Tab | After::SignIn)
         {
-            self.trace("account.sign_in_check_failed");
+            self.accounts.proofs.login_ended(&row, at);
+        }
+        match self.probe_sign_in(row, None, after) {
+            Ok(result)
+                if after == After::SignIn
+                    && result.account.client == AccountClient::ClaudeCode
+                    && result.account.sign_in.state == SignInState::SignedIn =>
+            {
+                // The sign-in and the empty reading have been published. Use the ordinary
+                // reader once, with its own folder lock and eligibility checks.
+                let _ = self.read_account_limits(id);
+            }
+            Err(cause) if cause.code != ErrorCode::NotFound => {
+                self.trace("account.sign_in_check_failed")
+            }
+            _ => {}
         }
     }
 
@@ -227,7 +246,7 @@ impl Service {
         // Qwen Code's check is the one after a registration: it may lift an expired mark, which
         // told of the former folder.
         let after = if client == AccountClient::QwenCode {
-            After::Tab
+            After::Registration
         } else {
             After::Request
         };
@@ -284,6 +303,7 @@ impl Service {
         let rebinds =
             snapshot.canonical != registered.canonical || snapshot.file_id != registered.file_id;
         self.require_account_home(&snapshot)?;
+        let started = now();
         // Antigravity's one run gives the sign-in and the windows together (accounts.md 1.5).
         let (sign_in, agy_windows) = if snapshot.account.client == AccountClient::Antigravity {
             let (sign_in, windows) = agy_probe(self, &snapshot, now());
@@ -353,12 +373,23 @@ impl Service {
         } else {
             sign_in
         };
+        // Claude Code gives no identity. A successful login always starts a new reading.
+        // On other tab endings the check's own question can already have saved fresh numbers.
+        let fresh = after == After::Tab
+            && row.account.limits != snapshot.account.limits
+            && row.account.limits.as_ref().is_some_and(|reading| {
+                reading.source == LimitSource::ClaudeUsageControl
+                    && parse_limit_timestamp(&reading.read_at).is_some_and(|given| given >= started)
+            });
         // The home signed out, signed in or changed identity: the stored
         // reading may be another sign-in's, so the gates wait for a new one
         // (accounts.md 4.3, 4.4).
         let changed = row.account.sign_in.state != sign_in.state
             || row.account.sign_in.identity != sign_in.identity
             || row.account.sign_in.method != sign_in.method
+            || row.account.client == AccountClient::ClaudeCode
+                && matches!(after, After::Tab | After::SignIn)
+                && !fresh
             // A plan that is never asked again gets its question after a new sign-in.
             || after == After::SignIn
                 && matches!(
@@ -418,7 +449,12 @@ impl Service {
         let after_tab = after != After::Request;
         let sign_in = match row.account.client {
             AccountClient::ClaudeCode => {
-                return self.check_claude_sign_in(row, show_who, after == After::SignIn);
+                let told = self.check_claude_sign_in(row, show_who, after == After::SignIn)?;
+                return Ok(match after {
+                    After::Request => told.filter(|answer| answer.state != SignInState::Unknown),
+                    After::Registration => told,
+                    After::Tab | After::SignIn => Some(told.unwrap_or_else(|| unknown(at))),
+                });
             }
             AccountClient::Codex => {
                 codex::sign_in(&self.platform, row, self.accounts.vendor_timeout, at)

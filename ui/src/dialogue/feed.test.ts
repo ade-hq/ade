@@ -1,6 +1,6 @@
 import { flush } from "solid-js";
 import { expect, test } from "vitest";
-import { createFeed, type Item } from "./feed";
+import { createFeed, noticeRows, type Item } from "./feed";
 
 const message = (offset: number, text: string, n = 0): Item => ({
   kind: "message",
@@ -168,4 +168,42 @@ test("keys are unique and in file order", () => {
     "0.1",
     "5.0",
   ]);
+});
+
+test("the same notice in a row is one line with its number", () => {
+  const note = (
+    offset: number,
+    notice: "task_update" | "command_ended",
+  ): Item => ({ kind: "notice", offset, n: 0, at: `at-${offset}`, notice });
+  const feed = createFeed();
+  feed.reset([
+    message(0, "run it"),
+    note(10, "task_update"),
+    note(20, "task_update"),
+    note(30, "command_ended"),
+    note(40, "task_update"),
+  ]);
+  flush();
+  /** Each block by its kind, a notice by the number its line stands for. */
+  const lines = () => {
+    const rows = noticeRows(feed.blocks());
+    return feed
+      .blocks()
+      .map((block) =>
+        block.kind === "notice" ? rows.get(block)?.count : block.kind,
+      );
+  };
+  expect(lines()).toEqual(["message", 2, 0, 1, 1]);
+
+  // One more raises the number of the line that stands, with the last one's time.
+  feed.append([note(50, "task_update")]);
+  flush();
+  expect(lines()).toEqual(["message", 2, 0, 1, 2, 0]);
+  const last = feed.blocks()[4]!;
+  expect(noticeRows(feed.blocks()).get(last)?.at).toBe("at-50");
+
+  // Words between two of them end the row.
+  feed.append([message(60, "stop"), note(70, "task_update")]);
+  flush();
+  expect(lines()).toEqual(["message", 2, 0, 1, 2, 0, "message", 1]);
 });

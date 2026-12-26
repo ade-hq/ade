@@ -1238,7 +1238,7 @@ impl Store {
         for record in records {
             let local_engine = local_model
                 .as_ref()
-                .filter(|(_, model)| model == &record.model)
+                .filter(|(engine, model)| engine != "unknown" && model == &record.model)
                 .map(|(engine, _)| engine.as_str());
             if count_response(
                 &tx,

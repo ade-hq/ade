@@ -13,16 +13,30 @@ const teamClient = {
   antigravity: "antigravity",
 } as const;
 
+/** A person's own server's model goes by its own name; the provider before it is ade's. */
+export const plainModel = (model: string | null | undefined) =>
+  model?.replace(/^ade-local\//, "");
+
+/** A role that waits for its first start on such a server has its model there alone. */
+export const roleModel = (
+  role:
+    | {
+        model?: string | null;
+        local?: Common_AdapterRole["local"];
+      }
+    | null
+    | undefined,
+) => role?.local?.model ?? plainModel(role?.model);
+
 export function rosterModel(
-  roleInfo: Pick<Common_AdapterRole, "client" | "model">,
+  roleInfo: Pick<Common_AdapterRole, "client" | "model" | "local">,
 ) {
+  const own = roleModel(roleInfo);
   // The team's table has no OpenCode.
   if (roleInfo.client === "open_code2") {
     const client = strings.accounts.clients.open_code2;
     // ADE-817: it has no default to speak of, so without a model the client stands alone.
-    return roleInfo.model
-      ? strings.team.clientModel(client, roleInfo.model)
-      : client;
+    return own ? strings.team.clientModel(client, own) : client;
   }
   return clientModel({
     client: teamClient[roleInfo.client],

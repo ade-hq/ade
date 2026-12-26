@@ -32,7 +32,7 @@ const labels = {
     running: "1 терминал работает",
     branch: "ветка main",
     line: "main · Нет связи",
-    noPm: "ПМ не назначен",
+    noPm: "В команде нет ПМ",
     nothing: "Ничего не ждёт",
     unknown: "нет данных Нет связи с ядром adehq.",
     singleNothing: "Ждёт вас: ничего",
@@ -51,7 +51,7 @@ const labels = {
     running: "1 terminal running",
     branch: "main",
     line: "main · No connection",
-    noPm: "No PM assigned",
+    noPm: "The team has no PM",
     nothing: "Nothing waiting",
     unknown: "no data No connection to the adehq core.",
     singleNothing: "Waiting for you: nothing",
@@ -802,7 +802,10 @@ for (const [language, width] of [
         const form = panel.getByRole("form", { name: "Добавить роль" });
         const typed = {
           name: form.getByRole("textbox", { name: "Название роли" }),
-          kind: form.getByRole("combobox", { name: "Вводная", exact: true }),
+          kind: form.getByRole("combobox", {
+            name: "Кто это в команде",
+            exact: true,
+          }),
           task: form.getByLabel("Первое задание", { exact: true }),
         };
         await typed.name.fill(name);
@@ -918,7 +921,10 @@ for (const [language, width] of [
         const form = panel.getByRole("form", { name: "Добавить роль" });
         const typed = {
           name: form.getByRole("textbox", { name: "Название роли" }),
-          kind: form.getByRole("combobox", { name: "Вводная", exact: true }),
+          kind: form.getByRole("combobox", {
+            name: "Кто это в команде",
+            exact: true,
+          }),
           task: form.getByLabel("Первое задание", { exact: true }),
         };
         const name = "Проверка выгрузки";

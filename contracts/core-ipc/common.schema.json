@@ -2532,6 +2532,52 @@
       }
     },
     "AdapterAgentMode": { "description": "Project.agent_mode (adapters.md 9). single: one agent and no team.", "enum": ["single", "team"] },
+    "agent_local_models_args": {
+      "type": "object",
+      "required": ["address"],
+      "properties": {
+        "address": { "type": "string", "minLength": 1, "maxLength": 2048 },
+        "key": { "type": "string", "minLength": 1, "maxLength": 2048 },
+        "key_id": { "$ref": "#/$defs/Uuid7" }
+      },
+      "additionalProperties": false
+    },
+    "LocalModel": {
+      "type": "object",
+      "required": ["id", "context", "tools"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "context": { "type": ["integer", "null"], "minimum": 0 },
+        "tools": { "type": ["boolean", "null"] }
+      },
+      "additionalProperties": false
+    },
+    "agent_local_models_result": {
+      "type": "object",
+      "required": ["models", "minimum"],
+      "properties": {
+        "address": { "type": "string", "minLength": 1, "maxLength": 2048 },
+        "models": {
+          "type": ["array", "null"],
+          "items": { "$ref": "#/$defs/LocalModel" }
+        },
+        "key_id": { "$ref": "#/$defs/Uuid7" },
+        "minimum": { "type": "integer", "minimum": 1 }
+      },
+      "additionalProperties": false
+    },
+    "LocalDestination": {
+      "type": "object",
+      "required": ["address", "model"],
+      "properties": {
+        "context": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "address": { "type": "string", "maxLength": 2048 },
+        "model": { "type": "string", "maxLength": 200 },
+        "key_id": { "$ref": "#/$defs/Uuid7" },
+        "id": { "$ref": "#/$defs/Uuid7" }
+      },
+      "additionalProperties": false
+    },
     "AdapterRole": {
       "description": "A named seat in a project that one agent CLI fills at a time (adapters.md 1.1). Its saved account per client is accounts.md's role_accounts (3.4); account.resolve with role_id shows it.",
       "type": "object",
@@ -2553,6 +2599,7 @@
         "removed_at"
       ],
       "properties": {
+        "local": { "$ref": "#/$defs/LocalDestination" },
         "sandbox": { "$ref": "#/$defs/SandboxMode" },
         "profile": { "$ref": "#/$defs/RoleProfile" },
         "control": {"$ref":"#/$defs/ControlRole"},
@@ -2847,6 +2894,7 @@
       "type": "object",
       "required": ["generation", "client", "model", "effort", "account_id", "session_id"],
       "properties": {
+        "local": { "$ref": "#/$defs/LocalDestination" },
         "generation": { "type": "integer", "minimum": 1 },
         "client": { "$ref": "#/$defs/AccountClient" },
         "model": { "oneOf": [{ "$ref": "#/$defs/AdapterModel" }, { "type": "null" }] },
@@ -2860,6 +2908,7 @@
       "type": "object",
       "required": ["generation", "client", "model", "effort", "account_id"],
       "properties": {
+        "local": { "$ref": "#/$defs/LocalDestination" },
         "generation": { "oneOf": [{ "type": "integer", "minimum": 1 }, { "type": "null" }] },
         "client": { "$ref": "#/$defs/AccountClient" },
         "model": { "oneOf": [{ "$ref": "#/$defs/AdapterModel" }, { "type": "null" }] },
@@ -3040,6 +3089,7 @@
       "type": "object",
       "required": ["session"],
       "properties": {
+        "local": { "$ref": "#/$defs/LocalDestination" },
         "client": { "$ref": "#/$defs/AccountClient" },
         "account_id": { "$ref": "#/$defs/Uuid7" },
         "model": { "$ref": "#/$defs/AdapterModel" },
@@ -3228,6 +3278,7 @@
       "type": "object",
       "required": ["project_id", "role"],
       "properties": {
+        "local": { "$ref": "#/$defs/LocalDestination" },
         "sandbox": { "$ref": "#/$defs/SandboxMode" },
         "profile": { "$ref": "#/$defs/RoleProfileInput" },
         "managed": { "type": "boolean" },
@@ -3276,6 +3327,7 @@
       "type": "object",
       "required": ["role_id", "expect_generation", "session"],
       "properties": {
+        "local": { "$ref": "#/$defs/LocalDestination" },
         "sandbox": { "$ref": "#/$defs/SandboxMode" },
         "profile": { "$ref": "#/$defs/RoleProfileInput" },
         "managed": { "type": "boolean" },
@@ -3487,6 +3539,19 @@
             "at": { "$ref": "#/$defs/Timestamp" },
             "text": { "type": "string", "maxLength": 8000 },
             "truncated": { "type": "boolean" }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "ADE-852: the client wrote a text of its own where the person's words stand. notice says which one; the text itself does not travel.",
+          "type": "object",
+          "required": ["kind", "offset", "n", "notice"],
+          "properties": {
+            "kind": { "const": "notice" },
+            "offset": { "$ref": "#/$defs/Seq" },
+            "n": { "$ref": "#/$defs/U32" },
+            "at": { "$ref": "#/$defs/Timestamp" },
+            "notice": { "enum": ["command_ended", "task_ended", "task_update", "command_answer", "interrupted"] }
           },
           "additionalProperties": false
         }
@@ -3886,11 +3951,22 @@
         "reached": { "type": "boolean" }
       }
     },
+    "LocalServerSupport": {
+      "type": "object",
+      "required": ["platform", "qualified", "versions"],
+      "properties": {
+        "platform": { "enum": ["linux", "macos", "windows"] },
+        "qualified": { "type": "boolean" },
+        "versions": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
     "AccountClientInfo": {
       "description": "A client as detection found it (accounts.md 2.1). install is present only when the client is not installed: what installing it would do on this OS (2.7).",
       "type": "object",
       "required": ["client", "installed", "program", "version", "home_variable", "default_home", "multi_account", "checked_at"],
       "properties": {
+        "local_server": { "$ref": "#/$defs/LocalServerSupport" },
         "client": { "$ref": "#/$defs/AccountClient" },
         "installed": { "type": "boolean" },
         "program": { "oneOf": [{ "$ref": "#/$defs/DisplayPath" }, { "type": "null" }] },
@@ -5151,6 +5227,7 @@
       "type": "object",
       "required": ["key", "title", "client", "start"],
       "properties": {
+        "local": { "$ref": "#/$defs/LocalDestination" },
         "key": { "$ref": "#/$defs/Slug" },
         "title": { "type": "string", "minLength": 1, "maxLength": 80 },
         "client": { "$ref": "#/$defs/AccountClient" },
@@ -5170,6 +5247,7 @@
       "type": "object",
       "required": ["key", "title", "client", "start"],
       "properties": {
+        "local": { "$ref": "#/$defs/LocalDestination" },
         "key": { "$ref": "#/$defs/ProjectCreateKey" },
         "title": { "type": "string", "minLength": 1, "maxLength": 80 },
         "client": { "$ref": "#/$defs/AccountClient" },
@@ -5256,6 +5334,7 @@
       "type": "object",
       "required": ["key", "title", "client", "account_id", "start"],
       "properties": {
+        "local": { "$ref": "#/$defs/LocalDestination" },
         "key": { "$ref": "#/$defs/ProjectCreateKey" },
         "title": { "type": "string", "minLength": 0, "maxLength": 80 },
         "client": { "$ref": "#/$defs/AccountClient" },
@@ -5643,10 +5722,10 @@
     "ControlOverage": {"enum":["possible","unknown"]},
     "ControlConsent": {"type":"object","required":["account_id","overage","consented_at","in_force"],"properties":{"account_id":{"$ref":"#/$defs/Uuid7"},"overage":{"$ref":"#/$defs/ControlOverage"},"consented_at":{"$ref":"#/$defs/Timestamp"},"in_force":{"type":"boolean"}},"additionalProperties":false},
     "ControlSession": {"type":"object","required":["name","project_id","set","created_at","expires_at"],"properties":{"name":{"$ref":"#/$defs/Slug"},"project_id":{"$ref":"#/$defs/Uuid7"},"set":{"$ref":"#/$defs/ControlSessionSet"},"created_at":{"$ref":"#/$defs/Timestamp"},"expires_at":{"$ref":"#/$defs/Timestamp"}},"additionalProperties":false},
-    "ControlApprovalReason": {"enum":["api_account","overage_account","unmeasured_limit","standing_role","external_worktree","ignored_files","cli_write","cli_session","strictness"]},
+    "ControlApprovalReason": {"enum":["api_account","overage_account","unmeasured_limit","standing_role","external_worktree","ignored_files","cli_write","cli_session","strictness","local_server"]},
     "ControlRequester": {"oneOf":[{"type":"object","required":["kind","role_id","key","title"],"properties":{"kind":{"const":"role"},"role_id":{"$ref":"#/$defs/Uuid7"},"key":{"$ref":"#/$defs/Slug"},"title":{"type":"string"}},"additionalProperties":false},{"type":"object","required":["kind"],"properties":{"kind":{"const":"cli"},"session":{"$ref":"#/$defs/Slug"}},"additionalProperties":false}]},
     "ControlReceiptRequester": {"oneOf":[{"type":"object","required":["kind","role_id"],"properties":{"kind":{"const":"role"},"role_id":{"$ref":"#/$defs/Uuid7"}},"additionalProperties":false},{"type":"object","required":["kind","name","project_id"],"properties":{"kind":{"const":"session"},"name":{"$ref":"#/$defs/Slug"},"project_id":{"$ref":"#/$defs/Uuid7"}},"additionalProperties":false},{"type":"object","required":["kind"],"properties":{"kind":{"const":"outside"}},"additionalProperties":false}]},
-    "ControlTerms": {"type":"object","required":[],"properties":{"sandbox":{"$ref":"#/$defs/SandboxMode"},"sandbox_by":{"$ref":"#/$defs/SandboxAuthority"},"set":{"$ref":"#/$defs/ControlSet"},"client":{"$ref":"#/$defs/AccountClient"},"managed":{"description":"The role opens in Write in Dialogue; absent for a terminal.","type":"boolean"},"account_id":{"$ref":"#/$defs/Uuid7"},"account_kind":{"$ref":"#/$defs/AccountKind"},"overage":{"$ref":"#/$defs/AccountOverage"},"model":{"oneOf":[{"type":"string"},{"type":"null"}]},"effort":{"oneOf":[{"type":"string"},{"type":"null"}]},"worktree_id":{"$ref":"#/$defs/Uuid7"},"ignored_digest":{"type":"string","pattern":"^[0-9a-f]{64}$"},"session_name":{"$ref":"#/$defs/Slug"},"strictness":{"$ref":"#/$defs/ControlStrictness"}},"additionalProperties":false},
+    "ControlTerms": {"type":"object","required":[],"properties":{"local":{"$ref":"#/$defs/LocalDestination"},"sandbox":{"$ref":"#/$defs/SandboxMode"},"sandbox_by":{"$ref":"#/$defs/SandboxAuthority"},"set":{"$ref":"#/$defs/ControlSet"},"client":{"$ref":"#/$defs/AccountClient"},"managed":{"description":"The role opens in Write in Dialogue; absent for a terminal.","type":"boolean"},"account_id":{"$ref":"#/$defs/Uuid7"},"account_kind":{"$ref":"#/$defs/AccountKind"},"overage":{"$ref":"#/$defs/AccountOverage"},"model":{"oneOf":[{"type":"string"},{"type":"null"}]},"effort":{"oneOf":[{"type":"string"},{"type":"null"}]},"worktree_id":{"$ref":"#/$defs/Uuid7"},"ignored_digest":{"type":"string","pattern":"^[0-9a-f]{64}$"},"session_name":{"$ref":"#/$defs/Slug"},"strictness":{"$ref":"#/$defs/ControlStrictness"}},"additionalProperties":false},
     "ControlStrictness": {"description":"The step a PM proposes for a branch (strictness.md 4).","type":"object","required":["branch","from","before","step","after"],"properties":{"branch":{"$ref":"#/$defs/BranchName"},"from":{"description":"The branch's own step now. null: it goes by the project's.","oneOf":[{"$ref":"#/$defs/StrictnessStep"},{"type":"null"}]},"before":{"description":"What counts there now: from, else the project's. null: no step.","oneOf":[{"$ref":"#/$defs/StrictnessStep"},{"type":"null"}]},"step":{"description":"null: the branch goes by the project's step again.","oneOf":[{"$ref":"#/$defs/StrictnessStep"},{"type":"null"}]},"after":{"description":"What counts there after a yes: step, else the project's. null: no step.","oneOf":[{"$ref":"#/$defs/StrictnessStep"},{"type":"null"}]}},"additionalProperties":false},
     "ControlIgnored": {"type":"object","required":["count","groups","truncated"],"properties":{"count":{"type":"integer","minimum":0,"maximum":9007199254740991},"groups":{"type":"array","items":{"type":"object","required":["path","files"],"properties":{"path":{"type":"string"},"files":{"type":"integer","minimum":0,"maximum":9007199254740991}},"additionalProperties":false},"maxItems":100},"truncated":{"type":"boolean"}},"additionalProperties":false},
     "ControlApprovalSubject": {"type":"object","required":["terms"],"properties":{"terms":{"$ref":"#/$defs/ControlTerms"},"role_key":{"$ref":"#/$defs/Slug"},"role_title":{"type":"string"},"account_label":{"type":"string"},"worktree_path":{"$ref":"#/$defs/DisplayPath"},"branch":{"type":"string"},"ignored":{"$ref":"#/$defs/ControlIgnored"},"session_expires_at":{"$ref":"#/$defs/Timestamp"},"replaces":{"type":"object","required":["created_at","open_tasks"],"properties":{"created_at":{"$ref":"#/$defs/Timestamp"},"open_tasks":{"type":"integer","minimum":0,"maximum":9007199254740991}},"additionalProperties":false},"same_maker":{"$ref":"#/$defs/ControlSameMaker"},"text":{"type":"string","maxLength":2000},"text_truncated":{"type":"boolean"}},"additionalProperties":false},

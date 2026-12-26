@@ -2,7 +2,7 @@
 //! `Stop` is answered without one, and the mark of a role that stands without one.
 use super::*;
 use crate::{
-    agents::{open_wait::REQUEST, stop_context_args, turn_end::OwnWork},
+    agents::{ReportOutcome, open_wait::REQUEST, stop_context_args, turn_end::OwnWork},
     ipc::object,
     store::tasks::NewMail,
     wire::{
@@ -595,4 +595,65 @@ async fn a_hand_in_wakes_a_lead_with_a_draft_and_its_wait_opens_again_or_it_is_d
         assert_eq!(lead.typed(), "And the ".len());
     }
     assert_eq!(told(&core, TURN_ENDED), ended);
+}
+
+/// A connection of another program in the middle of a write to the store.
+fn other_writer(core: &Core) -> Connection {
+    let state = core.service().platform.paths.dirs().state.clone();
+    hold_store(&state.join("ade.sqlite3"), WRITING)
+}
+
+/// Event: another program holds the store for a moment, and the client's turn ends then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_report_is_kept_when_another_writer_lets_go_at_once() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let (mut owner, team) = team(&core).await;
+    let mut lead = Agent::start(&core, &mut owner, &team, "lead").await;
+    lead.begins(&core, "Fix the build").await;
+
+    let held = other_writer(&core);
+    let report = lead.report("Stop", json!({}));
+    let service = core.service();
+    let shared = service.store_handle().unwrap();
+    // Each look lets the store go at once: a case that fails while it holds the lock poisons it,
+    // and the core's own threads then end the whole test program.
+    let wait = shared.lock().unwrap().busy_timeout_ms();
+    assert_eq!(wait, 250);
+    // The other writer goes when the report has met it, however slow the machine is.
+    let asked = shared.lock().unwrap().let_go_when_asked(held);
+    let outcome = service.pty.adapter_report(&service, &report, None);
+
+    assert!(
+        asked.try_recv().is_ok(),
+        "SQLite did not ask the core to wait"
+    );
+    assert!(matches!(outcome, ReportOutcome::Accepted));
+    assert_eq!(lead.state(&core), AdapterState::WaitingInput);
+}
+
+/// Event: another program holds the store for longer than the core waits for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_report_waits_no_longer_than_the_bound_for_a_held_store() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let (mut owner, team) = team(&core).await;
+    let mut lead = Agent::start(&core, &mut owner, &team, "lead").await;
+    lead.begins(&core, "Fix the build").await;
+    let before = lead.state(&core);
+
+    let held = other_writer(&core);
+    let report = lead.report("Stop", json!({}));
+    let service = core.service();
+    let started = std::time::Instant::now();
+    let outcome = service.pty.adapter_report(&service, &report, None);
+    let waited = started.elapsed();
+    // Held until the core has answered.
+    drop(held);
+
+    assert!(matches!(outcome, ReportOutcome::StoreUnavailable));
+    assert_eq!(lead.state(&core), before);
+    // The core waits 250 ms, a little less by a coarse clock. SQLite's own default is 5 s.
+    assert!(
+        waited >= Duration::from_millis(200) && waited < Duration::from_secs(3),
+        "{waited:?}"
+    );
 }

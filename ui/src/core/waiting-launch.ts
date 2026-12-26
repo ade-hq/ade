@@ -116,11 +116,12 @@ export function awaitsSignIn(
 
 /**
  * ADE-817: OpenCode 2 has no model list before an account, so its role can wait without a model,
- * and a launch is refused where OpenCode's settings name none either (adapters.md 6.8).
+ * and a launch is refused where OpenCode's settings name none either (adapters.md 6.8). A role on
+ * a person's own server has its model with the server.
  */
 export const lacksModel = (
-  role: Pick<Common_AdapterRole, "client" | "model">,
-) => role.client === "open_code2" && !role.model;
+  role: Pick<Common_AdapterRole, "client" | "model" | "local">,
+) => role.client === "open_code2" && !role.model && !role.local;
 
 /**
  * ADE-817: whether a start asks the person for a model. OpenCode starts only on one somebody
@@ -162,7 +163,15 @@ export function startWaitingRole(
       role: { key: role.key, title: role.title },
       client: role.client,
       cwd: { kind: "project" },
-      ...namedArgs(role),
+      ...(role.local
+        ? {
+            local: {
+              address: role.local.address,
+              model: role.local.model,
+              key_id: role.local.key_id,
+            },
+          }
+        : namedArgs(role)),
       ...shown,
     },
     undefined,
@@ -190,7 +199,7 @@ export function createWaitingLaunch(
   const launch = createLaunchPreview({
     actions: controls.accounts,
     args: () =>
-      planMode() === "managed"
+      !role().local && planMode() === "managed"
         ? {
             project_id: controls.projectId(),
             role_id: role().id,
@@ -206,7 +215,7 @@ export function createWaitingLaunch(
       asked(),
     ],
   });
-  const mode = hold(planMode);
+  const mode = hold(() => (role().local ? ("none" as const) : planMode()));
   const loading = hold(launch.loading);
   const preview = hold(launch.preview);
   /** The core has not named the account yet, so a press starts nothing. */
@@ -256,6 +265,7 @@ export function createWaitingLaunch(
     },
     /** The account cell of the row. */
     line: hold(() => {
+      if (role().local) return strings.terminal.single.local.source;
       if (naming()) return strings.accounts.plan.checking;
       const line = launchLine(
         preview(),
@@ -336,7 +346,9 @@ export function createListLaunch(
   /** Whether the row is to ask by itself; `undefined` leaves it as it is. */
   const wanted = () => {
     const accounts = controls.accounts();
-    if (always || !accounts || launch.naming()) return undefined;
+    // A role on a person's own server starts without an account.
+    if (always || role().local || !accounts || launch.naming())
+      return undefined;
     const list = accounts.list();
     const waits = (account: Common_Account) => awaitsSignIn(core, account);
     const own = list.filter((account) => account.client === role().client);

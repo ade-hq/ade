@@ -100,6 +100,14 @@ const {
   capitalized,
 } = createFormatters(locale, "только что");
 
+const tokenCount = (count: number) =>
+  counted(count, {
+    one: "токен",
+    few: "токена",
+    many: "токенов",
+    other: "токена",
+  });
+
 /** «в 14:00» today, «12 дек., 14:00» on another day. */
 const at = (iso: string) => (isToday(iso) ? `в ${moment(iso)}` : moment(iso));
 /** The same of a `moment` that is ready. */
@@ -1493,6 +1501,8 @@ export const ru: typeof en = {
       title: (client: string) => `Файлы для ${client}`,
       goesTo: (vendor: string) =>
         `Уйдёт в ${vendor} вместе с первым сообщением нового агента`,
+      goesToServer: (address: string, model: string) =>
+        `Уйдёт на ваш сервер ${address}, модель ${model}, вместе с первым сообщением нового агента`,
       start: (client: string) => `Запустить ${client}`,
       cancel: "Отменить передачу",
       rebuild: "Собрать заново",
@@ -1744,6 +1754,7 @@ export const ru: typeof en = {
       leaseHeld: `Сессия занята. ${appName} ещё не убедился, что прежний процесс агента завершён.`,
       removeConfirm:
         "Удалить роль и закрыть её вкладку? История сессий сохранится у клиента.",
+      lastPm: "Команда останется без ПМ.",
       confirmRunning: "Прервать работу агента?",
       restartedMeanwhile:
         "Пока вопрос был открыт, агента перезапустили. Ничего не отправлено.",
@@ -1934,6 +1945,55 @@ export const ru: typeof en = {
       account: "Аккаунт",
       model: "Модель",
       modelDefault: "Модель по умолчанию",
+      local: {
+        source: "Ваш сервер моделей",
+        key: "Ключ сервера (необязательно)",
+        check: "Проверить сервер",
+        checking: "Проверяем сервер…",
+        noList: "Сервер не передал список моделей. Введите название модели.",
+        empty:
+          "Запустите модель, которая умеет работать с файлами и командами, затем подключите её сервер.",
+        server:
+          "Сервер моделей не ответил. Проверьте, запущен ли он и верный ли адрес.",
+        stopped:
+          "Сервер моделей не ответил. Проверьте его, затем продолжите работу агента.",
+        retrying: "Сервер моделей не ответил. Агент пробует снова.",
+        load: (model: string) =>
+          `Не удалось загрузить ${model}. Попробуйте модель поменьше или сильнее сжатую.`,
+        turn: "Связь прервалась во время ответа. Перед повтором проверьте последний ответ.",
+        keyError: "Проверьте ключ сервера или разблокируйте хранилище ключей.",
+        missing: (model: string) =>
+          `В списке сервера нет ${model}. Выберите модель из списка.`,
+        tools: (model: string) =>
+          `Модель ${model} не умеет работать с файлами и командами.`,
+        unknownTools: (model: string) =>
+          `Сервер не сообщил, умеет ли ${model} работать с файлами и командами.`,
+        unknownContext:
+          "Сервер не сообщил размер контекста. Агенту лучше от 32\u00a0000 токенов.",
+        context: (tokens: number) =>
+          `Сервер сообщает размер контекста: ${tokenCount(tokens)}.`,
+        small: (model: string, tokens: number) =>
+          `Контекст ${model}: ${tokenCount(tokens)}. Агент будет быстро забывать начало работы, лучше от 32\u00a0000.`,
+        tooSmall: (model: string, tokens: number, min: number) =>
+          `Контекст ${model}: ${tokenCount(tokens)}. Для запуска агенту нужно около ${tokenCount(Math.ceil(min / 100) * 100)}. Увеличьте контекст в настройках сервера.`,
+        insecure:
+          "Ключ сервера может увидеть тот, у кого есть доступ к трафику вашей сети. Используйте HTTPS, если сервер его поддерживает.",
+        address: "Адрес сервера",
+        example: "Например, http://192.168.1.20:11434/v1",
+        answered: (count: number) =>
+          `Сервер ответил. Моделей: ${numbers.format(count)}.`,
+        terms:
+          "Сервер сам определяет, где выполняются запросы и взимается ли за них плата.",
+        platform: (platform: string) =>
+          `adehq пока не запускает OpenCode на ${platform}.`,
+        client: (version: string) =>
+          `Нужен OpenCode ${version}. Установите его и попробуйте снова.`,
+        selection: "Проверьте адрес сервера и выберите модель.",
+        recheck: (check: string) =>
+          `Сервер нужно проверить снова: нажмите «${check}» у его адреса.`,
+        route: (model: string) =>
+          `OpenCode не принял модель ${model}. Агент не запущен.`,
+      },
       /** ADE-620: nobody picked the client, so the project's plan gives it. */
       clientByPlan: "По плану",
       clientFromPlan:
@@ -1949,6 +2009,7 @@ export const ru: typeof en = {
       noAccount:
         "Нет аккаунта Claude Code. Добавьте его в «Настройках», в разделе «Аккаунты агентов».",
       start: "Запустить Claude Code",
+      startClient: (client: string) => `Запустить ${client}`,
       /** ADE-73: the agent before its start, one row; «Запустить» opens the form. */
       open: "Запустить агента",
       idle: "Не запущен",
@@ -2223,6 +2284,25 @@ export const ru: typeof en = {
       callFailed: "Вызов завершился ошибкой",
       noResult: "Ответа пока нет",
       compacted: "Контекст сжат",
+      /** One line for a row of the same notice (adapters.md 13.5). */
+      notices: {
+        command_ended: (count: number) =>
+          count > 1
+            ? `Фоновые команды закончились: ${count}`
+            : "Фоновая команда закончилась",
+        task_ended: (count: number) =>
+          count > 1
+            ? `Фоновые задачи закончились: ${count}`
+            : "Фоновая задача закончилась",
+        task_update: (count: number) =>
+          count > 1
+            ? `Сообщения от фоновых задач: ${count}`
+            : "Пришло сообщение от фоновой задачи",
+        command_answer: (count: number) =>
+          count > 1 ? `Ответы на команды: ${count}` : "Ответ на команду",
+        interrupted: (count: number) =>
+          count > 1 ? `Прерванные ходы: ${count}` : "Ход прерван",
+      },
       result: "Результат",
       error: "Ошибка",
       truncated: "Текст обрезан.",
@@ -3737,11 +3817,14 @@ export const ru: typeof en = {
         startShort: "Запустить",
         remove: (title: string) => `Убрать роль «${title}»`,
         removeShort: "Убрать",
+        loading: "Читаем роли проекта…",
         failed: "Роли не загрузились.",
       },
       noTask: "нет задачи",
       moreTasks: (count: number) => `и ещё ${numbers.format(count)}`,
       add: "Добавить роль",
+      missingPm: "В команде нет ПМ",
+      addPm: "Добавить ПМ",
       manage: (name: string) => `Управление ролью «${name}»`,
       pausedAt: (time: string) => `на паузе с ${time}`,
       pauseHint:
@@ -3965,6 +4048,7 @@ export const ru: typeof en = {
     /** The one form for a standing role: the «Агенты» tab and the wizard. */
     roleForm: {
       title: "Добавить роль",
+      who: "Кто это в команде",
       intro:
         "Постоянная роль работает всё время и ведёт свою область. Воркеров для задач по-прежнему запускает лид: их сюда добавлять не нужно.",
       area: "Область",
@@ -7493,6 +7577,7 @@ export const ru: typeof en = {
         external_worktree: "папка вне раскладки adehq",
         ignored_files: "в папке есть игнорируемые файлы",
         cli_write: "запрос из командной строки без сессии",
+        local_server: "ваш сервер моделей",
         cli_session: "доступ из командной строки на неделю",
         strictness: "меняет, как строго работают агенты",
       } satisfies Record<Common_ControlApprovalReason, string>,
@@ -7505,6 +7590,7 @@ export const ru: typeof en = {
         external_worktree: "папка вне adehq",
         ignored_files: "игнорируемые файлы",
         cli_write: "без сессии",
+        local_server: "ваш сервер моделей",
         cli_session: "сессия на неделю",
         strictness: "строгость",
       } satisfies Record<Common_ControlApprovalReason, string>,

@@ -262,6 +262,101 @@ async fn a_lead_starts_a_worker_in_dialogue_and_cannot_change_the_mode_later() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agents_server_request_needs_approval_before_discovery() {
+    if crate::agents::opencode::local::available().is_err() {
+        return;
+    }
+    let Some(core) = dialogue_core().await else {
+        return;
+    };
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (_, process) = core
+        .launch(&mut owner, &pair.project, &pair.first.id, "pm", "pm")
+        .await;
+    let (mut pm, _) = core.capability(&process).await;
+    let local = json!({"address": "http://127.0.0.1:1/v1", "model": "work"});
+    let args = json!({
+        "project_id": pair.project, "client": "open_code2", "local": local,
+        "role": {"key": "worker", "title": "Worker"}, "cwd": {"kind": "project"},
+        "control": {"set": "worker"}
+    });
+    let pending = pm.mutation("agent.start", args, Uuid::now_v7()).await;
+    assert_eq!(pending["error"]["code"], "approval_required", "{pending}");
+    let id = &pending["error"]["details"]["approval_id"];
+    let listed = owner.req("control.approval.list", json!({})).await;
+    let card = ok(&listed)["approvals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|card| card["id"] == *id)
+        .unwrap();
+    assert_eq!(card["subject"]["terms"]["local"], local);
+    assert!(card["subject"]["terms"]["account_id"].is_null());
+    assert!(
+        card["reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("local_server"))
+    );
+}
+
+/// Event: a PM asks to restart a worker that runs on the person's server. Nothing reads the key or
+/// asks the server before the person answers, and a server that is down does not take the question
+/// away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agents_relaunch_on_a_server_needs_approval_before_the_key_and_the_server() {
+    if crate::agents::opencode::local::available().is_err() {
+        return;
+    }
+    let Some(core) = dialogue_core().await else {
+        return;
+    };
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (_, process) = core
+        .launch(&mut owner, &pair.project, &pair.first.id, "pm", "pm")
+        .await;
+    let (mut pm, _) = core.capability(&process).await;
+    let (worker, _) = core
+        .launch(
+            &mut owner,
+            &pair.project,
+            &pair.second.id,
+            "worker",
+            "worker",
+        )
+        .await;
+    ok(&owner
+        .mutation("agent.stop", stop(&worker), Uuid::now_v7())
+        .await);
+    // A start of the role would find its client here, and go on to the key and the server.
+    let _opencode = super::unknown_cost::fake_opencode(&core);
+    let server = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    server.set_nonblocking(true).unwrap();
+    let address = format!("http://{}/v1", server.local_addr().unwrap());
+    // No store holds this key, so reading it would refuse the request.
+    let local = json!({"address":address, "model":"work", "key_id":Uuid::now_v7()});
+    kept_on_server(&core, &worker, &local);
+    let args = json!({"role_id":worker["role"]["id"],
+        "expect_generation":worker["terminal"]["generation"], "session":"new"});
+
+    let pending = pm
+        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(pending["error"]["code"], "approval_required", "{pending}");
+    let asked = server.accept().map(|_| ());
+    assert_eq!(
+        asked.unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "the server was asked"
+    );
+    drop(server);
+    let pending = pm.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    assert_eq!(pending["error"]["code"], "approval_required", "{pending}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_approval_names_dialogue_and_the_approved_role_opens_in_it() {
     let Some(core) = dialogue_core().await else {
         return;
