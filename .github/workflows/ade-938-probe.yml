@@ -1,0 +1,56 @@
+name: ADE-938 final Overview fit, offline accounts and PM frames
+
+on:
+  push:
+    branches:
+      - "DXVSI/probe-ade-938-*"
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 38
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: List new browser cases on the product tree
+        run: node scripts/check-browser-cases.mjs bbc552b4f69b7b1eeb821f4db5ce0d6794855822 HEAD^
+      - name: Check old WebKit fit and run the related nightly cases
+        run: |
+          status=0
+          sed '/grepInvert:.*@chromium/d' ui/playwright.config.ts > ui/playwright.probe.config.ts
+          ADE_PLAYWRIGHT_CONFIG=ui/playwright.probe.config.ts bun run e2e:browser --project=webkit --retries=0 --reporter=list --grep='fits when collapsed and grows when expanded|CI keeps its own height|ADE-938 offline default|ADE-938 legacy accounts without preferences' ui/e2e/shell.spec.ts ui/e2e/usage.spec.ts || status=$?
+          if [ -d artifacts/browser ]; then mv artifacts/browser artifacts/webkit-fit; fi
+          exit "$status"
+      - name: Check the compact card and capture bilingual frames
+        if: always()
+        run: >-
+          bun run e2e:browser --project=chromium --retries=0 --reporter=list
+          --grep='ADE-938 frames|ADE-938 review (order|offline|default)|ADE-938 a compact idle group|shows the PM.s week and both development windows|fits when collapsed and grows when expanded|CI keeps its own height|ADE-938 offline default|ADE-938 legacy accounts without preferences'
+          ui/e2e/usage.spec.ts ui/e2e/approvals.spec.ts ui/e2e/shell.spec.ts
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-938-browser
+          path: |
+            artifacts/browser/**/*ade-938-*.png
+            artifacts/browser/**/*overview-limits.png
+            artifacts/browser/**/*shell-*.png
+            artifacts/webkit-fit/**/*.png
+          if-no-files-found: ignore
+          retention-days: 7
