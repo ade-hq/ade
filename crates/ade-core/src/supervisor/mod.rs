@@ -208,8 +208,6 @@ pub(crate) struct Service {
     pub(crate) recovery: duty::Duty,
     /// The automatic pass over the folders of finished tasks (core-ipc 4.4.9).
     cleanup: Arc<cleanup::Cleanup>,
-    /// Held by the one look at the main folders that runs now (ADE-851).
-    folder_look: Mutex<()>,
     environment_reload: Mutex<()>,
     state: Mutex<CoreData>,
     /// Wakes the opener that waits for a held store when the core stops.
@@ -378,7 +376,6 @@ impl Service {
             unit_kind,
             recovery: duty::Duty::default(),
             cleanup: Arc::default(),
-            folder_look: Mutex::default(),
             environment_reload: Mutex::new(()),
             state: Mutex::new(state),
             state_changed: Condvar::new(),
@@ -554,10 +551,6 @@ impl Service {
 
     /// ADE-851: a branch switched outside ADE reaches the screens without a `worktree.list`.
     fn follow_main_folders(&self) {
-        // A look that still runs is not joined by a second one.
-        let Ok(_one) = self.folder_look.try_lock() else {
-            return;
-        };
         let stopping = self.pty.check_stopping().is_err();
         let Some(store) = self.store_handle().filter(|_| !stopping) else {
             return;
@@ -1249,6 +1242,32 @@ async fn accept_local(
     }
 }
 
+/// A timer of `supervise` that works on a blocking thread. No pass starts while the last one still
+/// runs: where another program holds the database, passes would queue up for the core's store
+/// lock, each to wait for that program in its turn, and a person's request behind them. What a
+/// pass that did not start would have done is still owed to the next one.
+#[derive(Default)]
+struct Timer(Arc<tokio::sync::Mutex<()>>);
+
+impl Timer {
+    fn pass(
+        &self,
+        clients: &mut JoinSet<()>,
+        service: &Arc<Service>,
+        work: impl FnOnce(&Arc<Service>) + Send + 'static,
+    ) {
+        // This lock is let go on every way out of the pass, and a panic does not poison it.
+        let Ok(running) = self.0.clone().try_lock_owned() else {
+            return;
+        };
+        let service = service.clone();
+        clients.spawn_blocking(move || {
+            let _running = running;
+            work(&service);
+        });
+    }
+}
+
 async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), StartError> {
     let machine = tokio::spawn(machine::sample(Arc::downgrade(&service)));
     let dispatch_queue = tokio::spawn(crate::pty::watch_dispatch_queue(Arc::downgrade(&service)));
@@ -1290,6 +1309,8 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
         recovery_period,
     );
     recovery_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let [records, lan, folders, projections] = std::array::from_fn(|_| Timer::default());
+    let [mail, limits, blocks, duties] = std::array::from_fn(|_| Timer::default());
     let accept_pause = ACCEPT_PAUSE;
     #[cfg(test)]
     let accept_pause = service.accept_pause.get().copied().unwrap_or(accept_pause);
@@ -1342,8 +1363,7 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
                 match stream {}
             }
             _ = retention.tick() => {
-                let service = service.clone();
-                clients.spawn_blocking(move || service.prune_expired_records());
+                records.pass(&mut clients, &service, |service| service.prune_expired_records());
             }
             _ = daily_tick.tick(), if ready_backup.is_some() && daily_backup.is_empty() => {
                 let at = Utc::now();
@@ -1370,29 +1390,23 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
                 }
             }
             _ = lan_refresh.tick() => {
-                let service = service.clone();
-                clients.spawn_blocking(move || service.lan.refresh(&service));
+                lan.pass(&mut clients, &service, |service| service.lan.refresh(service));
             }
             _ = projection_tick.tick() => {
-                let following = service.clone();
-                clients.spawn_blocking(move || following.follow_main_folders());
-                let service = service.clone();
-                clients.spawn_blocking(move || service.projection_tick());
+                folders.pass(&mut clients, &service, |service| service.follow_main_folders());
+                projections.pass(&mut clients, &service, |service| service.projection_tick());
             }
             _ = mail_tick.tick() => {
-                let service = service.clone();
-                clients.spawn_blocking(move || service.mail_tick());
+                mail.pass(&mut clients, &service, Service::mail_tick);
             }
             _ = recovery_tick.tick(), if initialized => {
-                // On a thread of its own: a vendor's reader can take seconds.
-                let standing = service.clone();
-                clients.spawn_blocking(move || standing.pty.look_at_limits(&standing));
-                let service = service.clone();
-                clients.spawn_blocking(move || {
-                    crate::pty::lifecycle::managed_plan::follow_holds(&service);
-                    crate::pty::lifecycle::managed_plan::follow_ends(&service);
-                    duty::tick(&service);
+                // Each on a thread of its own: a vendor's reader can take seconds.
+                limits.pass(&mut clients, &service, |service| service.pty.look_at_limits(service));
+                blocks.pass(&mut clients, &service, |service| {
+                    crate::pty::lifecycle::managed_plan::follow_holds(service);
+                    crate::pty::lifecycle::managed_plan::follow_ends(service);
                 });
+                duties.pass(&mut clients, &service, duty::tick);
             }
             _ = clients.join_next(), if !clients.is_empty() => {}
         }

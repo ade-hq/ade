@@ -886,6 +886,82 @@ async fn a_try_that_runs_into_its_limit_gets_no_other_try_by_the_old_time() {
     }
 }
 
+/// The restarted client's turn is refused at a window that resets then, and its session reports
+/// that window of the account.
+async fn meets_its_limit(
+    core: &Core,
+    peer: &mut Client,
+    terminal: &Value,
+    launch: &Launch,
+    account: &Account,
+) {
+    let failure = json!({"hook_event_name": "StopFailure", "error": "rate_limit",
+        "session_id": launch.session});
+    hook(peer, terminal, "StopFailure", failure).await;
+    wait("the rate-limit failure", || {
+        (adapter(core, terminal)?["binding"]["state"] == "at_limit").then_some(())
+    })
+    .await;
+    let next = far_reset() / 1000;
+    let window = json!({"used_percentage": 100, "resets_at": next});
+    let payload = json!({"session_id": launch.session, "prompt_id": "after-the-try",
+        "rate_limits": {"five_hour": window}});
+    let line = json!({"t": "ntf", "op": "adapter.report", "args": {
+        "terminal_id": terminal["id"], "generation": terminal["generation"],
+        "source": "claude_statusline", "event": null, "payload": payload,
+        "truncated": false, "payload_bytes": payload.to_string().len(),
+    }});
+    peer.send(&line).await;
+    wait("the reset on the account", || {
+        let sql = "SELECT json_extract(reading, '$.windows[0].resets_at')
+                   FROM account_readings WHERE account_id = ?1";
+        let row = core
+            .db()
+            .query_row(sql, [&account.id], |row| row.get::<_, Option<String>>(0));
+        (row.ok().flatten()? == timestamp(next * 1_000)).then_some(())
+    })
+    .await;
+}
+
+/// Event: the client of the one try meets its limit again with a new time, and the other account,
+/// which nobody can ask either, is read with room. The agent goes there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_try_that_runs_into_its_limit_goes_on_on_the_account_with_room() {
+    for &settings in ways() {
+        let (core, pair, worker, reset) =
+            stopped_with_nowhere_to_go_in(watching_long(), settings).await;
+        of_an_organisation(&pair.second, settings);
+        past_reset(&core, reset, || {}).await;
+        let tried = last_launch(&core);
+        assert_resume(&tried, &pair.first, &worker.launch);
+        let terminal = json!({"id": worker.terminal["id"], "generation": 2});
+        let mut peer = verified_claude(&core, &terminal, &tried, true).await;
+        meets_its_limit(&core, &mut peer, &terminal, &tried, &pair.first).await;
+        under_lock(&core, || {
+            pair.second.reading(&core, 20, now() + 300 * MINUTE);
+        });
+        report_idle(&mut peer, &terminal, &tried).await;
+        assert_resume(&last_launch(&core), &pair.second, &worker.launch);
+    }
+}
+
+/// Event: the account is read as full until later before the announced time passes, and then the
+/// other one has room. The announced time brings no start on the full account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_account_read_as_full_before_the_announced_time_is_not_tried() {
+    for &settings in ways() {
+        let (core, pair, worker, reset) =
+            stopped_with_nowhere_to_go_in(watching_long(), settings).await;
+        of_an_organisation(&pair.second, settings);
+        let later = now() + 300 * MINUTE;
+        under_lock(&core, || pair.first.reading(&core, 100, later));
+        past_reset(&core, reset, || pair.second.reading(&core, 20, later)).await;
+        assert_resume(&last_launch(&core), &pair.second, &worker.launch);
+        two_looks(&core).await;
+        assert_no_launch(&core);
+    }
+}
+
 /// Event: after the failed try the account is put on hold for a while. The role says that it waits
 /// for the hold, and once that is lifted it asks for the start again, and nobody hears a second time.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

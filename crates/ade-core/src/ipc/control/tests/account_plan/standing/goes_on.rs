@@ -14,6 +14,12 @@ enum Told {
     Nobody,
 }
 
+struct HeldAnswer {
+    home: PathBuf,
+    asked: mpsc::SyncSender<()>,
+    release: mpsc::Receiver<()>,
+}
+
 /// A client that stays in its folder after the answer, as one that can be renewing the sign-in
 /// does, until its input is closed or it is let go.
 struct Stays {
@@ -25,6 +31,7 @@ struct Stays {
     asked: AtomicUsize,
     /// How often it was asked for the status of its sign-in.
     status: AtomicUsize,
+    held_answer: Mutex<Option<HeldAnswer>>,
 }
 
 impl Stays {
@@ -36,6 +43,7 @@ impl Stays {
             silent: AtomicBool::new(false),
             asked: AtomicUsize::new(0),
             status: AtomicUsize::new(0),
+            held_answer: Mutex::new(None),
         });
         let (send, launches) = mpsc::channel();
         core.launches = launches;
@@ -85,6 +93,24 @@ impl Stays {
 
     fn answers(&self, ctx: &ProcCtx) {
         self.asked.fetch_add(1, Ordering::SeqCst);
+        let held = {
+            let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+            let mut pending = self.held_answer.lock().unwrap();
+            if pending
+                .as_ref()
+                .is_some_and(|answer| Some(answer.home.as_os_str()) == home)
+            {
+                pending.take()
+            } else {
+                None
+            }
+        };
+        if let Some(held) = held {
+            if held.asked.send(()).is_ok() && held.release.recv_timeout(BOUND).is_ok() {
+                claude_answers::nobody(ctx);
+            }
+            return;
+        }
         let ago = match self.told {
             Told::Ago(ago) => ago,
             Told::Undated => 0,
@@ -344,6 +370,225 @@ async fn a_restart_brings_back_no_agent_that_waited_at_a_bound() {
         );
     }
     assert_no_launch(&core);
+    client.leaves(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_watch_in_flight_during_an_orderly_stop_leaves_the_return_to_the_next_core() {
+    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    let reset = now() + 60 * MINUTE;
+    let client = Stays::install(&mut core, (30, reset), Told::Undated);
+    let role = idle_role(
+        &core,
+        &mut owner,
+        (&pair.project, &pair.first),
+        "worker",
+        &["reboot"],
+    )
+    .await;
+    pair.first.reading(&core, 20, reset);
+    core.restart();
+    let _owner = core.owner().await;
+    let (_, watched) = comes_back(&core, &[role]).await;
+    wait("the running attempt to be watched", || {
+        (recovery::<String>(&core, &watched, "state")? == "watching").then_some(())
+    })
+    .await;
+    client.leaves(&core);
+
+    // Hold one already-admitted watch before its store read. Let the actual core shutdown
+    // write the drain and finish generation 2 before that watch reads it.
+    let (parked, watching) = mpsc::sync_channel(1);
+    let (release, held) = mpsc::channel();
+    core.service().recovery.pause_next_watch(move || {
+        parked.send(()).unwrap();
+        let _ = held.recv();
+    });
+    watching.recv_timeout(BOUND).expect("the watch parked");
+    let db = core.db();
+    let terminal = watched.terminal["id"].as_str().unwrap().to_owned();
+    let released = tokio::spawn(async move {
+        wait("the orderly drain and the generation's end", move || {
+            db.query_row(
+                "SELECT 1 FROM generations g JOIN recovery_drains d
+                   ON d.terminal_id = g.terminal_id AND d.generation = g.n
+                 WHERE g.terminal_id = ?1 AND g.n = 2 AND g.end_reason = 'core_stop'",
+                [&terminal],
+                |_| Ok(()),
+            )
+            .ok()
+        })
+        .await;
+        release.send(()).expect("the old watch is still held");
+    });
+
+    let mut after_watch: Option<(String, Option<String>)> = None;
+    let owner = restarts_after(&mut core, |db| {
+        after_watch = Some(
+            db.query_row(
+                "SELECT state, reason FROM recovery_episodes WHERE role_id = ?1",
+                [watched.id.as_str().unwrap()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap(),
+        );
+        figures(db, &pair.first, reset, 0);
+    })
+    .await;
+    released.await.unwrap();
+    assert_eq!(
+        after_watch,
+        Some(("watching".into(), None)),
+        "the old core must leave the episode open for restart"
+    );
+    let (_, returned) = comes_back(&core, &[watched]).await;
+    assert_eq!(returned.terminal["generation"], 3);
+    drop(owner);
+    client.leaves(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_client_answer_during_an_orderly_stop_leaves_the_episode_open() {
+    if !has_a_probe() {
+        return;
+    }
+    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    let reset = now() + 60 * MINUTE;
+    let client = Stays::install(&mut core, (30, reset), Told::Ago(0));
+    let role = idle_role(
+        &core,
+        &mut owner,
+        (&pair.project, &pair.first),
+        "worker",
+        &["reboot"],
+    )
+    .await;
+    client.leaves(&core);
+    let (sign_in, reading, read_at): (String, String, i64) = core
+        .db()
+        .query_row(
+            "SELECT a.sign_in, r.reading, r.read_at FROM accounts a
+               JOIN account_readings r ON r.account_id = a.id WHERE a.id = ?1",
+            [&pair.first.id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    let (asked, question) = mpsc::sync_channel(1);
+    let (answer, release) = mpsc::channel();
+    *client.held_answer.lock().unwrap() = Some(HeldAnswer {
+        home: pair.first.home.clone(),
+        asked,
+        release,
+    });
+    let mut owner = restarts_after(&mut core, |db| {
+        figures(db, &pair.first, reset, 3 * MINUTE);
+    })
+    .await;
+    question.recv_timeout(BOUND).expect("the client was asked");
+
+    // The client refuses the sign-in only after the old core has ended another running agent.
+    // This recovery step is already waiting outside the project lock.
+    let other = idle_role(
+        &core,
+        &mut owner,
+        (&pair.project, &pair.second),
+        "other",
+        &[],
+    )
+    .await;
+    let db = core.db();
+    let terminal = other.terminal["id"].as_str().unwrap().to_owned();
+    let released = tokio::spawn(async move {
+        wait("the other agent to end with the core", move || {
+            db.query_row(
+                "SELECT 1 FROM generations
+                 WHERE terminal_id = ?1 AND n = 1 AND end_reason = 'core_stop'",
+                [&terminal],
+                |_| Ok(()),
+            )
+            .ok()
+        })
+        .await;
+        answer.send(()).expect("the client is still held");
+    });
+
+    let _owner = restarts_after(&mut core, |db| {
+        let state: (String, u32, Option<String>, Option<i64>) = db
+            .query_row(
+                "SELECT state, attempts, reason, closed_at FROM recovery_episodes WHERE role_id = ?1",
+                [role.id.as_str().unwrap()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(state, ("waiting".into(), 0, None, None));
+        let recorded: String = db
+            .query_row(
+                "SELECT json_extract(sign_in, '$.state') FROM accounts WHERE id = ?1",
+                [&pair.first.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(recorded, "signed_out", "the core received the late answer");
+
+        // The person signs in again while the core is down.
+        db.execute(
+            "UPDATE accounts SET sign_in = ?2, updated_at = ?3 WHERE id = ?1",
+            params![pair.first.id, sign_in, now()],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO account_readings (account_id, reading, read_at) VALUES (?1, ?2, ?3)",
+            params![pair.first.id, reading, read_at],
+        )
+        .unwrap();
+    })
+    .await;
+    released.await.unwrap();
+    let (_, returned) = comes_back(&core, &[role]).await;
+    assert_eq!(returned.terminal["generation"], 2);
+    client.leaves(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_retries_an_attempt_that_had_not_proved_its_session() {
+    let (mut core, _vendor, mut owner, pair) =
+        with_pair(looks_often("recovery_retry_ms = 10\n")).await;
+    let reset = now() + 60 * MINUTE;
+    let client = Stays::install(&mut core, (30, reset), Told::Undated);
+    let mut role = idle_role(
+        &core,
+        &mut owner,
+        (&pair.project, &pair.first),
+        "worker",
+        &["reboot"],
+    )
+    .await;
+    pair.first.reading(&core, 20, reset);
+    core.restart();
+    let _owner = core.owner().await;
+    let unproved = last_launch(&core);
+    assert_eq!(unproved.session, role.launch.session);
+    wait("the first attempt to wait for proof", || {
+        (recovery::<String>(&core, &role, "state")? == "verifying").then_some(())
+    })
+    .await;
+    client.leaves(&core);
+
+    let _owner = restarts_after(&mut core, |db| figures(db, &pair.first, reset, 0)).await;
+    role.terminal["generation"] = json!(2);
+    let (_, returned) = comes_back(&core, &[role]).await;
+    assert_eq!(returned.terminal["generation"], 3);
+    assert_eq!(recovery::<u32>(&core, &returned, "attempts"), Some(2));
+    let written_off: u32 = core
+        .db()
+        .query_row(
+            "SELECT count(*) FROM recovery_history
+             WHERE role_id = ?1 AND kind = 'proof' AND reason = 'core_restart'",
+            [returned.id.as_str().unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(written_off, 1, "startup counted the interrupted attempt");
     client.leaves(&core);
 }
 

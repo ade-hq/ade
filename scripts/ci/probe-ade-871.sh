@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# Probe for ADE-871, on its own branch only. It ends red when a run of the head is red, and when a
-# broken head stays green.
+# Probe for ADE-871, on its own branch only: where seven Windows reds come from, and the whole
+# account_plan on the head joined with group 75. It ends red when any run is red.
 set -uo pipefail
 
-src=crates/ade-core/src
 bad=0
 
 build() {
@@ -24,29 +23,28 @@ run() {
   grep -a "^test result" run.log
   grep -a "^test ipc.*\.\.\. " run.log | sed 's/^test .*::account_plan::/  /' | sort
   ((status)) && sed -n '/^failures:/,$p' run.log |
-    grep -aE "^---- |panicked at|assertion |left|right|waiting for |choice|generation|^    |^\[" |
-    head -150
-  if [[ $1 == head-* ]]; then
-    ((status)) && bad=1
-  else
-    ((status)) || bad=1
-  fi
+    grep -aE -A4 "panicked at" | head -150
+  ((status)) && bad=1
   return 0
 }
 
-module=account_plan::standing::stopped_work::own_stops::after_a_try::
+rooms=account_plan::standing::stopped_work::own_stops::
+passed=account_plan::room_wakes::an_agent_passed_over_says
 
-# Clippy alone, in a job of its own that answers first.
-if [[ $PART == check ]]; then
-  cargo clippy --locked -p ade-core --features sandbox --all-targets -- -D warnings
-  exit
-fi
-
+git checkout -qf "$REF" || exit 1
+echo "=== $PART: $(git log --oneline -1)"
+bun run types > /dev/null || exit 1
+bun run build > /dev/null || exit 1
 build
-run head-module "$module"
-for round in $(seq 1 8); do
-  run "head-kept-$round" "${module}the_try_kept_for_a_reset"
-done
+if [[ $PART == join-* ]]; then
+  run account-plan account_plan::
+else
+  run own-stops-1 "$rooms"
+  run own-stops-2 "$rooms"
+  for round in $(seq 1 20); do
+    run "passed-$round" "$passed"
+  done
+fi
 
 echo "=== $PART: bad=$bad"
 exit $bad
