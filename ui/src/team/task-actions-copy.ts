@@ -167,11 +167,17 @@ export function errorText(error: Common_Error): string {
 
 export function dispatchError(error: Common_Error): string {
   const words = taskActionCopy();
+  const reason = error.details.reason;
   if (
     error.code === "account_unusable" &&
-    error.details.reason === "at_limit"
+    (reason === "at_limit" ||
+      reason === "restore_limit" ||
+      reason === "vendor_limit_reached" ||
+      reason === "ceiling_reached" ||
+      reason === "share_reached" ||
+      reason === "overflow_maximum_exceeded")
   ) {
-    const at = error.details.retry_at;
+    const at = error.details.retry_at ?? error.details.resets_at;
     const reset = typeof at === "string" ? new Date(at) : undefined;
     return reset && Number.isFinite(reset.getTime())
       ? `${words.dispatchLimit} ${words.dispatchReset(reset.toLocaleString())}`
@@ -179,7 +185,7 @@ export function dispatchError(error: Common_Error): string {
   }
   if (error.code !== "not_idle")
     return `${errorText(error)} ${words.retryDispatch}`;
-  switch (error.details.reason) {
+  switch (reason) {
     case "draft_possible":
       return words.dispatchDraft;
     case "needs_owner":
