@@ -531,3 +531,39 @@ async fn an_agent_that_ended_with_the_core_without_its_intent_tells_the_lead_not
     assert!(ended_at(&team.core, &role.terminal).is_some());
     told_nothing(&team.core, &work);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dispatch_assigns_work_before_the_moved_agent_reports_idle() {
+    let mut team = Team::of("").await;
+    let (worker, launch, _peer) =
+        move_at_gate(&team.core, &mut team.owner, &team.pair, far_reset()).await;
+    let terminal = json!({"id": worker["terminal"]["id"], "generation": 2});
+    let state = adapter(&team.core, &terminal).expect("the moved adapter");
+    assert!(state["binding"]["idle_confirmed_at"].is_null(), "{state}");
+    assert_eq!(state["prompt_passed"], false, "{:?}", launch.args);
+
+    let task = team.owner
+        .mutation(
+            "task.create",
+            json!({"project_id": team.pair.project, "kind": "research", "title": "Count the rows"}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let response = team.owner
+        .mutation(
+            "task.dispatch",
+            json!({
+                "task_id": ok(&task)["task"]["id"],
+                "to": {"kind": "role", "role_id": worker["role"]["id"]},
+                "purpose": "work",
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    let receipt = ok(&response);
+    assert!(
+        receipt["assignment_id"].is_string(),
+        "dispatch before the moved client reports idle must assign immediately: {receipt}"
+    );
+    assert_no_launch(&team.core);
+}

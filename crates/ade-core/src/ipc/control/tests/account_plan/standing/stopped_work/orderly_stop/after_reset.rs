@@ -292,3 +292,23 @@ async fn an_agent_that_is_down_at_a_limit_without_a_date_is_told_as_ended() {
         team.restarts().await;
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resume_before_reset_keeps_the_task_unread_and_the_agent_at_limit() {
+    let mut team = team().await;
+    let (role, _, _) = at_its_limit(&mut team, "worker").await;
+    stopped(&mut team.owner, &role).await;
+
+    let role = resumed(&team.core, &mut team.owner, &team.pair, role, json!({})).await;
+    assert!(
+        role.launch.args.iter().all(|arg| !arg.contains("ade mail inbox")),
+        "a resume at a carried limit must have no read-mail prompt: {:?}",
+        role.launch.args
+    );
+    let state = adapter(&team.core, &role.terminal).expect("the resumed adapter");
+    assert_eq!(state["prompt_passed"], false);
+    assert_eq!(state["binding"]["state"], "at_limit");
+    let shared = team.core.service().store_handle().unwrap();
+    let store = shared.lock().unwrap();
+    assert!(store.has_unread_dispatch(role.id.as_str().unwrap()).unwrap());
+}
