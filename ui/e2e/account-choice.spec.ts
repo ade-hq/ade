@@ -531,6 +531,9 @@ test("@chromium a project without a choice shows the new block alone, and its ol
   await block.getByRole("button", { name: words.toChosen }).click();
   await expect(mode(block, words.chosen)).toBeChecked();
   await expect(mode(block, words.chosen)).toBeFocused();
+  // Agents do not move yet; the switch is on for what the save will bring.
+  await expect(block.getByRole("switch")).toBeChecked();
+  await expect(block.getByText(words.moveUnsaved)).toBeVisible();
   // The list starts with the accounts where the agents work, so nobody stops.
   await expect(block.getByRole("checkbox", { checked: true })).toHaveCount(2);
   await expect(tick(block, work)).toBeChecked();
@@ -542,6 +545,7 @@ test("@chromium a project without a choice shows the new block alone, and its ol
   ).toHaveCount(3);
   await save(block).click();
   await expect(block.getByText(words.saved, { exact: true })).toBeVisible();
+  await expect(block.getByText(words.moveUnsaved)).toHaveCount(0);
   expect(await saves(page)).toEqual([
     {
       project_id: teamProject.id,
@@ -690,6 +694,8 @@ test("@chromium a save whose connection broke leaves what the core has saved on 
     loseReply: true,
   });
   await tick(block, home).check();
+  // The saved choice moves agents already.
+  await expect(block.getByText(words.moveUnsaved)).toHaveCount(0);
   await save(block).click();
   await expect(save(block)).toHaveCount(0);
   await expect(tick(block, home)).toBeChecked();

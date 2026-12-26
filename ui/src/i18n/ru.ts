@@ -135,6 +135,12 @@ const namedAccounts = (accounts: readonly string[]) => {
     .join(" и ");
 };
 
+/** Names in the order in which they are used. */
+const orderedAccounts = (accounts: readonly string[]) =>
+  accounts.length > 3
+    ? namedAccounts(accounts)
+    : accounts.map((name) => `«${name}»`).join(", ");
+
 /** Up to three names, then how many more. */
 const firstNames = (names: readonly string[]) =>
   names.length > 3
@@ -6280,11 +6286,12 @@ export const ru: typeof en = {
       moveHint:
         "Доплат не будет. Если свободна только подписка другой программы, агент начнёт там новую сессию и получит записи о прошлой.",
       moveOff: "Сейчас выключено: агент останавливается и ждёт сброса.",
+      moveUnsaved: "Сейчас выключено. Включится, когда вы сохраните.",
       nowhere:
         "Перейти пока некуда: другого проверенного аккаунта нет. Когда лимит кончится, агент остановится и подождёт сброса.",
       now: "Сейчас агент запускается на аккаунте, где работал в прошлый раз, а новый на аккаунте по умолчанию для своей программы. Если лимит кончился, агент ждёт сброса.",
       nowListed: (accounts: readonly string[], moves: boolean) =>
-        `Для проекта по порядку выбраны ${namedAccounts(accounts)}. Агент запускается на аккаунте, где работал в прошлый раз, а новый на первом из них для своей программы. Если лимит кончился, ${moves ? "агент переходит на другой из них" : "агент ждёт сброса"}.`,
+        `Порядок аккаунтов: ${orderedAccounts(accounts)}. Агент запускается там, где работал в прошлый раз, а новый на первом из них для своей программы. Когда лимит кончится, ${moves ? "агент переходит на другой из них" : "агент ждёт сброса"}.`,
       nowLimit: (percent: number) =>
         `Сейчас проект тратит не больше ${percentOf(percent)} на каждом аккаунте.`,
       toAll: "Перейти на все подписки",
@@ -6323,13 +6330,13 @@ export const ru: typeof en = {
       spareIs: (percent: number, period: string) =>
         `Берётся, пока у аккаунта израсходовано не больше ${percentOf(percent)} (${period})`,
       spareOver: (percent: number, reset: string | null) =>
-        `У аккаунта израсходовано больше ${percentOf(percent)}, сейчас adehq его не берёт${reset ? `. Сброс ${moment(reset)}` : ""}.`,
+        `На аккаунте израсходовано больше ${percentOf(percent)}, поэтому сейчас adehq его не берёт${reset ? `. Сброс ${moment(reset)}` : ""}.`,
       showAll: (count: number) => `Показать все (${numbers.format(count)})`,
       showLess: "Показать только нужные",
       moves: (names: readonly string[]) =>
         `Закончат ход и перейдут на другой отмеченный аккаунт: ${firstNames(names)}. Если места нет, остановятся.`,
       movesAll: (names: readonly string[]) =>
-        `Закончат ход и перейдут на одну из подписок: ${firstNames(names)}. Если места нет, остановятся.`,
+        `Эти агенты закончат ход и перейдут на другую подписку, а если места нет, остановятся: ${firstNames(names)}.`,
       stops: (names: readonly string[]) =>
         `Остановятся в конце хода: ${firstNames(names)}.`,
       unticked: (accounts: readonly string[]) =>
@@ -6383,7 +6390,7 @@ export const ru: typeof en = {
         overloaded: "прежняя была перегружена",
       },
       title: "План аккаунтов",
-      edit: "Изменить план",
+      edit: "Изменить аккаунты проекта",
       empty: "В списке нет аккаунтов",
       automatic:
         "Переключать при достижении предела проекта или лимита аккаунта",
@@ -6418,9 +6425,9 @@ export const ru: typeof en = {
         "У агентов проекта нет доступного аккаунта. Добавьте аккаунт, на котором они будут работать.",
       retrying: "Повторяем загрузку аккаунтов проекта…",
       readTooLarge:
-        "Список аккаунтов проекта слишком большой, ядро не может его передать.",
+        "Список аккаунтов проекта слишком большой, adehq не может его показать.",
       readRefused: (code: string) =>
-        `Ядро отказало в загрузке аккаунтов проекта (${code}).`,
+        `Не удалось загрузить аккаунты проекта (${code}).`,
       checking: "Проверяем доступность аккаунтов…",
       unknown: "Нет данных",
       unavailable: "Аккаунт недоступен",

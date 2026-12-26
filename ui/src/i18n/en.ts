@@ -126,6 +126,12 @@ const namedAccounts = (accounts: readonly string[]) => {
     .join(" and ");
 };
 
+/** Names in the order in which they are used. */
+const orderedAccounts = (accounts: readonly string[]) =>
+  accounts.length > 3
+    ? namedAccounts(accounts)
+    : accounts.map((name) => `“${name}”`).join(", ");
+
 /** Up to three names, then how many more. */
 const firstNames = (names: readonly string[]) =>
   names.length > 3
@@ -6223,11 +6229,12 @@ export const en = {
       moveHint:
         "No extra charges. If only a subscription of another program is free, the agent starts a new session there and gets the notes of the old one.",
       moveOff: "Off now: the agent stops and waits for the reset.",
+      moveUnsaved: "Off now. It turns on when you save.",
       nowhere:
         "There is nowhere to continue yet: no other account has been checked. When the limit runs out, the agent stops and waits for the reset.",
       now: "Now an agent starts on the account it used last time, and a new one on the default account of its program. When the limit runs out, the agent waits for the reset.",
       nowListed: (accounts: readonly string[], moves: boolean) =>
-        `The project has ${namedAccounts(accounts)} chosen, in this order. An agent starts on the account it used last time, and a new one on the first of them for its program. When the limit runs out, the agent ${moves ? "moves to another of them" : "waits for the reset"}.`,
+        `Order of the accounts: ${orderedAccounts(accounts)}. An agent starts where it worked last time, and a new one on the first of them for its program. When the limit runs out, the agent ${moves ? "moves to another of them" : "waits for the reset"}.`,
       nowLimit: (percent: number) =>
         `Now the project uses at most ${percentOf(percent)} of every account.`,
       toAll: "Switch to all subscriptions",
@@ -6266,13 +6273,13 @@ export const en = {
       spareIs: (percent: number, period: string) =>
         `Used while the account has used at most ${percentOf(percent)} (${period})`,
       spareOver: (percent: number, reset: string | null) =>
-        `The account has used more than ${percentOf(percent)}, so adehq does not use it now${reset ? `. Resets ${moment(reset)}` : ""}.`,
+        `More than ${percentOf(percent)} of the account is used, so adehq does not use it now${reset ? `. Resets ${moment(reset)}` : ""}.`,
       showAll: (count: number) => `Show all (${numbers.format(count)})`,
       showLess: "Show only the ones that matter now",
       moves: (names: readonly string[]) =>
         `Will finish their turn and move to another ticked account: ${firstNames(names)}. With no room there, they stop.`,
       movesAll: (names: readonly string[]) =>
-        `Will finish their turn and move to one of the subscriptions: ${firstNames(names)}. With no room there, they stop.`,
+        `These agents will finish their turn and move to another subscription, or stop if there is no room: ${firstNames(names)}.`,
       stops: (names: readonly string[]) =>
         `Will stop at the end of their turn: ${firstNames(names)}.`,
       unticked: (accounts: readonly string[]) =>
@@ -6326,7 +6333,7 @@ export const en = {
         overloaded: "the old one was overloaded",
       },
       title: "Account plan",
-      edit: "Edit plan",
+      edit: "Change the project’s accounts",
       empty: "No accounts in this list",
       automatic: "Switch when the project limit or account limit is reached",
       handover:
@@ -6354,15 +6361,16 @@ export const en = {
       actions: "Account actions",
       save: "Save",
       cancel: "Cancel",
-      reload: "Reload plan",
-      loading: "Reading account plan…",
-      emptySave: "Add an account to save the plan.",
+      reload: "Load again",
+      loading: "Loading the project’s accounts…",
+      emptySave: "Tick at least one account to save.",
       noProjectAccount:
         "This project's agents have no available account. Add one for them to work on.",
-      retrying: "Trying to read the account plan again…",
-      readTooLarge: "The account plan is too large for the core to send.",
+      retrying: "Loading the project’s accounts again…",
+      readTooLarge:
+        "The list of the project’s accounts is too long for adehq to show.",
       readRefused: (code: string) =>
-        `The core refused to read the account plan (${code}).`,
+        `Could not load the project’s accounts (${code}).`,
       checking: "Checking account eligibility…",
       unknown: "No data",
       unavailable: "Account unavailable",
