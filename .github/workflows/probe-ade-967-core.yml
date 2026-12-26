@@ -1,0 +1,243 @@
+name: probe ADE-967 core
+on:
+  push:
+    branches: ["DXVSI/probe-ade-967-core-d"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  clippy:
+    name: Clippy ${{ matrix.part }}
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: "the change"
+            ref: f8428e280287b34abd35beb76c5f69b68391f286
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: mkdir -p "$RUNNER_TEMP/old" && cp alone.py no_reader.py left.py left_soon.py left_late.py short_hold.py no_wait.py "$RUNNER_TEMP/old/"
+      - run: git checkout -q ${{ matrix.ref }} && git log -1 --format=%H
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+      - name: The probe's own change compiles as well
+        run: |
+          for patch in "alone.py no_reader.py" left.py short_hold.py no_wait.py; do
+            git checkout -q -- crates
+            for one in $patch; do python3 "$RUNNER_TEMP/old/$one"; done
+            cargo check --locked -p ade-core --tests --features test-loopback,sandbox
+          done
+
+  cases:
+    name: ${{ matrix.part }} on ${{ matrix.os }}
+    if: github.repository == 'ade-hq/ade'
+    needs: clippy
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            part: "new cases"
+            sha: f8428e280287b34abd35beb76c5f69b68391f286
+            times: 10
+            copies: 1
+            patch: ""
+            target: "--test conformance"
+            cases: "accounts_registry::claude_introduction"
+          - os: ubuntu-24.04
+            part: "accounts of the conformance suite"
+            sha: f8428e280287b34abd35beb76c5f69b68391f286
+            times: 1
+            copies: 1
+            patch: ""
+            target: "--test conformance"
+            cases: "accounts_registry"
+          - os: ubuntu-24.04
+            part: "standing, accounts and stop reasons"
+            sha: f8428e280287b34abd35beb76c5f69b68391f286
+            times: 1
+            copies: 1
+            patch: "left.py"
+            target: "--lib"
+            cases: "account_plan accounts:: claude_answers stop_reasons"
+          - os: ubuntu-24.04
+            part: "hold, red wanted: 3 s only"
+            sha: f8428e280287b34abd35beb76c5f69b68391f286
+            times: 1
+            copies: 1
+            patch: "short_hold.py"
+            target: "--test conformance"
+            cases: "the_introduced_client_stays_its_whole_time_after_the_status_has_answered the_introduced_client_does_not_leave_before_a_slow_status"
+          - os: ubuntu-24.04
+            part: "hold, red wanted: leaves beside a status"
+            sha: f8428e280287b34abd35beb76c5f69b68391f286
+            times: 1
+            copies: 1
+            patch: "no_wait.py"
+            target: "--test conformance"
+            cases: "the_introduced_client_stays_its_whole_time_after_the_status_has_answered the_introduced_client_does_not_leave_before_a_slow_status"
+          - os: windows-2025
+            part: "new cases"
+            sha: f8428e280287b34abd35beb76c5f69b68391f286
+            times: 10
+            copies: 1
+            patch: ""
+            target: "--test conformance"
+            cases: "accounts_registry::claude_introduction"
+          - os: windows-2025
+            part: "accounts of the conformance suite"
+            sha: f8428e280287b34abd35beb76c5f69b68391f286
+            times: 1
+            copies: 1
+            patch: ""
+            target: "--test conformance"
+            cases: "accounts_registry"
+          - os: windows-2025
+            part: "standing, accounts and stop reasons"
+            sha: f8428e280287b34abd35beb76c5f69b68391f286
+            times: 1
+            copies: 1
+            patch: "left.py"
+            target: "--lib"
+            cases: "account_plan accounts:: claude_answers stop_reasons"
+          - os: windows-2025
+            part: "hold, red wanted: 3 s only"
+            sha: f8428e280287b34abd35beb76c5f69b68391f286
+            times: 1
+            copies: 1
+            patch: "short_hold.py"
+            target: "--test conformance"
+            cases: "the_introduced_client_stays_its_whole_time_after_the_status_has_answered the_introduced_client_does_not_leave_before_a_slow_status"
+          - os: windows-2025
+            part: "hold, red wanted: leaves beside a status"
+            sha: f8428e280287b34abd35beb76c5f69b68391f286
+            times: 1
+            copies: 1
+            patch: "no_wait.py"
+            target: "--test conformance"
+            cases: "the_introduced_client_stays_its_whole_time_after_the_status_has_answered the_introduced_client_does_not_leave_before_a_slow_status"
+          - os: ubuntu-24.04
+            part: "the rest of the core"
+            sha: f8428e280287b34abd35beb76c5f69b68391f286
+            times: 1
+            copies: 1
+            patch: ""
+            target: "--lib"
+            cases: "--skip account_plan --skip accounts:: --skip stop_reasons"
+          - os: windows-2025
+            part: "the three reds, before 967"
+            sha: 7d3466f6343ac44b7504b7973346231c6ac5bb36
+            times: 10
+            copies: 1
+            patch: ""
+            target: "--lib"
+            cases: "a_failed_recovery_is_told_once_to_whoever_gave_out_the_work_and_once_to_the_pm a_silent_left_account_with_no_other_to_go_to_is_waited_for the_way_back_control"
+          - os: windows-2025
+            part: "the three reds, the fake stays 2 s"
+            sha: f8428e280287b34abd35beb76c5f69b68391f286
+            times: 10
+            copies: 1
+            patch: "left.py"
+            target: "--lib"
+            cases: "a_failed_recovery_is_told_once_to_whoever_gave_out_the_work_and_once_to_the_pm a_silent_left_account_with_no_other_to_go_to_is_waited_for the_way_back_control"
+          - os: windows-2025
+            part: "the three reds, the fake stays 0.1 s"
+            sha: f8428e280287b34abd35beb76c5f69b68391f286
+            times: 10
+            copies: 1
+            patch: "left_soon.py"
+            target: "--lib"
+            cases: "a_failed_recovery_is_told_once_to_whoever_gave_out_the_work_and_once_to_the_pm a_silent_left_account_with_no_other_to_go_to_is_waited_for the_way_back_control"
+          - os: windows-2025
+            part: "the three reds, the fake stays 8 s"
+            sha: f8428e280287b34abd35beb76c5f69b68391f286
+            times: 10
+            copies: 1
+            patch: "left_late.py"
+            target: "--lib"
+            cases: "a_failed_recovery_is_told_once_to_whoever_gave_out_the_work_and_once_to_the_pm a_silent_left_account_with_no_other_to_go_to_is_waited_for the_way_back_control"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The commit under test
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/old" && cp alone.py no_reader.py left.py left_soon.py left_late.py short_hold.py no_wait.py "$RUNNER_TEMP/old/"
+          git checkout -q ${{ matrix.sha }} && git log -1 --format=%H
+          PY=python3; if [ "$RUNNER_OS" = Windows ]; then PY=python; fi
+          if [ -n "${{ matrix.patch }}" ]; then "$PY" "$RUNNER_TEMP/old/${{ matrix.patch }}"; fi
+          git diff --stat
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Mark the skipped cases
+        run: |
+          grep -rl 'if !has_a_probe() {' crates/ade-core/src/ipc/control/tests | while read -r file; do
+            perl -i.bak -pe 's/if !has_a_probe\(\) \{/$& println!("DID NOTHING");/' "$file"
+          done
+      - name: Build
+        run: cargo test --locked -p ade-core --features test-loopback,sandbox ${{ matrix.target }} --no-run
+      - name: The cases
+        run: |
+          export CARGO_TERM_COLOR=never
+          red=0
+          copy() {
+            for i in $(seq 1 ${{ matrix.times }}); do
+              echo "ROUND $i"
+              cargo test --locked -p ade-core --features test-loopback,sandbox ${{ matrix.target }} --no-fail-fast -- \
+                --no-capture ${{ matrix.cases }} || echo "RED ROUND $i"
+            done
+          }
+          for n in $(seq 1 ${{ matrix.copies }}); do copy > "part-$n.log" 2>&1 & done
+          wait
+          for n in $(seq 1 ${{ matrix.copies }}); do echo "COPY $n"; cat "part-$n.log"; done > cases.log
+          grep -q 'RED ROUND' cases.log && red=1
+          exit $red
+      - name: The two numbers
+        if: ${{ !cancelled() }}
+        run: |
+          echo "passed: $(grep -cE '^test .* \.\.\. ok' cases.log)"
+          echo "failed: $(grep -cE '^test .* \.\.\. FAILED' cases.log)"
+          echo "did nothing: $(grep -c '^DID NOTHING' cases.log)"
+      - name: One line for each core
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          grep -aE 'COPY|ROUND|^ran: |the core |waiting for |panicked|left:|right:|^error|^test |test result' cases.log || true
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cases ${{ matrix.part }} ${{ matrix.os }}
+          path: cases.log
+          retention-days: 7
