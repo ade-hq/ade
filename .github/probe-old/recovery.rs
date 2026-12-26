@@ -1,0 +1,2272 @@
+//! Unattended recovery shares the role lifecycle: the same project order,
+//! tab fence, launch plan and spawn transaction as a manual resume
+//! (recovery.md, reconcile and resume).
+
+use crate::{
+    accounts::{claude_usage::PROOF_MS, gate, moves::BillingCheck},
+    agents::continuation::{self, Choice},
+    claude::{Confirmation, StartSource},
+    homes::codex_process::Recorded,
+    ipc::receipts::Receipt,
+    pick::{Hold, PolicyError, Purpose},
+    store::{
+        AccountRecord, Episode, EpisodeState, HistoryRow, RecoveryPolicy, RecoveryWrite,
+        account_plan::EffectiveAccountPlan,
+    },
+    supervisor::duty::{self, MAX_ATTEMPTS},
+    wire::{
+        JsonObject,
+        accounts::{LimitVerdict, MoveSkipReason, SignInState, parse_limit_timestamp},
+        agents::{
+            AdapterState, RecoveryAuthority, RecoveryHistoryKind, RecoverySetArgs, RecoverySource,
+        },
+        control::{ControlSet, RoleResult},
+    },
+};
+
+/// The role's session is open in a plain terminal: it goes on when that one has ended.
+pub(crate) const SESSION_OPEN: &str = "session_open";
+
+/// Crash episodes with admitted launches per role in a rolling day.
+const CRASH_EPISODES: u32 = 3;
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+use super::super::managed_plan::PAUSED;
+use super::*;
+use crate::pty::managed::{Package, fetch_missing};
+
+/// The wait for a provider that has no capacity for the session's model (recovery.md).
+const OVERLOADED: &str = "model_overloaded";
+
+/// What one due check of a waiting episode came to.
+pub(crate) enum Attempt {
+    /// The resume was admitted and spawned as this generation, with the
+    /// launch's result for a duty that asked.
+    Started {
+        target: u64,
+        result: Option<JsonObject>,
+    },
+    /// Not yet: the reason code, a known reset, whether the wait rests on
+    /// usable evidence, and the account the wait is about.
+    Wait {
+        reason: &'static str,
+        until: Option<i64>,
+        evidence: bool,
+        account: Option<String>,
+    },
+    /// The owner has to act: a binding, policy or configuration problem.
+    GiveUp(String),
+    /// A stop, start, policy or authority change closed the episode.
+    Cancel(&'static str),
+    /// The admitted attempt failed to spawn.
+    Failed(String),
+    /// Another start was admitted on the account in this pass of the writer: nothing is
+    /// written, and the next pass looks.
+    Later,
+}
+
+impl Attempt {
+    /// Something was slow or busy and passes.
+    fn busy(account: &str) -> Self {
+        Self::Wait {
+            reason: "busy",
+            until: None,
+            evidence: false,
+            account: Some(account.to_owned()),
+        }
+    }
+
+    fn overloaded(until: i64, account: &str) -> Self {
+        Self::Wait {
+            reason: OVERLOADED,
+            until: Some(until),
+            evidence: true,
+            account: Some(account.to_owned()),
+        }
+    }
+
+    /// Another account offers nothing before its model has capacity, and `self` is what the own
+    /// one says: a wait for the earlier of the two. A hold keeps its reason whichever that is,
+    /// because its lift wakes the wait; a reading wakes its own.
+    fn or_overloaded(self, other: Self) -> Self {
+        let Self::Wait { until: free, .. } = &other else {
+            return other;
+        };
+        match self {
+            Self::Wait {
+                reason: "account_held",
+                until,
+                evidence,
+                account,
+            } => Self::Wait {
+                reason: "account_held",
+                until: until.into_iter().chain(*free).min(),
+                evidence,
+                account,
+            },
+            Self::Wait { until, .. } if until.is_none() || until <= *free => self,
+            _ => other,
+        }
+    }
+}
+
+/// What the plan's pick did for the session on another account.
+enum Carried {
+    Started(JsonObject),
+    /// Its line would begin a turn on a model without capacity until then.
+    Overloaded(i64),
+}
+
+/// The recovery attempt a launch carries to its spawn transaction.
+pub(in crate::pty::lifecycle) struct Admission {
+    episode: Episode,
+    op_id: String,
+    account_id: String,
+    /// The session's own account, or another one for it: which bound of room applies.
+    purpose: Purpose,
+    plan: Option<EffectiveAccountPlan>,
+    /// The assigned duty role that asked, or `None` for ADE's own writer.
+    duty: Option<String>,
+    /// The account as its billing route and sign-in were checked: an owner's
+    /// edit or a sign-in change since then refuses the spawn.
+    route: String,
+    /// The launch carries the line that tells the agent to go on.
+    line: bool,
+    /// Only numbers of an unknown time show room (accounts.md 4.4).
+    undated: bool,
+    /// Nobody can ask the account, and its announced reset is the proof (`duty::reset_proof`).
+    by_time: bool,
+    /// The account that was left gave no answer who is signed in: this launch is not one that began
+    /// after its reset was proven, so it does not use up that account's own try.
+    left_silent: bool,
+    /// When Claude Code said who is signed in, for a start by an announced time.
+    asked: Option<i64>,
+}
+
+/// The refusal of a start whose answer about the sign-in has aged.
+const ANSWER_AGED: &str = "sign_in_aged";
+
+fn answer_aged(cause: &Failure) -> bool {
+    let why = cause.details.get("recovery");
+    why.and_then(serde_json::Value::as_str) == Some(ANSWER_AGED)
+}
+
+struct ExactResume {
+    role: AdapterRole,
+    row: TerminalRecord,
+    location: Location,
+    project: ProjectRecord,
+    binding: AdapterSession,
+    resume_supported: bool,
+    account: Option<AccountRecord>,
+    /// The account is signed out after the one try by time: that sign-in is waited for.
+    sign_in_waits: bool,
+    /// The newest change of the source account, also of one that is refused.
+    seen: Option<i64>,
+    source: String,
+    plan: Option<EffectiveAccountPlan>,
+}
+
+/// A wait for numbers or for room while the account that a move left is signed out is a wait for
+/// its sign-in: no number comes of it, and no time is promised. A known end of another account
+/// stays with the wait, which lives to it.
+fn or_sign_in(
+    store: &SharedStore,
+    episode: &Episode,
+    attempt: Attempt,
+    seen: &mut Option<i64>,
+) -> Attempt {
+    let Attempt::Wait {
+        reason: "limit" | "reading" | "gate",
+        until,
+        evidence,
+        ..
+    } = attempt
+    else {
+        return attempt;
+    };
+    let guard = store.lock().expect("store poisoned");
+    // Where the agents are not moved, that sign-in would not bring this one there.
+    if !matches!(guard.moves_by_itself(&episode.project_id), Ok(true)) {
+        return attempt;
+    }
+    let Ok(Some(left)) = duty::left_bound(&guard, episode) else {
+        return attempt;
+    };
+    if !matches!(duty::signed_out(&guard, &left.account), Ok(true)) {
+        return attempt;
+    }
+    let Ok(Some(row)) = guard.account(&left.account) else {
+        return attempt;
+    };
+    *seen = (*seen).max(Some(row.changed_at()));
+    Attempt::Wait {
+        reason: "sign_in",
+        until,
+        evidence,
+        account: Some(left.account),
+    }
+}
+
+/// What the billing route and sign-in checks of an account depended on.
+fn route_key(row: &AccountRecord) -> String {
+    let account = &row.account;
+    json!([
+        account.client,
+        account.kind,
+        account.overage,
+        account.sign_in.state,
+        account.sign_in.method,
+        account.home.state,
+        account.home.canonical_path,
+        row.removed_at,
+    ])
+    .to_string()
+}
+
+/// What a client has to say before an attempt can go on. It can take a quarter of a minute, so it
+/// is asked while no lock is held, and the attempt then begins anew.
+enum Question {
+    Limits(String),
+    Route(Box<RouteQuestion>),
+}
+
+struct RouteQuestion {
+    account: AccountRecord,
+    cwd: PathBuf,
+    env: Environment,
+    codex_openai_thread: bool,
+    /// The start rests on an announced time alone.
+    on_time: bool,
+}
+
+struct RouteAnswer {
+    route: String,
+    on_time: bool,
+    at: i64,
+    told: std::result::Result<(), (bool, &'static str)>,
+}
+
+/// What Claude Code answered to one question, and when.
+type TimedAnswer = (i64, std::result::Result<(), (bool, &'static str)>);
+
+/// What Claude Code said in this attempt, asked for a start by an announced time: the choice of
+/// another account is made again after every question, and one try asks each account once.
+#[derive(Default)]
+struct Timed {
+    answers: std::collections::BTreeMap<String, TimedAnswer>,
+    /// The account that was left gave no answer, so it is left out of this look.
+    left_silent: bool,
+}
+
+/// What this attempt has asked and heard so far.
+#[derive(Default)]
+struct Heard {
+    open: Option<Question>,
+    limits: bool,
+    routes: u8,
+    route: Option<RouteAnswer>,
+}
+
+impl Heard {
+    fn answer(&mut self, service: &Service, question: Question) {
+        match question {
+            Question::Limits(account) => {
+                self.limits = true;
+                let _ = service.read_limits_for_start(&account);
+            }
+            Question::Route(question) => {
+                self.routes += 1;
+                let billing = BillingCheck {
+                    env: &question.env,
+                    codex_openai_thread: question.codex_openai_thread,
+                };
+                let (account, cwd) = (&question.account, &question.cwd);
+                let told = if question.on_time {
+                    service.time_route(account, cwd, billing)
+                } else {
+                    service.recovery_route(account, cwd, billing)
+                };
+                self.route = Some(RouteAnswer {
+                    route: route_key(&question.account),
+                    on_time: question.on_time,
+                    at: now(),
+                    told,
+                });
+            }
+        }
+    }
+
+    /// What the client said of this very account, for as long as an answer proves a sign-in.
+    fn told(
+        &self,
+        route: &str,
+        on_time: bool,
+    ) -> Option<std::result::Result<(), (bool, &'static str)>> {
+        let answer = self.route.as_ref()?;
+        let counts = answer.route == route
+            && answer.on_time >= on_time
+            && (0..=PROOF_MS).contains(&(now() - answer.at));
+        counts.then_some(answer.told)
+    }
+}
+
+/// Whether this launch tells the agent to go on, and with which words. The tab's fence is held
+/// and its process is gone, so what this reads stays as it is until the spawn.
+fn go_on(
+    service: &Service,
+    store: &SharedStore,
+    episode: &Episode,
+    role: &AdapterRole,
+    duty: bool,
+) -> Result<(Choice, Option<String>)> {
+    let (before, managed, line) = {
+        let store = store.lock().expect("store poisoned");
+        (
+            continuation::Before::read(&store, episode).map_err(store_failure)?,
+            crate::pty::managed::inherited_mode(
+                &store,
+                &episode.terminal_id,
+                episode.current_generation,
+            )?,
+            store
+                .undecided_line(
+                    &episode.role_id,
+                    (episode.generation, episode.current_generation),
+                )
+                .map_err(store_failure)?,
+        )
+    };
+    let keeps_wait = crate::agents::open_wait::keeps(role, managed);
+    let mut choice = before.choose(service, episode, managed, duty, keeps_wait);
+    if let Some((generation, at, turn)) = &line {
+        let line = (*generation, *at, turn.as_deref());
+        choice = before.after_line(service, episode, line, choice);
+    }
+    let line = (choice == Choice::Sent).then(|| {
+        continuation::line(
+            episode.cause,
+            crate::notifications::Language::chosen(service),
+        )
+    });
+    Ok((choice, line))
+}
+
+fn refused(reason: &str) -> Failure {
+    error(
+        ErrorCode::Conflict,
+        "The recovery attempt was not admitted",
+        true,
+        json!({"recovery": reason}),
+    )
+}
+
+impl Admission {
+    /// Whether the announced reset of its account is what lets this attempt go on.
+    pub(in crate::pty::lifecycle) fn by_time(&self) -> bool {
+        self.by_time
+    }
+
+    fn check_plan(&self, store: &Store) -> Result<()> {
+        let plan = super::super::managed_plan::read(store, &self.episode.project_id)?;
+        if plan != self.plan {
+            return Err(refused("plan_changed"));
+        }
+        if let Some(plan) = plan
+            && gate::managed::entry(&plan.plan, &self.account_id).is_none()
+        {
+            return Err(refused("account_policy"));
+        }
+        Ok(())
+    }
+
+    /// The record as this launch judges it.
+    fn judged(&self, service: &Service, account: &AccountRecord) -> AccountRecord {
+        if self.by_time {
+            duty::as_after_reset(&service.accounts.limits, account, now())
+        } else {
+            account.clone()
+        }
+    }
+
+    fn check_account(&self, service: &Service, store: &Store) -> Result<AccountRecord> {
+        let account = store
+            .account(&self.account_id)
+            .map_err(store_failure)?
+            .ok_or_else(|| refused("account"))?;
+        service
+            .require_account_home(&account)
+            .map_err(|_| refused("account"))?;
+        if route_key(&account) != self.route {
+            return Err(refused("account"));
+        }
+        let account = self.judged(service, &account);
+        let verdict = match self.purpose {
+            Purpose::Start => service.start_verdict(&account),
+            Purpose::Move => service.recovery_verdict(&account),
+        };
+        let room = match verdict {
+            LimitVerdict::Room => true,
+            LimitVerdict::Unknown => self.undated && service.undated_room(&account),
+            LimitVerdict::Full => false,
+        };
+        if !room {
+            return Err(refused("reading"));
+        }
+        Ok(account)
+    }
+
+    /// The gates of this launch, right before the spawn.
+    pub(in crate::pty::lifecycle) fn start_refusal(
+        &self,
+        service: &Service,
+        store: &Store,
+        account: &AccountRecord,
+        project: Option<&str>,
+    ) -> Result<Option<Failure>> {
+        let fresh_ms = service.accounts.limits.fresh_ms;
+        let account = &self.judged(service, account);
+        if self.undated {
+            gate::undated_refusal(store, account, project, now(), fresh_ms)
+        } else {
+            gate::start_refusal(store, account, project, now(), fresh_ms)
+        }
+        .map_err(store_failure)
+    }
+
+    /// Account settings or readings may change after the spawn intent commits.
+    pub(in crate::pty::lifecycle) fn recheck_before_spawn(
+        &self,
+        service: &Service,
+        store: &Store,
+    ) -> Result<()> {
+        self.check_plan(store)?;
+        if self.plan.is_some() {
+            let account = self.check_account(service, store)?;
+            gate::refuse_held(store, &self.account_id)?;
+            if let Some(refusal) =
+                self.start_refusal(service, store, &account, Some(&self.episode.project_id))?
+            {
+                return Err(refusal);
+            }
+        }
+        Ok(())
+    }
+
+    /// Under the tab fence and the store lock, right where the spawn is
+    /// committed: the same episode, policy, authority and room as planned.
+    pub(in crate::pty::lifecycle) fn admit(
+        &self,
+        service: &Service,
+        store: &Store,
+        row: &TerminalRecord,
+    ) -> Result<(Episode, Vec<HistoryRow>)> {
+        let mut episode = store
+            .open_episode(&self.episode.role_id)
+            .map_err(store_failure)?
+            .filter(|current| {
+                current.id == self.episode.id
+                    && current.state == EpisodeState::Waiting
+                    && current.attempts == self.episode.attempts
+                    && current.current_generation.checked_add(1) == Some(row.generation)
+            })
+            .ok_or_else(|| refused("changed"))?;
+        // A stop admitted for the generation this attempt would follow.
+        if store
+            .recovery_mark(&row.id, episode.current_generation)
+            .map_err(store_failure)?
+            .stop
+            .is_some()
+        {
+            return Err(refused("stopped"));
+        }
+        if now() >= episode.deadline_at {
+            return Err(refused("deadline"));
+        }
+        #[cfg(test)]
+        if let Some(why) = duty::refusal(&self.account_id) {
+            return Err(refused(why));
+        }
+        // A launch can wait long behind its locks. An answer about the sign-in holds for the try
+        // only as long as it proves one.
+        if let Some(asked) = self.asked {
+            let at = now();
+            #[cfg(test)]
+            let at = at + duty::aged(&self.account_id);
+            if !(0..=PROOF_MS).contains(&(at - asked)) {
+                return Err(refused(ANSWER_AGED));
+            }
+        }
+        store
+            .recovery_policy(&episode.role_id)
+            .map_err(store_failure)?
+            .filter(|policy| {
+                policy.revision == episode.revision
+                    && policy.switch(episode.cause)
+                    && match &self.duty {
+                        None => policy.authority == RecoveryAuthority::Ade,
+                        Some(duty) => {
+                            policy.authority == RecoveryAuthority::Duty
+                                && policy.duty_role_id.as_ref() == Some(duty)
+                        }
+                    }
+            })
+            .ok_or_else(|| refused("policy"))?;
+        if episode.attempts >= MAX_ATTEMPTS {
+            return Err(refused("attempts"));
+        }
+        let at = now();
+        // The rolling crash budget counts admitted launches: an episode that
+        // waited past a day counts when its first launch is admitted.
+        if episode.cause == crate::wire::agents::RecoveryCause::Crash
+            && episode.attempts == 0
+            && store
+                .crash_admissions_since(&episode.role_id, at - DAY_MS, Some(&episode.id))
+                .map_err(store_failure)?
+                >= CRASH_EPISODES
+        {
+            return Err(refused("crash_budget"));
+        }
+        self.check_plan(store)?;
+        self.check_account(service, store)?;
+        if let Some((client, _)) = &episode.session
+            && crate::accounts::select(
+                store,
+                &ResolveArgs {
+                    account_id: Some(self.account_id.clone()),
+                    client: *client,
+                    role_id: Some(episode.role_id.clone()),
+                    project_id: Some(episode.project_id.clone()),
+                },
+            )
+            .is_err()
+        {
+            return Err(refused("account_policy"));
+        }
+        #[cfg(test)]
+        duty::ADMITTED
+            .lock()
+            .expect("admitted starts poisoned")
+            .push((
+                self.account_id.clone(),
+                at,
+                self.by_time,
+                self.asked.is_some(),
+            ));
+        episode.state = EpisodeState::Starting;
+        episode.attempts += 1;
+        episode.op_id = Some(self.op_id.clone());
+        episode.target_generation = Some(row.generation);
+        episode.account_id = Some(self.account_id.clone());
+        episode.wait_reason = None;
+        // While the try runs: whether the reset of an account that a move left was proven as it
+        // began (`duty::attempt_failed`).
+        episode.wait_due_at = if self.left_silent {
+            None
+        } else {
+            duty::proven_reset(service, store, &episode).map_err(store_failure)?
+        };
+        episode.wait_started_at = None;
+        episode.probe = 0;
+        episode.due_at = None;
+        let mut history = HistoryRow::of(&episode, RecoveryHistoryKind::Attempt, at);
+        history.op_id = Some(self.op_id.clone());
+        if self.duty.is_some() {
+            history.source = RecoverySource::Duty;
+        }
+        let mut rows = vec![history];
+        if self.line {
+            let mut sent = HistoryRow::of(&episode, RecoveryHistoryKind::Continuation, at);
+            sent.reason = Some("sent".into());
+            sent.op_id = Some(self.op_id.clone());
+            rows.push(sent);
+        }
+        service.recovery.took(&self.account_id);
+        Ok((episode, rows))
+    }
+}
+
+/// Whether ADE's adapter finds the session's transcript now where the resume
+/// would look: the account's launch home and, for Qwen Code, the runtime
+/// folder a launch on the account gets (accounts.md 3.2). The cached flag only
+/// says it once did.
+fn transcript_visible(
+    service: &Service,
+    store: &Store,
+    row: &TerminalRecord,
+    binding: &AdapterSession,
+) -> Result<bool> {
+    if binding.client == AccountClient::OpenCode2 {
+        // Its sessions live in the account's server, which the resume asks.
+        return Ok(true);
+    }
+    let source = resume_source(store, row, binding)?;
+    let account = match resume_registration(service, store, source.as_deref(), binding.client) {
+        Ok(account) => account,
+        Err(failure) if failure.code == ErrorCode::NotResumable => return Ok(false),
+        Err(failure) => return Err(failure),
+    };
+    let mut env = super::super::terminal_environment(service)?;
+    let owner = service.platform.paths.home();
+    let account_home = match &account {
+        Some(record) => {
+            if binding.client == AccountClient::QwenCode
+                && let Some(runtime) = service.shared_history(record)
+            {
+                env.set(crate::accounts::QWEN_RUNTIME_VARIABLE, runtime.as_os_str());
+            }
+            crate::agents::claude::launch_home(&record.account)?
+        }
+        None => {
+            match check_plain_resume_session(service, store, binding) {
+                Ok(()) => {}
+                Err(failure) if failure.code == ErrorCode::NotResumable => return Ok(false),
+                Err(failure) => return Err(failure),
+            }
+            if check_plain_resume_home(
+                service,
+                store,
+                binding.client,
+                &owner.join(binding.client.plain_home()),
+            )
+            .is_err()
+            {
+                return Ok(false);
+            }
+            None
+        }
+    };
+    let home = resume_home(
+        binding.client,
+        &env,
+        row.cwd_canonical.as_path(),
+        owner,
+        account_home.as_deref(),
+    );
+    if (account.is_none() || binding.client == AccountClient::QwenCode)
+        && check_plain_resume_home(service, store, binding.client, &home).is_err()
+    {
+        return Ok(false);
+    }
+    Ok(check_transcript(&home, binding).is_ok())
+}
+
+impl Manager {
+    /// Check a due waiting episode under the project order and, when every
+    /// check passes, admit and spawn the exact resume in the same tab. `duty`
+    /// is the assigned integrated duty that asked, with its receipt. Beside the
+    /// outcome stands the newest change of the role's own account that it rests on.
+    pub(crate) fn recover_role(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        episode: &Episode,
+        op_id: &str,
+        duty: Option<(&str, &Receipt)>,
+    ) -> (Attempt, Option<i64>) {
+        let mut seen = None;
+        let mut done = self.recover_role_inner(service, store, episode, op_id, duty, &mut seen);
+        // No lock is held while the package is downloaded, so every check is made again.
+        if done.as_ref().is_err_and(managed_package::is_missing)
+            && managed_package::prepare(service).is_ok()
+        {
+            #[cfg(test)]
+            self.pass_gate(&episode.role_id);
+            done = self.recover_role_inner(service, store, episode, op_id, duty, &mut seen);
+        }
+        let attempt = match done {
+            Ok(attempt) => {
+                if let Attempt::Wait {
+                    reason: "account_held",
+                    ..
+                } = &attempt
+                    && self
+                        .recovery_waits_for_hold(service, store, episode, Vec::new())
+                        .is_err()
+                {
+                    service.trace("recovery.hold_wait_failed");
+                }
+                attempt
+            }
+            Err(failure)
+                if failure.retryable
+                    && failure
+                        .details
+                        .get("reason")
+                        .and_then(|value| value.as_str())
+                        == Some("pick_state_changed") =>
+            {
+                Attempt::Wait {
+                    reason: "plan_changed",
+                    until: None,
+                    evidence: false,
+                    account: episode.account_id.clone(),
+                }
+            }
+            Err(failure) if managed_package::is_missing(&failure) => Attempt::Wait {
+                reason: "busy",
+                until: None,
+                evidence: false,
+                account: episode.account_id.clone(),
+            },
+            Err(failure) => {
+                let reason = failure
+                    .details
+                    .get("reason")
+                    .and_then(|reason| reason.as_str())
+                    .map_or_else(
+                        || {
+                            serde_json::to_value(failure.code)
+                                .ok()
+                                .and_then(|code| code.as_str().map(str::to_owned))
+                                .unwrap_or_else(|| "internal".into())
+                        },
+                        str::to_owned,
+                    );
+                Attempt::GiveUp(reason)
+            }
+        };
+        let attempt = or_sign_in(store, episode, attempt, &mut seen);
+        #[cfg(test)]
+        self.pass_gate(&episode.role_id);
+        (attempt, seen)
+    }
+
+    /// The role is stopped, and a hold keeps it from its own account or from every other one:
+    /// its person sees it waiting while the episode keeps looking (waiting.md 1).
+    fn recovery_waits_for_hold(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        episode: &Episode,
+        others: Vec<crate::wire::accounts::AccountMoveSkip>,
+    ) -> Result<()> {
+        use super::super::managed_plan::{Looked, held_skip, wait_for_account};
+        let mut store = store.lock().expect("store poisoned");
+        let Some(account) = store
+            .claude_account(&episode.terminal_id, episode.current_generation)
+            .map_err(store_failure)?
+        else {
+            return Ok(());
+        };
+        let mut skipped: Vec<_> = held_skip(&store, &account.account_id)?
+            .into_iter()
+            .collect();
+        skipped.extend(others);
+        let role = live_role(&store, &episode.role_id)?;
+        wait_for_account(
+            service,
+            &mut store,
+            &role,
+            episode.current_generation,
+            &account.account_id,
+            Looked::InRecovery,
+            skipped,
+        )
+    }
+
+    /// Whether a start of the agent has begun since `since`, on whichever account.
+    fn tried_after(&self, store: &SharedStore, episode: &Episode, since: i64) -> Result<bool> {
+        let launched = store
+            .lock()
+            .expect("store poisoned")
+            .generation(&episode.terminal_id, episode.current_generation)
+            .map_err(store_failure)?;
+        Ok(launched.is_some_and(|launched| launched.started_at >= since))
+    }
+
+    fn recover_role_inner(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        episode: &Episode,
+        op_id: &str,
+        duty: Option<(&str, &Receipt)>,
+        seen: &mut Option<i64>,
+    ) -> Result<Attempt> {
+        let mut heard = Heard::default();
+        let mut timed = Timed::default();
+        loop {
+            let attempt = self.recover_role_once(
+                service,
+                store,
+                episode,
+                op_id,
+                duty,
+                seen,
+                (&mut heard, &mut timed),
+            )?;
+            let Some(question) = heard.open.take() else {
+                // The account that was left can still answer, so the recovery does not end on what
+                // stands in the way of the other.
+                return Ok(match attempt {
+                    Attempt::GiveUp(_) if timed.left_silent => Attempt::Wait {
+                        reason: "sign_in_check",
+                        until: None,
+                        evidence: false,
+                        account: None,
+                    },
+                    attempt => attempt,
+                });
+            };
+            heard.answer(service, question);
+        }
+    }
+
+    /// One pass under the project's lock, which asks no client. With a question left open in
+    /// `heard` nothing has happened yet, and the outcome says nothing.
+    #[allow(clippy::too_many_arguments)]
+    fn recover_role_once(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        episode: &Episode,
+        op_id: &str,
+        duty: Option<(&str, &Receipt)>,
+        seen: &mut Option<i64>,
+        (heard, timed): (&mut Heard, &mut Timed),
+    ) -> Result<Attempt> {
+        let operations = self.project_role_operations(&episode.project_id);
+        let mut order = Some(operations.lock().expect("role operations poisoned"));
+        let writer = if duty.is_some() {
+            RecoverySource::Duty
+        } else {
+            RecoverySource::Core
+        };
+        let checks = || {
+            let mut guard = store.lock().expect("store poisoned");
+            self.recovery_checks(service, &mut guard, episode, writer)
+        };
+        let mut exact = match checks()? {
+            Ok(checked) => checked,
+            Err(attempt) => return Ok(attempt),
+        };
+        // The bound that a move left has reset: an account with room comes before another try
+        // where the move put the agent. With none, or with others that only wait for an overloaded
+        // model, that one is checked as ever, and its own wait is weighed against theirs there.
+        // One that is signed out has no reset to wait for.
+        let left = if exact.plan.as_ref().is_some_and(|plan| plan.plan.auto_move) {
+            let guard = store.lock().expect("store poisoned");
+            match duty::left_bound(&guard, episode).map_err(store_failure)? {
+                Some(left) => (left.reset <= now()
+                    || duty::signed_out(&guard, &left.account).map_err(store_failure)?)
+                .then_some(left),
+                None => None,
+            }
+        } else {
+            None
+        };
+        // The last try does not go to another account behind a reset that nothing has proven.
+        let spare = left
+            .as_ref()
+            .filter(|_| episode.attempts + 1 >= duty::MAX_ATTEMPTS);
+        if left.is_some() {
+            drop(order.take());
+            let kept = (spare, &mut *timed);
+            match self.recover_on_successor(service, store, &exact, episode, op_id, duty, kept)? {
+                None
+                | Some(Attempt::Wait {
+                    reason: OVERLOADED, ..
+                }) => {}
+                Some(other) => return Ok(other),
+            }
+            // The lock was let go, so the checks are made again.
+            order = Some(operations.lock().expect("role operations poisoned"));
+            exact = match checks()? {
+                Ok(checked) => checked,
+                Err(attempt) => return Ok(attempt),
+            };
+        }
+        let left_silent = timed.left_silent;
+        if let Some(left) = spare {
+            let (waits, changed) = {
+                let guard = store.lock().expect("store poisoned");
+                let waits =
+                    duty::kept_try_waits(service, &guard, episode, left).map_err(store_failure)?;
+                let account = guard.account(&left.account).map_err(store_failure)?;
+                let others = duty::others_changed_at(&guard, &episode.project_id, &left.account);
+                (
+                    waits,
+                    account.as_ref().map(AccountRecord::changed_at).max(others),
+                )
+            };
+            if let Some((reason, until)) = waits {
+                // The wait is on that account: only what is read or changed of it after this wakes it.
+                *seen = changed;
+                return Ok(Attempt::Wait {
+                    reason,
+                    until,
+                    evidence: reason == "limit" && until.is_some(),
+                    account: Some(left.account.clone()),
+                });
+            }
+        }
+        *seen = exact.seen.max(duty::others_changed_at(
+            &store.lock().expect("store poisoned"),
+            &episode.project_id,
+            &exact.source,
+        ));
+        let ExactResume {
+            role,
+            row,
+            project,
+            binding,
+            source,
+            plan,
+            ..
+        } = &exact;
+        let mut replace = |otherwise: Attempt| {
+            if !plan.as_ref().is_some_and(|plan| plan.plan.auto_move) {
+                return Ok(otherwise);
+            }
+            drop(order.take());
+            let kept = (spare, &mut *timed);
+            let other =
+                self.recover_on_successor(service, store, &exact, episode, op_id, duty, kept)?;
+            Ok(match other {
+                Some(other) => otherwise.or_overloaded(other),
+                None => otherwise,
+            })
+        };
+        let wait = |reason, until, evidence| Attempt::Wait {
+            reason,
+            until,
+            evidence,
+            account: Some(source.clone()),
+        };
+        if !exact.resume_supported {
+            return replace(Attempt::GiveUp("not_resumable".into()));
+        }
+        let Some(account) = exact.account.clone() else {
+            return replace(if exact.sign_in_waits {
+                wait("sign_in", None, false)
+            } else {
+                Attempt::GiveUp("account_policy".into())
+            });
+        };
+        // A hold needs no reading, and its end is known. Its lift wakes the wait.
+        let hold = Hold::on(
+            &store.lock().expect("store poisoned"),
+            &account.account.id,
+            now(),
+        )
+        .map_err(store_failure)?;
+        if let Some(hold) = hold {
+            return replace(wait("account_held", Some(hold.until), true));
+        }
+        // Room on a current reading and every start gate clear. A missing,
+        // stale or incomplete reading cannot authorize a launch, so the reader
+        // is asked once in an attempt; an unknown gate is read once too.
+        let unknown_gate = |account: &AccountRecord| {
+            gate::start_blockers(
+                &store.lock().expect("store poisoned"),
+                account,
+                Some(&project.id),
+                now(),
+                service.accounts.limits.fresh_ms,
+            )
+            .map(|blockers| {
+                blockers
+                    .iter()
+                    .any(|(reason, _)| reason.ends_with("_unknown"))
+            })
+            .map_err(store_failure)
+        };
+        let ran = duty::ran_before_restart(
+            &store.lock().expect("store poisoned"),
+            episode,
+            episode.current_generation,
+        )
+        .map_err(store_failure)?;
+        let unknown = service.start_verdict(&account) == LimitVerdict::Unknown;
+        // The client whose numbers have no time is still held in the folder, and nothing newer
+        // comes from it.
+        let told = unknown && ran && service.undated_verdict(&account).is_some();
+        if !told && !heard.limits && (unknown || unknown_gate(&account)?) {
+            heard.open = Some(Question::Limits(account.account.id.clone()));
+            return Ok(Attempt::busy(source));
+        }
+        // Nobody can ask this account: once the reset that was announced for it has passed, that
+        // time is the proof, and the record is judged as it stands after it.
+        let by_time = {
+            let db = store.lock().expect("store poisoned");
+            let awaited =
+                duty::awaited_reset(service, &db, episode, &account).map_err(store_failure)?;
+            match awaited {
+                Some(since) => matches!(
+                    duty::reset_proof(service, &db, episode, &account.account.id, since)
+                        .map_err(store_failure)?,
+                    duty::ResetProof::Time { .. }
+                ),
+                None => false,
+            }
+        };
+        let account = if by_time {
+            duty::as_after_reset(&service.accounts.limits, &account, now())
+        } else {
+            account
+        };
+        // The vendor's reset the ended generation recorded with its limit
+        // schedules the check when the reading names none; only a reading
+        // with room, or that time, admits (recovery.md, account eligibility).
+        let recorded_reset = store
+            .lock()
+            .expect("store poisoned")
+            .recovery_mark(&episode.terminal_id, episode.current_generation)
+            .map_err(store_failure)?
+            .resets_at
+            .filter(|reset| *reset > now());
+        let verdict = service.start_verdict(&account);
+        let undated = verdict == LimitVerdict::Unknown && ran;
+        if verdict == LimitVerdict::Unknown {
+            match service.undated_verdict(&account).filter(|_| undated) {
+                Some((LimitVerdict::Room, _)) => {}
+                Some((LimitVerdict::Full, reset)) => {
+                    return replace(wait("limit", reset, reset.is_some()));
+                }
+                _ => return replace(wait("reading", recorded_reset, recorded_reset.is_some())),
+            }
+        }
+        // Every blocker counts: the latest known reset among the full
+        // windows and the gates schedules the wake when all of them have one
+        // (recovery.md, account eligibility).
+        let mut blockers: Vec<(&'static str, Option<i64>)> = Vec::new();
+        if verdict == LimitVerdict::Full {
+            let reading = account.account.limits.as_ref();
+            let reset = reading.and_then(|reading| service.accounts.limits.closed_until(reading));
+            blockers.push(("limit", reset.or(recorded_reset)));
+        }
+        blockers.extend(
+            gate::start_blockers(
+                &store.lock().expect("store poisoned"),
+                &account,
+                Some(&project.id),
+                now(),
+                service.accounts.limits.fresh_ms,
+            )
+            .map_err(store_failure)?
+            .into_iter()
+            .filter(|(reason, _)| !undated || *reason != gate::VENDOR_UNKNOWN)
+            .map(|(_, reset)| ("gate", reset)),
+        );
+        if let Some((reason, _)) = blockers.first() {
+            let known = blockers.iter().all(|(_, reset)| reset.is_some());
+            let until = blockers.iter().filter_map(|(_, reset)| *reset).max();
+            return replace(wait(reason, until.filter(|_| known), known));
+        }
+        // The billing route and the live sign-in, as a move checks its target.
+        let adapter = store
+            .lock()
+            .expect("store poisoned")
+            .claude_generation(&row.id, row.generation)
+            .map_err(store_failure)?;
+        let env = super::super::moves::billing_environment(service, binding.client)?;
+        let codex_openai_thread = binding.client == AccountClient::Codex
+            && adapter
+                .as_ref()
+                .is_some_and(|adapter| super::super::moves::codex_openai_thread(service, adapter));
+        let billing = BillingCheck {
+            env: &env,
+            codex_openai_thread,
+        };
+        let route = route_key(&account);
+        let cwd = row.cwd_canonical.as_path();
+        // The try that was kept goes here once while the left account is silent.
+        if left_silent
+            && let Some(left) = spare
+            && self.tried_after(store, episode, left.reset)?
+        {
+            return replace(wait("sign_in_check", None, false));
+        }
+        // The try that was kept for an account that was left goes here only because the announced
+        // time of that account has passed: it rests on the time too.
+        let on_time = by_time
+            || left_silent
+            || spare.is_some() && {
+                let db = store.lock().expect("store poisoned");
+                duty::left_proven_by_time(service, &db, episode)
+                    .map_err(store_failure)?
+                    .is_some()
+            };
+        let told = match heard.told(&route, on_time) {
+            // The person can have changed the settings since the question.
+            Some(told) => told.and_then(|()| service.recovery_route_stands(&account, cwd, billing)),
+            None if heard.routes < 2 => {
+                heard.open = Some(Question::Route(Box::new(RouteQuestion {
+                    cwd: cwd.to_owned(),
+                    env: env.clone(),
+                    codex_openai_thread,
+                    account,
+                    on_time,
+                })));
+                return Ok(Attempt::busy(source));
+            }
+            // The account changed each time.
+            None => Err((true, "sign_in_check")),
+        };
+        match told {
+            Ok(()) => {}
+            Err((true, reason)) => return replace(wait(reason, None, false)),
+            Err((false, reason)) => return replace(Attempt::GiveUp(reason.into())),
+        }
+        let Ok(turn) = repository_turn(service, store, &project.id) else {
+            return Ok(wait("repository", None, false));
+        };
+        let session = self.session(row)?;
+        let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+        if session.running().is_some() {
+            return Ok(Attempt::Cancel("superseded"));
+        }
+        if super::super::moves::refuse_moving(&session).is_err()
+            || super::super::handovers::refuse(&store.lock().expect("store poisoned"), &role.id)
+                .is_err()
+        {
+            return Ok(wait("transition_in_progress", None, false));
+        }
+        let location = {
+            let db = store.lock().expect("store poisoned");
+            role_location(service, &db, &project.id, &role_cwd(row))?
+        };
+        let (choice, line) = go_on(service, store, episode, role, duty.is_some())?;
+        // The line begins a turn at once, and nobody is there to repeat a failed one.
+        if line.is_some() {
+            let overloaded = super::super::managed_plan::running_overloaded(
+                &store.lock().expect("store poisoned"),
+                role,
+            )?;
+            if let Some(until) = overloaded {
+                return Ok(Attempt::overloaded(until, source));
+            }
+        }
+        let mut launch = match plan_role(
+            service,
+            role.clone(),
+            row.clone(),
+            location,
+            project,
+            LaunchOptions {
+                // The resume keeps the previous generation's mode.
+                managed: None,
+                account_id: Some(&account.account.id),
+                registered_role: true,
+                prompt: line.as_deref(),
+                resume: Some(binding),
+                // The gates were read above and are read again right before the spawn. Another
+                // look here could ask the client under the project's lock.
+                gated: false,
+                gates_judged: false,
+                asked: false,
+                codex_rights: None,
+            },
+        ) {
+            Ok(launch) => launch,
+            Err(failure) if failure.code == ErrorCode::NotResumable => {
+                drop(_fence);
+                drop(turn);
+                return replace(Attempt::GiveUp("not_resumable".into()));
+            }
+            Err(failure) if managed_package::is_missing(&failure) => return Err(failure),
+            Err(failure) if failure.retryable => return Ok(wait("busy", None, false)),
+            Err(failure) => return Err(failure),
+        };
+        // The route the check proved is the one this spawn gets: the billing
+        // preparation edits the launch's own environment, as R3 does for its
+        // target, before the admission commits.
+        if !super::super::moves::pin_billing_route(
+            service,
+            &account,
+            &mut launch.plan,
+            codex_openai_thread,
+        ) {
+            return Ok(Attempt::GiveUp("billing_route".into()));
+        }
+        if duty.is_none() && service.recovery.taken(&account.account.id) {
+            return Ok(Attempt::Later);
+        }
+        launch.gated = true;
+        // The saved account stays the role's preference; the binding's
+        // account is used, as a manual resume uses it.
+        launch.saves_account = false;
+        launch.non_metered = true;
+        launch.task_cause = crate::wire::tasks::TaskEventDataCause::Resume;
+        launch.plan.generation.continuation = Some(choice);
+        let target = launch.row.generation;
+        launch.recovery = Some(Admission {
+            episode: episode.clone(),
+            op_id: op_id.into(),
+            account_id: account.account.id.clone(),
+            purpose: Purpose::Start,
+            plan: plan.clone(),
+            duty: duty.map(|(role, _)| role.to_owned()),
+            route,
+            line: line.is_some(),
+            undated,
+            by_time,
+            left_silent,
+            asked: heard
+                .route
+                .as_ref()
+                .filter(|_| on_time)
+                .map(|answer| answer.at),
+        });
+        let receipt = duty.map(|(_, receipt)| {
+            role_receipt(receipt, &launch.row, &launch.role, launch.task.clone())
+        });
+        match self.launch_role(
+            service,
+            store,
+            receipt.as_ref(),
+            &session,
+            (launch, turn),
+            false,
+        ) {
+            Ok(result) => Ok(Attempt::Started {
+                target,
+                result: duty.is_some().then_some(result),
+            }),
+            Err(failure) => {
+                let admitted = store
+                    .lock()
+                    .expect("store poisoned")
+                    .open_episode(&episode.role_id)
+                    .map_err(store_failure)?
+                    .is_some_and(|current| {
+                        current.state == EpisodeState::Starting
+                            && current.op_id.as_deref() == Some(op_id)
+                    });
+                let code = serde_json::to_value(failure.code)
+                    .ok()
+                    .and_then(|code| code.as_str().map(str::to_owned))
+                    .unwrap_or_else(|| "internal".into());
+                let reason = failure
+                    .details
+                    .get("recovery")
+                    .and_then(|value| value.as_str());
+                if admitted {
+                    return Ok(Attempt::Failed(reason.map_or(code, str::to_owned)));
+                }
+                let policy = failure
+                    .details
+                    .get("reason")
+                    .and_then(|value| value.as_str());
+                Ok(match reason {
+                    _ if policy == Some(PAUSED) => wait(PAUSED, None, false),
+                    // Whether the project is paused is unknown until the file is repaired.
+                    _ if policy == Some(PolicyError::CODE) => wait(PolicyError::CODE, None, false),
+                    Some("changed") => Attempt::Cancel("superseded"),
+                    Some("stopped") => Attempt::Cancel("stopped"),
+                    Some("policy") => Attempt::Cancel("authority_changed"),
+                    Some("reading" | "account") => wait("reading", None, false),
+                    Some("plan_changed") => wait("plan_changed", None, false),
+                    Some("account_policy") => Attempt::GiveUp("account_policy".into()),
+                    Some("attempts") => Attempt::GiveUp("attempts".into()),
+                    Some("crash_budget") => Attempt::GiveUp("crash_budget".into()),
+                    _ if super::super::past::is_session_open(&failure) => {
+                        wait(SESSION_OPEN, None, false)
+                    }
+                    _ if failure.code == ErrorCode::AccountUnusable => wait("gate", None, false),
+                    _ if failure.retryable => wait("busy", None, false),
+                    _ => Attempt::GiveUp(code),
+                })
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn recover_on_successor(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        exact: &ExactResume,
+        episode: &Episode,
+        op_id: &str,
+        duty: Option<(&str, &Receipt)>,
+        (spare, timed): (Option<&duty::LeftBound>, &mut Timed),
+    ) -> Result<Option<Attempt>> {
+        use super::super::{handovers, managed_plan};
+        let Some(plan) = &exact.plan else {
+            return Ok(None);
+        };
+        // A start that was refused has no record of its own: the session is the one of the
+        // generation that a move left.
+        let adapter = {
+            let store = store.lock().expect("store poisoned");
+            let terminal = &exact.row.id;
+            match store
+                .claude_generation(terminal, exact.row.generation)
+                .map_err(store_failure)?
+            {
+                Some(held) => Some(held),
+                None => match store
+                    .left_by_a_move(&exact.role.id, terminal, exact.row.generation, false)
+                    .map_err(store_failure)?
+                {
+                    Some(left) => store
+                        .claude_generation(terminal, left)
+                        .map_err(store_failure)?,
+                    None => None,
+                },
+            }
+        }
+        .ok_or_else(|| refused("unverified"))?;
+        let id = exact
+            .binding
+            .id
+            .as_deref()
+            .ok_or_else(|| refused("unverified"))?;
+        let mut excluded = std::collections::BTreeSet::from([exact.source.clone()]);
+        excluded.extend(managed_plan::needing_person(service, store, plan)?);
+        let (kind, review) = managed_plan::active_route(store, &exact.role)?;
+        let (asked, mut request) = {
+            let db = store.lock().expect("store poisoned");
+            let asked = managed_plan::history::Asked::recovery(
+                &db,
+                duty.map(|(_, receipt)| &receipt.request.principal),
+                op_id,
+                &exact.role,
+            )?;
+            let request = managed_plan::successor(&db, &exact.role, kind, &exact.source)?;
+            (asked, request)
+        };
+        // The account that a move left, where nobody can ask it and its reset is proven by time.
+        let by_time = {
+            let db = store.lock().expect("store poisoned");
+            duty::left_proven_by_time(service, &db, episode).map_err(store_failure)?
+        };
+        let mut unanswered = false;
+        let mut fetch = managed_package::Fetch::default();
+        loop {
+            let pick = match managed_plan::choose_after_reset(
+                service,
+                store,
+                plan.clone(),
+                request.clone(),
+                review.clone(),
+                exact.location.cwd.as_path(),
+                (excluded.clone(), Some(asked.clone()), by_time.as_deref()),
+            ) {
+                Ok(pick) => Arc::new(pick),
+                Err(cause) if cause.code == ErrorCode::NoAccount => {
+                    let mut skipped = Vec::new();
+                    managed_plan::move_skips(&cause, &excluded, &Default::default(), &mut skipped);
+                    let free = skipped
+                        .iter()
+                        .filter(|skip| skip.reason == MoveSkipReason::ModelOverloaded)
+                        .filter_map(|skip| parse_limit_timestamp(skip.until.as_deref()?))
+                        .min();
+                    self.recovery_waits_for_hold(service, store, episode, skipped)?;
+                    // An account was left out only because its Codex said nothing this time.
+                    if unanswered {
+                        return Ok(Some(Attempt::busy(&exact.source)));
+                    }
+                    return Ok(free.map(|until| Attempt::overloaded(until, &exact.source)));
+                }
+                Err(cause) => return Err(cause),
+            };
+            if let Some(left) = spare
+                && pick.selected.account_id != left.account
+                && duty::kept_try_waits(
+                    service,
+                    &store.lock().expect("store poisoned"),
+                    episode,
+                    left,
+                )
+                .map_err(store_failure)?
+                .is_some()
+            {
+                excluded.insert(pick.selected.account_id.clone());
+                continue;
+            }
+            let client = pick.selected.tuple.client;
+            let tab = (exact.row.id.as_str(), exact.row.generation);
+            match fetch_missing(service, store, &mut fetch, client, tab)? {
+                Package::There => {}
+                Package::Fetched => continue,
+                Package::Missing => {
+                    excluded.insert(pick.selected.account_id.clone());
+                    continue;
+                }
+            }
+            let checked = pick.recheck(service, &store.lock().expect("store poisoned"), None);
+            let account = match checked {
+                Err(cause) if managed_plan::held_since_choice(&cause) => continue,
+                checked => checked?,
+            };
+            if duty.is_none() && service.recovery.taken(&account.account.id) {
+                return Ok(Some(Attempt::Later));
+            }
+            let proven = by_time.as_deref() == Some(account.account.id.as_str());
+            // Asked under no lock, right before the start. The choice itself has just asked Codex.
+            let mut asked_at = None;
+            if client == AccountClient::ClaudeCode
+                && (proven || spare.is_some() && by_time.is_some())
+            {
+                let key = route_key(&account);
+                let kept = timed
+                    .answers
+                    .get(&key)
+                    .filter(|(at, _)| (0..=PROOF_MS).contains(&(now() - at)))
+                    .copied();
+                let (at, told) = match kept {
+                    Some(kept) => kept,
+                    None => {
+                        let env = super::super::moves::billing_environment(service, client)?;
+                        let billing = BillingCheck {
+                            env: &env,
+                            codex_openai_thread: false,
+                        };
+                        let cwd = exact.location.cwd.as_path();
+                        let told = service.time_route(&account, cwd, billing);
+                        let at = now();
+                        timed.answers.insert(key, (at, told));
+                        // A person can read why the account that was left was passed over.
+                        if proven && matches!(told, Err((true, _))) {
+                            let kind = RecoveryHistoryKind::Waiting;
+                            let mut row = HistoryRow::of(episode, kind, now());
+                            row.account_id = Some(account.account.id.clone());
+                            row.reason = Some("sign_in_unanswered".into());
+                            let write = Change::PutRecovery(RecoveryWrite {
+                                policy: None,
+                                episode: None,
+                                history: &[row],
+                                mail: None,
+                            });
+                            let mut db = store.lock().expect("store poisoned");
+                            db.apply(&[write]).map_err(store_failure)?;
+                        }
+                        (at, told)
+                    }
+                };
+                asked_at = Some(at);
+                match told {
+                    Ok(()) => {}
+                    // It is left out of this look only, and the try goes on without it.
+                    Err((true, _)) if proven => {
+                        timed.left_silent = true;
+                        excluded.insert(account.account.id);
+                        continue;
+                    }
+                    Err((true, reason)) => {
+                        return Ok(Some(Attempt::Wait {
+                            reason,
+                            until: None,
+                            evidence: false,
+                            account: None,
+                        }));
+                    }
+                    Err((false, _)) => {
+                        excluded.insert(account.account.id);
+                        continue;
+                    }
+                }
+            }
+            if timed.left_silent
+                && let Some(left) = spare
+                && self.tried_after(store, episode, left.reset)?
+            {
+                return Ok(Some(Attempt::Wait {
+                    reason: "sign_in_check",
+                    until: None,
+                    evidence: false,
+                    account: None,
+                }));
+            }
+            let admission = Admission {
+                episode: episode.clone(),
+                op_id: op_id.into(),
+                account_id: account.account.id.clone(),
+                purpose: Purpose::Move,
+                plan: exact.plan.clone(),
+                duty: duty.map(|(role, _)| role.to_owned()),
+                route: route_key(&account),
+                line: false,
+                undated: false,
+                by_time: proven,
+                left_silent: timed.left_silent,
+                asked: asked_at,
+            };
+            let resume =
+                if exact.resume_supported && pick.selected.tuple.client == exact.binding.client {
+                    self.resume_on_successor(
+                        service,
+                        store,
+                        exact,
+                        (&adapter, id),
+                        (pick.clone(), admission),
+                        duty,
+                    )?
+                } else {
+                    Err(not_resumable("different_client"))
+                };
+            let result = match resume {
+                Ok(Carried::Overloaded(until)) => {
+                    return Ok(Some(Attempt::overloaded(until, &exact.source)));
+                }
+                Ok(Carried::Started(result)) => Ok(result),
+                Err(cause)
+                    if cause.code == ErrorCode::MoveNotSupported
+                        || cause.code == ErrorCode::NotResumable =>
+                {
+                    if managed_plan::start_fresh_on(&mut request, &pick) {
+                        continue;
+                    }
+                    self.managed_handover(
+                        service,
+                        store,
+                        handovers::ManagedHandover {
+                            role_id: &exact.role.id,
+                            generation: exact.row.generation,
+                            source: handovers::ManagedSource::Ended,
+                            pick,
+                            recovery: Some(Admission {
+                                episode: episode.clone(),
+                                op_id: op_id.into(),
+                                account_id: account.account.id.clone(),
+                                purpose: Purpose::Move,
+                                plan: exact.plan.clone(),
+                                duty: duty.map(|(role, _)| role.to_owned()),
+                                route: route_key(&account),
+                                line: false,
+                                undated: false,
+                                by_time: proven,
+                                left_silent: timed.left_silent,
+                                asked: asked_at,
+                            }),
+                            recovery_receipt: duty.map(|(_, receipt)| receipt),
+                            recovery_op_id: Some(op_id),
+                        },
+                    )
+                }
+                Err(cause) => Err(cause),
+            };
+            let cause = match result {
+                Ok(result) => {
+                    return Ok(Some(Attempt::Started {
+                        target: exact.row.generation + 1,
+                        result: duty.is_some().then_some(result),
+                    }));
+                }
+                Err(cause) => cause,
+            };
+            let db = store.lock().expect("store poisoned");
+            if db
+                .open_episode(&episode.role_id)
+                .map_err(store_failure)?
+                .is_some_and(|current| {
+                    current.op_id.as_deref() == Some(op_id)
+                        && current.state == EpisodeState::Starting
+                })
+            {
+                return Ok(Some(Attempt::Failed("replacement_spawn".into())));
+            }
+            if terminal(&db, &exact.row.id)?.generation != exact.row.generation {
+                return Ok(Some(Attempt::Cancel("superseded")));
+            }
+            // The next look asks again, and the account stays in the choice.
+            if answer_aged(&cause) {
+                return Ok(Some(Attempt::busy(&exact.source)));
+            }
+            unanswered |= codex_rights::unanswered(&cause);
+            // One held since the choice stays in the plan, so the next choice names its hold.
+            if !managed_plan::held_since_choice(&cause) {
+                excluded.insert(account.account.id);
+            }
+        }
+    }
+
+    fn resume_on_successor(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        exact: &ExactResume,
+        (adapter, id): (&crate::claude::Generation, &str),
+        (pick, mut admission): (Arc<super::super::managed_plan::Pick>, Admission),
+        duty: Option<(&str, &Receipt)>,
+    ) -> Result<Result<Carried>> {
+        use super::super::{handovers, managed_plan, moves};
+        let operations = self.project_role_operations(&exact.project.id);
+        let _order = operations.lock().expect("role operations poisoned");
+        let turn = repository_turn(service, store, &exact.project.id)?;
+        let session = self.session(&exact.row)?;
+        let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+        let (target, mut role, location) = {
+            let db = store.lock().expect("store poisoned");
+            handovers::refuse(&db, &exact.role.id)?;
+            moves::refuse_moving(&session)?;
+            let current = terminal(&db, &exact.row.id)?;
+            check_respawn(&current, exact.row.generation)?;
+            let role = live_role(&db, &exact.role.id)?;
+            sandbox_preflight(
+                service,
+                role.sandbox.unwrap_or_default(),
+                &db,
+                current.worktree_id.as_deref(),
+            )?;
+            let location = role_location(service, &db, &exact.project.id, &role_cwd(&current))?;
+            // Check the same authority before writing into the successor's history.
+            let mut next = current;
+            next.generation += 1;
+            match admission.admit(service, &db, &next) {
+                // Judged where the attempt is made, as a launch that was refused.
+                Err(cause) if answer_aged(&cause) => return Ok(Err(cause)),
+                admitted => admitted?,
+            };
+            let target = match pick.recheck(service, &db, None) {
+                Err(cause) if managed_plan::held_since_choice(&cause) => return Ok(Err(cause)),
+                checked => checked?,
+            };
+            (target, role, location)
+        };
+        pick.apply(&mut role);
+        let (choice, line) = go_on(service, store, &admission.episode, &role, duty.is_some())?;
+        if line.is_some()
+            && let Some(until) = managed_plan::overloaded_until(
+                &store.lock().expect("store poisoned"),
+                &pick.selected.tuple,
+            )?
+        {
+            return Ok(Ok(Carried::Overloaded(until)));
+        }
+        if let Err(cause) = moves::prepare_recovery_resume(service, adapter, &target, id) {
+            return Ok(Err(cause));
+        }
+        admission.line = line.is_some();
+        let mut launch = match plan_role(
+            service,
+            role,
+            exact.row.clone(),
+            location,
+            &exact.project,
+            LaunchOptions {
+                managed: None,
+                account_id: Some(&target.account.id),
+                registered_role: true,
+                prompt: line.as_deref(),
+                resume: Some(&exact.binding),
+                gated: true,
+                gates_judged: admission.by_time,
+                asked: false,
+                codex_rights: None,
+            },
+        ) {
+            Ok(launch) => launch,
+            Err(cause) => return Ok(Err(cause)),
+        };
+        pick.pin(service, &target, &mut launch.plan)?;
+        launch.saves_account = false;
+        launch.non_metered = true;
+        launch.task_cause = crate::wire::tasks::TaskEventDataCause::Resume;
+        launch.plan.generation.continuation = Some(choice);
+        launch.recovery = Some(admission);
+        launch.account_pick = Some(pick);
+        let launched = self.launch_role(
+            service,
+            store,
+            duty.map(|(_, receipt)| receipt),
+            &session,
+            (launch, turn),
+            false,
+        );
+        Ok(launched.map(Carried::Started))
+    }
+
+    /// An idle Codex resume's proof where R3 has one (accounts.md 5.4): the
+    /// recorded native process of the attempted generation is alive and the
+    /// shared store holds the expected rollout. `None` when no such proof is
+    /// available yet, so the adapter's own report has to come.
+    pub(crate) fn codex_idle_proof(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        episode: &Episode,
+        target: u64,
+    ) -> Option<bool> {
+        let (client, id) = episode.session.as_ref()?;
+        if *client != AccountClient::Codex {
+            return None;
+        }
+        let (row, adapter) = {
+            let guard = store.lock().expect("store poisoned");
+            let row = terminal(&guard, &episode.terminal_id).ok()?;
+            let adapter = guard
+                .claude_generation(&episode.terminal_id, target)
+                .ok()
+                .flatten()?;
+            (row, adapter)
+        };
+        let session = self.session(&row).ok()?;
+        let Some(running) = session.running() else {
+            return Some(false);
+        };
+        let binding = &adapter.binding;
+        if running.generation != target
+            || !matches!(running.tree.try_wait(), Ok(None))
+            || binding.session_mode != AdapterSessionMode::Resume
+            || binding.session.id.as_deref() != Some(id.as_str())
+            || binding.state == AdapterState::Ended
+        {
+            return Some(false);
+        }
+        // The adapter state is read again here, so the first turn's hook may
+        // have committed since the caller looked (ADE-265: Codex reports
+        // SessionStart at the first prompt). The same resumed session is the
+        // proof, as R3 accepts it; any other report is not.
+        match (&adapter.confirmation, binding.session.verification) {
+            (None, AdapterVerification::Pending) => {}
+            (Some(Confirmation::Confirmed(evidence)), AdapterVerification::Verified)
+                if evidence.source == StartSource::Resume && evidence.session_id == *id =>
+            {
+                return Some(true);
+            }
+            _ => return Some(false),
+        }
+        let native = match running.codex_native.get() {
+            Some(Recorded::Native(native)) => *native,
+            Some(Recorded::LaunchShape) | None => return None,
+        };
+        if !service.codex_processes().runs(native) {
+            return Some(false);
+        }
+        super::super::moves::codex_shared_session(service, id)
+            .is_ok()
+            .then_some(true)
+    }
+
+    /// The checks that need the store: fences, the old generation and its
+    /// survivors, the verified binding and the account that owns it.
+    #[allow(clippy::type_complexity)]
+    fn recovery_checks(
+        &self,
+        service: &Service,
+        store: &mut Store,
+        episode: &Episode,
+        writer: RecoverySource,
+    ) -> Result<std::result::Result<ExactResume, Attempt>> {
+        let stop = |attempt| Ok(Err(attempt));
+        let give_up = |reason: &str| Ok(Err(Attempt::GiveUp(reason.into())));
+        let Some(policy) = store
+            .recovery_policy(&episode.role_id)
+            .map_err(store_failure)?
+        else {
+            return stop(Attempt::Cancel("policy_removed"));
+        };
+        if policy.writer() != Some(writer) || policy.revision != episode.revision {
+            return stop(Attempt::Cancel("authority_changed"));
+        }
+        if !policy.switch(episode.cause) {
+            return stop(Attempt::Cancel("policy_off"));
+        }
+        let Some(role) = store
+            .role(&episode.role_id)
+            .map_err(store_failure)?
+            .filter(|role| role.removed_at.is_none())
+        else {
+            return stop(Attempt::Cancel("role_removed"));
+        };
+        if role.local.is_some() {
+            return give_up("not_resumable");
+        }
+        let Some(project) = store
+            .project(&role.project_id)
+            .map_err(store_failure)?
+            .filter(|project| project.removed_at.is_none())
+        else {
+            return stop(Attempt::Cancel("role_removed"));
+        };
+        let Ok(row) = role_terminal(store, &role) else {
+            return stop(Attempt::Cancel("tab_missing"));
+        };
+        if row.id != episode.terminal_id
+            || row.generation != episode.current_generation
+            || matches!(row.state, State::Running | State::Starting)
+        {
+            return stop(Attempt::Cancel("superseded"));
+        }
+        let mut generation = store
+            .generation(&row.id, row.generation)
+            .map_err(store_failure)?
+            .ok_or_else(internal)?;
+        if generation.ended_at.is_none() {
+            return stop(Attempt::Wait {
+                reason: "settling",
+                until: None,
+                evidence: false,
+                account: None,
+            });
+        }
+        // The old generation and every possible survivor must be gone: a PID
+        // alone proves nothing, the recorded tree's containment does.
+        if generation.survivors == Survivors::Possible {
+            let trees = generation.tree.as_slice();
+            let evidence =
+                crate::supervisor::check_trees(service.platform.processes.as_ref(), trees);
+            if crate::supervisor::survivor_evidence(&evidence, trees, Some(generation.unit_kind))
+                == Survivors::None
+            {
+                generation.survivors = Survivors::None;
+                store
+                    .apply(&[Change::PutGeneration(&generation)])
+                    .map_err(store_failure)?;
+            } else {
+                return give_up("possible_survivors");
+            }
+        }
+        let Ok(binding) = verified_binding(&role) else {
+            return give_up("unverified");
+        };
+        if episode.session.as_ref().is_some_and(|(client, id)| {
+            binding.client != *client || binding.id.as_deref() != Some(id.as_str())
+        }) || role.client != binding.client
+        {
+            return give_up("binding_changed");
+        }
+        let supported_version = !store
+            .claude_generation(&row.id, row.generation)
+            .map_err(store_failure)?
+            .is_some_and(|adapter| {
+                adapter
+                    .binding
+                    .notes
+                    .contains(&AdapterNote::UnsupportedVersion)
+            });
+        let id = binding
+            .id
+            .as_deref()
+            .ok_or_else(|| not_resumable("pending"))?;
+        if store
+            .outside_recovery(binding.client, id)
+            .map_err(store_failure)?
+        {
+            return stop(Attempt::Cancel("outside_authority"));
+        }
+        if let Err(failure) = check_lease(store, &role, &row, binding, false) {
+            if super::super::past::is_session_open(&failure) {
+                return stop(Attempt::Wait {
+                    reason: SESSION_OPEN,
+                    until: None,
+                    evidence: false,
+                    account: None,
+                });
+            }
+            return give_up(
+                failure
+                    .details
+                    .get("reason")
+                    .and_then(|reason| reason.as_str())
+                    .unwrap_or("lease_held"),
+            );
+        }
+        // The account that owns the binding, still registered, allowed for the
+        // project and role, signed in, and a subscription without overage.
+        let Some(source) = resume_source(store, &row, binding)? else {
+            return give_up("no_account");
+        };
+        if crate::accounts::select(
+            store,
+            &ResolveArgs {
+                account_id: Some(source.clone()),
+                client: binding.client,
+                role_id: Some(role.id.clone()),
+                project_id: Some(role.project_id.clone()),
+            },
+        )
+        .is_err()
+        {
+            return give_up("account_policy");
+        }
+        let plan = super::super::managed_plan::read(store, &project.id)?;
+        if !supported_version && !plan.as_ref().is_some_and(|plan| plan.plan.auto_move) {
+            return give_up("unsupported_resume");
+        }
+        let account = store.account(&source).map_err(store_failure)?;
+        if account
+            .as_ref()
+            .is_some_and(|account| account.account.client != binding.client)
+        {
+            return give_up("binding_changed");
+        }
+        let refusal = if plan
+            .as_ref()
+            .is_some_and(|plan| gate::managed::entry(&plan.plan, &source).is_none())
+        {
+            Some("account_policy")
+        } else {
+            match &account {
+                None => Some("account_removed"),
+                Some(account) if crate::accounts::moves::metered_refusal(account).is_some() => {
+                    Some("metered")
+                }
+                Some(account)
+                    if matches!(
+                        account.account.sign_in.state,
+                        SignInState::SignedOut | SignInState::Expired
+                    ) =>
+                {
+                    Some("sign_in")
+                }
+                Some(_) => None,
+            }
+        };
+        // A person has to sign in before any start, and after the one try by time nothing else
+        // would bring the agent back: the recovery stays and says so (recovery.md, "Limits and
+        // resets"). It uses no try.
+        let sign_in_waits = refusal == Some("sign_in")
+            && store
+                .try_failed(&episode.role_id, episode.current_generation)
+                .map_err(store_failure)?
+                .is_some();
+        if let Some(reason) = refusal
+            && !sign_in_waits
+            && !plan.as_ref().is_some_and(|plan| plan.plan.auto_move)
+        {
+            return give_up(reason);
+        }
+        let Ok(location) = role_location(service, store, &project.id, &role_cwd(&row)) else {
+            return give_up("checkout");
+        };
+        if location.cwd != row.cwd_canonical {
+            return give_up("checkout");
+        }
+        let binding = binding.clone();
+        let resume_supported = binding.resumable && supported_version;
+        Ok(Ok(ExactResume {
+            role,
+            row,
+            location,
+            project,
+            binding,
+            resume_supported,
+            seen: account.as_ref().map(AccountRecord::changed_at),
+            account: account.filter(|_| refusal.is_none()),
+            sign_in_waits,
+            source,
+            plan,
+        }))
+    }
+
+    /// Stop an attempted generation that did not prove its session, through
+    /// the ordinary lifecycle, with the role order and the tab fence.
+    pub(crate) fn stop_recovery_attempt(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        episode: &Episode,
+        generation: u64,
+    ) {
+        let operations = self.project_role_operations(&episode.project_id);
+        let _order = operations.lock().expect("role operations poisoned");
+        let Ok(row) = terminal(&store.lock().expect("store poisoned"), &episode.terminal_id) else {
+            return;
+        };
+        let Ok(session) = self.session(&row) else {
+            return;
+        };
+        let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+        if self
+            .stop_role_generation(service, store, &session, generation, None)
+            .is_err()
+        {
+            service.trace("recovery.stop_failed");
+        }
+    }
+
+    /// The owner's recovery switches, PM and authority (recovery.md, owner
+    /// policy and one recovery authority).
+    pub(crate) fn set_role_recovery(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        principal: &crate::wire::common::Principal,
+        args: &RecoverySetArgs,
+    ) -> Result<RoleResult> {
+        let project = role_project(store, &args.role_id)?;
+        let operations = self.project_role_operations(&project);
+        let _order = operations.lock().expect("role operations poisoned");
+        let mut store = store.lock().expect("store poisoned");
+        let _pass = service
+            .lan
+            .fence
+            .pass(principal)
+            .map_err(|_| crate::ipc::Fault::CapabilityRevoked.into_error())?;
+        let mut role = live_role(&store, &args.role_id)?;
+        let at = now();
+        let current = store
+            .recovery_policy(&role.id)
+            .map_err(store_failure)?
+            .unwrap_or_else(|| RecoveryPolicy::new(&role.id, at));
+        if args.expect_revision != current.revision {
+            return Err(error(
+                ErrorCode::Conflict,
+                "The recovery authority changed",
+                true,
+                json!({"reason": "stale_revision", "revision": current.revision}),
+            ));
+        }
+        let pm = match &args.pm_role_id {
+            Some(pm) => {
+                let valid = store
+                    .role(pm)
+                    .map_err(store_failure)?
+                    .is_some_and(|pm| pm.project_id == role.project_id && pm.removed_at.is_none());
+                if !valid {
+                    return Err(control_invalid("/args/pm_role_id", "not_a_project_role"));
+                }
+                Some(pm.clone())
+            }
+            None => match crate::supervisor::duty::project_pm(&store, &role.project_id)
+                .map_err(store_failure)?
+            {
+                Ok(pm) => pm,
+                Err(()) => return Err(control_invalid("/args/pm_role_id", "pm_ambiguous")),
+            },
+        };
+        let mut next = current.clone();
+        next.on_reboot = args.on_reboot;
+        next.on_reset = args.on_reset;
+        next.on_crash = args.on_crash;
+        next.pm_role_id = pm;
+        next.updated_at = at;
+        let mut history = Vec::new();
+        let mut episode = store.open_episode(&role.id).map_err(store_failure)?;
+        let row = |kind, reason: String| HistoryRow {
+            role_id: role.id.clone(),
+            project_id: role.project_id.clone(),
+            episode_id: None,
+            at,
+            kind,
+            source: RecoverySource::Owner,
+            cause: None,
+            from_generation: None,
+            to_generation: None,
+            account_id: None,
+            reason: Some(reason),
+            due_at: None,
+            op_id: None,
+        };
+        // The assigned duty role: named, or the project's one duty role.
+        let duty = if args.authority == RecoveryAuthority::Duty {
+            Some(assigned_duty(&store, &role, args.duty_role_id.as_deref())?)
+        } else {
+            None
+        };
+        if args.authority != current.authority || duty != current.duty_role_id {
+            // An admitted attempt keeps its reservation until it settles.
+            if episode.as_ref().is_some_and(|episode| {
+                matches!(
+                    episode.state,
+                    EpisodeState::Starting | EpisodeState::Verifying
+                )
+            }) {
+                return Err(error(
+                    ErrorCode::Conflict,
+                    "A recovery attempt is in flight",
+                    true,
+                    json!({"reason": "attempt_in_flight"}),
+                ));
+            }
+            let held = |store: &Store, binding: &AdapterSession| -> Result<bool> {
+                let Some(id) = binding.id.as_deref() else {
+                    return Ok(false);
+                };
+                Ok(store
+                    .claude_lease(id, &role.id, binding.client)
+                    .map_err(store_failure)?
+                    .is_some()
+                    || store
+                        .session_terminal(binding.client, id, "")
+                        .map_err(store_failure)?
+                        .is_some())
+            };
+            let busy = |reason: &str, message: &str| {
+                error(
+                    ErrorCode::Conflict,
+                    message,
+                    true,
+                    json!({"reason": reason}),
+                )
+            };
+            next.outside = None;
+            if args.authority == RecoveryAuthority::Outside
+                && current.authority != RecoveryAuthority::Outside
+            {
+                // Rollback: ADE's own generation is settled, and no ADE
+                // generation of any role still holds the session, before an
+                // outside launcher may raise it.
+                let tab = role_terminal(&store, &role)?;
+                if matches!(tab.state, State::Running | State::Starting) {
+                    return Err(busy(
+                        "role_running",
+                        "Stop the role in ADE before an outside launcher takes it",
+                    ));
+                }
+                let binding = verified_binding(&role)?;
+                if held(&store, binding)? {
+                    return Err(busy(
+                        "session_held",
+                        "An ADE generation may still hold this session",
+                    ));
+                }
+                let id = binding.id.clone().ok_or_else(|| not_resumable("pending"))?;
+                next.outside = Some((binding.client, id));
+            } else if args.authority == RecoveryAuthority::Outside {
+                next.outside.clone_from(&current.outside);
+            }
+            if current.authority == RecoveryAuthority::Outside
+                && args.authority != RecoveryAuthority::Outside
+            {
+                // Cutover: the owner attests that the outside launcher and its
+                // crash watch are off, the launches they had already started
+                // have finished and every process they started for the role
+                // has exited, none of which ADE can see itself; ADE's adapter
+                // sees the session's transcript now, and no ADE generation
+                // holds it.
+                if !args.outside_drained {
+                    return Err(busy(
+                        "outside_not_drained",
+                        "Turn the outside launcher and its crash watch off, wait until the launches they already started have finished, and let every process they started for this role exit first",
+                    ));
+                }
+                let binding = verified_binding(&role)?;
+                if !binding.resumable
+                    || !transcript_visible(
+                        service,
+                        &store,
+                        &role_terminal(&store, &role)?,
+                        binding,
+                    )?
+                {
+                    return Err(not_resumable("session_not_visible"));
+                }
+                if held(&store, binding)? {
+                    return Err(busy(
+                        "session_held",
+                        "An ADE generation may still hold this session",
+                    ));
+                }
+                history.push(row(
+                    RecoveryHistoryKind::Authority,
+                    "outside_drained".into(),
+                ));
+            }
+            next.authority = args.authority;
+            next.duty_role_id.clone_from(&duty);
+            next.revision = current.revision.saturating_add(1);
+            history.push(row(
+                RecoveryHistoryKind::Authority,
+                format!("{}_to_{}", name(current.authority), name(args.authority)),
+            ));
+        }
+        let armed = |before: bool, after: bool| !before && after;
+        if armed(current.on_reboot, next.on_reboot)
+            || armed(current.on_reset, next.on_reset)
+            || armed(current.on_crash, next.on_crash)
+            || (next.writer().is_some() && next.writer() != current.writer())
+        {
+            next.armed_at = at;
+        }
+        if (current.on_reboot, current.on_reset, current.on_crash)
+            != (next.on_reboot, next.on_reset, next.on_crash)
+        {
+            let switch = |on: bool| if on { "on" } else { "off" };
+            history.push(row(
+                RecoveryHistoryKind::Policy,
+                format!(
+                    "reboot_{}_reset_{}_crash_{}",
+                    switch(next.on_reboot),
+                    switch(next.on_reset),
+                    switch(next.on_crash)
+                ),
+            ));
+        }
+        // A pending episode ends when its writer or its switch goes away.
+        let cancel = episode.as_ref().and_then(|episode| {
+            if next.revision != current.revision {
+                Some("authority_changed")
+            } else if !next.switch(episode.cause) {
+                Some("policy_off")
+            } else {
+                None
+            }
+        });
+        if let (Some(reason), Some(episode)) = (cancel, episode.as_mut()) {
+            episode.state = EpisodeState::Cancelled;
+            episode.reason = Some(reason.into());
+            episode.closed_at = Some(at);
+            episode.due_at = None;
+            let mut cancelled = HistoryRow::of(episode, RecoveryHistoryKind::Cancelled, at);
+            cancelled.reason = Some(reason.into());
+            cancelled.source = RecoverySource::Owner;
+            history.push(cancelled);
+        }
+        if next != current
+            || store
+                .recovery_policy(&role.id)
+                .map_err(store_failure)?
+                .is_none()
+        {
+            let cancelled = episode.as_ref().filter(|_| cancel.is_some());
+            let write = Change::PutRecovery(RecoveryWrite {
+                policy: Some(&next),
+                episode: cancelled,
+                history: &history,
+                mail: None,
+            });
+            if let Some(episode) = cancelled {
+                store
+                    .apply(&[write, Change::WaitsNoMore(&episode.role_id)])
+                    .map_err(store_failure)?;
+                crate::supervisor::duty::called_off(service, &mut store, episode);
+            } else {
+                store.apply(&[write]).map_err(store_failure)?;
+            }
+            role = live_role(&store, &role.id)?;
+            role.updated_at = timestamp(at);
+            self.live_role_view(&store, &mut role);
+            service.hub.publish(
+                SubscriptionData::RoleUpdated { role: role.clone() },
+                Some(project),
+            );
+        } else {
+            self.live_role_view(&store, &mut role);
+        }
+        Ok(RoleResult { role })
+    }
+}
+
+/// The duty role whose requests may recover `role`: the one named, or the
+/// project's one live role with the `duty` set.
+fn assigned_duty(store: &Store, role: &AdapterRole, named: Option<&str>) -> Result<String> {
+    let duty = |candidate: &AdapterRole| {
+        candidate.project_id == role.project_id
+            && candidate.removed_at.is_none()
+            && candidate
+                .control
+                .as_ref()
+                .is_some_and(|control| control.set == ControlSet::Duty)
+    };
+    if let Some(named) = named {
+        return match store.role(named).map_err(store_failure)? {
+            Some(candidate) if duty(&candidate) => Ok(candidate.id),
+            _ => Err(control_invalid("/args/duty_role_id", "not_a_duty_role")),
+        };
+    }
+    let duties: Vec<_> = store
+        .roles(Some(&role.project_id), false)
+        .map_err(store_failure)?
+        .into_iter()
+        .filter(|candidate| duty(candidate))
+        .map(|candidate| candidate.id)
+        .collect();
+    match duties.as_slice() {
+        [one] => Ok(one.clone()),
+        [] => Err(control_invalid("/args/duty_role_id", "no_duty_role")),
+        _ => Err(control_invalid("/args/duty_role_id", "duty_ambiguous")),
+    }
+}
+
+fn name(value: RecoveryAuthority) -> String {
+    serde_json::to_value(value)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
