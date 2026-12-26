@@ -289,6 +289,23 @@ test("a run that is not complete still names what is new in the rest", () => {
   assert.match(result.annotation.message, /New:\ncore --lib: paths::fresh$/);
 });
 
+test("failed drive D setup leaves all parts missing and the comparison red", () => {
+  const result = compare(
+    Object.fromEntries(parts.map(({ id }) => [id, undefined])),
+  );
+  assert.equal(result.code, 1);
+  assert.equal(result.annotation.level, "error");
+  assert.equal(
+    title(result),
+    "Windows unit tests: The run is not complete, gone names not judged",
+  );
+  const lines = result.text.split("\n");
+  for (const { script: name } of parts) {
+    assert.ok(lines.includes(`- ${name}: it did not run`), name);
+    assert.ok(lines.includes(`| ${name} | 0 | 0 | no |`), name);
+  }
+});
+
 test("a program without a test harness passes or fails as one", () => {
   const lines = [
     "     Running tests\\hook.rs (target\\debug\\build\\core/0a1b\\out\\hook-0a1b.exe)",
@@ -400,6 +417,25 @@ test("the list is sorted and has no name twice", () => {
   assert.throws(() => readList("a_name_without_its_program\n"), /wrong/);
 });
 
+const { jobs: nightlyJobs } = parse(
+  readFileSync(new URL(".github/workflows/windows-tests.yml", root), "utf8"),
+);
+const nightlyJob = nightlyJobs["windows-tests"];
+
+test("drive D setup runs before every nightly suite and fails the job if it fails", () => {
+  const { steps } = nightlyJob;
+  const setup = steps.findIndex(({ id }) => id === "windows-test-temp");
+  assert.ok(setup >= 0);
+  assert.equal(steps[setup].if, undefined);
+  assert.equal(steps[setup]["continue-on-error"], undefined);
+  for (const { script: name } of parts) {
+    const suite = steps.findIndex(({ run }) =>
+      run?.includes(`bun run ${name} `),
+    );
+    assert.ok(suite > setup, name);
+  }
+});
+
 test("the workflow runs every part of `bun run test` and always judges them", () => {
   const { scripts } = JSON.parse(
     readFileSync(new URL("package.json", root), "utf8"),
@@ -408,15 +444,14 @@ test("the workflow runs every part of `bun run test` and always judges them", ()
     scripts.test.split(" && ").filter((command) => command !== "bun run build"),
     parts.map((part) => `bun run ${part.script}`),
   );
-  const { jobs } = parse(
-    readFileSync(new URL(".github/workflows/windows-tests.yml", root), "utf8"),
-  );
-  const job = jobs["windows-tests"];
-  const { steps } = job;
+  const { steps } = nightlyJob;
   for (const { id, script: name } of parts) {
     const step = steps.find(({ run }) => run?.includes(`bun run ${name} `));
     assert.ok(step, name);
-    assert.equal(step.if, "${{ !cancelled() }}");
+    assert.equal(
+      step.if,
+      "${{ !cancelled() && steps.windows-test-temp.outcome == 'success' }}",
+    );
     assert.ok(step.run.includes(`| tee out/${id}.log\n`), name);
     assert.ok(step.run.includes(`> out/${id}.exit`), name);
     if (name !== "test:ui") assert.ok(step.run.includes(" --no-fail-fast "));
@@ -428,5 +463,5 @@ test("the workflow runs every part of `bun run test` and always judges them", ()
   assert.ok(at > steps.findLastIndex(({ run }) => run?.includes("| tee out/")));
   assert.equal(steps[at].if, "always()");
   assert.equal(steps[at]["continue-on-error"], undefined);
-  assert.equal(job["continue-on-error"], undefined);
+  assert.equal(nightlyJob["continue-on-error"], undefined);
 });
