@@ -436,6 +436,71 @@ async fn a_yes_or_no_waits_for_no_press_on_another_agent() {
     }
 }
 
+/// Event: a person asks for a restart that waits until the agent rests, answers the agent, stops it
+/// and answers it again. The first answer has begun a row of its own by then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_yes_or_no_stays_behind_the_stop_that_was_pressed_before_it() {
+    let mut team = Team::new().await;
+    let project = team.project.clone();
+    let (tab, no, _pm) = asking(&mut team, &project).await;
+    let decide = "control.approval.decide";
+
+    let mut args = stop(&tab);
+    args["session"] = json!("new");
+    args["wait_ms"] = json!(5_000);
+    let id = Uuid::now_v7();
+    let restarted = press(&mut team.owner, "agent.relaunch", args, Some(id)).await;
+    let first = press(&mut team.owner, decide, no.clone(), None).await;
+    let id = Some(Uuid::now_v7());
+    let stopped = press(&mut team.owner, "agent.stop", stop(&tab), id).await;
+    let second = press(&mut team.owner, decide, no, None).await;
+    let mut answered = Vec::new();
+    for _ in 0..4 {
+        answered.push(answer(&mut team.owner).await);
+    }
+    let order: Vec<_> = answered.iter().map(|(id, _)| *id).collect();
+    assert_eq!(order, [first, restarted, stopped, second], "{answered:?}");
+    ok(&answered[0].1);
+    ok(&answered[2].1);
+}
+
+/// Another Claude account beside the first one.
+async fn another_account(team: &mut Team, name: &str) -> String {
+    let path = team.core.root.path().join(name);
+    fs::create_dir_all(&path).unwrap();
+    let args = json!({"client": "claude_code", "kind": "subscription", "path": path});
+    let registered = team
+        .owner
+        .mutation("account.register", args, Uuid::now_v7())
+        .await;
+    ok(&registered)["account"]["id"].as_str().unwrap().into()
+}
+
+/// Event: beside a held database a person makes one account the default and right after that
+/// another one. The database is free by the second press.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_default_account_chosen_last_stays_the_default() {
+    let mut team = Team::new().await;
+    let one = another_account(&mut team, "one").await;
+    let two = another_account(&mut team, "two").await;
+    let op = "account.set_default";
+
+    let held = team.hold();
+    let first = press(&mut team.owner, op, json!({"account_id": one}), None).await;
+    team.refused(1).await;
+    held.let_go();
+    let second = press(&mut team.owner, op, json!({"account_id": two}), None).await;
+    let mut answered = Vec::new();
+    for _ in 0..2 {
+        let (id, result) = answer(&mut team.owner).await;
+        ok(&result);
+        answered.push(id);
+    }
+    assert_eq!(answered, [first, second]);
+    let is_default = |id: &str| team.count(&format!("accounts WHERE is_default AND id = '{id}'"));
+    assert_eq!((is_default(&one), is_default(&two)), (0, 1));
+}
+
 /// Every request without an operation number that the core tries again, and what it changes.
 async fn switches(team: &mut Team) -> Vec<(&'static str, Value, String)> {
     let project = team.project.clone();
@@ -443,17 +508,7 @@ async fn switches(team: &mut Team) -> Vec<(&'static str, Value, String)> {
     let (tab, _launch) = team.launch(&project, "worker").await;
     let role = tab["role"]["id"].as_str().unwrap().to_owned();
 
-    let second = team.core.root.path().join("second");
-    fs::create_dir_all(&second).unwrap();
-    let args = json!({"client": "claude_code", "kind": "subscription", "path": second});
-    let registered = team
-        .owner
-        .mutation("account.register", args, Uuid::now_v7())
-        .await;
-    let second = ok(&registered)["account"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let second = another_account(team, "second").await;
 
     let args = json!({"id": "new_roles_permission", "value": "full"});
     ok(&team.owner.req("settings.set", args).await);

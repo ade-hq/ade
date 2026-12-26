@@ -236,8 +236,12 @@ impl Call {
     }
 
     /// What the request changes, as far as its arguments name it: a role before its project. A
-    /// request that names nothing stands for its operation.
+    /// request that names nothing stands for its operation, and so does the choice of a default
+    /// account: it names the account chosen, and changes which one is the default.
     pub(super) fn object(&self) -> String {
+        if matches!(self.decoded, Ok(Request::AccountSetDefault(_))) {
+            return self.trace.op.clone();
+        }
         self.named_object().unwrap_or_else(|| self.trace.op.clone())
     }
 
@@ -271,6 +275,17 @@ impl Call {
 
     pub(super) fn received_at(&self) -> Instant {
         self.trace.received_at
+    }
+
+    #[cfg(test)]
+    pub(super) fn came(mut self, ago: Duration) -> Self {
+        self.trace.received_at -= ago;
+        self
+    }
+
+    /// The request has been tried, and the held store refused it.
+    pub(super) fn was_tried(&self) -> bool {
+        self.refused_since.is_some()
     }
 
     pub(super) fn turn(&self) -> Turn {
