@@ -264,14 +264,12 @@ fn reasons(response: &Value) -> Value {
 async fn a_session_on_an_account_signed_in_with_a_key_goes_on_only_by_the_persons_own_word() {
     for client in CLIENTS {
         let (by_plan, keys) = methods(client);
-        let mut rows: Vec<(Stands, bool)> = vec![
-            (("subscription", "none", Some(by_plan)), false),
-            (("api_key", "none", Some(by_plan)), true),
-        ];
+        let mut rows: Vec<(Stands, bool)> = vec![(("subscription", "none", Some(by_plan)), false)];
         rows.extend(
             keys.iter()
                 .map(|&key| (("subscription", "none", Some(key)), true)),
         );
+        rows.push((("api_key", "none", Some(by_plan)), true));
         if client == AccountClient::ClaudeCode {
             rows.push((("subscription", "none", Some("oauth_token")), false));
         }
@@ -286,6 +284,7 @@ async fn a_session_on_an_account_signed_in_with_a_key_goes_on_only_by_the_person
             assert_eq!(named, !paid, "the plan names it: {shown}");
             let press = json!({"session": "resume"});
             let pressed = role.relaunch(&mut case.owner, 1, press).await;
+            println!("a person, by the plan: {pressed}");
             if paid {
                 let error = &pressed["error"];
                 assert_eq!(error["code"], "no_account", "{pressed}");
@@ -311,6 +310,7 @@ async fn a_session_on_an_account_signed_in_with_a_key_goes_on_only_by_the_person
             stands(&case.core, &case.own, row);
             let press = json!({"session": "resume", "account_id": case.own.id});
             let asked = role.relaunch(&mut lead, 1, press.clone()).await;
+            println!("an agent, the account named: {asked}");
             assert_said(&case.core, &case.own, row);
             let generation = if paid {
                 assert_eq!(reasons(&asked), json!(["api_account"]));
@@ -322,6 +322,7 @@ async fn a_session_on_an_account_signed_in_with_a_key_goes_on_only_by_the_person
                 2
             };
             let person = role.relaunch(&mut case.owner, generation, press).await;
+            println!("a person, the account named: {person}");
             assert_account(ok(&person), &case.own);
             assert_eq!(case.launched().session, role.launch.session);
         }
@@ -334,8 +335,8 @@ async fn a_session_on_an_account_signed_in_with_a_key_goes_on_only_by_the_person
 async fn a_session_on_an_account_signed_in_with_a_key_goes_by_the_plan_to_a_free_one() {
     for client in CLIENTS {
         let (by_plan, keys) = methods(client);
-        let rows = std::iter::once(("api_key", by_plan))
-            .chain(keys.iter().map(|&key| ("subscription", key)));
+        let rows = (keys.iter().map(|&key| ("subscription", key)))
+            .chain(std::iter::once(("api_key", by_plan)));
         for ((kind, method), by_agent) in rows.flat_map(|row| [(row, false), (row, true)]) {
             let mut case = Case::new(client).await;
             let mut presser = if by_agent {
@@ -361,6 +362,15 @@ async fn a_session_on_an_account_signed_in_with_a_key_goes_by_the_plan_to_a_free
                     .mutation("agent.relaunch", args, Uuid::now_v7())
                     .await
             });
+            // A refusal comes at once, and no client starts then.
+            wait("a move or an answer", || {
+                let moves = !move_states(&case.core, role.terminal()).is_empty();
+                (moves || pressed.is_finished()).then_some(())
+            })
+            .await;
+            if pressed.is_finished() {
+                panic!("answered before a move: {}", pressed.await.unwrap());
+            }
             let launch = case.launched();
             assert_eq!(launch.session, role.launch.session);
             wait("the move that waits for its session", || {
@@ -392,14 +402,14 @@ async fn a_session_on_an_account_signed_in_with_a_key_goes_by_the_plan_to_a_free
 async fn the_plan_names_no_account_that_can_cost_money() {
     for client in CLIENTS {
         let (by_plan, keys) = methods(client);
-        let mut rows: Vec<Stands> = vec![
-            ("subscription", "none", Some(by_plan)),
+        let mut rows: Vec<Stands> = vec![("subscription", "none", Some(by_plan))];
+        rows.extend(keys.iter().map(|&key| ("subscription", "none", Some(key))));
+        rows.extend([
             ("api_key", "none", Some(by_plan)),
             ("prepaid", "none", Some(by_plan)),
             ("subscription", "possible", Some(by_plan)),
             ("subscription", "unknown", Some(by_plan)),
-        ];
-        rows.extend(keys.iter().map(|&key| ("subscription", "none", Some(key))));
+        ]);
         if client == AccountClient::ClaudeCode {
             // It is a plan, but adehq cannot tell whose.
             rows.push(("subscription", "none", Some("oauth_token")));
