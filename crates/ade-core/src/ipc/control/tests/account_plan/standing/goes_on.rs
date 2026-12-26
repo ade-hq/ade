@@ -449,7 +449,7 @@ async fn a_watch_in_flight_during_an_orderly_stop_leaves_the_return_to_the_next_
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_late_client_answer_during_an_orderly_stop_leaves_the_episode_open() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (mut core, _vendor, mut owner, pair) = fixture().await;

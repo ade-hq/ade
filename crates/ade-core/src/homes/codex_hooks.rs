@@ -719,6 +719,7 @@ mod tests {
         use std::{process::Command, time::Duration};
 
         if host_os() != HostOs::Windows {
+            ade_platform::fixture_fs::left_out("the case starts the hook through Windows shells");
             return;
         }
         let scratch = std::env::var_os("RUNNER_TEMP")

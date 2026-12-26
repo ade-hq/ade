@@ -1028,6 +1028,7 @@ mod tests {
     #[test]
     fn home_redaction_keeps_the_reported_windows_filename_spelling() {
         if ade_platform::host_os() != ade_platform::HostOs::Windows {
+            ade_platform::fixture_fs::left_out("the case checks Windows Git path separators");
             return;
         }
         let mut diagnostic =
