@@ -625,7 +625,7 @@ export function CoreRoster(props: {
   /** Brings the role's terminal into view. */
   onOpen: (terminalId: string) => void;
   adding?: RoleForm;
-  onAdd: (defaults?: RoleLaunchDefaults) => void;
+  onAdd: (defaults?: RoleLaunchDefaults) => RoleForm;
   onClose: () => void;
   onAddPm: () => void;
   /** The task a role holds, from the task journal; none without it. */
@@ -647,11 +647,10 @@ export function CoreRoster(props: {
   const rowRefused = () =>
     waiting().some((role) => props.controls.startRefusal(role.key));
   let addButton: HTMLButtonElement | undefined;
-  let opener: { form?: RoleForm; button: HTMLButtonElement } | undefined;
+  let opener: { form: RoleForm; button: HTMLButtonElement } | undefined;
   const add = (from: HTMLButtonElement, launch?: RoleLaunchDefaults) => {
     props.controls.action.clear();
-    props.onAdd(launch);
-    opener = { form: props.adding, button: from };
+    opener = { form: props.onAdd(launch), button: from };
   };
   const close = (form: RoleForm) => {
     if (props.adding !== form) return;

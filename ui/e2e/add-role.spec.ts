@@ -841,7 +841,10 @@ async function openAgentsAt(
 test("@webkit adopting a running agent keeps the separate role draft", async ({
   page,
 }) => {
-  const panel = await openAgentsAt(page, 390, "ru", "resume");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openProject(page, "ru", { adoption: "resume", singleOverview: "hand" });
+  await page.getByRole("tab", { name: "Агенты", exact: true }).click();
+  const panel = page.getByRole("tabpanel", { name: "Агенты", exact: true });
   const overview = page.getByRole("tabpanel", { name: "Обзор", exact: true });
   const addRole = panel.getByRole("button", {
     name: "Добавить роль",
@@ -880,6 +883,7 @@ test("@webkit adopting a running agent keeps the separate role draft", async ({
 
   await adopt.click();
   await adoption.getByRole("button", { name: "Отмена", exact: true }).click();
+  await expect(adopt).toBeFocused();
   await addRole.click();
   await expect(name).toHaveValue("Дизайнер интерфейса");
   await expect(task).toHaveValue("Проверьте форму запуска.");

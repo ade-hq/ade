@@ -225,13 +225,13 @@ export function ProjectPage(props: {
     }),
   );
   const addRole = (defaults?: RoleLaunchDefaults) => {
+    const form: RoleForm = defaults
+      ? { kind: "adopt", draft: createRoleDraft(), defaults }
+      : openRoleForm;
     pmDraft.opened[1](false);
     roleDraft.opened[1](!defaults);
-    setAdding(
-      defaults
-        ? { kind: "adopt", draft: createRoleDraft(), defaults }
-        : openRoleForm,
-    );
+    setAdding(form);
+    return form;
   };
   const closeRoleForm = () => {
     adding()?.draft.clear();
