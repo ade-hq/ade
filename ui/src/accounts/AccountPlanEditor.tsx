@@ -731,7 +731,7 @@ export function AccountPlanEditor(props: {
                     {oldList().length > 0
                       ? words.nowListed(
                           oldList().map((id) => accountById(id)!.label),
-                          old()?.auto_move ?? false,
+                          oldList().length > 1 && !!old()?.auto_move,
                         )
                       : words.now}
                   </p>
