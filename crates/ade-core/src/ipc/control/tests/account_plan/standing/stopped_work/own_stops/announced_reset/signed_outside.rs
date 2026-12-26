@@ -110,6 +110,9 @@ async fn a_judgement_made_again_asks_no_client_twice() {
         never_asked_by(&core, &pair.first, way);
         never_asked_by(&core, &pair.second, way);
         works_after_the_failed_tries(&core).await;
+        // The change of the accounts wakes one look. One that has read the old time just before the
+        // reset comes would judge half by it, which no real clock does.
+        one_more_look(&core).await;
         client_says(&pair.first, "api_key");
         client_says(&pair.second, "api_key");
         let role = worker.started["role"]["id"].as_str().unwrap();
