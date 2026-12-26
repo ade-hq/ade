@@ -625,7 +625,9 @@ fn rulesync_can_use_an_xdg_neighbor_but_cannot_use_an_opencode_client_directory(
         options["sources"]
             .as_array()
             .unwrap()
-            .contains(&json!(sibling))
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|path| Path::new(path) == sibling)
     );
     for relative in [
         "fixture-config/opencode",
@@ -3359,7 +3361,12 @@ fn detect_offers_homes_with_a_sign_in_found_by_the_scan_and_leaves_them_untouche
     let mut fx = Fixture::new();
     // The scan reads names only: a profile folder of another tool, nowhere the
     // documented places point at, with a sign-in and with none.
-    let work = fx.home.join("fixture-config/other-tool/profiles/work");
+    let work = fx
+        .home
+        .join("fixture-config")
+        .join("other-tool")
+        .join("profiles")
+        .join("work");
     fixture_claude_home(&work);
     let bare = fx.dir("fixture-config/other-tool/profiles/bare");
     fs::write(bare.join(".claude.json"), "fixture bytes").unwrap();
@@ -3458,7 +3465,11 @@ fn probe_home_asks_the_client_about_a_folder_and_stores_nothing() {
 #[test]
 fn detect_reuses_the_last_scan_until_a_rescan_is_asked_for() {
     let mut fx = Fixture::new();
-    let first = fx.home.join("fixture-config/other-tool/first");
+    let first = fx
+        .home
+        .join("fixture-config")
+        .join("other-tool")
+        .join("first");
     fixture_claude_home(&first);
     let scanned = |result: &Value| -> Vec<Value> {
         result["candidates"]
@@ -3474,7 +3485,11 @@ fn detect_reuses_the_last_scan_until_a_rescan_is_asked_for() {
         [json!(first)]
     );
 
-    let second = fx.home.join("fixture-config/other-tool/second");
+    let second = fx
+        .home
+        .join("fixture-config")
+        .join("other-tool")
+        .join("second");
     fixture_claude_home(&second);
 
     // The walk is reused for ten minutes: the new home is not seen yet.
