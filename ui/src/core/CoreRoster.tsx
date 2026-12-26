@@ -154,6 +154,10 @@ function offersStart(
   return back?.kind !== "waiting" && back?.kind !== "starting";
 }
 
+/** The core names a folder only where it is not the project's own (control.md 4.2). */
+const worksElsewhere = (terminal: Common_Terminal) =>
+  Boolean(terminal.worktree_id);
+
 /** Nobody knows whether it started, and its row says so by itself. */
 const launchUnconfirmed = (
   terminal: Common_Terminal,
@@ -311,11 +315,14 @@ function RoleRow(props: {
       </span>
     </>
   );
-  /** Not the project's own folder. */
-  const ownFolder = () =>
-    props.controls
-      .worktrees()
-      .some((item) => item.id === props.terminal.worktree_id);
+  /** Said only of an agent that works elsewhere than in the project's folder. */
+  const folderCell = () => (
+    <Show when={worksElsewhere(props.terminal)}>
+      <span class="agent-row-task" translate="no" title={props.terminal.cwd}>
+        {folder(props.terminal.cwd)}
+      </span>
+    </Show>
+  );
   const opener = () => (
     <button
       ref={(element) => (openerButton = element)}
@@ -349,13 +356,7 @@ function RoleRow(props: {
             <span id={detailsId} class="agent-row-details">
               {runsOnCells()}
               {stateCell()}
-              <span
-                class="agent-row-task"
-                translate="no"
-                title={props.terminal.cwd}
-              >
-                {folder(props.terminal.cwd)}
-              </span>
+              {folderCell()}
             </span>
           </>
         }
@@ -387,15 +388,7 @@ function RoleRow(props: {
         {stateCell()}
         <span id={detailsId} class="agent-row-more">
           {runsOnCells()}
-          <Show when={ownFolder()}>
-            <span
-              class="agent-row-task"
-              translate="no"
-              title={props.terminal.cwd}
-            >
-              {folder(props.terminal.cwd)}
-            </span>
-          </Show>
+          {folderCell()}
         </span>
       </Show>
       <span class="agent-row-open">
@@ -1007,6 +1000,12 @@ export function CoreRoster(props: {
       return client ? [{ terminal, client }] : [];
     }),
   );
+  /** Whether any row has something to say in the folders' column. */
+  const namesFolder = () =>
+    standalone().length > 0 ||
+    [tree().top, ...tree().under.values()]
+      .flat()
+      .some(({ terminal }) => terminal && worksElsewhere(terminal));
   /** A row with its own start shows its operation below the button. */
   const rowAnswers = () =>
     Boolean(rosterLaunch(props.controls)) ||
@@ -1252,7 +1251,9 @@ export function CoreRoster(props: {
             <span>{columns.model}</span>
             <span>{columns.account}</span>
             <span>{columns.state}</span>
-            <span>{text.roster.live.folder}</span>
+            <span>
+              <Show when={namesFolder()}>{text.roster.live.folder}</Show>
+            </span>
           </div>
           <ul
             class="roster"

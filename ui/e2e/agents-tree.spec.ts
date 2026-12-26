@@ -398,3 +398,64 @@ test(
     await expect(row(page, failed)).toBeFocused();
   },
 );
+
+test(
+  "at the smallest window the PM, the lead and the folded line are seen without scrolling",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    await open(page, [development, pm, lead, maker(3), maker(4)], 600, 800);
+    for (const shown of [row(page, pm), row(page, lead), line(page)])
+      await expect(shown).toBeInViewport({ ratio: 1 });
+    const { bottom } = await line(page).evaluate((each) =>
+      each.getBoundingClientRect().toJSON(),
+    );
+    // Two rows of 72 px and the line of 44 under a head of 371.
+    expect(bottom).toBeLessThanOrEqual(590);
+  },
+);
+
+test(
+  "the state stands in one place: at the right edge of a card, under its column in the table",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const nested = maker(3);
+    await open(page, [pm, lead, nested], 900, 800);
+    await fold(page).click();
+    const side = (member: Member, edge: "left" | "right") =>
+      row(page, member)
+        .locator(".agent-row-state")
+        .evaluate((each, edge) => each.getBoundingClientRect()[edge], edge);
+    const apart = async (edge: "left" | "right") =>
+      Math.abs((await side(lead, edge)) - (await side(nested, edge)));
+    for (const width of [800, 1200]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect.poll(() => apart("right")).toBeLessThanOrEqual(1);
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await expect(page.locator(".roster-columns")).toBeVisible();
+    await expect.poll(() => apart("left")).toBeLessThanOrEqual(1);
+  },
+);
+
+test(
+  "a row names the folder only of an agent that works in another one",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const elsewhere = (member: Member): Member => ({
+      ...member,
+      terminal: {
+        ...member.terminal,
+        worktree_id: id(935, 1),
+        cwd: "/projects/.worktrees/payments/pay-8",
+      },
+    });
+    const [near, far] = [maker(3), elsewhere(maker(4))];
+    const design = elsewhere(member(40, "Дизайн", "worker"));
+    await open(page, [pm, lead, near, far, design]);
+    await fold(page).click();
+    for (const each of [far, design])
+      await expect(row(page, each)).toContainText("pay-8");
+    for (const each of [pm, lead, near])
+      await expect(row(page, each)).not.toContainText("payments");
+  },
+);

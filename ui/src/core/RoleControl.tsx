@@ -22,6 +22,7 @@ import type { ControlActions } from "../data/projects-source";
 import { Dropdown } from "../shell/Dropdown";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
+import { en } from "../i18n/en";
 import { useControlActions } from "./ApprovalRows";
 import { languageName, type RoleLanguage } from "./answer-language";
 import { clientPromptsLine, type ClientPrompts } from "./client-prompts";
@@ -431,8 +432,13 @@ export function RoleControlLine(props: {
     return title ? text.startedBy.role(title) : text.startedBy.removed;
   };
   const set = () => strings.control.sets[props.control.set];
-  const named = () =>
-    props.name?.replace(/\s+\d+$/, "").toLowerCase() === set().toLowerCase();
+  // A role can carry its set's name in either language.
+  const named = () => {
+    const name = props.name?.replace(/\s+\d+$/, "").toLowerCase();
+    return [strings, en].some(
+      ({ control }) => control.sets[props.control.set].toLowerCase() === name,
+    );
+  };
   return (
     <span id={props.id} class="role-control" data-set={props.control.set}>
       <Show when={!named()}>

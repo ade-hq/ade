@@ -2534,16 +2534,18 @@ textarea.role-input {
     column-gap: var(--space-2);
   }
 
-  .roster-table[data-live] :is(.roster-columns, .agent-row) {
-    grid-template-columns:
-      2rem minmax(13.5rem, 1.5fr) minmax(9rem, 1.1fr) minmax(5.5rem, 0.7fr)
-      minmax(8.25rem, 0.8fr) minmax(5.5rem, 0.7fr) 1.25rem;
+  .roster-table[data-live] {
+    --roster-columns: 2rem minmax(13.5rem, 1.5fr) minmax(9rem, 1.1fr)
+      minmax(5.5rem, 0.7fr) minmax(8.25rem, 0.8fr) minmax(5.5rem, 0.7fr) 1.25rem;
   }
 
-  .roster-table[data-live][data-standalone] :is(.roster-columns, .agent-row) {
-    grid-template-columns:
-      2rem minmax(6rem, 1.4fr) minmax(9rem, 1.15fr) minmax(7.25rem, 0.6fr)
-      minmax(8.25rem, 0.9fr) minmax(3.5rem, 0.7fr) 9rem;
+  .roster-table[data-live][data-standalone] {
+    --roster-columns: 2rem minmax(6rem, 1.4fr) minmax(9rem, 1.15fr)
+      minmax(7.25rem, 0.6fr) minmax(8.25rem, 0.9fr) minmax(3.5rem, 0.7fr) 9rem;
+  }
+
+  .roster-table[data-live] :is(.roster-columns, .agent-row) {
+    grid-template-columns: var(--roster-columns);
   }
 
   .roster-table[data-live][data-standalone] .agent-row-account {
@@ -3009,11 +3011,11 @@ button.quiet.row-fold-toggle:not(:disabled):hover {
 /* A row of a branch: who, what for and in what state, then what it runs on. */
 .roster-table[data-live] .roster-branch .agent-row[data-under] {
   grid-template-areas:
-    "mark name state open"
-    "mark note note open"
-    "mark more more open";
+    "mark name name open"
+    "mark state note open"
+    "mark more more more";
   grid-template-rows: 1.5rem 1.5rem 1.25rem;
-  grid-template-columns: 1.75rem minmax(0, 1fr) minmax(0, max-content) 1.25rem;
+  grid-template-columns: 1.75rem fit-content(100%) minmax(0, 1fr) 1.25rem;
   align-items: center;
   gap: 0 var(--space-3);
   min-block-size: 0;
@@ -3043,7 +3045,6 @@ button.quiet.row-fold-toggle:not(:disabled):hover {
   .agent-row[data-under]
   > .agent-row-state {
   grid-area: state;
-  max-inline-size: 10.5rem;
   font-size: var(--text-xs);
 }
 
@@ -3147,8 +3148,22 @@ button.quiet.row-fold-toggle:not(:disabled):hover {
 }
 
 .roster-table[data-live] .roster-branch .agent-row-more > .agent-row-model {
-  flex: none;
-  max-inline-size: 65%;
+  flex: 0 1 auto;
+}
+
+/* The account tells two agents apart, so the model gives way first. */
+.roster-table[data-live] .roster-branch .agent-row-more > .agent-row-account {
+  flex: 0 0 auto;
+  max-inline-size: 70%;
+}
+
+/* Inline, so that a cut model ends in an ellipsis. */
+.roster-table[data-live]
+  .roster-branch
+  .agent-row-more
+  > .agent-row-model
+  > .client-name {
+  display: inline;
 }
 
 .roster-table[data-live] .roster-branch .agent-row[data-under][data-gone] {
@@ -3162,13 +3177,34 @@ button.quiet.row-fold-toggle:not(:disabled):hover {
   visibility: hidden;
 }
 
+/* Behind the state goes the task, and the badge where it fits whole: what does
+   not fit goes to a second line, which the row does not show. */
+@container (width < 28rem) {
+  .roster-table[data-live] .roster-branch .agent-row-note {
+    flex-wrap: wrap;
+    align-content: flex-start;
+    block-size: 1.5rem;
+  }
+
+  .roster-table[data-live] .roster-branch .agent-row-note > * {
+    align-items: center;
+    block-size: 1.5rem;
+  }
+
+  .roster-table[data-live] .roster-branch .agent-row-note > .role-control {
+    order: 1;
+  }
+}
+
 @container (min-width: 28rem) {
   .roster-table[data-live] .roster-branch .agent-row[data-under] {
     grid-template-areas:
       "mark line state open"
       "mark more more open";
     grid-template-rows: 1.5rem 1.25rem;
+    grid-template-columns: 1.75rem minmax(0, 1fr) minmax(0, max-content) 1.25rem;
     padding-block: 0.25rem;
+    padding-inline-end: var(--space-4);
   }
 
   .roster-table[data-live] .roster-branch .agent-row-line {
@@ -3212,7 +3248,96 @@ button.quiet.row-fold-toggle:not(:disabled):hover {
   }
 }
 
-/* One line for the numbers, and a main role in two: who, then on what. */
+/* A main role on a card: who and who started it in one line. */
+@container (width < 52rem) {
+  .roster-table[data-live] .agent-row-identity {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 var(--space-3);
+  }
+
+  .roster-table[data-live] .agent-row-details > .agent-row-task {
+    flex-basis: auto;
+  }
+}
+
+/* The state stands at the right edge, as in the rows of a branch. */
+@container (28rem <= width < 52rem) {
+  .roster-table[data-live]
+    .agent-row:not([data-under], .agent-row-waiting, .agent-row-standalone) {
+    grid-template-columns:
+      auto fit-content(45%) fit-content(45%) minmax(0, 1fr)
+      minmax(0, max-content) auto;
+    grid-template-areas:
+      "mark name name name state open"
+      "mark model account folder folder open";
+  }
+
+  .roster-table[data-live]
+    .agent-row:not([data-under], .agent-row-waiting, .agent-row-standalone)
+    > .agent-row-details {
+    display: contents;
+  }
+
+  .roster-table[data-live]
+    .agent-row:not([data-under], .agent-row-waiting, .agent-row-standalone)
+    > .agent-row-details
+    > .agent-row-state {
+    grid-area: state;
+    max-inline-size: 14rem;
+  }
+
+  .roster-table[data-live]
+    .agent-row:not([data-under], .agent-row-waiting, .agent-row-standalone)
+    > .agent-row-details
+    > .agent-row-model {
+    grid-area: model;
+  }
+
+  .roster-table[data-live]
+    .agent-row:not([data-under], .agent-row-waiting, .agent-row-standalone)
+    > .agent-row-details
+    > .agent-row-account {
+    grid-area: account;
+  }
+
+  .roster-table[data-live]
+    .agent-row:not([data-under], .agent-row-waiting, .agent-row-standalone)
+    > .agent-row-details
+    > .agent-row-task {
+    grid-area: folder;
+  }
+
+  .roster-table[data-live]
+    .agent-row:not([data-under], .agent-row-waiting, .agent-row-standalone)
+    > .agent-row-details
+    > :not(.agent-row-state) {
+    color: var(--text-muted);
+    font-size: var(--text-sm);
+  }
+}
+
+/* On a phone it begins the second line, there too. */
+@container (width < 28rem) {
+  .roster-table[data-live]
+    .agent-row:not([data-under], .agent-row-waiting, .agent-row-standalone)
+    > .agent-row-details::after {
+    content: "";
+    order: -1;
+    flex-basis: 100%;
+    margin-block-start: calc(-1 * var(--space-1));
+  }
+
+  .roster-table[data-live]
+    .agent-row:not([data-under], .agent-row-waiting, .agent-row-standalone)
+    > .agent-row-details
+    > :is(.agent-row-state, .agent-row-task) {
+    order: -2;
+  }
+}
+
+/* One line for the numbers; from here a main role takes two. */
 @container (min-width: 38rem) {
   .row-fold {
     display: flex;
@@ -3224,30 +3349,11 @@ button.quiet.row-fold-toggle:not(:disabled):hover {
     padding: 0;
     font-size: inherit;
   }
-
-  .roster-table .agent-row-identity {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0 var(--space-3);
-  }
-}
-
-/* A card says its folder after its state, not on a line of its own. */
-@container (38rem <= width < 52rem) {
-  .roster-table[data-live] .agent-row-details > .agent-row-task {
-    flex-basis: auto;
-  }
 }
 
 @container (min-width: 52rem) {
   .roster-table[data-live] .roster-branch > .roster-item {
     padding-block: 0;
-  }
-
-  .roster-table .agent-row-identity {
-    display: grid;
-    gap: var(--space-1);
   }
 
   .roster-table .roster-fold + :is(.roster-item, .roster-fold) {
@@ -3266,7 +3372,23 @@ button.quiet.row-fold-toggle:not(:disabled):hover {
     margin-inline: calc(var(--space-3) + 1.25rem) var(--space-3);
   }
 
+  /* The table's own columns, so the state stands under its name. */
   .roster-table[data-live] .roster-branch .agent-row[data-under] {
-    padding-inline-start: calc(var(--space-3) + 1.25rem);
+    grid-template-columns: var(--roster-columns);
+    grid-template-areas:
+      "mark line line line state state open"
+      "mark more more more more more open";
+    column-gap: var(--space-2);
+    padding-inline: var(--space-3);
+  }
+
+  .roster-table[data-live] .roster-branch .agent-row[data-under] > .agent-mark {
+    margin-inline-start: 1.25rem;
+  }
+
+  .roster-table[data-live]
+    .roster-branch
+    :is(.agent-row-line, .agent-row-more) {
+    padding-inline-start: 1.25rem;
   }
 }
