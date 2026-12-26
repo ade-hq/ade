@@ -110,6 +110,8 @@ pub(in crate::pty::lifecycle) struct Press {
     asked: Option<Asked>,
     /// `Gates::Asked` where somebody asked for the press, which a preview answers for.
     gates: Gates,
+    /// An agent pressed it: the client says first who pays.
+    asks_payer: bool,
 }
 
 /// The person's choice, looked at for this press.
@@ -297,6 +299,7 @@ impl Press {
         let mut press = Self::of(service, store, role, plan)?;
         press.asked = Some(asked);
         press.gates = gates;
+        press.asks_payer = !is_person(&request.principal);
         if args.session == AdapterSessionMode::Resume {
             // A session outside the registered accounts stays where the launch finds it.
             if !press.goes_on(store)? {
@@ -361,6 +364,7 @@ impl Press {
             stays: false,
             asked: None,
             gates: Gates::Asked,
+            asks_payer: false,
         })
     }
 
@@ -435,7 +439,9 @@ impl Press {
             None if self.client.is_some_and(|wanted| wanted != client) => (false, Ok(())),
             None => {
                 let how = (preview, self.gates);
-                let checked = startable(service, db, project, (client, &account_id), how);
+                let checked = self
+                    .payer_known(service, &account_id, preview)
+                    .and_then(|()| startable(service, db, project, (client, &account_id), how));
                 (true, checked)
             }
             Some(source) if source.account_id == account_id => {
@@ -500,6 +506,7 @@ impl Press {
             &source.row,
         )?;
         let own = (source.client, source.account_id.as_str());
+        self.payer_known(service, own.1, preview)?;
         startable(
             service,
             db,
@@ -507,6 +514,13 @@ impl Press {
             own,
             (preview, self.gates),
         )
+    }
+
+    fn payer_known(&self, service: &Service, account: &str, preview: bool) -> Result<()> {
+        if preview || !self.asks_payer {
+            return Ok(());
+        }
+        service.ask_before_start(account)
     }
 
     fn own_account_by_plan(
@@ -520,6 +534,7 @@ impl Press {
         if gate::managed::entry(&self.plan.plan, id).is_none() {
             return Err(unusable(id, "outside_plan"));
         }
+        self.payer_known(service, id, preview)?;
         if !preview {
             service.ask_who_pays(id);
         }
@@ -648,6 +663,7 @@ impl Press {
         let request = self.request(&db.lock().expect("store poisoned"), kind)?;
         // Settings that forbid full access are the reason, and not a lack of room.
         let mut forbidden = None;
+        let mut payers = PayerQuestions::default();
         loop {
             let pick = match choose_with(
                 service,
@@ -668,7 +684,7 @@ impl Press {
                 ),
             ) {
                 Ok(pick) => pick,
-                Err(cause) => return Err(forbidden.unwrap_or(cause)),
+                Err(cause) => return Err(forbidden.unwrap_or_else(|| payers.refusal(cause))),
             };
             let id = pick.selected.account_id.clone();
             if let Some(source) = &self.source {
@@ -691,6 +707,8 @@ impl Press {
                     excluded.insert(id);
                     continue;
                 }
+            } else if self.asks_payer && !preview && !payers.admit(service, &id, &mut excluded)? {
+                continue;
             }
             return Ok(Route {
                 account_id: id,

@@ -26,6 +26,7 @@ use crate::{
         refused::Refused, role_profile::check_permission, standing::Line,
     },
     claude::{LaunchAccount, LaunchRequest, Transcript, managed_package},
+    control::consent,
     notifications::client_name,
     projects::sandbox,
     store::{EpisodeState, HistoryRow, ProjectRecord, tasks::NewMail},
@@ -1126,6 +1127,21 @@ impl Manager {
                 managed_package::prepare(service)?;
             }
         }
+        if managed_plan.is_none() && args.local.is_none() && args.client.is_some() {
+            let role_id = (store.lock().expect("store poisoned"))
+                .roles(Some(&args.project_id), false)
+                .map_err(store_failure)?
+                .into_iter()
+                .find(|role| role.key == args.role.key)
+                .map(|role| role.id);
+            let selection = ResolveArgs {
+                client,
+                account_id: args.account_id.clone(),
+                role_id,
+                project_id: Some(args.project_id.clone()),
+            };
+            consent::ask_who_pays(service, store, &receipt.request.principal, &selection)?;
+        }
         let operations = self.project_role_operations(&args.project_id);
         let _order = operations.lock().expect("role operations poisoned");
         let turn = repository_turn(service, store, &args.project_id)?;
@@ -1467,15 +1483,25 @@ impl Manager {
             } else {
                 super::managed_plan::choose
             };
-            let pick = choose(
-                service,
-                store,
-                plan,
-                request,
-                offered,
-                location.cwd.as_path(),
-                (Default::default(), Some(asked)),
-            )?;
+            let mut excluded = std::collections::BTreeSet::new();
+            let mut payers = super::managed_plan::PayerQuestions::default();
+            let pick = loop {
+                let pick = choose(
+                    service,
+                    store,
+                    plan.clone(),
+                    request.clone(),
+                    offered.clone(),
+                    location.cwd.as_path(),
+                    (excluded.clone(), Some(asked.clone())),
+                )
+                .map_err(|cause| payers.refusal(cause))?;
+                if is_person(&receipt.request.principal)
+                    || payers.admit(service, &pick.selected.account_id, &mut excluded)?
+                {
+                    break pick;
+                }
+            };
             pick.apply(&mut role);
             if role.client != client {
                 if args.managed == Some(true) {
@@ -1814,6 +1840,24 @@ impl Manager {
             }
             (role.project_id, prepare)
         };
+        if let Some(result) = receipt.check(&*store.lock().expect("store poisoned"))? {
+            return Ok(result);
+        }
+        let named = (args.client, args.account_id.as_deref());
+        let principal = &receipt.request.principal;
+        if !core
+            && let Err(cause) =
+                consent::ask_who_pays_for(service, store, principal, &args.role_id, named)
+        {
+            // The plan can take another account, and asks for itself (`Press`).
+            let store = store.lock().expect("store poisoned");
+            if args.account_id.is_some()
+                || args.go_on.is_some()
+                || super::managed_plan::read(&store, &project)?.is_none()
+            {
+                return Err(cause);
+            }
+        }
         if prepare {
             managed_package::prepare(service)?;
         }

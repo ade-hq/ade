@@ -1570,15 +1570,6 @@ impl Service {
             }
             Request::AgentStart(call) => {
                 let store = self.store_handle().ok_or_else(internal)?;
-                if let Some(client) = call.args.client {
-                    let selection = ResolveArgs {
-                        client,
-                        account_id: call.args.account_id.clone(),
-                        role_id: None,
-                        project_id: Some(call.args.project_id.clone()),
-                    };
-                    consent::ask_who_pays(self, &store, principal, &selection);
-                }
                 self.pty.start_role_as(
                     self,
                     &store,
@@ -2328,20 +2319,15 @@ fn dispatch_module(
         Request::ControlOverageSet(call) => {
             consent::set(service, store, principal, &call.args).map(object)
         }
-        Request::AgentRelaunch(call) => {
-            let args = &call.args;
-            let named = (args.client, args.account_id.as_deref());
-            consent::ask_who_pays_for(service, store, principal, &args.role_id, named);
-            service.pty.relaunch_role(
-                service,
-                store,
-                receipt.ok_or_else(internal)?,
-                args,
-                call.approval
-                    .as_ref()
-                    .map(|approval| approval.approval_id.as_str()),
-            )
-        }
+        Request::AgentRelaunch(call) => service.pty.relaunch_role(
+            service,
+            store,
+            receipt.ok_or_else(internal)?,
+            &call.args,
+            call.approval
+                .as_ref()
+                .map(|approval| approval.approval_id.as_str()),
+        ),
         Request::AgentStop(call) => service.pty.stop_role(
             service,
             store,

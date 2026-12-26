@@ -1557,6 +1557,47 @@ fn prepare(
     Ok((policy, criteria))
 }
 
+/// How many accounts one pick asks who pays, before it gives up.
+const PAYERS_ASKED: usize = 3;
+
+/// The questions of one pick, for a start that no person pressed (accounts.md 5.3). Only the account
+/// that the plan has chosen is asked, right before the start.
+#[derive(Default)]
+pub(super) struct PayerQuestions {
+    asked: usize,
+    unanswered: Option<super::Failure>,
+}
+
+impl PayerQuestions {
+    /// Whether the start can go to the chosen account. If not, the plan chooses again: a key is
+    /// stored by then, and an account whose client is silent is left out of this pick alone.
+    pub(super) fn admit(
+        &mut self,
+        service: &Service,
+        account: &str,
+        excluded: &mut BTreeSet<String>,
+    ) -> Result<bool> {
+        if !service.silent_lately(account)? {
+            if self.asked == PAYERS_ASKED {
+                let given_up = self.unanswered.take();
+                return Err(given_up.unwrap_or_else(|| billing_unverified(account)));
+            }
+            self.asked += 1;
+        }
+        service.plan_pays_before_start(account).or_else(|cause| {
+            excluded.insert(account.into());
+            self.unanswered.get_or_insert(cause);
+            Ok(false)
+        })
+    }
+
+    /// Why the pick found no account: a client that gave no answer comes first, since the start can
+    /// be tried again.
+    pub(super) fn refusal(&mut self, cause: super::Failure) -> super::Failure {
+        self.unanswered.take().unwrap_or(cause)
+    }
+}
+
 /// Whether a start there meets a gate that the stored reading does not settle: one that shows room
 /// can lack the window that a share needs.
 fn gate_unknown(
