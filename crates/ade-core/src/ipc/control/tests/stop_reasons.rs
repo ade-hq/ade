@@ -586,6 +586,14 @@ impl Agent {
     }
 }
 
+/// A case's own edit of a launch record. The core reads a record and saves it under one hold of its
+/// store, so with the store held it cannot write an earlier copy over the edit.
+fn edits(core: &Core, sql: &str, values: impl rusqlite::Params) -> rusqlite::Result<usize> {
+    let shared = core.service().store_handle().unwrap();
+    let _held = shared.lock().unwrap();
+    core.db().execute(sql, values)
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_is_told_once_with_its_reason_its_time_and_where_to_look() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
@@ -683,9 +691,7 @@ async fn a_start_that_nothing_confirms_is_told_as_its_wait_begins_and_ends_with_
     let moved = "UPDATE generations
                  SET launch = json_set(launch, '$.adapter.binding.state_since', ?2)
                  WHERE terminal_id = ?1";
-    let moved = core
-        .db()
-        .execute(moved, params![worker.terminal(), timestamp(since)]);
+    let moved = edits(&core, moved, params![worker.terminal(), timestamp(since)]);
     assert_eq!(moved.unwrap(), 1);
     worker.looks(&core, now());
     let at = millis(&work.ended(&core)["at"]);

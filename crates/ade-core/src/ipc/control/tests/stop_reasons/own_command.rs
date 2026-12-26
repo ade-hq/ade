@@ -78,9 +78,11 @@ async fn a_reap_by_name_waits_an_hour_for_a_command_and_says_so() {
     let hour_ago = "UPDATE generations
         SET launch = json_set(launch, '$.adapter.turn.named.tasks[0].since', ?2)
         WHERE terminal_id = ?1";
-    let hour_ago = core
-        .db()
-        .execute(hour_ago, params![worker.terminal(), now() - 60 * MINUTE]);
+    let hour_ago = edits(
+        &core,
+        hour_ago,
+        params![worker.terminal(), now() - 60 * MINUTE],
+    );
     assert_eq!(hour_ago.unwrap(), 1);
     let answer = reaped(&mut team, &worker, false).await;
     assert_eq!(answer["reaped"][0]["key"], "worker", "{answer}");
@@ -100,9 +102,7 @@ async fn a_server_of_hours_ago_is_still_shown_and_keeps_no_role() {
     let started = "UPDATE generations
         SET launch = json_set(launch, '$.adapter.turn.named.tasks[0].since', ?2)
         WHERE terminal_id = ?1";
-    let started = core
-        .db()
-        .execute(started, params![worker.terminal(), since]);
+    let started = edits(&core, started, params![worker.terminal(), since]);
     assert_eq!(started.unwrap(), 1);
     rests(&core, &mut team, &worker).await;
     let list = team.owner.req("terminal.list", json!({})).await;
