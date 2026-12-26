@@ -17,7 +17,7 @@ use super::{
     detection, home_state,
     launch::apply_environment,
     model_catalog::claude_list,
-    whole_run::{After, FollowUp, Output},
+    whole_run::{After, FollowUp, Output, Proof},
 };
 use crate::{
     agents::claude::version_at_least,
@@ -307,20 +307,48 @@ pub(super) fn answer(output: Option<Output>, state: &Path, asked: i64) -> Answer
     answer_given(output, asked, |windows| given_at(state, windows))
 }
 
+/// The same for a run that may have proved the sign-in and then asked for more.
+pub(super) fn answer_after(
+    output: Option<Output>,
+    proof: Option<Proof>,
+    state: &Path,
+    asked: i64,
+) -> Answer {
+    match proof {
+        None => answer(output, state, asked),
+        Some(proof) => judged(output, proof.length, asked, |_| Some(proof.given)),
+    }
+}
+
 /// The same when `given` tells the time of the numbers.
 pub(super) fn answer_given(
     output: Option<Output>,
     asked: i64,
     given: impl FnOnce(&[AccountLimitWindow]) -> Option<i64>,
 ) -> Answer {
+    judged(output, usize::MAX, asked, given)
+}
+
+/// The answer about the limits stands in the first `length` bytes of the output. A model call
+/// counts wherever it stands.
+fn judged(
+    output: Option<Output>,
+    length: usize,
+    asked: i64,
+    given: impl FnOnce(&[AccountLimitWindow]) -> Option<i64>,
+) -> Answer {
     let Some(Output { code, bytes }) = output else {
         return Answer::none(UsageNoneWhy::ClaudeProbeFailed);
     };
+    let first = &bytes[..length.min(bytes.len())];
     let mut answer = Answer {
-        outcome: parse_control(code, &bytes),
+        outcome: match parse_control(code, &bytes) {
+            block @ Outcome::Block(_) => block,
+            _ => parse_control(code, first),
+        },
         ..Answer::none(UsageNoneWhy::ClaudeProbeFailed)
     };
-    let report = control_report(&bytes)
+    let report = control_report(first)
         .filter(|_| code == Some(0) && !matches!(answer.outcome, Outcome::Block(_)));
     let Some(report) = report else {
         return answer;
