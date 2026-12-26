@@ -1,0 +1,51 @@
+name: ADE-470 Windows Credential Manager
+on:
+  push:
+    branches: [DXVSI/probe-ade-470-windows-secret-store]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  windows-secret-contract:
+    name: Windows secret contract
+    runs-on: windows-2025
+    timeout-minutes: 22
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Run the fixed store against real Credential Manager
+        run: cargo test --locked -p ade-platform --test windows_paths_shell_secrets windows_secrets:: -- --nocapture --test-threads=1
+      - name: Require each case to fail against the original stub
+        run: |
+          source=crates/ade-platform/src/windows/secrets.rs
+          cp "$source" "$RUNNER_TEMP/ade-470-fixed.rs"
+          trap 'cp "$RUNNER_TEMP/ade-470-fixed.rs" "$source"' EXIT
+          git show 8fd0b0bb3471a4d2c62f48ae277442f0ccb96b71:"$source" > "$source"
+          set +e
+          cargo test --locked -p ade-platform --test windows_paths_shell_secrets windows_secrets:: -- --nocapture --test-threads=1 2>&1 | tee "$RUNNER_TEMP/ade-470-stub.log"
+          result=${PIPESTATUS[0]}
+          set -e
+          test "$result" -eq 101
+          for name in status round_trip size_cap list redaction_and_invalid_ids two_instances_and_foreign; do
+            grep -Fx "    windows_secrets::windows_secret_$name" "$RUNNER_TEMP/ade-470-stub.log"
+          done
+      - name: Lint native platform and its tests
+        run: cargo clippy --locked -p ade-platform --all-targets -- -D warnings
