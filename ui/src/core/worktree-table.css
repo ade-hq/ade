@@ -187,7 +187,6 @@
 
   .core-worktree-list {
     gap: 0;
-    border-block-end: 0;
   }
 
   .wt-item {

@@ -393,10 +393,6 @@
   gap: var(--space-2);
 }
 
-.core-worktree-list {
-  border-block-end: 1px solid var(--glass-edge);
-}
-
 /* ADE-486: under a folder's path, who is in it or was there last, and its
    tasks: a label and its values, the values under it on a phone. */
 .core-worktree:focus {
@@ -1003,18 +999,6 @@
   clip-path: none;
 }
 
-/* Removal, its confirmation, progress and error take a whole row of the
-   worktree's grid (overview.css .wt-entry). */
-.core-worktree > button {
-  justify-self: start;
-}
-
-.core-worktree > .core-confirm,
-.core-worktree > .core-progress,
-.core-worktree > .core-error {
-  grid-column: 1 / -1;
-}
-
 .tab-panel > .core-form {
   margin-block-start: var(--space-4);
 }
@@ -1055,14 +1039,6 @@
 
 .wt-branch-kept:focus {
   outline: none;
-}
-
-.core-worktree > .core-confirm {
-  min-inline-size: 0;
-  padding: var(--space-3);
-  border: 1px solid var(--glass-edge);
-  border-radius: var(--radius);
-  background: var(--surface);
 }
 
 .core-ignored-files {
