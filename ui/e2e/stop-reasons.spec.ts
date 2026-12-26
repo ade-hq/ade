@@ -438,7 +438,11 @@ function world(language: Language, list: readonly Stop[] = stops) {
       title: titleOf(stop, n),
       terminal_id: tabId(n),
       state: stop.state ?? "waiting_input",
-      control: { ...worker.control!, launch: null },
+      control: {
+        ...worker.control!,
+        launch: null,
+        started_by: { kind: "owner" as const },
+      },
     })),
   ];
   return { setup, listed };
@@ -1000,7 +1004,8 @@ for (const [language, width] of [
     page,
   }, info) => {
     // Tall enough for the four lines in one frame.
-    await open(page, language, width, 1500, "agents", warnings);
+    const height = width === 390 ? 1800 : 1500;
+    await open(page, language, width, height, "agents", warnings);
     for (const [n, stop] of warnings.entries()) {
       const line = rosterLine(page, n);
       await expect(line).toHaveText(pattern(stop.words[language]));

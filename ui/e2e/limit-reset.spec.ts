@@ -75,7 +75,15 @@ type Launch = NonNullable<
 const launchedAs = (launch: Launch, client = roles[0]!.client): typeof roles =>
   roles.map((role) =>
     role.control?.launch
-      ? { ...role, client, control: { ...role.control, launch } }
+      ? {
+          ...role,
+          client,
+          control: {
+            ...role.control,
+            launch,
+            started_by: { kind: "owner" as const },
+          },
+        }
       : role,
   );
 
@@ -270,7 +278,10 @@ for (const width of [390, 1024, 1200, 1440] as const)
         `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
         ".project-panel-terminals .role-tab-state",
       ],
-      [`/?project=${teamId}&tab=agents`, ".project-body .agent-row-state"],
+      [
+        `/?project=${teamId}&tab=agents`,
+        `.project-body [data-role-key="${roles.find(({ id }) => id === workerRole)!.key}"] .agent-row-state`,
+      ],
     ] as const;
     const notice = (page: Page) =>
       page.locator('[data-launch="unverified"]').filter({ visible: true });
