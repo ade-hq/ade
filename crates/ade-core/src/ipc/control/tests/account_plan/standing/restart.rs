@@ -144,7 +144,7 @@ impl Commands {
 }
 
 /// `has_room_after` for a tab that has had several generations.
-async fn has_room(core: &Core, pair: &Pair, role: &Role, reset: i64) {
+pub(super) async fn has_room(core: &Core, pair: &Pair, role: &Role, reset: i64) {
     let stood = traced(core, STANDS);
     under_lock(core, || {
         let moved = core
@@ -180,7 +180,7 @@ fn room(core: &Core, pair: &Pair, ago: i64) {
 }
 
 /// The agent stands as it stood, and the tab says why adehq did not restart it.
-async fn held_back(
+pub(super) async fn held_back(
     core: &Core,
     owner: &mut Client,
     pair: &Pair,
