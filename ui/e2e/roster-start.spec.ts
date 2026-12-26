@@ -980,6 +980,36 @@ for (const [width, height] of extraWidth
         sharesLine,
         "only the wide layout places Start alongside the opener",
       ).toBe(width >= 1024);
+      if (width === 1440) {
+        if (removal === "table-divider")
+          await page.addStyleTag({
+            content: `
+              .roster-table[data-live]:not([data-standalone]):has(.roster-start)
+                .roster-columns {
+                margin-inline-end: calc(var(--roster-start-column) + var(--space-2));
+                padding-inline-end: var(--space-3);
+              }
+            `,
+          });
+        const divider = await row(page, long).evaluate((item) => {
+          const heading = item
+            .closest(".roster-table")!
+            .querySelector(".roster-columns")!;
+          const headingStyle = getComputedStyle(heading);
+          return {
+            hasBorder: parseFloat(headingStyle.borderBlockEndWidth) > 0,
+            rightGap: Math.abs(
+              heading.getBoundingClientRect().right -
+                item.getBoundingClientRect().right,
+            ),
+          };
+        });
+        expect(divider.hasBorder).toBe(true);
+        expect(
+          divider.rightGap,
+          "the live table divider ends at the row edge",
+        ).toBeLessThan(1);
+      }
       await frame("stopped", row(page, long));
       if (extraWidth) {
         const layout = await row(page, long).evaluate((item) => {
@@ -1222,3 +1252,136 @@ for (const width of mixedCapture ? [960, 1200, 1440] : [1024, 1200, 1440]) {
     },
   );
 }
+
+test(
+  "the stopped row and tab show one start progress message while the request waits",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const rosterAgent = stopped(1, "Разработчик");
+    const tabAgent = stopped(2, "Проверяющий");
+    await open(page, [rosterAgent, tabAgent], {
+      launches: ["started", "started"],
+      holdRelaunch: true,
+    });
+    const busy = ru.terminal.role.busy;
+    const progress = "Запускаем агента…";
+
+    const control = start(page, rosterAgent);
+    await control.click();
+    const pendingRow = row(page, rosterAgent);
+    await expect(
+      pendingRow.locator(".core-progress"),
+      "stopped Start says that the agent is starting",
+    ).toHaveText(progress);
+    await expect(
+      pendingRow.locator(".roster-start small").filter({ hasText: busy }),
+      "the busy reason is available without duplicating visible progress",
+    ).toHaveClass("visually-hidden");
+    await expect(control).toHaveAccessibleDescription(busy);
+    await expect.poll(() => heldRelaunches(page)).toBe(1);
+    expect(await heldRelaunches(page, true)).toBe(1);
+    await expect(control).toHaveCount(0);
+
+    await opener(page, tabAgent).click();
+    const tabStart = page.locator(".stopped-role").getByRole("button", {
+      name: ru.terminal.role.start,
+      exact: true,
+    });
+    await tabStart.click();
+    const terminal = page.locator(".project-terminals:visible");
+    await expect(terminal.locator(".core-progress")).toHaveText(progress);
+    await expect(
+      tabStart.locator("..").locator("small").filter({ hasText: busy }),
+    ).toHaveClass("visually-hidden");
+    await expect(tabStart).toHaveAccessibleDescription(busy);
+    await expect.poll(() => heldRelaunches(page)).toBe(1);
+    expect(await heldRelaunches(page, true)).toBe(1);
+    await expect(tabStart).toHaveCount(0);
+  },
+);
+
+test(
+  "a change to a running agent still describes the session change",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const role = ru.terminal.role;
+    await open(page, [], { launches: ["started"], holdRelaunch: true });
+    await opener(page, pm).click();
+    const header = page.locator(".role-tab-header");
+    await header.getByRole("button", { name: role.more }).click();
+    await header.getByRole("button", { name: role.newSession }).click();
+    await page
+      .getByRole("group", { name: role.confirmRunning })
+      .getByRole("button", { name: role.confirmYes(role.newSession) })
+      .click();
+    await expect(
+      page.locator(".project-terminals .core-progress"),
+      "a running agent keeps the session-change progress words",
+    ).toHaveText("Меняем сессию агента…");
+    await expect.poll(() => heldRelaunches(page)).toBe(1);
+    expect(await heldRelaunches(page, true)).toBe(1);
+  },
+);
+
+test(
+  "the start hint yields to its refusal and returns when it clears in the row and tab",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const tab = stopped(1, "Разработчик");
+    const accountWords = ru.core.launchAccount;
+    const hint = "Нажмите, чтобы начать по плану или сменить аккаунт.";
+    await open(page, [tab], {
+      planPreviews: {
+        [tab.agent.role_id]: {
+          ...planned,
+          next: null,
+          choice: {
+            account_id: mainAccount,
+            client: "claude_code",
+            applies: true,
+            reason: "ceiling_reached",
+            retry_at: null,
+          },
+        },
+      },
+    });
+    const rosterHint = row(page, tab).getByText(hint, { exact: false });
+    const rosterRefusal = row(page, tab).getByRole("alert");
+    await expect(rosterHint).toBeVisible();
+    await start(page, tab).click();
+    await expect(rosterRefusal).toContainText(accountWords.reasons.ceiling);
+    await expect(
+      rosterHint,
+      "the row hides the start hint beside its refusal",
+    ).toHaveCount(0);
+    await rosterRefusal
+      .getByRole("button", { name: accountWords.chooseAnother })
+      .click();
+    const picker = page.getByRole("dialog", { name: ru.handover.title });
+    await expect(picker).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(picker).toBeHidden();
+    await projectTab(page, "Агенты").click();
+    await expect(rosterRefusal).toHaveCount(0);
+    await expect(rosterHint).toBeVisible();
+
+    await opener(page, tab).click();
+    const tabHint = page.locator("[data-launch-account]");
+    const tabRefusal = page.locator(".stopped-answer").getByRole("alert");
+    await expect(tabHint).toContainText(hint);
+    await page
+      .locator(".stopped-role")
+      .getByRole("button", { name: ru.terminal.role.start, exact: true })
+      .click();
+    await expect(tabRefusal).toContainText(accountWords.reasons.ceiling);
+    await expect(tabHint).toHaveCount(0);
+    await tabRefusal
+      .getByRole("button", { name: accountWords.chooseAnother })
+      .click();
+    await expect(picker).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(picker).toBeHidden();
+    await expect(tabRefusal).toHaveCount(0);
+    await expect(tabHint).toContainText(hint);
+  },
+);

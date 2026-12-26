@@ -44,9 +44,17 @@ red() {
 }
 
 status=0
-red automatic-name 'the stopped row keeps its long name.*1440px' 1 \
-  'the automatic-return name fits without ellipsis' || status=1
-if [[ -d artifacts/browser ]]; then
-  cp -a artifacts/browser artifacts/review/automatic-name
+if [[ "$PLAYWRIGHT_PROJECT" == chromium ]]; then
+  red running-progress 'a change to a running agent still describes' 1 \
+    'a running agent keeps the session-change progress words' || status=1
+else
+  red stopped-progress 'the stopped row and tab show one start progress' 1 \
+    'stopped Start says that the agent is starting' || status=1
+  red busy-copy 'the stopped row and tab show one start progress' 1 \
+    'the busy reason is available without duplicating visible progress' || status=1
+  red refusal-hint 'the start hint yields to its refusal' 1 \
+    'the row hides the start hint beside its refusal' || status=1
+  red table-divider 'the stopped row keeps its long name.*1440px' 1 \
+    'the live table divider ends at the row edge' || status=1
 fi
 exit "$status"
