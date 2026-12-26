@@ -1053,6 +1053,7 @@ impl Service {
             }
             let at = now();
             let mut allowed = None;
+            let mut unread_dispatch = None;
             let (mutation, assignment) = match request {
                 Request::TaskDispatch(call) => {
                     let args = &call.args;
@@ -1106,8 +1107,9 @@ impl Service {
                             return refusal;
                         };
                         let verified = role.session.as_ref().is_some_and(|session| {
-                            session.verification
-                                == crate::wire::agents::AdapterVerification::Verified
+                            session.client != crate::wire::agents::AccountClient::OpenCode2
+                                && session.verification
+                                    == crate::wire::agents::AdapterVerification::Verified
                                 && session.resumable
                         });
                         let terminal = role
@@ -1130,12 +1132,11 @@ impl Service {
                                         role,
                                         task,
                                     ) {
-                                        Ok(idle) => idle.is_some(),
-                                        Err(error) => {
-                                            verified
-                                                && error.code == ErrorCode::NotIdle
-                                                && error.details["reason"] == "dispatch_unwoken"
+                                        Ok(crate::pty::DispatchReadiness::Resume(_)) => true,
+                                        Ok(crate::pty::DispatchReadiness::Unread(unread)) => {
+                                            unread.resume || unread.resume_by_owner
                                         }
+                                        _ => false,
                                     }
                                 })
                             }
@@ -1170,13 +1171,7 @@ impl Service {
                         && let Some(id) = role.terminal_id.as_deref()
                         && let Some(terminal) = store.terminal(id).map_err(|_| internal())?
                     {
-                        if store
-                            .idle_dispatch_queued(&role.id, terminal.generation, task_id)
-                            .map_err(|_| internal())?
-                        {
-                            return Err(chain::conflict("changed"));
-                        }
-                        if let Some(idle) = self.pty.dispatch_idle(
+                        match self.pty.dispatch_idle(
                             self,
                             &store,
                             &receipt.request.principal,
@@ -1184,8 +1179,20 @@ impl Service {
                             role,
                             task_id,
                         )? {
-                            idle_input = Some(idle.position);
-                            resume = Some(terminal);
+                            crate::pty::DispatchReadiness::Resume(idle) => {
+                                if store
+                                    .idle_dispatch_queued(&role.id, terminal.generation, task_id)
+                                    .map_err(|_| internal())?
+                                {
+                                    return Err(chain::conflict("changed"));
+                                }
+                                idle_input = Some(idle.position);
+                                resume = Some(terminal);
+                            }
+                            crate::pty::DispatchReadiness::Unread(unread) => {
+                                unread_dispatch = Some(unread);
+                            }
+                            crate::pty::DispatchReadiness::Mail => {}
                         }
                     }
                     if let Some(terminal) = resume.as_ref() {
@@ -1274,12 +1281,9 @@ impl Service {
             } else {
                 std::slice::from_ref(&change)
             };
-            let result = self.complete_task(
-                &mut store,
-                receipt,
-                &record::result(&task, assignment),
-                changes,
-            )?;
+            let mut result = record::result(&task, assignment);
+            result.unread_dispatch = unread_dispatch;
+            let result = self.complete_task(&mut store, receipt, &result, changes)?;
             if let Some(allowed) = &allowed {
                 self.approvals.consume(self, allowed);
             }
