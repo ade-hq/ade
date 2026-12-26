@@ -171,8 +171,10 @@ test("Agents keep full names and accounts and align names with role controls @we
     const inside = [nameBox];
     // Only the sentence of an unconfirmed start may take the badge's place, and
     // then no part of the badge is seen.
-    const unconfirmed = row.locator('[data-launch="unverified"]');
-    const note = row.locator(".agent-row-note", { has: unconfirmed });
+    const launch = '[data-launch="unverified"]';
+    const unconfirmed = row.locator(launch);
+    // `has` looks inside the note, so its locator does not begin at the row.
+    const note = row.locator(".agent-row-note", { has: page.locator(launch) });
     if ((await note.count()) > 0) {
       await expect(unconfirmed).toHaveText(ru.control.role.unverified);
       await expect(unconfirmed).toBeInViewport({ ratio: 0.9 });
