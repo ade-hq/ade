@@ -1015,6 +1015,7 @@ mod tests {
     #[test]
     fn the_linux_and_macos_hook_definitions_keep_their_bytes() {
         if ade_platform::host_os() == ade_platform::HostOs::Windows {
+            ade_platform::fixture_fs::left_out("the case checks the Unix shell hook definition");
             return;
         }
         let data = Path::new("/Users/user/Library/Application Support/it's ade");

@@ -1,21 +1,5 @@
 # Existing platform returns. Remove a row when the branch records a skip or goes away.
 
-# Deferred while Codex hooks are being changed.
-[crates/ade-core/src/homes/codex_hooks.rs]
-the_linux_and_macos_hook_definitions_keep_their_bytes	ade_platform :: host_os ( ) = = ade_platform :: HostOs :: Windows
-
-# Deferred while the standing recovery cases are being changed.
-[crates/ade-core/src/ipc/control/tests/account_plan/standing/goes_on.rs]
-agents_go_on_after_a_restart_by_numbers_without_a_time	! has_a_probe ( )
-a_restart_brings_back_no_agent_that_waited_at_a_bound	! has_a_probe ( )
-a_full_window_without_a_time_makes_an_agent_wait_for_its_reset	! has_a_probe ( )
-an_agent_in_the_dialogue_that_goes_on_this_way_gets_its_line	! has_a_probe ( )
-one_answer_brings_every_agent_of_an_account_back	! has_a_probe ( )
-an_agent_whose_account_would_now_pay_does_not_come_back	! has_a_probe ( )
-a_person_starts_and_stops_agents_while_the_client_is_asked	! has_a_probe ( )
-a_person_starts_and_stops_agents_while_a_relaunch_asks	! has_a_probe ( )
-an_agent_that_crashed_beside_an_idle_one_goes_on_after_one_question	! has_a_probe ( )
-
 # Both paths check the same episode through different fixtures.
 [crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/own_stops/after_a_try.rs]
 reset_passes_and_a_try_fails	! never_asked ( )

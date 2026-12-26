@@ -239,6 +239,33 @@ test("each part names its counts, and a skipped known failure stays known", () =
   );
 });
 
+test("a child success keeps the parent native ignore", () => {
+  const child = "run_creation_fixture_service";
+  const target = "core --test project_create_native";
+  const native = program(target, [], { passed: 1, ignored: [child] });
+  const at = native.indexOf(`test ${child} ... ignored`);
+  native.splice(
+    at,
+    1,
+    `test ${child} ... ignored, run by the native creation test as the core process`,
+    "",
+    "running 1 test",
+    `test ${child} ... ok`,
+    "",
+    "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 1.92s",
+  );
+  const result = windowsTests(
+    folder({ "2-rust": cargo(native) }),
+    `${target}: ${child}\n${list}`,
+  );
+  assert.equal(result.code, 0);
+  assert.equal(title(result), "Windows unit tests: nothing new, 0 gone");
+  assert.match(
+    result.text,
+    /^\| test:rust \| 1 \| 1 \| 0 \| 1 \| - \| 0 \| yes \|$/m,
+  );
+});
+
 test("a name that comes and goes is no news either way", () => {
   const result = compare({
     "2-rust": cargo(

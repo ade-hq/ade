@@ -47,7 +47,9 @@ export function outcomesOf(lines) {
     /^test (\S+) \.\.\.[ \t\n]*(ok|FAILED|ignored)/gm,
   )) {
     const previous = results.get(name);
-    if (previous !== "FAILED") results.set(name, result);
+    // An ignored service can run in a child of another test and print ok there.
+    if (previous !== "FAILED" && !(previous === "ignored" && result === "ok"))
+      results.set(name, result);
   }
   const { announced, counts, complete, end } = countsOf(lines);
   // The final failure list also covers a result line interrupted by unrelated

@@ -246,7 +246,7 @@ async fn restarts_after(core: &mut Core, change: impl FnOnce(&Connection)) -> Cl
 /// Event: an update of Claude Code has renamed the field with the time, and adehq is restarted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn agents_go_on_after_a_restart_by_numbers_without_a_time() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (mut core, _vendor, mut owner, pair) = fixture().await;
@@ -287,7 +287,7 @@ async fn agents_go_on_after_a_restart_by_numbers_without_a_time() {
 /// while the recovery of the last restart still watched them, and adehq is restarted again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restart_brings_back_no_agent_that_waited_at_a_bound() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (mut core, _vendor, mut owner, pair) = fixture().await;
@@ -594,7 +594,7 @@ async fn a_restart_retries_an_attempt_that_had_not_proved_its_session() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_full_window_without_a_time_makes_an_agent_wait_for_its_reset() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (mut core, _vendor, mut owner, pair) = fixture().await;
@@ -614,7 +614,7 @@ async fn a_full_window_without_a_time_makes_an_agent_wait_for_its_reset() {
 /// looked at again for it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_in_the_dialogue_that_goes_on_this_way_gets_its_line() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (mut core, _vendor, mut owner, pair) = fixture().await;
@@ -663,7 +663,7 @@ async fn an_agent_in_the_dialogue_that_goes_on_this_way_gets_its_line() {
 /// copy of a minute ago the client is held in the folder, after one of four minutes ago it leaves.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_answer_brings_every_agent_of_an_account_back() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let events = [
@@ -698,7 +698,7 @@ async fn one_answer_brings_every_agent_of_an_account_back() {
 /// provider, or a sign-in without a plan. The numbers of the plan still show room.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_whose_account_would_now_pay_does_not_come_back() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let key = r#"{"apiKeyHelper": "fixture-helper"}"#;
@@ -741,7 +741,7 @@ async fn an_agent_whose_account_would_now_pay_does_not_come_back() {
 /// the one that adehq is bringing back. The question holds up neither.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_person_starts_and_stops_agents_while_the_client_is_asked() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (mut core, _vendor, mut owner, pair) = fixture().await;
@@ -790,7 +790,7 @@ async fn a_person_starts_and_stops_agents_while_the_client_is_asked() {
 /// one agent and stops the one that moves. The question holds up neither, and the stop wins.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_person_starts_and_stops_agents_while_a_relaunch_asks() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (mut core, _vendor, mut owner, pair) = fixture().await;
@@ -831,7 +831,7 @@ async fn a_person_starts_and_stops_agents_while_a_relaunch_asks() {
 /// account, and nobody has given new numbers for ten minutes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_that_crashed_beside_an_idle_one_goes_on_after_one_question() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (mut core, _vendor, mut owner, pair) = fixture().await;
