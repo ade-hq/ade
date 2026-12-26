@@ -1,0 +1,210 @@
+name: ADE-902 recorded Windows prerequisites
+on:
+  push:
+    branches: [DXVSI/probe-ade-902-windows]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  windows:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: bun run build
+      - name: Account for 117 named Windows skips and one running test
+        shell: bash
+        run: |
+          export CARGO_TERM_COLOR=never LC_ALL=C
+          mkdir -p out
+          failed=0
+          probe() {
+            local target=$1
+            shift
+            local -a selection=(--test "$target")
+            if [[ $target == lib ]]; then selection=(--lib); fi
+            if ! cargo test --locked -p ade-core --features test-loopback,sandbox "${selection[@]}" -- --exact "$@" 2>&1 | tee "out/$target.log"; then
+              failed=1
+            fi
+            printf "%s\n" "$@" | sort > "out/$target.expected"
+          }
+          probe project_plan \
+            a_clean_plan_lists_every_write_and_changes_nothing \
+            a_global_git_identity_is_the_author_of_the_first_commit \
+            the_arguments_are_checked_and_every_problem_is_listed \
+            a_taken_key_and_the_state_of_the_target_are_problems \
+            a_folder_is_planned_with_the_evidence_the_register_step_checks_again \
+            the_refusals_of_register_are_problems_of_a_folder \
+            a_repository_registered_before_is_opened_and_never_created_over \
+            a_continue_recognises_its_own_leftovers_and_a_new_creation_never_takes_them \
+            another_creations_key_and_a_finished_or_unknown_creation_are_refused \
+            a_cancelled_creations_folder_is_an_ordinary_occupied_folder \
+            a_missing_projects_root_is_created_by_the_plan_and_needs_its_parent \
+            a_start_that_cannot_be_made_is_a_problem_of_the_plan \
+            removing_a_role_that_never_started_removes_it_with_its_account_row \
+            a_continue_after_its_own_registration_is_no_collision \
+            a_start_counts_as_made_only_when_its_child_left_a_generation \
+            a_recorded_commit_must_lead_to_main_and_a_possible_git_process_blocks_recovery \
+            without_git_the_plan_says_so_and_recovers_nothing \
+            a_plan_reads_gates_as_stored_and_never_refreshes_a_limit
+          probe projects_registry \
+            refuses_a_relative_path_before_git \
+            refuses_a_missing_path_before_containment \
+            refuses_an_outside_path_before_git \
+            refuses_a_sibling_worktree_path_before_git \
+            refuses_a_non_git_directory \
+            refuses_a_bare_repository \
+            refuses_a_linked_worktree \
+            refuses_a_repository_subdirectory \
+            refuses_a_live_repository_through_a_symlink \
+            replacing_a_checkout_before_admission_leaves_no_project_or_receipt \
+            restores_the_same_repository_with_its_original_id_and_worktree_rows \
+            a_restored_project_answers_with_the_pause_of_the_policy \
+            relocates_a_missing_project_by_common_directory_file_id \
+            relocates_a_moved_project_before_reconciliation_marks_it_missing \
+            a_new_repository_with_a_deleted_projects_file_id_is_a_new_project \
+            a_new_repository_in_a_removed_projects_place_with_its_file_id_is_a_new_project \
+            a_project_moved_after_ordinary_git_work_keeps_its_record \
+            a_restored_copy_or_another_disk_keeps_the_project_and_its_later_move \
+            a_project_with_only_its_git_directory_restored_keeps_its_record_when_it_moves \
+            a_new_repository_at_a_removed_projects_path_gets_its_own_main_worktree \
+            remove_refuses_live_terminals_then_closes_history_and_keeps_files \
+            list_summarizes_worktrees_and_terminals_from_the_registry \
+            register_sets_metadata_and_replays_the_exact_committed_result \
+            default_branch_falls_back_from_a_single_conventional_branch_to_head \
+            validates_portable_keys_and_uses_origin_head_before_local_branches
+          probe worktree_changes \
+            the_files_git_knows_are_compared_with_the_last_commit \
+            a_merge_a_detached_commit_and_a_branch_without_one_are_told \
+            a_new_file_looks_as_it_does_once_it_is_staged \
+            a_long_file_leaves_room_for_the_others \
+            the_content_of_a_file_with_a_key_name_stays_in_the_core \
+            a_filter_that_fails_does_not_tell_what_it_read \
+            links_are_not_followed_and_a_mass_of_files_is_one_row \
+            new_files_do_not_push_out_what_changed \
+            more_new_names_than_the_core_reads_do_not_hide_the_agents_own_file \
+            a_small_new_folder_at_the_cut_does_not_keep_the_large_one_before_it_in_the_list \
+            reading_changes_nothing_in_the_folder_and_in_git \
+            reading_writes_no_shared_index_into_the_repository \
+            the_copy_of_a_core_that_was_cut_off_goes_at_the_next_start \
+            an_edit_in_the_second_of_the_commit_is_shown \
+            a_file_that_cannot_be_opened_does_not_hide_the_others \
+            a_slow_git_ends_the_read_and_the_others_do_not_wait_for_it \
+            a_new_file_that_is_gone_before_its_turn_is_left_out \
+            a_commit_or_another_branch_during_the_read_is_told \
+            a_task_folder_is_read_and_its_end_during_the_read_is_told \
+            the_last_commit_is_shown_as_git_has_it \
+            the_content_of_a_committed_file_with_a_key_name_stays_in_the_core \
+            reading_the_commits_changes_nothing_in_the_folder_and_in_git \
+            the_commits_wait_for_the_folder_and_count_among_the_four_reads \
+            the_main_folder_is_followed_without_a_listing \
+            a_busy_repository_does_not_hold_up_the_other_projects
+          probe lib \
+            lan::tests::a_worktree_listing_the_device_queued_before_its_revoke_changes_no_registry \
+            supervisor::dispatch_tests::blocked_git_leaves_other_projects_free_on_the_same_socket \
+            supervisor::dispatch_tests::socket_register_commits_the_project_receipt_and_events \
+            supervisor::dispatch_tests::socket_remove_commits_the_receipt_and_keeps_the_checkout \
+            supervisor::dispatch_tests::pty_socket::native_terminal_round_trip_and_reattach \
+            supervisor::dispatch_tests::pty_socket::native_terminal_reattach_restores_all_scrollback_rows \
+            supervisor::dispatch_tests::pty_socket::native_terminal_keeps_the_history_its_project_had_when_it_started \
+            supervisor::dispatch_tests::pty_socket::native_terminal_ack_leaves_another_connection_responsive \
+            supervisor::dispatch_tests::pty_socket::native_terminal_blocked_input_leaves_the_same_socket_free \
+            supervisor::dispatch_tests::pty_socket::native_terminal_credit_and_a_paused_reader \
+            supervisor::dispatch_tests::pty_socket::native_terminal_create_uses_the_concurrent_repository_lane \
+            supervisor::dispatch_tests::pty_socket::native_terminal_stops_before_a_blocked_repository_request_drains \
+            supervisor::dispatch_tests::pty_socket::native_restart_rechecks_the_recorded_tree_and_leaves_unrelated_processes_running
+         \
+            git::tests::cleanup::rows_1_to_11_each_keep_a_folder_that_nothing_else_keeps \
+            git::tests::cleanup::rows_12_to_20_each_keep_a_folder_that_nothing_else_keeps \
+            git::tests::cleanup::the_first_row_that_applies_is_the_one_reason \
+            git::tests::cleanup::a_role_of_the_folder_keeps_it_by_its_task_and_by_the_restore_list \
+            git::tests::cleanup::a_move_or_a_handover_under_way_keeps_the_folder \
+            git::tests::cleanup::a_squash_merge_lets_the_folder_go_only_by_the_receipt_of_its_exact_commit \
+            git::tests::cleanup::a_main_branch_that_is_behind_is_told_from_work_that_is_nowhere \
+            git::tests::cleanup::a_folder_of_the_remote_main_goes_with_its_branch_while_the_local_main_is_behind \
+            git::tests::cleanup::a_commit_that_no_main_branch_has_keeps_the_folder_until_a_fetch_brings_it \
+            git::tests::cleanup::a_removal_that_was_cut_off_can_be_ended_unless_something_new_is_there \
+            git::tests::cleanup::a_build_folder_goes_by_its_name_and_its_mark_together \
+            git::tests::cleanup::a_name_alone_or_a_mark_alone_does_not_make_a_build_folder \
+            git::tests::cleanup::an_ignored_file_does_not_make_its_folder_an_ignored_one \
+            git::tests::cleanup::a_folder_that_ignores_all_of_itself_counts_and_one_that_hides_some_files_does_not \
+            git::tests::cleanup::a_repository_of_its_own_in_a_build_folder_keeps_the_task_folder \
+            git::tests::cleanup::a_mark_that_cannot_be_read_is_no_mark \
+            git::tests::cleanup::a_link_with_a_build_folders_name_goes_without_its_target \
+            git::tests::cleanup::a_plan_shows_the_defaults_and_the_stored_pass \
+            git::tests::cleanup::removal::build_folders_go_with_a_finished_folder_and_its_branch_stays \
+            git::tests::cleanup::removal::the_list_gives_the_digest_of_the_ignored_files_and_a_later_file_makes_it_useless \
+            git::tests::cleanup::removal::a_removal_that_git_did_not_end_is_recorded_kept_and_finished \
+            git::tests::cleanup::removal::a_removal_that_git_refused_whole_leaves_the_folder_as_it_was \
+            git::tests::cleanup::removal::close::only_a_later_close_replaces_the_record \
+            git::tests::cleanup::removal::close::a_folder_waits_three_days_after_the_close_of_its_task \
+            git::tests::cleanup::removal::close::work_after_the_close_keeps_a_folder_whose_commits_are_safe \
+            git::tests::cleanup::removal::close::a_failed_removal_keeps_the_folder_from_the_pass_for_a_day \
+            git::tests::cleanup::removal::pass::every_reason_keeps_its_folder_from_the_pass \
+            git::tests::cleanup::removal::pass::a_folder_without_a_record_is_only_recorded_by_the_pass_that_finds_it \
+            git::tests::cleanup::removal::pass::the_mode_says_what_a_pass_does \
+            git::tests::cleanup::removal::pass::what_changes_during_the_pass_stops_the_next_removal \
+            git::tests::cleanup::removal::pass::a_program_that_starts_during_a_removal_keeps_the_folder \
+            git::tests::cleanup::removal::pass::an_agent_started_during_the_pass_keeps_its_folder \
+            git::tests::cleanup::removal::pass::a_failed_removal_leaves_the_others_and_its_folder_a_day \
+            git::tests::cleanup::removal::pass::the_pass_ends_a_removal_that_was_cut_off \
+            git::tests::cleanup::removal::pass::a_project_that_cannot_be_read_gets_no_pass \
+            git::tests::cleanup::removal::pass::the_pass_ends_with_the_core \
+            lan::tests::a_pairing_code_pairs_one_device_only
+          if [[ "$failed" -ne 0 ]]; then exit "$failed"; fi
+          node --input-type=module <<'JS'
+          import assert from "node:assert/strict";
+          import { readFileSync } from "node:fs";
+          import { linesOf, outcomesOf, programsOf } from "./scripts/ci/windows-report.mjs";
+          import { windowsCases } from "./scripts/ci/windows-cases.mjs";
+
+          const active = "lan::tests::a_pairing_code_pairs_one_device_only";
+          const { scripts } = JSON.parse(readFileSync("package.json", "utf8"));
+          const logs = [];
+          for (const target of ["project_plan", "projects_registry", "worktree_changes", "lib"]) {
+            const log = readFileSync(`out/${target}.log`, "utf8");
+            logs.push(log);
+            const expected = linesOf(readFileSync(`out/${target}.expected`, "utf8"))
+              .filter((name) => name && name !== active);
+            const programs = programsOf(linesOf(log));
+            assert.equal(programs.length, 1, target);
+            const outcome = outcomesOf(programs[0]);
+            assert.equal(outcome.complete, true, target);
+            assert.equal(outcome.failed, 0, target);
+            assert.equal(outcome.ran, target === "lib" ? 1 : 0, target);
+            assert.deepEqual([...outcome.left.keys()].sort(), expected.sort(), target);
+            assert.ok([...outcome.left.values()].every((reason) => reason.length > 0));
+            if (target === "lib") assert.equal(outcome.results.get(active), "ok");
+            console.log(`${target}: ${outcome.ran} ran, ${outcome.left.size} did nothing here`);
+          }
+
+          const summary = windowsCases([`$ ${scripts["test:rust"]}`, ...logs].join("\n"));
+          assert.match(summary, /1 cases ran, 0 failed, 0 without a result/);
+          assert.match(summary, /Rust cases that did nothing here: 117/);
+          console.log(summary);
+          JS
