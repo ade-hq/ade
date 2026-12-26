@@ -970,7 +970,7 @@ test.describe("setup behavior", () => {
         setup.getByText(/git --version in PowerShell/),
       ).toBeVisible();
       await expect(
-        setup.getByText(/verify it starts from PowerShell/),
+        setup.getByText(/check that it starts from PowerShell/),
       ).toBeVisible();
       await expect(setup.getByText("Found", { exact: true })).toHaveCount(0);
       await expect(setup).not.toContainText("/synthetic/program");
