@@ -1227,7 +1227,7 @@ test("an open rule follows a default-account change and ignores a late old reply
     window.dispatchEvent(new Event("fixture:pick-switch-default")),
   );
   const newSource = row.getByText(
-    `Last known suggestions from the client’s default account (${pausedAccount.label}).`,
+    `Last known suggestions from the default account for Claude Code (${pausedAccount.label}).`,
     { exact: true },
   );
   await expect(

@@ -330,6 +330,7 @@ function RuleRow(props: {
         <Dropdown
           id={id + "-client"}
           label={text.client}
+          class={client() ? undefined : "pick-rule-placeholder"}
           value={client()}
           options={clientOptions()}
           disabled={controlsLocked()}
