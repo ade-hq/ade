@@ -1,7 +1,7 @@
 name: ADE-916 the way of a press on macOS
 on:
   push:
-    branches: [DXVSI/probe-ade-916-press]
+    branches: [DXVSI/probe-ade-916-press-rest]
 permissions:
   contents: read
 env:
