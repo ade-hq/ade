@@ -606,15 +606,14 @@ async fn handover_replaces_only_the_exact_saved_russian_role_brief() {
     assert_ne!(english, original);
     let edited = format!("{original}\nПроверь сборку для телефона.");
     for (saved, delivered) in [(&edited, edited.as_str()), (&original, english.as_ref())] {
-        let store = core.service().store_handle().unwrap();
-        store
-            .lock()
-            .unwrap()
-            .apply(&[Change::PutRoleIntroduction {
-                role: id,
-                text: saved,
-            }])
+        let changed = core
+            .db()
+            .execute(
+                "UPDATE roles SET first_prompt = ?1 WHERE id = ?2",
+                params![saved, id],
+            )
             .unwrap();
+        assert_eq!(changed, 1);
         let preview = owner
             .req(
                 "agent.handover_pack",
@@ -628,6 +627,7 @@ async fn handover_replaces_only_the_exact_saved_russian_role_brief() {
             .find(|file| file["name"] == "task.md")
             .unwrap();
         assert_eq!(brief["text"], delivered);
+        let store = core.service().store_handle().unwrap();
         assert_eq!(
             store.lock().unwrap().first_prompt(id).unwrap().as_deref(),
             Some(saved.as_str())
