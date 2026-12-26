@@ -31,21 +31,12 @@ files)
     --test store_tasks --test handover_flow --test account_plan_editor
   ;;
 red)
-  # The cases of the repair on the product as it was before it: each has to fail as a test.
-  before=$(git rev-parse 259db14a2)
+  # The case of round 4 on the product just before its change: it has to fail as a test.
+  before=$(git rev-parse edf0cfcbe)
   files=$(git diff --name-only "$before" HEAD -- crates/ade-core/src | grep -v /tests/)
   echo "$files"
   git checkout -q "$before" -- $files || exit 1
-  for name in in_a_project_on_all_accounts a_list_stops_an_agent a_subscription_known_to_charge \
-    a_subscription_whose_client an_answer_about_extra a_used_up_unchecked an_older_window_does_not; do
-    run --features sandbox --lib -- "all_accounts::$name"
-  done
-  run --features sandbox --lib -- new_project::an_unchecked_account_that_cannot
-  run --features sandbox --lib -- an_account_named_by_a_person_that_can_charge
-  # The preview that names the accounts, on the code just before it.
-  git checkout -q HEAD -- crates/ade-core/src
-  git checkout -q 81dc7372c -- crates/ade-core/src/pty/lifecycle/managed_plan/route.rs || exit 1
-  run --features sandbox --lib -- all_accounts::an_answer_about_extra
+  run --features sandbox --lib -- all_accounts::a_draft_of_all_accounts
   red
   failed=0
   ;;

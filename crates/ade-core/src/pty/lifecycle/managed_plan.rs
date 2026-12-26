@@ -2104,7 +2104,7 @@ pub(crate) fn preview(
     // The start would meet the account's own checks, so what is offered has passed them.
     let refused = if let Some((client, account)) = &unchecked {
         let to = (*client, account.as_str());
-        match route::startable(service, db, project_id, to, (true, gate::Gates::Asked)) {
+        match route::startable_by_draft(service, db, (project_id, &plan.plan), to) {
             Err(cause) if !route::stands_in_the_way(&cause) => return Err(cause),
             passed => passed.err(),
         }

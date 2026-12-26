@@ -495,6 +495,59 @@ async fn a_used_up_unchecked_subscription_is_shown_with_its_reset() {
     assert_no_launch(&core);
 }
 
+/// Event: the project's list lets it use a tenth of the subscription, and that tenth is used up. The
+/// person chooses all accounts in the form. What the form shows before the save is what the start
+/// does after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_draft_of_all_accounts_is_not_judged_by_the_saved_list() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let only = unchecked(&core, &mut owner, "only").await;
+    works_on_all(&core, &project);
+    let started = ok(&start_as(&mut owner, &project, "worker").await).clone();
+    last_launch(&core);
+    owner
+        .mutation("agent.stop", stop(&started), Uuid::now_v7())
+        .await;
+    stops(&core, &started).await;
+
+    // The vendor has room: a fifth is used.
+    plan(&core, &project, &[(&only, Some(10))], &[], false);
+    let refused = start_as(&mut owner, &project, "other").await;
+    let details = &refused["error"]["details"];
+    assert_eq!(details["candidates"][0]["account_id"], only.id, "{refused}");
+    let reasons = &details["candidates"][0]["reasons"];
+    assert!(
+        reasons
+            .as_array()
+            .unwrap()
+            .contains(&json!("share_reached"))
+    );
+
+    let mut window = editor(&core, true).await;
+    let all = json!({"accounts":"all", "auto_move":true, "allowed":[], "overflow":[]});
+    let args = json!({"project_id":project, "role_id":started["role"]["id"], "plan":all});
+    let shown = window.req("account.plan.preview", args.clone()).await;
+    assert_eq!(ok(&shown)["next"]["account_id"], only.id, "{shown}");
+
+    // The account's own ceiling stands under every plan.
+    let ceiling = |percent: Value| json!({"account_id":only.id, "limit_ceiling_percent":percent});
+    ok(&owner.req("account.update", ceiling(json!(10))).await);
+    let shown = window.req("account.plan.preview", args).await;
+    assert!(ok(&shown)["next"].is_null(), "{shown}");
+    ok(&owner.req("account.update", ceiling(Value::Null)).await);
+
+    let saved = window
+        .req("account.plan.get", json!({"project_id":project}))
+        .await;
+    let args = json!({"project_id":project, "revision":ok(&saved)["revision"], "plan":all});
+    ok(&window.req("account.plan.set", args).await);
+    let response = start_as(&mut owner, &project, "other").await;
+    assert_account(ok(&response), &only);
+    assert_home(&last_launch(&core), &only);
+}
+
 /// Event: a window or a phone page that was open before the update changes the switch of a project
 /// on all accounts. It shows the accounts of now as a list and does not know the rule.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
