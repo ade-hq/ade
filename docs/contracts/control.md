@@ -595,7 +595,7 @@ A start without a prompt has nothing to confirm and goes from `spawned` to `exit
 | `exited` | 1 | the last 40 lines of the tab |
 | `unverified` | 5 | the last 40 lines of the tab, and: `Started, brief not confirmed. Do not start it again. Look at the screen, then: ade terminal wait <role> --until brief_running` |
 
-In text output `ade role start` prints the granted control set on a `Rights:` line and, when `lead` or `pm` has a different set, tells the caller that the key grants no rights and how to start with `--as lead`.
+In text output `ade role start` prints the granted control set on a `Rights:` line and, when `lead` or `pm` has a different set, tells the caller that the key grants no rights and how to start with `--as lead`. When `--for review` overrides `--as worker`, text output also prints `Started as Reviewer because the assignment is for review.`
 
 If the answer to the start itself is lost, the command exits 5 with `unknown` and has no generation to speak of. That is resolved first (2.5); the launch state is looked at afterwards.
 

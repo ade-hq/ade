@@ -380,10 +380,16 @@ pub(super) async fn execute(
                     input["client_chosen"] = json!(true);
                 }
             }
-            let default_set = task.as_ref().and_then(|(_, assignment)| {
-                (assignment.purpose == "review").then_some(ControlSet::Reviewer)
-            });
-            if let Some(set) = set.or(default_set) {
+            let is_review = task
+                .as_ref()
+                .is_some_and(|(_, assignment)| assignment.purpose == "review");
+            let override_worker = is_review && *set == Some(ControlSet::Worker);
+            let effective_set = if is_review && (set.is_none() || override_worker) {
+                Some(ControlSet::Reviewer)
+            } else {
+                *set
+            };
+            if let Some(set) = effective_set {
                 input["control"] = json!({"set":set});
             }
             if *dialogue {
@@ -401,6 +407,9 @@ pub(super) async fn execute(
                 .apply(client, &scope, &json!(vendor), &mut input)
                 .await?;
             let result = client.write("agent.start", input, args.op_id, None).await?;
+            if override_worker && !args.json {
+                println!("Started as Reviewer because the assignment is for review.");
+            }
             return launch_result(client, args.json, result, true, true).await;
         }
         Write::Relaunch {

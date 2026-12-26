@@ -26,6 +26,7 @@ Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
     [--client CLIENT] [--account LABEL_OR_ID] [--model MODEL] [--effort EFFORT] [--sandbox off|worktree]
     [--dialogue] [--brief FILE]
     [--task KEY --for work|review [--continues ROLE --cause CAUSE] [--same-maker WHY]]
+    For a review, use --task KEY --for review. The reviewer set is automatic.
     The project's account plan gives the client, the account and the model. Add --client in a
     project without a plan, when a person named the client, and always beside --account or --model:
     the role then starts on it or is refused. Without --client an agent's start stays on the client
