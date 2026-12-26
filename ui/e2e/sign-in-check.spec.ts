@@ -1,7 +1,13 @@
 // ADE-749: «Проверить вход» while Claude Code gives no new answer. The core then keeps the stored
 // sign-in with its time (accounts.md 1.5), and by that time the page tells the person so. The core
 // is a bridge in the page: no real core, client or account.
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Page,
+  type Route,
+  type TestInfo,
+} from "@playwright/test";
 import { expectColumns } from "./support/columns";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import type {
@@ -70,7 +76,11 @@ interface Bridge {
   reportVersion(version: string): void;
 }
 
-type Setup = FixtureBuild & { account: Common_Account; epoch: string };
+type Setup = FixtureBuild & {
+  account: Common_Account;
+  epoch: string;
+  acceptTerminalResize?: boolean;
+};
 
 /** How often the page asked the core for a check. */
 const checksOf = (page: Page) =>
@@ -195,7 +205,7 @@ function coreBridge(setup: Setup) {
   };
   const answer = (
     op: string,
-    args: { topics?: string[] },
+    args: { topics?: string[]; cols?: number; rows?: number },
   ): object | undefined => {
     switch (op) {
       case "core.status":
@@ -257,6 +267,10 @@ function coreBridge(setup: Setup) {
           seq_head: 0,
           size_owner: false,
         };
+      case "terminal.resize":
+        if (setup.acceptTerminalResize && args.cols && args.rows)
+          return { size: { cols: args.cols, rows: args.rows } };
+        return undefined;
       case "terminal.detach":
         return { stream: 1 };
       case "terminal.close":
@@ -560,6 +574,188 @@ for (const { client, name, installed, language, line } of clientChecks) {
             (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE.detections,
         ),
       ).toBe(detections + 1);
+    },
+  );
+}
+
+async function openSignInForViewport(
+  page: Page,
+  width: number,
+  height: number,
+) {
+  let releaseFont: (() => void) | undefined;
+  const holdFont = async (route: Route) => {
+    await new Promise<void>((resolve) => {
+      const limit = setTimeout(() => releaseFont?.(), 10_000);
+      releaseFont = () => {
+        clearTimeout(limit);
+        releaseFont = undefined;
+        resolve();
+      };
+    });
+    await route.continue();
+  };
+  await page.route("**/fonts/ade-terminal-symbols-regular.woff2", holdFont);
+  await page.setViewportSize({ width, height });
+  await page.addInitScript(() => {
+    localStorage.setItem("ade.ui.language.v1", "ru");
+    window.ADE_RENDERER = "dom";
+  });
+  await addCoreBridge(page, coreBridge, {
+    account: {
+      ...account,
+      label: "Рабочий",
+      sign_in: { ...account.sign_in, state: "signed_out" },
+    },
+    epoch,
+    acceptTerminalResize: true,
+  });
+  await page.goto("/?section=settings&settings=accounts");
+  const row = page.locator("#account-" + account.id);
+  const more = row.getByRole("button", { name: "Действия: Рабочий" });
+  await more.click();
+  await row.getByRole("button", { name: "Войти", exact: true }).click();
+  const panel = row.getByRole("region", { name: "Терминал входа: Рабочий" });
+  const heading = panel.getByRole("heading");
+  const screen = panel.locator(".terminal-screen");
+  await expect.poll(() => Boolean(releaseFont)).toBe(true);
+  await expect(heading).toBeFocused();
+  await expect(screen.locator(".xterm-screen")).toHaveCount(0);
+  const headingTop = () =>
+    heading.evaluate((element) => element.getBoundingClientRect().top);
+  const scrollPosition = () =>
+    heading.evaluate((element) => {
+      const positions: number[] = [];
+      for (
+        let parent = element.parentElement;
+        parent;
+        parent = parent.parentElement
+      )
+        positions.push(parent.scrollTop);
+      return positions;
+    });
+  const scrollPage = async (top: number) =>
+    heading.evaluate((element, next) => {
+      for (
+        let parent = element.parentElement;
+        parent;
+        parent = parent.parentElement
+      ) {
+        if (
+          parent === document.scrollingElement ||
+          (parent.scrollHeight > parent.clientHeight &&
+            /^(auto|scroll)$/.test(getComputedStyle(parent).overflowY))
+        ) {
+          const previous = parent.scrollTop;
+          parent.scrollTop = next;
+          return previous;
+        }
+      }
+      throw new Error("The sign-in page has no scroll container");
+    }, top);
+  return {
+    heading,
+    screen,
+    more,
+    headingTop,
+    scrollPosition,
+    scrollPage,
+    releaseTerminal() {
+      if (!releaseFont) throw new Error("The font hold expired before release");
+      releaseFont();
+    },
+  };
+}
+
+for (const [width, height] of [
+  [390, 844],
+  [800, 600],
+] as const) {
+  test(
+    `sign-in reveals a late terminal at ${width}×${height}`,
+    {
+      annotation: [
+        {
+          type: "why-widths",
+          description:
+            "The phone document and the minimum-height desktop pane scroll differently.",
+        },
+        {
+          type: "why-engines",
+          description:
+            "The Chromium and WebKit focus and scroll implementations lay out a late terminal differently.",
+        },
+      ],
+    },
+    async ({ page }, info) => {
+      const { heading, screen, releaseTerminal, headingTop, scrollPage } =
+        await openSignInForViewport(page, width, height);
+      releaseTerminal();
+      await expect(screen).toHaveAttribute("data-attachment", "attached");
+      await expect(screen).toBeInViewport({ ratio: 0.99 });
+      await expect(heading).toBeInViewport({ ratio: 1 });
+      await expect(heading).toBeFocused();
+      const output = screen.locator(".xterm-rows");
+      await expect(output).toContainText("Sign-in output from the program");
+      if (info.project.name === "webkit")
+        await shot(page, { path: info.outputPath(`ade-885-${width}.png`) });
+
+      const inView = await headingTop();
+      const scrollTop = await scrollPage(0);
+      await expect.poll(headingTop).toBeGreaterThan(inView + 100);
+      await expect(screen).not.toBeInViewport();
+      await scrollPage(scrollTop);
+      await expect(output).toBeInViewport();
+      await expect(output).toContainText("Sign-in output from the program");
+    },
+  );
+}
+
+test(
+  "a sign-in terminal already in view does not move the page",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const { screen, releaseTerminal, scrollPosition } =
+      await openSignInForViewport(page, 1440, 1200);
+    const position = await scrollPosition();
+    releaseTerminal();
+    // The screen reports its layout before the terminal starts attaching.
+    await expect(screen).toHaveAttribute("data-attachment", "attached");
+    await expect(screen).toBeInViewport({ ratio: 0.99 });
+    await expect.poll(scrollPosition).toEqual(position);
+  },
+);
+
+for (const action of ["scroll", "move focus"] as const) {
+  test(
+    `a late sign-in terminal does not move the page after the person chose to ${action}`,
+    { tag: "@webkit" },
+    async ({ page }) => {
+      const {
+        heading,
+        screen,
+        more,
+        releaseTerminal,
+        headingTop,
+        scrollPosition,
+        scrollPage,
+      } = await openSignInForViewport(page, 390, 844);
+      if (action === "scroll") {
+        const before = await headingTop();
+        await scrollPage(220);
+        await expect.poll(headingTop).toBeLessThan(before - 100);
+        await expect(heading).toBeFocused();
+      } else {
+        await more.focus();
+        await expect(more).toBeFocused();
+      }
+      const position = await scrollPosition();
+      releaseTerminal();
+      // Wait past the screen's opportunity to reveal itself.
+      await expect(screen).toHaveAttribute("data-attachment", "attached");
+      await expect.poll(scrollPosition).toEqual(position);
+      await expect(screen).not.toBeInViewport({ ratio: 0.99 });
+      if (action === "move focus") await expect(more).toBeFocused();
     },
   );
 }
