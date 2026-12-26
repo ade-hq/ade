@@ -2012,6 +2012,7 @@ test("@chromium a full list offers another account in the wizard and chooses non
 test("@chromium a project made while its accounts are full says so and starts its PM later", async ({
   page,
 }) => {
+  await page.clock.install({ time: new Date("2027-01-04T01:30:00.000Z") });
   await openCore(page, 1440, fullAccounts);
   await start(page);
   await answer(page, { title: "Склад" });
@@ -2025,14 +2026,24 @@ test("@chromium a project made while its accounts are full says so and starts it
     /PM не запущен: лимит аккаунтов проекта закончился\. Запустить можно после .+\./,
   );
   const press = row.getByRole("button", { name: "Запустить «PM»" });
-  const asked = (await sent(page, "account.plan.preview")).length;
-  await press.click();
-  await expect
-    .poll(async () => (await sent(page, "account.plan.preview")).length)
-    .toBeGreaterThan(asked);
-  expect(await sent(page, "agent.start")).toHaveLength(0);
+  const choice = row.getByRole("combobox", {
+    name: "Выберите аккаунт",
+    exact: true,
+  });
+  await expect(choice).toHaveText("По порядку запуска");
+  await expect(press).toBeDisabled();
 
-  // The limit has reset: the same press asks again and then names the account.
+  // An account of the person's own choice starts, whatever the plan says.
+  await choice.click();
+  await row.getByRole("option", { name: "Запасной", exact: true }).click();
+  await expect(press).toBeEnabled();
+  await choice.click();
+  await row
+    .getByRole("option", { name: "По порядку запуска", exact: true })
+    .click();
+  await expect(press).toBeDisabled();
+
+  // The limit has reset: the card asks by itself, and names the account.
   await page.evaluate((id) => {
     (
       window as unknown as {
@@ -2040,8 +2051,11 @@ test("@chromium a project made while its accounts are full says so and starts it
       }
     ).ADE_PLAN_NEXT({ account_id: id });
   }, spare);
-  await press.click();
+  await page.clock.fastForward(31 * 60_000);
+  await expect(row).toContainText("Аккаунт: Запасной");
   await expect(row).not.toContainText("лимит аккаунтов проекта закончился");
+  await expect(row).not.toContainText("Выберем при запуске");
+  expect(await sent(page, "agent.start")).toHaveLength(0);
   await press.click();
   await expect
     .poll(async () => (await sent(page, "agent.start"))[0]?.args)
@@ -2151,13 +2165,31 @@ test("@chromium a start form says whose account it is to start, not that none ha
   await agentsPanel(page)
     .getByRole("button", { name: "Добавить роль", exact: true })
     .click();
-  const field = page.locator(".core-role-form .start-account").first();
-  await expect(field).toContainText(
-    "На аккаунте «Claude 1» возможна доплата сверх подписки, поэтому adehq не выбирает его сам",
+  const form = page.locator(".core-role-form");
+  const field = form.getByRole("combobox", { name: "Аккаунт", exact: true });
+  await expect(field).toHaveText("Выберите аккаунт");
+  await expect(form).toContainText(
+    "На аккаунте «Claude 1» возможна доплата сверх подписки, поэтому adehq не выбирает его сам.",
   );
-  await expect(page.locator(".core-role-form")).not.toContainText(
-    "нет аккаунта с запасом",
-  );
+  await expect(form).not.toContainText("нет аккаунта с запасом");
+
+  // Without a choice the press says at the field what is missing, and starts nobody.
+  await form.getByRole("radio", { name: "Разработка", exact: true }).check();
+  const press = form.getByRole("button", { name: "Запустить", exact: true });
+  await press.click();
+  const missing = form.getByRole("alert");
+  await expect(missing).toHaveText("Выберите аккаунт.");
+  await expect(field).toHaveAttribute("aria-invalid", "true");
+  await expect(field).toBeFocused();
+  expect(await sent(page, "agent.start")).toHaveLength(0);
+
+  await field.click();
+  await form.getByRole("option", { name: /Claude 1/ }).click();
+  await expect(missing).toHaveCount(0);
+  await press.click();
+  await expect
+    .poll(async () => (await sent(page, "agent.start"))[0]?.args)
+    .toMatchObject({ account_id: work });
 });
 
 test("@chromium the check of extra charges answers for the account and frees the start", async ({

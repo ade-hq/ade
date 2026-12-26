@@ -196,8 +196,21 @@ export function planItem(
 ) {
   if (!preview) return strings.accounts.plan.title;
   const next = preview.next;
-  return next ? text.byPlan(name(next.account_id)) : noAccount(preview, chosen);
+  if (next) return text.byPlan(name(next.account_id));
+  // A sentence is no value of a list: it stands under the field (`chargedHint`).
+  return preview.charged && !isPaused(preview) && !isOverloaded(preview)
+    ? strings.wizard.core.pickAccount
+    : noAccount(preview, chosen);
 }
+
+/** Under a field that asks for an account: whose it is to start, and why adehq does not choose. */
+export const chargedHint = (preview: LaunchPreview | undefined) =>
+  preview?.charged &&
+  !preview.next &&
+  !isPaused(preview) &&
+  !isOverloaded(preview)
+    ? `${strings.accounts.extraCharges.leftToPerson(preview.charged)}.`
+    : undefined;
 
 function noAccount(
   preview: LaunchPreview,

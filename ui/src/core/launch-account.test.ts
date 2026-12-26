@@ -21,6 +21,7 @@ import {
   launchErrorText,
   launchLine,
   newSessionPair,
+  chargedHint,
   planItem,
   planPick,
   refusedBeforePress,
@@ -484,9 +485,12 @@ test("a plan that leaves its account to the person says so, not that none has ro
   const { leftToPerson } = strings.accounts.extraCharges;
   const one = answer(["a"]);
   for (const chosen of [undefined, "claude_code"] as const) {
-    expect(planItem(one, name, chosen)).toBe(leftToPerson(["A"]));
+    // The list asks for an account, and the sentence stands under it.
+    expect(planItem(one, name, chosen)).toBe(strings.wizard.core.pickAccount);
     expect(unnamedReason(one, chosen)).toBe(`${leftToPerson(["A"])}.`);
   }
+  expect(chargedHint(one)).toBe(`${leftToPerson(["A"])}.`);
+  expect(chargedHint(preview("a"))).toBeUndefined();
   expect(launchLine(one, "new", undefined, name)).toBe(
     `${leftToPerson(["A"])}.`,
   );
