@@ -1,0 +1,64 @@
+name: ADE-473 Windows Claude Code auth status probe
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-473-auth-status]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  ADE_473_VERSION: "2.1.358"
+
+jobs:
+  windows:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify the official Windows executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$ADE_473_VERSION"
+          download="https://downloads.claude.ai/claude-code-releases/$version"
+          staging="$(mktemp -d "$RUNNER_TEMP/ade-473-download.XXXXXX")"
+          mkdir "$staging/gpg"
+          cd "$staging"
+          fetch() { curl --fail --location --silent --show-error --retry 2 --proto '=https' "$@"; }
+          fetch https://downloads.claude.ai/keys/claude-code.asc -o release.asc
+          gpg_home="$PWD/gpg"
+          gpg --batch --homedir "$gpg_home" --import release.asc
+          fingerprint=31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE
+          primary_keys="$(gpg --batch --homedir "$gpg_home" --with-colons --list-keys | awk -F: '$1=="pub" { primary=1 } $1=="fpr" && primary { print $10; primary=0 }')"
+          test "$primary_keys" = "$fingerprint"
+          fetch "$download/manifest.json" -o manifest.json
+          fetch "$download/manifest.json.sig" -o manifest.json.sig
+          gpg --batch --homedir "$gpg_home" --verify manifest.json.sig manifest.json
+          hash="$(jq -er --arg version "$version" 'select(.version == $version) | .platforms["win32-x64"] | select(.binary == "claude.exe") | .checksum | select(test("^[0-9a-f]{64}$"))' manifest.json)"
+          fetch "$download/win32-x64/claude.exe" -o claude.exe
+          printf '%s  claude.exe\n' "$hash" | sha256sum --check --status
+          {
+            printf 'ADE_473_RELEASE_PATH=%s\n' "$(cygpath -am "$staging/claude.exe")"
+            printf 'ADE_473_RELEASE_SHA=%s\n' "$hash"
+          } >> "$GITHUB_ENV"
+          printf 'ADE-473 release=%s signed_manifest=true sha256_match=true\n' "$version"
+
+      - name: Build the native pipe and Job Object probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          results="$(mktemp "$RUNNER_TEMP/ade-473-build.XXXXXX")"
+          cargo test --locked -p ade-platform --test windows_claude_auth_status_probe --no-run --message-format=json-render-diagnostics > "$results"
+          probe="$(jq -er 'select(.target.name == "windows_claude_auth_status_probe" and .executable != null) | .executable' "$results")"
+          test -f "$(cygpath -u "$probe")"
+          printf 'ADE_473_PROBE_PATH=%s\n' "$(cygpath -am "$probe")" >> "$GITHUB_ENV"
+
+      - name: Prove loopback confinement and run the probe
+        shell: pwsh
+        run: ./scripts/ci/windows/probe-ade-473-auth-status.ps1

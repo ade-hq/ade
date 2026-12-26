@@ -168,3 +168,9 @@ features = [
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
+
+# Hosted diagnostic for signed-out Windows Claude Code status (ADE-473).
+[[test]]
+name = "windows_claude_auth_status_probe"
+path = "tests/windows/claude_auth_status_probe.rs"
+harness = false
