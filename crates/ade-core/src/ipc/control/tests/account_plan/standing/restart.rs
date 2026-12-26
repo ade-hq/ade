@@ -1004,7 +1004,9 @@ async fn a_reset_sends_no_agent_on_where_a_key_pays_or_nobody_said_who_does() {
     if !has_a_probe() {
         return;
     }
-    let (core, _vendor, mut owner, pair) = fixture().await;
+    // The client is asked again within the case, and not a minute later.
+    let (core, vendor, mut owner, pair) =
+        with_pair(looks_often("reading_min_interval_ms = 1000\n")).await;
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     allow(&mut owner, &role, "ade", &["reset"], 0).await;
     signed_in_with(&core, &pair.first, Some("api_key"));
@@ -1016,7 +1018,12 @@ async fn a_reset_sends_no_agent_on_where_a_key_pays_or_nobody_said_who_does() {
     }
     assert!(lines(&core, &role).is_empty());
 
+    // The client gives no answer yet.
     signed_in_with(&core, &pair.first, None);
+    room(&core, &pair, 0);
+    held_back(&core, &mut owner, &pair, &role, "no_reading").await;
+    assert!(lines(&core, &role).is_empty());
+    vendor.says(2, now() + 300 * MINUTE);
     let method = "SELECT json_extract(sign_in, '$.method') FROM accounts WHERE id = ?1";
     wait("the client's word on who pays", || {
         let told = (core.db()).query_row(method, [&pair.first.id], |row| {
@@ -1025,6 +1032,54 @@ async fn a_reset_sends_no_agent_on_where_a_key_pays_or_nobody_said_who_does() {
         (told.unwrap().as_deref() == Some("claude.ai")).then_some(())
     })
     .await;
-    room(&core, &pair, 0);
     restarted(&core, role, reset).await;
+}
+
+/// The same for Codex, whose key is a sign-in of its own name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reset_sends_no_codex_agent_on_where_a_key_pays() {
+    if !has_a_probe() {
+        return;
+    }
+    let core = looks_often("");
+    let launches = fake_codex(&core);
+    core.service().pty.test_queue_turn_gates();
+    let mut owner = core.owner().await;
+    let pair = Pair {
+        project: core.project("team"),
+        first: Account::create_codex(&mut owner, "first").await,
+        second: Account::create_codex(&mut owner, "second").await,
+    };
+    for account in [&pair.first, &pair.second] {
+        account.catalogue(&["gpt-6.2-sol"]);
+        account.reading(&core, 20, now() + 60 * MINUTE);
+    }
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    plan(&core, &pair.project, &accounts, &[], false);
+    let started = start_codex(&mut owner, &pair.project, &pair.first, "worker").await;
+    let terminal = started["terminal"].clone();
+    let launch = launches.recv_timeout(BOUND).unwrap();
+    prove_codex(&core, &terminal, &launch, false).await;
+    write_codex_rollout(&pair.first, &launch);
+    codex_notify(&mut owner, &terminal, &launch.session).await;
+    let role = Role {
+        id: started["role"]["id"].clone(),
+        terminal,
+        launch,
+        peer: core.owner().await,
+    };
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    signed_in_with(&core, &pair.first, Some("apiKey"));
+    bind(&core, &role, "state", "at_limit");
+    has_room(&core, &pair, &role, now() - 30 * MINUTE).await;
+    for method in ["apiKey", "amazonBedrock"] {
+        signed_in_with(&core, &pair.first, Some(method));
+        held_back(&core, &mut owner, &pair, &role, "metered").await;
+        assert!(launches.try_recv().is_err());
+    }
+    // By the plan's own sign-in the same agent goes on.
+    signed_in_with(&core, &pair.first, Some("chatgpt"));
+    room(&core, &pair, 0);
+    let again = launches.recv_timeout(BOUND).unwrap();
+    assert_eq!(again.session, role.launch.session);
 }

@@ -169,7 +169,7 @@ impl Case {
         let own = [(&self.own, None), (&seat, None)];
         plan(&self.core, &self.project, &own, &[], false);
         let (_, process) = (self.core)
-            .launch(&mut self.owner, &self.project, &seat.id, "lead", "lead")
+            .launch(&mut self.owner, &self.project, &seat.id, "pm", "pm")
             .await;
         self.core.capability(&process).await.0
     }
@@ -188,7 +188,8 @@ impl Case {
 
     async fn next(&self) -> Value {
         let mut picker = directory_test_picker(&self.core).await;
-        let args = json!({"project_id": self.project, "client": self.own.client});
+        let args = json!({"project_id": self.project, "target": "new_agent",
+            "client": self.own.client});
         ok(&picker.req("account.plan.preview", args).await)["next"]["account_id"].clone()
     }
 }
