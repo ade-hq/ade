@@ -6233,6 +6233,8 @@ export const ru: typeof en = {
     extraCharges: {
       /** The whole sentence of a form with a list of accounts; `charged` stands beside buttons. */
       leftToPerson,
+      /** At the account field of a form that was sent without one. */
+      unchosen: "Выберите аккаунт.",
       charged: (accounts: readonly string[]) =>
         `${leftToPerson(accounts)}. ${accounts.length === 1 ? "Можно запустить на нём" : "Можно запустить на одном из них"} или сначала проверить доплату.`,
       mark: "возможна доплата",

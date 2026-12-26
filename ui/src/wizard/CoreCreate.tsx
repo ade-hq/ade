@@ -388,7 +388,7 @@ function AgentRow(props: {
                 describedBy={own().length === 0 ? ids.accountHint : undefined}
                 value={props.pick.account}
                 options={[
-                  { value: "", label: text.launchOrder },
+                  { value: "", label: strings.terminal.single.launchOrder },
                   ...own().map((account) => ({
                     value: account.id,
                     label: account.label,

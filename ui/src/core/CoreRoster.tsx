@@ -60,7 +60,11 @@ import { plainModel, roleModel, rosterModel } from "./roster-model";
 import { hasSet, onlyPm } from "./sent-role";
 import { StartError } from "./StartError";
 import { SavedRoleStart } from "./SavedRoleStart";
-import { createListLaunch, type WaitingLaunch } from "./waiting-launch";
+import {
+  askAtReset,
+  createListLaunch,
+  type WaitingLaunch,
+} from "./waiting-launch";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 
 const text = strings.team;
@@ -405,6 +409,13 @@ function WaitingRow(props: {
   const { launch } = props;
   const { naming } = launch;
   const [asking, setAsking] = createSignal(false);
+  /** The card below says whose account it is, so the head does not say that the launch chooses. */
+  const [decided, setDecided] = createSignal(false);
+  /** Until then no account of the plan has room, and a press would start nobody. */
+  const until = props.hold(() =>
+    props.asks ? undefined : (launch.full()?.retry_at ?? undefined),
+  );
+  askAtReset(launch, () => (props.open ? until() : undefined));
   let removeButton: HTMLButtonElement | undefined;
   let confirmButton: HTMLButtonElement | undefined;
   const remove = () => {
@@ -469,7 +480,7 @@ function WaitingRow(props: {
             {props.role.local
               ? strings.terminal.single.local.source
               : props.asks
-                ? live.accountAtLaunch
+                ? !decided() && live.accountAtLaunch
                 : launch.line()}
             <Show when={!props.asks && launch.cost()}>
               {(cost) => <small class="role-launch-cost">{cost()}</small>}
@@ -491,11 +502,15 @@ function WaitingRow(props: {
               disabled={props.controls.busy()}
               // The way to the role focuses this button once, maybe before the
               // name is in, and a disabled one takes no focus.
-              aria-disabled={naming() ? "true" : undefined}
+              aria-disabled={naming() || until() ? "true" : undefined}
               aria-busy={naming() ? "true" : undefined}
               aria-label={live.start(title())}
-              aria-describedby={launch.resolved() ? launchAccountId : undefined}
-              onClick={() => launch.start()}
+              aria-describedby={
+                launch.resolved() || until() ? launchAccountId : undefined
+              }
+              onClick={() => {
+                if (!until()) launch.start();
+              }}
             >
               {live.startShort}
             </button>
@@ -523,6 +538,7 @@ function WaitingRow(props: {
             launch={launch}
             hold={props.hold}
             onInUse={props.onInUse}
+            onDecided={setDecided}
           />
         </Show>
         <Show when={roleModel(launch.pair())}>

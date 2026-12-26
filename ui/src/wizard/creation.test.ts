@@ -373,15 +373,13 @@ test("an account that can charge extra is named, and nobody says that none is av
         hint: accounts.extraCharges.mark,
       },
     ]);
-    // Another one is only full: both are said, since the person can act on either.
+    // Another one is only full: the person can act on this one now, so only it is named.
     charged.details.candidates.push({
       account_id: "full",
       client: "claude_code",
       reasons: ["vendor_limit_reached"],
     });
     charged.details.retry_at = until;
-    expect(problemText(charged, [listed], pm)).toBe(
-      `${wizard.core.problem.listFull("PM")} ${line}`,
-    );
+    expect(problemText(charged, [listed], pm)).toBe(line);
   }
 });

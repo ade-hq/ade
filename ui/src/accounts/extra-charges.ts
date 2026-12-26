@@ -64,7 +64,7 @@ export function chargedAccounts(
   );
 }
 
-/** Another account only waits for its limit: that is said too, with its time. */
+/** Whether another account only waits for its limit. */
 export const someFull = (passed: readonly PassedOver[]) =>
   passed.some(
     ({ reason }) => typeof reason === "string" && isFullReason(reason),
