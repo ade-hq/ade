@@ -3375,6 +3375,30 @@ button.quiet.row-fold-toggle:not(:disabled):hover {
 /* Here the line has room for a name and one thing more. A mark that asks
    nothing gives way to the task, and what asks for the person does not. */
 @container (28rem <= width < 38rem) {
+  /* The notice of an unconfirmed start stands under the name, as on a phone:
+     whom the row calls the person to is read whole. */
+  .roster-table[data-live]
+    .roster-branch
+    .agent-row[data-under]:has(.roster-launch) {
+    grid-template-areas:
+      "mark name name state open"
+      "mark note more more open";
+    grid-template-columns:
+      1.75rem max-content minmax(0, 1fr) minmax(0, max-content)
+      1.25rem;
+  }
+
+  .roster-table[data-live]
+    .roster-branch
+    .agent-row[data-under]
+    .agent-row-line:has(.roster-launch) {
+    display: contents;
+  }
+
+  .roster-table[data-live] .roster-branch .agent-row-note .roster-launch {
+    font-size: var(--text-xs);
+  }
+
   .roster-table[data-live]
     .roster-branch
     .agent-row-line:has(.roster-task, .roster-launch)

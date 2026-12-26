@@ -590,7 +590,7 @@ test(
       last: null,
       ...own,
     });
-    const silent = agent("Не подтверждён", () => ({
+    const silent = agent("Не подтверждён у доставки", () => ({
       generation: unverified.generation,
     }));
     silent.role.control!.launch = unverified;
@@ -674,6 +674,13 @@ test(
           ]),
           `${each.role.title} at ${String(width)}`,
         ).toEqual([]);
+      // Whom the row calls the person to, to the last letter.
+      expect(
+        await row(page, silent)
+          .locator(".agent-row-name-text")
+          .evaluate((each) => each.scrollWidth - each.clientWidth),
+        `the name at ${String(width)}`,
+      ).toBeLessThanOrEqual(1);
     }
     // The row is one button: who hears it instead of seeing it hears the notice.
     await expect(row(page, silent)).toContainText(ru.control.role.unverified);
