@@ -701,6 +701,27 @@ mod tests {
     }
 
     #[test]
+    fn who_comes_during_an_introduction_goes_beside_that_client() {
+        let folders = Arc::new(Folders::default());
+        let one = Path::new("/one");
+        let turn = folders.enter(one, soon()).unwrap();
+        let next = {
+            let folders = folders.clone();
+            thread::spawn(move || {
+                let until = Instant::now() + Duration::from_secs(20);
+                folders.enter(Path::new("/one"), until)
+            })
+        };
+        assert!(folders.enter(one, soon()).is_none(), "it has not answered");
+        folders.introduce(one);
+        let next = next.join().unwrap().expect("a turn beside it");
+        assert!(next.beside() && next.kept(), "a second client of its own");
+        drop(next);
+        drop(turn);
+        assert!(folders.wait_idle(Duration::ZERO));
+    }
+
+    #[test]
     fn a_long_output_is_read_to_its_end_and_kept_in_part() {
         let long = vec![b'a'; 20_000];
         let (kept, complete) = read_whole(&long[..], 10_000);
