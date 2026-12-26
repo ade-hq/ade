@@ -906,6 +906,15 @@ test.describe("The cleanup of task folders", () => {
     await choose(page, "en");
     await expect(button(page, say.remove(4))).toBeEnabled();
     await onlyRemovableIsOffered(page, staying);
+    // All of the list, ticked or not.
+    await expect(question(page, "en").locator(".wt-cleanup-name")).toHaveText([
+      "WEB-1 Card form",
+      "WEB-2 Receipts",
+      "feature/old-copy",
+      "feature/refund-note",
+      "WEB-3 Repeat charge",
+      "feature/try-sandbox",
+    ]);
     await expect(
       question(page, "en")
         .getByRole("listitem")
@@ -1373,6 +1382,49 @@ test.describe("A folder's own row", () => {
     );
 
     test(
+      "is told by ear from another one with the same title, by the branch (ADE-935)",
+      { tag: "@webkit" },
+      async ({ page }) => {
+        // A task has one folder, so only those without a readable name share
+        // a title.
+        const branches = { "try-sandbox": id(35, 1), "old-copy": id(35, 2) };
+        const same = ["try-sandbox", "old-copy"] as const;
+        await open(page, "en", (setup) => {
+          for (const name of same) {
+            const branch = branches[name];
+            const path = `/projects/.worktrees/payments/${branch}`;
+            const own = folderId(name);
+            const found = setup.worktrees.find((item) => item.id === own)!;
+            Object.assign(found, { branch, path, task: branch });
+            setup.plan.find((item) => item.worktree_id === own)!.branch =
+              branch;
+          }
+        });
+        for (const name of same) {
+          const row = toggle(ownRow(page, name));
+          await expect(row).toHaveAccessibleName(
+            new RegExp(`No task.*${branches[name]}`),
+          );
+          // Nothing of it is on the screen.
+          const branch = await row.locator(".wt-row-branch").boundingBox();
+          expect(branch!.width).toBeLessThanOrEqual(1);
+          await row.tap();
+          await expect(
+            button(
+              ownRow(page, name),
+              `Delete worktree No task, ${branches[name]}`,
+            ),
+          ).toBeVisible();
+        }
+        // A title of its own needs no branch.
+        await expect(
+          toggle(ownRow(page, "card-form")),
+        ).not.toHaveAccessibleName(/feature\//);
+        await insideWindow(page, page.locator(".core-worktree-list"));
+      },
+    );
+
+    test(
       "stays under the finger when the reasons come late (ADE-935)",
       { tag: "@webkit" },
       async ({ page }) => {
@@ -1463,6 +1515,63 @@ test.describe("A folder's own row", () => {
         await passed(page, []);
         await expect(why(page, "try-sandbox")).not.toContainText(say.newFile);
         await expect(row).toHaveAttribute("aria-expanded", "false");
+      },
+    );
+
+    test(
+      "that becomes free under the open question comes in unticked and is not removed by the press (ADE-935)",
+      { tag: "@nightly-webkit" },
+      async ({ page }) => {
+        await open(page, "en");
+        await choose(page, "en");
+        await expect(listed(page, "bank-choice")).toHaveCount(0);
+        await expect(button(page, say.remove(4))).toBeEnabled();
+        // Its terminal was closed, and another folder got a new commit.
+        await change(page, "bank-choice", {
+          reason: null,
+          holds: null,
+          details: {},
+        });
+        await change(page, "card-form", { head: "b".repeat(40) });
+        await passed(page, []);
+        const tick = (name: Folder) => listed(page, name).getByRole("checkbox");
+        await expect(tick("bank-choice")).toBeVisible();
+        await expect(tick("bank-choice")).not.toBeChecked();
+        await expect(tick("card-form")).not.toBeChecked();
+        await expect(tick("mail-receipts")).toBeChecked();
+        await button(question(page, "en"), say.remove(3)).click();
+        await expect(block(page).locator(".wt-cleanup-outcome")).toContainText(
+          "Removed: 3.",
+        );
+        const sent = await requested(page, "worktree.remove");
+        expect(sent.map(({ worktree_id }) => worktree_id)).toEqual(
+          (["mail-receipts", "refund-note", longFolder] as const).map(folderId),
+        );
+      },
+    );
+
+    test(
+      "keeps the focus on the block when the pressed button goes (ADE-935)",
+      { tag: "@webkit" },
+      async ({ page }) => {
+        await open(page, "en", (setup) => {
+          for (const folder of setup.plan)
+            if (folder.holds === "all") folder.partly_removed = true;
+            else if (folder.worktree_id !== folderId("card-form"))
+              Object.assign(folder, newFile);
+        });
+        await expect(named(page, "cut-off")).toHaveCount(4);
+        await named(page, "cut-off").last().focus();
+        await page.keyboard.press("Enter");
+        await expect(named(page, "cut-off").nth(3)).toBeFocused();
+
+        await choose(page, "en");
+        await change(page, "card-form", newFile);
+        await passed(page, []);
+        await expect(listed(page, "card-form")).toHaveCount(0);
+        await button(question(page, "en"), say.cancel).focus();
+        await page.keyboard.press("Enter");
+        await expect(block(page).locator(".wt-cleanup-summary")).toBeFocused();
       },
     );
 

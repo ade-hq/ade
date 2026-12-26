@@ -198,7 +198,13 @@ interface Removals {
 }
 
 function WorktreeRow(
-  props: { core: CoreActions; worktree: Worktree } & RowFacts & Removals,
+  props: {
+    core: CoreActions;
+    worktree: Worktree;
+    /** Another folder is called the same: by ear the branch tells them apart. */
+    namesake: boolean;
+  } & RowFacts &
+    Removals,
 ) {
   const action = createAction(props.core);
   const answer = createAnswerView(action.error, action.running);
@@ -391,6 +397,7 @@ function WorktreeRow(
           class="wt-row-branch"
           title={props.worktree.branch ?? undefined}
           data-named={title().words === props.worktree.branch ? "" : undefined}
+          data-namesake={props.namesake ? "" : undefined}
         >
           <Show
             when={props.worktree.branch}
@@ -450,7 +457,12 @@ function WorktreeRow(
             type="button"
             class="quiet"
             aria-label={text.removeLabel(
-              [title().key, title().words].filter(Boolean).join(" "),
+              [
+                props.cleanup.title(props.worktree),
+                props.namesake && props.worktree.branch,
+              ]
+                .filter(Boolean)
+                .join(", "),
             )}
             disabled={action.running() || !connected(props.core)}
             ref={(button) => (removeButton = button)}
@@ -567,6 +579,15 @@ function WorktreeList(
     const list = known();
     return list && byMade(list);
   });
+  const namesakes = createMemo(() => {
+    const seen = new Set<string>();
+    const again = new Set<string>();
+    for (const worktree of worktrees() ?? []) {
+      const title = props.cleanup.title(worktree);
+      (seen.has(title) ? again : seen).add(title);
+    }
+    return again;
+  });
   const [rows, setRows] = createSignal<HTMLUListElement>();
   createEffect(rows, (list) =>
     list
@@ -605,6 +626,7 @@ function WorktreeList(
                 <WorktreeRow
                   core={props.core}
                   worktree={worktree()}
+                  namesake={namesakes().has(props.cleanup.title(worktree()))}
                   people={props.people}
                   links={props.links}
                   unsaved={props.unsaved}

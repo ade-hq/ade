@@ -89,11 +89,9 @@ export function createUnsaved(
   const [answers, setAnswers] = createSignal<ReadonlyMap<string, Unsaved>>(
     new Map(),
   );
-  let turn = 0;
   createEffect(
     () => ({ project: projectId(), times: listed() }),
     ({ project, times }) => {
-      const mine = ++turn;
       const client = core.terminalClient();
       if (times === 0 || !client) return;
       const folders = byMade(core.worktrees(project) ?? []);
@@ -105,12 +103,17 @@ export function createUnsaved(
         (item) => readable && item.state === "ready",
       );
       for (const item of folders) if (!ready.includes(item)) say(item.id, null);
+      let here = true;
       void askEach(
         ready.map((item) => item.id),
         (id) => changedIn(client, id),
         say,
-        () => mine === turn,
+        () => here && core.terminalClient() === client,
       );
+      // Read again, or the page went: the rest is not asked.
+      return () => {
+        here = false;
+      };
     },
   );
   return (id: string) => answers().get(id);

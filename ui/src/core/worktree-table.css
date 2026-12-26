@@ -257,9 +257,18 @@
     flex-wrap: wrap;
   }
 
-  .wt-row-branch,
+  .wt-row-branch:not([data-namesake]),
   .wt-row[aria-expanded="false"] > .wt-row-unsaved[data-clean] {
     display: none;
+  }
+
+  /* Only read out: two folders with one title differ by the branch. */
+  .wt-row-branch[data-namesake] {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    margin: -1px;
+    clip-path: inset(50%);
   }
 
   /* Longer than a count: on two lines it leaves the task its name. */

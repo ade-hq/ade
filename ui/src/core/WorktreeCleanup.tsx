@@ -30,6 +30,7 @@ import {
   reasonLines,
   refusedFolder,
   removedBy,
+  shownAs,
   type Choice,
   type CleanupFolder,
   type CleanupNames,
@@ -169,16 +170,37 @@ export function createCleanup(props: CleanupProps) {
   let busy = false;
   let running = false;
 
+  // One folder is also judged beside that reading. The answer asked last counts,
+  // whichever comes last.
+  let asked = 0;
+  let whole = 0;
+  const judged = new Map<string, { asked: number; folder: CleanupFolder }>();
+  const newest = () =>
+    new Map([...judged].map(([id, { folder }]) => [id, folder] as const));
+  function land(
+    mine: number,
+    ids: readonly string[] | null,
+    found: ReadonlyMap<string, CleanupFolder>,
+  ) {
+    const newer = (id: string) => (judged.get(id)?.asked ?? whole) > mine;
+    for (const id of ids ?? [...judged.keys()])
+      if (!newer(id)) judged.delete(id);
+    for (const [id, folder] of found)
+      if (!newer(id)) judged.set(id, { asked: mine, folder });
+    if (!ids) whole = Math.max(whole, mine);
+  }
+
   async function read(client: CoreClient, ids: readonly string[] | null) {
+    const mine = ++asked;
     if (!ids) setChecked(0);
     try {
       const found = await readPlan(client, props.projectId, ids, (count) => {
         if (!ids) setChecked(count);
       });
-      const all = new Map(ids ? plan()?.folders : []);
-      for (const id of ids ?? []) all.delete(id);
-      for (const [id, folder] of found.folders) all.set(id, folder);
-      if ([...all.values()].some((item) => item.reason === "will_resume")) {
+      land(mine, ids, found.folders);
+      if (
+        [...newest().values()].some((item) => item.reason === "will_resume")
+      ) {
         const { roles } = await client.request("role.list", {
           project_id: props.projectId,
         });
@@ -193,7 +215,7 @@ export function createCleanup(props: CleanupProps) {
           ),
         );
       }
-      setPlan({ ...found, folders: all });
+      setPlan({ ...found, folders: newest() });
       setFailure(null);
     } finally {
       if (!ids) setChecked(null);
@@ -224,6 +246,19 @@ export function createCleanup(props: CleanupProps) {
     } finally {
       busy = false;
     }
+  }
+
+  /** Judges one folder again, so nothing that has ended holds a person. */
+  async function judge(id: string): Promise<CleanupFolder | null> {
+    const client = props.core.terminalClient();
+    if (!client || !plan()) return null;
+    const mine = ++asked;
+    const found = await readPlan(client, props.projectId, [id]);
+    // What an earlier connection said is no answer on this one.
+    if (props.core.terminalClient() !== client) return judge(id);
+    land(mine, [id], found.folders);
+    setPlan((shown) => shown && { ...shown, folders: newest() });
+    return judged.get(id)?.folder ?? null;
   }
 
   const ask = (ids: "all" | Iterable<string>) => {
@@ -378,20 +413,7 @@ export function createCleanup(props: CleanupProps) {
     /** The last removal from this page left the folder. */
     refused: ({ worktree: { id } }: Row) => refused().has(id),
     title: (worktree: Worktree) => props.title(worktree),
-    /** Judges one folder again, so nothing that has ended holds a person. */
-    async judge(id: string): Promise<CleanupFolder | null> {
-      const client = props.core.terminalClient();
-      if (!client || !plan()) return null;
-      const found = await readPlan(client, props.projectId, [id]);
-      setPlan(
-        (shown) =>
-          shown && {
-            ...shown,
-            folders: new Map([...shown.folders, ...found.folders]),
-          },
-      );
-      return found.folders.get(id) ?? null;
-    },
+    judge,
     remove,
     removing,
     outcome,
@@ -536,13 +558,60 @@ export function CleanupLine(props: {
   /** Leads to the folder's own row. */
   onFolder: (worktree: Worktree) => void;
 }) {
-  const [asking, setAsking] = createSignal(false);
+  // The question stands on what it showed, and the folders are read on under it.
+  // One that comes later is not chosen, and one that changed no longer is.
+  const [asked, setAsked] = createSignal<ReadonlyMap<
+    string,
+    { shown: string; ticked: boolean }
+  > | null>(null);
   let openButton: HTMLButtonElement | undefined;
+  let summary: HTMLParagraphElement | undefined;
   const { cleanup } = props;
   const removable = createMemo(() =>
     cleanup.rows().filter((row) => groupOf(row.folder) !== "stays"),
   );
-  const chosen = () => removable().filter(cleanup.ticked);
+  const ticked = ({ worktree: { id }, folder }: Row) => {
+    const seen = asked()?.get(id);
+    return seen?.shown === shownAs(folder) && seen.ticked;
+  };
+  const chosen = () => removable().filter(ticked);
+  const tick = (row: Row, value: boolean) => {
+    cleanup.tick(row, value);
+    setAsked(
+      (all) =>
+        all &&
+        new Map(all).set(row.worktree.id, {
+          shown: shownAs(row.folder),
+          ticked: value,
+        }),
+    );
+  };
+  const ask = () =>
+    setAsked(
+      new Map(
+        removable().map((row) => [
+          row.worktree.id,
+          { shown: shownAs(row.folder), ticked: cleanup.ticked(row) },
+        ]),
+      ),
+    );
+  // It stays unticked also when it is again as it was.
+  createEffect(
+    () => {
+      const seen = asked();
+      return cleanup.rows().flatMap(({ worktree: { id }, folder }) => {
+        const was = seen?.get(id);
+        return was && was.shown !== shownAs(folder) ? [id] : [];
+      });
+    },
+    (changed) => {
+      if (changed.length > 0)
+        setAsked(
+          (all) =>
+            all && new Map([...all].filter(([id]) => !changed.includes(id))),
+        );
+    },
+  );
   // Their rows can be far below the edge of the window. A folder stands in one
   // of the two lines: a removal that was cut off can be finished.
   const cutOff = createMemo(() =>
@@ -578,7 +647,12 @@ export function CleanupLine(props: {
       aria-busy={cleanup.checked() !== null ? "true" : undefined}
     >
       <div class="wt-cleanup-line">
-        <p class="wt-cleanup-summary" role="status">
+        <p
+          class="wt-cleanup-summary"
+          role="status"
+          tabindex="-1"
+          ref={(line) => (summary = line)}
+        >
           <Show when={cleanup.removing()} fallback={line()}>
             {(run) => text.removing(run().done, run().total)}
           </Show>
@@ -587,7 +661,7 @@ export function CleanupLine(props: {
           when={
             cleanup.plan()?.mode !== "off" &&
             removable().length > 0 &&
-            !asking() &&
+            asked() === null &&
             cleanup.removing() === null
           }
         >
@@ -596,7 +670,7 @@ export function CleanupLine(props: {
             class="quiet"
             disabled={!live(props.core)}
             ref={(button) => (openButton = button)}
-            onClick={() => setAsking(true)}
+            onClick={ask}
           >
             {text.choose}
           </button>
@@ -649,7 +723,7 @@ export function CleanupLine(props: {
           />
         </div>
       </Show>
-      <Show when={asking()}>
+      <Show when={asked() !== null}>
         <div class="core-confirm" role="group" aria-label={text.title}>
           <p
             tabindex="-1"
@@ -660,7 +734,13 @@ export function CleanupLine(props: {
           <ul class="wt-cleanup-asked">
             <For each={removable()} keyed={(row) => row.worktree.id}>
               {(row) => (
-                <ChoiceRow core={props.core} cleanup={cleanup} row={row()} />
+                <ChoiceRow
+                  core={props.core}
+                  cleanup={cleanup}
+                  row={row()}
+                  ticked={ticked(row())}
+                  onTick={(value) => tick(row(), value)}
+                />
               )}
             </For>
           </ul>
@@ -669,7 +749,7 @@ export function CleanupLine(props: {
             disabled={!live(props.core) || chosen().length === 0}
             onClick={() => {
               const picked = chosen();
-              setAsking(false);
+              setAsked(null);
               void cleanup.remove(picked);
             }}
           >
@@ -679,8 +759,14 @@ export function CleanupLine(props: {
             type="button"
             class="quiet"
             onClick={() => {
-              setAsking(false);
-              queueMicrotask(() => openButton?.focus());
+              setAsked(null);
+              // Nothing may be left to remove, and then no button is.
+              queueMicrotask(() =>
+                (openButton?.isConnected && !openButton.disabled
+                  ? openButton
+                  : summary
+                )?.focus(),
+              );
             }}
           >
             {words.cancel}
@@ -698,9 +784,10 @@ function FolderLinksList(props: {
   onFolder: (worktree: Worktree) => void;
 }) {
   const [all, setAll] = createSignal(false);
+  let list: HTMLUListElement | undefined;
   const shown = () => (all() ? props.rows : props.rows.slice(0, LINKED));
   return (
-    <ul class="wt-cleanup-links">
+    <ul class="wt-cleanup-links" ref={(links) => (list = links)}>
       <For each={shown()} keyed={(row) => row.worktree.id}>
         {(row) => (
           <li>
@@ -716,7 +803,17 @@ function FolderLinksList(props: {
       </For>
       <Show when={props.rows.length > shown().length}>
         <li>
-          <button type="button" class="team-link" onClick={() => setAll(true)}>
+          <button
+            type="button"
+            class="team-link"
+            onClick={() => {
+              setAll(true);
+              // The pressed button is gone: on to the first one that came.
+              queueMicrotask(() =>
+                list?.querySelectorAll("button").item(LINKED).focus(),
+              );
+            }}
+          >
             {words.table.more(props.rows.length - LINKED)}
           </button>
         </li>
@@ -725,7 +822,13 @@ function FolderLinksList(props: {
   );
 }
 
-function ChoiceRow(props: { core: CoreActions; cleanup: Cleanup; row: Row }) {
+function ChoiceRow(props: {
+  core: CoreActions;
+  cleanup: Cleanup;
+  row: Row;
+  ticked: boolean;
+  onTick: (value: boolean) => void;
+}) {
   const whyId = createUniqueId();
   const why = () => props.cleanup.why(props.row);
   return (
@@ -733,12 +836,10 @@ function ChoiceRow(props: { core: CoreActions; cleanup: Cleanup; row: Row }) {
       <label class="wt-cleanup-name">
         <input
           type="checkbox"
-          checked={props.cleanup.ticked(props.row)}
+          checked={props.ticked}
           disabled={!live(props.core)}
           aria-describedby={whyId}
-          onChange={(event) =>
-            props.cleanup.tick(props.row, event.currentTarget.checked)
-          }
+          onChange={(event) => props.onTick(event.currentTarget.checked)}
         />
         <span translate="no">{props.cleanup.title(props.row.worktree)}</span>
       </label>
