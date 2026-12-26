@@ -351,17 +351,21 @@ impl Service {
             return Ok(layer_result("checked", Vec::new())
                 .with_items(self.check_layer(&context, source, &record, &runtime)?));
         }
-        let _pass = self
-            .lan
-            .fence
-            .pass(principal)
-            .map_err(|_| Fault::CapabilityRevoked.into_error())?;
+        let pass = || {
+            self.lan
+                .fence
+                .pass(principal)
+                .map_err(|_| Fault::CapabilityRevoked.into_error())
+        };
         if args.action == GeneratorLayerAction::Disable {
+            // Do not hold the phone's revocation lock during a possible download.
+            drop(pass()?);
             if record.local_file.as_deref().and_then(Path::parent) != Some(source.dir.as_path()) {
                 return Err(changed());
             }
             let (known, node_download_failed) =
                 self.check_layer_for_change(&context, source, &record);
+            let _pass = pass()?;
             let disabled = state::disable(paths, &context.fs, &known).map_err(projection_error)?;
             let mut result = match disabled.local_file {
                 state::LocalFileOutcome::Changed(path) | state::LocalFileOutcome::Moved(path) => {
@@ -385,6 +389,7 @@ impl Service {
                 .collect();
             return Ok(result);
         }
+        let layer_pass = pass()?;
         let destination = args
             .destination
             .as_deref()
@@ -452,6 +457,7 @@ impl Service {
             Ok(result)
         })?;
         drop(_source);
+        drop(layer_pass);
         if matches!(result.state.as_str(), "written" | "shown")
             && let Ok(record) = state_store.read()
         {
