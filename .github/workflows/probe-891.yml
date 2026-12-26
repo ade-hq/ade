@@ -1,0 +1,142 @@
+name: ADE probe 891 names
+
+# On the probe branch only, never merged.
+on:
+  push:
+    branches: ["DXVSI/probe-ade-891-lin**"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  linux:
+    name: Probe Linux
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      LINUX_PACKAGES: build keyring user-bus sandbox
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun and the build libraries
+        run: bash scripts/ci/hosted-setup.sh bun $LINUX_PACKAGES
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build web assets
+        run: bun run build
+      - name: Keep the files of the Rust tests in memory
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: The cases of this card and of ADE-835 beside them
+        timeout-minutes: 25
+        run: |
+          cargo test --locked -p ade-core --features sandbox --lib -- own_stops::announced_reset:: > run.log 2>&1 && code=0 || code=$?
+          grep -a "^test \|^test result\|panicked at\|^  left\|^ right\|^error" -A2 run.log | cut -c1-600
+          exit "$code"
+  red:
+    name: Unmended code
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      LINUX_PACKAGES: build keyring user-bus sandbox
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun and the build libraries
+        run: bash scripts/ci/hosted-setup.sh bun $LINUX_PACKAGES
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build web assets
+        run: bun run build
+      - name: Keep the files of the Rust tests in memory
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: The cases over the unmended code, which fail
+        timeout-minutes: 22
+        run: |
+          git checkout 582a1db956b9f8d0eda284fe4d17be160a20494a -- crates/ade-core/src/accounts/limits.rs crates/ade-core/src/store/accounts.rs crates/ade-core/src/usage/limits.rs
+          git diff --stat HEAD
+          cargo test --locked -p ade-core --features sandbox --lib -- leaves_a_plan_unasked a_refused_plan_keeps > red.log 2>&1 && code=0 || code=$?
+          grep -a "^test \|^test result\|panicked at\|^  left\|^ right\|^error" -A2 red.log | cut -c1-600
+          test "$code" = 101
+  other:
+    name: Probe ${{ matrix.os }}
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Restore the Bun download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build web assets
+        run: bun run build
+      - name: The cases of this card
+        timeout-minutes: 40
+        run: |
+          code=0
+          cargo test --locked -p ade-core --features sandbox --lib -- --nocapture \
+            own_stops::announced_reset:: > run.log 2>&1 || code=$?
+          grep -a "^test \|^test result\|panicked at\|^  left\|^ right\|^waiting for\|^error\|^ *-->" run.log | cut -c1-600
+          if [ "$code" != 0 ]; then tail -n 60 run.log | cut -c1-600; fi
+          exit $code
