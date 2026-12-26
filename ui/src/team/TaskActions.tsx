@@ -13,7 +13,11 @@ import type {
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import { MergeItems } from "./TaskParts";
-import { taskActionCopy as copy } from "./task-actions-copy";
+import {
+  dispatchError,
+  errorText,
+  taskActionCopy as copy,
+} from "./task-actions-copy";
 import {
   approvalArgs,
   displayedComparison,
@@ -34,15 +38,6 @@ import "./task-actions.css";
 interface Props {
   actions: TaskJournalActions;
   task: Task;
-}
-
-function errorText(error: Common_Error): string {
-  const reason = error.details.reason;
-  const code =
-    typeof reason === "string" && reason !== error.code
-      ? `${error.code}, ${reason}`
-      : error.code;
-  return `${copy().refused} (${code}). ${error.message}`;
 }
 
 function mergeLabel(catalog: object, key: string): string {
@@ -136,18 +131,23 @@ function unavailable(
   return state === "phoneDenied" ? copy().phoneMergeDenied : copy().mergeDenied;
 }
 
-function actionError(error: unknown, next: string): string {
+function actionError(
+  error: unknown,
+  next: string,
+  describe?: (error: Common_Error) => string,
+): string {
   if (error instanceof TaskActionBlocked) {
     return copy()[error.reason];
   }
   return error instanceof CoreError
-    ? `${errorText(error.payload)} ${next}`
+    ? (describe?.(error.payload) ?? `${errorText(error.payload)} ${next}`)
     : copy().unavailable;
 }
 
 function Outcome<T>(props: {
   value: ActionOutcome<T> | undefined;
   retry: string;
+  describe?: (error: Common_Error) => string;
   lookup: () => void;
   looking: boolean;
 }) {
@@ -161,7 +161,10 @@ function Outcome<T>(props: {
       case "notAdmitted":
         return copy().notAdmitted;
       case "refused":
-        return `${errorText(value.error)} ${props.retry}`;
+        return (
+          props.describe?.(value.error) ??
+          `${errorText(value.error)} ${props.retry}`
+        );
       default:
         return undefined;
     }
@@ -351,6 +354,7 @@ export function TaskDispatch(props: Props) {
             <Outcome
               value={outcome()}
               retry={copy().retryDispatch}
+              describe={dispatchError}
               looking={busy()}
               lookup={() =>
                 void act(() => props.actions.reconcile(id(), action))
@@ -392,11 +396,7 @@ export function TaskDispatch(props: Props) {
                     {(reason) => <p>{copy()[reason]}</p>}
                   </Show>
                   <Show when={item.error} keyed>
-                    {(error) => (
-                      <p>
-                        {errorText(error)} {copy().retryDispatch}
-                      </p>
-                    )}
+                    {(error) => <p>{dispatchError(error)}</p>}
                   </Show>
                   <Show when={item.assignment_id} keyed>
                     {(assignment) => <code translate="no">{assignment}</code>}
@@ -415,7 +415,9 @@ export function TaskDispatch(props: Props) {
       </Show>
       <Show when={error()}>
         {(error) => (
-          <p role="status">{actionError(error(), copy().retryDispatch)}</p>
+          <p role="status">
+            {actionError(error(), copy().retryDispatch, dispatchError)}
+          </p>
         )}
       </Show>
     </details>

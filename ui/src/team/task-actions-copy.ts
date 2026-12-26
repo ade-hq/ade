@@ -1,4 +1,5 @@
-import { language } from "../strings";
+import type { Common_Error } from "../ipc/wire.generated";
+import { language, strings } from "../strings";
 
 const en = {
   dispatch: "Dispatch an agent",
@@ -39,6 +40,21 @@ const en = {
   refused: "Refused by the core",
   retryDispatch:
     "Check the task and refresh eligible agents before trying again.",
+  dispatchUnknown:
+    "The agent could not take the task. Check its tab and dispatch the task again.",
+  dispatchDraft:
+    "There may be unsent text in the agent’s terminal. Send or clear it, then dispatch the task again.",
+  dispatchQuestion:
+    "The agent is waiting for a response. Respond in its tab, then dispatch the task again.",
+  dispatchBackground:
+    "The agent is still running background work. Wait for it to finish, then dispatch the task again.",
+  dispatchUnwoken: (restart: string) =>
+    `The agent has finished its turn and will not wake up by itself. Press ‘${restart}’ in its tab, then dispatch the task again.`,
+  dispatchOther:
+    "The agent has finished its turn and will not wake up by itself. Choose another agent for this task.",
+  dispatchLimit:
+    "The account has reached its limit. Wait for the limit to reset or choose another agent.",
+  dispatchReset: (time: string) => `Reset at ${time}.`,
   retryMerge: "Refresh the merge check and inspect the changes again.",
   assignment: "Assignment accepted",
   queued: "Dispatch queued",
@@ -99,6 +115,21 @@ const ru: typeof en = {
   notAdmitted: "Ядро не приняло запрос. Перед повтором обновите данные задачи.",
   refused: "Ядро отклонило запрос",
   retryDispatch: "Проверьте задачу и обновите список подходящих агентов.",
+  dispatchUnknown:
+    "Агент не смог принять задачу. Проверьте его вкладку и передайте задачу снова.",
+  dispatchDraft:
+    "В терминале агента может быть неотправленный текст. Отправьте или сотрите его, затем передайте задачу снова.",
+  dispatchQuestion:
+    "Агент ждёт ответа. Ответьте в его вкладке, затем передайте задачу снова.",
+  dispatchBackground:
+    "Агент ещё выполняет фоновую работу. Дождитесь её завершения, затем передайте задачу снова.",
+  dispatchUnwoken: (restart) =>
+    `Агент закончил ход и сам не проснётся. Нажмите «${restart}» в его вкладке, затем передайте задачу снова.`,
+  dispatchOther:
+    "Агент закончил ход и сам не проснётся. Выберите для этой задачи другого агента.",
+  dispatchLimit:
+    "Аккаунт достиг лимита. Дождитесь его сброса или выберите другого агента.",
+  dispatchReset: (time) => `Сброс в ${time}.`,
   retryMerge: "Обновите проверку слияния и просмотрите изменения снова.",
   assignment: "Агенту назначена задача",
   queued: "Передача в очереди",
@@ -124,3 +155,42 @@ const ru: typeof en = {
 };
 
 export const taskActionCopy = () => (language() === "ru" ? ru : en);
+
+export function errorText(error: Common_Error): string {
+  const reason = error.details.reason;
+  const code =
+    typeof reason === "string" && reason !== error.code
+      ? `${error.code}, ${reason}`
+      : error.code;
+  return `${taskActionCopy().refused} (${code}). ${error.message}`;
+}
+
+export function dispatchError(error: Common_Error): string {
+  const words = taskActionCopy();
+  if (
+    error.code === "account_unusable" &&
+    error.details.reason === "at_limit"
+  ) {
+    const at = error.details.retry_at;
+    const reset = typeof at === "string" ? new Date(at) : undefined;
+    return reset && Number.isFinite(reset.getTime())
+      ? `${words.dispatchLimit} ${words.dispatchReset(reset.toLocaleString())}`
+      : words.dispatchLimit;
+  }
+  if (error.code !== "not_idle")
+    return `${errorText(error)} ${words.retryDispatch}`;
+  switch (error.details.reason) {
+    case "draft_possible":
+      return words.dispatchDraft;
+    case "needs_owner":
+      return words.dispatchQuestion;
+    case "background_work":
+      return words.dispatchBackground;
+    case "dispatch_unwoken":
+      return typeof error.details.resume_role === "string"
+        ? words.dispatchUnwoken(strings.terminal.role.restartSession)
+        : words.dispatchOther;
+    default:
+      return words.dispatchUnknown;
+  }
+}
