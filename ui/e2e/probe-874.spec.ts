@@ -1,0 +1,68 @@
+// Probe only, never merged: what a deletion request shows, for the PM.
+import { expect, test } from "@playwright/test";
+import { addControlCore, eachReason, teamId } from "./support/control-core";
+
+const long =
+  "f-9001-reconciliation-report-for-regional-cooperatives-card-form-second-pass";
+
+for (const [width, height] of [
+  [390, 844],
+  [800, 600],
+] as const) {
+  test(`probe-874 ${width}`, async ({ page }) => {
+    const reasons = eachReason();
+    const short = reasons.external_worktree;
+    const named = {
+      ...reasons.ignored_files,
+      subject: {
+        ...reasons.ignored_files.subject,
+        worktree_path: `~/project/.worktrees/payments/${long}`,
+      },
+    };
+    const reap = {
+      ...short,
+      id: "01a254bc-f780-7002-8002-5eed000000f2",
+      requester: { kind: "cli" } as const,
+      op: "role.reap",
+      reasons: ["cli_write" as const],
+      subject: { terms: {}, text: "dev-2, dev-3, dev-4, review" },
+    };
+    await page.setViewportSize({ width, height });
+    await addControlCore(page, {
+      available: true,
+      approvals: [short, reap, named],
+      sessions: [],
+      consents: [],
+      letters: { [named.id]: "unwoken" },
+    });
+    await page.goto(`/?project=${teamId}`);
+    const card = page.getByRole("region", { name: "Ждёт вас" });
+    const item = (id: string) => card.locator(`[data-approval="${id}"]`);
+    await expect(card.locator(".approval-row")).toHaveCount(3);
+    const shot = async (name: string) => {
+      await page.waitForTimeout(500);
+      await card.screenshot({
+        path: `artifacts/probe-874/${String(width)}-${name}.png`,
+      });
+    };
+    await shot("1-closed");
+    await item(reap.id).locator(".approval-row").click();
+    await shot("2-reap-open");
+    await item(reap.id).locator(".approval-row").click();
+    await item(named.id).locator(".approval-row").click();
+    await shot("3-long-open");
+    await item(named.id)
+      .getByRole("button", { name: "Разрешить", exact: true })
+      .click();
+    await expect(card.locator(".approval-kept")).toHaveCount(1);
+    await shot("4-note");
+    await item(short.id).locator(".approval-row").click();
+    await item(short.id)
+      .getByRole("button", { name: "Разрешить", exact: true })
+      .click();
+    await expect(page.locator(".notice")).toBeVisible();
+    await page.screenshot({
+      path: `artifacts/probe-874/${String(width)}-5-toast.png`,
+    });
+  });
+}
