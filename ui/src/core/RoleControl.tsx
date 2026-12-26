@@ -22,6 +22,7 @@ import type { ControlActions } from "../data/projects-source";
 import { Dropdown } from "../shell/Dropdown";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
+import { en } from "../i18n/en";
 import { useControlActions } from "./ApprovalRows";
 import { languageName, type RoleLanguage } from "./answer-language";
 import { clientPromptsLine, type ClientPrompts } from "./client-prompts";
@@ -93,7 +94,6 @@ export function WorktreeSandboxField(props: {
 
 /** The language the role answers in. */
 export function AnswerLanguageField(props: {
-  client?: Common_AccountClient;
   value: RoleLanguage;
   busy?: boolean;
   /** Open the list at the field, as the other fields of a role's panel do. */
@@ -104,13 +104,7 @@ export function AnswerLanguageField(props: {
 }) {
   const words = strings.answerLanguage;
   const id = createUniqueId();
-  const hint = () =>
-    props.note ??
-    (props.value === null
-      ? props.client
-        ? words.fromProgram(strings.accounts.clients[props.client])
-        : words.fromAgent
-      : undefined);
+  const hint = () => props.note;
   return (
     <div class="single-agent-field answer-language-field">
       <label for={id}>{words.label}</label>
@@ -322,6 +316,7 @@ export function PermissionField(props: {
 /** Both values of a role's profile, in the forms that start or replace an agent. */
 export function RoleProfileFields(props: {
   client: Common_AccountClient;
+  showLanguage?: boolean;
   language: RoleLanguage;
   permission: Common_RolePermission;
   busy?: boolean;
@@ -335,13 +330,14 @@ export function RoleProfileFields(props: {
 }) {
   return (
     <>
-      <AnswerLanguageField
-        client={props.client}
-        value={props.language}
-        busy={props.busy}
-        anchored={props.anchored}
-        change={props.changeLanguage}
-      />
+      <Show when={props.showLanguage ?? true}>
+        <AnswerLanguageField
+          value={props.language}
+          busy={props.busy}
+          anchored={props.anchored}
+          change={props.changeLanguage}
+        />
+      </Show>
       <PermissionField
         client={props.client}
         value={props.permission}
@@ -378,24 +374,20 @@ export function useRoleRecovery(
   };
 }
 
-/**
- * A role's name as every screen shows it: the PM of the set has its name in the
- * language of the window, a name that a person gave stays as written.
- */
+/** Older PM titles still use the interface label until their alias is available. */
 export function rosterTitle(
   title: string,
   control: Common_ControlRole | undefined,
 ): string {
-  return control?.set === "pm" && (title === "PM" || title === "ПМ")
+  return control?.set === "pm" && title === "ПМ"
     ? strings.control.sets.pm
     : title;
 }
 
 /**
- * control.md 6.4: the launch of this generation that nothing confirmed. An agent
- * at its limit has started, whatever its client reported: Codex reports only a
- * finished turn, and its first one may end at the limit. The state stays
- * `at_limit` after the reset, until the agent goes on.
+ * control.md 6.4: a launch that should have reported but has no confirmation yet.
+ * An agent at its limit has started. Its state stays `at_limit` after the reset
+ * until it goes on.
  */
 export function unverifiedLaunch(
   control: Common_ControlRole | undefined,
@@ -403,6 +395,7 @@ export function unverifiedLaunch(
 ): Common_ControlLaunch | null {
   const launch = control?.launch;
   return launch?.state === "unverified" &&
+    launch.reason !== "no_source" &&
     launch.generation === terminal.generation &&
     terminal.agent?.state !== "at_limit"
     ? launch
@@ -430,9 +423,13 @@ export function RoleControlLine(props: {
     const title = actions()?.roleTitle(by.role_id);
     return title ? text.startedBy.role(title) : text.startedBy.removed;
   };
-  const set = () => strings.control.sets[props.control.set];
-  const named = () =>
-    props.name?.replace(/\s+\d+$/, "").toLowerCase() === set().toLowerCase();
+  // A role can carry its set's name in either language.
+  const named = () => {
+    const name = props.name?.replace(/\s+\d+$/, "").toLowerCase();
+    return [strings, en].some(
+      ({ control }) => control.sets[props.control.set].toLowerCase() === name,
+    );
+  };
   return (
     <span id={props.id} class="role-control" data-set={props.control.set}>
       <Show when={!named()}>
@@ -441,7 +438,7 @@ export function RoleControlLine(props: {
           title={strings.control.setHints[props.control.set]}
         >
           <span class="visually-hidden">{text.set}: </span>
-          {set()}
+          {en.control.sets[props.control.set]}
         </span>
       </Show>
       <Show when={!props.noStarter}>

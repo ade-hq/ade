@@ -14,8 +14,8 @@ use ade_platform::{
 use serde_json::{Map, Value};
 
 use super::{
-    AccountKind, CatalogueFiles, Snapshot, Source, Why, label, model, model_id, parse_rows,
-    watch_absence, watch_file,
+    AccountKind, CatalogueFiles, DefaultModelSource, Snapshot, Source, Why, label, model, model_id,
+    parse_rows, watch_absence, watch_file,
 };
 use crate::agents::qwen::billing_settings;
 
@@ -43,6 +43,7 @@ fn configured(
     auth_flag: Option<&str>,
 ) -> Result<(Option<String>, Snapshot), Why> {
     configured_for_scope(kind, home, owner_home, cwd, env, auth_flag, None)
+        .map(|(default, snapshot)| (default.map(|(model, _)| model), snapshot))
 }
 
 pub(super) fn configured_scoped(
@@ -52,7 +53,7 @@ pub(super) fn configured_scoped(
     cwd: &Path,
     env: &Environment,
     evidence: Option<&mut CatalogueFiles>,
-) -> Result<(Option<String>, Snapshot), Why> {
+) -> Result<(Option<(String, DefaultModelSource)>, Snapshot), Why> {
     configured_for_scope(
         kind,
         home,
@@ -72,7 +73,7 @@ fn configured_for_scope(
     env: &Environment,
     auth_flag: Option<&str>,
     mut evidence: Option<(&dyn Paths, &mut CatalogueFiles)>,
-) -> Result<(Option<String>, Snapshot), Why> {
+) -> Result<(Option<(String, DefaultModelSource)>, Snapshot), Why> {
     if !matches!(kind, AccountKind::ApiKey | AccountKind::Prepaid)
         || ![home, owner_home, cwd]
             .iter()
@@ -114,7 +115,7 @@ fn configured_for_scope(
     }
     let paths = billing_settings(env, &real_cwd, &real_home);
     let raw = scoped_settings(&paths, &real_cwd, &real_home, &real_owner, evidence)?;
-    let result = settings(&raw, env, auth_flag)?;
+    let result = settings_with_source(&raw, env, auth_flag)?;
 
     // An atomic replacement, a partial write or an added override can invalidate both
     // the rows and the default while they are being resolved.
@@ -200,11 +201,21 @@ fn require_absent(path: &Path) -> Result<(), Why> {
 }
 
 /// Parse the qualified user layer. Keep the settings fixture test on this entry point.
+#[cfg(test)]
 pub(super) fn settings(
     raw: &Value,
     env: &Environment,
     auth_flag: Option<&str>,
 ) -> Result<(Option<String>, Snapshot), Why> {
+    settings_with_source(raw, env, auth_flag)
+        .map(|(default, snapshot)| (default.map(|(model, _)| model), snapshot))
+}
+
+fn settings_with_source(
+    raw: &Value,
+    env: &Environment,
+    auth_flag: Option<&str>,
+) -> Result<(Option<(String, DefaultModelSource)>, Snapshot), Why> {
     if !raw.is_object()
         || raw
             .get("$version")
@@ -328,7 +339,12 @@ pub(super) fn settings(
         if default == Some(id.as_str())
             && (configured_default.is_none() || default_url.is_none() || default_url == base_url)
         {
-            default_model = Some(id.clone());
+            let source = if configured_default.is_some() {
+                DefaultModelSource::AccountSettings
+            } else {
+                DefaultModelSource::LaunchEnvironment
+            };
+            default_model = Some((id.clone(), source));
         }
         Ok(Some(model(id, label(&entry["name"]), None)))
     })?;

@@ -5,7 +5,7 @@ import { modelName } from "../clients/model-name";
 import { clientFacts } from "../accounts/clients";
 import { paidBilling } from "../accounts/paid-billing";
 import { refusedUnasked, unmeasuredName } from "../accounts/unmeasured";
-import type { PlanAtLimit } from "../accounts/AccountPlanStatus";
+import type { PlanAtLimit, PlanMode } from "../accounts/AccountPlanStatus";
 import type { AccountActions } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
@@ -26,6 +26,23 @@ type Asked = Args<"account.plan.preview">;
 export type LaunchPreview = Result<"account.plan.preview">;
 export type LaunchSession = "new" | "resume";
 type Name = (accountId: string) => string;
+
+/** Whether the form lets the launch order choose the account. */
+export function usesAccountLaunchOrder(
+  accounts: readonly Common_Account[],
+  selection: {
+    mode?: PlanMode;
+    account?: string;
+    requiresChoice?: boolean;
+  },
+): boolean {
+  return (
+    (selection.mode ?? "none") === "none" &&
+    !selection.account &&
+    !selection.requiresChoice &&
+    accounts.length > 0
+  );
+}
 
 export function accountName(actions: AccountActions | null, id: string) {
   return (

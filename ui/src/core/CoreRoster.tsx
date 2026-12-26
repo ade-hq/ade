@@ -51,12 +51,13 @@ import {
 } from "./RoleControl";
 import { comesBack } from "./comes-back";
 import {
-  DeafMark,
   ManagedLaunchNotice,
   RoleTabHeader,
   roleStateLabel,
-  UnreadMail,
 } from "./RoleTabHeader";
+import { ownerStandingMail } from "../waiting/unread";
+import { DeafMark } from "./DeafMark";
+import { UnreadMail } from "./UnreadMail";
 import { useControlActions } from "./ApprovalRows";
 import { explainsLaunch, HookStatusChip } from "./HookStatusLine";
 import { createAnswerView, ErrorMessage, PressNote, Progress } from "./parts";
@@ -154,6 +155,16 @@ function offersStart(
   return back?.kind !== "waiting" && back?.kind !== "starting";
 }
 
+/** The core names a folder only where it is not the project's own (control.md 4.2). */
+const worksElsewhere = (terminal: Common_Terminal) =>
+  Boolean(terminal.worktree_id);
+
+/** Nobody knows whether it started, and its row says so by itself. */
+const launchUnconfirmed = (
+  terminal: Common_Terminal,
+  control: Common_ControlRole | undefined,
+) => !explainsLaunch(terminal) && unverifiedLaunch(control, terminal) !== null;
+
 function rosterLaunch(controls: ProjectTerminalActions) {
   const launch = controls.attemptedLaunch();
   return launch?.op === "agent.relaunch" && launch.roster ? launch : undefined;
@@ -170,6 +181,8 @@ function RoleRow(props: {
   under?: string;
   /** What a row in a branch says beside its rights, on their line. */
   task?: RoleTask | null;
+  /** The task it holds, wherever it is said; undefined until the tasks are read. */
+  held?: RoleTask | null;
   /** The role is gone; this is what was last known of it. */
   gone?: { control?: Common_ControlRole };
   onOpen: (terminalId: string) => void;
@@ -238,9 +251,7 @@ function RoleRow(props: {
     return by?.kind === "role" && by.role_id === props.under;
   };
   const notStarted = () =>
-    !props.gone &&
-    !explainsLaunch(props.terminal) &&
-    unverifiedLaunch(control(), props.terminal) !== null;
+    !props.gone && launchUnconfirmed(props.terminal, control());
   const rights = () => (
     <>
       <Show when={control()}>
@@ -271,8 +282,14 @@ function RoleRow(props: {
       <UnreadMail
         shown={props.terminal.unread_mail}
         count={props.terminal.unread_mail_count}
+        roleId={agent().role_id}
+        terminalState={props.terminal.state}
       />
-      <DeafMark shown={props.terminal.deaf} />
+      <DeafMark
+        shown={props.terminal.deaf}
+        terminal={props.terminal}
+        task={props.held}
+      />
       <HookStatusChip
         terminal={props.terminal}
         launchNoticeShown={unverifiedLaunch(control(), props.terminal) !== null}
@@ -281,7 +298,13 @@ function RoleRow(props: {
   );
   const stateCell = () => (
     <span id={stateId} class="agent-row-state">
-      <span class="agent-state" data-tone={tone()}>
+      <span
+        class="agent-state"
+        data-tone={tone()}
+        data-ended={
+          stateWords() === strings.terminal.role.state.ended ? "" : undefined
+        }
+      >
         <span class="state-dot" aria-hidden="true" />
         <span title={props.under ? stateWords() : undefined}>
           {stateWords()}
@@ -307,11 +330,14 @@ function RoleRow(props: {
       </span>
     </>
   );
-  /** Not the project's own folder. */
-  const ownFolder = () =>
-    props.controls
-      .worktrees()
-      .some((item) => item.id === props.terminal.worktree_id);
+  /** Said only of an agent that works elsewhere than in the project's folder. */
+  const folderCell = () => (
+    <Show when={worksElsewhere(props.terminal)}>
+      <span class="agent-row-task" translate="no" title={props.terminal.cwd}>
+        {folder(props.terminal.cwd)}
+      </span>
+    </Show>
+  );
   const opener = () => (
     <button
       ref={(element) => (openerButton = element)}
@@ -323,6 +349,7 @@ function RoleRow(props: {
       data-roster-start={showStart() || running() ? "" : undefined}
       data-gone={props.gone ? "" : undefined}
       data-under={props.under ? "" : undefined}
+      data-background={props.terminal.background ? "" : undefined}
       disabled={Boolean(props.gone)}
       aria-labelledby={showStart() ? undefined : nameId}
       aria-label={
@@ -345,13 +372,7 @@ function RoleRow(props: {
             <span id={detailsId} class="agent-row-details">
               {runsOnCells()}
               {stateCell()}
-              <span
-                class="agent-row-task"
-                translate="no"
-                title={props.terminal.cwd}
-              >
-                {folder(props.terminal.cwd)}
-              </span>
+              {folderCell()}
             </span>
           </>
         }
@@ -382,16 +403,8 @@ function RoleRow(props: {
         </span>
         {stateCell()}
         <span id={detailsId} class="agent-row-more">
-          {runsOnCells()}
-          <Show when={ownFolder()}>
-            <span
-              class="agent-row-task"
-              translate="no"
-              title={props.terminal.cwd}
-            >
-              {folder(props.terminal.cwd)}
-            </span>
-          </Show>
+          <span class="agent-row-runs">{runsOnCells()}</span>
+          {folderCell()}
         </span>
       </Show>
       <span class="agent-row-open">
@@ -546,6 +559,7 @@ function WaitingRow(props: {
             <UnreadMail
               shown={props.role.unread_mail}
               count={props.role.unread_mail_count}
+              roleId={props.role.id}
             />
           </AgentRowName>
           <Show when={control()}>
@@ -766,7 +780,11 @@ export function createCoreRoster(
         .then(({ roles }) => {
           if (turn !== asked) return;
           setRead({ state: "done" });
-          setListed(roles);
+          setListed(
+            roles.map((role) =>
+              ownerStandingMail(role, connected.welcome.features),
+            ),
+          );
         })
         .catch((error: unknown) => {
           if (turn === asked) setRead({ state: "failed", error });
@@ -899,8 +917,8 @@ export function CoreRoster(props: {
   onAdd: (defaults?: RoleLaunchDefaults) => RoleForm;
   onClose: () => void;
   onAddPm: () => void;
-  /** The task a role holds, from the task journal; none without it. */
-  taskOf?: (roleId: string) => RoleTask | null;
+  /** The task a role holds; undefined until the task journal is read. */
+  taskOf?: (roleId: string) => RoleTask | null | undefined;
 }) {
   const titleId = createUniqueId();
   const columns = text.roster.columns;
@@ -944,22 +962,28 @@ export function CoreRoster(props: {
   );
   const rows = press.hold(() => ({ top: tree().top, branches: branches() }));
   /** Something about an agent waits for somebody, or it is down with its work open. */
-  const needsAttention = ({ terminal, roleId }: TreeRow) => {
+  const needsAttention = ({ terminal, roleId, control: own }: TreeRow) => {
     if (!terminal) return false;
     const recovery = control()?.recovery(roleId);
     const task = props.taskOf?.(roleId);
     return (
       rosterTone(terminal, recovery) === "danger" ||
       comesBack(terminal, recovery)?.kind === "held" ||
+      // Also of a letter, exactly while its mark is there (`ownerTerminalMail`).
       Boolean(terminal.waits) ||
       terminal.agent?.state === "waiting_approval" ||
       terminal.agent?.state === "at_limit" ||
+      launchUnconfirmed(terminal, own) ||
+      terminal.exit?.reason === "spawn_failed" ||
       Boolean(task?.ended ?? task?.warning)
     );
   };
   const [list, setList] = createSignal<HTMLUListElement>();
   /** Opens the branch and goes to who waits there; the next press, to the next. */
   let visited: string | undefined;
+  const [goal, setGoal] = createSignal<
+    { head: string; terminal: string } | undefined
+  >();
   const goToAttention = (roleId: string) => {
     const waits = (tree().under.get(roleId) ?? []).filter(needsAttention);
     const next =
@@ -967,15 +991,29 @@ export function CoreRoster(props: {
     if (!next?.terminal) return;
     visited = next.roleId;
     if (!isOpen(roleId)) toggle(roleId);
-    const selector = `[data-opener="roster:${CSS.escape(next.terminal.id)}"]`;
-    requestAnimationFrame(() => {
-      const row = list()?.querySelector<HTMLElement>(selector);
-      if (!row) return;
-      row.scrollIntoView({ block: "nearest" });
-      row.focus({ preventScroll: true });
-      keepShown(row, selector);
-    });
+    setGoal({ head: roleId, terminal: next.terminal.id });
   };
+  // The press itself still holds the list: the row comes once it has ended.
+  createEffect(
+    () => {
+      const target = goal();
+      return target && rows().branches.has(target.head) ? target : undefined;
+    },
+    (target) => {
+      if (!target) return;
+      const selector = `[data-opener="roster:${CSS.escape(target.terminal)}"]`;
+      const frame = requestAnimationFrame(() => {
+        const row = list()?.querySelector<HTMLElement>(selector);
+        if (!row) return;
+        row.scrollIntoView({ block: "nearest" });
+        row.focus({ preventScroll: true });
+        keepShown(row, selector);
+      });
+      return () => {
+        cancelAnimationFrame(frame);
+      };
+    },
+  );
   createEffect(list, (element) =>
     element ? holdPlace(element, ".roster-item, .row-fold") : undefined,
   );
@@ -1021,9 +1059,10 @@ export function CoreRoster(props: {
   };
   /** A role with a tab: its row, and under it what is said of its launch and its task. */
   const roleItem = (row: () => TreeRow, under?: string) => {
-    const item = () => row().terminal!;
-    const task = () =>
-      row().gone ? null : (props.taskOf?.(row().roleId) ?? null);
+    // The tree makes its rows anew: only a change of this agent is one here.
+    const item = createMemo(() => row().terminal!);
+    const gone = createMemo(() => row().gone);
+    const task = () => (gone() ? null : (props.taskOf?.(row().roleId) ?? null));
     return (
       <li class="roster-item">
         <RoleRow
@@ -1035,7 +1074,8 @@ export function CoreRoster(props: {
           sandbox={props.sandbox}
           under={under}
           task={under ? task() : null}
-          gone={row().gone && { control: row().control }}
+          held={props.taskOf?.(row().roleId)}
+          gone={gone() && { control: row().control }}
           onOpen={props.onOpen}
         />
         <Show when={!under}>
@@ -1110,7 +1150,7 @@ export function CoreRoster(props: {
   const treeRow = (row: () => TreeRow, under?: string) => (
     <Show
       when={row().terminal !== undefined}
-      fallback={waitingItem(() => row().waiting!)}
+      fallback={waitingItem(createMemo(() => row().waiting!))}
     >
       {roleItem(row, under)}
     </Show>

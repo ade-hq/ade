@@ -433,6 +433,7 @@ pub enum Change<'a> {
         within: Millis,
     },
     PutRole(&'a crate::wire::agents::AdapterRole, Millis),
+    PromoteRole(&'a str),
     LinkRole {
         terminal: &'a str,
         role: &'a str,

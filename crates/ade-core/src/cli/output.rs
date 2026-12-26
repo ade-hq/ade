@@ -40,7 +40,23 @@ pub(super) fn text(command: &Command, result: &Value, tab: Option<&str>) {
         }
         Command::ProjectRunSet { .. } => println!("Project Run binding saved."),
         Command::ProjectRunClear => println!("Project Run binding cleared."),
-        Command::RoleList => rows(result, "roles", &["key", "id", "state", "title"]),
+        Command::RoleList => {
+            for role in items(result, "roles") {
+                let state = match field(role, "state") {
+                    "waiting_input" => "waiting_input (idle, waiting for work or a message)",
+                    "never_started" => "never_started (ready for its first start)",
+                    state => state,
+                };
+                println!(
+                    "{}\t{}\t{state}\t{}\trights: {}\tmodel: {}",
+                    field(role, "key"),
+                    field(role, "id"),
+                    field(role, "title"),
+                    field(&role["control"], "set"),
+                    field(role, "model"),
+                );
+            }
+        }
         Command::RoleShow(_) => {
             row(
                 &result["role"],

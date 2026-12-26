@@ -280,7 +280,6 @@ impl Manager {
     /// found against it. A generation that runs no more has nothing to give it to.
     pub(crate) fn go_on(
         &self,
-        service: &Service,
         episode: &Episode,
         adapter: &crate::claude::Generation,
         kept: Option<&'static str>,
@@ -297,10 +296,7 @@ impl Manager {
             _ => kept,
         };
         let id = Uuid::parse_str(&episode.id).map_err(|_| internal())?;
-        let text = continuation::line(
-            episode.cause,
-            crate::notifications::Language::chosen(service),
-        );
+        let text = continuation::launch_line(episode.cause);
         let held = process.writer.handover_held() || session.moving().is_some();
         let mut runtime = process.managed.lock().expect("managed transport poisoned");
         runtime

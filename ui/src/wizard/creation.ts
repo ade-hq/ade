@@ -20,9 +20,10 @@ import type {
 import { refusedCeiling } from "../accounts/unmeasured";
 import { describeError, reasonText } from "../core/errors";
 import { modelName } from "../clients/model-name";
+import { introductions } from "../i18n/introductions/en";
 import { strings } from "../strings";
 import { firstMessage } from "../team/first-message";
-import { roleAreas, type RoleArea } from "../team/team-source";
+import { roleAreaNames, roleAreas, type RoleArea } from "../team/team-source";
 import type { AddedRole, AgentKey, Draft } from "./draft";
 import { folderFor } from "./folder";
 
@@ -30,9 +31,7 @@ const text = strings.wizard.core;
 
 /** The single agent's title, as the single-agent start form sets it. */
 export function singleTitle(client: Common_AccountClient): string {
-  return client === "codex"
-    ? strings.accounts.clients.codex
-    : strings.terminal.role.title;
+  return client === "codex" ? strings.accounts.clients.codex : "Agent";
 }
 
 const isArea = (key: string): key is RoleArea =>
@@ -50,16 +49,14 @@ export function roleTitle(
   if (planned) return planned.title;
   if (key === "pm") return strings.wizard.agents.pm;
   if (key === "lead") return strings.wizard.agents.development;
-  if (key === "agent") return strings.terminal.role.title;
+  if (key === "agent") return "Agent";
   const area = key.replace(/-\d+$/, "");
-  return isArea(area) ? strings.team.roleForm.areas[area] : key;
+  return isArea(area) ? roleAreaNames[area] || key : key;
 }
 
-/** An added role's title: its area's name, or the owner's for «Другая». */
+/** The chosen title, falling back to the area for older drafts. */
 export function addedTitle(role: Pick<AddedRole, "area" | "name">): string {
-  return role.area === "other"
-    ? role.name.trim()
-    : strings.team.roleForm.areas[role.area];
+  return role.name.trim() || roleAreaNames[role.area];
 }
 
 /** Names Windows reserves in every folder, refused as keys on every OS. */
@@ -108,7 +105,7 @@ export function addedKeys(added: readonly AddedRole[]): string[] {
  * role control it leaves out the `ade` commands, which such a core refuses.
  */
 export function agentIntroduction(control: boolean): string {
-  const { agent, agentPlain } = strings.wizard.introductions;
+  const { agent, agentPlain } = introductions;
   return control ? agent : agentPlain;
 }
 

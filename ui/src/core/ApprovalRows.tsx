@@ -42,6 +42,7 @@ import { NoticeMark } from "../waiting/NoticeMark";
 import {
   approvalTags,
   approvalWhat,
+  standingRolePromotion,
   approvalWho,
   approvalWhy,
   changedAccount,
@@ -612,6 +613,7 @@ function ApprovalRow(props: {
       ?.liveRoles?.(props.approval.project_id ?? "")
       ?.find((role) => role.key === key)?.title ?? key;
   const what = () => approvalWhat(props.approval, roleTitle);
+  const promotion = () => standingRolePromotion(props.approval);
   // control.md 5.2: the window has heard that the account's billing or its
   // spending past the plan changed since the request.
   const changed = () => {
@@ -775,7 +777,10 @@ function ApprovalRow(props: {
             />
           )}
         </Show>
-        <Show when={props.approval.subject.text}>
+        <Show when={promotion()}>
+          {(asked) => <p>{text.promotion.explanation(asked().task)}</p>}
+        </Show>
+        <Show when={!promotion() && props.approval.subject.text}>
           {(said) => (
             <ApprovalText
               title={

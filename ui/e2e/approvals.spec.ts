@@ -957,18 +957,18 @@ for (const width of widths) {
     page,
   }, info) => {
     await open(page, width, `/?project=${teamId}&tab=agents`);
+    await page.locator(".row-fold-toggle").click();
     const worker = page
       .locator(".roster-item")
       .filter({ hasText: "Разработчик 2" });
     const line = worker.locator(".roster-launch");
     await expect(line).toHaveAttribute("data-launch", "unverified");
-    const identity = worker.locator(".agent-row-identity");
+    const identity = worker.locator(".agent-row-line");
     await expect(identity.locator(".role-control")).toHaveAttribute(
       "data-set",
       "worker",
     );
     await expect(identity).toContainText("Исполнитель");
-    await expect(identity).toContainText("Запустил «Лид»");
     await expect(identity).toContainText("Не убирать");
     await expect(line).toContainText("Запуск не подтверждён");
     // The lead never started: its row still names its set and starter.
@@ -982,10 +982,7 @@ for (const width of widths) {
       path: info.outputPath(`roster-unverified-${String(width)}.png`),
       animations: "disabled",
     });
-    const openTab = line.getByRole("button", {
-      name: "Открыть вкладку «Разработчик 2»",
-    });
-    await tabTo(page, openTab);
+    await tabTo(page, worker.locator(".agent-row"));
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(/tab=terminals/);
   });

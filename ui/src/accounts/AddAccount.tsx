@@ -2,7 +2,14 @@
 // the folders the core found, folded under «Найдено: N», and in the client's
 // «⋯» «Добавить папку» (the system folder dialog on the desktop, a typed path
 // on the phone) and a new empty folder, the last choice.
-import { Show, createMemo, createSignal, createUniqueId } from "solid-js";
+import {
+  Show,
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  onCleanup,
+} from "solid-js";
 import { ErrorMessage, Progress, createAction } from "../core/parts";
 import type { AccountActions, CoreActions } from "../data/projects-source";
 import type {
@@ -20,10 +27,12 @@ import {
   restoredNotice,
   type AccountFormMode,
 } from "./AccountForm";
+import { DefaultAccountOffer } from "./DefaultAccountOffer";
 import { FoundHomes } from "./FoundHomes";
 import { clientFacts, reportedKind } from "./clients";
 import { accountErrorText } from "./errors";
 import { canPickFolder, pickFolder } from "./folderPicker";
+import { paidDefault } from "./paid-billing";
 
 const text = strings.accounts;
 
@@ -39,12 +48,26 @@ export function createAddAccount(props: {
   /** Only the single-account clients: no second account, so no new folder. */
   single: boolean;
   onChanged: () => void;
+  onDefaultOffer?: (open: boolean) => void;
 }) {
   const facts = clientFacts[props.client];
   const [form, setForm] = createSignal<AccountFormMode | null>(null);
   const [notice, setNotice] = createSignal<string | null>(null);
   const [picking, setPicking] = createSignal(false);
+  const [takingForOffer, setTakingForOffer] = createSignal(false);
+  const [added, setAdded] = createSignal<Common_Account>();
   const taking = createAction(props.core);
+  const offerAccount = () => {
+    const account = added();
+    return account && paidDefault(props.accounts, props.client)
+      ? account
+      : undefined;
+  };
+  createEffect(
+    () => takingForOffer() || !!offerAccount(),
+    (open) => props.onDefaultOffer?.(open),
+  );
+  onCleanup(() => props.onDefaultOffer?.(false));
   const folderHint = createUniqueId();
   // Found homes no live account holds; a detection older than the list
   // still names an account that was removed since.
@@ -94,6 +117,8 @@ export function createAddAccount(props: {
    */
   async function take(path: string, generator: Common_AccountGenerator | null) {
     setNotice(null);
+    const canOffer = !!paidDefault(props.accounts, props.client);
+    setTakingForOffer(canOffer);
     const answers = firstAnswers(
       props.client,
       props.accounts.length,
@@ -106,7 +131,9 @@ export function createAddAccount(props: {
         track,
       );
       if (outcome === "restored") setNotice(restoredNotice(account));
+      if (canOffer) setAdded(account);
     }, "shown");
+    setTakingForOffer(false);
     if (done) props.onChanged();
   }
 
@@ -218,6 +245,16 @@ export function createAddAccount(props: {
       <Progress action={taking} what={text.form.registering} />
       <Show when={taking.error()}>
         {(error) => <ErrorMessage error={error()} texts={accountErrorText} />}
+      </Show>
+      <Show when={offerAccount()} keyed>
+        {(account) => (
+          <DefaultAccountOffer
+            core={props.core}
+            actions={props.actions}
+            account={account}
+            onDone={() => setAdded(undefined)}
+          />
+        )}
       </Show>
       {answer()}
       <Show when={!props.single}>

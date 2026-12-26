@@ -107,6 +107,8 @@ const atReady = (time: string) =>
   /^\d{2}:\d{2}$/.test(time) ? `at ${time}` : time;
 
 /** Behind the reason of a blocked move, or alone where that stands above. */
+/** A role's state, in its row and in the count of a folded branch (ADE-933). */
+const roleState = { running: "Running", idle: "Idle", ended: "Stopped" };
 const noMoveTarget = "No eligible account for an automatic move.";
 
 /** When a start is worth another try, where that is known. */
@@ -272,17 +274,16 @@ export const en = {
 
   /** The desktop window's real source: the core's connection, actions and errors. */
   answerLanguage: {
-    fromProgram: (program: string) =>
-      `adehq does not set the language. ${program} uses its own settings.`,
-    fromAgent:
-      "adehq does not set the language. The agent program uses its own settings.",
-    label: "Answer language",
-    asClient: "As the agent has it",
+    label: "Language used with you",
+    inInterface: {
+      en: "English, as in the interface",
+      ru: "Russian, as in the interface",
+    },
     names: { ru: "Russian", en: "English" },
     nextStart: "Applies on next start",
     notApplied: (program: string) =>
       `This launch did not set the reply language. The agent uses the language set in ${program}.`,
-    willBe: (language: string) => `Answer language: ${language}`,
+    willBe: (language: string) => `Language used with you: ${language}`,
   },
   rolePermission: {
     fullNoteGeneric:
@@ -1699,6 +1700,11 @@ export const en = {
     effort: "Effort",
     default: "Default",
     namedDefault: (model: string) => `Default · ${model}`,
+    defaultFromAccount: (account: string) => `from the settings of ${account}`,
+    defaultFromProject: "from the project settings",
+    defaultFromEnvironment: "from the launch environment",
+    launchOrderDefault: "The default model may differ on another account.",
+    defaultModelAndEffort: "Default model and effort",
     other: "Other model…",
     notListed: "not in this account's list",
     custom: "Model ID",
@@ -1782,7 +1788,12 @@ export const en = {
       deaf: "does not hear messages",
       /** Under that mark in the role's own tab: what to do. */
       deafAdvice: `The role is not waiting for team messages. Write to it in the terminal: after its answer ${appName} reminds it to listen.`,
+      /** Nobody has to act: a worker with a task, whose dispatcher or PM is told. */
+      deafTeamTold:
+        "The agent is not listening for messages now. If a message lies unread for five minutes, whoever gave the task or the PM is told. You need do nothing for now.",
       unreadMail: "Unread mail",
+      unreadWaitMark: (count: number) =>
+        `has not read ${numbers.format(count)} ${count === 1 ? "message" : "messages"}`,
       /** The mark by a role's name; its label names what is counted. */
       unreadMailCount: (count: number) =>
         counted(count, {
@@ -1939,7 +1950,7 @@ export const en = {
       moveInterrupted: "The move was interrupted.",
       moveFailed:
         "The move failed and the agent is stopped. Start it with Continue.",
-      idle: "Idle",
+      idle: roleState.idle,
       /** ADE-266: running, its session not linked before the first message. */
       firstMessage: "Waiting for the first message",
       /** The turn is over, and work of the agent's own goes on (tasks.md 9.2). */
@@ -1992,11 +2003,11 @@ export const en = {
       },
       state: {
         starting: "Starting",
-        running: "Running",
-        waiting_input: "Idle",
+        running: roleState.running,
+        waiting_input: roleState.idle,
         waiting_approval: "Waiting for approval",
         at_limit: "Limit reached",
-        ended: "Stopped",
+        ended: roleState.ended,
         unknown: "State unknown",
       },
     },
@@ -2359,6 +2370,7 @@ export const en = {
       terminalView: "Terminal",
       dialogueView: "Dialogue",
       readOnly: "Read only. Talk to the agent in the terminal.",
+      readOnlyStopped: "Read only.",
       loading: "Reading the dialogue…",
       noRecord: "There is no session record yet.",
       empty: "The session's record has no messages yet.",
@@ -3862,7 +3874,7 @@ export const en = {
         } as Record<string, string>,
         startNew: "Start a new role",
         firstTaskNow:
-          "The agent reads this text right after the start and answers. This uses the account's limit. You can change or clear it.",
+          "The agent reads this first task at startup and uses the account's limit to answer. You can edit or clear it.",
         firstTaskNone:
           "The agent starts without a message and waits for you to write.",
         launchUnavailable: (client: string) =>
@@ -3882,9 +3894,12 @@ export const en = {
         branch: {
           of: (title: string) => `Under “${title}”:`,
           none: "No agents",
-          working: (count: number) => `${numbers.format(count)} working`,
-          free: (count: number) => `${numbers.format(count)} free`,
-          stopped: (count: number) => `${numbers.format(count)} stopped`,
+          working: (count: number) =>
+            `${numbers.format(count)} ${roleState.running.toLowerCase()}`,
+          free: (count: number) =>
+            `${numbers.format(count)} ${roleState.idle.toLowerCase()}`,
+          stopped: (count: number) =>
+            `${numbers.format(count)} ${roleState.ended.toLowerCase()}`,
           attention: (count: number) =>
             `${numbers.format(count)} ${count === 1 ? "needs" : "need"} attention`,
           removed: "Removed",
@@ -4306,7 +4321,7 @@ export const en = {
       pm: "PM",
       pmHint: "runs the project and talks to you",
       development: "Development",
-      developmentHint: "lead assigns tasks to workers",
+      developmentHint: "gives tasks to workers and checks their work",
       added: "starts after you confirm",
       remove: (name: string) => `Remove ${name} from the team`,
       removeShort: "Remove",
@@ -4498,7 +4513,7 @@ export const en = {
       introductionHint:
         "It only chooses the text below. The role keeps the same rights.",
       firstTaskHint:
-        "The role gets this text as its first message. You can edit it, add an assignment or clear it to send nothing.",
+        "The agent receives this as its first task. You can edit or clear it.",
       firstTaskNow: (name: string) =>
         `The ${name} reads this text and answers it as soon as the project is created. This uses the account's limit. You can edit the text or clear it.`,
       firstTaskNone: (name: string) =>
@@ -7032,6 +7047,8 @@ export const en = {
     },
     makeDefault: "Make default",
     makeDefaultLabel: (label: string) => `Make default: ${label}`,
+    paidDefault: (label: string) =>
+      `The default is now “${label}”, and it is paid.`,
     edit: "Edit",
     editLabel: (label: string) => `Edit: ${label}`,
     remove: "Remove from adehq",
@@ -7674,7 +7691,7 @@ export const en = {
     } satisfies Record<Common_ControlSet, string>,
     setHints: {
       pm: "Runs the project: starts, stops and removes any role",
-      lead: "Starts the workers and reviewers of its own team",
+      lead: "Gives tasks to workers and checks their work",
       duty: "Brings roles back after a limit or a crash, starts nobody",
       worker: "Reads its own tab and does its own task",
       reviewer: "Reads its own tab and reviews other work",
@@ -7685,6 +7702,12 @@ export const en = {
       cli: "Command line",
       session: (name: string) => `Session “${name}”`,
       agent: "an agent",
+      promotion: {
+        what: (role: string) => `Make ${role} the lead?`,
+        explanation: (task?: string) =>
+          "A lead gives tasks to workers and checks their work. The conversation goes on in the same tab." +
+          (task ? ` Task ${task} goes to this role.` : ""),
+      },
       what: {
         "agent.start": (role: string) => `Start “${role}”`,
         "agent.relaunch": (role: string) => `Restart “${role}”`,

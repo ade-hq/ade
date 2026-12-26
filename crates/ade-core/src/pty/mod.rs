@@ -733,6 +733,7 @@ impl Manager {
             store.save_claude(&report.terminal_id, &state)?;
             if state.binding != before.binding
                 || state.context_used_percent != before.context_used_percent
+                || state.observed_model != before.observed_model
                 || state.turn.background() != before.turn.background()
             {
                 process.adapter_dirty.store(true, Ordering::Release);
@@ -1154,7 +1155,8 @@ impl Manager {
             if let Some(account) = account {
                 terminal.limit_move = store.limit_move(&terminal.id, &account.account_id, now())?;
             }
-            terminal.waits = crate::agents::waits::read(
+            let at = now();
+            let reading = crate::agents::waits::read_with_mail(
                 store,
                 &crate::agents::waits::Tab {
                     id: &terminal.id,
@@ -1165,8 +1167,23 @@ impl Manager {
                     prompted: adapter.prompt_passed(),
                     asked: self.asked(&terminal.id, terminal.generation),
                 },
-                now(),
+                at,
+                Some(&adapter),
             )?;
+            terminal.waits = reading
+                .filter(|reading| {
+                    reading.wait.reason != WaitReason::Unread
+                        || matches!(
+                            crate::tasks::mail::unread_recipient(
+                                store,
+                                &adapter,
+                                &reading.queued,
+                                at,
+                            ),
+                            Ok(crate::tasks::mail::UnreadRecipient::Owner)
+                        )
+                })
+                .map(|reading| reading.wait);
             // Whatever waits for the person goes first. A letter does not: the tab's header keeps
             // the agent's state beside it (waiting.md 2).
             let waits = &terminal.waits;
@@ -1221,6 +1238,7 @@ impl Manager {
             terminal.agent = Some(crate::wire::terminals::TerminalAgent {
                 binding: adapter.binding,
                 sandbox: Some(store.generation_sandbox(&terminal.id, terminal.generation)?),
+                observed_model: adapter.observed_model,
                 model_change,
             });
         }

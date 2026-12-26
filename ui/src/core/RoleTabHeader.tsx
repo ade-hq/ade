@@ -14,6 +14,7 @@ import { Portal, type JSX } from "@solidjs/web";
 import { RestartIcon, SwapIcon } from "../team/icons";
 import { createMinuteClock, createStopClock, holderMark } from "../team/stop";
 import { backgroundWords } from "./background";
+import { useControlActions } from "./ApprovalRows";
 import {
   AccountPlanStatus,
   roleTitle,
@@ -83,6 +84,8 @@ import {
 import { strings } from "../strings";
 import { restartObstacle } from "../waiting/agent-wait";
 import { RestoreTabNote, restoreResetTime } from "./RestoreSummary";
+import { DeafMark, useDeafFor } from "./DeafMark";
+import { UnreadMail } from "./UnreadMail";
 import {
   atMoveLimit,
   blockedByHold,
@@ -141,6 +144,7 @@ import {
   languageName,
   savedLanguageNote,
   shownLanguage,
+  speaksWithOwner,
 } from "./answer-language";
 import {
   permissionName,
@@ -448,6 +452,7 @@ export function RoleTabHeader(props: {
       : undefined;
   // control.md section 10: the set, the starter, a keep and the launch.
   const control = useRoleControl(() => props.terminal.agent?.role_id);
+  const controlActions = useControlActions();
   const recovery = useRoleRecovery(() => props.terminal.agent?.role_id);
   const back = () => comesBack(props.terminal, recovery());
   /** Why the agent is still down and what the person has to do. */
@@ -580,6 +585,10 @@ export function RoleTabHeader(props: {
     action.run(action.target);
   };
   const agent = () => props.terminal.agent!;
+  const tabModel = () =>
+    (props.terminal.state === "running" ? agent().observed_model : undefined) ??
+    agent().model;
+  const tabDefaults = () => !props.sandbox && !tabModel() && !agent().effort;
   const [accountsAsked, setAccountsAsked] = createSignal(0);
   const readAccounts = createPageRead<readonly Common_Account[]>();
   const accountsRead = createMemo(() => {
@@ -1407,6 +1416,14 @@ export function RoleTabHeader(props: {
   const [replacementSandbox, setReplacementSandbox] =
     replaceDraft.profile.sandbox;
   const saved = () => props.controls.savedProfile(agent().role_id);
+  const showLanguage = () => {
+    const key = props.controls
+      .projectRoles()
+      ?.find(({ id }) => id === agent().role_id)?.key;
+    const set =
+      control()?.set ?? (key === "pm" || key === "agent" ? key : undefined);
+    return speaksWithOwner(set, agent().notes.includes("managed_dialogue"));
+  };
   const languageNote = () => savedLanguageNote(agent(), saved().language);
   const permissionNote = () => savedPermissionNote(agent(), saved());
   const clientDecides = () =>
@@ -1519,7 +1536,7 @@ export function RoleTabHeader(props: {
         args: {
           ...request.args,
           ...profilePatch(request.args.client ?? agent().client, saved(), {
-            language: replacementLanguage(),
+            language: showLanguage() ? replacementLanguage() : undefined,
             permission: replacementPermission(),
           }),
         },
@@ -1901,8 +1918,24 @@ export function RoleTabHeader(props: {
   /** Why the role left its task, or what looks wrong while it works. */
   const taskMark = () =>
     holderMark(ownTask()?.ended, ownTask()?.warning, stopClock());
-  const deafAdvice = () =>
-    deaf() && agent().state !== "at_limit" ? text.deafAdvice : undefined;
+  const deafConcerns = useDeafFor(
+    () => props.terminal,
+    () => props.task,
+  );
+  const deafAdvice = () => {
+    const seatPending =
+      props.controls.client()?.welcome.features.includes("control") &&
+      !controlActions()?.rolesReady();
+    return deaf() &&
+      agent().state !== "at_limit" &&
+      !seatPending &&
+      deafConcerns() === "person"
+      ? text.deafAdvice
+      : undefined;
+  };
+  /** Nothing to do, so it is said among the notes and not as a warning. */
+  const deafTeamTold = () =>
+    deaf() && deafConcerns() === "team" ? text.deafTeamTold : undefined;
   // Follow roleNotes order within a tone. The launch already has its own chip.
   const warnings = createMemo(() => {
     const lines: { words: string; tone: "danger" | "warn" | "notice" }[] = [];
@@ -1950,11 +1983,6 @@ export function RoleTabHeader(props: {
     if (detailsToggle?.getAttribute("aria-expanded") === "false")
       detailsToggle.click();
   };
-  const openScreen = () => {
-    if (detailsToggle?.getAttribute("aria-expanded") === "true")
-      detailsToggle.click();
-    props.onScreen?.();
-  };
   /** Why the role waits, and a launch the client did not confirm. */
   const roleNotes = () => (
     <>
@@ -1981,6 +2009,9 @@ export function RoleTabHeader(props: {
       <Show when={deafAdvice()}>
         {(advice) => <p class="role-tab-notice">{advice()}</p>}
       </Show>
+      <Show when={deafTeamTold()}>
+        {(told) => <p class="role-tab-notice muted">{told()}</p>}
+      </Show>
       {/* ADE-75: why a ceiling or a project share holds the role. */}
       <Show when={gateReason()}>
         {(reason) => (
@@ -1995,7 +2026,7 @@ export function RoleTabHeader(props: {
             launch={current()}
             program={clientNames[agent().client]}
             title={title()}
-            onOpen={props.onScreen && openScreen}
+            onOpen={props.single ? props.onScreen : undefined}
           />
         )}
       </Show>
@@ -2362,8 +2393,10 @@ export function RoleTabHeader(props: {
         <UnreadMail
           shown={props.terminal.unread_mail}
           count={props.terminal.unread_mail_count}
+          roleId={agent().role_id}
+          terminalState={props.terminal.state}
         />
-        <DeafMark shown={deaf()} />
+        <DeafMark shown={deaf()} terminal={props.terminal} task={props.task} />
         {/* The sandbox's stand-in shows the mark of the client it plays. */}
         <ClientName client={agent().client}>
           {props.sandbox
@@ -2430,16 +2463,24 @@ export function RoleTabHeader(props: {
       </Show>
       <dl class="role-tab-facts">
         <Show when={!props.compact || !limitNote()}>{account()}</Show>
-        <Show when={!local()}>
+        <Show when={!local() && tabDefaults()}>
+          <div>
+            <dt class="visually-hidden">
+              {text.model} / {text.effort}
+            </dt>
+            <dd>{strings.modelPicker.defaultModelAndEffort}</dd>
+          </div>
+        </Show>
+        <Show when={!local() && !tabDefaults()}>
           <div>
             <dt>{text.model}</dt>
-            <dd {...modelIdAttributes(agent().model)}>
-              {modelName(agent().model ?? "") || text.default}
+            <dd {...modelIdAttributes(tabModel())}>
+              {modelName(tabModel() ?? "") || text.default}
             </dd>
           </div>
         </Show>
         {/* ADE-23b N8: the stand-in has no effort to show. */}
-        <Show when={!props.sandbox && !local()}>
+        <Show when={!props.sandbox && !local() && !tabDefaults()}>
           <div>
             <dt>{text.effort}</dt>
             <dd>{effortLabel(agent().effort ?? "")}</dd>
@@ -2505,8 +2546,14 @@ export function RoleTabHeader(props: {
             <UnreadMail
               shown={props.terminal.unread_mail}
               count={props.terminal.unread_mail_count}
+              roleId={agent().role_id}
+              terminalState={props.terminal.state}
             />
-            <DeafMark shown={deaf()} />
+            <DeafMark
+              shown={deaf()}
+              terminal={props.terminal}
+              task={props.task}
+            />
             {stateChip(true)}
             <Show when={limitNote()}>
               <dl class="role-tab-facts">{account()}</dl>
@@ -2673,14 +2720,16 @@ export function RoleTabHeader(props: {
                   />
                 </Show>
                 <Show when={!props.sandbox}>
-                  <RoleAction
-                    label={strings.answerLanguage.label}
-                    icon={<ChatIcon />}
-                    hint={[languageName(saved().language), languageNote()]
-                      .filter(Boolean)
-                      .join(". ")}
-                    run={closeThen(() => toggleOptions("language"))}
-                  />
+                  <Show when={showLanguage()}>
+                    <RoleAction
+                      label={strings.answerLanguage.label}
+                      icon={<ChatIcon />}
+                      hint={[languageName(saved().language), languageNote()]
+                        .filter(Boolean)
+                        .join(". ")}
+                      run={closeThen(() => toggleOptions("language"))}
+                    />
+                  </Show>
                   <RoleAction
                     label={strings.rolePermission.label}
                     icon={<ShieldIcon />}
@@ -2893,10 +2942,9 @@ export function RoleTabHeader(props: {
                 }
               />
             </Match>
-            <Match when={panel() === "language"}>
+            <Match when={panel() === "language" && showLanguage()}>
               <AnswerLanguageField
                 anchored
-                client={agent().client}
                 value={saved().language}
                 busy={props.controls.busy()}
                 note={languageNote()}
@@ -2966,6 +3014,7 @@ export function RoleTabHeader(props: {
                   <RoleProfileFields
                     anchored
                     client={client()}
+                    showLanguage={showLanguage()}
                     language={shownLanguage(
                       client(),
                       saved().language,
@@ -3219,6 +3268,7 @@ export function RoleTabHeader(props: {
             handover={current()}
             terminal={props.terminal}
             controls={props.controls}
+            showLanguage={showLanguage()}
             resumeReason={resumeReason}
             onResume={relaunches(
               text.resume,
@@ -3277,33 +3327,6 @@ export function RoleTabHeader(props: {
       </Show>
       {props.launchers}
     </section>
-  );
-}
-
-/** «не слышит сообщения»: a team's role that stands without its open wait. */
-export function DeafMark(props: { shown?: boolean }) {
-  return (
-    <Show when={props.shown}>
-      <span class="deaf-mark">{text.deaf}</span>
-    </Show>
-  );
-}
-
-/** «2 непрочитанных» by a role's name; an older core sends no number. */
-export function UnreadMail(props: { shown?: boolean; count?: number }) {
-  const label = () =>
-    props.count ? text.unreadMailLabel(props.count) : text.unreadMail;
-  return (
-    <Show when={props.shown}>
-      <span
-        class="unread-mail-mark"
-        title={label()}
-        role="img"
-        aria-label={label()}
-      >
-        {props.count ? text.unreadMailCount(props.count) : text.unreadMail}
-      </span>
-    </Show>
   );
 }
 

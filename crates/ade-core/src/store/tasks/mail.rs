@@ -1,5 +1,7 @@
 //! Rows of role mail and their delivery states (tasks.md 3.2).
 
+use std::collections::BTreeMap;
+
 use rusqlite::{Connection, Row, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -510,6 +512,24 @@ impl Store {
             &format!("{MAIL} WHERE to_role_id = ?1 AND state = 'queued'"),
             [role],
             row,
+        )
+    }
+
+    /// Recipients of unread notices from generations that were still open at `since`.
+    pub(crate) fn unread_notice_recipients(
+        &self,
+        role: &str,
+        since: Millis,
+    ) -> Result<Vec<BTreeMap<String, TaskHolder>>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT json_extract(g.launch, '$.adapter.turn.told_roles') AS told_roles
+             FROM generations g JOIN terminals t ON t.id = g.terminal_id
+             WHERE t.role_id = ?1 AND (g.ended_at IS NULL OR g.ended_at > ?2)
+               AND json_type(g.launch, '$.adapter.turn.told_roles') = 'object'
+             ORDER BY g.started_at DESC, g.n DESC",
+            params![role, since],
+            |row| from_json(row, "told_roles"),
         )
     }
 

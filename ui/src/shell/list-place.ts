@@ -24,7 +24,7 @@ const names = [
 const rowNames = names.slice(1).map((name) => `[${name}]`);
 
 /** A section's page scrolls in the shell, and on a phone in the document. */
-export function pageScroller(): Element | null {
+function pageScroller(): Element | null {
   const shell = document.getElementById("main");
   return shell && getComputedStyle(shell).overflowY === "auto"
     ? shell

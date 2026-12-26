@@ -46,7 +46,7 @@ export interface AgentPick {
 /** A standing role the owner adds to a team on the real core (projects.md 1). */
 export interface AddedRole {
   area: RoleArea;
-  /** The owner's name for «Другая»; the other areas use their own. */
+  /** The name accepted or entered by the owner. */
   name: string;
   reason: StandingReason;
   /** Whose introduction its first message starts from. */
@@ -58,6 +58,8 @@ export interface AddedRole {
 export interface RoleDraft {
   area: RoleArea;
   name: string;
+  /** An intentionally edited value, including a field the owner cleared. */
+  nameEdited?: true;
   reason: StandingReason | "";
   introduction: AddedKind;
   prompt: string | null;

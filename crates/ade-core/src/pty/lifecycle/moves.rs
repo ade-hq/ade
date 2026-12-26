@@ -2609,8 +2609,7 @@ impl Run {
         let own = self.relaunch.is_none() && (self.automatic.is_some() || self.unattended_pick());
         let line = if own && !rollback {
             let left = self.adapter(self.record.generation)?;
-            left.cut
-                .line(crate::notifications::Language::chosen(&self.service))
+            left.cut.launch_line()
         } else {
             None
         };

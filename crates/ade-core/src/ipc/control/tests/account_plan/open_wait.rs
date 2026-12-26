@@ -25,11 +25,50 @@ async fn start_role(
     (ok(&response).clone(), last_launch(core))
 }
 
-pub(super) fn addition(core: &Core) -> &'static str {
-    match Language::chosen(&core.service()) {
-        Language::Russian => RUSSIAN,
-        Language::English => ENGLISH,
-    }
+pub(super) fn addition(_core: &Core) -> &'static str {
+    ENGLISH
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn simultaneous_starts_reserve_distinct_english_titles() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let args = |key: &str| {
+        json!({
+            "project_id": pair.project, "role": {"key": key},
+            "client": "claude_code", "account_id": pair.first.id, "cwd": {"kind": "project"},
+        })
+    };
+    let mut saved = args("saved");
+    saved["role"]["title"] = json!("Worker");
+    let saved = owner.mutation("agent.start", saved, Uuid::now_v7()).await;
+    let saved = ok(&saved);
+    assert_eq!(saved["role"]["title"], "Worker");
+    ok(&owner
+        .mutation(
+            "agent.stop",
+            json!({"role_id": saved["role"]["id"], "expect_generation": 1}),
+            Uuid::now_v7(),
+        )
+        .await);
+    ok(&owner
+        .mutation(
+            "role.remove",
+            json!({"role_id": saved["role"]["id"]}),
+            Uuid::now_v7(),
+        )
+        .await);
+
+    let mut other = core.owner().await;
+    let (first, second) = tokio::join!(
+        owner.mutation("agent.start", args("first"), Uuid::now_v7()),
+        other.mutation("agent.start", args("second"), Uuid::now_v7()),
+    );
+    let mut titles =
+        [ok(&first), ok(&second)].map(|result| result["role"]["title"].as_str().unwrap());
+    titles.sort_unstable();
+    assert_eq!(titles, ["Worker 2", "Worker 3"]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -344,4 +383,152 @@ fn a_later_launch_knows_the_line_with_and_without_the_addition() {
         assert!(arrived(&continuation::with_open_wait(&line)));
         assert!(!arrived(&format!("{line} And more.")));
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_russian_interface_sends_the_english_recovery_message() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let settings = core
+        .service()
+        .platform
+        .paths
+        .dirs()
+        .state
+        .join("ui-settings.json");
+    fs::write(settings, r#"{"language":"ru"}"#).unwrap();
+    assert_eq!(Language::chosen(&core.service()), Language::Russian);
+
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (started, source) = start_role(&core, &mut owner, &pair, "lead", None).await;
+    let terminal = &started["terminal"];
+    let mut peer = verified_claude(&core, terminal, &source, false).await;
+    reboot_policy(&mut owner, &started).await;
+    turn(&mut peer, terminal, &source, Some(WAIT)).await;
+    ended(&core, terminal, 1).await;
+
+    let (launch, message) = brought_back(&mut core, peer).await;
+    assert_resume(&launch, &pair.first, &source);
+    let line = continuation::line(RecoveryCause::Reboot, Language::English);
+    assert_eq!(message.unwrap(), format!("{line} {ENGLISH}"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pm_can_ask_to_turn_the_idle_development_worker_into_the_lead() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (_, pm) = start_role(&core, &mut owner, &pair, "pm", None).await;
+    let (mut pm, _) = core.capability(&pm).await;
+    let worker = owner
+        .mutation(
+            "agent.start",
+            json!({
+                "project_id":pair.project, "role":{"key":"development","title":"Development"},
+                "client":"claude_code", "account_id":pair.first.id, "cwd":{"kind":"project"},
+                "control":{"set":"worker"},
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    let worker = ok(&worker);
+    let source = last_launch(&core);
+    let terminal = &worker["terminal"];
+    let mut peer = verified_claude(&core, terminal, &source, false).await;
+    idle(&core, &mut peer, terminal, &source).await;
+    let id = terminal["id"].as_str().unwrap();
+    let service = core.service();
+    service.pty.test_look_for_wait(&service, id, now() + 61_000);
+    let tabs = owner
+        .req("terminal.list", json!({"project_id":pair.project}))
+        .await;
+    assert!(
+        ok(&tabs)["terminals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tab| tab["id"] == id && tab["deaf"] == true)
+    );
+
+    let task = pm
+        .mutation(
+            "task.create",
+            json!({"project_id":pair.project, "kind":"routine", "title":"Coordinate the next task"}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let task = &ok(&task)["task"]["id"];
+    let args = json!({
+        "project_id":pair.project, "role":{"key":"development","title":"Development"},
+        "control":{"set":"lead"}, "task":{"task_id":task,"purpose":"lead"},
+    });
+    let mut without_task = args.clone();
+    without_task.as_object_mut().unwrap().remove("task");
+    let denied = pm
+        .mutation("agent.start", without_task, Uuid::now_v7())
+        .await;
+    assert_eq!(denied["error"]["code"], "approval_required", "{denied}");
+    let decision = owner
+        .req(
+            "control.approval.decide",
+            json!({
+                "approval_id":denied["error"]["details"]["approval_id"], "decision":"deny",
+            }),
+        )
+        .await;
+    assert_eq!(ok(&decision)["approval"]["state"], "denied");
+    assert_no_launch(&core);
+
+    let op_id = Uuid::now_v7();
+    let requested = pm.mutation("agent.start", args.clone(), op_id).await;
+    assert_eq!(
+        requested["error"]["code"], "approval_required",
+        "{requested}"
+    );
+    let approval = &requested["error"]["details"]["approval_id"];
+    let decision = owner
+        .req(
+            "control.approval.decide",
+            json!({"approval_id":approval,"decision":"approve"}),
+        )
+        .await;
+    assert_eq!(
+        ok(&decision)["approval"]["reasons"],
+        json!(["standing_role"])
+    );
+
+    pm.id += 1;
+    pm.send(
+        &json!({"t":"req","id":pm.id,"op":"agent.start","op_id":op_id,
+        "approval":{"approval_id":approval},"args":args}),
+    )
+    .await;
+    let response = pm.read().await;
+    let promoted = ok(&response);
+    let resumed = last_launch(&core);
+    assert_resume(&resumed, &pair.first, &source);
+    assert_eq!(promoted["role"]["id"], worker["role"]["id"]);
+    assert_eq!(promoted["role"]["control"]["set"], "lead");
+    assert_eq!(promoted["terminal"]["id"], id);
+    assert_eq!(promoted["terminal"]["generation"], 2);
+    assert!(
+        first_message(&resumed)
+            .unwrap()
+            .contains("Coordinate the next task")
+    );
+    let roles = owner
+        .req("role.list", json!({"project_id":pair.project}))
+        .await;
+    assert_eq!(ok(&roles)["roles"].as_array().unwrap().len(), 2);
+    let task = owner
+        .req("task.get", json!({"task":{"task_id":task}}))
+        .await;
+    let assignments = ok(&task)["task"]["assignments"].as_array().unwrap();
+    assert_eq!(assignments.len(), 2); // The PM's planning assignment and the lead's work.
+    let leads: Vec<_> = assignments
+        .iter()
+        .filter(|row| row["purpose"] == "lead")
+        .collect();
+    assert_eq!(leads.len(), 1);
+    assert_eq!(leads[0]["holder"]["role_id"], worker["role"]["id"]);
 }

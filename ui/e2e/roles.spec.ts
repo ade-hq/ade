@@ -289,7 +289,7 @@ for (const { width, height } of [
         .fill("Посчитай, сколько стоил клиент из рекламы за ноябрь");
       await form.getByRole("button", { name: "Да, добавить роль" }).click();
 
-      const marketing = row(page, "Маркетинг");
+      const marketing = row(page, "Marketing");
       await expect(marketing).toBeFocused();
       await expect(roster(page).getByRole("listitem")).toHaveCount(8);
       await expect
@@ -304,7 +304,7 @@ for (const { width, height } of [
       await marketing.click();
       const agent = page
         .getByRole("article")
-        .getByRole("group", { name: "Маркетинг", exact: true });
+        .getByRole("group", { name: "Marketing", exact: true });
       await agent.getByRole("tab", { name: "Диалог" }).click();
       await expect(agent).toContainText(
         "Посчитай, сколько стоил клиент из рекламы за ноябрь",
@@ -363,16 +363,16 @@ for (const { width, height } of [
       await roleForm(page)
         .getByRole("button", { name: "Да, добавить роль" })
         .click();
-      const marketing = row(page, "Маркетинг");
+      const marketing = row(page, "Marketing");
       await expect(marketing).toHaveAccessibleDescription(/работает/);
 
       // Pause: the dialog says what happens, in order, before anything does.
-      await openManage(page, "Маркетинг");
-      await manageGroup(page, "Маркетинг")
+      await openManage(page, "Marketing");
+      await manageGroup(page, "Marketing")
         .getByRole("button", { name: "Пауза роли" })
         .click();
       const pause = page.getByRole("dialog", {
-        name: "Поставить роль «Маркетинг» на паузу?",
+        name: "Поставить роль «Marketing» на паузу?",
       });
       await expect(pause).toBeVisible();
       await expect(pause.getByRole("listitem")).toHaveText([
@@ -389,7 +389,7 @@ for (const { width, height } of [
       await expect(marketing).toHaveAccessibleDescription(
         /на паузе с \d\d:\d\d/,
       );
-      const resumeButton = manageGroup(page, "Маркетинг").getByRole("button", {
+      const resumeButton = manageGroup(page, "Marketing").getByRole("button", {
         name: "Снять паузу",
       });
       await expect(resumeButton).toBeFocused();
@@ -405,17 +405,17 @@ for (const { width, height } of [
       await expect
         .soft(
           roleForm(page).getByText(
-            "Роль «Маркетинг» на паузе: снимите паузу в её строке.",
+            "Роль «Marketing» на паузе: снимите паузу в её строке.",
           ),
         )
         .toBeVisible(quick);
       await roleForm(page).getByRole("button", { name: "Отмена" }).click();
 
       // Resume asks for the account with its price, then the role starts.
-      await openManage(page, "Маркетинг");
+      await openManage(page, "Marketing");
       await resumeButton.click();
       const resume = page.getByRole("dialog", {
-        name: "Снять паузу с роли «Маркетинг»?",
+        name: "Снять паузу с роли «Marketing»?",
       });
       await expect(
         resume.getByRole("radio", { checked: true }),
@@ -425,16 +425,16 @@ for (const { width, height } of [
       await expect(marketing).toHaveAccessibleDescription(/работает/);
 
       // Remove: the row leaves, «Убранные роли» keeps it with its history.
-      await openManage(page, "Маркетинг");
-      await manageGroup(page, "Маркетинг")
+      await openManage(page, "Marketing");
+      await manageGroup(page, "Marketing")
         .getByRole("button", { name: "Убрать роль" })
         .click();
       const remove = page.getByRole("dialog", {
-        name: "Убрать роль «Маркетинг»?",
+        name: "Убрать роль «Marketing»?",
       });
       await remove.getByRole("button", { name: "Убрать роль" }).click();
       await expect(roster(page).getByRole("listitem")).toHaveCount(7);
-      await expect(row(page, "Маркетинг")).toHaveCount(0);
+      await expect(row(page, "Marketing")).toHaveCount(0);
       const removedToggle = agentsPanel(page).getByRole("button", {
         name: /^Убранные роли/,
       });
@@ -444,13 +444,13 @@ for (const { width, height } of [
         name: "Убранные роли",
       });
       await expect(
-        removed.getByRole("button", { name: "Маркетинг" }),
+        removed.getByRole("button", { name: "Marketing" }),
       ).toBeVisible();
       await capture(page, info, "removed", removedToggle);
-      await removed.getByRole("button", { name: "Маркетинг" }).click();
+      await removed.getByRole("button", { name: "Marketing" }).click();
       const history = page
         .getByRole("article")
-        .getByRole("group", { name: "Маркетинг", exact: true });
+        .getByRole("group", { name: "Marketing", exact: true });
       await expect(history).toContainText(/Роль убрана в \d\d:\d\d/);
       await expect(
         history.getByRole("group", { name: "Управление агентом" }),
@@ -477,7 +477,7 @@ for (const { width, height } of [
       await contentForm
         .getByRole("button", { name: "Да, добавить роль" })
         .click();
-      const content = row(page, "Контент");
+      const content = row(page, "Content");
       await expect(content).toHaveAccessibleDescription(/работает/);
 
       await openProject(page, "Гранит");
@@ -514,23 +514,23 @@ for (const { width, height } of [
       await content.click();
       const contentView = page
         .getByRole("article")
-        .getByRole("group", { name: "Контент", exact: true });
+        .getByRole("group", { name: "Content", exact: true });
       await contentView.getByRole("tab", { name: "Диалог" }).click();
       await expect(contentView).toContainText("Собери план постов на декабрь");
       await allAgents.click();
       await removedToggle.click();
-      await removed.getByRole("button", { name: "Маркетинг" }).click();
+      await removed.getByRole("button", { name: "Marketing" }).click();
       await expect(history).toContainText(/Роль убрана в \d\d:\d\d/);
       await allAgents.click();
 
       // The same name again brings the role back with its history.
       await addButton(page).click();
       await fillMarketing(roleForm(page));
-      await expect(roleForm(page)).toContainText(/Роль «Маркетинг» убрали в/);
+      await expect(roleForm(page)).toContainText(/Роль «Marketing» убрали в/);
       await roleForm(page)
         .getByRole("button", { name: "Да, добавить роль" })
         .click();
-      await expect(row(page, "Маркетинг")).toBeVisible();
+      await expect(row(page, "Marketing")).toBeVisible();
       await expect(removedToggle).toHaveCount(0);
       expect(errors, "browser console errors").toEqual([]);
     });
@@ -588,25 +588,25 @@ for (const { width, height } of [
         form.getByRole("button", { name: "Да, добавить роль" }),
       );
       await page.keyboard.press("Enter");
-      await expect(row(page, "Маркетинг")).toBeFocused();
+      await expect(row(page, "Marketing")).toBeFocused();
 
       // ⋯ follows the row; Escape closes the dialog without a change.
       await page.keyboard.press("Tab");
-      await expect(manage(page, "Маркетинг")).toBeFocused();
+      await expect(manage(page, "Marketing")).toBeFocused();
       await page.keyboard.press("Enter");
-      const pauseButton = manageGroup(page, "Маркетинг").getByRole("button", {
+      const pauseButton = manageGroup(page, "Marketing").getByRole("button", {
         name: "Пауза роли",
       });
       await tabTo(page, pauseButton);
       await page.keyboard.press("Enter");
       const pause = page.getByRole("dialog", {
-        name: "Поставить роль «Маркетинг» на паузу?",
+        name: "Поставить роль «Marketing» на паузу?",
       });
       await expect(pause.getByRole("button", { name: "Отмена" })).toBeFocused();
       await page.keyboard.press("Escape");
       await expect(pause).toBeHidden();
       await expect(pauseButton).toBeFocused();
-      await expect(row(page, "Маркетинг")).toHaveAccessibleDescription(
+      await expect(row(page, "Marketing")).toHaveAccessibleDescription(
         /работает/,
       );
       await page.keyboard.press("Enter");
@@ -622,11 +622,11 @@ for (const { width, height } of [
         "confirm button ring",
       ).toBe(true);
       await page.keyboard.press("Enter");
-      await expect(row(page, "Маркетинг")).toHaveAccessibleDescription(
+      await expect(row(page, "Marketing")).toHaveAccessibleDescription(
         /на паузе/,
       );
       await expect(
-        manageGroup(page, "Маркетинг").getByRole("button", {
+        manageGroup(page, "Marketing").getByRole("button", {
           name: "Снять паузу",
         }),
       ).toBeFocused();
@@ -730,7 +730,7 @@ for (const { width, height } of [
           .click();
         await expect
           .soft(
-            roleForm(page).getByText("Роль «Маркетинг» уже есть в команде."),
+            roleForm(page).getByText("Роль «Marketing» уже есть в команде."),
           )
           .toBeVisible(quick);
         await roleForm(page).getByRole("button", { name: "Отмена" }).click();
@@ -741,7 +741,7 @@ for (const { width, height } of [
           page.getByRole("heading", { name: "Создаём «Сокол»?" }),
         ).toBeFocused();
         await expect(
-          page.getByText("Роли: Разработка, Маркетинг"),
+          page.getByText("Роли: Development, Marketing"),
         ).toBeVisible();
         await expect(
           page.getByRole("button", { name: "Да, создать", exact: true }),

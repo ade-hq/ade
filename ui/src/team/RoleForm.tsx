@@ -39,6 +39,8 @@ import {
 import { TeamBack } from "./parts";
 import { clientModel, isExhausted, type TeamSession } from "./session";
 import {
+  availableRoleName,
+  roleAreaNames,
   roleAreas,
   standingReasons,
   type Account,
@@ -265,10 +267,14 @@ function LiveRoleForm(props: LiveRoleFormProps) {
   const [name, setName] = kept?.name ?? createSignal("");
   const [checked, setChecked] = createSignal(false);
   const problem = () => nameProblem(name(), props.team);
+  const generatedName = (area: RoleArea) =>
+    availableRoleName(
+      roleAreaNames[area],
+      props.team.map(({ name }) => name),
+    );
   const chooseArea = (next: RoleArea) => {
-    const previousName = area() === "other" ? "" : text.areas[area()];
-    if (!name().trim() || name() === previousName) {
-      setName(next === "other" ? "" : text.areas[next]);
+    if (!name().trim() || name() === generatedName(area())) {
+      setName(generatedName(next));
     }
     setArea(next);
   };

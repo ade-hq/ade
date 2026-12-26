@@ -34,8 +34,8 @@ import {
 const labels = {
   ru: {
     locale: "ru-RU",
-    label: "Язык ответов",
-    client: "Как у агента",
+    label: "Язык общения с вами",
+    client: "Русский, как в интерфейсе",
     ru: "Русский",
     en: "Английский",
     next: "Применится при следующем запуске",
@@ -43,6 +43,7 @@ const labels = {
     add: "Добавить роль",
     name: "Название роли",
     role: "Ревьюер",
+    pm: "PM",
     start: "Запустить",
     openStart: "Запустить агента",
     startClaude: "Запустить Claude Code",
@@ -55,8 +56,8 @@ const labels = {
   },
   en: {
     locale: "en-US",
-    label: "Answer language",
-    client: "As the agent has it",
+    label: "Language used with you",
+    client: "English, as in the interface",
     ru: "Russian",
     en: "English",
     next: "Applies on next start",
@@ -64,6 +65,7 @@ const labels = {
     add: "Add role",
     name: "Role name",
     role: "Reviewer",
+    pm: "PM",
     start: "Start",
     openStart: "Start the agent",
     startClaude: "Start Claude Code",
@@ -76,6 +78,7 @@ function worker(
   client: Common_AccountClient,
   saved: Common_AnswerLanguage | null,
   handover?: Common_AdapterHandover,
+  set: "pm" | "worker" = "pm",
 ): Pick<ControlSetup, "roles" | "terminals"> {
   const source = terminals.find((item) => item.id === workerTerminal);
   if (!source?.agent) throw new Error("Missing the worker's tab");
@@ -113,7 +116,7 @@ function worker(
               ...item,
               client,
               state: "ended",
-              control: { ...item.control!, launch: null },
+              control: { ...item.control!, set, launch: null },
               ...profile,
               ...(handover ? { handover } : {}),
             }
@@ -240,7 +243,7 @@ for (const language of ["ru", "en"] as const) {
         page,
       }, info) => {
         await open(page, `/?project=${teamId}&tab=agents`, {
-          ...worker("claude_code", null),
+          ...worker("claude_code", null, undefined, "worker"),
           launches: ["started"],
         });
         const panel = page.getByRole("tabpanel", { name: text.agents });
@@ -249,6 +252,7 @@ for (const language of ["ru", "en"] as const) {
           .click();
         const form = panel.getByRole("form", { name: text.add });
         await form.getByRole("textbox", { name: text.name }).fill(text.role);
+        await choose(form.locator(".team-role-field"), text.pm);
         const field = form.locator(".answer-language-field");
         await expect(
           field.getByRole("combobox", { name: text.label, exact: true }),
@@ -270,7 +274,7 @@ for (const language of ["ru", "en"] as const) {
         page,
       }, info) => {
         await open(page, `/?project=${singleId}`, {
-          ...worker("claude_code", null),
+          ...worker("claude_code", null, undefined, "worker"),
           launches: ["started"],
         });
         await page

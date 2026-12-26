@@ -88,7 +88,11 @@ impl Cut {
     }
 
     /// The first message on the other account.
-    pub(crate) fn line(self, language: Language) -> Option<String> {
+    pub(crate) fn launch_line(self) -> Option<String> {
+        self.line(Language::English)
+    }
+
+    fn line(self, language: Language) -> Option<String> {
         if self.nothing() {
             return None;
         }
@@ -124,6 +128,11 @@ fn lines(language: Language) -> impl Iterator<Item = String> {
         .chain(cut.line(language))
 }
 
+/// The line a client receives now. The Russian wording is for reading past records.
+pub(crate) fn launch_line(cause: RecoveryCause) -> String {
+    line(cause, Language::English)
+}
+
 pub(crate) fn line(cause: RecoveryCause, language: Language) -> String {
     match language {
         Language::Russian => format!(
@@ -145,8 +154,17 @@ pub(crate) fn line(cause: RecoveryCause, language: Language) -> String {
     }
 }
 
-/// The first message of a role that keeps a wait open: adehq's own line goes on in its language,
-/// any other message gets the lines at its end.
+/// Add the wait instruction to a new launch. Only current lines can use the continuation wording.
+pub(crate) fn launch_with_wait(message: &str) -> String {
+    let language = Language::English;
+    if lines(language).any(|line| line == message) {
+        format!("{message} {}", open_wait::addition(language))
+    } else {
+        open_wait::first_message(message)
+    }
+}
+
+/// What a recorded message looked like when the client first received it, in either language.
 pub(crate) fn with_open_wait(message: &str) -> String {
     let language = [Language::English, Language::Russian]
         .into_iter()
