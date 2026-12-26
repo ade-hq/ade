@@ -1554,6 +1554,11 @@ pub(crate) fn aged(account: &str) -> i64 {
     })
 }
 
+/// Test builds only. Each start that a recovery has admitted: the account, when, whether the
+/// announced reset of that account let it go on, and whether Claude Code was asked for it first.
+#[cfg(test)]
+pub(crate) static ADMITTED: Mutex<Vec<(String, i64, bool, bool)>> = Mutex::new(Vec::new());
+
 /// Whether nobody can ask Claude Code for the limits of the account. What stands in its way, as the
 /// settings of an organisation or Windows, says nothing of another client's account.
 pub(crate) fn cannot_be_asked(row: &AccountRecord) -> bool {

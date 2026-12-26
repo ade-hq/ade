@@ -146,6 +146,11 @@ pub(in crate::pty::lifecycle) struct Admission {
 /// The refusal of a start whose answer about the sign-in has aged.
 const ANSWER_AGED: &str = "sign_in_aged";
 
+fn answer_aged(cause: &Failure) -> bool {
+    let why = cause.details.get("recovery");
+    why.and_then(serde_json::Value::as_str) == Some(ANSWER_AGED)
+}
+
 struct ExactResume {
     role: AdapterRole,
     row: TerminalRecord,
@@ -532,6 +537,16 @@ impl Admission {
         {
             return Err(refused("account_policy"));
         }
+        #[cfg(test)]
+        duty::ADMITTED
+            .lock()
+            .expect("admitted starts poisoned")
+            .push((
+                self.account_id.clone(),
+                at,
+                self.by_time,
+                self.asked.is_some(),
+            ));
         episode.state = EpisodeState::Starting;
         episode.attempts += 1;
         episode.op_id = Some(self.op_id.clone());
@@ -1542,8 +1557,7 @@ impl Manager {
                 return Ok(Some(Attempt::Cancel("superseded")));
             }
             // The next look asks again, and the account stays in the choice.
-            let why = cause.details.get("recovery");
-            if why.and_then(serde_json::Value::as_str) == Some(ANSWER_AGED) {
+            if answer_aged(&cause) {
                 return Ok(Some(Attempt::busy(&exact.source)));
             }
             unanswered |= codex_rights::unanswered(&cause);
@@ -1586,7 +1600,11 @@ impl Manager {
             // Check the same authority before writing into the successor's history.
             let mut next = current;
             next.generation += 1;
-            admission.admit(service, &db, &next)?;
+            match admission.admit(service, &db, &next) {
+                // Judged where the attempt is made, as a launch that was refused.
+                Err(cause) if answer_aged(&cause) => return Ok(Err(cause)),
+                admitted => admitted?,
+            };
             let target = match pick.recheck(service, &db, None) {
                 Err(cause) if managed_plan::held_since_choice(&cause) => return Ok(Err(cause)),
                 checked => checked?,
