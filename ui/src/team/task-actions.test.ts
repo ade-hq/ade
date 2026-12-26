@@ -528,7 +528,7 @@ test("an accepted unread dispatch names the agent and points to its existing res
     setLanguage("ru");
     flush();
     expect(dispatchUnread(unread)).toBe(
-      "Задача назначена, но агент Worker сам её не прочитает. Во вкладке агента нажмите „Перезапустить ту же сессию“, чтобы он начал задачу.",
+      "Задача назначена, но агент Worker сам её не прочитает. Во вкладке агента нажмите «Перезапустить ту же сессию», чтобы он начал задачу.",
     );
   } finally {
     setLanguage(previous);

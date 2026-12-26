@@ -822,6 +822,151 @@ async fn the_unread_dispatch_resume_uses_the_same_codex_account_in_a_planned_pro
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pristine_codex_resume_needs_no_default_account() {
+    pristine_codex_resume_with_a_plan(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pristine_codex_resume_does_not_ask_approval_on_the_other_default_account() {
+    pristine_codex_resume_with_a_plan(true).await;
+}
+
+async fn pristine_codex_resume_with_a_plan(other_is_default: bool) {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut team = Team::start(&core).await;
+    let (source, worker, first) = team.codex(&core, &launches).await;
+    let (pristine, _) = team.resume(&worker, &launches).await;
+    let other = Account::create_codex(&mut team.owner, "codex-other").await;
+    plan(
+        &core,
+        &team.project,
+        &[(&source, None), (&other, None)],
+        &[],
+        false,
+    );
+    let role = worker["role"]["id"].as_str().unwrap();
+    // Roles started by the plan have no saved account choice.
+    let db = core.db();
+    db.execute("DELETE FROM role_accounts WHERE role_id = ?1", [role])
+        .unwrap();
+    if other_is_default {
+        ok(&team
+            .owner
+            .req("account.set_default", json!({"account_id":other.id}))
+            .await);
+    } else {
+        db.execute(
+            "UPDATE accounts SET is_default = 0 WHERE id IN (?1, ?2)",
+            [&source.id, &other.id],
+        )
+        .unwrap();
+    }
+    let mut args = stop(&pristine);
+    args["session"] = json!("resume");
+    let response = team
+        .owner
+        .mutation("agent.relaunch", args, Uuid::now_v7())
+        .await;
+    assert_eq!(
+        response["result"]["terminal"]["generation"], 3,
+        "approval must use the account of the session that resumes: {response}"
+    );
+    let resumed = launches.recv_timeout(BOUND).unwrap();
+    assert_eq!(resumed.session, first.session);
+    let shared = core.service().store_handle().unwrap();
+    let terminal = response["result"]["terminal"]["id"].as_str().unwrap();
+    let binding = shared
+        .lock()
+        .unwrap()
+        .claude_account(terminal, 3)
+        .unwrap()
+        .unwrap();
+    assert_eq!(binding.account_id, source.id);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_keeps_its_unread_task_at_its_own_limit_on_resume() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut team = Team::start(&core).await;
+    let (account, worker, first) = team.codex(&core, &launches).await;
+    codex_turn(&core, &account, &worker, &first, "task_started").await;
+    let rollout = account.home.join("sessions/2026/12/18").join(format!(
+        "rollout-2026-12-18T00-00-00-{}.jsonl",
+        first.session
+    ));
+    let mut file = fs::OpenOptions::new().append(true).open(rollout).unwrap();
+    let stopped = json!({"type":"event_msg","timestamp":timestamp(now()),
+        "payload":{"type":"task_complete","turn_id":"fixture-turn",
+            "error":{"codex_error_info":"usage_limit_exceeded"}}});
+    writeln!(file, "{stopped}").unwrap();
+    wait("Codex reports its limit", || {
+        (adapter(&core, &worker["terminal"])?["binding"]["state"] == "at_limit").then_some(())
+    })
+    .await;
+    let reset = now() + 60 * 60_000;
+    account.reading(&core, 100, reset);
+    let args = team
+        .assignment(&worker, "Dispatch to Codex at its limit")
+        .await;
+    let given = dispatch(&mut team.owner, args).await;
+    assert!(ok(&given)["assignment_id"].is_string(), "{given}");
+    assert!(launches.try_recv().is_err());
+
+    let (held, launch) = team.resume(&worker, &launches).await;
+    assert_eq!(launch.session, first.session);
+    assert_eq!(
+        launch.args.last(),
+        Some(&first.session),
+        "Codex must receive no first prompt at its limit: {:?}",
+        launch.args
+    );
+    assert_eq!(
+        held["unread_dispatch_after_reset"],
+        json!({"by_itself":false,"at":timestamp(reset)})
+    );
+    assert_eq!(
+        adapter(&core, &held["terminal"]).unwrap()["binding"]["state"],
+        "at_limit"
+    );
+    assert_one_letter(&core, &held);
+
+    // Let the announced date pass without a new reading. The saved limit of the role, and
+    // not a hook from the new Codex process, is the evidence for this resume.
+    let at = now() - 60_000;
+    let shared = core.service().store_handle().unwrap();
+    {
+        let _store = shared.lock().unwrap();
+        let db = core.db();
+        let terminal = held["terminal"]["id"].as_str().unwrap();
+        let change = "UPDATE generations SET launch = json_set(launch,
+                      '$.adapter.carried_limit.resets_at', ?2, '$.adapter.binding.limit.resets_at', ?3)
+                      WHERE terminal_id = ?1 AND n = 2";
+        assert_eq!(
+            db.execute(change, params![terminal, at, timestamp(at)])
+                .unwrap(),
+            1
+        );
+        db.execute(
+            "DELETE FROM account_readings WHERE account_id = ?1",
+            [&account.id],
+        )
+        .unwrap();
+    }
+    let (continued, launch) = team.resume(&held, &launches).await;
+    assert_eq!(launch.session, first.session);
+    let line = launch.args.last().unwrap();
+    assert!(
+        line.starts_with("adehq: ") && line.contains("ade mail inbox"),
+        "{line}"
+    );
+    assert_eq!(launch.args.iter().filter(|arg| *arg == "--").count(), 1);
+    assert!(continued["unread_dispatch_after_reset"].is_null());
+    assert!(launches.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_question_on_a_closed_task_does_not_block_the_next_dispatch() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let launches = fake_codex(&core);

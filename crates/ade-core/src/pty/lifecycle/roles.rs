@@ -2973,7 +2973,7 @@ impl Manager {
                         && store
                             .recovery_policy(&role.id)
                             .map_err(store_failure)?
-                            .is_some_and(|policy| policy.writes_after(RecoveryCause::Reset))
+                            .is_none_or(|policy| policy.writes_after(RecoveryCause::Reset))
                         && account
                             .as_ref()
                             .map(|binding| store.account(&binding.account_id))
