@@ -327,6 +327,8 @@ impl Manager {
                     return Ok(false);
                 }
                 Err(refusal) => {
+                    #[cfg(test)]
+                    eprintln!("standing restart refusal: {:?}", refusal.details);
                     service.trace("recovery.standing_restart_refused");
                     // Only a role that is down by now is looked at there.
                     service.recovery.ended();

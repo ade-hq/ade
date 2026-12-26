@@ -972,27 +972,17 @@ async fn a_reset_gives_one_restart_across_a_restart_of_the_core() {
 async fn a_windows_policy_change_during_restart_leaves_the_agent_running() {
     use super::super::model_window::{
         fable_week, start_on,
-        windows_policy::{ALIAS, install_client, keep_alias, registry_policy, signed_in},
+        windows_policy::{ALIAS, keep_alias, registry_policy, signed_in},
     };
 
-    let mut core = looks_often("");
+    let core = looks_often("");
     let policy = core
         .program_files
         .as_ref()
         .unwrap()
         .join("ClaudeCode/managed-settings.json");
     fs::remove_file(policy).unwrap();
-    let mut owner = core.owner().await;
-    let pair = Pair::claude(&core, &mut owner, false).await;
-    plan(
-        &core,
-        &pair.project,
-        &[(&pair.first, None), (&pair.second, None)],
-        &[],
-        false,
-    );
-    let questions = Arc::new(AtomicUsize::new(0));
-    install_client(&mut core, questions);
+    let (core, vendor, mut owner, pair) = with_pair(core).await;
     signed_in(&core, &pair.first);
     let since = Instant::now();
     keep_alias(&core, &pair.first);
@@ -1009,7 +999,21 @@ async fn a_windows_policy_change_during_restart_leaves_the_agent_running() {
     let at_stop = Parked(core.service().pty.park_before_go_on_of(terminal));
     allow(&mut owner, &role, "ade", &["reset"], 0).await;
     has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
-    at_stop.arrives();
+    if !at_stop.0.parks_within(BOUND) {
+        let wait = waits(&mut owner, &pair, &role).await;
+        let reading: Option<String> = core
+            .db()
+            .query_row(
+                "SELECT reading FROM account_readings WHERE account_id = ?1",
+                [&pair.first.id],
+                |row| row.get(0),
+            )
+            .ok();
+        panic!(
+            "standing restart did not reach the stop check: wait={wait}, reading={reading:?}, questions={}",
+            vendor.asked_of(&pair.first)
+        );
+    }
     under_lock(&core, || {
         fable_week(&core, &pair.first, (100, now() + 48 * 60 * MINUTE), None)
     });
@@ -1021,12 +1025,12 @@ async fn a_windows_policy_change_during_restart_leaves_the_agent_running() {
             .then_some(())
     })
     .await;
-    assert_eq!(role.state(&core), "at_limit");
     assert_eq!(
         ended(&core, &role, 1),
         None,
         "the first process was stopped"
     );
+    assert_eq!(role.state(&core), "at_limit");
     assert!(core.machine.identity_of(role.launch.pid).is_some());
     assert_no_launch(&core);
     assert!(since.elapsed() < Duration::from_secs(60));
