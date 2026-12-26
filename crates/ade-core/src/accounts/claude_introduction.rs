@@ -14,14 +14,15 @@ use ade_platform::LaunchSpec;
 use serde_json::Value;
 
 use super::{
+    claude_key::{self, Settings},
     claude_usage, detection,
     launch::apply_environment,
     whole_run::{self, After, Input, Run, Turn},
 };
 use crate::{
     store::AccountRecord,
-    supervisor::Service,
-    wire::accounts::{AccountClient, AccountSignIn},
+    supervisor::{Service, now, timestamp},
+    wire::accounts::{AccountClient, AccountSignIn, SignInSource, SignInState},
 };
 
 const ARGS: [&str; 2] = ["mcp", "serve"];
@@ -48,6 +49,9 @@ impl Service {
     /// itself, asked beside a client that is only introduced. Nothing is stored. No client is ever cut
     /// off, since it can be renewing the sign-in. `None`: one of the two gave no answer in time, or the
     /// introduced one left before the other had answered. Then nothing is asked without it.
+    ///
+    /// Settings that name a key answer without any client. Beside settings that are there and cannot be
+    /// read none is started either, since it could run a command that they name.
     pub(super) fn claude_status(
         &self,
         row: &AccountRecord,
@@ -55,6 +59,15 @@ impl Service {
         cwd: Option<&Path>,
         turn: Turn,
     ) -> Option<AccountSignIn> {
+        let env = self.platform.shells.base_environment(false).ok()?.env;
+        match claude_key::settings(row.canonical.as_path(), cwd, &env) {
+            Settings::Key(method) => return Some(by_key(method)),
+            Settings::Unreadable => {
+                self.trace("account.claude_settings_unreadable");
+                return None;
+            }
+            Settings::NoKey => {}
+        }
         let turn = if turn.beside() {
             turn
         } else {
@@ -113,6 +126,19 @@ impl Service {
             tag: format!("account.claude_introduction:{}", uuid::Uuid::now_v7()),
             sandbox: None,
         })
+    }
+}
+
+/// As the status names it.
+fn by_key(method: &str) -> AccountSignIn {
+    AccountSignIn {
+        state: SignInState::SignedIn,
+        source: SignInSource::VendorStatus,
+        method: Some(method.into()),
+        identity: None,
+        plan: None,
+        expires_at: None,
+        checked_at: Some(timestamp(now())),
     }
 }
 
