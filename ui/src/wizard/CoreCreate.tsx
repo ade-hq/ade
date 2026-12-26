@@ -5,7 +5,6 @@
 // one «Да», kept in the draft exactly as sent until the core answers it;
 // then the creation's steps, its failure with the next action, a retry or
 // another account under a new approval, and cancel while it runs.
-import { shownRoleTitle } from "../team/role-titles";
 import {
   For,
   Show,
@@ -517,8 +516,7 @@ function AddRoleForm(props: {
   const nameError = () => {
     if (!title()) return form.errors.empty;
     if (title().length > maxRoleName) return form.errors.long;
-    const shown = shownRoleTitle(title());
-    if (props.taken.some((name) => shownRoleTitle(name) === shown))
+    if (props.taken.includes(title()))
       return form.errors.taken(title());
     return null;
   };

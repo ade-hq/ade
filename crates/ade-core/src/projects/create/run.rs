@@ -1004,6 +1004,7 @@ impl<'a, 'c> Run<'a, 'c> {
                 project_id: project_id.clone(),
                 key: wanted.key.clone(),
                 title: wanted.title.clone(),
+                legacy_title: None,
                 client: wanted.client,
                 model: wanted.model.clone(),
                 effort: wanted.effort.clone(),

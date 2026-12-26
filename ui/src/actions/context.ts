@@ -23,6 +23,7 @@ export interface RoleItem {
   projectId: string;
   roleId: string;
   title: string;
+  savedTitle?: string;
   client: ClientIconId | null;
   /** The state as the roster says it. */
   state: string;

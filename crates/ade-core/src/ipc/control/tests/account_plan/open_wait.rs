@@ -789,6 +789,15 @@ async fn a_saved_default_reserves_its_english_role_title_in_the_core() {
             .await;
         assert_eq!(ok(&opened)["role"]["title"], title);
     }
+    let service = core.service();
+    let db = rusqlite::Connection::open(service.platform.paths.dirs().state.join("ade.sqlite3"))
+        .unwrap();
+    db.execute(
+        "UPDATE roles SET legacy_title = CASE key WHEN 'old-dev' THEN 'Development' ELSE 'Worker' END
+         WHERE project_id = ?1 AND key IN ('old-dev', 'old-worker')",
+        [pair.project.to_string()],
+    )
+    .unwrap();
     let taken = owner
         .mutation(
             "agent.start",
@@ -812,10 +821,8 @@ async fn a_saved_default_reserves_its_english_role_title_in_the_core() {
             Uuid::now_v7(),
         )
         .await;
-    assert_eq!(
-        reversed["error"]["details"]["reason"], "role_title_taken",
-        "{reversed}"
-    );
+    assert_eq!(ok(&reversed)["role"]["title"], "Ревьюер");
+    assert!(ok(&reversed)["role"].get("legacy_title").is_none());
 
     let roles = owner
         .req("role.list", json!({"project_id":pair.project}))
@@ -866,6 +873,14 @@ async fn a_promotion_request_reads_the_displayed_role_title() {
             Uuid::now_v7(),
         )
         .await;
+    let service = core.service();
+    rusqlite::Connection::open(service.platform.paths.dirs().state.join("ade.sqlite3"))
+        .unwrap()
+        .execute(
+            "UPDATE roles SET legacy_title = 'Development' WHERE project_id = ?1 AND key = 'development'",
+            [pair.project.to_string()],
+        )
+        .unwrap();
     let terminal = &ok(&worker)["terminal"];
     let source = last_launch(&core);
     let mut peer = verified_claude(&core, terminal, &source, false).await;

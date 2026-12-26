@@ -3,6 +3,7 @@
 // account or adds a second role under a name the team already has.
 import { describe, expect, test } from "vitest";
 import { catalogs, language, setLanguage } from "../strings";
+import { shownRoleTitle } from "./role-titles";
 import {
   emptyDraft,
   forecast,
@@ -167,7 +168,9 @@ describe("nameProblem", () => {
   });
 
   test("a saved Russian default reserves its displayed English name", () => {
-    const oldRole = { name: "Разработка", state: "idle" as const };
+    const saved = { title: "Разработка", legacy_title: "Development" };
+    const oldRole = { name: shownRoleTitle(saved), state: "idle" as const };
+    expect(shownRoleTitle({ title: saved.title })).toBe("Разработка");
     expect(nameProblem("Development", [oldRole])).toBe("taken");
     expect(availableRoleName("Development", [oldRole.name])).toBe(
       "Development 2",

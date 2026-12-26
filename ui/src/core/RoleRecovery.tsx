@@ -200,7 +200,7 @@ export function RecoveryForm(props: {
               { value: "", label: text().dutyDefault },
               ...duties().map((role) => ({
                 value: role.id,
-                label: shownRoleTitle(role.title),
+                label: shownRoleTitle(role),
               })),
             ]}
             onChange={setDuty}
@@ -226,7 +226,7 @@ export function RecoveryForm(props: {
             { value: "", label: text().pmDefault },
             ...roles().map((role) => ({
               value: role.id,
-              label: shownRoleTitle(role.title),
+              label: shownRoleTitle(role),
             })),
           ]}
           onChange={setPm}

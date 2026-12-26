@@ -158,7 +158,7 @@ function RoleRow(props: {
   const modelId = createUniqueId();
   const agent = () => props.terminal.agent!;
   const control = useRoleControl(() => agent().role_id);
-  const title = () => shownRoleTitle(props.terminal.title);
+  const title = () => props.terminal.title;
   const now = createMinuteClock(() => Boolean(props.terminal.background));
   const { bound, account } = createRoleAccount(
     props.controls,
@@ -372,7 +372,7 @@ function RosterLaunch(props: {
         </span>
         <button
           type="button"
-          aria-label={words.openTabLabel(shownRoleTitle(props.terminal.title))}
+          aria-label={words.openTabLabel(props.terminal.title)}
           onClick={() => props.onScreen(props.terminal.id)}
         >
           {words.openTab}
@@ -399,7 +399,7 @@ function WaitingRow(props: {
   const modelId = createUniqueId();
   const live = text.roster.live;
   const control = useRoleControl(() => props.role.id);
-  const title = () => shownRoleTitle(props.role.title);
+  const title = () => shownRoleTitle(props.role);
   const { launch } = props;
   const { naming } = launch;
   const [asking, setAsking] = createSignal(false);

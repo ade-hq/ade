@@ -2011,8 +2011,8 @@ fn the_notice_for_a_question_names_the_role_as_it_is_displayed() {
         let db = Connection::open(core.database()).unwrap();
         let pm = running_role(&db, &project, "planner", "pm");
         db.execute(
-            "UPDATE roles SET title = ?1 WHERE id = ?2",
-            ("ПМ", role_id(&pm)),
+            "UPDATE roles SET title = ?1, legacy_title = ?2 WHERE id = ?3",
+            ("ПМ", "PM", role_id(&pm)),
         )
         .unwrap();
         let posted = call(

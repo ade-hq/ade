@@ -480,14 +480,14 @@ impl Store {
         Ok(())
     }
 
-    /// A role that was not removed: its key, title and client.
+    /// A role that was not removed: its key, displayed title and client.
     pub(crate) fn mail_role(
         &self,
         id: &str,
     ) -> Result<Option<(String, String, AccountClient)>, StoreError> {
         read_one(
             &self.connection,
-            "SELECT key, title, client FROM roles WHERE id = ?1 AND removed_at IS NULL",
+            "SELECT key, COALESCE(legacy_title, title), client FROM roles WHERE id = ?1 AND removed_at IS NULL",
             [id],
             |row| Ok((row.get(0)?, row.get(1)?, from_text(row, "client")?)),
         )

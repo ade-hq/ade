@@ -1,5 +1,4 @@
 import { createSignal } from "solid-js";
-import { withShownRoleTitle } from "../team/role-titles";
 import { CoreClient, CoreError } from "./client";
 import { replacesInstall } from "./installs";
 import type { Args, Result } from "./wire";
@@ -170,11 +169,7 @@ export function createCoreStore(
     setMachineLoad(snapshot.machine_load);
     setProjects(snapshot.projects ?? []);
     setWorktrees(snapshot.worktrees ?? []);
-    setTerminals(
-      (snapshot.terminals ?? []).map((terminal) =>
-        terminal.agent ? withShownRoleTitle(terminal) : terminal,
-      ),
-    );
+    setTerminals(snapshot.terminals ?? []);
     setOperations(snapshot.operations ?? []);
     setAccounts(snapshot.accounts ?? []);
     // A fresh picture: the core lists its creations again after it.
@@ -241,14 +236,7 @@ export function createCoreStore(
         break;
       case "terminal.added":
       case "terminal.updated":
-        setTerminals((items) => {
-          const { terminal } = event.data;
-          return upsert(
-            items,
-            terminal.agent ? withShownRoleTitle(terminal) : terminal,
-            id,
-          );
-        });
+        setTerminals((items) => upsert(items, event.data.terminal, id));
         break;
       case "terminal.removed":
         setTerminals((items) =>
@@ -341,7 +329,7 @@ export function createCoreStore(
   function rememberRole(role: Common_AdapterRole) {
     setRoles((items) =>
       role.removed_at === null
-        ? upsert(items, withShownRoleTitle(role), id)
+        ? upsert(items, role, id)
         : items.filter((item) => item.id !== role.id),
     );
   }
@@ -358,11 +346,7 @@ export function createCoreStore(
       }),
       client.request("role.list", {}, ({ roles }) => {
         if (!currentRead()) return;
-        setRoles(
-          roles
-            .filter((role) => role.removed_at === null)
-            .map(withShownRoleTitle),
-        );
+        setRoles(roles.filter((role) => role.removed_at === null));
         setRolesReady(true);
       }),
     ]);

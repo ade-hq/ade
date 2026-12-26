@@ -3,9 +3,9 @@ use super::*;
 #[test]
 fn role_lookup_prefers_key_then_saved_title_and_names_ambiguous_matches() {
     let roles = json!({"roles": [
-        {"id":"01a254bc-f780-7003-8003-5eed00000001","key":"old-dev","title":"Разработка"},
-        {"id":"01a254bc-f780-7003-8003-5eed00000002","key":"old-worker","title":"Исполнитель"},
-        {"id":"01a254bc-f780-7003-8003-5eed00000003","key":"other-worker","title":"Воркер"},
+        {"id":"01a254bc-f780-7003-8003-5eed00000001","key":"old-dev","title":"Разработка","legacy_title":"Development"},
+        {"id":"01a254bc-f780-7003-8003-5eed00000002","key":"old-worker","title":"Исполнитель","legacy_title":"Worker"},
+        {"id":"01a254bc-f780-7003-8003-5eed00000003","key":"other-worker","title":"Воркер","legacy_title":"Worker"},
         {"id":"01a254bc-f780-7003-8003-5eed00000004","key":"reviewer","title":"Client review"},
     ]});
     for name in [
@@ -50,7 +50,8 @@ fn role_lookup_accepts_every_old_title_and_its_shared_display() {
         Some("Development")
     );
     for (old, shown) in aliases {
-        let roles = json!({"roles": [{"key": "original-key", "title": old}]});
+        let roles =
+            json!({"roles": [{"key": "original-key", "title": old, "legacy_title": shown}]});
         for name in [&old, &shown] {
             assert_eq!(
                 lookup_role(&roles, name).ok().map(|role| &role["key"]),

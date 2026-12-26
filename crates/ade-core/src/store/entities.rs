@@ -87,6 +87,21 @@ impl Store {
         Ok(role)
     }
 
+    pub(crate) fn legacy_tab_title(
+        &self,
+        terminal_id: &str,
+        title: &str,
+    ) -> Result<Option<String>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT r.legacy_title FROM roles r JOIN terminals t ON t.role_id = r.id
+             WHERE t.id = ?1 AND r.title = ?2 AND r.removed_at IS NULL
+               AND r.legacy_title IS NOT NULL",
+            params![terminal_id, title],
+            |row| Ok(row.get(0)?),
+        )
+    }
+
     pub(crate) fn role_id(&self, terminal: &str) -> Result<Option<String>, StoreError> {
         Ok(self
             .connection
@@ -652,6 +667,7 @@ fn role(row: &Row<'_>) -> Result<AdapterRole, StoreError> {
         project_id: row.get("project_id")?,
         key,
         title: row.get("title")?,
+        legacy_title: row.get("legacy_title")?,
         client: from_text(row, "client")?,
         model: row.get("model")?,
         effort: row.get("effort")?,

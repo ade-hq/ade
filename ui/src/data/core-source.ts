@@ -1,7 +1,7 @@
 // The core-backed ProjectsSource: the desktop window's projects and worktrees
 // from `project.list`/`worktree.list` state, kept live by one
 // `events.subscribe` (core-ipc.md 7.4), and the core's actions on them.
-import { withShownRoleTitle } from "../team/role-titles";
+import { shownRoleTitle } from "../team/role-titles";
 import { createSignal, untrack } from "solid-js";
 import { showLocalIcons } from "../clients/marks";
 import { nameAccounts } from "../core/comes-back";
@@ -982,8 +982,10 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       await live().request("control.session.end", { name });
     },
     role: (roleId) => store.roles().find((role) => role.id === roleId)?.control,
-    roleTitle: (roleId) =>
-      store.roles().find((role) => role.id === roleId)?.title,
+    roleTitle: (roleId) => {
+      const role = store.roles().find((role) => role.id === roleId);
+      return role && shownRoleTitle(role);
+    },
     localRoleSettings: () => client?.welcome.principal.kind === "owner",
     standingRole: (roleId) =>
       !!store.roles().find((role) => role.id === roleId)?.standing,
@@ -1341,7 +1343,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       const { roles } = await live().request("role.list", {
         project_id: projectId,
       });
-      return roles.map(withShownRoleTitle);
+      return roles;
     },
   };
 

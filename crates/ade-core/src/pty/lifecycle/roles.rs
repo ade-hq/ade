@@ -414,7 +414,7 @@ fn generated_title(set: ControlSet, started_in_role: bool, roles: &[AdapterRole]
     let mut number = 2;
     while roles
         .iter()
-        .any(|role| same_shown_title(&role.title, &title))
+        .any(|role| same_title(role.shown_title(), &title))
     {
         title = format!("{base} {number}");
         number += 1;
@@ -422,10 +422,8 @@ fn generated_title(set: ControlSet, started_in_role: bool, roles: &[AdapterRole]
     title
 }
 
-fn same_shown_title(one: &str, other: &str) -> bool {
-    crate::role_titles::shown(one)
-        .trim()
-        .eq_ignore_ascii_case(crate::role_titles::shown(other).trim())
+fn same_title(one: &str, other: &str) -> bool {
+    one.trim().eq_ignore_ascii_case(other.trim())
 }
 
 pub(crate) fn worktree_sandbox_availability(
@@ -1282,10 +1280,8 @@ impl Manager {
                 && let Some(title) = &args.role.title
                 && let Some(taken) = roles.iter().find(|role| {
                     role.removed_at.is_none()
-                        && role.title != *title
-                        && (crate::role_titles::shown(&role.title) != role.title
-                            || crate::role_titles::shown(title) != title.as_str())
-                        && same_shown_title(&role.title, title)
+                        && role.legacy_title.is_some()
+                        && same_title(role.shown_title(), title)
                 })
             {
                 return Err(error(
@@ -1293,7 +1289,7 @@ impl Manager {
                     "A role already uses this displayed title",
                     false,
                     json!({"reason": "role_title_taken", "key": taken.key,
-                        "title": crate::role_titles::shown(title)}),
+                        "title": taken.shown_title()}),
                 ));
             }
             if let Some(role) = &existing {
@@ -1369,6 +1365,7 @@ impl Manager {
                 title: args.role.title.clone().unwrap_or_else(|| {
                     generated_title(set, principal.kind == PrincipalKind::Role, &roles)
                 }),
+                legacy_title: None,
                 client,
                 model: None,
                 effort: None,

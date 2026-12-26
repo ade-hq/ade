@@ -339,7 +339,7 @@ function CoreTabRow(props: {
         href={props.href(agent().role_id)}
         projectTitle={props.projectTitle}
         roleId={agent().role_id}
-        name={shownRoleTitle(props.terminal.title)}
+        name={props.terminal.title}
         tone={rosterTone(props.terminal, recovery())}
         client={agent().client}
         model={rosterModel(agent())}
@@ -419,7 +419,7 @@ function CoreWaitingRow(props: {
       href={props.href(props.role.id)}
       projectTitle={props.projectTitle}
       roleId={props.role.id}
-      name={shownRoleTitle(props.role.title)}
+      name={shownRoleTitle(props.role)}
       tone="muted"
       client={launch.pair()?.client}
       model={launch.model()}

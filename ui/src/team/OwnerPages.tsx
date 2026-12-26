@@ -22,6 +22,7 @@ import { ownerSections, type AgentSection } from "../navigation";
 import { recoveryStatus } from "../core/RoleRecovery";
 import { roleStateLabel } from "../core/RoleTabHeader";
 import { headlineNotes, headlineRun } from "../overview/CiCard";
+import { en } from "../i18n/en";
 import { strings } from "../strings";
 import { OwnerPagesImport } from "./OwnerPagesImport";
 import {
@@ -603,10 +604,10 @@ function ProjectStatus(props: {
     return (
       <article class="owner-page-card owner-page-status-role">
         <div>
-          <h3>{shownRoleTitle(role.title)}</h3>
+          <h3>{shownRoleTitle(role)}</h3>
           <p class="owner-pages-meta">
             <Show when={role.control}>
-              {(control) => <span>{text.sets[control().set]}</span>}
+              {(control) => <span>{en.control.sets[control().set]}</span>}
             </Show>
             <span>
               <Show
@@ -712,7 +713,7 @@ function ProjectStatus(props: {
                 >
                   {(role) => (
                     <article class="owner-page-card">
-                      <h3>{shownRoleTitle(role.title)}</h3>
+                      <h3>{shownRoleTitle(role)}</h3>
                       <p class="owner-pages-meta">
                         {recoveryStatus(role.recovery)}
                       </p>

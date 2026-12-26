@@ -51,7 +51,9 @@ pub(super) fn text(command: &Command, result: &Value, tab: Option<&str>) {
                     "{}\t{}\t{state}\t{}\trights: {}\tmodel: {}",
                     field(role, "key"),
                     field(role, "id"),
-                    crate::role_titles::shown(field(role, "title")),
+                    role["legacy_title"]
+                        .as_str()
+                        .unwrap_or_else(|| field(role, "title")),
                     field(&role["control"], "set"),
                     field(role, "model"),
                 );
@@ -59,8 +61,8 @@ pub(super) fn text(command: &Command, result: &Value, tab: Option<&str>) {
         }
         Command::RoleShow(_) => {
             let mut role = result["role"].clone();
-            if let Some(title) = role["title"].as_str() {
-                role["title"] = crate::role_titles::shown(title).into();
+            if !role["legacy_title"].is_null() {
+                role["title"] = role["legacy_title"].clone();
             }
             row(
                 &role,

@@ -49,6 +49,7 @@ import { isRendered } from "../../format";
 import { hasDemoMeetings } from "../../meetings/demo";
 import type { Navigation } from "../../navigation";
 import { strings } from "../../strings";
+import { shownRoleTitle } from "../../team/role-titles";
 import { agentStateText } from "../../team/parts";
 import { projectTabRegistry } from "../../team/ProjectTabs";
 import type { TeamSource } from "../../team/team-source";
@@ -390,6 +391,7 @@ export function createPaletteContext(deps: {
           projectId: project.id,
           roleId: agent.role_id,
           title: terminal.title,
+          savedTitle: terminal.title_user ?? undefined,
           client: agent.client,
           state: roleStateLabel(
             terminal,
@@ -424,7 +426,8 @@ export function createPaletteContext(deps: {
         .map((role): RoleItem => ({
           projectId: project.id,
           roleId: role.id,
-          title: role.title,
+          title: shownRoleTitle(role),
+          savedTitle: role.title,
           client: role.client,
           state: strings.team.roster.live.waiting,
           waiting: true,

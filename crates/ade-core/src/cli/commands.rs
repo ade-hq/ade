@@ -298,14 +298,8 @@ pub(super) fn match_role<'a>(
             .into_iter()
             .flatten()
             .filter(|role| {
-                role["title"].as_str().is_some_and(|title| {
-                    let title = if displayed {
-                        crate::role_titles::shown(title)
-                    } else {
-                        title
-                    };
-                    title == name
-                })
+                let property = if displayed { "legacy_title" } else { "title" };
+                role[property].as_str() == Some(name)
             })
             .collect();
         match matches.as_slice() {

@@ -112,7 +112,7 @@ Exit 5 names its case on the first line, and with `--json` in `outcome`: `unknow
 
 ### 2.6 Commands
 
-`<role>` is a role key, id, saved title or displayed title. Resolve an exact key or id first, then an exact saved title, then a displayed title. An ambiguous title is refused with the matching keys and titles and a command that uses a key. `<tab>` is a role key or terminal id. `<worktree>` is a worktree's id or, for one inside ADE's layout, its task slug. `ade worktree list` prints both; a worktree that Git knows elsewhere has only an id. Every command takes `--json` and, outside a role tab, `--session <name>`. Keys and the `project_id` of a request come from one project:
+`<role>` is a role key, id, saved title or displayed title. Resolve an exact key or id first, then an exact saved title, then a displayed title. JSON role output gives the saved `title`, the optional English display label `legacy_title`, and the `key`. The human-readable role list names the displayed title and the key. An ambiguous title is refused with the matching keys and titles and a command that uses a key. `<tab>` is a role key or terminal id. `<worktree>` is a worktree's id or, for one inside ADE's layout, its task slug. `ade worktree list` prints both; a worktree that Git knows elsewhere has only an id. Every command takes `--json` and, outside a role tab, `--session <name>`. Keys and the `project_id` of a request come from one project:
 
 | Caller | The project |
 | --- | --- |

@@ -1,6 +1,5 @@
 // What «Ждёт вас» reads from an approval (control.md 5.3): which ones still
 // wait, in what order, and which card offers the second button of 5.4.
-import { shownRoleTitle } from "../team/role-titles";
 import { lastSegment } from "../format";
 import type { ControlAccount } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
@@ -56,7 +55,7 @@ export function minutesSince(iso: string, now: number = Date.now()): number {
 /** Who asks: the role, the named session, or the command line. */
 export function approvalWho(approval: Common_ControlApproval): string {
   const { requester } = approval;
-  if (requester.kind === "role") return shownRoleTitle(requester.title);
+  if (requester.kind === "role") return requester.title;
   return requester.session ? text.session(requester.session) : text.cli;
 }
 
@@ -109,7 +108,7 @@ export function standingRolePromotion(approval: Common_ControlApproval): {
   const [notice, task] = subject.text?.split("\n") ?? [];
   if (notice !== "Promote this role to lead.") return null;
   return {
-    role: shownRoleTitle(subject.role_title ?? subject.role_key ?? text.agent),
+    role: subject.role_title ?? subject.role_key ?? text.agent,
     task: task?.startsWith("Task: ") ? task.slice("Task: ".length) : undefined,
   };
 }
@@ -141,9 +140,7 @@ export function approvalWhat(
       Math.max(names.length - 2, 0),
     );
   }
-  const role = shownRoleTitle(
-    subject.role_title ?? subject.role_key ?? text.agent,
-  );
+  const role = subject.role_title ?? subject.role_key ?? text.agent;
   return text.what[approval.op]?.(role) ?? approval.op;
 }
 

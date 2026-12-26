@@ -21,6 +21,7 @@ import type {
 } from "../../actions/types";
 import type { ClientIconId } from "../../clients/marks";
 import { strings } from "../../strings";
+import { roleTitleSearchTerms } from "../../team/role-titles";
 
 const text = strings.actions;
 
@@ -197,6 +198,14 @@ function shownChip(
     : "";
 }
 
+function roleSearchTerms(
+  ctx: ActionContext,
+  target?: Target,
+): readonly string[] {
+  const role = target?.kind === "role" ? roleOf(ctx, target.roleId) : undefined;
+  return role ? roleTitleSearchTerms(role.title, role.savedTitle) : [];
+}
+
 function actionRow(
   ctx: ActionContext,
   entry: ActionEntry,
@@ -225,7 +234,12 @@ function actionRow(
     shortcut: entry.shortcut?.(target),
     client: entry.client?.(target, ctx) ?? null,
     score: Math.max(
-      matchScore(query, label, entry.keywords?.() ?? [], chipOf(ctx, target)),
+      matchScore(
+        query,
+        label,
+        [...(entry.keywords?.() ?? []), ...roleSearchTerms(ctx, target)],
+        chipOf(ctx, target),
+      ),
       accountAliasScore(entry.id, query),
     ),
   };
@@ -694,7 +708,9 @@ export function paletteGroups(
             ? true
             : undefined,
         // The command is chosen; the query names its target.
-        score: asked ? matchScore(query, row.chip, [], "") : 1,
+        score: asked
+          ? matchScore(query, row.chip, roleSearchTerms(ctx, row.target), "")
+          : 1,
       }))
       .filter((row) => row.score > 0);
     return rows.length

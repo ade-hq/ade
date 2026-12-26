@@ -2611,6 +2611,7 @@
         "project_id": { "$ref": "#/$defs/Uuid7" },
         "key": { "$ref": "#/$defs/Slug" },
         "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "legacy_title": { "type": "string", "description": "The English display name assigned once to a saved role during migration." },
         "client": { "$ref": "#/$defs/AccountClient" },
         "model": {
           "oneOf": [

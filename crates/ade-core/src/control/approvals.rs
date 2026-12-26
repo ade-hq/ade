@@ -104,7 +104,7 @@ impl Request {
                     ..Default::default()
                 },
                 role_key: Some(role.key.clone()),
-                role_title: Some(crate::role_titles::shown(&role.title).into()),
+                role_title: Some(role.shown_title().into()),
                 ..Default::default()
             },
             reasons: self.cli_write(),
@@ -365,7 +365,7 @@ impl Approvals {
                 ControlRequester::Role {
                     role_id: role.id,
                     key: role.key,
-                    title: crate::role_titles::shown(&role.title).into(),
+                    title: role.shown_title().into(),
                 }
             }
             ControlReceiptRequester::Session { name, .. } => ControlRequester::Cli {

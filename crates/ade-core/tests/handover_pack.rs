@@ -114,6 +114,7 @@ impl Fixture {
             ..from.clone()
         };
         let role = AdapterRole {
+            legacy_title: None,
             local: None,
             sandbox: None,
             sandbox_by: None,
