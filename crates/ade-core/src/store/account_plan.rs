@@ -304,16 +304,19 @@ fn validate(
         })
         .collect();
     let mut seen = HashSet::new();
+    let mut has_live = false;
     for entry in &mut plan.allowed {
         check_percent(entry.limit_share_percent)?;
         check_percent(entry.five_hour_share_percent)?;
-        entry.account.client = Some(validate_account(
+        let (client, live) = validate_account(
             connection,
             &mut seen,
             &retained,
             &entry.account.account_id,
             entry.account.client,
-        )?);
+        )?;
+        entry.account.client = Some(client);
+        has_live |= live;
     }
     for entry in &mut plan.overflow {
         if let Some(maximum) = &entry.maximum {
@@ -325,13 +328,18 @@ fn validate(
                 return Err(StoreError::InvalidData("invalid overflow window"));
             }
         }
-        entry.client = Some(validate_account(
+        let (client, live) = validate_account(
             connection,
             &mut seen,
             &retained,
             &entry.account_id,
             entry.client,
-        )?);
+        )?;
+        entry.client = Some(client);
+        has_live |= live;
+    }
+    if !seen.is_empty() && !has_live {
+        return Err(StoreError::AccountPlanEmpty);
     }
     Ok(())
 }
@@ -351,7 +359,7 @@ fn validate_account<'a>(
     retained: &HashSet<&str>,
     id: &'a str,
     expected_client: Option<AccountClient>,
-) -> Result<AccountClient, StoreError> {
+) -> Result<(AccountClient, bool), StoreError> {
     if !seen.insert(id) {
         return Err(StoreError::InvalidData("duplicate account in plan"));
     }
@@ -368,7 +376,7 @@ fn validate_account<'a>(
     if expected_client.is_some_and(|expected| expected != client) {
         return Err(StoreError::InvalidData("account plan client mismatch"));
     }
-    Ok(client)
+    Ok((client, !removed))
 }
 
 pub(super) fn replace_in_transaction(

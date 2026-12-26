@@ -25,6 +25,7 @@ import { MoreMenu } from "../shell/MoreMenu";
 import { strings } from "../strings";
 import {
   emptyProjectPlanText,
+  planHasNoAccounts,
   projectPlanHasNoAccounts,
 } from "./empty-project-plan";
 import { createPacer, LIMITS_MS } from "../usage/refresh";
@@ -124,8 +125,10 @@ export function AccountPlanEditor(props: {
     props.actions.list().find((row) => row.id === id);
   const accountName = (id: string) => account(id)?.label ?? text.removed;
   const plan = () => (draft() ? draft()?.plan : saved()?.plan) ?? empty;
-  const emptyPlan = () => !plan().allowed.length && !plan().overflow.length;
-  const emptyDraft = () => draft()?.plan != null && emptyPlan();
+  const emptyDraft = () => {
+    const edited = draft()?.plan;
+    return edited != null && planHasNoAccounts(edited, props.actions.list());
+  };
   const clients = () =>
     new Set(
       [...plan().allowed, ...plan().overflow]
@@ -349,8 +352,11 @@ export function AccountPlanEditor(props: {
     startEdit();
     queueMicrotask(() => {
       const choice = document.getElementById(primaryAccountChoice);
-      choice?.focus();
-      choice?.click();
+      if (!choice) return;
+      // Explicit scrolling follows the shell's measured sticky-header padding.
+      choice.scrollIntoView({ block: "nearest", inline: "nearest" });
+      choice.focus({ preventScroll: true });
+      choice.click();
     });
   }
 
