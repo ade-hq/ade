@@ -1,0 +1,101 @@
+name: probe ADE-878 B mended
+on:
+  push:
+    branches: ["DXVSI/probe-ade-878-b2"]
+permissions:
+  contents: read
+jobs:
+  cases:
+    name: The new cases, green, then each rule broken once
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: The new cases and those of the model list
+        id: ready
+        run: bun run e2e:browser --project=chromium --project=webkit --workers="$(nproc)" --reporter=list start-account.spec.ts -g "A model menu|A model list|stand whole|A refused refresh|A refresh leaves"
+      - name: "Broken once: n1"
+        if: ${{ !cancelled() }}
+        run: python3 -I probe/ade-818/probe.py n1
+      - name: "Broken once: n2"
+        if: ${{ !cancelled() }}
+        run: python3 -I probe/ade-818/probe.py n2
+      - name: "Broken once: n3"
+        if: ${{ !cancelled() }}
+        run: python3 -I probe/ade-818/probe.py n3
+      - name: "Broken once: n4"
+        if: ${{ !cancelled() }}
+        run: python3 -I probe/ade-818/probe.py n4
+  geom:
+    name: The room at 800 and 390, read from the page
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - run: |
+          cp probe/spec-geom.ts ui/e2e/start-account.spec.ts
+          bun run e2e:browser --project=chromium --project=webkit --workers="$(nproc)" --reporter=list start-account.spec.ts -g "A refused refresh is said"
+  frames:
+    name: Frames
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - run: |
+          cp probe/spec-frames.ts ui/e2e/start-account.spec.ts
+          bun run e2e:browser --project=chromium --workers="$(nproc)" --reporter=list ui/e2e/start-account.spec.ts -g "frames 878"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-878-frames-final
+          path: artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
