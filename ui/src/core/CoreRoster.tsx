@@ -154,6 +154,12 @@ function offersStart(
   return back?.kind !== "waiting" && back?.kind !== "starting";
 }
 
+/** Nobody knows whether it started, and its row says so by itself. */
+const launchUnconfirmed = (
+  terminal: Common_Terminal,
+  control: Common_ControlRole | undefined,
+) => !explainsLaunch(terminal) && unverifiedLaunch(control, terminal) !== null;
+
 function rosterLaunch(controls: ProjectTerminalActions) {
   const launch = controls.attemptedLaunch();
   return launch?.op === "agent.relaunch" && launch.roster ? launch : undefined;
@@ -238,9 +244,7 @@ function RoleRow(props: {
     return by?.kind === "role" && by.role_id === props.under;
   };
   const notStarted = () =>
-    !props.gone &&
-    !explainsLaunch(props.terminal) &&
-    unverifiedLaunch(control(), props.terminal) !== null;
+    !props.gone && launchUnconfirmed(props.terminal, control());
   const rights = () => (
     <>
       <Show when={control()}>
@@ -944,7 +948,7 @@ export function CoreRoster(props: {
   );
   const rows = press.hold(() => ({ top: tree().top, branches: branches() }));
   /** Something about an agent waits for somebody, or it is down with its work open. */
-  const needsAttention = ({ terminal, roleId }: TreeRow) => {
+  const needsAttention = ({ terminal, roleId, control: own }: TreeRow) => {
     if (!terminal) return false;
     const recovery = control()?.recovery(roleId);
     const task = props.taskOf?.(roleId);
@@ -954,6 +958,7 @@ export function CoreRoster(props: {
       Boolean(terminal.waits) ||
       terminal.agent?.state === "waiting_approval" ||
       terminal.agent?.state === "at_limit" ||
+      launchUnconfirmed(terminal, own) ||
       Boolean(task?.ended ?? task?.warning)
     );
   };

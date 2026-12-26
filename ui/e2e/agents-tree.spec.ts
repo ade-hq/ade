@@ -16,6 +16,7 @@ import {
   roles,
   teamId,
   terminals,
+  unverified,
 } from "./support/control-core";
 
 const words = ru.team.roster.live.branch;
@@ -353,5 +354,21 @@ test(
     await expect(fold(page)).toHaveAttribute("aria-expanded", "true");
     await expect(row(page, lost)).toBeFocused();
     await expect(row(page, lost)).toBeInViewport();
+  },
+);
+
+test(
+  "a folded branch says that a launch is not confirmed",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const silent = maker(5);
+    silent.role.control!.launch = unverified;
+    silent.terminal.generation = unverified.generation;
+    await open(page, [pm, lead, maker(3), silent]);
+    await line(page)
+      .getByRole("button", { name: words.attention(1) })
+      .click();
+    await expect(row(page, silent)).toBeFocused();
+    await expect(row(page, silent)).toContainText(ru.control.role.unverified);
   },
 );
