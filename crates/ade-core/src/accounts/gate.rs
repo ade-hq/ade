@@ -667,10 +667,7 @@ fn cannot_be_asked_using(
             {
                 return false;
             }
-            claude_usage::platform_refusal(row).is_some()
-                || row.limit_failure.is_some_and(|(why, _)| {
-                    why == crate::wire::usage::UsageNoneWhy::ClaudePlanUnsupported
-                })
+            claude_usage::view_refusal(row, || limits.claude_policy.shown(row)).is_some()
         }
         LimitPolicy::View => duty::cannot_be_asked(platform, limits, row),
     }

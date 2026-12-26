@@ -6,7 +6,7 @@ use std::{
     fs::File,
     io::Read,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, TryLockError},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
@@ -203,13 +203,16 @@ pub(crate) fn unaskable_cached(
     cache: &PolicyCache,
     row: &AccountRecord,
 ) -> Option<UsageNoneWhy> {
-    eligibility(row, || {
-        if host_os() == HostOs::Windows {
-            cache.policy_seen(platform, row)
-        } else {
-            policy_seen(row.canonical.as_path(), None, false)
-        }
-    })
+    if host_os() == HostOs::Windows {
+        return view_refusal(row, || {
+            cache.refresh_view(row, || {
+                let home = row.canonical.as_path();
+                platform.paths.file_id(home).as_ref().ok() != Some(&row.file_id)
+                    || probe_policy_seen(platform, home)
+            })
+        });
+    }
+    eligibility(row, || policy_seen(row.canonical.as_path(), None, false))
 }
 
 /// A fresh policy check. The usage client calls this again under the account-folder turn.
@@ -231,6 +234,16 @@ pub(super) fn eligibility_from_policy(
 ) -> Option<UsageNoneWhy> {
     platform_refusal(row).or_else(|| {
         let askable = row.account.kind == AccountKind::Subscription && managed == Some(false);
+        policy_refusal(row, askable)
+    })
+}
+
+pub(super) fn view_refusal(
+    row: &AccountRecord,
+    managed: impl FnOnce() -> Option<bool>,
+) -> Option<UsageNoneWhy> {
+    platform_refusal(row).or_else(|| {
+        let askable = row.account.kind == AccountKind::Subscription && managed() != Some(true);
         policy_refusal(row, askable)
     })
 }
@@ -281,52 +294,76 @@ fn probe_policy_seen(platform: &Platform, home: &Path) -> bool {
     managed(home, platform, base.as_ref().map(|base| &base.env))
 }
 
-/// Keep only absence. A present or unreadable policy is checked again on the next view.
+/// Reuse only absence. The display can keep its last answer while a refresh is underway.
 #[derive(Default)]
 pub(crate) struct PolicyCache {
     absent: Mutex<HashMap<CanonicalPath, (FileId, Instant)>>,
-    reading: Mutex<()>,
+    views: Mutex<HashMap<CanonicalPath, PolicyView>>,
+}
+
+#[derive(Default)]
+struct PolicyView {
+    shown: Option<(FileId, bool)>,
+    reading: bool,
+    invalidated: bool,
+}
+
+impl PolicyView {
+    fn shown(&self, row: &AccountRecord) -> Option<bool> {
+        let (id, seen) = self.shown.as_ref()?;
+        (*id == row.file_id).then_some(*seen)
+    }
 }
 
 impl PolicyCache {
-    fn policy_seen(&self, platform: &Platform, row: &AccountRecord) -> bool {
-        let home = row.canonical.as_path();
-        platform.paths.file_id(home).as_ref().ok() != Some(&row.file_id)
-            || self.read(row, || probe_policy_seen(platform, home))
-    }
-
+    #[cfg(test)]
     fn read(&self, row: &AccountRecord, has_policy: impl FnOnce() -> bool) -> bool {
-        self.refresh_view(row, has_policy).unwrap_or(true)
+        self.refresh_view(row, has_policy).expect("policy was read")
     }
 
-    /// A view with no kept answer can refresh outside the store. Another view may already be
-    /// doing that work, in which case this one has no answer yet.
+    /// Concurrent views of the same home keep the last displayed answer while one view reads.
+    /// Only an unexpired absence can skip a new read once that work has finished.
     pub(super) fn refresh_view(
         &self,
         row: &AccountRecord,
         has_policy: impl FnOnce() -> bool,
     ) -> Option<bool> {
-        if self.kept_absence(row) {
-            return Some(false);
-        }
-        let _reading = match self.reading.try_lock() {
-            Ok(reading) => reading,
-            Err(TryLockError::WouldBlock) => return None,
-            Err(TryLockError::Poisoned(_)) => panic!("Claude policy read poisoned"),
-        };
-        if self.kept_absence(row) {
-            return Some(false);
+        {
+            let mut views = self.views.lock().expect("Claude policy views poisoned");
+            if self.kept_absence(row) {
+                return Some(false);
+            }
+            let view = views.entry(row.canonical.clone()).or_default();
+            if view.reading {
+                return view.shown(row);
+            }
+            view.reading = true;
+            view.invalidated = false;
         }
         let before = Instant::now();
-        self.forget(row);
         let seen = has_policy();
-        if !seen {
-            self.absent
-                .lock()
-                .expect("Claude policy cache poisoned")
-                .insert(row.canonical.clone(), (row.file_id.clone(), before));
+        let mut views = self.views.lock().expect("Claude policy views poisoned");
+        let view = views.get_mut(&row.canonical).expect("policy view missing");
+        view.reading = false;
+        if view.invalidated {
+            return view.shown(row);
+        }
+        view.shown = Some((row.file_id.clone(), seen));
+        let mut absent = self.absent.lock().expect("Claude policy cache poisoned");
+        if seen {
+            absent.remove(&row.canonical);
+        } else {
+            absent.insert(row.canonical.clone(), (row.file_id.clone(), before));
         }
         Some(seen)
+    }
+
+    pub(super) fn shown(&self, row: &AccountRecord) -> Option<bool> {
+        self.views
+            .lock()
+            .expect("Claude policy views poisoned")
+            .get(&row.canonical)?
+            .shown(row)
     }
 
     /// Read without touching the account folder, profile, registry or policy files.
@@ -340,13 +377,12 @@ impl PolicyCache {
             .is_some_and(|(id, _)| *id == row.file_id)
     }
 
-    /// Only the fresh reader can invalidate an absence that a concurrent view might be storing.
-    /// The caller holds this guard outside the store and never holds the cache map across I/O.
-    pub(super) fn read_road(&self) -> MutexGuard<'_, ()> {
-        self.reading.lock().expect("Claude policy read poisoned")
-    }
-
-    pub(super) fn forget(&self, row: &AccountRecord) {
+    /// A fresh observation wins over any view already reading without holding up another read.
+    pub(super) fn invalidate(&self, row: &AccountRecord, shown: Option<bool>) {
+        let mut views = self.views.lock().expect("Claude policy views poisoned");
+        let view = views.entry(row.canonical.clone()).or_default();
+        view.shown = shown.map(|seen| (row.file_id.clone(), seen));
+        view.invalidated = view.reading;
         self.absent
             .lock()
             .expect("Claude policy cache poisoned")

@@ -1084,7 +1084,6 @@ impl Service {
         }
         let cache = &self.accounts.limits.claude_policy;
         let windows = host_os() == HostOs::Windows;
-        let _reading = windows.then(|| cache.read_road());
         let base = self.platform.shells.base_environment(false).ok();
         let env = base.as_ref().map(|base| &base.env);
         let machine_managed = windows && claude_usage::windows_machine_managed(&self.platform, env);
@@ -1095,7 +1094,9 @@ impl Service {
         for row in rows {
             let home = row.canonical.as_path();
             if self.check_account_home(row).is_err() {
-                cache.forget(row);
+                if windows {
+                    cache.invalidate(row, None);
+                }
                 continue;
             }
             policy
@@ -1107,8 +1108,8 @@ impl Service {
                     } else {
                         claude_usage::managed(home, &self.platform, env)
                     };
-                    if managed {
-                        cache.forget(row);
+                    if windows && managed {
+                        cache.invalidate(row, Some(true));
                     }
                     (row.file_id.clone(), managed)
                 });

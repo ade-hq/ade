@@ -8,6 +8,7 @@ use ade_platform::{
 use super::*;
 use crate::{
     clients::start,
+    supervisor::Service,
     usage::fixture::{AccountSpec, Fixture},
 };
 
@@ -68,6 +69,21 @@ fn install_shells(platform: &mut Platform, program: PathBuf) {
         program_files: Some(platform.paths.dirs().data.join("ProgramFiles")),
         registry_policy: false,
     });
+}
+
+fn probe_service(fixture: &Fixture, platform: Platform, root: &Path) -> Service {
+    let guard = platform.lifetime.acquire_instance().unwrap();
+    let root = platform.paths.canonicalize(root).unwrap();
+    let service = Service::new(
+        platform,
+        guard,
+        root,
+        crate::ipc::default_limits(),
+        crate::pty::Manager::new(2_097_152, 1000, Duration::from_secs(3)),
+    )
+    .unwrap();
+    *service.store.write().unwrap() = fixture.service.store_handle();
+    service
 }
 
 #[test]
@@ -320,9 +336,9 @@ fn windows_policy_read_clears_kept_absence_without_throttling_a_manual_start() {
     if host_os() != HostOs::Windows {
         return;
     }
-    let (mut fixture, row) = row();
+    let (fixture, row) = row();
     let root = tempfile::tempdir().unwrap();
-    let (platform, machine) = fake::platform(FakeConfig::new(root.path())).unwrap();
+    let (mut platform, machine) = fake::platform(FakeConfig::new(root.path())).unwrap();
     let program = root.path().join("claude.exe");
     fs::write(&program, b"fixture").unwrap();
     let launches = Arc::new(AtomicUsize::new(0));
@@ -341,9 +357,8 @@ fn windows_policy_read_clears_kept_absence_without_throttling_a_manual_start() {
             }
         }),
     );
-    fixture.service.platform.processes = platform.processes;
-    fixture.service.platform.pty = platform.pty;
-    install_shells(&mut fixture.service.platform, program);
+    install_shells(&mut platform, program);
+    let service = probe_service(&fixture, platform, root.path());
     let project = "policy-refresh";
     fixture.project(project, now(), false);
     {
@@ -370,7 +385,6 @@ fn windows_policy_read_clears_kept_absence_without_throttling_a_manual_start() {
             .unwrap();
     }
 
-    let service = &fixture.service;
     let cache = &service.accounts.limits.claude_policy;
     let since = Instant::now();
     let reads = AtomicUsize::new(0);
@@ -378,6 +392,7 @@ fn windows_policy_read_clears_kept_absence_without_throttling_a_manual_start() {
     let (finish, continue_read) = mpsc::channel();
     std::thread::scope(|workers| {
         let (row, reads) = (&row, &reads);
+        let service = &service;
         let first = workers.spawn(move || {
             cache.refresh_view(row, || {
                 reads.fetch_add(1, Ordering::SeqCst);
@@ -394,6 +409,10 @@ fn windows_policy_read_clears_kept_absence_without_throttling_a_manual_start() {
             }),
             None
         );
+        assert_eq!(
+            view_refusal(row, || cache.shown(row)),
+            platform_refusal(row)
+        );
         finish.send(()).unwrap();
         assert_eq!(first.join().unwrap(), Some(false));
     });
@@ -404,12 +423,30 @@ fn windows_policy_read_clears_kept_absence_without_throttling_a_manual_start() {
     fs::write(&policy, "{}").unwrap();
     service.read_account_limits(ACCOUNT).unwrap();
     assert!(!cache.kept_absence(&row));
+    assert_eq!(cache.shown(&row), Some(true));
     assert_eq!(launches.load(Ordering::SeqCst), 0);
     fixture.with(|store| {
         let row = store.account(ACCOUNT).unwrap().unwrap();
         assert_eq!(row.limit_failure, None);
         assert!(row.account.limits.is_none());
+        assert!(
+            crate::accounts::gate::asked_refusal(
+                &service.platform,
+                &service.accounts.limits,
+                store,
+                &row,
+                Some(project),
+                now(),
+                None,
+            )
+            .unwrap()
+            .is_none()
+        );
     });
+    service
+        .check_gates_on(ACCOUNT, Some(project), None, Gates::Asked)
+        .unwrap();
+    assert_eq!(launches.load(Ordering::SeqCst), 0);
 
     fs::remove_file(policy).unwrap();
     service
@@ -420,4 +457,69 @@ fn windows_policy_read_clears_kept_absence_without_throttling_a_manual_start() {
         usize::from(WINDOWS_PROBE_ENABLED)
     );
     assert!(since.elapsed() < Duration::from_secs(60));
+}
+
+#[test]
+fn windows_views_keep_the_last_answer_while_their_policy_refreshes() {
+    use std::sync::mpsc;
+
+    if host_os() != HostOs::Windows {
+        return;
+    }
+    let (fixture, account) = row();
+    let (_other_fixture, other) = row();
+    let root = tempfile::tempdir().unwrap();
+    let (mut platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+    let program = root.path().join("claude.exe");
+    install_shells(&mut platform, program);
+    let service = probe_service(&fixture, platform, root.path());
+    let cache = &service.accounts.limits.claude_policy;
+    assert_eq!(cache.refresh_view(&account, || false), Some(false));
+    cache
+        .absent
+        .lock()
+        .unwrap()
+        .get_mut(&account.canonical)
+        .unwrap()
+        .1 = Instant::now() - Duration::from_secs(65);
+
+    let (started, at_read) = mpsc::channel();
+    let (finish, continue_read) = mpsc::channel();
+    std::thread::scope(|workers| {
+        let account = &account;
+        let first = workers.spawn(move || {
+            cache.refresh_view(account, || {
+                started.send(()).unwrap();
+                continue_read.recv_timeout(WAIT).unwrap();
+                false
+            })
+        });
+        at_read.recv_timeout(WAIT).unwrap();
+        assert_eq!(cache.shown(account), Some(false));
+        assert_eq!(
+            view_refusal(account, || cache.shown(account)),
+            platform_refusal(account)
+        );
+        assert_eq!(
+            cache.refresh_view(account, || panic!("a second view read its policy")),
+            Some(false)
+        );
+        assert_eq!(cache.refresh_view(&other, || false), Some(false));
+
+        let policy = account.canonical.as_path().join("remote-settings.json");
+        fs::write(policy, "{}").unwrap();
+        service.road_policy_for_rows([account]);
+        assert_eq!(cache.shown(account), Some(true));
+        assert_eq!(
+            view_refusal(account, || cache.shown(account)),
+            platform_refusal(account).or(Some(UsageNoneWhy::ProbeNotEligible))
+        );
+        assert_eq!(
+            cache.refresh_view(account, || panic!("a second view read its policy")),
+            Some(true)
+        );
+        finish.send(()).unwrap();
+        assert_eq!(first.join().unwrap(), Some(true));
+    });
+    assert!(!cache.kept_absence(&account));
 }
