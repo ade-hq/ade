@@ -57,4 +57,5 @@ jobs:
             case="task_commands::$name"
             run_red --test ade_cli "$case" "dispatch must warn when the assigned agent will not read its task"
           done
+          run_red --test ade_cli task_commands::an_idle_dispatch_reports_the_queue_before_the_worker_can_return "idle dispatch must return a pending operation"
           exit "$result"
