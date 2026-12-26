@@ -873,7 +873,7 @@ function requests(page: Page) {
 test(
   "keeps the targeted launch card visible when its account answer grows it after a terminal update",
   { tag: "@nightly-webkit" },
-  async ({ page }) => {
+  async ({ page }, info) => {
     await page.setViewportSize({ width: 800, height: 600 });
     const pm = paymentRoles[0]!;
     const design = paymentRoles[3]!;
@@ -937,10 +937,14 @@ test(
       )
       .toBeGreaterThan(initialHeight);
     await expect(card).toBeFocused();
-    await expect(
-      card,
-      "the grown account card stays above the viewport edge",
-    ).toBeInViewport({ ratio: 1 });
+    try {
+      await expect(
+        card,
+        "the grown account card stays above the viewport edge",
+      ).toBeInViewport({ ratio: 1 });
+    } finally {
+      await shot(page, { path: info.outputPath("ade-966-800.png") });
+    }
   },
 );
 
