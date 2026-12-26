@@ -1,0 +1,23 @@
+diff --git a/crates/ade-core/src/ipc/turns.rs b/crates/ade-core/src/ipc/turns.rs
+index d6ddd91f9..258753270 100644
+--- a/crates/ade-core/src/ipc/turns.rs
++++ b/crates/ade-core/src/ipc/turns.rs
+@@ -117,7 +117,7 @@ pub(super) async fn take(
+                 Waiting::Request(call) | Waiting::Word(call) => start(&mut running, call),
+             }
+         }
+-        let next = rows.iter().filter_map(wakes_at).min();
++        let next = rows.iter().filter_map(|row| row.next).min();
+         let begins = tokio::select! {
+             biased;
+             Some(ended) = running.join_next() => {
+@@ -148,9 +148,6 @@ pub(super) async fn take(
+                 }
+             }
+             () = tokio::time::sleep_until(next.unwrap_or_else(Instant::now)), if next.is_some() => {
+-                for word in unheard(&mut rows) {
+-                    service.refuse_unheard(id, &principal, word);
+-                }
+                 step_up(&mut rows)
+             }
+             call = pending.recv() => {

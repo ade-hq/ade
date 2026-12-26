@@ -1,0 +1,22 @@
+diff --git a/crates/ade-core/src/ipc/turns.rs b/crates/ade-core/src/ipc/turns.rs
+index d6ddd91f9..e91468040 100644
+--- a/crates/ade-core/src/ipc/turns.rs
++++ b/crates/ade-core/src/ipc/turns.rs
+@@ -227,7 +227,7 @@ fn speak(rows: &mut Vec<Row>, open: &[Open], word: Call, names: Vec<String>) ->
+         refused: false,
+         first: Some(press.request),
+         behind: VecDeque::from([word]),
+-        next: (!press.ends_an_agent).then(|| press.received_at + HEAD_START),
++        next: Some(press.received_at + HEAD_START),
+     });
+     None
+ }
+@@ -314,7 +314,7 @@ fn step_up(rows: &mut Vec<Row>) -> Option<Call> {
+     };
+     row.first = Some(call.id);
+     // The last switch counts, so the ones behind a switch wait for its end.
+-    let whole = call.turn() == Turn::Switch || call.ends_an_agent();
++    let whole = call.turn() == Turn::Switch;
+     row.next = (!whole).then(|| now + HEAD_START);
+     Some(if row.refused {
+         call.behind_a_held_press()
