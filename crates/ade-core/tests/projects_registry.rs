@@ -176,8 +176,8 @@ impl Fixture {
         );
         self.tool(
             self.root.as_path(),
-            "/usr/bin/ln",
-            ["-s", "--", target.to_str().unwrap(), link.to_str().unwrap()],
+            "ln",
+            ["-s", target.to_str().unwrap(), link.to_str().unwrap()],
         );
     }
 
@@ -186,8 +186,8 @@ impl Fixture {
         assert!(file.canonicalize().unwrap().starts_with(&scratch));
         self.tool(
             self.root.as_path(),
-            "/usr/bin/chmod",
-            ["700", "--", file.to_str().unwrap()],
+            "chmod",
+            ["700", file.to_str().unwrap()],
         );
     }
 
@@ -433,11 +433,11 @@ fn replacing_a_checkout_before_admission_leaves_no_project_or_receipt() {
     f.init(&main);
     let original_id = f.platform.paths.file_id(&main).unwrap();
     let original_common_id = f.platform.paths.file_id(&main.join(".git")).unwrap();
-    let replacement = f.scratch.path().join("replacement");
-    f.init(&replacement);
-    let moved = f.scratch.path().join("original-checkout");
-    let wrapper = f.scratch.path().join("git-rename-fixture");
     let scratch = f.scratch.path().canonicalize().unwrap();
+    let replacement = scratch.join("replacement");
+    f.init(&replacement);
+    let moved = scratch.join("original-checkout");
+    let wrapper = scratch.join("git-rename-fixture");
     assert!(main.canonicalize().unwrap().starts_with(&scratch));
     assert!(replacement.canonicalize().unwrap().starts_with(&scratch));
     assert!(moved.starts_with(&scratch));
@@ -450,8 +450,8 @@ fn replacing_a_checkout_before_admission_leaves_no_project_or_receipt() {
 case " $*" in
     *" symbolic-ref --quiet HEAD")
         /usr/bin/git "$@" || exit $?
-        /usr/bin/mv -- "$PROJECTS_TEST_CHECKOUT" "$PROJECTS_TEST_MOVED" || exit $?
-        exec /usr/bin/mv -- "$PROJECTS_TEST_REPLACEMENT" "$PROJECTS_TEST_CHECKOUT"
+        mv "$PROJECTS_TEST_CHECKOUT" "$PROJECTS_TEST_MOVED" || exit $?
+        exec mv "$PROJECTS_TEST_REPLACEMENT" "$PROJECTS_TEST_CHECKOUT"
         ;;
 esac
 exec /usr/bin/git "$@"
@@ -784,7 +784,7 @@ fn a_restored_copy_or_another_disk_keeps_the_project_and_its_later_move() {
             fs::rename(&main, &backup).unwrap();
             f.tool(
                 f.scratch.path(),
-                "/usr/bin/cp",
+                "cp",
                 [OsStr::new("-a"), backup.as_os_str(), main.as_os_str()],
             );
         }
@@ -827,7 +827,7 @@ fn a_project_with_only_its_git_directory_restored_keeps_its_record_when_it_moves
     fs::rename(&git_dir, &backup).unwrap();
     f.tool(
         f.scratch.path(),
-        "/usr/bin/cp",
+        "cp",
         [OsStr::new("-a"), backup.as_os_str(), git_dir.as_os_str()],
     );
     let common_id = f.platform.paths.file_id(&git_dir).unwrap();

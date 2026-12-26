@@ -611,6 +611,20 @@ const KEY_NAMES: [&str; 18] = [
     "Credentials.d/deep/readme.txt",
 ];
 
+fn key_names() -> [&'static str; KEY_NAMES.len()] {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("server.pem"), "").unwrap();
+    let mut names = KEY_NAMES;
+    if dir.path().join("SERVER.PEM").try_exists().unwrap() {
+        let uppercase = names
+            .iter_mut()
+            .find(|name| **name == "SERVER.PEM")
+            .unwrap();
+        *uppercase = "OTHER-SERVER.PEM";
+    }
+    names
+}
+
 /// Files under the core's folders that hold the secret text: the log, the store, the runtime folder.
 fn leaks(core: &Core) -> Vec<PathBuf> {
     let mut found = entries(&core.base);
@@ -625,11 +639,12 @@ fn leaks(core: &Core) -> Vec<PathBuf> {
 
 #[test]
 fn the_content_of_a_file_with_a_key_name_stays_in_the_core() {
+    let key_names = key_names();
     let mut known: Vec<_> = ["changed", "gone", "away"]
         .iter()
-        .flat_map(|kind| KEY_NAMES.iter().map(move |name| format!("{kind}/{name}")))
+        .flat_map(|kind| key_names.iter().map(move |name| format!("{kind}/{name}")))
         .collect();
-    known.extend((0..KEY_NAMES.len()).map(|at| format!("come/plain-{at}.txt")));
+    known.extend((0..key_names.len()).map(|at| format!("come/plain-{at}.txt")));
     let texts: Vec<_> = known
         .iter()
         .map(|path| format!("{SECRET} {path}\n"))
@@ -643,7 +658,7 @@ fn the_content_of_a_file_with_a_key_name_stays_in_the_core() {
     let Some(mut core) = Core::start(&files) else {
         return;
     };
-    for (at, name) in KEY_NAMES.iter().enumerate() {
+    for (at, name) in key_names.iter().enumerate() {
         core.write(&format!("changed/{name}"), format!("{SECRET} now\n"));
         fs::remove_file(core.repo.join("gone").join(name)).unwrap();
         // Out of a key's name and into one.
@@ -669,7 +684,7 @@ fn the_content_of_a_file_with_a_key_name_stays_in_the_core() {
         let at = rows.iter().position(|row| row == example);
         rows.remove(at.unwrap_or_else(|| panic!("{example} in {rows:?}")));
     }
-    let mut expected: Vec<_> = KEY_NAMES
+    let mut expected: Vec<_> = key_names
         .iter()
         .enumerate()
         .flat_map(|(at, name)| {
@@ -1158,11 +1173,12 @@ fn the_last_commit_is_shown_as_git_has_it() {
 
 #[test]
 fn the_content_of_a_committed_file_with_a_key_name_stays_in_the_core() {
+    let key_names = key_names();
     let mut known: Vec<_> = ["away", "changed", "gone"]
         .iter()
-        .flat_map(|kind| KEY_NAMES.iter().map(move |name| format!("{kind}/{name}")))
+        .flat_map(|kind| key_names.iter().map(move |name| format!("{kind}/{name}")))
         .collect();
-    known.extend((0..KEY_NAMES.len()).map(|at| format!("come/plain-{at}.txt")));
+    known.extend((0..key_names.len()).map(|at| format!("come/plain-{at}.txt")));
     let texts: Vec<_> = known
         .iter()
         .map(|path| format!("{SECRET} {path}\n"))
@@ -1177,7 +1193,7 @@ fn the_content_of_a_committed_file_with_a_key_name_stays_in_the_core() {
     };
     // Unlike the files that go, so Git does not take a new one for a renamed one.
     let new = format!("{SECRET}\n{}", "a line of a new file\n".repeat(20));
-    for (at, name) in KEY_NAMES.iter().enumerate() {
+    for (at, name) in key_names.iter().enumerate() {
         core.write(&format!("changed/{name}"), format!("{SECRET} now\n"));
         fs::remove_file(core.repo.join("gone").join(name)).unwrap();
         // Out of a key's name and into one.
@@ -1197,7 +1213,7 @@ fn the_content_of_a_committed_file_with_a_key_name_stays_in_the_core() {
     let commits = core.commits();
     assert!(!commits.to_string().contains(SECRET), "{commits}");
     let mut rows = shown(&commits);
-    let mut expected: Vec<_> = KEY_NAMES
+    let mut expected: Vec<_> = key_names
         .iter()
         .enumerate()
         .flat_map(|(at, name)| {

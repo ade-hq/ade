@@ -486,7 +486,7 @@ exec /usr/bin/git "$@"
     )
     .unwrap();
     assert!(
-        Command::new("/usr/bin/chmod")
+        Command::new("chmod")
             .args([OsStr::new("700"), git.as_os_str()])
             .status()
             .unwrap()

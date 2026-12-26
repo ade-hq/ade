@@ -1351,7 +1351,7 @@ exec /usr/bin/git "$@"
         )
         .unwrap();
         assert!(
-            Command::new("/usr/bin/chmod")
+            Command::new("chmod")
                 .arg("700")
                 .arg(&hold.launcher)
                 .status()
@@ -1577,10 +1577,27 @@ fn native_restart_rechecks_the_recorded_tree_and_leaves_unrelated_processes_runn
 
     let (mut core, _scratch) = fixture.start("/usr/bin/git".into());
     let mut socket = ready(&core);
-    assert!(
-        survivor.wait(Duration::from_secs(2)).unwrap().is_some(),
-        "startup must find and kill the exact recorded process"
+    // platform.md 1.5.2 (decision 31): macOS cannot fence PID reuse across check and kill.
+    let can_kill = ade_platform::can_kill_recovery_survivors();
+    assert_eq!(
+        can_kill,
+        matches!(
+            ade_platform::host_os(),
+            ade_platform::HostOs::Linux | ade_platform::HostOs::Windows
+        ),
+        "crash recovery must fence survivor kills on this platform"
     );
+    if can_kill {
+        assert!(
+            survivor.wait(Duration::from_secs(2)).unwrap().is_some(),
+            "startup must find and kill the exact recorded process"
+        );
+    } else {
+        assert!(
+            survivor.try_wait().unwrap().is_none(),
+            "recovery must leave the exact recorded process alive without a fenced kill"
+        );
+    }
     assert!(
         unrelated.try_wait().unwrap().is_none(),
         "an unrelated process must survive recheck"
@@ -1589,7 +1606,7 @@ fn native_restart_rechecks_the_recorded_tree_and_leaves_unrelated_processes_runn
     assert_eq!(listed["id"], id);
     assert_eq!(listed["state"], "lost");
     assert_eq!(listed["exit"]["reason"], "core_crash");
-    if unit_kind == UnitKind::Session {
+    if unit_kind == UnitKind::Session || !can_kill {
         assert_eq!(listed["survivors"], "possible");
     }
     assert_eq!(core.stop(&mut *socket)["code"], "shutting_down");
@@ -1598,5 +1615,9 @@ fn native_restart_rechecks_the_recorded_tree_and_leaves_unrelated_processes_runn
     let recovered = db.generation(&id, 1).unwrap().unwrap();
     assert_eq!(recovered.end_reason, Some(EndReason::CoreCrash));
     assert_eq!(recovered.tree.unwrap().root, tree.root);
+    if !can_kill {
+        survivor.signal(Signal::Kill).unwrap();
+        assert!(survivor.wait(Duration::from_secs(2)).unwrap().is_some());
+    }
     unrelated.signal(Signal::Kill).unwrap();
 }
