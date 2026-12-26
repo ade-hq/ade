@@ -1,0 +1,104 @@
+name: probe ADE-935 mends on group 76
+on:
+  push:
+    branches: ["DXVSI/probe-ade-935-mends"]
+permissions:
+  contents: read
+jobs:
+  pages:
+    name: ${{ matrix.name }}
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "Whole Vitest and own files, Chromium", unit: "1", project: chromium, files: "worktree-cleanup.spec.ts task-folders.spec.ts created-worktree.spec.ts known-at-once.spec.ts agents-tree.spec.ts deaf-mark.spec.ts limit-reset.spec.ts launch-notice.spec.ts phone-layout.spec.ts background-command.spec.ts local-role-tab.spec.ts" }
+          - { name: "Own files, WebKit", unit: "", project: webkit, files: "worktree-cleanup.spec.ts task-folders.spec.ts created-worktree.spec.ts known-at-once.spec.ts agents-tree.spec.ts deaf-mark.spec.ts limit-reset.spec.ts launch-notice.spec.ts phone-layout.spec.ts background-command.spec.ts local-role-tab.spec.ts" }
+          - { name: "Roster and launch, Chromium", unit: "", project: chromium, files: "global-roster.spec.ts start-account.spec.ts roster-start.spec.ts roster-states.spec.ts stop-reasons.spec.ts team-role.spec.ts chosen-account.spec.ts refusal-in-view.spec.ts account-plan-retry.spec.ts account-plan.spec.ts approvals.spec.ts account-hooks.spec.ts add-role.spec.ts palette.spec.ts strictness.spec.ts" }
+          - { name: "Roster and launch, WebKit", unit: "", project: webkit, files: "global-roster.spec.ts start-account.spec.ts roster-start.spec.ts roster-states.spec.ts stop-reasons.spec.ts team-role.spec.ts chosen-account.spec.ts refusal-in-view.spec.ts account-plan-retry.spec.ts account-plan.spec.ts approvals.spec.ts account-hooks.spec.ts add-role.spec.ts palette.spec.ts strictness.spec.ts" }
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build && bash scripts/browser-e2e.sh --pull-image
+      - if: ${{ !cancelled() && matrix.unit == '1' }}
+        run: bun run test:ui
+      - if: ${{ !cancelled() }}
+        run: bun run e2e:browser --reporter=list --workers=4 --project=${{ matrix.project }} ${{ matrix.files }}
+  desktop:
+    name: Desktop real core (${{ matrix.suite }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [scenarios, display]
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - *checkout
+      - *node
+      - run: bash scripts/ci/hosted-setup.sh bun build display keyring locales user-bus
+      - run: bun install --frozen-lockfile
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: bun run build
+      - if: matrix.suite == 'scenarios'
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Run the desktop on the real core
+        timeout-minutes: 20
+        run: bun run e2e:core ${{ matrix.suite }}
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-${{ matrix.suite }}
+          path: artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
+  reds:
+    name: Each case without its part (${{ matrix.kind }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [unit, chromium, webkit]
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - *checkout
+      - *node
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - if: matrix.kind != 'unit'
+        run: bash scripts/browser-e2e.sh --pull-image
+      - run: python3 reds.py ${{ matrix.kind }}
