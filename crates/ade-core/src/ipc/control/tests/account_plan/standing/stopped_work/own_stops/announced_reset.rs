@@ -1360,6 +1360,50 @@ async fn a_new_core_starts_no_key_signed_in_outside_adehq() {
     }
 }
 
+/// Event: the three tries on the second account have failed, and something wakes the recovery before
+/// the announced reset of the first one. The second account has room, and its stored sign-in still
+/// names the plan, but its client says that a key pays, or gives no answer. That try rests on no
+/// time, and it starts nothing either. By the plan that the client names it is made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_try_woken_before_the_announced_reset_starts_no_key_that_only_the_client_knows() {
+    let mut all = Vec::new();
+    let mut expected = Vec::new();
+    for &way in unasked_ways() {
+        for method in ["api_key", "silent", "claude.ai"] {
+            let (core, pair, _worker, reset, _) = tries_spent_on_the_second_account().await;
+            never_asked_by(&core, &pair.second, way);
+            works_after_the_failed_tries(&core).await;
+            client_says(&pair.second, method);
+            under_lock(&core, || looks_again(&core));
+            let mut started = wait("the question of this try, or its start", || {
+                if let Ok(launch) = core.launches.try_recv() {
+                    return Some(Some(launch));
+                }
+                (questions(&pair.second) > 0).then_some(None)
+            })
+            .await;
+            if started.is_none() {
+                two_looks(&core).await;
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                started = core.launches.try_recv().ok();
+            }
+            assert!(now() < reset, "the reset has not come");
+            let asked = questions(&pair.second);
+            let home = (started.as_ref())
+                .and_then(|launch| launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR")));
+            eprintln!(
+                "ran: a try woken early, {way:?}, {method}: a start on {home:?}, asked {asked}"
+            );
+            all.push((format!("{way:?} {method}"), usize::from(started.is_some())));
+            expected.push((
+                format!("{way:?} {method}"),
+                usize::from(method == "claude.ai"),
+            ));
+        }
+    }
+    assert_eq!(all, expected);
+}
+
 /// The same setting with the plan's own sign-in: it is asked once and started.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_new_core_starts_the_plan_that_the_client_names_now() {
@@ -1667,7 +1711,8 @@ fn the_last_try_told_its_session(core: &Core, terminal: &Value) {
 
 /// Event: a key pays for the account that was left, and a Codex account is in the plan beside the two:
 /// the choice takes it for the try that was kept. The choice has asked Codex itself, and the question
-/// of Claude Code is not put to it.
+/// of Claude Code is not put to it. The case is about that choice and proves nothing about a key: it
+/// stays green with the question off.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_kept_try_goes_to_a_codex_account_while_a_key_pays_for_the_left_one() {
     let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
@@ -1754,6 +1799,65 @@ async fn an_aged_answer_starts_nothing_on_the_way_back() {
         let (core, pair, worker, reset) = ready_for_the_way_back(way).await;
         asked_again_before_the_start(&core, &pair, &worker, reset).await;
     }
+}
+
+/// Event: the launch on the account that was left is refused as it is admitted, since a reading, the
+/// plan or the account has changed after the choice. No try was made, so the recovery waits and the
+/// next look chooses anew.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_admission_on_the_way_back_is_no_end_of_the_recovery() {
+    let (mut all, mut expected) = (Vec::new(), Vec::new());
+    for &way in unasked_ways() {
+        for why in ["reading", "plan_changed", "account"] {
+            eprintln!("ran: body of a refused admission, way back, {way:?}, {why}");
+            let (core, pair, _worker, reset) = ready_for_the_way_back(way).await;
+            client_says(&pair.first, "claude.ai");
+            let tried = waiting(&core).0;
+            let refused = &crate::supervisor::duty::REFUSED;
+            refused.lock().unwrap().push((pair.first.id.clone(), why));
+            let looked = reset_comes(&core, reset);
+            // The look has written what came of it: a later time to look, or the end.
+            let judged = format!(
+                "recovery_episodes WHERE (state = 'waiting' AND due_at > {looked})
+                 OR closed_at IS NOT NULL"
+            );
+            wait("the judgement of a refused admission", || {
+                let taken = !refused
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|one| one.0 == pair.first.id);
+                (taken && counted_rows(&core, &judged) > 0).then_some(())
+            })
+            .await;
+            tells(&core, why);
+            let at_once = core.launches.try_recv().is_ok();
+            let came = match waiting_now(&core) {
+                Some((attempts, ..)) => {
+                    under_lock(&core, || looks_again(&core));
+                    let home = last_launch(&core)
+                        .env
+                        .get(OsStr::new("CLAUDE_CONFIG_DIR"))
+                        .cloned();
+                    let first = home.as_deref() == Some(pair.first.home.as_os_str());
+                    let added = attempts - tried;
+                    format!("waits, tries added {added}, then a start on the first: {first}")
+                }
+                None => {
+                    let last = "SELECT reason FROM recovery_history
+                                WHERE kind = 'failed' ORDER BY seq DESC LIMIT 1";
+                    let word: Option<String> =
+                        core.db().query_row(last, [], |row| row.get(0)).unwrap();
+                    format!("ended: {word:?}")
+                }
+            };
+            all.push(format!("{way:?} {why}: at once {at_once}, {came}"));
+            expected.push(format!(
+                "{way:?} {why}: at once false, waits, tries added 0, then a start on the first: true"
+            ));
+        }
+    }
+    assert_eq!(all, expected, "{all:#?}");
 }
 
 /// The way back of the plan's own sign-in, to be run many times.

@@ -483,6 +483,10 @@ impl Admission {
         if now() >= episode.deadline_at {
             return Err(refused("deadline"));
         }
+        #[cfg(test)]
+        if let Some(why) = duty::refusal(&self.account_id) {
+            return Err(refused(why));
+        }
         // A launch can wait long behind its locks. An answer about the sign-in holds for the try
         // only as long as it proves one.
         if let Some(asked) = self.asked {
