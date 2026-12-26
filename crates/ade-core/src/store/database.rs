@@ -1209,6 +1209,7 @@ mod tests {
         let mut v31_rows = v29_rows.clone();
         v31_rows[1].push(Value::Null);
         v31_rows[1].push(Value::Null);
+        v31_rows[1].push(Value::Null);
         v31_rows[0].push(Value::Null);
         v31_rows[0].push(Value::Null);
 
@@ -1291,6 +1292,7 @@ mod tests {
         let mut v29_rows = v28_rows.clone();
         v29_rows[1].extend([Value::Text("off".into()), Value::Null]);
         let mut v31_rows = v29_rows.clone();
+        v31_rows[1].push(Value::Null);
         v31_rows[1].push(Value::Null);
         v31_rows[1].push(Value::Null);
         v31_rows[0].push(Value::Null);
@@ -2544,6 +2546,7 @@ mod tests {
                         Value::Null,
                         Value::Null,
                         Value::Null,
+                        Value::Null,
                     ]);
                 }
             }
@@ -2596,6 +2599,15 @@ mod tests {
             Verdict::Valid
         ));
         assert_eq!(tables.map(|table| rows(&store.connection, table)), expected);
+        let roles_sql: String = store
+            .connection
+            .query_row(
+                "SELECT sql FROM sqlite_schema WHERE name = 'roles'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(roles_sql.contains(", legacy_title TEXT"), "{roles_sql}");
         assert_eq!(
             schema_before,
             objects(&store.connection)
@@ -3490,6 +3502,7 @@ mod tests {
         let store = Store::open(paths, &guard).unwrap();
         assert_eq!(store.status().unwrap().schema_version, Some(39));
         let mut new = old.clone();
+        new[1].push(Value::Null);
         new[1].push(Value::Null);
         new[1].push(Value::Null);
         new[0].push(Value::Null);
