@@ -239,6 +239,60 @@ fn without_the_introduced_client_nobody_says_who_is_signed_in() {
     }
 }
 
+/// Event: the same with the client that the other cases share, which counts these clients apart from
+/// the questions and the statuses. Every check takes one of them and one status.
+#[test]
+fn one_check_introduces_one_client_and_asks_for_one_status() {
+    let mut fx = Fixture::start("", true);
+    let statuses = Arc::new(AtomicUsize::new(0));
+    let counted = statuses.clone();
+    let left = Arc::new(AtomicUsize::new(0));
+    let leaves = left.clone();
+    fx.machine.register_program(
+        fx._root.path().join("bin/claude"),
+        Arc::new(move |ctx, args| {
+            let words: Vec<_> = args.iter().map(String::as_str).collect();
+            match words.as_slice() {
+                ["--version"] => ctx.write_out(b"2.1.358 (Claude Code)\n").unwrap(),
+                ["mcp", "serve"] => {
+                    claude_answers::answer(&ctx);
+                    leaves.fetch_add(1, Ordering::SeqCst);
+                }
+                _ => {
+                    assert_eq!(words, ["auth", "status"]);
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    let config = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+                    let config = Path::new(config.unwrap());
+                    let status = json!({"configDirectory": config, "authMethod": "claude.ai"});
+                    ctx.write_out(status.to_string().as_bytes()).unwrap();
+                }
+            }
+        }),
+    );
+    let home = fx.dir("counted");
+    fs::write(home.join("remote-settings.json"), "{}").unwrap();
+    let id = account_id(&fx.register("claude_code", &home)).to_owned();
+    let registered = (
+        claude_answers::introduced_in(&home),
+        statuses.load(Ordering::SeqCst),
+    );
+    assert_eq!(registered, (1, 1), "at the registration");
+
+    // The client of the registration leaves by itself.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while left.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline, "waiting for the first client");
+        thread::sleep(LOOK);
+    }
+    thread::sleep(LEARNS);
+    assert_eq!(check(&mut fx, &id)["state"], "signed_in");
+    let checked = (
+        claude_answers::introduced_in(&home),
+        statuses.load(Ordering::SeqCst),
+    );
+    assert_eq!(checked, (2, 2), "at the check");
+}
+
 /// Event: settings of an organisation or of the person name a key. The answer is known, and the client
 /// would run the command that prints it, so none is started.
 #[test]
