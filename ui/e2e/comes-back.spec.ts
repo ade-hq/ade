@@ -512,6 +512,17 @@ for (const size of [
             });
             await expectColumns(page);
             expect.soft(await timeOnScreen(state), name).toBe(true);
+            // On a phone the long sentence has the whole row of the header.
+            if (size.width === 390 && named) {
+              const head = panel.locator(".role-tab-header");
+              const [line, row] = [
+                (await state.boundingBox())!,
+                (await head.boundingBox())!,
+              ];
+              expect(
+                Math.abs(line.x + line.width - row.x - row.width),
+              ).toBeLessThan(1.5);
+            }
             if (!folded) {
               expect(await cutWords(state)).toEqual([]);
               await page.close();
@@ -543,3 +554,45 @@ for (const size of [
           }
       },
     );
+
+// ADE-871: with no time to name, the row says that adehq starts the agent, as its task does.
+for (const language of ["ru", "en"] as const)
+  test(
+    `a wait for a limit that names no time, ${language}-390`,
+    {
+      annotation: [
+        { type: "why-widths", description: "the narrowest phone" },
+        {
+          type: "why-languages",
+          description: "the sentence is another one in each",
+        },
+      ],
+    },
+    async ({ page }, info) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.addInitScript(
+        (value) => localStorage.setItem("ade.ui.language.v1", value),
+        language,
+      );
+      await openCore(
+        page,
+        recovery({
+          waiting: "limit",
+          next_check_at: new Date(Date.now() + 60_000).toISOString(),
+        }),
+        `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+      );
+      const state = page
+        .locator(".project-panel-terminals .role-tab-header .role-tab-state")
+        .filter({ visible: true });
+      await expect(state).toHaveText(
+        catalogs[language].control.recovery.comesBack.later,
+      );
+      await shot(page, {
+        path: info.outputPath(`ade-871-row-no-date-${language}-390.png`),
+        animations: "disabled",
+      });
+      await expectColumns(page);
+      expect(await cutWords(state)).toEqual([]);
+    },
+  );

@@ -36,6 +36,7 @@ import {
   stopTone,
   stopWords,
   stoppedOf,
+  stopLine,
   type Stopped,
 } from "./stop";
 import {
@@ -360,6 +361,11 @@ function StopNote(props: {
 }) {
   const why = () => props.stopped.why;
   const now = createStopClock(why);
+  /**
+   * The row's sentence with another account's reset names a time of its own, so
+   * the line says what the second one is.
+   */
+  const timed = () => !!why()?.until_account_id;
   /** The role that gave out the work; the person needs no name. */
   const decides = () => {
     const from = [...props.task.handoffs]
@@ -375,9 +381,11 @@ function StopNote(props: {
     <>
       <p class="task-ended" role="status">
         <Badge tone={stopTone(why())} wraps>
-          {stopWords(why(), now(), props.task.step === "review")}
+          {timed()
+            ? stopLine(props.stopped, now())
+            : stopWords(why(), now(), props.task.step === "review")}
         </Badge>
-        <Show when={!silent(why())}>
+        <Show when={!silent(why()) && !timed()}>
           <span class="muted">{props.stopped.at}</span>
         </Show>
       </p>

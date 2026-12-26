@@ -693,6 +693,31 @@
     }
   }
 
+  /* ADE-871: the sentence of a wait takes the row's whole width, above the
+     actions and the new terminal's buttons. Where the header's details are in
+     its menu, the row's own line stays. */
+  .terminal-head
+    .role-tab-header:has(
+      > .role-tab-row > .role-tab-who .role-tab-state[data-comes-back="waiting"]
+    ) {
+    > .role-tab-row {
+      display: contents;
+    }
+
+    > .role-tab-row > .role-tab-who {
+      grid-area: 1 / 1 / 2 / -1;
+    }
+
+    > .role-tab-row > .role-tab-actions {
+      grid-area: 2 / 1;
+      justify-self: end;
+    }
+
+    > .terminals-bar {
+      grid-area: 2 / 2;
+    }
+  }
+
   .terminal-tabs {
     flex-basis: 100%;
   }
@@ -1179,8 +1204,10 @@
   --chip: var(--warn);
 }
 
-/* ADE-750: adehq starts a stopped agent again, or has given up. */
+/* ADE-750: adehq starts a stopped agent again, or has given up. On one line it
+   stays a pill; on more, its corners are those of the task's label. */
 .role-tab-state[data-comes-back] {
+  border-radius: 0.8125rem;
   white-space: normal;
 }
 

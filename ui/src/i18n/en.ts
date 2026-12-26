@@ -3082,6 +3082,7 @@ export const en = {
       needsAnswer: "waits for your answer",
       needsApproval: "waits for your permission",
       limit: "limit used up",
+      limitStartsAgain: `limit used up, ${appName} will start the agent again`,
       limitUntil: (time: string) => `limit used up until ${time}`,
       limitDue: (time: string) =>
         `the limit was due to reset (${time}), the agent did not go on`,
@@ -7913,10 +7914,12 @@ export const en = {
         next: (at: string) =>
           `adehq will start the agent again, next try: ${moment(at)}`,
         /** When an account that the agent may go on with comes free, and which one. */
-        back: (iso: string, account?: string) =>
-          account
-            ? `adehq will start the agent again ${at(iso)} on the account “${account}”`
-            : `adehq will start the agent again ${at(iso)}`,
+        back: (iso: string, account?: string) => {
+          const when = isToday(iso) ? at(iso) : `on ${at(iso)}`;
+          return account
+            ? `adehq will start the agent again ${when} on the account “${account}”`
+            : `adehq will start the agent again ${when}`;
+        },
         /** The time of the next try has come, or a reset ends the wait and none is known. */
         later: "adehq will start the agent again",
         /** The same beside the agent's mark in the list of projects. */

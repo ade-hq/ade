@@ -1588,16 +1588,20 @@ for (const [width, height] of [
   );
 
 // ADE-871: where another account of the plan takes the agent first, the task says so in the words
-// of its row, and once that account names no time, as any limit without one.
+// of its row, with what the second time is, and where the row names no time, that adehq starts the
+// agent again as long as the row says so.
 const spare = {
   ...accounts[accounts.length - 1]!,
   label: "Claude, резервный для ночных смен и выходных дней",
 };
 const another: Record<Language, RegExp> = {
-  ru: /^adehq запустит агента снова .*\d{2}:\d{2} на аккаунте «Claude, резервный для ночных смен и выходных дней»$/,
-  en: /^adehq will start the agent again .*\d{2}:\d{2} on the account “Claude, резервный для ночных смен и выходных дней”$/,
+  ru: /^adehq запустит агента снова .*\d{2}:\d{2} на аккаунте «Claude, резервный для ночных смен и выходных дней», стоит с .*\d{2}:\d{2}$/,
+  en: /^adehq will start the agent again .*\d{2}:\d{2} on the account “Claude, резервный для ночных смен и выходных дней”, stopped since .*\d{2}:\d{2}$/,
 };
-const plainLimit: Text = { ru: "лимит исчерпан", en: "limit used up" };
+const startsAgain: Text = {
+  ru: "лимит исчерпан, adehq запустит агента снова",
+  en: "limit used up, adehq will start the agent again",
+};
 
 for (const size of [
   { width: 390, height: 844 },
@@ -1633,7 +1637,7 @@ for (const size of [
           );
           const reset = dated
             ? { until: ahead(150), until_account_id: spare.id }
-            : {};
+            : { starts_again: true };
           const { setup, listed } = world(language, [
             {
               reason: "at_limit",
@@ -1643,7 +1647,7 @@ for (const size of [
                 ...reset,
               },
               state: "ended",
-              words: plainLimit,
+              words: startsAgain,
             },
           ]);
           await addControlCore(page, {
@@ -1665,7 +1669,18 @@ for (const size of [
           });
           const line = path.locator(".task-ended .team-badge");
           if (dated) await expect(line).toHaveText(another[language]);
-          else await expect(line).toHaveText(plainLimit[language]);
+          else await expect(line).toHaveText(startsAgain[language]);
+          // The sentence with a time holds the time of the stop too, and says which it is.
+          await expect(path.locator(".task-ended .muted")).toHaveCount(
+            dated ? 0 : 1,
+          );
+          // The product's name stays small where a line of the history begins with it.
+          if (dated)
+            await expect(
+              page
+                .locator(".board-events .stop-words")
+                .filter({ hasText: spare.label }),
+            ).toHaveText(/^adehq /);
           await line.scrollIntoViewIfNeeded();
           await frame(
             page,

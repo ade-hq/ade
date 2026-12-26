@@ -8,7 +8,8 @@ import type {
   Common_Terminal,
 } from "../ipc/wire.generated";
 import { catalogs, strings } from "../strings";
-import { type HolderStop, stopWords } from "../team/stop";
+import { sentence } from "../format";
+import { type HolderStop, stopTone, stopWords } from "../team/stop";
 import {
   comesBack,
   comesBackLabel,
@@ -428,5 +429,17 @@ describe("the task of an agent that waits", () => {
     const plainLimit = strings.team.stop.limit;
     expect(said({ until: at(-1), until_account_id: "other" })).toBe(plainLimit);
     expect(said({ until: undefined })).toBe(plainLimit);
+  });
+
+  test("a limit without a time says that adehq starts the agent only where the row does", () => {
+    const starts = { until: undefined, starts_again: true };
+    expect(said(starts)).toBe(strings.team.stop.limitStartsAgain);
+    expect(stopTone(stop({ ...starts, goes_on: undefined }))).toBe("warn");
+  });
+
+  test("the product's name stays small at the start of a line", () => {
+    const line = said({ until_account_id: "other" });
+    expect(sentence(line)).toBe(line);
+    expect(sentence(strings.team.stop.limit)).not.toBe(strings.team.stop.limit);
   });
 });
