@@ -94,6 +94,56 @@ fn a_kept_list_says_what_an_alias_stands_for() {
 }
 
 #[test]
+fn a_page_hears_of_the_models_whose_windows_surely_count() {
+    let reading = AccountLimitReading {
+        source: LimitSource::ClaudeUsageControl,
+        read_at: timestamp(AT),
+        verdict: LimitVerdict::Full,
+        windows: vec![
+            window("five_hour", None, 20),
+            window("seven_day_scoped.1", Some("Fable"), 95),
+            window("seven_day_scoped.2", Some("Opus"), 10),
+            window("seven_day_scoped.3", None, 100),
+            window(APPS_WEEK, None, 100),
+        ],
+        codex_credits: None,
+        codex_reset_grants: None,
+        incomplete: false,
+        set_aside: Vec::new(),
+    };
+    let shown = |model: Option<&str>| {
+        let models = Model::new(model, &[]).limit_models(Some(&reading));
+        models.into_iter().collect::<Vec<_>>()
+    };
+    assert_eq!(shown(Some("claude-fable-5-2[1m]")), ["Fable"]);
+    assert_eq!(shown(Some("opus")), ["Opus"]);
+    for model in [Some("sonnet"), Some("my-own-model"), None] {
+        assert!(shown(model).is_empty(), "{model:?}");
+    }
+    assert!(Model::new(Some("fable"), &[]).limit_models(None).is_empty());
+}
+
+/// A model without a window of its own is known all the same. Only a name that nobody lists and no
+/// window names leaves the agent with the model of its launch.
+#[test]
+fn a_told_name_is_placed_by_the_list_or_by_a_window() {
+    let saga = AccountLimitReading {
+        source: LimitSource::ClaudeUsageControl,
+        read_at: timestamp(AT),
+        verdict: LimitVerdict::Room,
+        windows: vec![window("seven_day_scoped.1", Some("Saga"), 10)],
+        codex_credits: None,
+        codex_reset_grants: None,
+        incomplete: false,
+        set_aside: Vec::new(),
+    };
+    let placed = |model: &str| Model::new(Some(model), &[]).placed(Some(&saga));
+    assert!(placed("claude-opus-5-5"));
+    assert!(placed("claude-saga-1"));
+    assert!(!placed("my-own-model"));
+}
+
+#[test]
 fn the_week_of_the_connected_apps_counts_for_no_start() {
     let apps = window(APPS_WEEK, None, 100);
     for unsure in [Unsure::Counts, Unsure::Passes] {

@@ -9,8 +9,8 @@ pub(crate) mod managed;
 mod model;
 
 pub(crate) use model::{
-    APPS_WEEK, Model, StartOn, Unsure, for_everyone, is_apps_week, names_one_model, narrow,
-    narrowed, of_apps, of_everyone, of_one_model, stands_apart,
+    APPS_WEEK, Model, StartOn, Unsure, for_everyone, is_apps_week, named_models, names_one_model,
+    narrow, narrowed, of_apps, of_everyone, of_one_model, stands_apart,
 };
 
 use super::{Result, get, store_error};

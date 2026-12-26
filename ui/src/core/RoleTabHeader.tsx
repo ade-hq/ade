@@ -53,6 +53,7 @@ import {
   PlayIcon,
   StopIcon,
 } from "../shell/icons";
+import { windowsOf } from "../usage/leading-window";
 import { aboveKeyboard } from "../shell/keyboard";
 import { growAbove, MoreMenu, placeUnder } from "../shell/MoreMenu";
 import { PHONE_QUERY } from "../shell/phone";
@@ -220,8 +221,9 @@ function usageTotal(terminal: Common_Terminal): number {
 export function accountLimitLabel(
   account: Common_Account | undefined,
   now: number,
+  models?: readonly string[],
 ) {
-  const windows = account?.limits?.windows ?? [];
+  const windows = windowsOf(account?.limits?.windows ?? [], models);
   const usage = windows.flatMap((window) =>
     !window.resets_at || Date.parse(window.resets_at) > now
       ? (window.used_percent ?? [])
@@ -772,7 +774,10 @@ export function RoleTabHeader(props: {
   /** The resets of the limits the session and the account's reading report. */
   const limitResets = () => [
     agent().limit?.resets_at,
-    ...(readingAccount()?.limits?.windows ?? [])
+    ...windowsOf(
+      readingAccount()?.limits?.windows ?? [],
+      props.terminal.limit_models,
+    )
       .filter((window) => window.reached)
       .map((window) => window.resets_at),
   ];
@@ -790,7 +795,10 @@ export function RoleTabHeader(props: {
     const own = resetWait() ? undefined : agent().limit;
     const resets = [
       ...(own && current(own.resets_at) ? [own.resets_at] : []),
-      ...(readingAccount()?.limits?.windows ?? [])
+      ...windowsOf(
+        readingAccount()?.limits?.windows ?? [],
+        props.terminal.limit_models,
+      )
         .filter(
           (window) =>
             window.reached &&
@@ -1010,7 +1018,11 @@ export function RoleTabHeader(props: {
     if (reachedLimit())
       return badge() === text.state.at_limit ? undefined : text.limitReached;
     if (limitUnread()) return text.limitUnknown;
-    return accountLimitLabel(readingAccount(), clock());
+    return accountLimitLabel(
+      readingAccount(),
+      clock(),
+      props.terminal.limit_models,
+    );
   };
 
   // ADE-73: one action beside «Диалог» and «⋯», the rest in «⋯». ADE-183:

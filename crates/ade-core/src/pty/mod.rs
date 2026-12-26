@@ -54,6 +54,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::json;
 
 use crate::{
+    accounts::gate::{StartOn, Unsure},
     agents::ReportOutcome,
     events::ConnectionId,
     ipc::{Fault, error, internal, not_found},
@@ -733,6 +734,7 @@ impl Manager {
             store.save_claude(&report.terminal_id, &state)?;
             if state.binding != before.binding
                 || state.context_used_percent != before.context_used_percent
+                || state.told_model != before.told_model
                 || state.turn.background() != before.turn.background()
             {
                 process.adapter_dirty.store(true, Ordering::Release);
@@ -1118,6 +1120,13 @@ impl Manager {
                     terminal.hand_session = observed
                         .map(|observation| observation.wire(store))
                         .transpose()?;
+                    if let Some(facts) = &terminal.hand_session
+                        && let Some((account, model)) =
+                            facts.account_id.as_ref().zip(facts.model.as_ref())
+                    {
+                        terminal.limit_models =
+                            service.session_limit_models(store, account, model)?;
+                    }
                 }
             }
             let streams = session.lock_streams();
@@ -1209,6 +1218,20 @@ impl Manager {
             terminal.accounts = store
                 .claude_account(&terminal.id, terminal.generation)?
                 .map(|binding| vec![binding]);
+            if let Some(account) = terminal.accounts.iter().flatten().next() {
+                let launch = StartOn {
+                    model: adapter.binding.model.as_deref(),
+                    project: terminal.project_id.as_deref(),
+                    terminal: Some(&terminal.id),
+                    cwd: None,
+                    unsure: Unsure::Passes,
+                };
+                // What the session told is of this launch alone.
+                let told = (adapter.told_model.as_deref())
+                    .filter(|_| matches!(terminal.state, State::Running | State::Starting));
+                terminal.limit_models =
+                    service.agent_limit_models(store, &account.account_id, &launch, told)?;
+            }
             let model_change = adapter
                 .session_model
                 .as_ref()
@@ -1755,6 +1778,29 @@ impl Manager {
             service
                 .hub
                 .publish(SubscriptionData::RoleUpdated { role }, project);
+        }
+    }
+
+    /// Shows the tabs anew whose account got or lost the window of a single model.
+    pub(crate) fn publish_limit_models(&self, service: &Service, store: &Store) {
+        let changed = service.take_changed_model_windows();
+        if changed.is_empty() {
+            return;
+        }
+        let Ok(rows) = store.terminals(None, false) else {
+            return;
+        };
+        for row in rows {
+            let Ok(view) = self.load_view(service, store, row.clone()) else {
+                continue;
+            };
+            let by_hand = view.hand_session.and_then(|facts| facts.account_id);
+            let accounts = view.accounts.into_iter().flatten();
+            if (accounts.map(|account| account.account_id).chain(by_hand))
+                .any(|account| changed.contains(&account))
+            {
+                let _ = self.publish_updated(service, store, row);
+            }
         }
     }
 

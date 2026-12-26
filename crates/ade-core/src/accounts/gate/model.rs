@@ -175,6 +175,21 @@ impl Model {
         (self.known && recognised && !narrower).then_some(false)
     }
 
+    /// Whether adehq can tell which model it is: the account knows it, or a window of its reading
+    /// names it.
+    pub(crate) fn placed(&self, reading: Option<&AccountLimitReading>) -> bool {
+        let mut windows = reading.into_iter().flat_map(|reading| &reading.windows);
+        self.known
+            || windows.any(|window| {
+                of_one_model(window) && self.limited_by(window.model.as_deref()) == Some(true)
+            })
+    }
+
+    /// The single models whose windows surely limit this one, as the windows name them.
+    pub(crate) fn limit_models(&self, reading: Option<&AccountLimitReading>) -> BTreeSet<String> {
+        model_names(reading, |window| self.counts(window, Unsure::Passes))
+    }
+
     /// Whether the window counts for a start on this model.
     pub(crate) fn counts(&self, window: &AccountLimitWindow, unsure: Unsure) -> bool {
         for_everyone(window)
@@ -183,6 +198,22 @@ impl Model {
                     .limited_by(window.model.as_deref())
                     .unwrap_or(unsure == Unsure::Counts)
     }
+}
+
+fn model_names(
+    reading: Option<&AccountLimitReading>,
+    counts: impl Fn(&AccountLimitWindow) -> bool,
+) -> BTreeSet<String> {
+    let windows = reading.into_iter().flat_map(|reading| &reading.windows);
+    windows
+        .filter(|window| counts(window))
+        .filter_map(|window| window.model.clone())
+        .collect()
+}
+
+/// Every single model that a window of the reading names.
+pub(crate) fn named_models(reading: Option<&AccountLimitReading>) -> BTreeSet<String> {
+    model_names(reading, |_| true)
 }
 
 /// Whether some window of the record does not count for every start.

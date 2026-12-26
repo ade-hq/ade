@@ -1709,7 +1709,13 @@ export function ProjectTerminals(props: {
                 <dt>{text.role.account}</dt>
                 <dd title={label()}>{label()}</dd>
               </div>
-              <Show when={accountLimitLabel(detectedAccount(), Date.now())}>
+              <Show
+                when={accountLimitLabel(
+                  detectedAccount(),
+                  Date.now(),
+                  current().limit_models,
+                )}
+              >
                 {(limit) => (
                   <div>
                     <dt>{text.role.limit}</dt>

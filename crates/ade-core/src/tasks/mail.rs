@@ -475,6 +475,7 @@ impl Service {
         let mut store = store.lock().expect("store poisoned");
         tick(self, &mut store, now());
         self.approvals.retry(self, &store);
+        self.pty.publish_limit_models(self, &store);
     }
 }
 

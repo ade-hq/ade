@@ -40,7 +40,7 @@ pub(crate) mod whole_run;
 pub(crate) use sign_in::{SIGN_IN_MARK, is_account_login};
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
@@ -92,12 +92,37 @@ pub(crate) struct Registry {
     generator: generator_choices::Choices,
     // The journal is instance-local, so remember the last observed state in the same scope.
     observed: Mutex<HashMap<String, SeenHome>>,
+    model_windows: Mutex<ModelWindows>,
     // The last scan for homes (accounts.md 2.2): reused for `scan_reuse`, and
     // always the list `account.probe_home` accepts paths from.
     scan: Mutex<Option<ScanMemory>>,
     versions: versions::Cache,
     model_catalogs: model_catalog::Catalogs,
     pub(crate) projections: projection::Projections,
+}
+
+/// The single models that the windows of each account name, as the pages last had them.
+#[derive(Default)]
+struct ModelWindows {
+    named: HashMap<String, BTreeSet<String>>,
+    /// Accounts whose tabs still show the models of the reading before.
+    changed: BTreeSet<String>,
+}
+
+impl ModelWindows {
+    /// A tab has just been read with these. After a start of the core nothing is published yet.
+    fn shown(&mut self, account: &str, models: BTreeSet<String>) {
+        self.named.entry(account.to_owned()).or_insert(models);
+    }
+
+    fn note(&mut self, account: &Account) {
+        let named = gate::named_models(account.limits.as_ref());
+        let known = self.named.get(&account.id);
+        if known.map_or(!named.is_empty(), |known| *known != named) {
+            self.named.insert(account.id.clone(), named);
+            self.changed.insert(account.id.clone());
+        }
+    }
 }
 
 /// What a page shows of a folder besides what the record stores.
@@ -148,6 +173,7 @@ impl Default for Registry {
             homes: home_binding::Homes::default(),
             generator: generator_choices::Choices::default(),
             observed: Mutex::default(),
+            model_windows: Mutex::default(),
             scan: Mutex::default(),
             versions: versions::Cache::default(),
             model_catalogs: model_catalog::Catalogs::default(),
@@ -1084,12 +1110,27 @@ impl Service {
         }
     }
 
+    /// The accounts whose windows name other single models since the last call.
+    pub(crate) fn take_changed_model_windows(&self) -> BTreeSet<String> {
+        let mut windows = self
+            .accounts
+            .model_windows
+            .lock()
+            .expect("account windows poisoned");
+        std::mem::take(&mut windows.changed)
+    }
+
     fn publish_account_snapshot(&self, account: Account, added: bool) -> Account {
         self.accounts
             .observed
             .lock()
             .expect("account states poisoned")
             .insert(account.id.clone(), SeenHome::of(&account.home));
+        self.accounts
+            .model_windows
+            .lock()
+            .expect("account windows poisoned")
+            .note(&account);
         let event = if added {
             SubscriptionData::AccountAdded {
                 account: account.clone(),

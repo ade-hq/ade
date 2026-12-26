@@ -184,6 +184,10 @@ pub struct Terminal {
     /// time at the latest (accounts.md 4.4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate_waits_until: Option<Timestamp>,
+    /// The single models whose windows count for what runs in the tab, as the windows of its
+    /// account's last reading name them (accounts.md 4.4).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub limit_models: Vec<String>,
     /// The turn is over, and the agent waits for work of its own and not for the person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<Background>,
@@ -261,6 +265,7 @@ impl Terminal {
             self.account_move_blocked = None;
             self.limit_move = None;
             self.gate_waits_until = None;
+            self.limit_models = Vec::new();
         }
     }
 }

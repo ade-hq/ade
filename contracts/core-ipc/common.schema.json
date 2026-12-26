@@ -2203,6 +2203,14 @@
           "description": "A reached ceiling or share waits for a command of the agent's own and stops the agent at this time at the latest (accounts.md 4.4). Present only while it waits, with the accounts feature.",
           "$ref": "#/$defs/Timestamp"
         },
+        "limit_models": {
+          "description": "The names, as the vendor gives them in `model` of a window, of the single models whose windows count for what runs in this tab, among the windows of its account's last reading (accounts.md 4.4). Absent when there is none or when adehq cannot tell: then only the windows of all models count. With the accounts feature.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1, "maxLength": 128 }
+        },
         "background": { "$ref": "#/$defs/Background" },
         "accounts": {
           "description": "S10 accounts feature (accounts.md 3.3): the account per client this tab exports in its environment and shows. Absent without the feature.",

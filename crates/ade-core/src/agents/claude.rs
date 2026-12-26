@@ -248,6 +248,10 @@ pub struct Generation {
     pub(crate) compaction_half: Option<compaction::Half>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) context_used_percent: Option<u8>,
+    /// Claude Code: the model that the session's own status line named last. A person can change
+    /// it inside the session. `binding.model` stays the person's choice for the launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) told_model: Option<String>,
     pub confirmation: Option<Confirmation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     clear_transcript_path: Option<PathBuf>,
@@ -398,6 +402,7 @@ impl Generation {
             compaction_reread: None,
             compaction_half: None,
             context_used_percent: None,
+            told_model: None,
             clear_transcript_path: None,
             quota_prompt: None,
             success_prompt: None,
@@ -832,6 +837,12 @@ impl Generation {
         {
             self.binding.effort = Some(effort.into());
         }
+        if self.binding.client == AccountClient::ClaudeCode
+            && self.binding.session.verification == AdapterVerification::Verified
+            && let Some(model) = body.get("model").and_then(|value| value["id"].as_str())
+        {
+            self.told_model = crate::accounts::model_id(model);
+        }
         let resets_at = ["five_hour", "seven_day"]
             .into_iter()
             .filter_map(|key| {
@@ -942,6 +953,7 @@ impl Generation {
         self.compaction_reread = None;
         self.compaction_half = None;
         self.context_used_percent = None;
+        self.told_model = None;
         self.leased_sessions.insert(id.into());
         self.binding.session = AdapterSession {
             id: Some(id.into()),
@@ -963,6 +975,7 @@ impl Generation {
     pub(super) fn unverify(&mut self, at: i64) {
         self.binding.session.verification = AdapterVerification::Unverified;
         self.binding.session.resumable = false;
+        self.told_model = None;
         self.binding.idle_confirmed_at = None;
         self.binding.limit = None;
         self.turn = Turn::default();

@@ -20,6 +20,21 @@ export const isAppsWeek = (name: string): boolean =>
 export const isOfOneModel = ({ name, model }: Ranked): boolean =>
   model !== undefined || name.startsWith("seven_day_scoped.");
 
+/**
+ * The windows that count for an agent: those of all models and those of the models that the core
+ * names with its tab (`Terminal.limit_models`).
+ */
+export const windowsOf = <Window extends Ranked>(
+  windows: readonly Window[],
+  models: readonly string[] = [],
+): Window[] =>
+  windows.filter(
+    (window) =>
+      !isAppsWeek(window.name) &&
+      (!isOfOneModel(window) ||
+        (window.model !== undefined && models.includes(window.model))),
+  );
+
 const isCurrent = ({ state = "current" }: Ranked): boolean =>
   state === "current";
 

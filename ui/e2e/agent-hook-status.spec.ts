@@ -612,3 +612,41 @@ test("the Dialogue's own Codex notice is not said twice in one view", async ({
   await expect(notice).toBeVisible();
   await expect(lineOf(page)).toHaveCount(0);
 });
+
+// ADE-881: the used-up week of one model is the limit of the agents that run on it alone.
+test("a used-up week of one model is shown to the agent on that model alone", async ({
+  page,
+}) => {
+  await page.clock.setFixedTime(now);
+  const common = reading({ used_percent: 30 })!;
+  const fable = {
+    ...common.windows[0]!,
+    name: "seven_day_scoped.1",
+    model: "Fable",
+    used_percent: 100,
+    reached: true,
+  };
+  const opus = tab(0, {
+    state: "running",
+    session: { ...terminals[0]!.agent!.session, verification: "verified" },
+  });
+  await open(page, [opus], {
+    width: 390,
+    limits: {
+      [mainAccount]: { ...common, windows: [...common.windows, fable] },
+    },
+  });
+  await page.goto(tabUrl(opus));
+  const facts = headerOf(page).locator(".role-tab-facts");
+  const line = headerOf(page).locator(".role-tab-limit");
+  await expect(facts).toContainText("30");
+  await expect(facts).not.toContainText("Достигнут");
+  await expect(line).toHaveCount(0);
+
+  // The person changes the model inside the session.
+  await publishTerminal(page, { ...opus, limit_models: ["Fable"] });
+  await expect(facts).toContainText("Достигнут");
+  await expect(line).toContainText("сброс");
+  await publishTerminal(page, opus);
+  await expect(line).toHaveCount(0);
+});

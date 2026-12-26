@@ -1036,6 +1036,75 @@ impl Service {
         gate::Model::new(named, &listed)
     }
 
+    /// The model of an agent at work: the one that its session told last, or that of its launch
+    /// where it told none or one that adehq cannot place (accounts.md 4.4).
+    fn running_model(
+        &self,
+        store: &Store,
+        row: &AccountRecord,
+        launch: &StartOn<'_>,
+        told: Option<&str>,
+    ) -> gate::Model {
+        let told = told
+            .filter(|_| row.account.client == AccountClient::ClaudeCode)
+            .map(|model| gate::Model::new(Some(model), &self.claude_names(row)));
+        told.filter(|model| model.placed(row.account.limits.as_ref()))
+            .unwrap_or_else(|| self.start_model(store, row, launch))
+    }
+
+    /// The single models whose windows count for the agent of a tab, for the page
+    /// (`Terminal.limit_models`).
+    pub(crate) fn agent_limit_models(
+        &self,
+        store: &Store,
+        account: &str,
+        launch: &StartOn<'_>,
+        told: Option<&str>,
+    ) -> std::result::Result<Vec<String>, StoreError> {
+        let Some(row) = self.with_model_windows(store, account)? else {
+            return Ok(Vec::new());
+        };
+        let model = self.running_model(store, &row, launch, told);
+        Ok(model
+            .limit_models(row.account.limits.as_ref())
+            .into_iter()
+            .collect())
+    }
+
+    /// The same for a session that a person started by hand, on the model that it names.
+    pub(crate) fn session_limit_models(
+        &self,
+        store: &Store,
+        account: &str,
+        model: &str,
+    ) -> std::result::Result<Vec<String>, StoreError> {
+        let Some(row) = self.with_model_windows(store, account)? else {
+            return Ok(Vec::new());
+        };
+        let model = gate::Model::new(Some(model), &self.claude_names(&row));
+        Ok(model
+            .limit_models(row.account.limits.as_ref())
+            .into_iter()
+            .collect())
+    }
+
+    fn with_model_windows(
+        &self,
+        store: &Store,
+        account: &str,
+    ) -> std::result::Result<Option<AccountRecord>, StoreError> {
+        let Some(row) = store.account(account)? else {
+            return Ok(None);
+        };
+        let models = gate::named_models(row.account.limits.as_ref());
+        if models.is_empty() {
+            return Ok(None);
+        }
+        let mut windows = (self.accounts.model_windows.lock()).expect("account windows poisoned");
+        windows.shown(account, models);
+        Ok(Some(row))
+    }
+
     /// The models that Claude Code has listed for the account, with what each name stands for.
     pub(crate) fn claude_names(&self, row: &AccountRecord) -> Vec<AccountModelOption> {
         if row.account.client != AccountClient::ClaudeCode || claude_usage::not_asked(row) {

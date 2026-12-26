@@ -544,6 +544,7 @@ impl LaunchPlan {
                 compaction_reread: None,
                 compaction_half: None,
                 context_used_percent: None,
+                told_model: None,
                 home,
                 profile: Default::default(),
                 codex_scoped_hooks: false,

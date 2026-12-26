@@ -248,6 +248,38 @@ fn first_start_is_the_only_launch_confirmation() {
     }
 }
 
+/// The person changes the model inside the session (ADE-881). What the launch asked for stays.
+#[test]
+fn the_model_that_a_session_told_is_of_that_session_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let told = |state: &Generation| serde_json::to_value(state).unwrap()["told_model"].clone();
+    let line = |state: &mut Generation, model: Value| {
+        assert!(report(state, "statusline", json!({"model": model}), NOW));
+    };
+    let mut state = started(root.path());
+    let asked = state.binding.model.clone();
+    assert_eq!(told(&state), Value::Null);
+    line(
+        &mut state,
+        json!({"id": "claude-fable-5-2[1m]", "display_name": "Fable"}),
+    );
+    assert_eq!(told(&state), "claude-fable-5-2[1m]");
+    line(&mut state, json!({"id": "claude-opus-5-5"}));
+    assert_eq!(told(&state), "claude-opus-5-5");
+    assert_eq!(state.binding.model, asked);
+    assert!(report(&mut state, "SessionEnd", recorded("end_clear"), NOW));
+    let mut clear = recorded("start_clear");
+    clear["session_id"] = json!(OTHER);
+    assert!(report(&mut state, "SessionStart", clear, NOW));
+    assert_eq!(told(&state), Value::Null);
+
+    let mut state = started(root.path());
+    line(&mut state, json!({"id": "claude-opus-5-5"}));
+    let other = json!({"session_id": OTHER, "model": {"id": "claude-fable-5-2"}});
+    assert!(!report(&mut state, "statusline", other, NOW));
+    assert_eq!(told(&state), Value::Null);
+}
+
 #[test]
 fn clear_can_rebind_but_background_resume_and_branch_invalidate() {
     let root = tempfile::tempdir().unwrap();

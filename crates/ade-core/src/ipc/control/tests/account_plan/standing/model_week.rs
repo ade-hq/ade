@@ -1,5 +1,5 @@
 //! An agent stands at a limit on an account where a model has used up its own week (ADE-881).
-use super::super::model_window::{FABLE, fable_week, start_on};
+use super::super::model_window::{FABLE, OPUS, fable_week, start_on};
 use super::*;
 
 /// Fable's week is full, and so is the five-hour window.
@@ -94,4 +94,80 @@ async fn a_used_up_week_that_was_only_kept_is_asked_about_before_a_refusal() {
     assert!(windows.all(|window| window["model"].is_null()), "{seen}");
     assert_account(ok(&started), &pair.first);
     assert_home(&last_launch(&core), &pair.first);
+}
+
+/// The status line of a session: the model it runs on, and the session's numbers where it has some.
+async fn tells(
+    peer: &mut Client,
+    terminal: &Value,
+    launch: &Launch,
+    (model, limits): (&str, Option<Value>),
+) {
+    let mut line = json!({"session_id": launch.session, "model": {"id": model}});
+    if let Some(limits) = limits {
+        line["prompt_id"] = json!("fixture-after-a-turn");
+        line["rate_limits"] = limits;
+    }
+    peer.send(&json!({"t": "ntf", "op": "adapter.report", "args": {
+        "terminal_id": terminal["id"], "generation": terminal["generation"],
+        "source": "claude_statusline", "event": null, "payload": line, "truncated": false,
+        "payload_bytes": line.to_string().len()}}))
+        .await;
+}
+
+/// The core tells every window that these single models' weeks count for the agent.
+async fn window_shows(events: &mut Client, terminal: &Value, models: &Value) {
+    let told = async {
+        loop {
+            let event = events.read().await;
+            let tab = &event["data"]["terminal"];
+            if event["name"] == "terminal.updated"
+                && tab["id"] == terminal["id"]
+                && tab["limit_models"] == *models
+            {
+                return;
+            }
+        }
+    };
+    let told = tokio::time::timeout(BOUND, told).await;
+    assert!(told.is_ok(), "waiting for a tab with {models}");
+}
+
+/// Event: a person starts an agent on Opus and changes its model inside the session. The header
+/// goes by the weeks that the core names with the tab.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tab_names_the_models_whose_weeks_count_for_its_agent() {
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    under_lock(&core, || {
+        fable_week(&core, &pair.first, (50, now() + 48 * 60 * MINUTE), None);
+    });
+    let account = Some(&pair.first);
+    let started = start_on(&mut owner, &pair.project, "worker", Some(OPUS), account).await;
+    let tab = ok(&started)["terminal"].clone();
+    assert!(tab["limit_models"].is_null(), "{tab}");
+    let launch = last_launch(&core);
+    let mut peer = verified_claude(&core, &tab, &launch, false).await;
+    let (mut events, _) = core.hello(core.owner_pid, None, FEATURES).await;
+    ok(&events
+        .req("events.subscribe", json!({"topics": ["terminals"]}))
+        .await);
+
+    let (fable, none) = (json!(["Fable"]), Value::Null);
+    tells(&mut peer, &tab, &launch, (FABLE, None)).await;
+    window_shows(&mut events, &tab, &fable).await;
+    tells(&mut peer, &tab, &launch, (OPUS, None)).await;
+    window_shows(&mut events, &tab, &none).await;
+    tells(&mut peer, &tab, &launch, (FABLE, None)).await;
+    window_shows(&mut events, &tab, &fable).await;
+    // Nobody lists this one, so the agent counts as on the model of its launch.
+    tells(&mut peer, &tab, &launch, ("my-own-model", None)).await;
+    window_shows(&mut events, &tab, &none).await;
+
+    // The next reading has no week of a single model any more.
+    tells(&mut peer, &tab, &launch, (FABLE, None)).await;
+    window_shows(&mut events, &tab, &fable).await;
+    let reset = (now() + 60 * MINUTE) / 1000;
+    let limits = json!({"five_hour": {"used_percentage": 20, "resets_at": reset}});
+    tells(&mut peer, &tab, &launch, (FABLE, Some(limits))).await;
+    window_shows(&mut events, &tab, &none).await;
 }

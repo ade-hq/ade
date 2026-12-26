@@ -1923,6 +1923,7 @@ export type Common_Terminal = {
   unread_mail_count?: number;
   deaf?: true;
   gate_waits_until?: Common_Timestamp;
+  limit_models?: string[];
   background?: Common_Background;
   accounts?: Common_AccountBinding[];
   agent?: Common_AdapterBinding;
