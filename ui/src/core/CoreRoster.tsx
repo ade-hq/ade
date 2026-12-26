@@ -258,6 +258,7 @@ function RoleRow(props: {
             id={controlId}
             noStarter={byHead()}
             name={title()}
+            reviews={props.task?.reviews}
           />
         )}
       </Show>
@@ -813,6 +814,8 @@ export interface RoleTask {
   warning?: HolderWarning | null;
   /** Other open tasks it holds, as a lead or PM does. */
   more: number;
+  /** One of them is held for a review. */
+  reviews?: boolean;
 }
 
 /**
@@ -1033,7 +1036,7 @@ export function CoreRoster(props: {
           hold={press.hold}
           sandbox={props.sandbox}
           under={under}
-          task={under ? task() : null}
+          task={task()}
           gone={row().gone && { control: row().control }}
           onOpen={props.onOpen}
         />

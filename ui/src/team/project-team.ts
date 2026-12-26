@@ -182,5 +182,7 @@ export function roleTask(
     ended: stoppedOf(first),
     warning: first.holderWarning ?? null,
     more: held.length - 1,
+    // The step is the purpose of whoever holds the task (tasks.md 2.5).
+    reviews: held.some((task) => task.step === "review"),
   };
 }

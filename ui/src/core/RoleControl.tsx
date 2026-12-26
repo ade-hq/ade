@@ -402,6 +402,18 @@ export function unverifiedLaunch(
     : null;
 }
 
+/**
+ * The rights a role is called by (ADE-937). A worker that holds an open review
+ * is a reviewer until the review ends; a PM and a lead stay what they are,
+ * since they are looked for by it. What the role may do is `control.set` alone.
+ */
+export function shownSet(
+  control: Common_ControlRole,
+  reviews: boolean | undefined,
+): Common_ControlRole["set"] {
+  return control.set === "worker" && reviews ? "reviewer" : control.set;
+}
+
 /** «Лид · Запустили вы · Не убирать» for a header or a roster row. */
 export function RoleControlLine(props: {
   control: Common_ControlRole;
@@ -410,6 +422,8 @@ export function RoleControlLine(props: {
   noStarter?: boolean;
   /** The name beside it: rights that only repeat it are left out. */
   name?: string;
+  /** The role holds an open review. */
+  reviews?: boolean;
 }) {
   const actions = useControlActions();
   const contextUsage = () => {
@@ -423,22 +437,20 @@ export function RoleControlLine(props: {
     const title = actions()?.roleTitle(by.role_id);
     return title ? text.startedBy.role(title) : text.startedBy.removed;
   };
+  const set = () => shownSet(props.control, props.reviews);
   // A role can carry its set's name in either language.
   const named = () => {
     const name = props.name?.replace(/\s+\d+$/, "").toLowerCase();
     return [strings, en].some(
-      ({ control }) => control.sets[props.control.set].toLowerCase() === name,
+      ({ control }) => control.sets[set()].toLowerCase() === name,
     );
   };
   return (
     <span id={props.id} class="role-control" data-set={props.control.set}>
       <Show when={!named()}>
-        <span
-          class="role-set"
-          title={strings.control.setHints[props.control.set]}
-        >
+        <span class="role-set" title={strings.control.setHints[set()]}>
           <span class="visually-hidden">{text.set}: </span>
-          {en.control.sets[props.control.set]}
+          {en.control.sets[set()]}
         </span>
       </Show>
       <Show when={!props.noStarter}>

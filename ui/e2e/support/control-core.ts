@@ -1447,6 +1447,13 @@ function controlBridge(setup: BridgeSetup) {
     publish("role.updated", { role });
   };
   Object.assign(window, { ADE_CONTROL_ROLE: publishRole });
+  const publishTask = (task: Common_TaskDetail) => {
+    if (!waiting) return;
+    const at = waiting.tasks.findIndex((item) => item.id === task.id);
+    waiting.tasks[at] = task;
+    publish("task.updated", { task, event: null });
+  };
+  Object.assign(window, { ADE_CONTROL_TASK: publishTask });
   const publishProjectRow: ProjectProbe = (project) => {
     const at = projects.findIndex((item) => item.id === project.id);
     projects[at] = project;
@@ -2437,6 +2444,19 @@ export function controlRequests(
           ADE_CONTROL_REQUESTS: { op: string; args: Record<string, unknown> }[];
         }
       ).ADE_CONTROL_REQUESTS,
+  );
+}
+
+/** The core publishes this task's new state. */
+export function publishTask(page: Page, task: Common_TaskDetail) {
+  return page.evaluate(
+    (task) =>
+      (
+        window as unknown as {
+          ADE_CONTROL_TASK: (task: Common_TaskDetail) => void;
+        }
+      ).ADE_CONTROL_TASK(task),
+    task,
   );
 }
 

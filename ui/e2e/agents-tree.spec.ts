@@ -5,6 +5,7 @@ import { expect, test, type Page } from "@playwright/test";
 import type {
   Common_AdapterRole,
   Common_ControlRole,
+  Common_TaskDetail,
   Common_Terminal,
 } from "../src/ipc/wire.generated";
 import { ru } from "../src/i18n/ru";
@@ -12,12 +13,14 @@ import {
   addControlCore,
   ago,
   changeTeam,
+  publishTask,
   publishTerminal,
   roles,
   teamId,
   terminals,
   unverified,
 } from "./support/control-core";
+import { everythingWaits, nothingWaits } from "./support/waiting-core";
 
 const words = ru.team.roster.live.branch;
 const id = (kind: number, n: number) =>
@@ -94,7 +97,13 @@ const ended = (
   agent: { ...terminal.agent!, state: "ended", state_since: ago(0) },
 });
 
-async function open(page: Page, team: Member[], height = 1400, width = 1200) {
+async function open(
+  page: Page,
+  team: Member[],
+  height = 1400,
+  width = 1200,
+  tasks: Common_TaskDetail[] = [],
+) {
   await page.setViewportSize({ width, height });
   await page.addInitScript(() =>
     localStorage.setItem("ade.ui.language.v1", "ru"),
@@ -106,6 +115,11 @@ async function open(page: Page, team: Member[], height = 1400, width = 1200) {
     consents: [],
     terminals: team.map(({ terminal }) => terminal),
     roles: team.map(({ role }) => role),
+    waiting: {
+      ...nothingWaits().waiting,
+      terminals: team.map(({ terminal }) => terminal),
+      tasks,
+    },
   });
   await page.goto(`/?project=${teamId}&tab=agents`);
   await expect(row(page, pm)).toBeVisible();
@@ -457,5 +471,53 @@ test(
       await expect(row(page, each)).toContainText("pay-8");
     for (const each of [pm, lead, near])
       await expect(row(page, each)).not.toContainText("payments");
+  },
+);
+
+test(
+  "a worker is called a reviewer while it holds a review, and a lead stays a lead (ADE-937)",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const head = member(2, "Команда оплаты", "lead");
+    const [own, other] = [3, 4].map((n) =>
+      member(n, `Проверка ${String(n)}`, "worker", {
+        kind: "role",
+        role_id: head.role.id,
+      }),
+    ) as [Member, Member];
+    const sample = everythingWaits().waiting.tasks[0]!;
+    const holds = (
+      n: number,
+      { role }: Member,
+      purpose: "lead" | "review",
+    ): Common_TaskDetail => ({
+      ...sample,
+      id: id(937, n),
+      key: `PAY-${String(n)}`,
+      step: purpose,
+      status: "working",
+      holder: {
+        ...sample.holder!,
+        holder: { kind: "role", role_id: role.id },
+        purpose,
+      },
+    });
+    await open(page, [pm, head, own, other], 900, 1200, [
+      holds(1, own, "review"),
+      holds(2, head, "review"),
+    ]);
+    await page.locator(".row-fold-toggle").click();
+    const badge = (member: Member) => row(page, member).locator(".role-set");
+    await expect(badge(own)).toContainText("Reviewer");
+    await expect(badge(other)).toContainText("Worker");
+    await expect(badge(head)).toContainText("Lead");
+    // What it may do is still a worker's.
+    await expect(row(page, own).locator(".role-control")).toHaveAttribute(
+      "data-set",
+      "worker",
+    );
+
+    await publishTask(page, holds(1, head, "lead"));
+    await expect(badge(own)).toContainText("Worker");
   },
 );
