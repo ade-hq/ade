@@ -419,6 +419,7 @@ async fn a_session_on_an_account_signed_in_with_a_key_goes_by_the_plan_to_a_free
                 let answer = pressed.await.unwrap();
                 println!("the answer before any move: {answer}");
                 assert_account(ok(&answer), &case.other);
+                panic!("answered before the session was proven there: {answer}");
             }
             let launch = case.launched();
             assert_eq!(launch.session, role.launch.session);

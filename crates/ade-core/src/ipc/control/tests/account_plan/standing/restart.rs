@@ -996,16 +996,53 @@ fn signed_in_with(core: &Core, account: &Account, method: Option<&str>) {
     );
 }
 
+/// Prints what the core has to go by after the reset, and what it made of it.
+async fn print_seen(core: &Core, owner: &mut Client, pair: &Pair, role: &Role, when: &str) {
+    let account =
+        "SELECT kind || ', overage ' || overage || ', ' || sign_in FROM accounts WHERE id = ?1";
+    let account: String = (core.db())
+        .query_row(account, [&pair.first.id], |row| row.get(0))
+        .unwrap();
+    println!("{when}, {}:", timestamp(now()));
+    println!("  account: {account}");
+    println!("  reading: {}", stored(core, &pair.first));
+    let binding = adapter(core, &role.terminal).map(|one| one["binding"].clone());
+    println!("  agent: {}", binding.unwrap_or_default());
+    let generation = role.terminal["generation"].as_i64().unwrap();
+    println!("  its end: {:?}", ended(core, role, generation));
+    println!(
+        "  awaited reset, and whether it stands: {:?}",
+        awaited(core, role)
+    );
+    println!("  the tab waits: {}", waits(owner, pair, role).await);
+    for stage in [
+        "recovery.limit_reset_proved",
+        STANDS,
+        "recovery.standing_restart",
+        "recovery.standing_restart_refused",
+        "recovery.limit_look_failed",
+    ] {
+        println!("  {stage}: {}", traced(core, stage));
+    }
+    let (episodes, history) = (episodes(core, role), reasons(core, role));
+    println!("  episodes: {episodes}, history: {history:?}");
+}
+
 /// The reset lets nobody go on where a key pays: the agent stands, and the tab says why.
 async fn stands_on_a_key(core: &Core, owner: &mut Client, pair: &Pair, role: &Role) {
     let generation = role.terminal["generation"].as_i64().unwrap();
     let until = Instant::now() + BOUND;
     while waits(owner, pair, role).await["obstacle"] != "metered" {
         let end = ended(core, role, generation);
+        let late = Instant::now() >= until;
+        if end.is_some() || late {
+            print_seen(core, owner, pair, role, "before the failure").await;
+        }
         assert_eq!(end, None, "the reset sent the agent on where a key pays");
-        assert!(Instant::now() < until, "the tab names no reason");
+        assert!(!late, "the tab names no reason");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    print_seen(core, owner, pair, role, "a key pays").await;
     held_back(core, owner, pair, role, "metered").await;
 }
 
@@ -1169,6 +1206,7 @@ async fn a_reset_sends_no_codex_agent_on_where_a_key_pays() {
     two_looks(&core).await;
     room(&core, &pair, MINUTE + 1000);
     two_looks(&core).await;
+    print_seen(&core, &mut owner, &pair, &role, "the first look is over").await;
     core.service().pty.age_reset_proofs(MINUTE);
     for method in ["apiKey", "amazonBedrock"] {
         signed_in_with(&core, &pair.first, Some(method));
@@ -1178,6 +1216,31 @@ async fn a_reset_sends_no_codex_agent_on_where_a_key_pays() {
     // By the plan's own sign-in the same agent goes on.
     signed_in_with(&core, &pair.first, Some("chatgpt"));
     room(&core, &pair, 0);
-    let again = launches.recv_timeout(BOUND).unwrap();
+    let until = Instant::now() + BOUND;
+    let again = loop {
+        if let Ok(again) = launches.try_recv() {
+            break again;
+        }
+        if Instant::now() >= until {
+            print_seen(
+                &core,
+                &mut owner,
+                &pair,
+                &role,
+                "nobody went on by the plan",
+            )
+            .await;
+            panic!("the reset did not send the agent on by the plan's own sign-in");
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    print_seen(
+        &core,
+        &mut owner,
+        &pair,
+        &role,
+        "the agent goes on by the plan",
+    )
+    .await;
     assert_eq!(again.session, role.launch.session);
 }
