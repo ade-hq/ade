@@ -295,8 +295,14 @@ pub struct SetCloseBehaviorArgs {
 pub enum RestoreOutcome {
     Continued,
     Interrupted,
-    WaitingLimit { resets_at: Option<String> },
+    WaitingLimit {
+        resets_at: Option<String>,
+    },
     StartedNew,
+    /// Not started: the client says that a key pays on the account now.
+    PaidKey,
+    /// Not started: the client did not say who is signed in to the account.
+    SignInUnknown,
     Removed,
     Unavailable,
 }

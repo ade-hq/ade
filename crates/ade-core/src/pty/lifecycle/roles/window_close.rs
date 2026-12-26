@@ -1,14 +1,18 @@
 //! The deliberate desktop stop and the next start share the role lifecycle.
 
-use std::io::{Read, Seek, SeekFrom};
+use std::{
+    collections::HashMap,
+    io::{Read, Seek, SeekFrom},
+    thread,
+};
 
 use crate::{
     store::{
-        StoreError,
+        AccountRecord, StoreError,
         window_close::{RestoreList, RestoreRole, StopState},
     },
     wire::{
-        accounts::{LimitVerdict, parse_limit_timestamp},
+        accounts::{LimitVerdict, Payer, parse_limit_timestamp},
         agents::{AdapterBinding, AdapterLimit, AdapterState},
         session::RestoreOutcome,
     },
@@ -379,12 +383,14 @@ impl Manager {
         }
     }
 
-    /// `None` when the successor for which the agent was stopped has come after all.
+    /// `None` when the successor for which the agent was stopped has come after all. `kept`: why the
+    /// agent does not start by itself (`kept_by_the_payers`).
     pub(crate) fn restore_role_from_close(
         &self,
         service: &Arc<Service>,
         store: &SharedStore,
         entry: &RestoreRole,
+        kept: Option<RestoreOutcome>,
     ) -> Result<Option<RestoreOutcome>> {
         if entry.client == AccountClient::ClaudeCode {
             crate::pty::managed::prepare_inherited(
@@ -435,6 +441,9 @@ impl Manager {
             }
             if let Some(reset) = waiting_limit(service, &store, entry)? {
                 return Ok(Some(RestoreOutcome::WaitingLimit { resets_at: reset }));
+            }
+            if kept.is_some() {
+                return Ok(kept);
             }
             let resume = if entry.can_resume {
                 let binding = verified_binding(&role)?;
@@ -532,6 +541,85 @@ pub(in crate::pty::lifecycle) fn check_resume_limit(
         false,
         json!({"reason": "restore_limit", "resets_at": reset}),
     ))
+}
+
+/// Which of these agents do not start by themselves when the window opens again, in their order. A
+/// key can have been signed in outside adehq while it was closed, and only the client knows
+/// (accounts.md 5.3). The accounts are asked beside each other, under no lock and once for each
+/// folder of work, and an account whose client gives no answer is not asked for its next folder: the
+/// core is not ready before that. An account that the core knows as paid was the person's choice
+/// before the close.
+pub(crate) fn kept_by_the_payers(
+    service: &Service,
+    store: &SharedStore,
+    roles: &[RestoreRole],
+) -> Result<Vec<Option<RestoreOutcome>>> {
+    let mut accounts: HashMap<&str, (AccountRecord, Vec<(usize, PathBuf)>)> = HashMap::new();
+    {
+        let store = store.lock().expect("store poisoned");
+        for (place, entry) in roles.iter().enumerate() {
+            let (Some(id), AccountClient::ClaudeCode) = (&entry.account_id, entry.client) else {
+                continue;
+            };
+            // The task queue owns the next launch of a returned generation, and it asks by itself.
+            let returned = store
+                .return_stop(&entry.terminal_id, entry.generation)
+                .map_err(store_failure)?;
+            if returned.is_some() || waiting_limit(service, &store, entry)?.is_some() {
+                continue;
+            }
+            let row = store.account(id).map_err(store_failure)?;
+            let terminal = store.terminal(&entry.terminal_id).map_err(store_failure)?;
+            if let (Some(row), Some(terminal)) = (row, terminal)
+                && row.account.payer() == Payer::Plan
+            {
+                let (_, folders) = accounts
+                    .entry(id.as_str())
+                    .or_insert_with(|| (row, Vec::new()));
+                folders.push((place, terminal.cwd_canonical.as_path().to_path_buf()));
+            }
+        }
+    }
+    let mut kept = vec![None; roles.len()];
+    let runtime = &tokio::runtime::Handle::current();
+    thread::scope(|scope| {
+        let accounts: Vec<_> = accounts
+            .values()
+            .map(|(row, folders)| {
+                scope.spawn(move || {
+                    let _entered = runtime.enter();
+                    let mut told: HashMap<&Path, Option<RestoreOutcome>> = HashMap::new();
+                    let mut silent = false;
+                    let mut answers = Vec::new();
+                    for (place, folder) in folders {
+                        let answer = told.entry(folder.as_path()).or_insert_with(|| {
+                            if silent {
+                                return Some(RestoreOutcome::SignInUnknown);
+                            }
+                            match service.plan_pays_now(row, folder) {
+                                Err((true, _)) => {
+                                    silent = true;
+                                    Some(RestoreOutcome::SignInUnknown)
+                                }
+                                Err((false, "metered")) => Some(RestoreOutcome::PaidKey),
+                                // With nobody signed in the client says so itself, and a token is
+                                // of a plan.
+                                Ok(()) | Err(_) => None,
+                            }
+                        });
+                        answers.push((*place, answer.clone()));
+                    }
+                    answers
+                })
+            })
+            .collect();
+        for account in accounts {
+            for (place, answer) in account.join().expect("question about an account panicked") {
+                kept[place] = answer;
+            }
+        }
+    });
+    Ok(kept)
 }
 
 fn waiting_limit(

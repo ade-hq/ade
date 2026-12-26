@@ -249,6 +249,10 @@ export const en = {
         .join(" · "),
     startedNew: (client: string) =>
       `Started a new session: ${appName} cannot resume sessions with this version of ${client}`,
+    paidKey:
+      "Not started: the account is now signed in with a paid key. Work on this account can cost money.",
+    signInUnknown: (client: string) =>
+      `Not started: ${client} did not say who is signed in to the account.`,
     removed: "Role or project removed",
     unavailable: "Could not restore the session",
     dismissSummary: "Dismiss summary",
