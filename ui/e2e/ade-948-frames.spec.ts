@@ -22,6 +22,7 @@ const copies = {
     worker: "Разработчик",
     solo: "Агент",
     reviewer: "Ревьюер",
+    singleTurn: "сейчас работает по прежней строгости. Новая начнёт действовать после текущего хода.",
     turn: "сейчас работают по прежней строгости. Новая начнёт действовать после текущего хода.",
     wait: "узнает о новой строгости, когда снова начнёт работу.",
     restart: "работает по прежней строгости. Перезапустите агента или напишите ему о новой.",
@@ -33,6 +34,7 @@ const copies = {
     worker: "Developer",
     solo: "Agent",
     reviewer: "Reviewer",
+    singleTurn: "is working by the previous strictness. The new one applies after the current turn.",
     turn: "are working by the previous strictness. The new one applies after the current turn.",
     wait: "will learn about the new strictness when it starts working again.",
     restart: "still works by the previous strictness. Restart the agent or tell it about the new one.",
@@ -121,7 +123,15 @@ for (const language of ["ru", "en"] as const) {
       await toggle.click({ position: { x: 24, y: 24 } });
       await capture("closed");
       await toggle.click({ position: { x: 24, y: 24 } });
+      await capture("combined");
+
+      await changeSteps(page, teamId, { ...read, unread: [leadRole] });
+      await expect(card.getByText(`${text.lead} ${text.singleTurn}`, { exact: true })).toBeVisible();
       await capture("working");
+
+      await changeSteps(page, teamId, { ...read, unread: [reviewerRole] });
+      await expect(card.getByText(`${text.reviewer} ${text.wait}`, { exact: true })).toBeVisible();
+      await capture("idle");
 
       // Switch to an idle Antigravity single agent, with its own delivery wording.
       await page.goto(`/?project=${singleId}`);
