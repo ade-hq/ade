@@ -964,7 +964,7 @@ test("a project model refresh publishes the whole scoped reply, after both calls
 test.each([
   ["throttle", null],
   ["replaced home", "profile_changed"],
-  ["missing home", "home_missing"],
+  ["missing home", "profile_missing"],
 ] as const)(
   "a project model refresh ends on %s with the account reply",
   async (_, error) => {
