@@ -207,7 +207,7 @@ for (const width of [390, 1440])
       // Changed elsewhere: two providers, a branch, and two who have not heard.
       await changeSteps(page, teamId, careful);
       await expect(row).toContainText(
-        "Ещё не знают о смене: Лид, Разработчик 2.",
+        "Лид, Разработчик 2 узнают о новой строгости, когда снова начнут работу.",
       );
       await expect(row).toContainText("CI не подключён");
       await expect(
@@ -317,7 +317,7 @@ test(
     await steps.press("Escape");
     await toggle();
     await expect(row).toContainText(
-      "Агент ещё не знает о смене. Скажите ему сами или запустите его заново.",
+      "Агент работает по прежней строгости. Перезапустите агента или напишите ему о новой.",
     );
     await noSideScroll(page, 390);
     await shot(row, {

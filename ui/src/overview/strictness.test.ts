@@ -107,7 +107,7 @@ describe("the closed row", () => {
     );
     expect(
       strictnessSummary(read([project, place("try", "draft")], ["a", "b"])),
-    ).toBe(text.unreadShort(2));
+    ).toBe(text.ownBranches(1));
     expect(strictnessSummary(read([project, place("try", "draft")]))).toBe(
       text.ownBranches(1),
     );
@@ -147,9 +147,11 @@ describe("who has not heard of a change", () => {
 
   test("three roles are named and the others counted", () => {
     expect(unreadLine([], team, false)).toBeNull();
-    expect(unreadLine(["a"], team, false)).toBe(text.unread("Lead", 1));
+    expect(unreadLine(["a"], team, false)).toBe(
+      text.changeWhenWorking("Lead", 1),
+    );
     expect(unreadLine(["a", "b", "c", "gone"], team, false)).toBe(
-      text.unread(text.unreadMore("Lead, Dev, Review", 1), 4),
+      text.changeWhenWorking("Lead, Dev, Review", 3),
     );
   });
 
@@ -158,12 +160,16 @@ describe("who has not heard of a change", () => {
   test("the one agent of a client that is told nothing is the person's to tell", () => {
     for (const client of ["qwen_code", "open_code2", "antigravity"] as const) {
       const agent = [role("a", "Agent", client)];
-      expect(unreadLine(["a"], agent, true)).toBe(text.unreadAgent);
+      expect(unreadLine(["a"], agent, true)).toBe(
+        text.changeAfterRestart("Agent"),
+      );
       // In a team it hears after its turn.
-      expect(unreadLine(["a"], agent, false)).toBe(text.unread("Agent", 1));
+      expect(unreadLine(["a"], agent, false)).toBe(
+        text.changeWhenWorking("Agent", 1),
+      );
     }
     expect(unreadLine(["a"], [role("a", "Agent", "codex")], true)).toBe(
-      text.unread("Agent", 1),
+      text.changeWhenWorking("Agent", 1),
     );
   });
 });

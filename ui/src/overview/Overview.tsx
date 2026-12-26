@@ -241,6 +241,7 @@ function Blocks(props: {
         projectId={props.project.id}
         strictness={strictness}
         roles={props.coreTeam?.roster.roles() ?? []}
+        terminals={props.coreTeam?.roster.terminals() ?? []}
         alone={Boolean(props.teamless)}
         ci={props.ci?.state}
       />

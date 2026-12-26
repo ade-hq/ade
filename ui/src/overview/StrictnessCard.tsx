@@ -27,6 +27,7 @@ import type {
   Common_Strictness,
   Common_StrictnessStep,
   Common_strictness_get_result,
+  Common_Terminal,
 } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
 import { ReviewIcon } from "../shell/icons";
@@ -114,6 +115,7 @@ export function StrictnessCard(props: {
   projectId: string;
   strictness: Strictness;
   roles: readonly Common_AdapterRole[];
+  terminals: readonly Common_Terminal[];
   /** The project has one agent. */
   alone: boolean;
   ci?: CiReadState;
@@ -252,7 +254,12 @@ export function StrictnessCard(props: {
     </Show>
   );
   const unread = () =>
-    unreadLine(shown()?.unread ?? [], props.roles, props.alone);
+    unreadLine(
+      shown()?.unread ?? [],
+      props.roles,
+      props.alone,
+      props.terminals,
+    );
 
   return (
     <RowBlock

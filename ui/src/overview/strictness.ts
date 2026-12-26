@@ -4,10 +4,13 @@
 import type { ErrorTexts } from "../core/errors";
 import { CoreError } from "../ipc/client";
 import type {
+  Common_AdapterBinding,
+  Common_AdapterRole,
   Common_AccountClient,
   Common_Strictness,
   Common_StrictnessPlace,
   Common_StrictnessStep,
+  Common_Terminal,
   Common_strictness_get_result,
 } from "../ipc/wire.generated";
 import type { DropdownOption } from "../shell/Dropdown";
@@ -143,8 +146,6 @@ export function strictnessSummary(
   alone = false,
 ): string {
   if (lostPlaces(read, alone).length) return text.lostShort;
-  const unread = read.unread?.length ?? 0;
-  if (unread) return text.unreadShort(unread);
   const branches = read.places.filter(({ branch }) => branch !== null).length;
   if (branches) return text.ownBranches(branches);
   const project = projectPlace(read);
@@ -152,41 +153,73 @@ export function strictnessSummary(
   return whoChose(project.strictness, true) ?? "";
 }
 
-/** How many roles the line of the opened row names. */
-const namedRoles = 3;
+type NoticeRole = Pick<Common_AdapterRole, "id" | "title" | "client"> &
+  Partial<Pick<Common_AdapterRole, "state" | "removed_at">>;
 
-/** Clients that bring the one agent of a project nothing before it starts again (5). */
-const hearsAtStart: ReadonlySet<Common_AccountClient> = new Set([
+type NoticeBinding = Pick<
+  Common_AdapterBinding,
+  "role_id" | "client" | "state" | "notes"
+> & {
+  session: Pick<Common_AdapterBinding["session"], "verification">;
+};
+
+interface NoticeTerminal {
+  state: Common_Terminal["state"];
+  agent?: NoticeBinding;
+}
+
+/** The binding proves prompt delivery for interactive Claude Code, but does not expose Codex's prompt-hook trust. */
+function hearsWithPrompt({ client, session, notes }: NoticeBinding) {
+  return (
+    client === "claude_code" &&
+    session.verification === "verified" &&
+    !notes.includes("managed_dialogue") &&
+    !notes.includes("hooks_disabled") &&
+    !notes.includes("unsupported_version")
+  );
+}
+
+const needsRestart: ReadonlySet<Common_AccountClient> = new Set([
   "qwen_code",
   "open_code2",
   "antigravity",
 ]);
 
-/** Who works by the step from before the change; null when everybody has heard. */
+/** Names agents whose pending change matters in the opened card. */
 export function unreadLine(
   unread: readonly string[],
-  roles: readonly {
-    id: string;
-    title: string;
-    client: Common_AccountClient;
-  }[],
+  roles: readonly NoticeRole[],
   alone: boolean,
+  terminals: readonly NoticeTerminal[] = [],
 ): string | null {
-  if (!unread.length) return null;
-  const known = unread.flatMap(
-    (id) => roles.find((role) => role.id === id) ?? [],
-  );
-  if (alone && known[0] && hearsAtStart.has(known[0].client))
-    return text.unreadAgent;
-  const names = known.slice(0, namedRoles).map(({ title }) => title);
-  const rest = unread.length - names.length;
-  const said = names.join(", ");
-  const who = !said
-    ? strings.number(rest)
-    : rest
-      ? text.unreadMore(said, rest)
-      : said;
-  return text.unread(who, unread.length);
+  const working: string[] = [];
+  const waiting: string[] = [];
+  for (const id of unread) {
+    const role = roles.find((role) => role.id === id);
+    if (!role || role.removed_at) continue;
+    const tab = terminals.find((tab) => tab.agent?.role_id === id);
+    if (tab && tab.state !== "running" && tab.state !== "starting") continue;
+    const agent = tab?.agent;
+    const state = agent?.state ?? role.state;
+    if (state === "ended") continue;
+    const client = agent?.client ?? role.client;
+    if (alone && needsRestart.has(client)) {
+      return state === "never_started"
+        ? null
+        : text.changeAfterRestart(role.title);
+    }
+    if (state === "running" || state === "waiting_approval") {
+      working.push(role.title);
+    } else if (state !== "waiting_input" || !agent || !hearsWithPrompt(agent)) {
+      waiting.push(role.title);
+    }
+  }
+  const lines = [];
+  if (working.length)
+    lines.push(text.changeAfterTurn(working.join(", "), working.length));
+  if (waiting.length)
+    lines.push(text.changeWhenWorking(waiting.join(", "), waiting.length));
+  return lines.length ? lines.join(" ") : null;
 }
 
 const lacksBranch: (...refusal: Parameters<ErrorTexts>) => boolean = (
