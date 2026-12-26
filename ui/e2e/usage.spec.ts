@@ -4018,6 +4018,160 @@ test.describe("ADE-938 limits card", () => {
       ).toHaveText(["Claude Code 1", "Codex 2", "Another account"]);
     },
   );
+
+  test.describe("Overview limits preview at 1200px", () => {
+    test.use({ viewport: { width: 1200, height: 900 } });
+    const layoutTags = {
+      tag: "@nightly-webkit",
+      annotation: {
+        type: "why-engines",
+        description:
+          "Checks Overview grid sizing in Chromium quick CI and nightly WebKit, the desktop renderer on Linux and macOS.",
+      },
+    };
+    const section = (page: Page) =>
+      page.getByRole("region", { name: "Лимиты проекта" });
+    const rows = (page: Page) =>
+      section(page).locator("[data-account]:visible");
+
+    function quotaRows(fixture: ReturnType<typeof overviewFixture>) {
+      const initial = fixture.limits.accounts[0]!;
+      const reading = fresh(initial);
+      fixture.roles = [];
+      fixture.terminals = [];
+      fixture.limits.accounts = [96, 86, 79, 63, 43, 32, 22, 12].map(
+        (used, index) => ({
+          ...initial,
+          account_id: `01a254bc-f780-7004-8004-13300000300${index + 1}`,
+          label: `Account ${index + 1}`,
+          place: "other",
+          projects: [],
+          is_default: index === 0,
+          reading: {
+            ...reading,
+            windows: [
+              overviewWindow("five_hour", used),
+              overviewWindow("week", used),
+            ],
+          },
+        }),
+      );
+      fixture.accounts = fixture.limits.accounts.map((row) => ({
+        ...account(row.account_id, row.client, row.label),
+        is_default: row.is_default,
+      }));
+    }
+
+    function statusRows(fixture: ReturnType<typeof overviewFixture>) {
+      quotaRows(fixture);
+      for (const row of fixture.limits.accounts)
+        row.reading = { state: "none", why: "no_reading" };
+    }
+
+    async function modelsSize(page: Page) {
+      await page.evaluate(() => document.fonts.ready);
+      return page
+        .locator('[data-block="models"] > .ov-card')
+        .evaluate((card) => {
+          const { top, bottom, height } = card.getBoundingClientRect();
+          const head = card.querySelector(".ov-row-head")!;
+          const style = getComputedStyle(card);
+          const natural =
+            head.getBoundingClientRect().height +
+            Number.parseFloat(style.paddingBlockStart) +
+            Number.parseFloat(style.paddingBlockEnd) +
+            Number.parseFloat(style.borderBlockStartWidth) +
+            Number.parseFloat(style.borderBlockEndWidth);
+          return { top, bottom, height, natural };
+        });
+    }
+
+    test(
+      "three quota rows without notes keep Models at its content height",
+      layoutTags,
+      async ({ page }) => {
+        await openCard(page, quotaRows);
+        await expect(rows(page)).toHaveCount(3);
+        await expect(rows(page).locator(".ov-limit-windows")).toHaveCount(3);
+        await expect(rows(page).getByRole("status")).toHaveCount(0);
+        const size = await modelsSize(page);
+        expect(Math.abs(size.height - size.natural)).toBeLessThanOrEqual(1);
+      },
+    );
+
+    test(
+      "a live stale note leaves Models in place",
+      layoutTags,
+      async ({ page }) => {
+        const accounts = await openCard(page, quotaRows);
+        await expect(rows(page).locator(".ov-limit-windows")).toHaveCount(3);
+        const before = await modelsSize(page);
+        const first = accounts[0]!;
+        first.reading = { ...fresh(first), state: "stale", no_new_data: true };
+        await replaceLimits(page, accounts);
+        await expect(rows(page).getByText(/новых данных нет/)).toBeVisible();
+        expect(await modelsSize(page)).toEqual(before);
+      },
+    );
+
+    test(
+      "two folded rows end level and add at most 32 px to Models",
+      layoutTags,
+      async ({ page }) => {
+        await openCard(page);
+        await expect(rows(page)).toHaveCount(2);
+        const size = await modelsSize(page);
+        const bottom = await section(page).evaluate(
+          (card) => card.getBoundingClientRect().bottom,
+        );
+        expect(Math.abs(size.bottom - bottom)).toBeLessThanOrEqual(1);
+        expect(size.height - size.natural).toBeLessThanOrEqual(32);
+      },
+    );
+
+    test(
+      "eight unfolded status rows leave Models at its content height",
+      layoutTags,
+      async ({ page }) => {
+        await openCard(page, statusRows);
+        await expect(rows(page)).toHaveCount(3);
+        const folded = await modelsSize(page);
+        expect(folded.height).toBeGreaterThan(folded.natural);
+        await section(page)
+          .getByRole("button", { name: "Показать все (8)" })
+          .click();
+        await expect(rows(page)).toHaveCount(8);
+        const unfolded = await modelsSize(page);
+        expect(
+          Math.abs(unfolded.height - unfolded.natural),
+        ).toBeLessThanOrEqual(1);
+      },
+    );
+
+    test(
+      "the first quota reading in three status rows ends the Models stretch",
+      layoutTags,
+      async ({ page }) => {
+        const accounts = await openCard(page, statusRows);
+        await expect(rows(page)).toHaveCount(3);
+        await expect(rows(page).locator(".ov-limit-windows")).toHaveCount(0);
+        const before = await modelsSize(page);
+        expect(before.height).toBeGreaterThan(before.natural);
+        accounts[0]!.reading = {
+          ...fresh(overviewFixture().limits.accounts[0]!),
+          windows: [
+            overviewWindow("five_hour", 96),
+            overviewWindow("week", 96),
+          ],
+        };
+        await replaceLimits(page, accounts);
+        await expect(rows(page).locator(".ov-limit-windows")).toHaveCount(1);
+        const after = await modelsSize(page);
+        expect(after.top).toBe(before.top);
+        expect(Math.abs(after.height - after.natural)).toBeLessThanOrEqual(1);
+      },
+    );
+  });
 });
 
 test(
