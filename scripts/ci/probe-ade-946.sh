@@ -10,6 +10,6 @@ retry) browser ui/e2e/account-plan-retry.spec.ts ;;
 import) browser ui/e2e/import-plan.spec.ts ;;
 others) browser ui/e2e/role-tab.spec.ts ui/e2e/known-at-once.spec.ts ui/e2e/who-chose.spec.ts ui/e2e/s11-settings.spec.ts ;;
 usage-*) browser --fully-parallel --shard="${PART#usage-}/3" ui/e2e/usage.spec.ts ;;
-frames) browser --project=chromium --grep "frames946" ui/e2e/account-choice-frames.spec.ts ;;
+edited) browser --repeat-each=6 --grep "An edited share keeps" ui/e2e/account-plan.spec.ts ;;
 row) browser --repeat-each=4 --workers=2 --grep "row946" ui/e2e/account-plan-row.spec.ts ;;
 esac
