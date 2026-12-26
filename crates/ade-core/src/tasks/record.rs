@@ -83,6 +83,7 @@ fn reads_as_the_row(store: &Store, assignment: &mut TaskAssignment) -> Result<()
     let named = waiting
         .as_ref()
         .and_then(|episode| Some((episode, episode.names_reset(now)?)));
+    let timed = named.is_some();
     if let Some((episode, next)) = named {
         let stopped = store
             .claude_account(&episode.terminal_id, episode.generation)
@@ -113,6 +114,11 @@ fn reads_as_the_row(store: &Store, assignment: &mut TaskAssignment) -> Result<()
         && row_says_starts_again(store, episode, now)?
     {
         ended.starts_again = Some(true);
+        // The wait has judged and its row names no time: one that the stop counted by itself,
+        // such as the length of a window without a reset, is not promised beside the row.
+        if !timed && episode.wait_reason.is_some() {
+            ended.until = None;
+        }
     }
     Ok(())
 }

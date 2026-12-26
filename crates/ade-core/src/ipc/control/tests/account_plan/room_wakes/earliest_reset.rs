@@ -770,8 +770,13 @@ async fn a_task_says_that_the_agent_starts_again_only_where_its_row_does() {
         assert_eq!(row["reset_at"], Value::Null, "{row}");
         let ended = read_end(&mut owner, &task).await;
         assert_eq!(ended["reason"], "at_limit", "{ending} {ended}");
-        assert_eq!(ended.get("until"), None, "{ending} {ended}");
-        let starts = recovers.then(|| json!(true));
+        // The stop counts an end from the window's length. It stands where nobody promises a start,
+        // and is not said beside a row that names no time.
+        let counted = stored_end(&core, &task)["until"].clone();
+        assert!(counted.is_string(), "{ending} {counted}");
+        let said = (!recovers).then_some(&counted);
+        assert_eq!(ended.get("until"), said, "{ending} {ended}");
+        let starts = recovers.then_some(Value::Bool(true));
         assert_eq!(ended.get("starts_again"), starts.as_ref(), "{ended}");
         let line = recovers
             .then_some("limit used up, adehq will start the agent again")
