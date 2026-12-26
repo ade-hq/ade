@@ -348,13 +348,27 @@ export function refusedForBilling(error: unknown): string | undefined {
     : undefined;
 }
 
+/**
+ * Why the agent did not return to the account it left: a key pays there now, or
+ * the client did not say who is signed in (accounts.md 5.4).
+ */
+export function notReturned(
+  move: Common_AccountMove,
+): "paid_key" | "sign_in_unknown" | undefined {
+  const why = move.failure?.details.old_account;
+  return move.outcome === "old_lost" &&
+    (why === "paid_key" || why === "sign_in_unknown")
+    ? why
+    : undefined;
+}
+
 export const returnedForBilling = (move: Common_AccountMove): boolean =>
   move.outcome === "rolled_back" &&
   move.failure?.details.reason === BILLING_CHANGED;
 
 /**
  * Whether the role's own move has the line, not the plan's word of the last
- * switch: while it runs, and when only it says why it went back, until a later
+ * switch: while it runs, and when only it says why it went back or did not, until a later
  * switch. The core makes both ids, UUIDv7, so their order is that of time.
  */
 export const ownMoveSpeaks = (
@@ -362,7 +376,8 @@ export const ownMoveSpeaks = (
   planned: { id: string } | null | undefined,
 ): boolean =>
   !settled(move) ||
-  (returnedForBilling(move) && (!planned || planned.id <= move.move_id));
+  ((returnedForBilling(move) || notReturned(move) !== undefined) &&
+    (!planned || planned.id <= move.move_id));
 
 /** The refusal of the owner's target says why that account was refused. */
 export const moveErrorText: ErrorTexts = (code, details) => {

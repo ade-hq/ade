@@ -19,7 +19,7 @@ use uuid::Uuid;
 use crate::{
     accounts::{
         billing_route,
-        moves::{BillingCheck, TargetRequest, skipped},
+        moves::{BillingCheck, KeptBack, TargetRequest, skipped},
     },
     agents::{
         codex::resume_rights::ResumeRights, codex_binding, continuation::Cut, turn_end::OwnWork,
@@ -3157,9 +3157,40 @@ impl Run {
                 sha256,
             })
         };
+        self.ask_who_pays_the_old_account()?;
         let account = self.record.from_account_id.clone();
         let generation = self.launch(&account, true)?;
         self.verify(generation, &expected)
+    }
+
+    /// A key can have been signed in to the old account outside adehq while the agent ran. The one
+    /// question of a move that is put after the stop, since a move that succeeds does not need it.
+    /// On a key, or without an answer, the agent stays stopped, and the move's failure says why.
+    fn ask_who_pays_the_old_account(&mut self) -> Step {
+        let (row, cwd) = {
+            let store = self.store.lock().expect("store poisoned");
+            let row = store.account(&self.record.from_account_id);
+            let row = row.map_err(store_failure).map_err(Exit::Failed)?;
+            let terminal = terminal(&store, &self.record.terminal_id).map_err(Exit::Failed)?;
+            (row, terminal.cwd_canonical)
+        };
+        let kept = row.and_then(|row| self.service.kept_from_return(&row, cwd.as_path()));
+        let Some(kept) = kept else {
+            return Ok(());
+        };
+        let why = match kept {
+            KeptBack::PaidKey => "paid_key",
+            KeptBack::SignInUnknown => "sign_in_unknown",
+        };
+        if let Some(failure) = &mut self.record.failure {
+            failure.details.insert("old_account".into(), json!(why));
+        }
+        Err(Exit::Failed(error(
+            ErrorCode::AccountUnusable,
+            "The plan is not known to pay on the old account, so the agent was not started there",
+            false,
+            json!({"reason": "billing_route", "account_id": self.record.from_account_id}),
+        )))
     }
 
     /// `failed` with no outcome and no rollback (accounts.md 5.4).

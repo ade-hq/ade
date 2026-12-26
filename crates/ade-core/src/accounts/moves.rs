@@ -159,6 +159,15 @@ pub(crate) fn metered_refusal(
     (!non_metered(row)).then(|| metered(&row.account.id, false))
 }
 
+/// What keeps an agent from coming back by itself on the account it had.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeptBack {
+    /// The client says that a key pays there now.
+    PaidKey,
+    /// The client did not say who is signed in.
+    SignInUnknown,
+}
+
 /// Whether the sign-in that the client tells is the plan's own. `Err` as in `recovery_route`.
 fn of_the_plan(row: &AccountRecord, live: Live) -> std::result::Result<(), (bool, &'static str)> {
     let method = match row.account.client {
@@ -602,6 +611,21 @@ impl Service {
             self.note_sign_in(row, cwd, live, asked)
         });
         of_the_plan(row, live)
+    }
+
+    /// Why an agent of Claude Code does not come back by itself on `row`: a key can have been signed
+    /// in outside adehq since it ran there (accounts.md 5.3). An account that the core knows as paid
+    /// was the person's choice. With nobody signed in the client says so itself, and a token is of a
+    /// plan.
+    pub(crate) fn kept_from_return(&self, row: &AccountRecord, cwd: &Path) -> Option<KeptBack> {
+        if row.account.client != AccountClient::ClaudeCode || row.account.payer() != Payer::Plan {
+            return None;
+        }
+        match self.plan_pays_now(row, cwd) {
+            Err((true, _)) => Some(KeptBack::SignInUnknown),
+            Err((false, "metered")) => Some(KeptBack::PaidKey),
+            Ok(()) | Err(_) => None,
+        }
     }
 
     fn codex_sign_in(&self, row: &AccountRecord, cwd: &Path) -> Live {

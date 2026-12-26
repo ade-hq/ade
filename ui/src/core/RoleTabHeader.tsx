@@ -95,6 +95,7 @@ import {
   moveStepText,
   moveTargets as targetsOf,
   noticeSkips,
+  notReturned,
   ownMoveSpeaks,
   refusedForBilling,
   returnedForBilling,
@@ -971,7 +972,12 @@ export function RoleTabHeader(props: {
         return returnedForBilling(current)
           ? text.moveBillingReturned
           : text.moveRolledBack;
-      if (current.outcome === "old_lost") return text.moveOldLost;
+      if (current.outcome === "old_lost") {
+        const why = notReturned(current);
+        return why
+          ? text.moveNotReturned[why](clientNames[current.client])
+          : text.moveOldLost;
+      }
       if (current.failure?.code === "interrupted") return text.moveInterrupted;
       // Refused before the agent was stopped.
       return current.failure?.details.reason === "project_paused"
