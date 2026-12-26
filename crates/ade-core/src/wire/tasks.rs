@@ -234,8 +234,8 @@ pub struct TaskWorkerEnded {
     /// an account.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<Timestamp>,
-    /// The account whose reset `until` is, while the recovery waits for it: the row of the agent
-    /// names the same two (recovery.md, "Limits and resets").
+    /// The account whose reset `until` is, where it is another one than the stopped agent's: the
+    /// row of the agent names the same two (recovery.md, "Limits and resets").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until_account_id: Option<Uuid7>,
     /// `gate_stop`: the bound that adehq stopped the agent at (accounts.md 4.4).

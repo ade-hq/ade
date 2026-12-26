@@ -32,8 +32,8 @@ mod way_on;
 pub(crate) use again::started_again;
 pub(crate) use down::resets_due;
 pub(crate) use own::{
-    AfterStop, after_stop, failed_try, failed_try_waits, one_try_failed, one_try_waits, own_stop,
-    reset_follows, untold,
+    AfterStop, after_stop, failed_try, failed_try_waits, one_try_failed, own_stop, reset_follows,
+    untold,
 };
 use way_on::WayOn;
 pub(crate) use way_on::account_follows;
@@ -687,19 +687,8 @@ fn write(
     assignment: &TaskAssignment,
     ended: Option<TaskWorkerEnded>,
 ) -> Result<(), TaskFault> {
-    // The account stands beside the time only where the row of the agent names the two together.
-    let named = match &assignment.holder {
-        TaskHolder::Role { role_id } => store
-            .open_episode(role_id)
-            .map_err(|_| internal())?
-            .and_then(|episode| episode.names_reset(crate::supervisor::now()).cloned()),
-        _ => None,
-    };
     // A record with a time to come has not failed, and a failed one promises nothing.
     let ended = ended.map(|mut ended| {
-        ended.until_account_id = named
-            .filter(|next| ended.until == Some(timestamp(next.at)))
-            .map(|next| next.account_id);
         if ended.try_failed == Some(true) {
             match ended.until {
                 Some(_) => ended.try_failed = None,

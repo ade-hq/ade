@@ -9,8 +9,8 @@ use super::{
 use crate::{
     ipc::{Caller, error, internal},
     store::{
-        Millis, Store,
-        tasks::{TaskJournalEntry, TaskRecord, step},
+        EpisodeState, Store,
+        tasks::{TaskJournalEntry, TaskRecord, millis, step},
     },
     strictness::{self, Link, Steps},
     supervisor::timestamp,
@@ -18,10 +18,10 @@ use crate::{
         common::ErrorCode,
         control::ControlSet,
         tasks::{
-            TaskActor, TaskBoard, TaskCiState, TaskCreateArgs, TaskCurrentHolder, TaskDetail,
-            TaskErrorCode, TaskEventData, TaskEventKind, TaskHolder, TaskPolicy, TaskPurpose,
-            TaskRef, TaskResult, TaskState, TaskStatus, TaskStep, TaskSummary, TaskTarget,
-            TaskUpdateArgs,
+            TaskActor, TaskAssignment, TaskAssignmentState, TaskBoard, TaskCiState, TaskCreateArgs,
+            TaskCurrentHolder, TaskDetail, TaskErrorCode, TaskEventData, TaskEventKind, TaskHolder,
+            TaskPolicy, TaskPurpose, TaskRef, TaskResult, TaskState, TaskStatus, TaskStep,
+            TaskSummary, TaskTarget, TaskUpdateArgs, TaskWorkerEndedReason,
         },
     },
 };
@@ -51,6 +51,55 @@ pub(crate) fn find(
     Ok(task)
 }
 
+/// Whoever reads the task of an agent that a limit or a bound holds gets what its row says while
+/// adehq brings it back: the time, and the account where that is another one than the stopped
+/// agent's (recovery.md, "Limits and resets"). The stored record keeps what the stop itself said.
+fn reads_as_the_row(store: &Store, assignment: &mut TaskAssignment) -> Result<(), TaskFault> {
+    use TaskWorkerEndedReason as Reason;
+    let TaskHolder::Role { role_id } = &assignment.holder else {
+        return Ok(());
+    };
+    let open = assignment.state == TaskAssignmentState::Open;
+    let Some(ended) = assignment.worker_ended.as_mut().filter(|ended| {
+        open && matches!(
+            ended.reason,
+            Reason::AtLimit | Reason::GateStop | Reason::NoAccount | Reason::LimitReset
+        )
+    }) else {
+        return Ok(());
+    };
+    let waiting = store
+        .open_episode(role_id)
+        .map_err(|_| internal())?
+        .filter(|episode| episode.state == EpisodeState::Waiting);
+    let now = crate::supervisor::now();
+    let named = waiting
+        .as_ref()
+        .and_then(|episode| Some((episode, episode.names_reset(now)?)));
+    let Some((episode, next)) = named else {
+        // No row yet, no tab left, or a row without a time: a time that has passed does not stand
+        // in for it. One that was waited out says so itself.
+        let passed = |at: &str| millis(at).is_ok_and(|at| at <= now);
+        if ended.goes_on == Some(true)
+            && ended.wait_over != Some(true)
+            && ended.until.as_deref().is_some_and(passed)
+        {
+            ended.until = None;
+        }
+        return Ok(());
+    };
+    let stopped = store
+        .claude_account(&episode.terminal_id, episode.generation)
+        .map_err(|_| internal())?;
+    let same = stopped.is_some_and(|stopped| stopped.account_id == next.account_id);
+    ended.until = Some(timestamp(next.at));
+    ended.until_account_id = (!same).then(|| next.account_id.clone());
+    ended.goes_on = Some(true);
+    ended.wait_over = None;
+    ended.try_failed = None;
+    Ok(())
+}
+
 pub(crate) fn detail(store: &Store, task: TaskRecord) -> Result<TaskDetail, TaskFault> {
     let policy = strictness::in_force(store, &task)?.policy;
     let checks = task
@@ -62,11 +111,15 @@ pub(crate) fn detail(store: &Store, task: TaskRecord) -> Result<TaskDetail, Task
         .map_err(|_| internal())?
         .unwrap_or_default();
     let merge = store.task_merge(&task).map_err(|_| internal())?;
+    let mut assignments = store
+        .task_assignments(&task.summary.id)
+        .map_err(|_| internal())?;
+    for assignment in &mut assignments {
+        reads_as_the_row(store, assignment)?;
+    }
     Ok(TaskDetail {
         max_review_rounds: task.max_review_rounds.unwrap_or(policy.max_review_rounds),
-        assignments: store
-            .task_assignments(&task.summary.id)
-            .map_err(|_| internal())?,
+        assignments,
         queued_dispatches: store
             .task_dispatches(&task.summary.id)
             .map_err(|_| internal())?,

@@ -20,6 +20,7 @@ import type {
 import { expectColumns } from "./support/columns";
 import { shot } from "./support/core-build";
 import {
+  accounts,
   addControlCore,
   ago,
   ahead,
@@ -1585,3 +1586,95 @@ for (const [width, height] of [
       await frame(page, info, `835-card-${String(width)}`);
     },
   );
+
+// ADE-871: where another account of the plan takes the agent first, the task says so in the words
+// of its row, and once that account names no time, as any limit without one.
+const spare = {
+  ...accounts[accounts.length - 1]!,
+  label: "Claude, резервный для ночных смен и выходных дней",
+};
+const another: Record<Language, RegExp> = {
+  ru: /^adehq запустит агента снова .*\d{2}:\d{2} на аккаунте «Claude, резервный для ночных смен и выходных дней»$/,
+  en: /^adehq will start the agent again .*\d{2}:\d{2} on the account “Claude, резервный для ночных смен и выходных дней”$/,
+};
+const plainLimit: Text = { ru: "лимит исчерпан", en: "limit used up" };
+
+for (const size of [
+  { width: 390, height: 844 },
+  { width: 800, height: 600 },
+])
+  for (const language of ["ru", "en"] as const)
+    test(
+      `the task names the other account that takes the agent, ${language}-${String(size.width)}`,
+      {
+        annotation: [
+          {
+            type: "why-widths",
+            description: "a phone, and the smallest window of the desktop app",
+          },
+          {
+            type: "why-languages",
+            description: "the lines differ in length",
+          },
+          {
+            type: "why-engines",
+            description: "each engine wraps the badge itself",
+          },
+        ],
+      },
+      async ({ context }, info) => {
+        for (const dated of [true, false]) {
+          // A page of its own: what stands in for the core is set once on a page.
+          const page = await context.newPage();
+          await page.setViewportSize(size);
+          await page.addInitScript(
+            (value) => localStorage.setItem("ade.ui.language.v1", value),
+            language,
+          );
+          const reset = dated
+            ? { until: ahead(150), until_account_id: spare.id }
+            : {};
+          const { setup, listed } = world(language, [
+            {
+              reason: "at_limit",
+              record: {
+                evidence: "process_exit",
+                goes_on: true,
+                ...reset,
+              },
+              state: "ended",
+              words: plainLimit,
+            },
+          ]);
+          await addControlCore(page, {
+            available: true,
+            sessions: [],
+            consents: [],
+            roles: listed,
+            ...setup,
+            accounts: [...accounts.slice(0, -1), spare],
+          });
+          await page.goto(`/?project=${teamId}&tab=tasks`);
+          await expect(page.locator("[data-ui-ready]")).toBeVisible();
+          await page
+            .locator(`[data-board-card="${key(0)}"] .board-card-title`)
+            .click();
+          const path = page.getByRole("region", {
+            name: labels[language].path,
+            exact: true,
+          });
+          const line = path.locator(".task-ended .team-badge");
+          if (dated) await expect(line).toHaveText(another[language]);
+          else await expect(line).toHaveText(plainLimit[language]);
+          await line.scrollIntoViewIfNeeded();
+          await frame(
+            page,
+            info,
+            `871-task-${dated ? "another" : "no-date"}-${language}-${String(size.width)}`,
+          );
+          await expectWholeWords(line);
+          await expectInsideCard(path.locator(".team-badge"));
+          await page.close();
+        }
+      },
+    );

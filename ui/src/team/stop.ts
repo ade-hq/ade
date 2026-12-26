@@ -6,6 +6,7 @@ import type {
   Common_TaskWorkerEnded,
   Common_TaskWorkerWarning,
 } from "../ipc/wire.generated";
+import { comesBackOn } from "../core/comes-back";
 import { strings } from "../strings";
 import type { Task } from "./team-source";
 
@@ -91,6 +92,13 @@ export function stopWords(
   if (!why) return words.unknown;
   const until = why.until ? strings.team.at(why.until) : null;
   if (why.try_failed) return words.tryFailed;
+  // Another account takes the agent: the row's own sentence, and no time once it has come.
+  if (why.until && why.until_account_id) {
+    if (Date.parse(why.until) > now)
+      return comesBackOn(why.until, why.until_account_id);
+    const untimed = { ...why, until: undefined, until_account_id: undefined };
+    return stopWords(untimed, now, review);
+  }
   switch (why.reason) {
     case "turn_ended": {
       if (!silent(why)) return words.turnEnded;
@@ -145,7 +153,8 @@ export function stopLine(stopped: Stopped, now: number): string {
   const { at, why } = stopped;
   const words = stopWords(why, now);
   if (silent(why)) return words;
-  return why?.until && words.includes(strings.team.at(why.until))
+  return why?.until &&
+    (why.until_account_id || words.includes(strings.team.at(why.until)))
     ? strings.team.stop.stoppedSince(words, at)
     : `${words} · ${at}`;
 }

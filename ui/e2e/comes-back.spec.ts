@@ -446,6 +446,7 @@ for (const size of [
   // The narrowest window in which the header folds, and the smallest of the desktop app.
   { width: 704, height: 600 },
   { width: 800, height: 600 },
+  { width: 1440, height: 900 },
 ])
   for (const language of ["ru", "en"] as const)
     test(
@@ -455,7 +456,7 @@ for (const size of [
           {
             type: "why-widths",
             description:
-              "the narrowest phone, the narrowest window that folds the header and the smallest one of the app",
+              "the narrowest phone, the narrowest window that folds the header, the smallest one of the app and a desktop",
           },
           {
             type: "why-languages",

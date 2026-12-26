@@ -30,10 +30,7 @@ use crate::{
         HistoryRow, NextReset, RecoveryMail, RecoveryPolicy, RecoveryWrite, Store, StoreError,
     },
     tasks::{
-        ended::{
-            account_follows, failed_try, failed_try_waits, one_try_failed, one_try_waits,
-            reset_follows,
-        },
+        ended::{account_follows, failed_try, failed_try_waits, one_try_failed, reset_follows},
         stop_text::clock_at,
     },
     wire::{
@@ -838,6 +835,7 @@ fn settle_after_restart(
                 Some(_) => {
                     episode.current_generation = target;
                     episode.state = EpisodeState::Waiting;
+                    episode.next_reset = None;
                     episode.due_at = Some(at);
                     episode.confirmed_at = None;
                     let mut row = HistoryRow::of(&episode, RecoveryHistoryKind::Waiting, at);
@@ -1181,6 +1179,7 @@ fn schedule_wait(
         reason,
         "busy" | "transition_in_progress" | "repository" | "plan_changed"
     );
+    let named = episode.next_reset.clone();
     episode.next_reset = next.or_else(|| {
         let known = episode.next_reset.take();
         known.filter(|known| unheard && known.at > began)
@@ -1216,6 +1215,12 @@ fn schedule_wait(
     write(store, &episode, history)?;
     account_follows(service, store, &episode.terminal_id);
     reset_follows(service, store, &episode.terminal_id);
+    // The task reads what the row names, so a window hears when that changes.
+    if episode.next_reset != named
+        && let Some((task, _)) = open_work(store, &episode.role_id)?
+    {
+        crate::tasks::ended::show(service, store, &task);
+    }
     leave_the_start_for_later(service, store, &episode)?;
     if timed || was_held && changed {
         publish_tab(service, store, &episode.terminal_id);
@@ -1305,7 +1310,6 @@ fn tell_try_waits(
     episode: &mut Episode,
     at: i64,
 ) -> Result<()> {
-    one_try_waits(service, store, episode);
     let (role, generation) = (&episode.role_id, episode.current_generation);
     if store.try_failed(role, generation)?.is_some() || store.told_try_waits(role, generation)? {
         return Ok(());
@@ -1455,6 +1459,11 @@ fn attempt_failed(
         episode.due_at = Some(next.unwrap_or(retry).min(episode.deadline_at));
         episode.wait_reason = Some("limit".into());
         episode.wait_due_at = next;
+        // The row names what is tried next: the left account, when it names a time.
+        episode.next_reset = next.filter(|next| *next > at).map(|reset| NextReset {
+            at: reset,
+            account_id: bound.account.clone(),
+        });
         episode.account_id = Some(bound.account);
         episode.checked_at = Some(at);
         write(store, &episode, vec![row])?;
@@ -1468,6 +1477,8 @@ fn attempt_failed(
     episode.op_id = None;
     episode.target_generation = None;
     episode.confirmed_at = None;
+    // The reset that the wait named before this try says nothing about the next one.
+    episode.next_reset = None;
     episode.due_at = Some(at.saturating_add(service.recovery.retry_delay(episode.attempts)));
     write(store, &episode, vec![row])?;
     if never_shown {
@@ -2127,6 +2138,7 @@ fn watch(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) ->
         if ends_again(&guard, &episode, &generation, &HashMap::new(), false)? {
             current.current_generation = target;
             current.state = EpisodeState::Waiting;
+            current.next_reset = None;
             current.confirmed_at = None;
             current.op_id = None;
             current.target_generation = None;

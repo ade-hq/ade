@@ -146,6 +146,14 @@ export function comesBack(
     : undefined;
 }
 
+/**
+ * The row's sentence with another account's reset, for a place that otherwise speaks of the limit
+ * that stopped the agent: that time is not the limit's.
+ */
+export function comesBackOn(iso: string, account: string): string {
+  return strings.control.recovery.comesBack.back(iso, accountLabel(account));
+}
+
 /** «Ждёт сброса лимита», in the words of the role's «Восстановление». */
 function waitsFor(reason: string, account?: string): string | undefined {
   const words = strings.control.recovery;

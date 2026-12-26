@@ -8,6 +8,7 @@ import type {
   Common_Terminal,
 } from "../ipc/wire.generated";
 import { catalogs, strings } from "../strings";
+import { type HolderStop, stopWords } from "../team/stop";
 import {
   comesBack,
   comesBackLabel,
@@ -390,3 +391,42 @@ test.each(["ru", "en"] as const)(
     );
   },
 );
+
+// ADE-871: the task of an agent that a limit or a bound holds. A reset of another account is not
+// that limit's, so the row's sentence stands there.
+describe("the task of an agent that waits", () => {
+  afterEach(() => nameAccounts(() => undefined));
+  const stop = (own: Partial<HolderStop>): HolderStop => ({
+    reason: "at_limit",
+    evidence: "adapter_state",
+    goes_on: true,
+    until: at(60),
+    ...own,
+  });
+  const said = (own: Partial<HolderStop>) => {
+    nameAccounts((id) =>
+      id === "other" ? "Claude, the other one" : undefined,
+    );
+    return stopWords(stop(own), now.getTime());
+  };
+
+  test.each(["at_limit", "gate_stop"] as const)(
+    "%s: another account's reset is said in the row's words",
+    (reason) => {
+      expect(said({ reason, until_account_id: "other" })).toBe(
+        text.back(at(60), "Claude, the other one"),
+      );
+    },
+  );
+
+  test("the reset of the agent's own account keeps the words of its limit", () => {
+    const own = strings.team.stop.limitUntil(strings.team.at(at(60)));
+    expect(said({})).toBe(own);
+  });
+
+  test("no time is said once the other account's one has come or gone", () => {
+    const plainLimit = strings.team.stop.limit;
+    expect(said({ until: at(-1), until_account_id: "other" })).toBe(plainLimit);
+    expect(said({ until: undefined })).toBe(plainLimit);
+  });
+});
