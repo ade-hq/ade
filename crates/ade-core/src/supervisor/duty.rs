@@ -1547,12 +1547,30 @@ pub(crate) fn awaited_reset(
     episode: &Episode,
     row: &AccountRecord,
 ) -> Result<Option<i64>> {
-    let row = service.for_role(store, row, &episode.role_id, gate::Unsure::Counts)?;
+    let row = as_brought_back(service, store, episode, row)?;
     let reading = row.account.limits.as_ref();
     let closed = reading.and_then(|reading| service.accounts.limits.closed_until(reading));
     if closed.is_some() {
         return Ok(closed);
     }
+    own_stop(store, episode)
+}
+
+/// The account's record for the start that brings the agent of this episode back.
+pub(crate) fn as_brought_back(
+    service: &Service,
+    store: &Store,
+    episode: &Episode,
+    row: &AccountRecord,
+) -> Result<AccountRecord> {
+    let stop = own_stop(store, episode)?;
+    let (role, unsure) = (&episode.role_id, gate::Unsure::Counts);
+    service.for_ended_role(store, row, role, unsure, stop)
+}
+
+/// When the limit that stopped the agent resets: the one its client told, else the one of the
+/// core's own stop.
+fn own_stop(store: &Store, episode: &Episode) -> Result<Option<i64>> {
     let terminal = &episode.terminal_id;
     let mark = store.recovery_mark(terminal, episode.generation)?.resets_at;
     if mark.is_some() {
@@ -1668,7 +1686,7 @@ fn read_since(
     let Some(row) = store.account(account)? else {
         return Ok(None);
     };
-    let row = service.for_role(store, &row, &episode.role_id, gate::Unsure::Counts)?;
+    let row = as_brought_back(service, store, episode, &row)?;
     let Some(reading) = row.account.limits.as_ref() else {
         return Ok(None);
     };

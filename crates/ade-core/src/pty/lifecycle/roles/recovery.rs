@@ -351,10 +351,8 @@ impl Admission {
         store: &Store,
         account: &AccountRecord,
     ) -> Result<AccountRecord> {
-        let role = &self.episode.role_id;
-        let account = service
-            .for_role(store, account, role, Unsure::Counts)
-            .map_err(store_failure)?;
+        let account =
+            duty::as_brought_back(service, store, &self.episode, account).map_err(store_failure)?;
         Ok(if self.by_time {
             duty::as_after_reset(&service.accounts.limits, &account, now())
         } else {
@@ -877,7 +875,13 @@ impl Manager {
         }
         // Only the windows that count for the role's model matter from here on.
         let start = StartOn::role(&exact.role, Unsure::Counts);
-        let account = service.for_start(&store.lock().expect("store poisoned"), &account, &start);
+        let account = duty::as_brought_back(
+            service,
+            &store.lock().expect("store poisoned"),
+            episode,
+            &account,
+        )
+        .map_err(store_failure)?;
         let undated_verdict = |account: &AccountRecord| {
             let store = store.lock().expect("store poisoned");
             service.undated_verdict(&store, account, &start)

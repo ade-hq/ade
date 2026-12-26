@@ -36,10 +36,10 @@ use crate::{
     supervisor::{Service, duty, now, timestamp},
     wire::{
         accounts::{
-            AccountClient, AccountKind, AccountModelOption, HomeLocation, ModelCatalog,
-            ModelCatalogError as Why, ModelCatalogSource as Source, ModelCatalogStatus as Status,
-            ModelOptionsRefreshArgs, ModelOptionsResult, ModelRefreshMode, ResolveArgs,
-            SignInState, parse_limit_timestamp,
+            AccountClient, AccountKind, AccountLimitWindow, AccountModelOption, HomeLocation,
+            ModelCatalog, ModelCatalogError as Why, ModelCatalogSource as Source,
+            ModelCatalogStatus as Status, ModelOptionsRefreshArgs, ModelOptionsResult,
+            ModelRefreshMode, ResolveArgs, SignInState, parse_limit_timestamp,
         },
         common::{ErrorCode, Principal},
         pick::ExceptionArgs,
@@ -1123,9 +1123,23 @@ impl Service {
         row: &AccountRecord,
         start: &StartOn<'_>,
     ) -> AccountRecord {
+        self.for_start_after(store, row, start, None)
+    }
+
+    /// The same for the start that brings an ended agent back. Where its role names no model,
+    /// nobody knows on which one its resumed session runs, so the window that ends when its own
+    /// `stop` does counts too (accounts.md 4.4).
+    fn for_start_after(
+        &self,
+        store: &Store,
+        row: &AccountRecord,
+        start: &StartOn<'_>,
+        stop: Option<i64>,
+    ) -> AccountRecord {
         if !gate::stands_apart(row.account.limits.as_ref()) {
             return row.clone();
         }
+        let stop = stop.filter(|_| start.model.is_none_or(|model| model == "default"));
         let model = self.start_model(store, row, start);
         let reading = row.account.limits.as_ref();
         let read = reading.and_then(|reading| parse_limit_timestamp(&reading.read_at));
@@ -1134,7 +1148,7 @@ impl Service {
             // The week of one model can be older than the reading, and so end before the rest.
             let over = gate::of_one_model(window)
                 && duty::window_end(window, read).is_some_and(|end| end <= at);
-            !over && model.counts(window, start.unsure)
+            !over && (model.counts(window, start.unsure) || ends_with(window, stop))
         })
     }
 
@@ -1146,12 +1160,25 @@ impl Service {
         role: &str,
         unsure: gate::Unsure,
     ) -> std::result::Result<AccountRecord, StoreError> {
+        self.for_ended_role(store, row, role, unsure, None)
+    }
+
+    /// The record as the start that brings this ended agent back sees it. `stop`: when the limit
+    /// that stopped it resets.
+    pub(crate) fn for_ended_role(
+        &self,
+        store: &Store,
+        row: &AccountRecord,
+        role: &str,
+        unsure: gate::Unsure,
+        stop: Option<i64>,
+    ) -> std::result::Result<AccountRecord, StoreError> {
         let role = store.role(role)?;
         let start = role.as_ref().map_or_else(
             || StartOn::of_project(None, unsure),
             |role| StartOn::role(role, unsure),
         );
-        Ok(self.for_start(store, row, &start))
+        Ok(self.for_start_after(store, row, &start, stop))
     }
 
     /// The record for an agent that stands at a limit. A person can have changed its model since
@@ -1174,9 +1201,7 @@ impl Service {
         let model = self.start_model(store, row, &start);
         let room = self.accounts.limits.room_percent;
         Ok(gate::narrowed(room, row, |window| {
-            let end = window.resets_at.as_deref().and_then(parse_limit_timestamp);
-            model.counts(window, start.unsure)
-                || resets_at.is_some() && end == resets_at && !gate::of_apps(window)
+            model.counts(window, start.unsure) || ends_with(window, resets_at)
         }))
     }
 
@@ -1559,6 +1584,12 @@ fn signed_out(row: &AccountRecord) -> bool {
         row.account.sign_in.state,
         SignInState::SignedOut | SignInState::Expired
     )
+}
+
+/// Whether the window is the one of an agent's own stop: it ends when that limit does.
+fn ends_with(window: &AccountLimitWindow, stop: Option<i64>) -> bool {
+    let end = window.resets_at.as_deref().and_then(parse_limit_timestamp);
+    stop.is_some() && end == stop && !gate::of_apps(window)
 }
 
 /// The folder whose settings a start reads. A store that cannot tell leaves the account's own.

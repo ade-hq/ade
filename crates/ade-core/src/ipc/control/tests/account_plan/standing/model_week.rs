@@ -42,6 +42,50 @@ async fn an_agent_waits_for_the_reset_of_its_own_model() {
     .await;
 }
 
+/// Event: a person switches a session to Fable, whose week then runs out, and the computer is
+/// restarted. The settings name Opus. A role of Opus goes on at once. Where the role names no model,
+/// nobody knows on which one its session would go on, so it waits for the week that stopped it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ended_agent_waits_for_the_week_of_its_own_stop_only_without_a_model() {
+    for model in [Some(OPUS), None] {
+        let mut core = looks_often(
+            "recovery_confirm_ms = 5000\nrecovery_watch_ms = 300\nrecovery_retry_ms = 10\n",
+        );
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        plan(&core, &pair.project, &[(&pair.first, None)], &[], false);
+        fs::write(pair.first.home.join("settings.json"), r#"{"model":"opus"}"#).unwrap();
+        // No check of the account stops it at its limit.
+        core.service().pty.test_queue_turn_gates();
+        let mut role = Role::limited(&core, &mut owner, &pair, "worker").await;
+        allow(&mut owner, &role, "ade", &["reset"], 0).await;
+        // The client gives whole seconds.
+        let week = (now() / 1000 + 48 * 60 * 60) * 1000;
+        resumed::used_up(&core, &mut role, week).await;
+        under_lock(&core, || {
+            let named = "UPDATE roles SET model = ?1 WHERE id = ?2";
+            let changed = core.db().execute(named, params![model, role.id.as_str()]);
+            assert_eq!(changed.unwrap(), 1);
+            fable_week(&core, &pair.first, (100, week), None);
+        });
+        let Role { launch, peer, .. } = role;
+        drop(peer);
+        core.restart();
+        if model.is_some() {
+            assert_resume(&last_launch(&core), &pair.first, &launch);
+            continue;
+        }
+        let until: Option<i64> = wait("the recovery to wait for the limit", || {
+            let open = "SELECT wait_due_at FROM recovery_episodes
+                        WHERE closed_at IS NULL AND state = 'waiting' AND wait_reason = 'limit'";
+            core.db().query_row(open, [], |row| row.get(0)).ok()
+        })
+        .await;
+        assert_eq!(until, Some(week));
+        assert_no_launch(&core);
+    }
+}
+
 /// Event: the session goes on and its status line tells the numbers of all models. It has no window
 /// of a single one, so a used-up week of one stays, with the time at which it was read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
