@@ -14,12 +14,14 @@ const ru = {
   title: "На каких аккаунтах работает проект",
   template: "На каких аккаунтах работают новые проекты",
   lead: "adehq запускает агентов этого проекта только на этих аккаунтах.",
+  nowLead:
+    "Здесь видно, где запускаются агенты проекта и сколько там осталось.",
   templateLead:
     "Новый проект начнёт с этого выбора. Проекты, которые уже есть, не изменятся.",
   all: "На всех подключённых подписках",
   allHint: "И на тех, что вы подключите потом. Платные ключи сюда не входят.",
   chosen: "Только на выбранных",
-  chosenHint: "Отметьте нужные. Верхний берётся первым.",
+  chosenHint: "Отметьте нужные и расставьте по порядку.",
   pick: "adehq выбирает модель под задачу и берёт первый сверху аккаунт, где она есть и остался лимит.",
   move: "Когда лимит кончится, продолжать на другой подписке",
   moveHint:
@@ -30,7 +32,8 @@ const ru = {
   week: "Неделя",
   five: "5 ч",
   part: (n: number) => `Проект потратил ${n} % недели`,
-  partOf: (n: number, of: number) => `Проект потратил ${n} % недели из ${of} %`,
+  partOf: (n: number, of: number) =>
+    `Проект потратил ${n} % недели, предел ${of} %`,
   never: "Проект не работал на нём за последние 30 дней",
   working: (names: string) => `Работают: ${names}`,
   spare: "Запасной",
@@ -54,7 +57,7 @@ const ru = {
   keyAdd: "Добавить платный ключ",
   keyHint:
     "За работу на ключе платят отдельно. Во «все подписки» он не входит, его отмечают здесь вручную.",
-  outside: "Не входят",
+  outside: "Платные ключи",
   limitWeek: "За неделю этот проект потратит здесь не больше",
   limitFive: "За 5 часов не больше",
   limitNote:
@@ -66,7 +69,14 @@ const ru = {
   moves: (names: string) =>
     `Закончат ход и перейдут на другой отмеченный аккаунт: ${names}. Если места нет, остановятся.`,
   why: "Их аккаунт «Codex, второй» больше не отмечен.",
-  saved: "Сохранено. ПМ, Лид и Проверка оплаты работают дальше.",
+  saved:
+    "Сохранено. Форма заказа перейдёт на другой аккаунт, когда закончит ход.",
+  savedAll: "Сохранено. Проект работает на всех подключённых подписках.",
+  saving: "Сохраняю…",
+  failed: "Не удалось сохранить. Всё осталось как было, ваши правки на месте.",
+  capEnds:
+    "Предел 50 % на каждом аккаунте перестанет действовать. Чтобы сохранить его, выберите «Только на выбранных».",
+  retry: "Повторить",
   now: "Сейчас агент запускается на аккаунте, где работал в прошлый раз, а новый на аккаунте по умолчанию для своей программы. Если лимит кончился, агент ждёт сброса.",
   toAll: "Перейти на все подписки",
   toChosen: "Выбрать аккаунты",
@@ -94,12 +104,14 @@ const en: Words = {
   title: "Accounts this project works on",
   template: "Accounts new projects work on",
   lead: "adehq starts this project's agents on these accounts only.",
+  nowLead:
+    "This is where the project's agents start and how much is left there.",
   templateLead:
     "A new project starts with this choice. Projects you already have do not change.",
   all: "All connected subscriptions",
   allHint: "Including ones you connect later. Paid keys are not part of this.",
   chosen: "Only the ones I choose",
-  chosenHint: "Tick the ones you want. The top one is used first.",
+  chosenHint: "Tick the ones you want and put them in order.",
   pick: "adehq picks a model for the task, then the first account from the top that has that model and some limit left.",
   move: "When a limit runs out, continue on another subscription",
   moveHint:
@@ -110,7 +122,7 @@ const en: Words = {
   week: "Week",
   five: "5 h",
   part: (n) => `This project used ${n}% of the week`,
-  partOf: (n, of) => `This project used ${n}% of the week, out of ${of}%`,
+  partOf: (n, of) => `This project used ${n}% of the week, the limit is ${of}%`,
   never: "This project has not worked on it in the last 30 days",
   working: (names) => `Working: ${names}`,
   spare: "Spare",
@@ -134,7 +146,7 @@ const en: Words = {
   keyAdd: "Add a paid key",
   keyHint:
     "Work on a key is paid for separately. It is not part of “all subscriptions”; you tick it here by hand.",
-  outside: "Not included",
+  outside: "Paid keys",
   limitWeek: "In a week this project may use here at most",
   limitFive: "In 5 hours at most",
   limitNote:
@@ -146,7 +158,14 @@ const en: Words = {
   moves: (names) =>
     `Will finish their turn and move to another ticked account: ${names}. With no room there, they stop.`,
   why: "Their account “Codex, second” is no longer ticked.",
-  saved: "Saved. PM, Lead and Payment check keep working.",
+  saved:
+    "Saved. Order form will move to another account when it finishes its turn.",
+  savedAll: "Saved. The project works on all connected subscriptions.",
+  saving: "Saving…",
+  failed: "Could not save. Nothing has changed, and your edits are still here.",
+  capEnds:
+    "The 50% limit on every account will stop working. To keep it, choose “Only the ones I choose”.",
+  retry: "Try again",
   now: "Now an agent starts on the account it used last time, and a new one on the default account of its program. When the limit runs out, the agent waits for the reset.",
   toAll: "Switch to all subscriptions",
   toChosen: "Choose accounts",
@@ -282,7 +301,10 @@ interface Scene {
   dirty?: boolean;
   stops?: "move" | "stop";
   off?: boolean;
-  saved?: boolean;
+  saved?: string;
+  saving?: boolean;
+  failed?: boolean;
+  capEnds?: boolean;
   conflict?: boolean;
   template?: boolean;
 }
@@ -305,7 +327,11 @@ const scenes: Record<string, Scene> = {
     dirty: true,
   },
   unread: { mode: "chosen", rows: [a1, bad, a3, a4idle], ticked: three },
-  never: { mode: "chosen", rows: [a3, a1, a2], ticked: ["a3", "a1"] },
+  never: {
+    mode: "chosen",
+    rows: [a3, a1, { ...a2, work: [] }],
+    ticked: ["a3", "a1"],
+  },
   eight: { mode: "all", rows: [a1, a2, a3, a4, a5, a6, a7, a8], out: [key] },
   eightchosen: {
     mode: "chosen",
@@ -329,9 +355,38 @@ const scenes: Record<string, Scene> = {
   },
   saved: {
     mode: "chosen",
-    rows: [a1, a2, a3, a4idle],
+    rows: [a1, a2, a3, a4],
     ticked: three,
-    saved: true,
+    saved: w.saved,
+  },
+  saving: {
+    mode: "chosen",
+    rows: [a1, a2, a3, a4],
+    ticked: three,
+    dirty: true,
+    stops: "move",
+    saving: true,
+  },
+  failed: {
+    mode: "chosen",
+    rows: [a1, a2, a3, a4],
+    ticked: three,
+    dirty: true,
+    stops: "move",
+    failed: true,
+  },
+  toall: {
+    mode: "all",
+    rows: [a1, a2, a3, a4],
+    out: [key],
+    dirty: true,
+    capEnds: true,
+  },
+  toallsaved: {
+    mode: "all",
+    rows: [a1, a2, a3, a4],
+    out: [key],
+    saved: w.savedAll,
   },
   conflict: {
     mode: "chosen",
@@ -476,14 +531,20 @@ export function ProbeProjectAccounts() {
   return (
     <section class="settings-section probe-accounts" data-scene={name}>
       <h4>{scene.template ? w.template : w.title}</h4>
-      <p class="muted">{scene.template ? w.templateLead : w.lead}</p>
+      <p class="muted">
+        {scene.template
+          ? w.templateLead
+          : scene.mode === "now"
+            ? w.nowLead
+            : w.lead}
+      </p>
       <Show
         when={mode() !== "now"}
         fallback={
           <div class="probe-now">
             <p>{w.now}</p>
             <div class="probe-buttons">
-              <button type="button" class="ov-button">
+              <button type="button" class="ov-button primary">
                 {w.toAll}
               </button>
               <button type="button" class="ov-button quiet">
@@ -571,10 +632,24 @@ export function ProbeProjectAccounts() {
           </button>
         </div>
       </Show>
+      <Show when={scene.capEnds}>
+        <div class="probe-warning" role="status">
+          <p>{w.capEnds}</p>
+        </div>
+      </Show>
+      <Show when={scene.failed}>
+        <div class="probe-warning" role="alert">
+          <strong>{w.failed}</strong>
+        </div>
+      </Show>
       <Show when={scene.dirty}>
         <div class="probe-buttons">
-          <button type="button" class="ov-button" disabled={scene.conflict}>
-            {w.save}
+          <button
+            type="button"
+            class="ov-button primary"
+            disabled={scene.conflict || scene.saving}
+          >
+            {scene.saving ? w.saving : scene.failed ? w.retry : w.save}
           </button>
           <button type="button" class="ov-button quiet">
             {w.cancel}
@@ -582,7 +657,7 @@ export function ProbeProjectAccounts() {
         </div>
       </Show>
       <Show when={scene.saved}>
-        <p role="status">{w.saved}</p>
+        <p role="status">{scene.saved}</p>
       </Show>
     </section>
   );

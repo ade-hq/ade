@@ -466,6 +466,10 @@ const scenes = [
   "stops",
   "saved",
   "conflict",
+  "saving",
+  "failed",
+  "toall",
+  "toallsaved",
   "template",
   "templatechosen",
 ];
