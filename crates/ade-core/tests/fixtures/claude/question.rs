@@ -177,7 +177,12 @@ fn named() -> Value {
     named
 }
 
-/// The question, or `None` when the client is stopped before it.
+/// How long a client that was only introduced stays. The real one stays until its input is closed,
+/// which the core does after half a minute. Here nothing is renewed, and no case waits for it.
+const INTRODUCED: Duration = Duration::from_secs(2);
+
+/// The question, or `None` when the client is stopped before it. A client that is only introduced
+/// says so here, stays for the status beside it, and has no question for the case either.
 pub fn request(ctx: &ProcCtx) -> Option<Value> {
     let mut line = Vec::new();
     while !line.contains(&b'\n') {
@@ -188,8 +193,22 @@ pub fn request(ctx: &ProcCtx) -> Option<Value> {
         }
     }
     let request: Value = serde_json::from_slice(&line).unwrap();
+    if introduces(&request) {
+        reply(ctx, &request, introduced());
+        while matches!(ctx.next_event(true, INTRODUCED), Ok(Event::Resize(_))) {}
+        return None;
+    }
     assert_eq!(request["request"]["subtype"], "get_usage", "{request}");
     Some(request)
+}
+
+pub fn introduces(request: &Value) -> bool {
+    request["request"]["subtype"] == "initialize"
+}
+
+pub fn introduced() -> Value {
+    json!({"type": "control_response",
+           "response": {"subtype": "success", "response": {"commands": [], "models": []}}})
 }
 
 /// Whether the core still took the answer.
@@ -225,12 +244,17 @@ pub fn script() -> String {
     let (good, mut kept) = Limits::recorded(Utc::now().timestamp_millis()).told();
     kept[GIVEN] = json!(0);
     let kept = json!({KEPT: kept}).to_string();
-    let named = named();
+    let (named, introduced) = (named(), introduced());
     let (before, after) = kept.split_once(&format!("\"{GIVEN}\":0")).unwrap();
     let after = after.strip_suffix('}').unwrap();
     format!(
         r#"if [ "$1" = --safe-mode ]; then
   read -r request
+  case $request in *'"initialize"'*)
+    printf '%s\n' '{introduced}'
+    sleep 2
+    exit 0 ;;
+  esac
   file="${{CLAUDE_CONFIG_DIR:-$HOME}}/.claude.json"
   if grep -q '"{GIVEN}"' "$file" 2>/dev/null; then
     printf '%s\n' '{named}'

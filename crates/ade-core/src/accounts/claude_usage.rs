@@ -38,6 +38,25 @@ pub(super) const CONTROL_REQUEST: &[u8] = concat!(
     r#"{"type":"control_request","request_id":"ade-usage","request":{"subtype":"get_usage","skip_behaviors":true}}"#,
     "\n"
 ).as_bytes();
+/// A client that waits for a line on its input, without the settings, commands and tools of a person
+/// or a project.
+pub(super) const SAFE_ARGS: [&str; 15] = [
+    "--safe-mode",
+    "--setting-sources",
+    "",
+    "--settings",
+    r#"{"disableAllHooks":true}"#,
+    "--strict-mcp-config",
+    "--tools",
+    "",
+    "--print",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--no-session-persistence",
+    "--input-format",
+    "stream-json",
+];
 pub(super) const OUTPUT_BYTES: usize = 1024 * 1024;
 /// When the list of models is asked for, after the numbers. The client asks the service for models
 /// that it does not know in the background, and has them only if it still runs when they come.
@@ -215,6 +234,22 @@ pub(super) fn unavailable(row: &AccountRecord) -> Option<UsageNoneWhy> {
     })
 }
 
+/// Nothing of its own beside what it was asked.
+///
+/// Not CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: with it the client never asks the service for the
+/// limits, and gives the copy it has kept as if it were new.
+pub(super) fn quiet(env: &mut Environment) {
+    for switch in [
+        "DISABLE_AUTOUPDATER",
+        "DISABLE_TELEMETRY",
+        "DISABLE_ERROR_REPORTING",
+    ] {
+        env.set(switch, "1");
+    }
+    env.set("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "1");
+    env.set("ENABLE_CLAUDEAI_MCP_SERVERS", "false");
+}
+
 pub(super) struct Question {
     pub(super) version: String,
     pub(super) spec: LaunchSpec,
@@ -244,17 +279,7 @@ pub(super) fn prepare(
     env.set("HOME", platform.paths.home().as_os_str());
     env.set("LANG", "C.UTF-8");
     env.set("CI", "1");
-    // Not CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: with it the client never asks the service for
-    // the limits, and gives the copy it has kept as if it were new.
-    for switch in [
-        "DISABLE_AUTOUPDATER",
-        "DISABLE_TELEMETRY",
-        "DISABLE_ERROR_REPORTING",
-    ] {
-        env.set(switch, "1");
-    }
-    env.set("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "1");
-    env.set("ENABLE_CLAUDEAI_MCP_SERVERS", "false");
+    quiet(&mut env);
     apply_environment(&mut env, row);
 
     let cwd = platform.paths.empty_dir().map_err(|_| unavailable)?;
@@ -265,25 +290,7 @@ pub(super) fn prepare(
     }
     let spec = LaunchSpec {
         program: program.as_path().to_owned(),
-        args: [
-            "--safe-mode",
-            "--setting-sources",
-            "",
-            "--settings",
-            r#"{"disableAllHooks":true}"#,
-            "--strict-mcp-config",
-            "--tools",
-            "",
-            "--print",
-            "--output-format",
-            "stream-json",
-            "--verbose",
-            "--no-session-persistence",
-            "--input-format",
-            "stream-json",
-        ]
-        .map(Into::into)
-        .to_vec(),
+        args: SAFE_ARGS.map(Into::into).to_vec(),
         cwd,
         env,
         tag: format!("account.claude_usage:{}", uuid::Uuid::now_v7()),
