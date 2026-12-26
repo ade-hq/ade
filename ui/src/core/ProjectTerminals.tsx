@@ -70,10 +70,10 @@ import {
   RoleAction,
   RoleTabHeader,
   TerminalDialogueButton,
-  UnreadMail,
   accountLimitLabel,
   roleStateLabel,
 } from "./RoleTabHeader";
+import { UnreadMail } from "./UnreadMail";
 import { useControlActions } from "./ApprovalRows";
 import { rosterTitle } from "./RoleControl";
 import type { RoleTask } from "./CoreRoster";
@@ -1703,6 +1703,7 @@ export function ProjectTerminals(props: {
               <UnreadMail
                 shown={item().unread_mail && !(selected() && item().agent)}
                 count={item().unread_mail_count}
+                roleId={item().agent?.role_id}
               />
             </button>
           );

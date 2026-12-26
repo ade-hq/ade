@@ -241,7 +241,7 @@ test("an older page's styles do not reach the app, and draw the pairing again", 
 }`,
     });
   });
-  // The real core's terminals, each role's with one unread message.
+  // The real core's terminal shape with an unread wait for one message.
   await page.route("**/ade_phone.js", async (route) => {
     const response = await route.fetch();
     await route.fulfill({
@@ -254,7 +254,8 @@ PhoneStream.prototype.receive_frame = async function (limit) {
   if (body[0] !== 0) return body;
   const frame = JSON.parse(decoder.decode(body.subarray(1)), (_key, value) =>
     value?.agent && value.generation
-      ? { ...value, unread_mail: true, unread_mail_count: 1 }
+      ? { ...value, unread_mail: true, unread_mail_count: 1,
+          waits: { id: "unread:fixture", reason: "unread", since: value.agent.state_since } }
       : value,
   );
   const payload = new TextEncoder().encode(JSON.stringify(frame));
@@ -282,8 +283,8 @@ PhoneStream.prototype.receive_frame = async function (limit) {
   await page.getByRole("tab", { name: "Терминалы", exact: true }).click();
   const header = roleHeader(page.locator(".project-terminals"));
   await expect(
-    header.getByRole("img", { name: "1 непрочитанное сообщение", exact: true }),
-  ).toHaveText("1 непрочитанное");
+    header.getByRole("img", { name: "не прочитал писем: 1", exact: true }),
+  ).toHaveText("не прочитал писем: 1");
   await expect(header.locator(".role-tab-state")).toHaveText("Свободен");
   // The page's fonts are off with its styles: the app has to bring its own.
   const faces = await page.evaluate(async () => {

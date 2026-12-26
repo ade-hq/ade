@@ -1772,6 +1772,7 @@ export const ru: typeof en = {
       /** Under that mark in the role's own tab: what to do. */
       deafAdvice: `Роль не ждёт сообщений команды. Напишите ей в терминале: после ответа ${appName} напомнит ей слушать.`,
       unreadMail: "Непрочитанные сообщения",
+      unreadWaitMark: (count: number) => `не прочитал писем: ${count}`,
       /** The mark by a role's name; its label names what is counted. */
       unreadMailCount: (count: number) =>
         counted(count, {

@@ -40,12 +40,8 @@ import {
   createProjectTerminals,
   type ProjectTerminalActions,
 } from "../core/ProjectTerminals";
-import {
-  RoleTabHeader,
-  roleStateLabel,
-  DeafMark,
-  UnreadMail,
-} from "../core/RoleTabHeader";
+import { RoleTabHeader, roleStateLabel, DeafMark } from "../core/RoleTabHeader";
+import { UnreadMail } from "../core/UnreadMail";
 import { plainModel, roleModel, rosterModel } from "../core/roster-model";
 import { createWaitingLaunch } from "../core/waiting-launch";
 import {
@@ -149,7 +145,11 @@ function RosterRow(props: {
         {agentShort(props.name)}
       </span>
       <AgentRowName id={nameId} name={props.name}>
-        <UnreadMail shown={props.unreadMail} count={props.unreadMailCount} />
+        <UnreadMail
+          shown={props.unreadMail}
+          count={props.unreadMailCount}
+          roleId={props.roleId}
+        />
         <DeafMark shown={props.terminal?.deaf} />
         <Show when={props.terminal}>
           {(terminal) => (

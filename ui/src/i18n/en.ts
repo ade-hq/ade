@@ -1770,6 +1770,8 @@ export const en = {
       /** Under that mark in the role's own tab: what to do. */
       deafAdvice: `The role is not waiting for team messages. Write to it in the terminal: after its answer ${appName} reminds it to listen.`,
       unreadMail: "Unread mail",
+      unreadWaitMark: (count: number) =>
+        `has not read ${count} ${count === 1 ? "message" : "messages"}`,
       /** The mark by a role's name; its label names what is counted. */
       unreadMailCount: (count: number) =>
         counted(count, {

@@ -50,8 +50,8 @@ import {
   ManagedLaunchNotice,
   RoleTabHeader,
   roleStateLabel,
-  UnreadMail,
 } from "./RoleTabHeader";
+import { UnreadMail } from "./UnreadMail";
 import { useControlActions } from "./ApprovalRows";
 import { explainsLaunch, HookStatusChip } from "./HookStatusLine";
 import { createAnswerView, ErrorMessage, PressNote, Progress } from "./parts";
@@ -228,6 +228,7 @@ function RoleRow(props: {
           <UnreadMail
             shown={props.terminal.unread_mail}
             count={props.terminal.unread_mail_count}
+            roleId={agent().role_id}
           />
           <DeafMark shown={props.terminal.deaf} />
           <HookStatusChip
@@ -431,6 +432,7 @@ function WaitingRow(props: {
             <UnreadMail
               shown={props.role.unread_mail}
               count={props.role.unread_mail_count}
+              roleId={props.role.id}
             />
           </AgentRowName>
           <Show when={control()}>

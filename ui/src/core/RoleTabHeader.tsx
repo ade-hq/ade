@@ -82,7 +82,9 @@ import {
 } from "./HookStatusLine";
 import { strings } from "../strings";
 import { restartObstacle } from "../waiting/agent-wait";
+import { isWorkSeat } from "../waiting/unread";
 import { RestoreTabNote, restoreResetTime } from "./RestoreSummary";
+import { UnreadMail } from "./UnreadMail";
 import {
   atMoveLimit,
   blockedByHold,
@@ -1915,7 +1917,9 @@ export function RoleTabHeader(props: {
   const taskMark = () =>
     holderMark(ownTask()?.ended, ownTask()?.warning, stopClock());
   const deafAdvice = () =>
-    deaf() && agent().state !== "at_limit" ? text.deafAdvice : undefined;
+    deaf() && agent().state !== "at_limit" && !isWorkSeat(control()?.set)
+      ? text.deafAdvice
+      : undefined;
   // Follow roleNotes order within a tone. The launch already has its own chip.
   const warnings = createMemo(() => {
     const lines: { words: string; tone: "danger" | "warn" | "notice" }[] = [];
@@ -2370,6 +2374,7 @@ export function RoleTabHeader(props: {
         <UnreadMail
           shown={props.terminal.unread_mail}
           count={props.terminal.unread_mail_count}
+          roleId={agent().role_id}
         />
         <DeafMark shown={deaf()} />
         {/* The sandbox's stand-in shows the mark of the client it plays. */}
@@ -2521,6 +2526,7 @@ export function RoleTabHeader(props: {
             <UnreadMail
               shown={props.terminal.unread_mail}
               count={props.terminal.unread_mail_count}
+              roleId={agent().role_id}
             />
             <DeafMark shown={deaf()} />
             {stateChip(true)}
@@ -3304,24 +3310,6 @@ export function DeafMark(props: { shown?: boolean }) {
   return (
     <Show when={props.shown}>
       <span class="deaf-mark">{text.deaf}</span>
-    </Show>
-  );
-}
-
-/** «2 непрочитанных» by a role's name; an older core sends no number. */
-export function UnreadMail(props: { shown?: boolean; count?: number }) {
-  const label = () =>
-    props.count ? text.unreadMailLabel(props.count) : text.unreadMail;
-  return (
-    <Show when={props.shown}>
-      <span
-        class="unread-mail-mark"
-        title={label()}
-        role="img"
-        aria-label={label()}
-      >
-        {props.count ? text.unreadMailCount(props.count) : text.unreadMail}
-      </span>
     </Show>
   );
 }

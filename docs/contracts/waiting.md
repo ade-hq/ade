@@ -55,6 +55,7 @@ With `limit_reset` two rules join these. A limit in a managed dialogue does not 
 
 | Place | Russian | English |
 | --- | --- | --- |
+| Tab mark | «не прочитал писем: {n}» | "has not read {n} messages" (singular for one) |
 | Overview row | «{role}: лимит сброшен, напишите агенту» | "{role}: limit reset, write to the agent" |
 | Project card | «лимит сброшен, нужно сообщение» | "limit reset, needs a message" |
 | Single agent | «Лимит сброшен, напишите агенту» | "Limit reset, write to the agent" |
@@ -67,7 +68,7 @@ With `limit_reset` two rules join these. A limit in a managed dialogue does not 
 | Row of a waiting list | «{role}: попытка не удалась, запустите агента» | "{role}: the try failed, start the agent" |
 | Project card | «попытка не удалась, запустите агента» | "the try failed, start the agent" |
 
-`unread` is the last reason, so the person sees first what else holds the agent. The letter is one that its role has not taken (`queued`, tasks.md 3.2), from whomever. "Nothing will wake it" is known by the client's way to hear of mail (tasks.md 3.3):
+`unread` is the last reason, so the person sees first what else holds the agent. The letter is one that its role has not taken (`queued`, tasks.md 3.2), from whomever. Shown to the person for PM, lead and a single agent. For a worker or reviewer it goes to the dispatcher (tasks.md 3.6). A worker or reviewer started by the person without a dispatcher goes to the project's PM, or to the person if the project has no PM. Duty keeps its existing behavior. A strictness-only letter to a worker or reviewer is excluded. "Nothing will wake it" is known by the client's way to hear of mail (tasks.md 3.3):
 
 | The agent | The wait begins |
 | --- | --- |
@@ -88,7 +89,7 @@ The oldest unread letter carries the wait, so another letter changes the number 
 | Project card | «есть непрочитанные письма» | "has unread messages" |
 | Notice | «Агент свободен и не прочитал письмо: напишите ему» | "The agent is idle and has not read a message: write to it" |
 
-The tab's header does not name this wait. It keeps the mark of unread mail, and what it says of a role without its wait or of the role's task (tasks.md 9.2).
+The tab shows the unread mark while an unread wait for the person stands. The rest of the header keeps the ordinary agent and task state (tasks.md 9.2). A core without `unread_wait` retains the earlier mark for other seats. A worker or reviewer has no legacy mark. The owner tab projection omits an unread wait addressed to a dispatcher or PM (`unread_wait_routing`, core-ipc.md 2.7).
 
 A request that the person closes in Claude Code's terminal with Escape or No has no report of its own but `Interrupt`, and no `Stop` follows. ADE listens to it from Claude Code 2.1.335 on: `waiting_approval` becomes `waiting_input` and the wait goes at once. `running` becomes `waiting_input` in the same way after Escape in the middle of an answer. A managed dialogue does not follow this report, since the core holds its requests and turns itself.
 
@@ -105,7 +106,7 @@ Below 2.1.335, and where the version is not known, ADE leaves the hook out: an o
 
 ## 4. Notices
 
-One for each `id`, for every client, in the language of the interface, over the channels of core-ipc.md 4.9. The core looks at a running tab once a second and remembers what it has told for the life of the generation: a wait that goes and comes back, as a Claude Code limit does when its tab is read, is told once. `unread` alone has its notice later, when the row has stood for five minutes: the person may be about to write there, or the agent goes on. The five minutes are those of the oldest unread letter: when that one is read and another is the oldest, the row stays and its five minutes begin anew. The notice covers every letter of the role that is unread then, and each is kept as told with the stored generation. So one letter gives the person one notice, also after later turns, a restart or a new session, and whether this notice or step 3 of tasks.md 3.6 comes first. It has none while each unread letter of the role has gone up to the person already (tasks.md 3.6) or has been told of this way; one that has neither is enough for the notice. A press opens the row: `?section=overview&waiting=<terminal>&wait=<id>`.
+One for each `id`, for every client, in the language of the interface, over the channels of core-ipc.md 4.9. The core looks at a running tab once a second and remembers what it has told for the life of the generation: a wait that goes and comes back, as a Claude Code limit does when its tab is read, is told once. `unread` alone has its notice later, when the wait has stood for five minutes. For the person it uses the usual notification and Overview row. For the dispatcher or PM it uses task mail once for the same unread letters (tasks.md 3.6). The five minutes are those of the oldest unread letter: when that one is read and another is the oldest, the row stays and its five minutes begin anew. The notice covers every letter of the role that is unread then, and each is kept as told with the stored generation. So one letter gives the person one notice, also after later turns, a restart or a new session, and whether this notice or step 3 of tasks.md 3.6 comes first. It has none while each unread letter of the role has gone up to the person already (tasks.md 3.6) or has been told of this way; one that has neither is enough for the notice. A press opens the row: `?section=overview&waiting=<terminal>&wait=<id>`.
 
 These replace, for a role's tab, the notices of a waiting episode: "Waiting for your input", "Needs your permission", the limit and five minutes without output.
 
@@ -147,7 +148,7 @@ Two rows of the person come from tasks.md 3.6 and have no `waits`. Their words a
 | a question that nobody answered | at step 3 of tasks.md 3.6 | the question is no longer open |
 | a role that does not read what happened to its tasks | at step 3 of tasks.md 3.6, which also says how a turn of the role holds it back | the role has read them all |
 
-When the tab of the role that does not read has a wait of its own as its row begins, the person already has that row and its notice. The new row then comes without a notice, and none follows later. While that wait is `unread`, the new row is not shown at all: both rows say the same of one role, and the tab's own says what to do. A question always has its notice.
+When the tab of the role that does not read has a wait of its own as its row begins, the person already has that row and its notice. The new row then comes without a notice, and none follows later. While that wait is `unread` and addressed to the person, the tab's row covers the same matter and stays on its own. A question always has its notice.
 
 A press on the notice opens the row, as in section 4.
 
