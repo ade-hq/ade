@@ -101,6 +101,18 @@ async fn asks(core: &Core, launch: &Launch, args: &Value) -> (Client, String) {
     (command, approval.into())
 }
 
+/// The shell cuts off the command that connected last, and the core has let its connection go. A
+/// press right after the drop alone may still find it open, and then says nothing of a letter.
+async fn cut_off(core: &Core, command: Client) {
+    let service = core.service();
+    let newest = (0..256).rfind(|id| service.hub.is_open(*id)).unwrap();
+    drop(command);
+    wait("the core to see the command go", || {
+        (!service.hub.is_open(newest)).then_some(())
+    })
+    .await;
+}
+
 async fn decides(owner: &mut Client, approval: &str, decision: &str) -> Value {
     ok(&owner
         .req(
@@ -309,7 +321,8 @@ async fn two_requests_of_one_agent_get_a_letter_each() {
     let mut team = Team::new().await;
     let (first, one) = team.asks("lead-a").await;
     let (second, two) = team.asks("lead-b").await;
-    drop((first, second));
+    cut_off(&team.core, second).await;
+    cut_off(&team.core, first).await;
     team.decides(&one, "approve").await;
     team.decides(&two, "deny").await;
 
@@ -335,7 +348,7 @@ async fn the_letter_quotes_the_command_of_the_wait() {
         let after = json!({"t":"req","id":command.id,"op":"control.context","args":{}});
         command.send(&after).await;
         assert_eq!(ok(&command.read().await)["principal"]["kind"], "role");
-        drop(command);
+        cut_off(&team.core, command).await;
         team.decides(&approval, "approve").await;
     }
 
@@ -352,7 +365,7 @@ async fn the_decision_says_how_the_agent_comes_to_read_the_letter() {
     let mut asked = Vec::new();
     for key in ["woken", "unwoken", "later", "stopped"] {
         let (command, approval) = team.asks(key).await;
-        drop(command);
+        cut_off(&team.core, command).await;
         asked.push(approval);
     }
 
@@ -445,7 +458,7 @@ async fn a_codex_agent_that_stands_idle_is_not_woken_by_the_letter() {
     }
 
     let (command, approval) = asks(&core, &launch, &lead(&project, &claude, "lead")).await;
-    drop(command);
+    cut_off(&core, command).await;
     let decided = decides(&mut owner, &approval, "approve").await;
     assert_eq!(decided["letter"], "unwoken", "{decided}");
     told(&core, started["role"]["id"].as_str().unwrap(), 1).await;
@@ -462,9 +475,7 @@ fn holds(core: &Core) -> Connection {
 async fn a_letter_the_store_refuses_is_not_claimed_and_arrives_once_the_store_writes_again() {
     let mut team = Team::new().await;
     let (command, approval) = team.asks("lead").await;
-    drop(command);
-    // The core has seen the closed connection before the press.
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    cut_off(&team.core, command).await;
     let held = holds(&team.core);
     let decided = team.decides(&approval, "approve").await;
     assert!(decided.get("letter").is_none(), "{decided}");
@@ -484,8 +495,7 @@ async fn a_yes_whose_letter_was_never_written_is_told_once_that_it_expired() {
     );
     let mut team = Team::on(core).await;
     let (command, approval) = team.asks("lead").await;
-    drop(command);
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    cut_off(&team.core, command).await;
     let held = holds(&team.core);
     team.decides(&approval, "approve").await;
     // Past the end of the yes.
@@ -551,8 +561,8 @@ async fn a_held_store_is_tried_with_one_letter_and_at_the_stop_with_all() {
     let mut team = Team::new().await;
     let (first, one) = team.asks("first").await;
     let (second, two) = team.asks("second").await;
-    drop((first, second));
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    cut_off(&team.core, second).await;
+    cut_off(&team.core, first).await;
     let held = holds(&team.core);
     team.decides(&one, "approve").await;
     team.decides(&two, "approve").await;
@@ -593,8 +603,8 @@ async fn a_letter_that_fails_by_itself_does_not_hold_back_the_next() {
     );
     let (first, one) = team.asks("first").await;
     let (second, two) = team.asks("second").await;
-    drop((first, second));
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    cut_off(&team.core, second).await;
+    cut_off(&team.core, first).await;
     team.decides(&one, "approve").await;
     team.decides(&two, "approve").await;
 
