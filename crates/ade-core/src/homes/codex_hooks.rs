@@ -749,7 +749,7 @@ mod tests {
             CodexHookSetupState::ApprovalRecorded
         );
         install_kept(
-            paths,
+            paths.clone(),
             &home,
             &root.join("unused-core"),
             &KeptHooks::read(&fs, &home).unwrap().revision(),
