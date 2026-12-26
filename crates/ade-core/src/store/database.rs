@@ -29,6 +29,9 @@ const BACKUPS_TO_KEEP: usize = 5;
 const UPDATES_TO_KEEP: usize = 2;
 const BACKUP_BYTES_TO_KEEP: u64 = 1 << 30;
 const BACKUP_TIME: &str = "%Y%m%dT%H%M%S%.9fZ";
+/// A debug build, which the tests are and no shipped core is, names an opening that takes longer.
+#[cfg(debug_assertions)]
+const SLOW_OPENING: Duration = Duration::from_secs(2);
 
 impl Store {
     /// Inspect, initialize or migrate, then open the platform's state store
@@ -44,7 +47,9 @@ impl Store {
             last_backup_missing: false,
         };
         let mut unconfirmed_backups = Vec::new();
-        let (connection, installation_id, lock_wait) = open(
+        #[cfg(debug_assertions)]
+        let began = Instant::now();
+        let opened = open(
             paths,
             state_dir,
             &path,
@@ -64,7 +69,15 @@ impl Store {
             status: Box::new(status),
             cause: Box::new(cause),
             unconfirmed_backups: unconfirmed_backups.clone(),
-        })?;
+        });
+        // Straight to the error stream: the test runner keeps what `eprintln` writes in a green case.
+        #[cfg(debug_assertions)]
+        if began.elapsed() > SLOW_OPENING {
+            use std::io::Write as _;
+            let took = began.elapsed().as_millis();
+            let _ = writeln!(std::io::stderr(), "slow opening of the store: {took} ms");
+        }
+        let (connection, installation_id, lock_wait) = opened?;
         #[cfg(not(test))]
         let _ = lock_wait;
         #[cfg(feature = "write-census")]
