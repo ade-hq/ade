@@ -12,7 +12,7 @@ mod task_calls;
 
 use std::{
     sync::{Arc, Mutex},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use ade_platform::{Autostart, IfCoreRunning, PlatformError};
@@ -24,6 +24,7 @@ use super::{
     Fault, Features,
     control::{callers::Binding, grants},
     error, internal, not_found, object, receipts,
+    turns::Turn,
 };
 use crate::{
     accounts::gate::Gates,
@@ -31,7 +32,7 @@ use crate::{
     events::{ConnectionId, Written, response_failure},
     git,
     pty::{AnswerWait, InputCompletion, TerminalWait},
-    store::Store,
+    store::{OperationLookup, Store, met_held},
     supervisor::{Service, now, snapshot},
     wire::{
         DecodeError, JsonObject,
@@ -53,6 +54,32 @@ use crate::{
         terminals::InputResult,
     },
 };
+
+/// How long after its first refusal by another program's lock on the store a request may still be
+/// tried again. With the wait of the first try and of the last one, a person hears "no" about two
+/// seconds after the press.
+const HELD_STORE_TRIES: Duration = Duration::from_millis(1_250);
+
+/// The requests without an `op_id` that the core tries again beside a held store. Each writes at
+/// most once, in one transaction, and shows nothing before it. A request joins this list only when
+/// all it does has been read, and
+/// `each_switch_beside_a_held_store_is_set_once_it_is_free_and_untouched_after_a_no` has it.
+fn writes_once(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::AccountSetDefault(_)
+            | Request::ControlOverageSet(_)
+            | Request::ProjectSetAgentMode(_)
+            | Request::RoleApplyPermissionDefault(_)
+            | Request::RoleKeep(_)
+            | Request::RoleRecoverySet(_)
+            | Request::RoleSetControl(_)
+            | Request::RoleSetProfile(_)
+            | Request::RoleSetSandbox(_)
+            | Request::TaskPolicySet(_)
+            | Request::WorktreePin(_)
+    )
+}
 
 struct DialogueTarget {
     terminal_generation: u64,
@@ -97,6 +124,8 @@ pub(super) struct Call {
     tasks: bool,
     decoded: Result<Request, DecodeError>,
     features: Features,
+    /// Since when the store, held by another program, has refused this request.
+    refused_since: Option<Instant>,
 }
 
 struct CallTrace {
@@ -138,7 +167,124 @@ impl Call {
         }
     }
 
-    pub(super) fn may_wait_on_platform(&self) -> bool {
+    /// Whether the request goes ahead of a press on the same object that is being tried again: what
+    /// a person types or answers to an agent, and the operations of class `read`.
+    pub(super) fn passes_a_held_press(&self) -> bool {
+        let op = self.trace.op.as_str();
+        matches!(
+            op.rsplit('.').next(),
+            Some("get" | "history" | "list" | "read" | "show" | "status")
+        ) || matches!(
+            op,
+            "account.client_icons"
+                | "account.detect"
+                | "account.model_options"
+                | "account.own_skills.preview"
+                | "account.probe_home"
+                | "account.resolve"
+                | "agent.answer"
+                | "agent.client_prompts"
+                | "agent.handover_pack"
+                | "agent.question"
+                | "agent.usage"
+                | "control.approval.decide"
+                | "control.approval.wait"
+                | "control.context"
+                | "core.autostart"
+                | "events.subscribe"
+                | "events.unsubscribe"
+                | "merge.check"
+                | "project.branches"
+                | "project.ci"
+                | "project.plan"
+                | "search.query"
+                | "sprint.preview"
+                | "task.diff"
+                | "task.events"
+                | "task.report"
+                | "terminal.attach"
+                | "terminal.detach"
+                | "terminal.file"
+                | "terminal.input"
+                | "terminal.resize"
+                | "terminal.signal"
+                | "terminal.wait"
+                | "usage.limits"
+                | "usage.models"
+                | "usage.spend"
+                | "worktree.changes"
+                | "worktree.cleanup.log"
+                | "worktree.cleanup.plan"
+                | "worktree.commits"
+        )
+    }
+
+    /// Whether the request tells an agent something: the person's answer to its question, or their
+    /// yes or no to what it asked for.
+    pub(super) fn is_a_word_to_an_agent(&self) -> bool {
+        matches!(
+            self.decoded,
+            Ok(Request::AgentAnswer(_) | Request::ControlApprovalDecide(_))
+        )
+    }
+
+    pub(super) fn ends_an_agent(&self) -> bool {
+        matches!(
+            self.decoded,
+            Ok(Request::AgentStop(_) | Request::TerminalClose(_))
+        )
+    }
+
+    /// What the request changes, as far as its arguments name it: a role before its project. A
+    /// request that names nothing stands for its operation.
+    pub(super) fn object(&self) -> String {
+        self.named_object().unwrap_or_else(|| self.trace.op.clone())
+    }
+
+    fn named_object(&self) -> Option<String> {
+        let named = |name: &str| self.args.get(name).and_then(Value::as_str);
+        let role = |name: &str| self.args.get("role")?.get(name)?.as_str();
+        if let Some(id) = named("role_id").or_else(|| role("id")) {
+            return Some(id.into());
+        }
+        if let (Some(project), Some(key)) = (named("project_id"), role("key")) {
+            return Some(format!("{project} {key}"));
+        }
+        [
+            "terminal_id",
+            "worktree_id",
+            "task_id",
+            "account_id",
+            "project_id",
+        ]
+        .into_iter()
+        .find_map(named)
+        .map(str::to_owned)
+    }
+
+    /// The request stood behind a press that the store refused, so it has been waiting for the same
+    /// program since it came.
+    pub(super) fn behind_a_held_press(mut self) -> Self {
+        self.refused_since.get_or_insert(self.trace.received_at);
+        self
+    }
+
+    pub(super) fn received_at(&self) -> Instant {
+        self.trace.received_at
+    }
+
+    pub(super) fn turn(&self) -> Turn {
+        if !self.may_wait_on_platform() {
+            Turn::InOrder
+        } else if self.decoded.as_ref().is_ok_and(writes_once) {
+            Turn::Switch
+        } else {
+            // Independent repository turns share the connection's in-flight limit.
+            Turn::Beside
+        }
+    }
+
+    fn may_wait_on_platform(&self) -> bool {
         if let Ok(Request::ProposalSubmit(call)) = &self.decoded {
             return !call.args.media.is_empty();
         }
@@ -427,16 +573,83 @@ impl Service {
             tasks,
             decoded,
             features,
+            refused_since: None,
         })
     }
 
+    /// How requests name what this one is about: an agent by its role and by its terminal, and a yes
+    /// or no is about the agent that asked. Waits for the store.
+    pub(super) fn names_of(&self, call: &Call) -> Vec<String> {
+        let named = |name: &str| call.args.get(name).and_then(Value::as_str);
+        let asker = named("approval_id").and_then(|id| self.approvals.asker(id));
+        // The operation's name would make one agent of all whose approvals are decided.
+        let object = if call.is_a_word_to_an_agent() {
+            call.named_object()
+        } else {
+            Some(call.object())
+        };
+        let mut names = Vec::from_iter(object);
+        let Some(store) = self.store_handle() else {
+            return names;
+        };
+        let store = store.lock().expect("store poisoned");
+        if let Some(role) = asker.or_else(|| named("role_id").map(str::to_owned)) {
+            if let Ok(Some(role)) = store.role(&role) {
+                names.extend(role.terminal_id);
+            }
+            names.push(role);
+        } else if let Some(Ok(Some(role))) = named("terminal_id").map(|id| store.role_id(id)) {
+            names.push(role);
+        }
+        names
+    }
+
+    /// Whether the request was refused before anything of it took place, so that the core may run
+    /// it again from its start. With an `op_id`, nothing has: no side effect stands before the
+    /// admission (core-ipc 2.8), and the store has none.
+    fn took_nothing(
+        &self,
+        call: &Call,
+        request: &Request,
+        executed: &Result<Execution, Error<ErrorCode>>,
+    ) -> bool {
+        let Err(refusal) = executed else {
+            return false;
+        };
+        if refusal.admitted
+            || !matches!(
+                refusal.code,
+                ErrorCode::Internal | ErrorCode::StoreUnavailable
+            )
+        {
+            return false;
+        }
+        let Some(op_id) = &call.trace.op_id else {
+            return writes_once(request);
+        };
+        // Closing the window has a turn and waits of its own.
+        if matches!(request, Request::CorePrepareWindowClose(_)) {
+            return false;
+        }
+        let (Ok(op_id), Some(store)) = (Uuid::parse_str(op_id), self.store_handle()) else {
+            return false;
+        };
+        let found = store
+            .lock()
+            .expect("store poisoned")
+            .operation(op_id, now());
+        matches!(found, Ok(OperationLookup::Missing))
+    }
+
+    /// Answers the request, or gives it back when another program's lock on the store refused it
+    /// and it is to be tried again (`turns`). Between two tries it holds nothing.
     pub(super) fn dispatch(
         self: &Arc<Self>,
         connection: ConnectionId,
         principal: &Principal,
         binding: &Binding,
         mut call: Call,
-    ) {
+    ) -> Option<Call> {
         let id = call.id;
         call.trace.caller = log_caller(principal);
         if principal.kind == PrincipalKind::Role
@@ -479,7 +692,7 @@ impl Service {
                     if let Some(delivery) = delivery {
                         let written = Some(delivery.after_write(self));
                         self.finish_answer(connection, id, call.trace, result, written);
-                        return;
+                        return None;
                     }
                     Ok(result)
                 }
@@ -497,7 +710,7 @@ impl Service {
                             let result = object(crate::wire::agents::StopContextResult { text });
                             service.finish_call(connection, id, trace, Ok(Some(result)));
                         });
-                        return;
+                        return None;
                     }
                     let text = binding
                         .admits_generation(&args.terminal_id, args.generation)
@@ -518,7 +731,7 @@ impl Service {
                 }
             };
             self.finish_call(connection, id, call.trace, result.map(Some));
-            return;
+            return None;
         }
         if matches!(
             call.trace.op.as_str(),
@@ -528,7 +741,7 @@ impl Service {
         ) {
             let refusal = grants::denied(principal.set, &call.trace.op, "capability_required");
             self.finish_call(connection, id, call.trace, Err(refusal));
-            return;
+            return None;
         }
         let request = match &call.decoded {
             Ok(request) => request,
@@ -542,14 +755,14 @@ impl Service {
                 } else {
                     self.hub.close(connection, Fault::BadFrame("syntax"));
                 }
-                return;
+                return None;
             }
         };
         let caller = match binding.caller(self, principal) {
             Ok(caller) => caller,
             Err(fault) => {
                 self.hub.close(connection, fault);
-                return;
+                return None;
             }
         };
         let mut principal = principal.clone();
@@ -572,19 +785,34 @@ impl Service {
                     call.trace,
                     Err(Fault::ShuttingDown.into_error()),
                 );
-                return;
+                return None;
             };
             (None, Some(guard))
         };
         let mut effects = ReplyEffects::default();
-        let executed = self.execute(
-            connection,
-            &principal,
-            &caller,
-            &call,
-            request,
-            &mut effects,
-        );
+        let (mut executed, held) = met_held(|| {
+            self.execute(
+                connection,
+                &principal,
+                &caller,
+                &call,
+                request,
+                &mut effects,
+            )
+        });
+        if held && self.took_nothing(&call, request, &executed) {
+            let since = *call.refused_since.get_or_insert_with(Instant::now);
+            if since.elapsed() < HELD_STORE_TRIES {
+                self.trace("request.store_held");
+                return Some(call);
+            }
+            executed = Err(error(
+                ErrorCode::StoreUnavailable,
+                "Another program holds the store",
+                true,
+                json!({"state": crate::wire::common::StoreState::Locked}),
+            ));
+        }
         // A close's turn ends here, before its answer goes out: the owner's next request runs
         // beside this one and has to find the turn over.
         let active = active.or_else(|| turn.and_then(|turn| turn.done()));
@@ -620,7 +848,7 @@ impl Service {
                         result.map(|written| Some(object(InputResult { written }))),
                     );
                 });
-                return;
+                return None;
             }
             Ok(Execution::Answer(wait)) => {
                 let service = self.clone();
@@ -635,7 +863,7 @@ impl Service {
                         result.map(|result| Some(object(result))),
                     );
                 });
-                return;
+                return None;
             }
             Ok(Execution::TerminalWait(wait)) => {
                 let service = self.clone();
@@ -651,7 +879,7 @@ impl Service {
                         result.map(|result| Some(object(result))),
                     );
                 });
-                return;
+                return None;
             }
             Ok(Execution::ApprovalWait(wait)) => {
                 let service = self.clone();
@@ -666,13 +894,13 @@ impl Service {
                         result.map(|result| Some(object(result))),
                     );
                 });
-                return;
+                return None;
             }
             Ok(Execution::EventWait(wait)) => {
                 self.await_event(connection, id, call.trace, wait, call.features.owner_pages);
                 // A wait holds no request guard (tasks.md 4.2): the ordered
                 // stop answers it itself and never drains it.
-                return;
+                return None;
             }
             Ok(Execution::Reply(mut result)) => {
                 if !call.features.owner_pages && call.trace.op.starts_with("mail.") {
@@ -741,6 +969,7 @@ impl Service {
             (result, _) => self.finish_call(connection, id, call.trace, result),
         }
         self.spawn_closed_task_reap(&caller, effects.closed_tasks);
+        None
     }
 
     /// Owe the answer of an open wait to whoever comes first: the wait, or the

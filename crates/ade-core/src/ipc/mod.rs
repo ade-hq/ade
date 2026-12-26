@@ -8,13 +8,14 @@ pub(crate) mod dispatch;
 pub(crate) use dispatch::recover_policy;
 mod local;
 pub(crate) mod receipts;
+mod turns;
 pub(crate) mod websocket;
 
 use std::{sync::Arc, time::Duration};
 
 use boon::{Compiler, SchemaIndex, Schemas, SchemeUrlLoader};
 use serde_json::{Value, json};
-use tokio::{sync::mpsc, task::JoinSet, time::timeout};
+use tokio::{sync::mpsc, time::timeout};
 use uuid::Uuid;
 
 use self::control::callers::{self, Binding};
@@ -1038,27 +1039,14 @@ pub(crate) async fn connection(
         });
     }
 
-    let (requests, mut pending) = mpsc::channel(service.limits.max_inflight as usize);
-    let worker_service = service.clone();
-    let worker_principal = principal.clone();
-    let worker_binding = binding.clone();
-    let dispatcher = tokio::spawn(async move {
-        while let Some(message) = pending.recv().await {
-            let service = worker_service.clone();
-            let principal = worker_principal.clone();
-            let binding = worker_binding.clone();
-            if tokio::task::spawn_blocking(move || {
-                service.dispatch(id, &principal, &binding, message)
-            })
-            .await
-            .is_err()
-            {
-                service_failure(&worker_service, id);
-                return;
-            }
-        }
-    });
-    let mut blocking_requests = JoinSet::new();
+    let (requests, pending) = mpsc::channel(service.limits.max_inflight as usize);
+    let dispatcher = tokio::spawn(turns::take(
+        service.clone(),
+        id,
+        principal.clone(),
+        binding.clone(),
+        pending,
+    ));
     let mut session_tick = tokio::time::interval_at(
         tokio::time::Instant::now() + Duration::from_secs(1),
         Duration::from_secs(1),
@@ -1114,12 +1102,6 @@ pub(crate) async fn connection(
                 }
                 continue;
             }
-            result = blocking_requests.join_next(), if !blocking_requests.is_empty() => {
-                if result.is_some_and(|result| result.is_err()) {
-                    service_failure(&service, id);
-                }
-                continue;
-            }
             value = carrier.receive(service.limits.max_frame_bytes) => value,
         };
         let (message, raw) = match received {
@@ -1172,15 +1154,6 @@ pub(crate) async fn connection(
                 };
                 call.validate_raw_pick_policy(&raw);
                 match service.hub.begin_request(id, call.id) {
-                    RequestSlot::Tracked if call.may_wait_on_platform() => {
-                        // Independent repository turns share the connection's in-flight limit.
-                        let service = service.clone();
-                        let principal = principal.clone();
-                        let binding = binding.clone();
-                        blocking_requests.spawn_blocking(move || {
-                            service.dispatch(id, &principal, &binding, call)
-                        });
-                    }
                     RequestSlot::Tracked => {
                         if requests.try_send(call).is_err() {
                             service.hub.close(id, Fault::SlowConsumer);
