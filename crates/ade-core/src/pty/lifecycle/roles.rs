@@ -20,7 +20,10 @@ pub(super) mod roles_approval;
 use roles_approval::{LaunchApproval, resume_source};
 
 use crate::{
-    accounts::gate::{self, Gates, StartOn, Unsure},
+    accounts::{
+        gate::{self, Gates, StartOn, Unsure},
+        model_catalog::ClaudeModelPolicy,
+    },
     agents::{
         antigravity, codex::resume_rights::ResumeRights, continuation, opencode::server::Refusal,
         refused::Refused, role_profile::check_permission, standing::Line,
@@ -1933,7 +1936,14 @@ impl Manager {
                 }
                 if let Some(wait) = &args.go_on {
                     let target = (row.id.as_str(), row.generation);
-                    reset = Some(self.check_go_on(service, &store, target, (wait, core), None)?);
+                    reset = Some(self.check_go_on(
+                        service,
+                        &store,
+                        target,
+                        (wait, core),
+                        None,
+                        None,
+                    )?);
                 }
                 // The route has weighed it for the session's own account.
                 if route.is_none() || args.go_on.is_some() {
@@ -2088,7 +2098,15 @@ impl Manager {
             op_id: Some(receipt.request.op_id.to_string()),
         });
         launch.sent.clone_from(&sent);
-        let check_go_on = |store: &Store, launch: &RoleLaunch| -> Result<()> {
+        let go_on_account = args
+            .go_on
+            .as_ref()
+            .and(launch.account.as_ref())
+            .map(|account| account.account_id.as_str());
+        let check_go_on = |store: &Store,
+                           launch: &RoleLaunch,
+                           policy: Option<&ClaudeModelPolicy>|
+         -> Result<()> {
             let Some(wait) = &args.go_on else {
                 return Ok(());
             };
@@ -2102,19 +2120,21 @@ impl Manager {
                 (launch.row.id.as_str(), args.expect_generation),
                 (wait, core),
                 Some(&account.account_id),
+                policy,
             )
             .map(|_| ())
         };
         let progress = progress("relaunching");
         {
             let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+            let policy = go_on_policy(service, store, go_on_account)?;
             let mut store = store.lock().expect("store poisoned");
             check_waiting_resume(
                 service,
                 &store,
                 resume.as_ref().map(|expected| (&launch, expected)),
             )?;
-            check_go_on(&store, &launch)?;
+            check_go_on(&store, &launch, policy.as_ref())?;
             launch.check_model(service, &store, &receipt.request.principal)?;
             // The authority and its revision again under the launch fence.
             crate::supervisor::duty::check_relaunch(
@@ -2153,8 +2173,8 @@ impl Manager {
                 service,
                 store,
                 &session,
-                args.wait_ms.unwrap_or(0),
-                |store| {
+                (args.wait_ms.unwrap_or(0), go_on_account),
+                |store, policy| {
                     if core {
                         let process = session.running();
                         position.set(process.map(|one| one.writer.owner_input().position));
@@ -2169,7 +2189,7 @@ impl Manager {
                     if let Some(pick) = &launch.account_pick {
                         pick.recheck_admitted(service, store, None)?;
                     }
-                    check_go_on(store, &launch)?;
+                    check_go_on(store, &launch, policy)?;
                     if let Some(approval) = &launch.approval {
                         approval.recheck(service, store, &launch.role, &launch.row)?;
                         launch.preflight_replacement(
@@ -3190,8 +3210,8 @@ impl Manager {
         service: &Service,
         store: &SharedStore,
         session: &'a Session,
-        wait_ms: u32,
-        recheck: impl Fn(&Store) -> Result<()>,
+        (wait_ms, go_on_account): (u32, Option<&str>),
+        recheck: impl Fn(&Store, Option<&ClaudeModelPolicy>) -> Result<()>,
     ) -> Result<MutexGuard<'a, ()>> {
         let _pending = session.pending_stop();
         let deadline = Instant::now() + Duration::from_millis(wait_ms.into());
@@ -3202,10 +3222,11 @@ impl Manager {
             }
             let fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
             let process = session.running();
+            let policy = go_on_policy(service, store, go_on_account)?;
             let refusal = {
                 let store = store.lock().expect("store poisoned");
                 if wait_ms == 0 || process.is_none() {
-                    recheck(&store)?;
+                    recheck(&store, policy.as_ref())?;
                     return Ok(fence);
                 }
                 let mut refusal = crate::pty::rest::refused(false);
@@ -3216,7 +3237,7 @@ impl Manager {
                 {
                     let last_write = process.writer.last_write();
                     if crate::pty::rest::stands(&adapter, &process.writer, last_write) {
-                        recheck(&store)?;
+                        recheck(&store, policy.as_ref())?;
                         if process.writer.stop_if_unchanged(last_write) {
                             return Ok(fence);
                         }
@@ -3282,6 +3303,19 @@ impl Manager {
             receipt,
         )
     }
+}
+
+fn go_on_policy(
+    service: &Service,
+    store: &SharedStore,
+    account: Option<&str>,
+) -> Result<Option<ClaudeModelPolicy>> {
+    let Some(account) = account else {
+        return Ok(None);
+    };
+    service
+        .read_model_policy(store, [account])
+        .map_err(store_failure)
 }
 
 pub(super) fn project_cwd(project: &str) -> Cwd {
