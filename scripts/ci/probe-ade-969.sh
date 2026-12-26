@@ -5,17 +5,24 @@ bad=0
 M=crates/ade-core/src/accounts/moves.rs
 MOVE=an_automatic_move_takes_nobody_to_an_account_with_a_token
 half() {
-  local title=$1 name; shift
+  local title=$1 name at; shift
   echo "=== $title"
-  git --no-pager diff HEAD --stat -- crates | tail -8
+  git --no-pager diff HEAD --stat -- crates | tail -12
   cargo test --locked -p ade-core --features sandbox --lib --no-fail-fast -- "$@" > run.log 2>&1
   echo "exit $?"
-  if grep -q '^error' run.log; then grep -aA14 '^error' run.log | head -80; echo "BUILD FAILED"; bad=1; return; fi
-  grep -aE "^test .*\.\.\.|^test result" run.log
-  grep -aA9 "panicked at" run.log | cut -c1-900
+  named "$title" "$@"
+}
+named() {
+  local title=$1 name at; shift
+  echo "--- run.log whole"; cat run.log; echo "--- run.log ends"
+  # Cargo writes "error: test failed" for a red test too, so only these two mean a failed build.
+  if grep -aqE '^error\[|could not compile' run.log; then echo "BUILD FAILED $title"; bad=1; fi
   for name in "$@"; do
-    if grep -aqE "^test .*::$name \.\.\. FAILED" run.log; then echo "HALF red   $title: $name"
-    else echo "HALF GREEN $title: $name"; bad=1; fi
+    at=$(grep -aE "^thread '[^']*::$name'.* panicked at " run.log | sed -E 's/.* panicked at //' | head -1)
+    if ! grep -aqE "^test .*::$name \.\.\. " run.log; then echo "HALF DID NOT RUN $title: $name"; bad=1
+    elif ! grep -aqE "^test .*::$name \.\.\. FAILED" run.log; then echo "HALF GREEN $title: $name"; bad=1
+    elif [ -z "$at" ]; then echo "HALF red WITHOUT A PLACE $title: $name"; bad=1
+    else echo "HALF red   $title: $name at $at"; fi
   done
 }
 opened() { python3 - "$@" <<'P'
@@ -42,20 +49,24 @@ for part in sys.argv[1:]:
 open(p, "w").write(s)
 P
 }
-echo "=== the head by itself"
-cargo test --locked -p ade-core --features sandbox --lib -- "$MOVE" > run.log 2>&1 || bad=1
-grep -aE "^test .*\.\.\.|^test result" run.log
-opened arm;        half "341 to 342 taken out" "$MOVE"; git checkout -q HEAD -- crates
-opened arm route;  half "341 to 342 taken out and 593 opened" "$MOVE"; git checkout -q HEAD -- crates
-opened move;       half "a token taken by check_move_target alone" "$MOVE"; git checkout -q HEAD -- crates
-opened move route; half "a token taken by check_move_target and by route" "$MOVE"; git checkout -q HEAD -- crates
-MAIN=7d3466f6343ac44b7504b7973346231c6ac5bb36
-for file in $(git diff --name-only $MAIN HEAD -- crates/ade-core/src | grep -vE '/tests/|/tests\.rs'); do
-  if git cat-file -e "$MAIN:$file" 2>/dev/null; then git checkout -q $MAIN -- "$file" || exit 1; fi
-done
-half "the key cases of the head on the product 7d3466f6" \
-  a_reset_sends_no_agent_on_where_a_key_pays \
-  a_reset_writes_no_line_to_a_dialogue_where_a_key_pays \
-  a_reset_sends_no_codex_agent_on_where_a_key_pays \
-  a_restart_of_the_computer_starts_nobody_where_a_key_pays
+case $PART in
+move)
+  echo "=== the head by itself"
+  cargo test --locked -p ade-core --features sandbox --lib -- "$MOVE" > run.log 2>&1 || bad=1
+  cat run.log
+  opened arm
+  half "the automatic move without lines 341 to 342" "$MOVE"
+  ;;
+keys)
+  MAIN=7d3466f6343ac44b7504b7973346231c6ac5bb36
+  for file in $(git diff --name-only $MAIN HEAD -- crates/ade-core/src | grep -vE '/tests/|/tests\.rs'); do
+    if git cat-file -e "$MAIN:$file" 2>/dev/null; then git checkout -q $MAIN -- "$file" || exit 1; fi
+  done
+  half "the key cases of the head on the product 7d3466f6" \
+    a_reset_sends_no_agent_on_where_a_key_pays \
+    a_reset_writes_no_line_to_a_dialogue_where_a_key_pays \
+    a_reset_sends_no_codex_agent_on_where_a_key_pays \
+    a_restart_of_the_computer_starts_nobody_where_a_key_pays
+  ;;
+esac
 exit "$bad"

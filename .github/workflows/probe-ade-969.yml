@@ -22,7 +22,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {part: halves, runner: ubuntu-24.04}
+          - {part: move, runner: ubuntu-24.04}
+          - {part: keys, runner: ubuntu-24.04}
     defaults:
       run:
         shell: bash
