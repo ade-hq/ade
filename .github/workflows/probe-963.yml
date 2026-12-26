@@ -1,4 +1,4 @@
-name: ADE-963 recovery wording probe
+name: ADE-963 verified wording and frames
 on:
   push:
     branches: [DXVSI/probe-ade-963-recovery-words]
@@ -9,10 +9,13 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 jobs:
   wording:
-    name: Recovery reason wording
+    name: Recovery wording through the core and the window
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -28,11 +31,45 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-      - name: Install Bun, build libraries and keyring
-        run: bash scripts/ci/hosted-setup.sh bun build keyring
+      - name: Install the hosted toolchain and desktop notification renderer
+        run: |
+          bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+          sudo apt-get install -y dunst libnotify-bin xvfb xauth imagemagick
       - name: Build the web assets embedded in the core
         run: |
           bun install --frozen-lockfile
           bun run build
-      - name: Check the core reason list in English and Russian
-        run: cargo test --locked -p ade-core --lib notifications::tests::language::every_named_recovery_end_reason_has_words_in_both_languages -- --exact --nocapture
+      - name: Check every named reason and both recipient letters through the core
+        id: core
+        env:
+          ADE_963_ARTIFACTS: ${{ github.workspace }}/artifacts/ade-963-core
+        run: |
+          mkdir -p artifacts/ade-963-core
+          cargo test --locked -p ade-core --lib --features test-loopback notifications::tests::language::every_named_recovery_end_reason_has_words_in_both_languages -- --exact --nocapture | tee artifacts/ade-963-core/words.log
+          grep -F 'test notifications::tests::language::every_named_recovery_end_reason_has_words_in_both_languages ... ok' artifacts/ade-963-core/words.log
+          cargo test --locked -p ade-core --lib --features test-loopback notifications::tests::language::a_failed_recovery_gives_the_reason_in_the_words_of_the_window_and_never_a_code -- --exact | tee artifacts/ade-963-core/parity.log
+          grep -F 'test notifications::tests::language::a_failed_recovery_gives_the_reason_in_the_words_of_the_window_and_never_a_code ... ok' artifacts/ade-963-core/parity.log
+          cargo test --locked -p ade-core --lib --features test-loopback a_missing_agent_program_names_it_to_the_owner_pm_and_dispatcher -- --nocapture | tee artifacts/ade-963-core/recovery.log
+          grep -F 'ru: role.list retained client_not_installed, desktop and both mailboxes named Claude Code' artifacts/ade-963-core/recovery.log
+      - name: Capture the built role tab in WebKit
+        env:
+          ADE_PLAYWRIGHT_CONTAINER: "1"
+          ADE_CONTAINER_ENGINE: docker
+        run: |
+          bash scripts/browser-e2e.sh --pull-image
+          bun run e2e:browser --project=webkit --workers=1 recovery-wording-frames.spec.ts
+      - name: Capture the actual notice payload in the Linux notification renderer
+        if: ${{ !cancelled() && steps.core.outcome == 'success' }}
+        run: |
+          for language in en ru; do
+            xvfb-run -a -s '-screen 0 390x844x24' dbus-run-session -- bash .github/probe-963/notice.sh "$language" 390
+            xvfb-run -a -s '-screen 0 1200x900x24' dbus-run-session -- bash .github/probe-963/notice.sh "$language" 1200
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ade-963-words-and-frames
+          path: |
+            artifacts/ade-963-core/
+            artifacts/browser/
+          retention-days: 7

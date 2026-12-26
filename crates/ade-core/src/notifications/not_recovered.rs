@@ -2,7 +2,7 @@
 
 use std::{borrow::Cow, sync::Arc};
 
-use super::{Language, Notifications};
+use super::{Language, Notifications, client_name};
 use crate::{supervisor::Service, wire::agents::AccountClient};
 
 impl Notifications {
@@ -55,8 +55,18 @@ impl Notifications {
 pub(crate) fn words(
     code: &str,
     language: Language,
-    _client: Option<AccountClient>,
+    client: Option<AccountClient>,
 ) -> Option<Cow<'static, str>> {
+    if code == "client_not_installed" {
+        return Some(match (language, client.map(client_name)) {
+            (Language::English, Some(name)) => {
+                format!("{name} was not found on the computer").into()
+            }
+            (Language::Russian, Some(name)) => format!("{name} не найден на компьютере").into(),
+            (Language::English, None) => "the agent program was not found on the computer".into(),
+            (Language::Russian, None) => "программа агента не найдена на компьютере".into(),
+        });
+    }
     let (english, russian) = match code {
         "attempts" => ("three attempts failed", "три попытки не удались"),
         "deadline" => ("eight days passed", "прошло восемь дней"),
@@ -95,6 +105,10 @@ pub(crate) fn words(
             "разговор открыт в терминале",
         ),
         "unverified" => ("the session is not confirmed", "сессия не подтверждена"),
+        "lease_held" => (
+            "the session is still in use by another run",
+            "сессия ещё занята другим запуском",
+        ),
         "binding_changed" => ("the session changed", "сессия сменилась"),
         "not_resumable" => ("the session cannot be resumed", "сессию нельзя возобновить"),
         "unsupported_resume" => (

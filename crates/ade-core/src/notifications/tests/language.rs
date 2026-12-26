@@ -621,24 +621,44 @@ fn every_named_recovery_end_reason_has_words_in_both_languages() {
                 .filter(|words| !words.trim().is_empty())
                 .map(|words| words.replace("{client}", client_name(client)));
             if let Some(screen) = &screen {
-                assert!(!screen.contains('{'), "{code} on screen in {locale}: {screen}");
+                assert!(
+                    !screen.contains('{'),
+                    "{code} on screen in {locale}: {screen}"
+                );
             } else {
                 missing.push(format!("{code} missing on screen in {language:?}"));
             }
-            if !sends_notice {
+            if !*sends_notice {
                 continue;
             }
             let message = notice(code, Some(client));
-            assert!(!message.contains('{'), "{code} in notice in {locale}: {message}");
+            assert!(
+                !message.contains('{'),
+                "{code} in notice in {locale}: {message}"
+            );
             if let Some(screen) = &screen {
                 if !message.contains(&format!(": {screen}.")) {
-                    missing.push(format!("{code} missing in notice in {language:?}: {message}"));
+                    missing.push(format!(
+                        "{code} missing in notice in {language:?}: {message}"
+                    ));
                 }
             } else if crate::notifications::recovery_words(code, language, Some(client)).is_none() {
                 missing.push(format!("{code} missing in notice in {language:?}"));
             }
-            let letter = failed_recovery_letter("Role", RecoveryCause::Crash, code, Some(client), language);
-            assert!(!letter.contains('{'), "{code} in letters in {locale}: {letter}");
+            let letter =
+                failed_recovery_letter("Role", RecoveryCause::Crash, code, Some(client), language);
+            assert!(
+                !letter.contains('{'),
+                "{code} in letters in {locale}: {letter}"
+            );
+            if matches!(code, "client_not_installed" | "lease_held")
+                && let Some(screen) = &screen
+            {
+                assert!(
+                    letter.contains(screen),
+                    "{code} in letters in {locale}: {letter}"
+                );
+            }
         }
     }
     assert!(missing.is_empty(), "{}", missing.join("\n"));
@@ -648,9 +668,15 @@ fn every_named_recovery_end_reason_has_words_in_both_languages() {
         assert!(dictionary.contains(&format!("missingAgentProgram: \"{fallback}\"")));
         let code = "client_not_installed";
         let message = notice(code, None);
-        assert!(message.contains(fallback) && !message.contains('{'), "{message}");
+        assert!(
+            message.contains(fallback) && !message.contains('{'),
+            "{message}"
+        );
         let letter = failed_recovery_letter("Role", RecoveryCause::Crash, code, None, language);
-        assert!(letter.contains(fallback) && !letter.contains('{'), "{letter}");
+        assert!(
+            letter.contains(fallback) && !letter.contains('{'),
+            "{letter}"
+        );
     }
 }
 

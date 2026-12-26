@@ -186,9 +186,11 @@ export function recoveryReasonWords(
   client?: Common_AccountClient,
 ): string | undefined {
   if (!reason) return undefined;
-  const words = strings.control.recovery.reasons[reason];
+  const recovery = strings.control.recovery;
+  const words = recovery.reasons[reason];
   if (reason !== "client_not_installed") return words;
-  return client && words?.replace("{client}", clientNames[client]);
+  const name = client && clientNames[client];
+  return name ? words?.replace("{client}", name) : recovery.missingAgentProgram;
 }
 
 /** Under the state in the tab: why, and what the person has to do. */
