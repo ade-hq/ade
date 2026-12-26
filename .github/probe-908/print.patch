@@ -1,0 +1,36 @@
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/answer_letters.rs b/crates/ade-core/src/ipc/control/tests/account_plan/answer_letters.rs
+index 87766f79d..499cea23c 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/answer_letters.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/answer_letters.rs
+@@ -658,6 +658,7 @@ impl Team {
+             }
+             let quiet = since.elapsed();
+             if quiet >= FOUR_LOOKS && read.as_ref().is_ok_and(|read| *read > 0) {
++                eprintln!("PROBE the tab stored {read:?} of {length} bytes");
+                 return;
+             }
+             assert!(
+@@ -716,6 +717,7 @@ async fn a_held_store_gathers_no_mail_passes_before_a_press() {
+     let at_once = |at: &&Duration| **at - tries[0] < Duration::from_millis(250);
+     let at_once = tries.iter().filter(at_once).count();
+     // The one that waited, and the tick that can fall due beside it.
++    eprintln!("PROBE {at_once} passes at once");
+     assert!(at_once <= 2, "{at_once} passes stood before the store");
+ 
+     // The other program has the database again, and the press meets the passes that fell due.
+@@ -731,6 +733,7 @@ async fn a_held_store_gathers_no_mail_passes_before_a_press() {
+     has_it.await.unwrap();
+     let decided = team.decides(&two, "approve").await;
+     let took = Instant::now().saturating_duration_since(pass.await.unwrap());
++    eprintln!("PROBE the press took {took:?}");
+     assert!(took < PRESS_BOUND, "the press took {took:?}");
+     assert!(decided.get("letter").is_none(), "{decided}");
+     team.silent().await;
+@@ -758,6 +761,7 @@ async fn a_press_is_answered_in_time_while_another_program_holds_the_store() {
+     let pressed = Instant::now();
+     let decided = team.decides(&two, "approve").await;
+     let took = pressed.elapsed();
++    eprintln!("PROBE the press took {took:?}");
+     assert!(took < PRESS_BOUND, "the press took {took:?}");
+     assert!(decided.get("letter").is_none(), "{decided}");
+     team.silent().await;
