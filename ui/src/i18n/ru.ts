@@ -124,6 +124,22 @@ const again = (until?: string) =>
 const skillsAndRules = (skills: number, rules: number) =>
   `${counted(skills, { one: "навык", few: "навыка", many: "навыков", other: "навыка" })}, ${counted(rules, { one: "правило", few: "правила", many: "правил", other: "правила" })}`;
 
+/** «А», «Б» и «В»; of four and more the first three. */
+const namedAccounts = (accounts: readonly string[]) => {
+  const quoted = accounts.map((name) => `«${name}»`);
+  if (quoted.length > 3)
+    return `${quoted.slice(0, 3).join(", ")} и ещё ${numbers.format(quoted.length - 3)}`;
+  return [quoted.slice(0, -1).join(", "), ...quoted.slice(-1)]
+    .filter(Boolean)
+    .join(" и ");
+};
+
+/** ADE-946: only the person starts an agent on an account that can charge extra. */
+const leftToPerson = (accounts: readonly string[]) =>
+  accounts.length === 1
+    ? `На аккаунте ${namedAccounts(accounts)} возможна доплата сверх подписки, поэтому adehq не выбирает его сам`
+    : `На аккаунтах ${namedAccounts(accounts)} возможна доплата сверх подписки, поэтому adehq не выбирает их сам`;
+
 /** ADE-519: when a start is possible after a slowdown near a limit. */
 const startable = (until?: string) =>
   until ? ` Запустить можно будет после ${moment(until)}.` : "";
@@ -4373,10 +4389,11 @@ export const ru: typeof en = {
       deferStart: {
         button: "Создать без запуска агента",
         hint: "Агента запустите потом, когда добавите аккаунт.",
-        hintFull: (title: string, until?: string) =>
-          `Запустите ${title} на странице проекта${until ? ` после ${moment(until)}` : ", когда лимит обновится"}.`,
-        hintCharged: (title: string) =>
-          `Запустите ${title} на странице проекта.`,
+        /** Without a title it is the project's one agent. */
+        hintFull: (title?: string, until?: string) =>
+          `Запустите ${title ?? "агента"} на странице проекта${until ? ` после ${moment(until)}` : ", когда лимит обновится"}.`,
+        hintCharged: (title?: string) =>
+          `Запустите ${title ?? "агента"} на странице проекта.`,
       },
       clone: "Клонировать по ссылке",
       cloneHint: "Git-репозиторий по HTTPS или SSH",
@@ -6175,11 +6192,13 @@ export const ru: typeof en = {
   accounts: {
     /** ADE-946: whether a subscription can charge extra after its limit, asked for all at once. */
     extraCharges: {
+      /** The whole sentence of a form with a list of accounts; `charged` stands beside buttons. */
+      leftToPerson,
       charged: (accounts: readonly string[]) =>
-        accounts.length === 1
-          ? `На аккаунте «${accounts[0]}» возможна доплата сверх подписки, поэтому adehq не выбирает его сам. Можно запустить на нём или сначала проверить доплату.`
-          : `На аккаунтах ${accounts.map((name) => `«${name}»`).join(", ")} возможна доплата сверх подписки, поэтому adehq не выбирает их сам. Можно запустить на одном из них или сначала проверить доплату.`,
+        `${leftToPerson(accounts)}. ${accounts.length === 1 ? "Можно запустить на нём" : "Можно запустить на одном из них"} или сначала проверить доплату.`,
       mark: "возможна доплата",
+      unchecked:
+        "Не проверено, возможна ли на этом аккаунте доплата после лимита.",
       startOn: (account: string) => `Запустить на «${account}»`,
       check: "Проверить",
       title: "Возможна ли доплата после лимита?",

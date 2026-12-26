@@ -50,12 +50,13 @@ export interface PassedOver {
  */
 export function chargedAccounts(
   passed: readonly PassedOver[],
-  client: Common_AccountClient,
+  /** `undefined`: of any program, for a plan that chooses it. */
+  client: Common_AccountClient | undefined,
   accounts: readonly Common_Account[],
 ): Common_Account[] {
   return askedAccounts(accounts).filter(
     (account) =>
-      account.client === client &&
+      (!client || account.client === client) &&
       account.overage === "possible" &&
       passed.some(
         (row) => row.account_id === account.id && row.reason === "metered",

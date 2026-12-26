@@ -84,4 +84,15 @@ for (const [width, height] of [[390, 844], [800, 600], [1200, 900], [1440, 900]]
     await expect(card).toContainText(chargeLine);
     await shot946(page, `single-one-${width}`, card);
   });
+  test(`frames946 form ${width}`, async ({ page }) => {
+    await open(page, { charges: true }, [charging]);
+    await pm(page);
+    await agentsPanel(page).getByRole("button", { name: "Добавить роль", exact: true }).click();
+    const form = page.locator(".core-role-form");
+    await expect(form).toContainText("возможна доплата сверх подписки");
+    await shot946(page, `form-${width}`, form);
+    await form.getByRole("button", { name: "Запустить", exact: true }).click();
+    await page.waitForTimeout(300);
+    await shot946(page, `form-pressed-${width}`, form);
+  });
 }

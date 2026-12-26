@@ -3206,7 +3206,10 @@ test(
         exact: true,
       }),
     ).toBeVisible();
-    await expect(card).toContainText(view.words.byPlanNone);
+    await expect(card).toContainText(
+      "не запущен: лимит аккаунтов проекта закончился.",
+    );
+    await expect(card).not.toContainText(view.words.byPlanNone);
     await expect(card).not.toContainText(
       "среди аккаунтов проекта нет доступного",
     );

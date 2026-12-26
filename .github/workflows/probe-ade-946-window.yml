@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [unit, cases, red, wizard-1, wizard-2, wizard-3, wizard-4, start-1, start-2, start-3, start-4, frames-390, frames-800, frames-1200, frames-1440]
+        part: [unit, cases, red, signin, wizard-1, wizard-2, wizard-3, wizard-4, wizard-5, wizard-6, start-1, start-2, start-3, start-4, start-5, start-6, frames-390, frames-800, frames-1200, frames-1440]
     env:
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
