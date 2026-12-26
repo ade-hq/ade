@@ -9,7 +9,10 @@ for (const [former, shown] of titles) {
 }
 
 /** The core assigns this display name only to a role that predates the migration. */
-export function shownRoleTitle(role: { title: string; legacy_title?: string }): string {
+export function shownRoleTitle(role: {
+  title: string;
+  legacy_title?: string;
+}): string {
   return role.legacy_title ?? role.title;
 }
 

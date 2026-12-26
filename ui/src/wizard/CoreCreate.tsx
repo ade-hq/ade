@@ -516,8 +516,7 @@ function AddRoleForm(props: {
   const nameError = () => {
     if (!title()) return form.errors.empty;
     if (title().length > maxRoleName) return form.errors.long;
-    if (props.taken.includes(title()))
-      return form.errors.taken(title());
+    if (props.taken.includes(title())) return form.errors.taken(title());
     return null;
   };
   const error = () => nameError() ?? (reason() ? null : form.errors.reason);

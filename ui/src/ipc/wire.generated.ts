@@ -4806,6 +4806,7 @@ export type Common_AdapterRole = {
   project_id: Common_Uuid7;
   key: Common_Slug;
   title: string;
+  legacy_title?: string;
   client: Common_AccountClient;
   model: Common_AdapterModel | null;
   effort: Common_AdapterEffort | null;

@@ -85,7 +85,7 @@ export function validKey(key: string): boolean {
 }
 
 /**
- * The keys of the added roles (projects.md 1): the area, or for «Другая» the
+ * The keys of the added roles (projects.md 1): the area, or for "Other" the
  * folder name of its title, or `role-<n>` when that is empty or no valid key
  * (a title in another script, or `Aux`, a Windows device name); a key
  * already taken in the list gets `-2`, `-3`.
@@ -127,7 +127,7 @@ export function draftArgs(
   control: boolean,
   accounts?: readonly Pick<Common_Account, "id">[],
 ): Common_ProjectCreateDraftArgs {
-  // An account removed since it was chosen: its row says «по порядку запуска» again.
+  // An account removed since it was chosen: its row says "By launch order" again.
   const chosen = (id: string) =>
     id && (!accounts || accounts.some((account) => account.id === id))
       ? { account_id: id }
@@ -201,7 +201,7 @@ function accountName(
   return accounts.find((account) => account.id === id)?.label ?? id;
 }
 
-/** «Claude Code, Claude Opus, Рабочий» for a role line. */
+/** "Claude Code, Claude Opus, Worker" for a role line. */
 export function roleDetail(
   role: Common_ProjectCreatePlanRole,
   accounts: readonly Common_Account[],
@@ -426,7 +426,7 @@ export type ProblemAction =
   | { kind: "step"; step: "name" | "code" | "agents" }
   /** Solved here: the client's accounts open under the problem. */
   | { kind: "setup"; client: Common_AccountClient; need: SetupNeed }
-  /** The step «Агенты» with this role's settings open. */
+  /** The step "Agents" with this role's settings open. */
   | { kind: "agent"; role: string }
   | { kind: "open_project"; projectId: string; register: boolean }
   | { kind: "open_as_folder"; path: string };
@@ -654,7 +654,7 @@ export function failureText(
 /**
  * The mark of a registered project whose creation is not done (projects.md
  * 7.2): the failed step's line when the creation is known and failed, as
- * «ПМ» не запущен for its start, else the step the project names.
+ * "PM" has not started for its start, else the step the project names.
  */
 export function unfinishedLine(
   ref: Common_ProjectCreationRef,
@@ -667,7 +667,7 @@ export function unfinishedLine(
 
 /**
  * The buttons a failure offers (projects.md 7.2): the `next` actions the
- * wizard has, and «Повторить» after a sign-in or a client install. Those
+ * wizard has, and "Retry" after a sign-in or a client install. Those
  * are fixed in Settings, and a continue then re-plans the remaining start.
  */
 export function failureActions(
@@ -682,7 +682,7 @@ export function failureActions(
     : shown;
 }
 
-/** The role whose start failed, which «Выбрать аккаунт» changes (projects.md 7.3). */
+/** The role whose start failed, which "Choose account" changes (projects.md 7.3). */
 export function failedStart(creation: Common_ProjectCreation): string | null {
   const items =
     creation.steps.find((step) => step.step === "start")?.items ?? [];

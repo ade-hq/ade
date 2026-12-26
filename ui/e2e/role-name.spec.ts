@@ -24,7 +24,7 @@ const worker = roles.find(({ id }) => id === workerRole)!;
 const tab = terminals.find(({ id }) => id === workerTerminal)!;
 
 /** Two PMs by their set: one with the name of the set, one with its own. */
-function pms(stored: string) {
+function pms(stored: string, shown: string) {
   const role = (
     id: string,
     terminalId: string,
@@ -32,6 +32,7 @@ function pms(stored: string) {
     title: string,
   ): Common_AdapterRole => ({
     ...worker,
+    ...(key === "pm" && stored !== shown ? { legacy_title: shown } : {}),
     id,
     key,
     title,
@@ -46,7 +47,7 @@ function pms(stored: string) {
   ): Common_Terminal => ({
     ...tab,
     id,
-    title,
+    title: roleId === workerRole ? shown : title,
     title_user: title,
     position,
     agent: { ...tab.agent!, role_id: roleId, state: "waiting_input" },
@@ -67,9 +68,8 @@ for (const [language, width, stored, shown] of [
   ["ru", 390, "PM", "PM"],
   ["ru", 1440, "PM", "PM"],
   ["en", 390, "ПМ", "PM"],
-  ["ru", 390, "ПМ", "PM"],
 ] as const)
-  test(`the PM has one name in every list and in its tab, ${language}-${String(width)}${language === "ru" && stored !== shown ? " with an old title" : ""}`, async ({
+  test(`the PM has one name in every list and in its tab, ${language}-${String(width)}`, async ({
     page,
   }, info) => {
     const hidden = stored === shown ? "ПМ" : stored;
@@ -83,7 +83,7 @@ for (const [language, width, stored, shown] of [
       approvals: [],
       sessions: [],
       consents: [],
-      ...pms(stored),
+      ...pms(stored, shown),
     });
     const frame = async (name: string) => {
       await page.evaluate(() => document.fonts.ready.then(() => undefined));

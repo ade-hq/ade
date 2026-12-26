@@ -61,3 +61,34 @@ fn role_lookup_accepts_every_old_title_and_its_shared_display() {
         }
     }
 }
+
+#[test]
+fn the_numbered_legacy_label_and_the_english_title_route_to_distinct_roles() {
+    let roles = json!({"roles": [
+        {"key": "original", "title": "Лид", "legacy_title": "Lead 2"},
+        {"key": "english", "title": "Lead"},
+        {"key": "authored", "title": "Ревьюер"},
+    ]});
+    for (name, expected) in [
+        ("Лид", "original"),
+        ("Lead 2", "original"),
+        ("Lead", "english"),
+        ("Ревьюер", "authored"),
+    ] {
+        for found in [
+            lookup_role(&roles, name).ok(),
+            match_role(&roles, name, str::to_owned).ok().flatten(),
+        ] {
+            assert_eq!(
+                found.map(|role| &role["key"]),
+                Some(&json!(expected)),
+                "{name}"
+            );
+        }
+    }
+    assert!(
+        match_role(&roles, "Reviewer", str::to_owned)
+            .unwrap()
+            .is_none()
+    );
+}

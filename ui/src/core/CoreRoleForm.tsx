@@ -229,9 +229,7 @@ export function CoreRoleForm(props: {
   const choose = (kind: Introduced) => {
     draft.kind[1](kind);
     if (kind === "pm" && !draft.name[0]().trim())
-      draft.name[1](
-        availableRoleName("PM", team().map(shownRoleTitle)),
-      );
+      draft.name[1](availableRoleName("PM", team().map(shownRoleTitle)));
   };
   const [prompt, setPrompt] = draft.task;
   const [confirmed, setConfirmed] = createSignal(false);

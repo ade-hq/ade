@@ -787,6 +787,7 @@ fn install_v38(connection: &Connection) -> Result<(), StoreError> {
 
 fn install_v39(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(include_str!("schema-v39.sql"))?;
+    crate::role_titles::assign_legacy_titles(connection)?;
     Ok(())
 }
 
@@ -2082,6 +2083,91 @@ mod tests {
         );
         let backups = assert_migration_backups(&store, &[(37, 38), (38, 39)]);
         assert_stored_rows(&backups[0], 37, &old);
+    }
+
+    #[test]
+    fn version_39_reserves_distinct_labels_and_keeps_saved_role_names() {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let paths = platform.paths.as_ref();
+        let before = populated_profile_store(paths, 38);
+        before
+            .execute_batch(
+                "UPDATE roles SET title = 'ПМ', seat = 'pm', session = NULL WHERE id = 'r';
+             UPDATE terminals SET title_user = 'ПМ' WHERE id = 't';",
+            )
+            .unwrap();
+        let row = "INSERT INTO roles (id,project_id,key,title,client,state,created_at,updated_at)
+                   VALUES (?1,'p',?1,?2,'codex','waiting_input',?3,?3)";
+        for (key, title, time) in [
+            ("reserved", "Lead", 1),
+            ("legacy-first", "Лид", 2),
+            ("legacy-second", "Лид", 2),
+            ("custom", "Лид проекта", 3),
+        ] {
+            before.execute(row, params![key, title, time]).unwrap();
+        }
+        drop(before);
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let store = Store::open(paths, &guard).unwrap();
+        store
+            .connection
+            .execute(row, params!["typed", "Лид", 4])
+            .unwrap();
+        drop(store);
+        let store = Store::open(paths, &guard).unwrap();
+        let titles = store
+            .connection
+            .prepare("SELECT id, key, title, legacy_title FROM roles WHERE id <> 'r' ORDER BY id")
+            .unwrap()
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(
+            titles
+                .iter()
+                .map(|(id, key, title, label)| {
+                    (id.as_str(), key.as_str(), title.as_str(), label.as_deref())
+                })
+                .collect::<Vec<_>>(),
+            [
+                ("custom", "custom", "Лид проекта", None),
+                ("legacy-first", "legacy-first", "Лид", Some("Lead 2")),
+                ("legacy-second", "legacy-second", "Лид", Some("Lead 3")),
+                ("reserved", "reserved", "Lead", None),
+                ("typed", "typed", "Лид", None),
+            ],
+        );
+
+        let projects = platform.paths.canonicalize(root.path()).unwrap();
+        let service = crate::supervisor::Service::new(
+            platform,
+            guard,
+            projects,
+            crate::ipc::default_limits(),
+            crate::pty::Manager::new(4096, 10, std::time::Duration::from_secs(1)),
+        )
+        .unwrap();
+        let persisted = serde_json::to_value(store.role("r").unwrap().unwrap()).unwrap();
+        assert_eq!(persisted["title"], "ПМ");
+        assert_eq!(persisted["legacy_title"], "PM");
+        let terminal = store.terminal("t").unwrap().unwrap();
+        let generations = store.generations(Some("t")).unwrap();
+        let shown = service
+            .pty
+            .view(&service, &store, terminal, &generations)
+            .unwrap();
+        let wire = serde_json::to_value(shown).unwrap();
+        assert_eq!(wire["title"], "PM");
+        assert_eq!(wire["title_user"], "ПМ");
     }
 
     #[test]

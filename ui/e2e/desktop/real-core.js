@@ -537,10 +537,10 @@
         const alpha = await until("alpha's PM and lead", () => {
           const found = rowsOf("alpha");
           const names = found.map(nameOf);
-          return names.includes("PM") && names.includes("Лид") ? found : null;
+          return names.includes("ПМ") && names.includes("Лид") ? found : null;
         });
         for (const [name, model, id] of [
-          ["PM", "Claude Opus 4.8", "claude-opus-4-8"],
+          ["ПМ", "Claude Opus 4.8", "claude-opus-4-8"],
           ["Разработка", "Codex · GPT-6.2 Sol", "gpt-6.2-sol"],
           ["Дизайн", "Qwen3-Coder-Plus", "qwen3-coder-plus"],
         ]) {

@@ -1,7 +1,11 @@
 //! What a team's role in Claude Code's terminal is told about its open wait at a launch
 //! (docs/contracts/tasks.md 2.3, handover.md 2.2, recovery.md, going on with the work).
 use super::*;
-use crate::{agents::continuation, notifications::Language, wire::agents::RecoveryCause};
+use crate::{
+    agents::continuation,
+    notifications::Language,
+    wire::agents::{AdapterRole, RecoveryCause},
+};
 
 const LINES: &str = "Keep one wait open: run \"ade event wait\" in the background, exactly this command.\nWhen it ends, read what it brought and confirm each letter with \"ade mail ack <id>\" or a reply.\nStart it again before you end your turn.";
 const RUSSIAN: &str = "В любом случае держи открытым одно ожидание: запусти в фоне ade event wait, именно эту команду. Когда оно закончится, прочитай, что пришло, и запусти его снова до конца хода.";
