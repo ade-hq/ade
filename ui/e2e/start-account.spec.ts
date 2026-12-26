@@ -7129,3 +7129,118 @@ test(
     expect(args).not.toHaveProperty("expect_account_id");
   },
 );
+
+for (const frame of [
+  { surface: "waiting", width: 1440, height: 900, paid: true },
+  { surface: "replace", width: 390, height: 844, paid: true },
+  { surface: "replace", width: 800, height: 600, paid: false },
+] as const) {
+  test(`@webkit ADE-926 ${frame.surface} at ${frame.width}`, async ({
+    page,
+  }, info) => {
+    const { surface, width, height, paid } = frame;
+    await addLateAnswers(page, "account.resolve");
+    const waiting = surface === "waiting";
+    const title = "Разработчик международных переводов";
+    const candidate: Common_Account = paid
+      ? {
+          ...legacyKey,
+          label: "Ключ для международных переводов и расчётов",
+        }
+      : { ...legacyIncluded, label: "Подписка команды международных расчётов" };
+    const terminal: Common_Terminal = {
+      ...legacyStopped(false),
+      title,
+      title_user: title,
+      accounts: [resolvedLaunch(candidate, "role").binding],
+    };
+    const agent = {
+      ...terminal.agent!,
+      model: "gpt-5.6",
+      state: "ended" as const,
+    };
+    const saved = savedLegacyRole({ ...terminal, agent });
+    const role = waiting
+      ? {
+          ...saved,
+          terminal_id: null,
+          state: "never_started" as const,
+          session: null,
+        }
+      : saved;
+    const view = await open(
+      page,
+      "ru",
+      width,
+      {
+        previews: byPlan,
+        unplanned: true,
+        terminal: waiting
+          ? { ...terminal, state: "closed", agent: null }
+          : { ...terminal, state: "exited", agent },
+        accounts: [candidate, chosen],
+        roles: [role],
+      },
+      waiting ? "agents" : "terminals",
+      false,
+    );
+    await page.setViewportSize({ width, height });
+    if (!waiting) {
+      await view.openMenu();
+      await view.menu
+        .getByRole("button", { name: view.handover.menu, exact: true })
+        .click();
+      await page
+        .getByRole("radio", { name: view.handover.fresh, exact: true })
+        .check();
+    }
+    await answerIsLate(page);
+    await answerWith(
+      page,
+      "account.resolve",
+      resolvedLaunch(candidate, waiting ? "role" : "explicit"),
+    );
+    await releaseAnswers(page);
+
+    const panel = page.locator(
+      waiting ? ".agent-row-waiting" : ".handover-panel",
+    );
+    const action = panel.getByRole("button", {
+      name: waiting ? ru.team.roster.live.start(title) : view.handover.submit,
+      exact: true,
+    });
+    const description = waiting
+      ? view.words.startsOn(candidate.label, view.words.roleAccount)
+      : view.words.newChosen(candidate.label);
+    await expect(action).toHaveAccessibleDescription(
+      new RegExp(paid ? `${description}.*Аккаунт платный` : description),
+    );
+    await action.scrollIntoViewIfNeeded();
+
+    if (waiting) {
+      const account = panel.locator(".agent-row-account[data-launch-account]");
+      const cost = account.locator(".role-launch-cost");
+      expect(
+        await cost.evaluate((element) => getComputedStyle(element).fontSize),
+      ).toBe(
+        await account.evaluate((element) => getComputedStyle(element).fontSize),
+      );
+      const buttons = panel.locator(".agent-row-actions");
+      await expect(buttons).toHaveCSS("justify-content", "flex-end");
+    } else {
+      const hint = panel.locator(":scope > .legacy-account-hint");
+      await expect(hint).not.toHaveCSS("padding-inline-start", "0px");
+      if (paid) {
+        const cost = hint.locator(".role-launch-cost");
+        expect(
+          await cost.evaluate((element) => getComputedStyle(element).fontSize),
+        ).toBe(
+          await hint.evaluate((element) => getComputedStyle(element).fontSize),
+        );
+      }
+    }
+    await shot(page, {
+      path: info.outputPath(`ade-926-ru-${width}-${surface}.png`),
+    });
+  });
+}
