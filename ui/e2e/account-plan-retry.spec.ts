@@ -7,7 +7,7 @@ import {
   teamProject,
   terminals,
 } from "./support/control-core";
-import { addCoreBridge, type FixtureBuild } from "./support/core-build";
+import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 
 type PlanScenario =
   "empty" | "removed" | "one" | "several" | "none" | "failed" | "silent";
@@ -18,6 +18,7 @@ type Setup = FixtureBuild & {
   terminals: typeof terminals;
   accounts: typeof accounts;
   scenario?: PlanScenario;
+  language: "en" | "ru";
 };
 
 type Probe = {
@@ -32,7 +33,7 @@ type Probe = {
 };
 
 function bridge(setup: Setup) {
-  localStorage.setItem("ade.ui.language.v1", "en");
+  localStorage.setItem("ade.ui.language.v1", setup.language);
   const core = {
     build: setup.build,
     version: "0.1.0",
@@ -383,8 +384,13 @@ declare global {
   }
 }
 
-async function fixture(page: Page, scenario?: PlanScenario) {
-  await page.setViewportSize({ width: 800, height: 900 });
+async function fixture(
+  page: Page,
+  scenario?: PlanScenario,
+  language: Setup["language"] = "en",
+  width = 800,
+) {
+  await page.setViewportSize({ width, height: 900 });
   await addCoreBridge<Setup>(page, bridge, {
     project: teamProject,
     terminals: terminals.filter(
@@ -393,13 +399,22 @@ async function fixture(page: Page, scenario?: PlanScenario) {
     roles: roles.filter((role) => role.project_id === teamProject.id),
     accounts,
     scenario,
+    language,
   });
 }
 
-async function open(page: Page, scenario?: PlanScenario) {
-  await fixture(page, scenario);
+async function open(
+  page: Page,
+  scenario?: PlanScenario,
+  language: Setup["language"] = "en",
+  width = 800,
+) {
+  await fixture(page, scenario, language, width);
   await page.goto(`/?project=${teamProject.id}&tab=overview`);
-  const settings = page.getByRole("tab", { name: "Settings", exact: true });
+  const settings = page.getByRole("tab", {
+    name: language === "ru" ? "Настройки" : "Settings",
+    exact: true,
+  });
   await expect(settings).toBeEnabled();
   await page.evaluate(() => window.ADE_PLAN_READ_PROBE.arm());
   await settings.click();
@@ -590,14 +605,18 @@ async function openRemoval(page: Page, scenario: PlanScenario) {
   return removalQuestion(page);
 }
 
-async function removalQuestion(page: Page) {
+async function removalQuestion(page: Page, language: Setup["language"] = "en") {
   await page.goto("/?section=settings&settings=accounts");
   const label = accounts[0]!.label;
-  await page.getByRole("button", { name: `Actions: ${label}` }).click();
-  await page
-    .getByRole("button", { name: `Remove from adehq: ${label}` })
-    .click();
-  return page.getByRole("group", { name: `Remove from adehq: ${label}` });
+  const actions =
+    language === "ru" ? `Действия: ${label}` : `Actions: ${label}`;
+  const remove =
+    language === "ru"
+      ? `Убрать из adehq: ${label}`
+      : `Remove from adehq: ${label}`;
+  await page.getByRole("button", { name: actions }).click();
+  await page.getByRole("button", { name: remove }).click();
+  return page.getByRole("group", { name: remove });
 }
 
 test("@chromium @nightly-webkit ADE-945 removing one project's last account names it before removal", async ({
@@ -688,4 +707,72 @@ test("@chromium @nightly-webkit ADE-945 a silent impact read gives up and enable
   ).toBeVisible({ timeout: 6_000 });
   await expect(submit).toBeEnabled();
   await expect(submit).toBeVisible();
+});
+
+test("@webkit ADE-945 reviewed removal and empty plan frames", async ({
+  browser,
+}, info) => {
+  test.setTimeout(90_000);
+  for (const width of [390, 800]) {
+    const page = await browser.newPage();
+    try {
+      const plan = await open(page, "empty", "ru", width);
+      await answer(page);
+      const empty = plan.getByText(/У агентов проекта нет доступного аккаунта/);
+      const add = plan.getByRole("button", {
+        name: "Добавить аккаунт",
+        exact: true,
+      });
+      await expect(empty).toBeVisible();
+      await expect(add).toBeVisible();
+      await empty.evaluate((element) =>
+        element.scrollIntoView({ block: "center" }),
+      );
+      await page.evaluate(() => document.fonts.ready);
+      await shot(page, {
+        animations: "disabled",
+        path: info.outputPath(`ru-${width}-note.png`),
+      });
+
+      await add.click();
+      const choice = plan
+        .getByRole("region", { name: "Основные аккаунты" })
+        .getByRole("combobox", { name: "Аккаунт", exact: true });
+      await expect(choice).toHaveAttribute("aria-expanded", "true");
+      await page.keyboard.press("Escape");
+      const save = plan.getByRole("button", { name: "Сохранить", exact: true });
+      await expect(save).toBeDisabled();
+      await expect(
+        plan.getByText("Добавьте аккаунт, чтобы сохранить план."),
+      ).toBeVisible();
+      await save.evaluate((element) =>
+        element.scrollIntoView({ block: "center" }),
+      );
+      await shot(page, {
+        animations: "disabled",
+        path: info.outputPath(`ru-${width}-editing.png`),
+      });
+    } finally {
+      await page.close();
+    }
+    const removal = await browser.newPage();
+    try {
+      await fixture(removal, "one", "ru", width);
+      const question = await removalQuestion(removal, "ru");
+      await expect(
+        question.getByText(/Аккаунт можно будет добавить снова/),
+      ).toBeVisible();
+      await expect(question.getByText(/останутся без аккаунта/)).toBeVisible();
+      await question.evaluate((element) =>
+        element.scrollIntoView({ block: "center" }),
+      );
+      await removal.evaluate(() => document.fonts.ready);
+      await shot(removal, {
+        animations: "disabled",
+        path: info.outputPath(`ru-${width}-removal.png`),
+      });
+    } finally {
+      await removal.close();
+    }
+  }
 });
