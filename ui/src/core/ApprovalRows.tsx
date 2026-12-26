@@ -56,6 +56,7 @@ import { ErrorMessage, createAnswerView } from "./parts";
 import "./control.css";
 
 const text = strings.control.waiting;
+const paidWork = strings.control.consents.paidWork;
 
 /** Role control as the page's source offers it; null where it is not known. */
 export function useControl(): () => ControlState | null {
@@ -409,13 +410,25 @@ function ApprovalFacts(props: {
       </Show>
       <Show when={terms().overage}>
         {(overage) => (
-          <Fact label={facts.overage}>
-            {strings.accounts.overage[overage()]}
+          <Fact
+            label={
+              props.approval.reasons.includes("overage_account")
+                ? paidWork.title
+                : facts.overage
+            }
+          >
+            {props.approval.reasons.includes("overage_account")
+              ? paidWork[overage()]
+              : strings.accounts.overage[overage()]}
             <Show when={now()?.overage !== overage() && now()}>
               {(current) => (
                 <span class="approval-now">
                   {" · "}
-                  {text.now(strings.accounts.overage[current().overage])}
+                  {text.now(
+                    props.approval.reasons.includes("overage_account")
+                      ? paidWork[current().overage]
+                      : strings.accounts.overage[current().overage],
+                  )}
                 </span>
               )}
             </Show>
@@ -805,7 +818,9 @@ function ApprovalRow(props: {
             <p class="approval-changed">
               {text.termsChanged(
                 accountLabel(),
-                strings.accounts.overage[current().overage],
+                props.approval.reasons.includes("overage_account")
+                  ? paidWork[current().overage]
+                  : strings.accounts.overage[current().overage],
               )}
             </p>
           )}
@@ -848,7 +863,7 @@ function ApprovalRow(props: {
         </div>
         <Show when={consent()}>
           <p id={hintId} class="muted approval-hint">
-            {text.allowHint(accountLabel())}
+            {paidWork.explanation} {text.allowHint(accountLabel())}
           </p>
         </Show>
         <Show when={error()}>

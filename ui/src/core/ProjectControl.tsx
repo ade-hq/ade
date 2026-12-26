@@ -11,6 +11,7 @@ import {
   onSettled,
 } from "solid-js";
 import { canPickFolder, pickFolder } from "../accounts/folderPicker";
+import { accountSettingsId } from "../accounts/AccountPlanStatus";
 import { ClientName } from "../clients/ClientMark";
 import { CoreNotReady } from "../data/core-source";
 import type {
@@ -25,6 +26,7 @@ import type {
 import { Dropdown } from "../shell/Dropdown";
 import { ChevronDown } from "../shell/icons";
 import { useNotice } from "../shell/notice";
+import { followInApp, settingsHref } from "../shell/section-list";
 import { strings } from "../strings";
 import { settingText } from "./settings-registry";
 import { ErrorMessage, createAction, createAnswerView } from "./parts";
@@ -333,6 +335,13 @@ function ConsentItem(props: {
 }) {
   const account = () => props.actions.account(props.consent.account_id);
   const label = () => account()?.label ?? text.consents.removedAccount;
+  const paidWork = strings.control.consents.paidWork;
+  const overage = () => {
+    const known = account();
+    return known?.kind === "subscription" ? known.overage : undefined;
+  };
+  const href = () =>
+    `${settingsHref("accounts")}#${accountSettingsId(props.consent.account_id)}`;
   return (
     <li
       class="control-item settings-row"
@@ -362,9 +371,27 @@ function ConsentItem(props: {
           </Show>
         </span>
         <span class="muted">
-          {strings.accounts.overage[props.consent.overage]}
-          {" · "}
-          {text.consents.since(props.consent.consented_at)}
+          <Show when={overage()}>
+            {(value) => (
+              <>
+                {paidWork[value()]}
+                <Show when={value() === "unknown"}>
+                  {" "}
+                  <a
+                    href={href()}
+                    onClick={(event) => followInApp(event, href())}
+                  >
+                    {paidWork.accountSettings}
+                  </a>
+                </Show>
+                {" · "}
+              </>
+            )}
+          </Show>
+          {text.consents.since(
+            props.consent.consented_at,
+            props.consent.in_force,
+          )}
         </span>
         {/* A phone has no hover to show the badge's title. */}
         <Show when={!props.consent.in_force}>
