@@ -1,8 +1,5 @@
 //! Native Windows paths and shell rows (card W3; contract 4, 5, 9.3, 10), with the descriptors the
 //! platform sets read back from the OS.
-//!
-//! The secret store stays with the rest of W3: on Windows it still returns `Unsupported` (contract
-//! 6, "Windows"), so its group is not mounted here.
 #![cfg(target_os = "windows")]
 
 #[path = "../contract/mod.rs"]
@@ -32,6 +29,9 @@ use windows_sys::Win32::System::Registry::{
 
 crate::paths_tests!(crate::suite::harness::native_own_paths);
 crate::shell_tests!(crate::suite::harness::native_own_paths);
+crate::contract_group!(windows_secrets, crate::suite::harness::native, secrets:
+    windows_secret_status, windows_secret_round_trip, windows_secret_size_cap, windows_secret_list,
+    windows_secret_redaction_and_invalid_ids, windows_secret_two_instances_and_foreign);
 
 fn user(env: &Env) -> String {
     match env.platform.processes.current_user() {
