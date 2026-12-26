@@ -102,6 +102,7 @@ impl Core {
                 "run_creation_fixture_service",
                 "--nocapture",
             ])
+            .env("HOME", fixture_home(platform, root))
             .env("ADE_CREATION_FIXTURE_ROOT", root)
             .env("ADE_CREATION_FIXTURE_INSTANCE", suffix)
             .spawn()
@@ -173,7 +174,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 fn run_creation_fixture_service() {
     let root = PathBuf::from(std::env::var_os("ADE_CREATION_FIXTURE_ROOT").unwrap());
     let suffix = std::env::var("ADE_CREATION_FIXTURE_INSTANCE").unwrap();
-    let mut platform = fixture_platform(&root, &suffix);
+    let mut platform = fixture_platform(&root, &suffix, false);
     let home = platform
         .paths
         .canonicalize(&fixture_home(&platform, &root))
@@ -195,11 +196,12 @@ fn run_creation_fixture_service() {
     run(platform, Options::default()).unwrap();
 }
 
-fn fixture_platform(root: &Path, suffix: &str) -> Platform {
+fn fixture_platform(root: &Path, suffix: &str, parent: bool) -> Platform {
     ade_platform::native(PlatformConfig {
         root_override: Some(root.to_owned()),
         instance_suffix: Some(suffix.to_owned()),
-        paths_override: Some(ade_platform::fake::test_paths(root, suffix).unwrap()),
+        paths_override: (parent && host_os() != HostOs::Windows)
+            .then(|| ade_platform::fake::test_paths(root, suffix).unwrap()),
         ..PlatformConfig::default()
     })
     .unwrap()
@@ -230,7 +232,7 @@ fn an_owner_creates_and_clones_under_a_native_unicode_path_and_adds_sibling_work
     let projects = root.join("OneDrive Fixture").join("Рабочая папка");
     fs::create_dir_all(&projects).unwrap();
     let suffix = Uuid::now_v7().simple().to_string()[20..].to_owned();
-    let platform = fixture_platform(&root, &suffix);
+    let platform = fixture_platform(&root, &suffix, true);
     let home = fixture_home(&platform, &root);
     fs::create_dir_all(&platform.paths.dirs().config).unwrap();
     fs::write(
@@ -346,7 +348,7 @@ fn identity_fixture() -> (tempfile::TempDir, Platform, Core, PathBuf) {
     };
     let root = directory.path();
     let suffix = Uuid::now_v7().simple().to_string()[20..].to_owned();
-    let platform = fixture_platform(root, &suffix);
+    let platform = fixture_platform(root, &suffix, true);
     let projects = root.join("projects");
     fs::create_dir_all(&projects).unwrap();
     fixture_home(&platform, root);
