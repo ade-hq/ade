@@ -501,11 +501,11 @@ async fn a_yes_whose_letter_was_never_written_is_told_once_that_it_expired() {
     team.told(1).await;
 }
 
-/// The refused inserts of a letter that the core has traced so far.
-fn refusals(core: &Core) -> usize {
+/// How often the core has traced this so far.
+fn traced(core: &Core, marker: &str) -> usize {
     let trace = core.trace.0.lock().unwrap();
-    let failed = |stage: &Stage| matches!(stage, Stage::Core("approval.letter_failed"));
-    trace.iter().filter(|event| failed(&event.stage)).count()
+    let is_it = |stage: &Stage| matches!(stage, Stage::Core(seen) if *seen == marker);
+    trace.iter().filter(|event| is_it(&event.stage)).count()
 }
 
 /// Event: another program holds the database for seconds while two letters are owed.
@@ -519,17 +519,19 @@ async fn a_held_store_is_tried_with_one_letter_and_at_the_stop_with_all() {
     let held = holds(&team.core);
     team.decides(&one, "approve").await;
     team.decides(&two, "approve").await;
+    let service = team.core.service();
     {
-        let service = team.core.service();
         let shared = service.store_handle().unwrap();
-        // The mail tick cannot post beside these while the core's store is held here.
+        // The mail tick cannot post beside this one while the core's store is held here.
         let store = shared.lock().unwrap();
-        let before = refusals(&team.core);
+        let before = traced(&team.core, "approval.letter_failed");
         service.approvals.retry(&service, &store);
-        assert_eq!(refusals(&team.core) - before, 1, "the tick");
-        service.approvals.post(&service, &store, true);
-        assert_eq!(refusals(&team.core) - before, 3, "the stop");
+        let tried = traced(&team.core, "approval.letter_failed") - before;
+        assert_eq!(tried, 1, "the tick");
     }
+    // The core's stop takes the store itself. Only its pass traces a letter as lost.
+    service.approvals.stopping(&service);
+    assert_eq!(traced(&team.core, "approval.letter_lost"), 2, "the stop");
     held.execute_batch("ROLLBACK;").unwrap();
     let letters = team.told(2).await;
     assert!(letters[0].contains("agent.start (first)"), "{letters:?}");
@@ -562,5 +564,6 @@ async fn a_letter_that_fails_by_itself_does_not_hold_back_the_next() {
     let letters = team.told(1).await;
     assert!(letters[0].contains("agent.start (second)"), "{letters:?}");
     changes(&team.core, "DROP TRIGGER refused;");
-    team.told(2).await;
+    let letters = team.told(2).await;
+    assert!(letters[1].contains("agent.start (first)"), "{letters:?}");
 }

@@ -651,7 +651,7 @@ impl Approvals {
     /// Where another connection holds the store, each insert waits for it under that lock, so the
     /// post ends at the first one it refuses for this, whether the tick or a person's press
     /// brought it. The post at the core's stop is the last, and tries them all.
-    pub(crate) fn post(&self, service: &Service, store: &Store, stopping: bool) -> Vec<String> {
+    fn post(&self, service: &Service, store: &Store, stopping: bool) -> Vec<String> {
         let open = |id| !stopping && service.hub.is_open(id);
         let mut written = Vec::new();
         let mut refused = false;
@@ -669,7 +669,12 @@ impl Approvals {
             let stands = match write_letter(store, role_id, text) {
                 Ok(stands) => stands,
                 Err(error) => {
-                    service.trace("approval.letter_failed");
+                    // After the stop's pass nothing writes it: the approvals go with the memory.
+                    service.trace(if stopping {
+                        "approval.letter_lost"
+                    } else {
+                        "approval.letter_failed"
+                    });
                     refused = true;
                     // Any other failure is this letter's own, and shuts out none behind it.
                     if error.busy() && !stopping {
