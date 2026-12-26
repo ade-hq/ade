@@ -186,6 +186,7 @@ async fn a_move_starts_no_key_that_only_the_client_knows() {
 async fn a_word_given_for_another_start_moves_no_agent() {
     let mut all = Vec::new();
     let mut expected = Vec::new();
+    let mut questions_put = Vec::new();
     // How often such a start asks for itself while it is judged.
     for (road, own) in [("move", 1), ("handover", 2)] {
         for method in ["api_key", "claude.ai"] {
@@ -217,10 +218,13 @@ async fn a_word_given_for_another_start_moves_no_agent() {
                 two_looks(&core).await;
                 none_started(&core, "after a word for another start", method);
             }
-            assert!(asked > own, "{road}, {method}: asked {asked}");
+            questions_put.push((road, method, asked, own));
         }
     }
     assert_eq!(all, expected);
+    for (road, method, asked, own) in questions_put {
+        assert!(asked > own, "{road}, {method}: asked {asked}");
+    }
 }
 
 /// The same with the plan's own sign-in: the agent goes on there.
