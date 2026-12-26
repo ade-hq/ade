@@ -21,9 +21,9 @@ usage-*) browser --fully-parallel --shard="${PART#usage-}/3" ui/e2e/usage.spec.t
 edited) browser --repeat-each=6 --grep "An edited share keeps" ui/e2e/account-plan.spec.ts ;;
 frames) browser --workers=2 --grep "frames946" ui/e2e/account-choice-frames.spec.ts ;;
 red)
-  # Everything of this commit but the second reading of the plan: red at the line after the reset.
-  git checkout -q 3c287d60607c411163907a8f4ab38adb069a89c2 -- ui/src/accounts/AccountPlanEditor.tsx && bun run build || exit 1
-  browser --repeat-each=3 --grep "after a reset that no event tells of" ui/e2e/account-choice.spec.ts > red.log 2>&1
+  # The case on the row as it was before.
+  git checkout -q 75d7171c2b4c35b76b49cfe1d4074826a6866ab1 -- ui/src/accounts/AccountChoiceRow.tsx && bun run build || exit 1
+  browser --repeat-each=3 --grep "limit of five hours is named in words" ui/e2e/account-choice.spec.ts > red.log 2>&1
   cat red.log
   if grep -qE "^ +3 failed" red.log; then echo "HALF red: $(grep -oE "account-choice.spec.ts:[0-9]+:[0-9]+$" red.log | sort | uniq -c | tr '\n' ' ')"; else echo "HALF NOT RED"; exit 1; fi
   ;;
