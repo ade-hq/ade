@@ -76,7 +76,7 @@ async fn the_first_agent_starts_by_hand_on_the_only_unchecked_subscription() {
 
     // A limit known as used up still refuses.
     only.reading(&core, 100, now() + 3_600_000);
-    let refused = start_as(&mut owner, &project, "second").await;
+    let refused = start_as(&mut owner, &project, "pm").await;
     let error = &refused["error"];
     assert_eq!(error["code"], "account_unusable", "{refused}");
     assert_eq!(error["details"]["reason"], "vendor_limit_reached");

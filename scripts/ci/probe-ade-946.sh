@@ -54,5 +54,9 @@ rest)
   run --features sandbox --lib -- --skip account_plan:: --skip store:: --skip usage:: --skip pick:: \
     --skip accounts:: --skip wire:: --skip ipc::tests --skip introduction::
   ;;
+cases)
+  run --features sandbox --lib -- all_accounts:: account_plan::new_project
+  run --features test-loopback,sandbox --test project_create
+  ;;
 esac
 exit "$failed"

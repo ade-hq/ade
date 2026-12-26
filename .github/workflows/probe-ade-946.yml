@@ -22,11 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {part: library, runner: ubuntu-24.04}
-          - {part: files, runner: ubuntu-24.04}
-          - {part: halves, runner: ubuntu-24.04}
-          - {part: unread_red, runner: ubuntu-24.04}
-          - {part: rest, runner: ubuntu-24.04}
+          - {part: cases, runner: ubuntu-24.04}
     defaults:
       run:
         shell: bash
