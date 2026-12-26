@@ -1,0 +1,36 @@
+name: ADE-789 core proof
+
+on:
+  push:
+    branches: ["DXVSI/probe-ade-789-try-model"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  core:
+    name: ADE-789 Linux core
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install build libraries
+        run: bash scripts/ci/hosted-setup.sh build
+      - name: Compile core
+        run: cargo check --locked -p ade-core --lib
+      - name: Clippy
+        run: cargo clippy --locked -p ade-core --lib --tests -- -D warnings
+      - name: Targeted cases
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked -p ade-core --lib ade_789_ | tee "$RUNNER_TEMP/ade-789-cases.txt"
+          grep -F '13 passed; 0 failed;' "$RUNNER_TEMP/ade-789-cases.txt"
+          cargo test --locked -p ade-core --lib only_a_continuously_observed_load_classifies_its_first_and_later_tries
+          cargo test --locked -p ade-core --lib comparison_reports_model_runtime_and_load_differences_with_unknown_sides
