@@ -32,6 +32,8 @@ const GIVE_UP_MS: i64 = 24 * 60 * 60 * 1000;
 pub(crate) struct Standings {
     pub roles: Mutex<HashMap<String, Standing>>,
     pub lines: Mutex<Vec<Line>>,
+    /// The accounts of which the client never said who pays, and when it is asked again.
+    pub payers: Mutex<HashMap<String, PayerQuestion>>,
     /// No ended agent waits for the reset of its limit. Unknown at the start and after each end.
     pub none_ended: std::sync::atomic::AtomicBool,
     /// The finished passes, so that a test knows when what it wrote has been looked at.
@@ -43,7 +45,52 @@ pub(crate) struct Standings {
     pub parked: Mutex<HashMap<String, std::sync::Arc<crate::pty::tests_hook::Gate>>>,
 }
 
+/// The question of one account, for all the agents that wait on it.
+pub(crate) struct PayerQuestion {
+    since: i64,
+    due: i64,
+    asked: usize,
+}
+
 impl Standings {
+    /// Whether the client of this account is asked now who pays there. All agents of the account
+    /// share the question, which is repeated as a reading that did not decide. `begins`: this agent
+    /// has only begun to wait, so an account that was given up is asked anew.
+    pub(crate) fn asks_who_pays(&self, account: &str, begins: bool, at: i64) -> bool {
+        let given_up = |one: &PayerQuestion| at.saturating_sub(one.since) >= GIVE_UP_MS;
+        let mut payers = self.payers.lock().expect("payer questions poisoned");
+        if begins && payers.get(account).is_some_and(given_up) {
+            payers.remove(account);
+        }
+        let one = payers.entry(account.into()).or_insert(PayerQuestion {
+            since: at,
+            due: at,
+            asked: 0,
+        });
+        if at < one.due || given_up(one) {
+            return false;
+        }
+        let delay = PROBE_DELAYS_MS[one.asked.min(PROBE_DELAYS_MS.len() - 1)];
+        one.due = at.saturating_add(delay);
+        one.asked += 1;
+        true
+    }
+
+    pub(crate) fn payer_told(&self, account: &str) {
+        let mut payers = self.payers.lock().expect("payer questions poisoned");
+        payers.remove(account);
+    }
+
+    /// As if the questions had been asked `by` earlier.
+    #[cfg(test)]
+    pub(crate) fn age_payer_questions(&self, by: i64) {
+        let mut payers = self.payers.lock().expect("payer questions poisoned");
+        for one in payers.values_mut() {
+            one.since -= by;
+            one.due -= by;
+        }
+    }
+
     pub(crate) fn follow(&self, line: Line) {
         self.lines
             .lock()
@@ -339,6 +386,13 @@ impl Standing {
                 .is_none_or(|since| at.saturating_sub(since) < GIVE_UP_MS)
     }
 
+    /// Whether the role waits after its reset for the client to say who pays for the next turn.
+    pub(crate) fn awaits_payer(&self) -> bool {
+        self.stands_at.is_some()
+            && (self.outcome == Some(Outcome::Held)
+                || self.obstacle == Some(RestartObstacle::NoReading))
+    }
+
     /// The last reading decides without a new one. When it shows no room `until` a reset, the
     /// account is read again only then, with the short delays from the start. Room that came
     /// before that reset leaves nothing to wait for.
@@ -405,7 +459,8 @@ impl Standing {
     }
 
     /// The reset and the time of the second look, while nothing has come of it yet or once the
-    /// hold that kept the line back is over. `held` says that the account is on hold now.
+    /// hold that kept the line back is over. `held` says that the account is on hold now, or that
+    /// nobody has said who pays there.
     pub(crate) fn undecided(&self, held: bool) -> Option<(i64, i64)> {
         let open = match self.outcome {
             None => true,
@@ -610,6 +665,32 @@ mod tests {
         let late = RESET + GIVE_UP_MS + 1;
         standing.look(Some(&five_hour(late, 5, Some(late + HOUR))), late);
         assert_eq!(standing.over(late + GOES_ON_BOUND), Some(RESET));
+    }
+
+    #[test]
+    fn who_pays_is_asked_once_for_all_agents_of_an_account_ever_less_and_for_a_day() {
+        let standings = Standings::default();
+        let asks = |account: &str, begins, at| standings.asks_who_pays(account, begins, at);
+        let mut at = RESET;
+        for delay in [1, 5, 15, 15] {
+            assert!(asks("one", true, at));
+            // Another agent of the account has begun to wait meanwhile.
+            assert!(!asks("one", true, at));
+            at += delay * MINUTE;
+            assert!(!asks("one", false, at - 1));
+        }
+        assert!(
+            asks("two", true, at),
+            "another account has its own question"
+        );
+        assert!(asks("one", false, RESET + GIVE_UP_MS - 1));
+        let late = RESET + GIVE_UP_MS + HOUR;
+        assert!(!asks("one", false, late));
+        // An agent that begins to wait after that day is a new reason to ask.
+        assert!(asks("one", true, late));
+        // Once the client has said it, the next time begins anew.
+        standings.payer_told("one");
+        assert!(asks("one", false, late + 1));
     }
 
     #[test]
