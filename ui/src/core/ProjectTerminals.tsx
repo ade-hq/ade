@@ -71,6 +71,7 @@ import {
   RoleTabHeader,
   TerminalDialogueButton,
   UnreadMail,
+  AccountLimit,
   accountLimitLabel,
   roleStateLabel,
 } from "./RoleTabHeader";
@@ -1719,7 +1720,9 @@ export function ProjectTerminals(props: {
                 {(limit) => (
                   <div>
                     <dt>{text.role.limit}</dt>
-                    <dd>{limit()}</dd>
+                    <dd>
+                      <AccountLimit {...limit()} />
+                    </dd>
                   </div>
                 )}
               </Show>

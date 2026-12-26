@@ -31,11 +31,21 @@ const account = {
 } as unknown as Common_Account;
 
 test("an agent shows the fullest of the common windows and its own model's", () => {
-  const percent = strings.percentOf;
-  expect(accountLimitLabel(account, now, ["Fable"])).toBe(percent(95));
-  expect(accountLimitLabel(account, now, ["Opus"])).toBe(percent(30));
+  const { percentOf } = strings;
+  expect(accountLimitLabel(account, now, ["Fable"])).toEqual({
+    short: `Fable ${percentOf(95)}`,
+    full: `${strings.usage.limits.classes.week} (Fable) ${percentOf(95)}`,
+  });
+  const common = { short: percentOf(30) };
+  expect(accountLimitLabel(account, now, ["Opus"])).toEqual(common);
   // The core cannot tell the model.
-  expect(accountLimitLabel(account, now)).toBe(percent(30));
+  expect(accountLimitLabel(account, now)).toEqual(common);
+  // A common window that is as full stands without a name.
+  const even = structuredClone(account);
+  even.limits!.windows[0]!.used_percent = 95;
+  expect(accountLimitLabel(even, now, ["Fable"])).toEqual({
+    short: percentOf(95),
+  });
   expect(accountLimitLabel(account, now + 7_200_000, ["Fable"])).toBe(
     undefined,
   );

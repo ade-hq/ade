@@ -53,7 +53,7 @@ import {
   PlayIcon,
   StopIcon,
 } from "../shell/icons";
-import { windowsOf } from "../usage/leading-window";
+import { isOfOneModel, windowsOf } from "../usage/leading-window";
 import { aboveKeyboard } from "../shell/keyboard";
 import { growAbove, MoreMenu, placeUnder } from "../shell/MoreMenu";
 import { PHONE_QUERY } from "../shell/phone";
@@ -218,18 +218,47 @@ function usageTotal(terminal: Common_Terminal): number {
     : 0;
 }
 
+/** The fullest of the windows that count for an agent on these models. */
 export function accountLimitLabel(
   account: Common_Account | undefined,
   now: number,
   models?: readonly string[],
 ) {
-  const windows = windowsOf(account?.limits?.windows ?? [], models);
-  const usage = windows.flatMap((window) =>
-    !window.resets_at || Date.parse(window.resets_at) > now
-      ? (window.used_percent ?? [])
-      : [],
+  const [fullest] = windowsOf(account?.limits?.windows ?? [], models)
+    .filter(({ resets_at }) => !resets_at || Date.parse(resets_at) > now)
+    .flatMap((window) =>
+      window.used_percent === null
+        ? []
+        : { ...window, percent: window.used_percent },
+    )
+    .sort(
+      (a, b) =>
+        b.percent - a.percent ||
+        Number(isOfOneModel(a)) - Number(isOfOneModel(b)),
+    );
+  if (!fullest) return undefined;
+  const percent = strings.percentOf(fullest.percent);
+  const { model } = fullest;
+  if (!model) return { short: percent };
+  const { classes } = strings.usage.limits;
+  return {
+    short: `${model} ${percent}`,
+    full: `${classes.week} (${model}) ${percent}`,
+  };
+}
+
+/** The limit in a header: «Fable 95 %» where the week of the agent's own model leads. */
+export function AccountLimit(props: { short: string; full?: string }) {
+  return (
+    <Show when={props.full} fallback={props.short}>
+      {(full) => (
+        <span title={full()}>
+          <span aria-hidden="true">{props.short}</span>
+          <span class="visually-hidden">{full()}</span>
+        </span>
+      )}
+    </Show>
   );
-  return usage.length ? strings.percentOf(Math.max(...usage)) : undefined;
 }
 
 export function TerminalDialogueButton(props: {
@@ -1016,8 +1045,10 @@ export function RoleTabHeader(props: {
   const limit = () => {
     // The badge of the state says it already.
     if (reachedLimit())
-      return badge() === text.state.at_limit ? undefined : text.limitReached;
-    if (limitUnread()) return text.limitUnknown;
+      return badge() === text.state.at_limit
+        ? undefined
+        : { short: text.limitReached };
+    if (limitUnread()) return { short: text.limitUnknown };
     return accountLimitLabel(
       readingAccount(),
       clock(),
@@ -2258,7 +2289,9 @@ export function RoleTabHeader(props: {
           {(value) => (
             <div class={limitUnknown() ? "role-tab-limit-unknown" : undefined}>
               <dt>{text.limit}</dt>
-              <dd>{value()}</dd>
+              <dd>
+                <AccountLimit {...value()} />
+              </dd>
             </div>
           )}
         </Show>
