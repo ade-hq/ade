@@ -193,6 +193,8 @@ Event: the owner denies the resumed launch, and the lead needs the refusal to kn
 
 When a role is removed (`role.remove`, `project.remove`), its open assignments end with `role_removed`, those under them with `withdrawn`, and the dispatcher gets a `withdrawn` notice with the result `role_removed`. When a person removed this one role, its text says so: `The person removed it.` The work needs another agent then. The removal of a project and the end of a project's creation do not name them. A takeover (2.7) leaves one with `taken_over` in the mailbox of the first role, so that its agent, resumed later, learns that the task is not its own any more. Restarting, resuming, moving or replacing the agent of a role changes no assignment: the same role goes on with the same task, and the journal records `session_changed`. The role, and not its agent's session, is the holder.
 
+An explicit resume without a brief uses the existing unread-mail prompt when an unread dispatch notice still belongs to an open assignment of that role. The assignment stays open and the relaunch uses its usual approval checks.
+
 ### 2.3 What the agent is told
 
 A role started with `task` gets this prompt in one piece with the values filled in. Lines in `[ ]` appear only when they apply. A report-only task uses return instructions without a commit.

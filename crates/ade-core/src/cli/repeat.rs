@@ -7,7 +7,7 @@ use std::ffi::OsString;
 
 use serde_json::{Value, json};
 
-use super::{Args, Failure};
+use super::{Args, Command, Failure};
 
 const ALL_DONE: &str = "--all-done";
 const NOT_DONE: &str = "--not-done";
@@ -175,6 +175,12 @@ pub(super) fn offer(failure: &mut Failure, raw: &[OsString]) {
 }
 
 fn offer_dispatch(failure: &mut Failure, raw: &[OsString]) -> bool {
+    let Ok(parsed) = Args::parse(raw.to_vec(), false) else {
+        return false;
+    };
+    if !matches!(&parsed.command, Command::Tasks(task) if task.op == "task.dispatch") {
+        return false;
+    }
     let details = &mut failure.error.details;
     let resume_only = details.get("resume_only").and_then(Value::as_bool) == Some(true);
     let Some(role) = details.get("resume_role").and_then(Value::as_str) else {
@@ -186,10 +192,45 @@ fn offer_dispatch(failure: &mut Failure, raw: &[OsString]) -> bool {
             };
             return true;
         }
-        return false;
-    };
-    let Ok(parsed) = Args::parse(raw.to_vec(), false) else {
-        return false;
+        let reason = details.get("reason").and_then(Value::as_str);
+        let hint = match (failure.error.code.as_str(), reason) {
+            ("not_idle", Some("draft_possible")) => {
+                "Send or clear the unsent text in the agent's terminal, then repeat the dispatch."
+            }
+            ("not_idle", Some("needs_owner")) => {
+                "Respond to the open question or approval in the agent's tab, then repeat the dispatch."
+            }
+            ("not_idle", Some("background_work")) => {
+                "Wait for the agent's background work to finish, then repeat the dispatch."
+            }
+            (
+                "account_unusable",
+                Some(
+                    "at_limit"
+                    | "restore_limit"
+                    | "vendor_limit_reached"
+                    | "ceiling_reached"
+                    | "share_reached"
+                    | "overflow_maximum_exceeded",
+                ),
+            ) => {
+                "Wait for the account's limit to reset, then repeat the dispatch, or choose another agent."
+            }
+            ("not_idle", Some("dispatch_unwoken")) => {
+                failure.hint = "Choose another agent for this task.";
+                return true;
+            }
+            _ => return false,
+        };
+        if again_in(shells(), raw, &environment_secrets()).is_some() {
+            let args: Vec<_> = raw.iter().filter_map(|arg| arg.to_str()).collect();
+            let commands: Vec<_> = shells().iter().filter_map(|shell|
+                Some(json!({"shell":shell.name(), "dispatch":command(*shell, &args, "")?.trim_end()}))
+            ).collect();
+            details.insert("run_again".into(), commands.into());
+        }
+        failure.hint = hint;
+        return true;
     };
     let mut relaunch = Vec::new();
     if let Some(project) = parsed.project.as_deref() {
