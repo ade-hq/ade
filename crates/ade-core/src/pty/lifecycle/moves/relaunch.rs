@@ -123,6 +123,8 @@ impl Manager {
     ) -> Result<JsonObject> {
         let src = &source;
         let target = to.account;
+        // What the target's client said before this is not said for this move.
+        let due = now();
         let picked = to.pick.as_ref().map(|pick| {
             let mut role = source.role.clone();
             pick.apply(&mut role);
@@ -310,6 +312,7 @@ impl Manager {
             automatic: None,
             plan_pick: to.pick,
             billing_shown: false,
+            due,
             codex_rights: CodexRights::default(),
         }
         .drive_with_hold(hold);
