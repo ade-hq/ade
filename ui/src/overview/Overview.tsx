@@ -263,7 +263,6 @@ function Blocks(props: {
           <LimitsCard
             projectId={props.project.id}
             open={props.open}
-            showAll
             terminals={props.coreTeam?.controls.terminals()}
           />
         }
@@ -327,8 +326,10 @@ function Blocks(props: {
     const blocks = placeBlocks(projectLayout(props.project.id), shown);
     return besideLimits(asking() ? favourWaiting(blocks) : blocks);
   });
+  const placement = (id: BlockId) =>
+    placed().blocks.find((item) => item.id === id);
   const area = (id: BlockId, axis: "column" | "row") => {
-    const block = placed().blocks.find((item) => item.id === id);
+    const block = placement(id);
     if (!block) return "auto";
     const [start, span] =
       axis === "column"
@@ -337,8 +338,7 @@ function Blocks(props: {
     return `${String(start + 1)} / span ${String(span)}`;
   };
   // A block that spans rows runs down to the last of them (overview.css).
-  const tall = (id: BlockId) =>
-    (placed().blocks.find((item) => item.id === id)?.rows ?? 1) > 1;
+  const tall = (id: BlockId) => (placement(id)?.rows ?? 1) > 1;
 
   return (
     <div class="ov-grid" style={{ "--ov-rows": placed().rows.join(" ") }}>
@@ -349,6 +349,7 @@ function Blocks(props: {
             class="ov-cell"
             data-block={props.teamless && id === "limits" ? "agent-limits" : id}
             data-tall={tall(id) ? "" : undefined}
+            data-fill-track={placement(id)?.fillTrack ? "" : undefined}
             style={{
               "--ov-column": area(id, "column"),
               "--ov-row": area(id, "row"),

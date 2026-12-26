@@ -6,6 +6,7 @@ import {
   createSignal,
   createUniqueId,
   onCleanup,
+  onSettled,
   untrack,
 } from "solid-js";
 import { ClientName } from "../clients/ClientMark";
@@ -135,6 +136,13 @@ export function ProjectAccounts(props: {
   projectId: string;
 }) {
   const heading = createUniqueId();
+  onSettled(() => {
+    if (
+      !props.actions.planAvailable() &&
+      location.hash === "#project-account-plan"
+    )
+      document.getElementById("project-account-plan")?.scrollIntoView();
+  });
   const moveLabelId = createUniqueId();
   const moveNoteId = createUniqueId();
   const shareId = createUniqueId();
@@ -445,6 +453,7 @@ export function ProjectAccounts(props: {
 
   return (
     <section
+      id={props.actions.planAvailable() ? undefined : "project-account-plan"}
       class="project-accounts settings-section"
       aria-labelledby={heading}
     >
@@ -486,7 +495,11 @@ export function ProjectAccounts(props: {
                       </For>
                     </ol>
                   </Show>
-                  <span class="muted">{text.order}</span>
+                  <span class="muted">
+                    {settings().allowed.length
+                      ? text.order
+                      : strings.overview.limits.defaultAccount}
+                  </span>
                 </span>
                 <button
                   class="ov-button quiet"
