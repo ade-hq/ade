@@ -1417,12 +1417,15 @@ test.describe("A folder's own row", () => {
         const row = toggle(ownRow(page, "old-copy"));
         await row.click();
         // An event of one folder: the person pins it.
-        await toggle(ownRow(page, longFolder)).click();
+        const pinned = toggle(ownRow(page, longFolder));
+        await pinned.click();
         await ownRow(page, longFolder)
           .getByRole("checkbox", { name: say.pin })
           .click();
         await expect(why(page, longFolder)).toContainText(say.pinnedWhy);
         await expect(row).toHaveAttribute("aria-expanded", "true");
+        // The core sent this very folder anew.
+        await expect(pinned).toHaveAttribute("aria-expanded", "true");
         // The core's own pass.
         await change(page, "try-sandbox", newFile);
         await passed(page, []);
@@ -1444,6 +1447,7 @@ test.describe("A folder's own row", () => {
           timeout: 15_000,
         });
         await expect(row).toHaveAttribute("aria-expanded", "true");
+        await expect(pinned).toHaveAttribute("aria-expanded", "true");
 
         // Folded by the person, it stays folded.
         await row.click();
