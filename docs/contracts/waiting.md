@@ -55,7 +55,6 @@ With `limit_reset` two rules join these. A limit in a managed dialogue does not 
 
 | Place | Russian | English |
 | --- | --- | --- |
-| Tab mark | «не прочитал писем: {n}» | "has not read {n} messages" (singular for one) |
 | Overview row | «{role}: лимит сброшен, напишите агенту» | "{role}: limit reset, write to the agent" |
 | Project card | «лимит сброшен, нужно сообщение» | "limit reset, needs a message" |
 | Single agent | «Лимит сброшен, напишите агенту» | "Limit reset, write to the agent" |
@@ -77,7 +76,7 @@ With `limit_reset` two rules join these. A limit in a managed dialogue does not 
 | OpenCode: the core's line does | 60 s after the letter, the end of the turn or the person's last action there, whichever was last. Also when the core sends no line, as after the person's Escape |
 | a managed dialogue of Claude Code: a turn that the core starts does | 60 s after the letter or the end of the turn |
 
-A background command that the agent left running does not hold the wait back: it says nothing of the mail. A role that the core stops after its return has nothing left to hear, and the single agent of a project gets no mail of a team, so neither has this wait.
+A background command that the agent left running does not hold the wait back: it says nothing of the mail. A role that the core stops after its return has nothing left to hear. A project's single agent receives no team task mail. Any mail queued for it follows the same idle rule.
 
 It goes when the letter is read, when a turn begins or when the agent ends. A letter that comes during a turn has its 60 s after the turn. Event: the person writes in a Codex tab as a letter arrives: the row appears, and it goes with the turn that their message begins.
 
@@ -85,6 +84,7 @@ The oldest unread letter carries the wait, so another letter changes the number 
 
 | Place | Russian | English |
 | --- | --- | --- |
+| Tab mark | «не прочитал писем: {n}» | "has not read {n} messages" (singular for one) |
 | Overview row | «{role}: не прочитано писем: {n}. Напишите агенту, чтобы он продолжил» | "{role}: unread messages: {n}. Write to the agent so that it goes on" |
 | Project card | «есть непрочитанные письма» | "has unread messages" |
 | Notice | «Агент свободен и не прочитал письмо: напишите ему» | "The agent is idle and has not read a message: write to it" |
