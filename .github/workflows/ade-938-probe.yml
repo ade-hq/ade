@@ -1,0 +1,39 @@
+name: ADE-938 review plan timing red
+
+on:
+  push:
+    branches:
+      - "DXVSI/probe-ade-938-*"
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: >
+          bun run e2e:browser --project=chromium --retries=0
+          --reporter=list --grep='ADE-938 review (order|offline|default)' ui/e2e/usage.spec.ts
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-938-browser
+          path: artifacts/browser/
+          if-no-files-found: ignore
+          retention-days: 7
