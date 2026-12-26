@@ -644,6 +644,14 @@ async function signInFrames(
       path: info.outputPath("ade-847-" + result + "-" + width + ".png"),
       animations: "disabled",
     });
+    if (width === 800) {
+      await page.setViewportSize({ width: 800, height: 600 });
+      await row.scrollIntoViewIfNeeded();
+      await shot(page, {
+        path: info.outputPath("ade-847-" + result + "-800x600-ru.png"),
+        animations: "disabled",
+      });
+    }
   }
 }
 
