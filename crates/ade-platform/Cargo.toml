@@ -168,3 +168,9 @@ features = [
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
+
+# Hosted diagnostic for the Windows Claude Code usage path (ADE-473).
+[[test]]
+name = "windows_claude_usage_probe"
+path = "tests/windows/claude_usage_probe.rs"
+harness = false
