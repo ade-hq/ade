@@ -4375,6 +4375,12 @@ export const en = {
       done: "done",
       problems: "What stops it",
       problem: {
+        gitConfig: (file: string | null, line?: number) => {
+          if (!file)
+            return "Could not read your Git settings. Fix the file and try again.";
+          const where = line === undefined ? file : `${file}, line ${line}`;
+          return `Git cannot read your settings: ${where}. Fix the file and try again.`;
+        },
         cloneUrl:
           "Use an HTTPS or SSH URL without a password, query, or fragment. Only SSH URLs can include a username.",
         key: (reason: string) => `The folder name does not fit: ${reason}`,

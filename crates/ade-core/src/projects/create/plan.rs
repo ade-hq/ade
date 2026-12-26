@@ -431,7 +431,7 @@ pub(crate) fn build(
     let identity = if kind == CreationKind::New {
         match record.and_then(|record| record.plan.identity.clone()) {
             Some(identity) => Some(identity),
-            None => Some(identity_of(context, paths, &mut problems)?),
+            None => identity_of(context, paths, &mut problems),
         }
     } else {
         if clone_url.is_some()
@@ -1012,36 +1012,82 @@ pub(crate) fn observe(
     ))
 }
 
-/// The author and committer of the first commit: the owner's global Git identity when both are
-/// set, else one fixed pair (projects.md 3).
+/// The author and committer of the first commit (projects.md 3).
+/// A missing identity uses the fixed pair. A failed read blocks creation.
 fn identity_of(
     context: &GitContext<'_>,
     paths: &dyn Paths,
     problems: &mut Vec<PlanProblem>,
-) -> Result<PlanIdentity, Error> {
+) -> Option<PlanIdentity> {
     let value = |key: &str| -> Result<Option<String>, Error> {
-        let arguments: Vec<OsString> = ["config", "--global", "--get", key]
-            .iter()
-            .map(OsString::from)
-            .collect();
+        let arguments = ["config", "--global", "--includes", "--get", key].map(OsString::from);
         let output = run_git_read(context.runner, paths.home(), &arguments)?;
-        if exit_code(&output.status) != 0 {
-            return Ok(None);
+        let location = config_diagnostic(&output.stderr_tail);
+        match output.exit_code() {
+            Some(0) if location.is_none() => {
+                Ok(Some(stdout(&output)?.trim().to_owned()).filter(|value| !value.is_empty()))
+            }
+            Some(1) if output.stderr_tail.trim().is_empty() => Ok(None),
+            _ => Err(config_problem(location)),
         }
-        Ok(Some(stdout(&output)?.trim().to_owned()).filter(|value| !value.is_empty()))
     };
     let read_both = || -> Result<Option<(String, String)>, Error> {
         Ok(value("user.name")?.zip(value("user.email")?))
     };
     match read_both() {
-        Ok(Some((name, email))) => Ok(PlanIdentity { name, email }),
-        Ok(None) => Ok(fallback()),
+        Ok(Some((name, email))) => Some(PlanIdentity { name, email }),
+        Ok(None) => Some(fallback()),
         Err(failure) if failure.code == "unavailable" => {
             problems.push(problem("unavailable", None, json!({"dependency": "git"})));
-            Ok(fallback())
+            Some(fallback())
         }
-        Err(_) => Ok(fallback()),
+        Err(failure) => {
+            let failure = if failure.details.get("reason").and_then(Value::as_str)
+                == Some("git_config_unreadable")
+            {
+                failure
+            } else {
+                config_problem(None)
+            };
+            problems.push(PlanProblem {
+                code: failure.code,
+                pointer: None,
+                details: failure.details,
+            });
+            None
+        }
     }
+}
+
+/// Read only the location from Git's English diagnostic. The config can contain credentials.
+fn config_diagnostic(stderr: &str) -> Option<(&str, Option<u32>)> {
+    stderr.lines().find_map(|line| {
+        let (_, message) = line.split_once(": ")?;
+        if let Some((number, file)) = message
+            .strip_prefix("bad config line ")
+            .and_then(|rest| rest.split_once(" in file "))
+            && let Ok(number) = number.parse()
+            && !file.is_empty()
+        {
+            return Some((file, Some(number)));
+        }
+        let tail = message
+            .strip_prefix("unable to access '")
+            .or_else(|| message.strip_prefix("unable to read config file '"))?;
+        let (file, _) = tail.rsplit_once("': ")?;
+        (!file.is_empty()).then_some((file, None))
+    })
+}
+
+fn config_problem(location: Option<(&str, Option<u32>)>) -> Error {
+    let mut details = json!({"reason": "git_config_unreadable"});
+    if let Some((file, line)) = location {
+        details["file"] = json!(file);
+        if let Some(line) = line {
+            details["line"] = json!(line);
+        }
+    }
+    error("git_failed", "Git could not read your settings", details)
 }
 
 fn fallback() -> PlanIdentity {

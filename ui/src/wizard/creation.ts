@@ -386,6 +386,11 @@ export function problemText(
     return text.problem.key(reason ?? strings.wizard.name.errors.folder);
   if (code === "invalid_argument" && problem.pointer === "/code/url")
     return text.problem.cloneUrl;
+  if (code === "git_failed" && reason === "git_config_unreadable") {
+    const file = detailString(details, "file");
+    const line = typeof details.line === "number" ? details.line : undefined;
+    return text.problem.gitConfig(file, line);
+  }
   if (code === "no_account") {
     if (reason === "no_default") return strings.core.noDefaultAccount;
     const client = detailString(details, "client");

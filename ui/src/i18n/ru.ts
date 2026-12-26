@@ -4416,6 +4416,12 @@ export const ru: typeof en = {
       done: "сделано",
       problems: "Что мешает",
       problem: {
+        gitConfig: (file: string | null, line?: number) => {
+          if (!file)
+            return "Не удалось прочитать настройки Git. Исправьте файл и попробуйте снова.";
+          const where = line === undefined ? file : `${file}, строка ${line}`;
+          return `Git не может прочитать ваши настройки: ${where}. Исправьте файл и попробуйте снова.`;
+        },
         cloneUrl:
           "Укажите HTTPS- или SSH-ссылку без пароля, параметров и фрагмента. Имя пользователя допускается только для SSH.",
         key: (reason: string) => `Имя папки не подходит: ${reason}`,

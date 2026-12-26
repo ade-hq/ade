@@ -220,6 +220,12 @@ fn refusal(problem: &PlanProblem, plan: &CreatePlan, hash: &str) -> Error {
         "folder_not_empty" => "The folder is not empty",
         "folder_taken" => "A file or a link is at the folder",
         "creation_in_progress" => "Another creation holds this project",
+        "git_failed"
+            if problem.details.get("reason").and_then(Value::as_str)
+                == Some("git_config_unreadable") =>
+        {
+            "Git could not read your settings"
+        }
         "unavailable" => "Git is unavailable",
         "no_account" => "No account for the role",
         "account_unusable" => "The account cannot be used",
