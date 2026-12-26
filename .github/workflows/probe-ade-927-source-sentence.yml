@@ -23,10 +23,13 @@ jobs:
         with:
           node-version: "24.23.0"
           package-manager-cache: false
-      - name: Capture both closed forms and check source association
+      - name: Install browser tools
         run: |
           bash scripts/ci/hosted-setup.sh bun
           bash scripts/browser-e2e.sh --pull-image
+      - name: Capture both closed forms and check source association
+        shell: bash
+        run: |
           git worktree add --detach "$RUNNER_TEMP/source-sentence" bdc63939517e04af896bedfc2153f5f4f23a767b
           cd "$RUNNER_TEMP/source-sentence"
           spec=ui/e2e/role-form-layout.spec.ts
