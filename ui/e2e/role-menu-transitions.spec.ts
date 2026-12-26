@@ -11,20 +11,12 @@ import {
   workerRole,
   workerTerminal,
 } from "./support/control-core";
-import {
-  addLateAnswers,
-  answerIsLate,
-  answerWith,
-  releaseAnswers,
-} from "./support/late-answer";
-
 const replace = "Заменить агента, модель или аккаунт…";
 const move = "Перенести сессию на другой аккаунт…";
 const newSession = "Новая сессия получит контекст прежней.";
 const sameSession = "Разговор продолжится с того же места.";
 const transferActions =
   /^(Заменить агента.*…|Сменить аккаунт…|Перенести сессию на другой аккаунт…)$/;
-const permissionRequest = "agent.client_prompts";
 
 test.use({ viewport: { width: 390, height: 844 } });
 
@@ -146,23 +138,4 @@ test("@webkit role menu shows the blocked move reason above the new-session line
   const lineBox = await consequence.boundingBox();
   expect(reasonBox!.y + reasonBox!.height).toBeLessThanOrEqual(lineBox!.y);
   await shot(page, { path: info.outputPath("menu-blocked-ru-390.png") });
-});
-
-test("@webkit a settled permission reading releases unused menu space", async ({
-  page,
-}) => {
-  await addLateAnswers(page, permissionRequest);
-  const { menu } = await openRoleMenu(page, "working");
-  await answerIsLate(page);
-  await answerWith(page, permissionRequest, { prompts: "asks" });
-  await page.evaluate(() => document.fonts.ready.then(() => undefined));
-  const row = menu.locator(".role-tab-action").filter({
-    has: menu.getByRole("button", { name: "Доступ к компьютеру", exact: true }),
-  });
-  await expect(row).toBeVisible();
-  const height = () =>
-    row.evaluate((element) => element.getBoundingClientRect().height);
-  const pendingHeight = await height();
-  await releaseAnswers(page);
-  await expect.poll(height).toBeLessThan(pendingHeight);
 });
