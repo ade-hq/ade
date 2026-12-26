@@ -223,13 +223,21 @@ struct RouteQuestion {
     cwd: PathBuf,
     env: Environment,
     codex_openai_thread: bool,
+    /// The start rests on an announced time alone.
+    on_time: bool,
 }
 
 struct RouteAnswer {
     route: String,
+    on_time: bool,
     at: i64,
     told: std::result::Result<(), (bool, &'static str)>,
 }
+
+/// What Claude Code said of an account in this attempt, asked for a start by an announced time: the
+/// choice of another account is made again after every question, and one try asks each account once.
+type TimedAnswers =
+    std::collections::BTreeMap<String, (i64, std::result::Result<(), (bool, &'static str)>)>;
 
 /// What this attempt has asked and heard so far.
 #[derive(Default)]
@@ -253,9 +261,15 @@ impl Heard {
                     env: &question.env,
                     codex_openai_thread: question.codex_openai_thread,
                 };
-                let told = service.recovery_route(&question.account, &question.cwd, billing);
+                let (account, cwd) = (&question.account, &question.cwd);
+                let told = if question.on_time {
+                    service.time_route(account, cwd, billing)
+                } else {
+                    service.recovery_route(account, cwd, billing)
+                };
                 self.route = Some(RouteAnswer {
                     route: route_key(&question.account),
+                    on_time: question.on_time,
                     at: now(),
                     told,
                 });
@@ -264,9 +278,15 @@ impl Heard {
     }
 
     /// What the client said of this very account, for as long as an answer proves a sign-in.
-    fn told(&self, route: &str) -> Option<std::result::Result<(), (bool, &'static str)>> {
+    fn told(
+        &self,
+        route: &str,
+        on_time: bool,
+    ) -> Option<std::result::Result<(), (bool, &'static str)>> {
         let answer = self.route.as_ref()?;
-        let counts = answer.route == route && (0..=PROOF_MS).contains(&(now() - answer.at));
+        let counts = answer.route == route
+            && answer.on_time >= on_time
+            && (0..=PROOF_MS).contains(&(now() - answer.at));
         counts.then_some(answer.told)
     }
 }
@@ -708,9 +728,17 @@ impl Manager {
         seen: &mut Option<i64>,
     ) -> Result<Attempt> {
         let mut heard = Heard::default();
+        let mut timed = TimedAnswers::new();
         loop {
-            let attempt =
-                self.recover_role_once(service, store, episode, op_id, duty, seen, &mut heard)?;
+            let attempt = self.recover_role_once(
+                service,
+                store,
+                episode,
+                op_id,
+                duty,
+                seen,
+                (&mut heard, &mut timed),
+            )?;
             let Some(question) = heard.open.take() else {
                 return Ok(attempt);
             };
@@ -729,7 +757,7 @@ impl Manager {
         op_id: &str,
         duty: Option<(&str, &Receipt)>,
         seen: &mut Option<i64>,
-        heard: &mut Heard,
+        (heard, timed): (&mut Heard, &mut TimedAnswers),
     ) -> Result<Attempt> {
         let operations = self.project_role_operations(&episode.project_id);
         let mut order = Some(operations.lock().expect("role operations poisoned"));
@@ -767,7 +795,8 @@ impl Manager {
             .filter(|_| episode.attempts + 1 >= duty::MAX_ATTEMPTS);
         if left.is_some() {
             drop(order.take());
-            match self.recover_on_successor(service, store, &exact, episode, op_id, duty, spare)? {
+            let kept = (spare, &mut *timed);
+            match self.recover_on_successor(service, store, &exact, episode, op_id, duty, kept)? {
                 None
                 | Some(Attempt::Wait {
                     reason: OVERLOADED, ..
@@ -823,8 +852,9 @@ impl Manager {
                 return Ok(otherwise);
             }
             drop(order.take());
+            let kept = (spare, &mut *timed);
             let other =
-                self.recover_on_successor(service, store, &exact, episode, op_id, duty, spare)?;
+                self.recover_on_successor(service, store, &exact, episode, op_id, duty, kept)?;
             Ok(match other {
                 Some(other) => otherwise.or_overloaded(other),
                 None => otherwise,
@@ -973,7 +1003,16 @@ impl Manager {
         };
         let route = route_key(&account);
         let cwd = row.cwd_canonical.as_path();
-        let told = match heard.told(&route) {
+        // The try that was kept for an account that was left goes here only because the announced
+        // time of that account has passed: it rests on the time too.
+        let on_time = by_time
+            || spare.is_some() && {
+                let db = store.lock().expect("store poisoned");
+                duty::left_proven_by_time(service, &db, episode)
+                    .map_err(store_failure)?
+                    .is_some()
+            };
+        let told = match heard.told(&route, on_time) {
             // The person can have changed the settings since the question.
             Some(told) => told.and_then(|()| service.recovery_route_stands(&account, cwd, billing)),
             None if heard.routes < 2 => {
@@ -982,6 +1021,7 @@ impl Manager {
                     env: env.clone(),
                     codex_openai_thread,
                     account,
+                    on_time,
                 })));
                 return Ok(Attempt::busy(source));
             }
@@ -1159,7 +1199,7 @@ impl Manager {
         episode: &Episode,
         op_id: &str,
         duty: Option<(&str, &Receipt)>,
-        spare: Option<&duty::LeftBound>,
+        (spare, timed): (Option<&duty::LeftBound>, &mut TimedAnswers),
     ) -> Result<Option<Attempt>> {
         use super::super::{handovers, managed_plan};
         let Some(plan) = &exact.plan else {
@@ -1223,8 +1263,15 @@ impl Manager {
                 exact.location.cwd.as_path(),
                 (excluded.clone(), Some(asked.clone()), by_time.as_deref()),
             ) {
-                Ok(pick) => Arc::new(pick),
+                Ok(pick) => {
+                    eprintln!(
+                        "PROBE successor pick={} by_time={by_time:?} excluded={excluded:?}",
+                        pick.selected.account_id
+                    );
+                    Arc::new(pick)
+                }
                 Err(cause) if cause.code == ErrorCode::NoAccount => {
+                    eprintln!("PROBE successor none: {:?}", cause.details);
                     let mut skipped = Vec::new();
                     managed_plan::move_skips(&cause, &excluded, &Default::default(), &mut skipped);
                     let free = skipped
@@ -1274,6 +1321,45 @@ impl Manager {
                 return Ok(Some(Attempt::Later));
             }
             let proven = by_time.as_deref() == Some(account.account.id.as_str());
+            // Asked under no lock, right before the start. The choice itself has just asked Codex.
+            if client == AccountClient::ClaudeCode
+                && (proven || spare.is_some() && by_time.is_some())
+            {
+                let key = route_key(&account);
+                let kept = timed
+                    .get(&key)
+                    .filter(|(at, _)| (0..=PROOF_MS).contains(&(now() - at)))
+                    .map(|(_, told)| *told);
+                let told = match kept {
+                    Some(told) => told,
+                    None => {
+                        let env = super::super::moves::billing_environment(service, client)?;
+                        let billing = BillingCheck {
+                            env: &env,
+                            codex_openai_thread: false,
+                        };
+                        let cwd = exact.location.cwd.as_path();
+                        let told = service.time_route(&account, cwd, billing);
+                        timed.insert(key, (now(), told));
+                        told
+                    }
+                };
+                match told {
+                    Ok(()) => {}
+                    Err((true, reason)) => {
+                        return Ok(Some(Attempt::Wait {
+                            reason,
+                            until: None,
+                            evidence: false,
+                            account: None,
+                        }));
+                    }
+                    Err((false, _)) => {
+                        excluded.insert(account.account.id);
+                        continue;
+                    }
+                }
+            }
             let admission = Admission {
                 episode: episode.clone(),
                 op_id: op_id.into(),

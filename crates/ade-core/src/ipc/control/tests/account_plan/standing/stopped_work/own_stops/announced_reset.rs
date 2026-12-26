@@ -1010,3 +1010,484 @@ async fn waits_for(core: &Core, reason: &str) {
     })
     .await;
 }
+
+/// Every way of signing in that Claude Code tells, and one that nobody told. `claude.ai` is the plan's
+/// own.
+const METHODS: [Option<&str>; 6] = [
+    Some("claude.ai"),
+    Some("api_key"),
+    Some("api_key_helper"),
+    Some("third_party"),
+    Some("oauth_token"),
+    None,
+];
+
+/// What Claude Code answers from here on when it is asked who is signed in to the account, and the
+/// check that hears it. `None`: a stored sign-in whose method nobody told.
+async fn signs_in(core: &Core, account: &Account, method: Option<&str>) {
+    if let Some(method) = method {
+        fs::write(account.home.join("auth-method"), method).unwrap();
+        let mut owner = core.owner().await;
+        let asked = json!({"account_id": account.id});
+        ok(&owner.req("account.check_sign_in", asked).await);
+    } else {
+        // The client names no method from here on either.
+        fs::write(account.home.join("auth-method"), "untold").unwrap();
+        under_lock(core, || {
+            let untold = "UPDATE accounts SET sign_in = json_remove(sign_in, '$.method')
+                          WHERE id = ?1";
+            assert_eq!(core.db().execute(untold, [&account.id]).unwrap(), 1);
+        });
+    }
+    let asked = "SELECT kind, overage, json_extract(sign_in, '$.method')
+                 FROM accounts WHERE id = ?1";
+    let found: (String, String, Option<String>) = core
+        .db()
+        .query_row(asked, [&account.id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .unwrap();
+    eprintln!("ran: the account stands as {found:?}");
+    let expected = (
+        "subscription".into(),
+        "none".into(),
+        method.map(String::from),
+    );
+    assert_eq!(found, expected);
+}
+
+/// The recovery has judged the agent since `since` and started nothing: it waits for a reading or
+/// for the client's answer, or it ended at the billing route. The history is asked, since the
+/// episode's `checked_at` is the time of the account's last change and not of the look. Returns what
+/// was started instead.
+async fn judged(core: &Core, account: &Account, since: i64) -> Option<Launch> {
+    let waits = format!(
+        "recovery_history WHERE at >= {since} AND kind = 'waiting'
+         AND reason IN ('reading', 'sign_in_check')"
+    );
+    let refused = "recovery_episodes WHERE state = 'failed' AND reason = 'billing_route'";
+    let until = Instant::now() + BOUND;
+    loop {
+        if let Ok(launch) = core.launches.try_recv() {
+            return Some(launch);
+        }
+        if counted_rows(core, &waits) + counted_rows(core, refused) > 0 {
+            break;
+        }
+        if Instant::now() >= until {
+            tells(core, "neither");
+            let asked = "SELECT sign_in, (SELECT reading FROM account_readings
+                             WHERE account_id = accounts.id) FROM accounts WHERE id = ?1";
+            let stored: (String, Option<String>) = core
+                .db()
+                .query_row(asked, [&account.id], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap();
+            let open = "SELECT json_object('checked', checked_at, 'due', due_at, 'wait',
+                            wait_reason) FROM recovery_episodes";
+            let open: String = core.db().query_row(open, [], |row| row.get(0)).unwrap();
+            panic!("no judgement since {since}: {stored:?} {open}");
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    two_looks(core).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    core.launches.try_recv().ok()
+}
+
+/// Why adehq never asks for the limits of an account: a rule of an organisation in its folder, the
+/// system, or a plan that Claude Code does not answer for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Unasked {
+    Rule,
+    Windows,
+    Plan,
+}
+
+fn unasked_ways() -> &'static [Unasked] {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        &[Unasked::Rule, Unasked::Windows, Unasked::Plan]
+    } else {
+        &[Unasked::Rule, Unasked::Plan]
+    }
+}
+
+fn never_asked_by(core: &Core, account: &Account, way: Unasked) {
+    match way {
+        Unasked::Rule => of_an_organisation(account, true),
+        Unasked::Windows => {}
+        Unasked::Plan => {
+            let service = core.service();
+            let handle = service.store_handle().unwrap();
+            let mut db = handle.lock().unwrap();
+            let mut row = db.account(&account.id).unwrap().unwrap();
+            let why = crate::wire::usage::UsageNoneWhy::ClaudePlanUnsupported;
+            db.save_claude_limit_failure(&mut row, why, now()).unwrap();
+        }
+    }
+}
+
+/// What Claude Code alone knows from here on, with no check of adehq's: the person signs in outside
+/// it. `silent`: it gives no answer.
+fn client_says(account: &Account, method: &str) {
+    fs::write(account.home.join("auth-method"), method).unwrap();
+}
+
+/// How often the client of this account was asked who is signed in, since a case named a method.
+fn questions(account: &Account) -> usize {
+    fs::read(account.home.join("asked")).map_or(0, |asked| asked.len())
+}
+
+/// The history says that the recovery waits for the client's answer.
+async fn waits_for_an_answer(core: &Core, since: i64) {
+    let waits = format!(
+        "recovery_history WHERE at >= {since} AND kind = 'waiting' AND reason = 'sign_in_check'"
+    );
+    wait("the wait for the client's answer", || {
+        (counted_rows(core, &waits) > 0).then_some(())
+    })
+    .await;
+    two_looks(core).await;
+}
+
+/// Prints what a person sees of the agent, and how its recovery stands.
+async fn shows(core: &Core, pair: &Pair, worker: &Worker, what: &str) {
+    let mut owner = core.owner().await;
+    let listed = owner
+        .req("terminal.list", json!({"project_id": pair.project}))
+        .await;
+    let tabs = ok(&listed)["terminals"].as_array().unwrap();
+    let tab = tabs.iter().find(|tab| tab["id"] == worker.terminal["id"]);
+    let asked = "SELECT state, reason, wait_reason, attempts FROM recovery_episodes";
+    let episode: (String, Option<String>, Option<String>, i64) = core
+        .db()
+        .query_row(asked, [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .unwrap();
+    let tab = tab.unwrap();
+    let roles = owner
+        .req("role.list", json!({"project_id": pair.project}))
+        .await;
+    let roles = ok(&roles)["roles"].as_array().unwrap();
+    let role = roles
+        .iter()
+        .find(|role| role["id"] == worker.started["role"]["id"]);
+    eprintln!(
+        "ran: {what}: episode={episode:?} tab_state={} waits={} row={} record={}",
+        tab["state"],
+        tab["waits"],
+        role.expect("the role is listed")["recovery"],
+        worker.work.ended(core)
+    );
+}
+
+/// The starts of this agent's tab so far.
+fn generations(core: &Core, worker: &Worker) -> i64 {
+    let id = worker.terminal["id"].as_str().unwrap();
+    counted_rows(core, &format!("generations WHERE terminal_id = '{id}'"))
+}
+
+/// Event: the core starts again while a stopped agent waits for the reset of an account that cannot
+/// be asked. By the announced time only the plan's own sign-in is started.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_core_starts_no_key_by_the_time() {
+    for &settings in ways() {
+        for method in METHODS {
+            eprintln!("ran: body of the new core, settings {settings}, {method:?}");
+            let (mut core, pair, worker, reset) = stopped_with_nowhere_to_go(settings).await;
+            signs_in(&core, &pair.first, method).await;
+            let before = generations(&core, &worker);
+            core.restart();
+            // The new core has opened its store once it answers.
+            drop(core.owner().await);
+            let since = now();
+            past_reset(&core, reset, || {}).await;
+            if method == Some("claude.ai") {
+                assert_resume(&last_launch(&core), &pair.first, &worker.launch);
+                shows(
+                    &core,
+                    &pair,
+                    &worker,
+                    &format!("settings {settings}, started"),
+                )
+                .await;
+                continue;
+            }
+            let started = judged(&core, &pair.first, since).await;
+            tells(&core, "after");
+            shows(
+                &core,
+                &pair,
+                &worker,
+                &format!("settings {settings}, {method:?}"),
+            )
+            .await;
+            assert!(started.is_none(), "{method:?}");
+            assert_eq!(generations(&core, &worker), before, "{method:?}");
+        }
+    }
+}
+
+/// Event: the agent was moved away, its tries there are used up, and the announced time of the
+/// account that was left passes. Only the plan's own sign-in takes it back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_is_no_way_back_by_the_time() {
+    for &settings in ways() {
+        for method in METHODS {
+            eprintln!("ran: body of the way back, settings {settings}, {method:?}");
+            let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
+            of_an_organisation(&pair.first, settings);
+            works_again(&core);
+            signs_in(&core, &pair.first, method).await;
+            eprintln!(
+                "ran: the left account is {}, the second {}",
+                pair.first.id, pair.second.id
+            );
+            tells(&core, "before");
+            let since = now();
+            past_reset(&core, reset, || {}).await;
+            if method == Some("claude.ai") {
+                assert_resume(&last_launch(&core), &pair.first, &worker.launch);
+                shows(
+                    &core,
+                    &pair,
+                    &worker,
+                    &format!("settings {settings}, taken back"),
+                )
+                .await;
+                tells(&core, "after");
+                continue;
+            }
+            if method.is_none() {
+                // A client that names no method has given no answer: nothing starts yet.
+                waits_for_an_answer(&core, since).await;
+                tells(&core, "after");
+                assert!(core.launches.try_recv().is_err(), "{method:?}");
+                continue;
+            }
+            let launch = last_launch(&core);
+            let home = launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR"));
+            eprintln!("ran: a start on {home:?}");
+            assert_resume(&launch, &pair.second, &worker.launch);
+            two_looks(&core).await;
+            tells(&core, "after");
+            assert!(core.launches.try_recv().is_err(), "{method:?}");
+        }
+    }
+}
+
+/// A stopped agent with nowhere to go, its account never asked in this way, and a new core.
+async fn waiting_in_a_new_core(way: Unasked) -> (Core, Pair, Worker, i64) {
+    let (mut core, pair, worker, reset) = stopped_with_nowhere_to_go(way == Unasked::Rule).await;
+    never_asked_by(&core, &pair.first, way);
+    core.restart();
+    // The new core has opened its store once it answers.
+    drop(core.owner().await);
+    (core, pair, worker, reset)
+}
+
+/// Event: the core starts again while such an agent waits, and the person has signed the account in
+/// with a key outside adehq since. Only the client knows, and it is asked before the start by time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_core_starts_no_key_signed_in_outside_adehq() {
+    for &way in unasked_ways() {
+        eprintln!("ran: body of the new core, signed in outside, {way:?}");
+        let (core, pair, worker, reset) = waiting_in_a_new_core(way).await;
+        client_says(&pair.first, "api_key");
+        let since = now();
+        past_reset(&core, reset, || {}).await;
+        let started = judged(&core, &pair.first, since).await;
+        let home = started
+            .as_ref()
+            .and_then(|launch| launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR")));
+        let asked = questions(&pair.first);
+        eprintln!("ran: signed in outside, {way:?}: a start on {home:?}, asked {asked}");
+        tells(&core, "after");
+        shows(&core, &pair, &worker, "signed in outside").await;
+        assert!(started.is_none(), "{way:?}: started on a key");
+        assert_eq!(asked, 1, "{way:?}");
+    }
+}
+
+/// The same setting with the plan's own sign-in: it is asked once and started.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_core_starts_the_plan_that_the_client_names_now() {
+    for &way in unasked_ways() {
+        eprintln!("ran: body of the new core, asked and started, {way:?}");
+        let (core, pair, worker, reset) = waiting_in_a_new_core(way).await;
+        client_says(&pair.first, "claude.ai");
+        past_reset(&core, reset, || {}).await;
+        assert_resume(&last_launch(&core), &pair.first, &worker.launch);
+        two_looks(&core).await;
+        let asked = questions(&pair.first);
+        eprintln!("ran: {way:?}: started, asked {asked}");
+        assert_eq!(asked, 1, "{way:?}");
+    }
+}
+
+/// Event: the client gives no answer at the announced time, and one later. Nothing is started on the
+/// stored word, and the agent goes on once the answer comes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_core_waits_for_the_answer_of_a_silent_client() {
+    for &way in unasked_ways() {
+        eprintln!("ran: body of the new core, no answer and then one, {way:?}");
+        let (core, pair, worker, reset) = waiting_in_a_new_core(way).await;
+        client_says(&pair.first, "silent");
+        let since = now();
+        past_reset(&core, reset, || {}).await;
+        waits_for_an_answer(&core, since).await;
+        shows(&core, &pair, &worker, "no answer").await;
+        assert!(core.launches.try_recv().is_err(), "{way:?}");
+        assert_eq!(questions(&pair.first), 1, "{way:?}");
+        client_says(&pair.first, "claude.ai");
+        under_lock(&core, || looks_again(&core));
+        assert_resume(&last_launch(&core), &pair.first, &worker.launch);
+        assert_eq!(questions(&pair.first), 2, "{way:?}");
+    }
+}
+
+/// The tries on the second account are spent, and the first is never asked in this way.
+async fn ready_for_the_way_back(way: Unasked) -> (Core, Pair, Worker, i64) {
+    let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
+    never_asked_by(&core, &pair.first, way);
+    works_again(&core);
+    (core, pair, worker, reset)
+}
+
+/// Event: the same on the way back to an account that was left: the key that only the client knows
+/// of is not started, and the try that is kept goes where the move put the agent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_signed_in_outside_adehq_is_no_way_back() {
+    for &way in unasked_ways() {
+        eprintln!("ran: body of the way back, signed in outside, {way:?}");
+        let (core, pair, worker, reset) = ready_for_the_way_back(way).await;
+        client_says(&pair.first, "api_key");
+        client_says(&pair.second, "claude.ai");
+        past_reset(&core, reset, || {}).await;
+        let launch = last_launch(&core);
+        let home = launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR"));
+        let (first, second) = (questions(&pair.first), questions(&pair.second));
+        eprintln!(
+            "ran: signed in outside, {way:?}: a start on {home:?}, asked {first} and {second}"
+        );
+        tells(&core, "after");
+        assert_resume(&launch, &pair.second, &worker.launch);
+        assert_eq!(first, 1, "{way:?}");
+    }
+}
+
+/// Event: the client of the left account gives no answer at the announced time, and one later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_way_back_waits_for_the_answer_of_a_silent_client() {
+    for &way in unasked_ways() {
+        eprintln!("ran: body of the way back, no answer and then one, {way:?}");
+        let (core, pair, worker, reset) = ready_for_the_way_back(way).await;
+        client_says(&pair.first, "silent");
+        let since = now();
+        past_reset(&core, reset, || {}).await;
+        waits_for_an_answer(&core, since).await;
+        shows(&core, &pair, &worker, "no answer on the way back").await;
+        assert!(core.launches.try_recv().is_err(), "{way:?}");
+        client_says(&pair.first, "claude.ai");
+        under_lock(&core, || looks_again(&core));
+        assert_resume(&last_launch(&core), &pair.first, &worker.launch);
+    }
+}
+
+/// Event: a key pays for the account that was left and for the one where the move put the agent, and
+/// only the clients know. Nothing is started, and each client is asked once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_on_both_accounts_known_only_to_the_clients_starts_nothing() {
+    for &way in unasked_ways() {
+        eprintln!("ran: body of two keys signed in outside, {way:?}");
+        let (core, pair, worker, reset) = ready_for_the_way_back(way).await;
+        never_asked_by(&core, &pair.second, way);
+        client_says(&pair.first, "api_key");
+        client_says(&pair.second, "api_key");
+        let since = now();
+        past_reset(&core, reset, || {}).await;
+        let started = judged(&core, &pair.first, since).await;
+        let (first, second) = (questions(&pair.first), questions(&pair.second));
+        eprintln!("ran: two keys, {way:?}: asked {first} and {second}");
+        tells(&core, "after");
+        shows(&core, &pair, &worker, "two keys").await;
+        assert!(started.is_none(), "{way:?}: started on a key");
+        assert_eq!((first, second), (1, 1), "{way:?}");
+    }
+}
+
+/// Event: a key pays for the account that was left, and a Codex account is in the plan beside the two:
+/// the choice takes it for the try that was kept. The choice has asked Codex itself, and the question
+/// of Claude Code is not put to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_kept_try_goes_to_a_codex_account_while_a_key_pays_for_the_left_one() {
+    let (core, pair, _, reset) = ready_for_the_way_back(Unasked::Rule).await;
+    pack_git(&core, true);
+    let codex_launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let codex = Account::register(&core, &mut owner, "codex", AccountClient::Codex, false).await;
+    codex.catalogue(&["gpt-6.2-sol", "gpt-6.1-terra"]);
+    under_lock(&core, || codex.reading(&core, 20, now() + 300 * MINUTE));
+    let three = [
+        (&pair.first, Some(50)),
+        (&pair.second, None),
+        (&codex, None),
+    ];
+    plan(&core, &pair.project, &three, &[], true);
+    client_says(&pair.first, "api_key");
+    past_reset(&core, reset, || {}).await;
+    let started = codex_launches.recv_timeout(BOUND);
+    tells(&core, "after");
+    let elsewhere = core
+        .launches
+        .try_recv()
+        .ok()
+        .and_then(|launch| launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR")).cloned());
+    eprintln!(
+        "ran: codex: started {}, Claude Code started on {elsewhere:?}",
+        started.is_ok()
+    );
+    assert!(started.is_ok(), "no start on the Codex account");
+    assert!(elsewhere.is_none());
+}
+
+/// The way back of the plan's own sign-in, to be run many times.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_way_back_control() {
+    for &way in unasked_ways() {
+        eprintln!("ran: body of the way back control, {way:?}");
+        let (core, pair, worker, reset) = ready_for_the_way_back(way).await;
+        client_says(&pair.first, "claude.ai");
+        eprintln!(
+            "ran: the left account is {}, the second {}",
+            pair.first.id, pair.second.id
+        );
+        past_reset(&core, reset, || {}).await;
+        let launch = last_launch(&core);
+        tells(&core, "control");
+        assert_resume(&launch, &pair.first, &worker.launch);
+        two_looks(&core).await;
+        let asked = questions(&pair.first);
+        eprintln!("ran: {way:?}: taken back, asked {asked}");
+        assert_eq!(asked, 1, "{way:?}");
+    }
+}
+
+/// The recovery's episodes, with the count that the core keeps, and its history with every attempt.
+fn tells(core: &Core, what: &str) {
+    let db = core.db();
+    let episodes = "SELECT json_object('id', id, 'opened', opened_at, 'closed', closed_at,
+                        'state', state, 'attempts', attempts, 'wait', wait_reason, 'due', due_at,
+                        'account', account_id)
+                    FROM recovery_episodes ORDER BY opened_at";
+    let history = "SELECT json_object('seq', seq, 'at', at, 'kind', kind, 'reason', reason,
+                       'account', account_id, 'due', due_at, 'episode', episode_id)
+                   FROM recovery_history ORDER BY seq";
+    for (table, asked) in [("episode", episodes), ("history", history)] {
+        let mut query = db.prepare(asked).unwrap();
+        let rows = query.query_map([], |row| row.get::<_, String>(0)).unwrap();
+        for row in rows {
+            eprintln!("ran: {what} {table} {}", row.unwrap());
+        }
+    }
+}
