@@ -24,7 +24,7 @@ use super::{
     Fault, Features,
     control::{callers::Binding, grants},
     error, internal, not_found, object, receipts,
-    turns::Turn,
+    turns::{Turn, WORD_WAIT},
 };
 use crate::{
     accounts::gate::Gates,
@@ -2047,6 +2047,23 @@ impl Service {
             None,
             too_large,
         );
+    }
+
+    /// Answers a word to an agent whose stop has not ended in time: the agent was told nothing.
+    pub(super) fn refuse_unheard(
+        &self,
+        connection: ConnectionId,
+        principal: &Principal,
+        mut word: Call,
+    ) {
+        word.trace.caller = log_caller(principal);
+        let refusal = error(
+            ErrorCode::Timeout,
+            "The agent is still being stopped",
+            true,
+            json!({"what": "stop", "after_ms": WORD_WAIT.as_millis() as u64}),
+        );
+        self.finish_call(connection, word.id, word.trace, Err(refusal));
     }
 
     pub(super) fn notification(

@@ -336,6 +336,75 @@ async fn a_yes_or_no_waits_for_the_end_of_a_slow_stop_of_its_agent() {
     assert_eq!(answer(&mut team.owner).await.0, decided);
 }
 
+/// Event: another program keeps the database while a person stops an agent and says no to what it
+/// had asked for. The stop fails: the person is told so, and the agent, which goes on, has its no.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_yes_or_no_behind_a_stop_that_fails_takes_place_after_it() {
+    let mut team = Team::new().await;
+    let project = team.project.clone();
+    let (tab, no, _pm) = asking(&mut team, &project).await;
+    let id = Uuid::now_v7();
+
+    let held = team.hold();
+    let stopped = press(&mut team.owner, "agent.stop", stop(&tab), Some(id)).await;
+    let decided = press(&mut team.owner, "control.approval.decide", no, None).await;
+    let (first, refused) = answer(&mut team.owner).await;
+    assert_eq!(first, stopped, "{refused}");
+    refused_for_the_lock(&refused);
+    let (second, result) = answer(&mut team.owner).await;
+    assert_eq!(second, decided);
+    assert_eq!(ok(&result)["approval"]["state"], "denied");
+    held.let_go();
+
+    assert_eq!(team.receipts(id), 0);
+    ok(&team.owner.mutation("agent.stop", stop(&tab), id).await);
+}
+
+/// Event: a person asks for a restart that waits until the agent rests, stops the agent meanwhile
+/// and says no to what it had asked for. The stop has its turn only after the restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_yes_or_no_behind_a_stop_that_does_not_end_is_told_so_and_works_later() {
+    let mut team = Team::new().await;
+    let project = team.project.clone();
+    let (tab, no, _pm) = asking(&mut team, &project).await;
+    let decide = "control.approval.decide";
+
+    let mut args = stop(&tab);
+    args["session"] = json!("new");
+    // Past the time that a word waits, and then the restart gives up: the agent never rests.
+    args["wait_ms"] = json!(22_000);
+    let id = Uuid::now_v7();
+    let restarted = press(&mut team.owner, "agent.relaunch", args, Some(id)).await;
+    until("the restart's admission", || team.receipts(id) == 1).await;
+    let id = Some(Uuid::now_v7());
+    let stopped = press(&mut team.owner, "agent.stop", stop(&tab), id).await;
+    let said = std::time::Instant::now();
+    let decided = press(&mut team.owner, decide, no.clone(), None).await;
+    tokio::time::sleep(Duration::from_secs(12)).await;
+
+    let (first, refused) = answer(&mut team.owner).await;
+    let after = said.elapsed();
+    assert_eq!(first, decided, "{refused}");
+    let error = &refused["error"];
+    assert_eq!(error["code"], "timeout", "{refused}");
+    assert_eq!(
+        error["details"],
+        json!({"what": "stop", "after_ms": 15_000})
+    );
+    assert_eq!(error["retryable"], true, "{refused}");
+    assert_eq!(error["admitted"], false, "{refused}");
+    assert!(after >= Duration::from_secs(15), "{after:?}");
+
+    let (second, result) = answer(&mut team.owner).await;
+    assert_eq!(second, restarted);
+    assert_eq!(result["error"]["code"], "not_idle", "{result}");
+    let (third, result) = answer(&mut team.owner).await;
+    assert_eq!(third, stopped);
+    ok(&result);
+    let again = team.owner.req(decide, no).await;
+    assert_ne!(again["error"]["code"], "timeout", "{again}");
+}
+
 /// Event: a person restarts an agent that is slow to come up and says no to what it had asked for,
 /// and then to another agent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

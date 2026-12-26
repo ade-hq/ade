@@ -260,6 +260,9 @@ export function describeError(
     error.payload.retryable
       ? text.storeHeld
       : undefined) ??
+    (code === "timeout" && of.what === "stop"
+      ? text.answerUnheard
+      : undefined) ??
     (code === "unsupported" &&
     of.what === "managed_dialogue" &&
     of.reason === undefined

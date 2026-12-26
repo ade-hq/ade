@@ -12,6 +12,11 @@ const HELD_STORE_PAUSE: Duration = Duration::from_millis(150);
 /// How long a press waits for the end of the try before it. The store mostly refuses well within
 /// this time, so a try that takes longer has got past it. The end of an agent is waited for whole.
 const HEAD_START: Duration = Duration::from_secs(1);
+/// How long a word to an agent waits for the end of a press that is waited for whole. A stop ends
+/// within the default grace and the bounds of the platform, about twelve seconds with a private
+/// server, once it has its turn. That turn can be minutes away, behind a restart that waits for its
+/// agent to rest.
+pub(super) const WORD_WAIT: Duration = Duration::from_secs(15);
 
 /// Whom a request waits for before it begins.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -112,7 +117,7 @@ pub(super) async fn take(
                 Waiting::Request(call) | Waiting::Word(call) => start(&mut running, call),
             }
         }
-        let next = rows.iter().filter_map(|row| row.next).min();
+        let next = rows.iter().filter_map(wakes_at).min();
         let begins = tokio::select! {
             biased;
             Some(ended) = running.join_next() => {
@@ -143,6 +148,9 @@ pub(super) async fn take(
                 }
             }
             () = tokio::time::sleep_until(next.unwrap_or_else(Instant::now)), if next.is_some() => {
+                for word in unheard(&mut rows) {
+                    service.refuse_unheard(id, &principal, word);
+                }
                 step_up(&mut rows)
             }
             call = pending.recv() => {
@@ -263,6 +271,34 @@ fn stand_back(
     if row.first.is_none() {
         row.next = Some(Instant::now() + HELD_STORE_PAUSE);
     }
+}
+
+fn gives_up_at(word: &Call) -> Instant {
+    Instant::from(word.received_at()) + WORD_WAIT
+}
+
+/// When the row has something to do, unless its first press ends before.
+fn wakes_at(row: &Row) -> Option<Instant> {
+    let words = row
+        .behind
+        .iter()
+        .filter(|call| call.is_a_word_to_an_agent());
+    row.next.or_else(|| words.map(gives_up_at).min())
+}
+
+/// Takes out the words that have waited their whole time behind a press that has not ended. They do
+/// not go ahead of it: the person is told that the agent has not heard them.
+fn unheard(rows: &mut [Row]) -> Vec<Call> {
+    let now = Instant::now();
+    let mut words = Vec::new();
+    for row in rows.iter_mut().filter(|row| row.next.is_none()) {
+        let late = |call: &Call| call.is_a_word_to_an_agent() && gives_up_at(call) <= now;
+        let (gone, kept): (VecDeque<_>, _) =
+            std::mem::take(&mut row.behind).into_iter().partition(late);
+        row.behind = kept;
+        words.extend(gone);
+    }
+    words
 }
 
 /// The next press of a row whose time has come. A row with nobody left is over.

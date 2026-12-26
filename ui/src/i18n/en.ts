@@ -1124,6 +1124,9 @@ export const en = {
     /** Another program holds the store, and the core has given the press up (core-ipc.md 2.9). */
     storeHeld:
       "The adehq database is busy right now. Nothing has changed. Press again.",
+    /** An answer to an agent whose stop has not ended in time (core-ipc.md 2.9). */
+    answerUnheard:
+      "The agent is still being stopped, so it did not get your answer. Press again later.",
     unusableFix: {
       install: "How to install the program",
       missing: (path: string) => `There is no folder at ${path}`,

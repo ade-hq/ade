@@ -2,7 +2,12 @@
 // another program holds, and gave it up.
 import { afterEach, expect, test, vi } from "vitest";
 
-async function said(language: "ru" | "en", state: string, retryable = true) {
+import type { CoreError } from "../ipc/client";
+
+async function told(
+  language: "ru" | "en",
+  payload: Omit<CoreError["payload"], "admitted">,
+) {
   vi.resetModules();
   vi.stubGlobal("localStorage", {
     getItem: (key: string) => (key === "ade.ui.language.v1" ? language : null),
@@ -14,15 +19,17 @@ async function said(language: "ru" | "en", state: string, retryable = true) {
     import("../ipc/client"),
   ]);
   return errors.describeError(
-    new client.CoreError({
-      code: "store_unavailable",
-      message: "Another program holds the store",
-      retryable,
-      admitted: false,
-      details: { state },
-    }),
+    new client.CoreError({ ...payload, admitted: false }),
   );
 }
+
+const said = (language: "ru" | "en", state: string, retryable = true) =>
+  told(language, {
+    code: "store_unavailable",
+    message: "Another program holds the store",
+    retryable,
+    details: { state },
+  });
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -42,6 +49,28 @@ test.each([
     expect(text).toBe(words);
     // The words name the cause, so the core's own message is not repeated under them.
     expect(detail).not.toContain("Another program");
+  },
+);
+
+test.each([
+  [
+    "ru",
+    "Агент ещё останавливается и не получил ваш ответ. Нажмите ещё раз позже.",
+  ],
+  [
+    "en",
+    "The agent is still being stopped, so it did not get your answer. Press again later.",
+  ],
+] as const)(
+  "an answer behind a stop that has not ended, %s",
+  async (language, words) => {
+    const { text } = await told(language, {
+      code: "timeout",
+      message: "The agent is still being stopped",
+      retryable: true,
+      details: { what: "stop", after_ms: 15_000 },
+    });
+    expect(text).toBe(words);
   },
 );
 
