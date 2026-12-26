@@ -9,6 +9,7 @@ import {
   teamId,
 } from "./support/control-core";
 import { addLateAnswers, answerWith } from "./support/late-answer";
+import { shot } from "./support/core-build";
 
 const model = "claude-sonnet-5-5[1m]";
 const modelLabel = "Claude Sonnet 5.5 (1M)";
@@ -177,10 +178,53 @@ async function measure(
   ).toBeVisible();
 }
 
-test("@webkit the role form aligns its controls and keeps a changing hint under its field", async ({
-  page,
-}) => {
-  const width = 900;
-  await page.setViewportSize({ width, height: 900 });
-  await measure(page, width, await openForm(page, "ru"));
-});
+test.describe.configure({ mode: "parallel" });
+
+const viewports = [
+  { width: 800, height: 600 },
+  { width: 900, height: 900 },
+  { width: 1200, height: 900 },
+  { width: 1440, height: 900 },
+  { width: 390, height: 844 },
+];
+
+for (const viewport of viewports) {
+  for (const language of ["ru", "en"] as const) {
+    for (const engine of viewport.width === 390
+      ? ["chromium", "webkit"]
+      : ["chromium"]) {
+      const name = `${language}-${viewport.width}x${viewport.height}`;
+      test(`@${engine} role form frames and geometry ${name}`, async ({
+        page,
+      }, info) => {
+        await page.setViewportSize(viewport);
+        const open = await openForm(page, language);
+        const frame = async (state: string) =>
+          shot(page, {
+            path: info.outputPath(`${name}-${state}.png`),
+            animations: "disabled",
+          });
+        const top = async () =>
+          open.server.evaluate((element) => {
+            element
+              .closest("label")
+              ?.scrollIntoView({ block: "start", behavior: "instant" });
+          });
+        await top();
+        await frame("server-off");
+        await open.server.click();
+        await expect(
+          open.form.getByLabel(open.words.terminal.single.local.address),
+        ).toBeVisible();
+        await top();
+        await frame("server-on");
+        await open.server.click();
+        await expect(open.modelField).toHaveText(
+          open.words.modelPicker.namedDefault(modelLabel),
+        );
+        await measure(page, viewport.width, open);
+        await frame("model-list");
+      });
+    }
+  }
+}
