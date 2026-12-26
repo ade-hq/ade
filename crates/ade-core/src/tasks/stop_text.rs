@@ -169,6 +169,16 @@ pub(crate) fn subject_ref(subject: &TaskSubject) -> TaskSubjectRef {
     }
 }
 
+/// [`clock`] after a verb: "at 04:34" on the notice's day, the day with the time otherwise.
+pub(crate) fn clock_at(at: Millis, today: Millis) -> String {
+    let time = clock(at, today);
+    if time.contains(' ') {
+        time
+    } else {
+        format!("at {time}")
+    }
+}
+
 /// The time of this machine, with the day when it is another one than the notice's.
 pub(crate) fn clock(at: Millis, today: Millis) -> String {
     let local = |at| -> Option<DateTime<Local>> { Local.timestamp_millis_opt(at).single() };

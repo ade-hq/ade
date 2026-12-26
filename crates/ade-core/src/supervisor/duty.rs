@@ -29,7 +29,13 @@ use crate::{
         AccountRecord, AfterExit, Change, EndReason, Episode, EpisodeState, GenerationRecord,
         HistoryRow, NextReset, RecoveryMail, RecoveryPolicy, RecoveryWrite, Store, StoreError,
     },
-    tasks::ended::{account_follows, failed_try, failed_try_waits, one_try_failed, reset_follows},
+    tasks::{
+        ended::{
+            account_follows, failed_try, failed_try_waits, one_try_failed, one_try_waits,
+            reset_follows,
+        },
+        stop_text::clock_at,
+    },
     wire::{
         JsonObject,
         accounts::{AccountLimitWindow, LimitVerdict, SignInState, parse_limit_timestamp},
@@ -1218,10 +1224,14 @@ fn schedule_wait(
     // be said for a day.
     if reason == "reading"
         && episode.wait_due_at.is_none_or(|due| due <= at)
-        && episode.next_reset.as_ref().is_none_or(|next| next.at <= at)
         && time_try_spent(service, store, &episode)?
     {
-        tell_try_failed(service, store, &mut episode, at)?;
+        // With a reset to come on another account nobody has to start the agent.
+        if episode.names_reset(at).is_some() {
+            tell_try_waits(service, store, &mut episode, at)?;
+        } else {
+            tell_try_failed(service, store, &mut episode, at)?;
+        }
     }
     Ok(())
 }
@@ -1283,6 +1293,43 @@ fn tell_try_failed(
     let mut said = HistoryRow::of(episode, kind, at);
     said.reason = Some(reason.into());
     history.push(said);
+    put_notices(service, store, episode, history, mail, given)
+}
+
+/// The try failed while another account of the plan has a reset to come: nobody is asked to start
+/// the agent, and whoever would hear of the failure hears when adehq starts it. Once for a try;
+/// where no agent stands above this one, its row says enough.
+fn tell_try_waits(
+    service: &Service,
+    store: &mut Store,
+    episode: &mut Episode,
+    at: i64,
+) -> Result<()> {
+    one_try_waits(service, store, episode);
+    let (role, generation) = (&episode.role_id, episode.current_generation);
+    if store.try_failed(role, generation)?.is_some() || store.told_try_waits(role, generation)? {
+        return Ok(());
+    }
+    let work = open_work(store, &episode.role_id)?;
+    let mut history = Vec::new();
+    let (mail, given) = failure_mails(store, episode, work, at, &mut history)?;
+    if mail.is_none() && given.is_none() {
+        return Ok(());
+    }
+    let mut said = HistoryRow::of(episode, RecoveryHistoryKind::PmNotice, at);
+    said.reason = Some("try_failed_dated".into());
+    history.push(said);
+    put_notices(service, store, episode, history, mail, given)
+}
+
+fn put_notices(
+    service: &Service,
+    store: &mut Store,
+    episode: &mut Episode,
+    history: Vec<HistoryRow>,
+    mail: Option<RecoveryMail>,
+    given: Option<RecoveryMail>,
+) -> Result<()> {
     let mut changes = vec![Change::PutRecovery(RecoveryWrite {
         policy: None,
         episode: Some(episode),
@@ -1339,7 +1386,7 @@ fn failure_mails(
         .and_then(|(_, dispatcher)| dispatcher)
         .filter(|to| mail.as_ref().is_none_or(|mail| &mail.to != to))
         .map(|to| -> Result<_> {
-            let text = outcome_text(store, episode, TaskNoticeEvent::RecoveryFailed, &to)?;
+            let text = outcome_text(store, episode, TaskNoticeEvent::RecoveryFailed, &to, at)?;
             Ok(RecoveryMail {
                 id: Uuid::now_v7().to_string(),
                 project_id: episode.project_id.clone(),
@@ -2303,7 +2350,7 @@ fn pm_notice(
         return Ok(None);
     };
     let to = TaskHolder::Role { role_id: pm };
-    let text = outcome_text(store, episode, event, &to)?;
+    let text = outcome_text(store, episode, event, &to, at)?;
     let id = Uuid::now_v7().to_string();
     episode.mail_id = Some(id.clone());
     row.op_id = Some(id.clone());
@@ -2376,6 +2423,7 @@ fn outcome_text(
     episode: &Episode,
     event: TaskNoticeEvent,
     to: &TaskHolder,
+    at: i64,
 ) -> Result<String> {
     let role = store.role(&episode.role_id)?;
     let title = role.as_ref().map_or("A role", |role| role.title.as_str());
@@ -2389,10 +2437,20 @@ fn outcome_text(
             format!("{title} was recovered after {cause} and resumed its session.")
         }
         // A recovery that still waits has failed only its one try by time.
-        _ if episode.state == EpisodeState::Waiting => format!(
-            "{title} was not started again after the limit reset: the one try failed. {}",
-            after_one_try(store, episode, to, role.as_ref())?
-        ),
+        _ if episode.state == EpisodeState::Waiting => {
+            let next = match episode.names_reset(at) {
+                Some(next) => {
+                    let account = store.account(&next.account_id)?;
+                    let name = account.map(|row| row.account.label).unwrap_or_default();
+                    let when = clock_at(next.at, at);
+                    format!("adehq will start it again {when} on the account “{name}”.")
+                }
+                None => after_one_try(store, episode, to, role.as_ref())?,
+            };
+            format!(
+                "{title} was not started again after the limit reset: the one try failed. {next}"
+            )
+        }
         _ => format!(
             "{title} was not recovered after {cause}: {}.",
             episode.reason.as_deref().unwrap_or("unknown")

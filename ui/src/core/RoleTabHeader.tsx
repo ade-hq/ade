@@ -2141,7 +2141,7 @@ export function RoleTabHeader(props: {
             : undefined
       }
     >
-      {compact ? summary() : badge()}
+      {compact ? <span>{summary()}</span> : badge()}
     </span>
   );
   const details = () => (

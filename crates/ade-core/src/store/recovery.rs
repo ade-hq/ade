@@ -210,6 +210,18 @@ impl HistoryRow {
 }
 
 impl Episode {
+    /// The reset that this wait names at `at`, with its account: the row, the record of the stop
+    /// and the notice read it here. None where only a person brings the wait on.
+    pub(crate) fn names_reset(&self, at: Millis) -> Option<&NextReset> {
+        let person = matches!(
+            self.wait_reason.as_deref(),
+            Some("project_paused" | "invalid_pick_policy" | "session_open" | "sign_in")
+        );
+        self.next_reset
+            .as_ref()
+            .filter(|next| !person && next.at > at)
+    }
+
     /// A person has to act before any start: its wait ends only then, or it gave up on that.
     pub(crate) fn waits_for_a_person(&self) -> bool {
         let reason = match self.state {
@@ -583,6 +595,15 @@ impl Store {
     /// has been stored since (recovery.md, "Limits and resets"). The time of a hold, or of a model's
     /// capacity, is not one. It stands in the history, so a restart of the core and the end of the
     /// recovery keep it.
+    pub(crate) fn told_try_waits(&self, role: &str, generation: u64) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM recovery_history
+                 WHERE role_id = ?1 AND from_generation = ?2 AND reason = 'try_failed_dated')",
+            params![role, sqlite_integer(generation)?],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(crate) fn try_failed(
         &self,
         role: &str,

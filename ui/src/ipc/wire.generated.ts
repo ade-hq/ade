@@ -8422,6 +8422,7 @@ export type Common_TaskWorkerEnded = {
   since?: Common_Timestamp;
   wait?: string;
   until?: Common_Timestamp;
+  until_account_id?: Common_Uuid7;
   gate?: "ceiling" | "project_share" | "five_hour_share" | "overflow_maximum";
   goes_on?: boolean;
   wait_over?: boolean;

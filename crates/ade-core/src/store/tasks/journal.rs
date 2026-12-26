@@ -833,6 +833,7 @@ fn exited(at: Millis, goes_on: bool) -> TaskWorkerEnded {
         since: None,
         wait: None,
         until: None,
+        until_account_id: None,
         gate: None,
         goes_on: goes_on.then_some(true),
         wait_over: None,
