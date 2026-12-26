@@ -94,8 +94,8 @@ const ended = (
   agent: { ...terminal.agent!, state: "ended", state_since: ago(0) },
 });
 
-async function open(page: Page, team: Member[], height = 1400) {
-  await page.setViewportSize({ width: 1200, height });
+async function open(page: Page, team: Member[], height = 1400, width = 1200) {
+  await page.setViewportSize({ width, height });
   await page.addInitScript(() =>
     localStorage.setItem("ade.ui.language.v1", "ru"),
   );
@@ -280,42 +280,44 @@ test(
   },
 );
 
-test(
-  "what a person reads below an open branch stays where it is while the branch grows",
-  { tag: "@webkit" },
-  async ({ page }) => {
-    const below = Array.from({ length: 14 }, (_, n) =>
-      member(41 + n, `Роль ${String(n + 1)}`, "worker"),
-    );
-    await open(page, [pm, lead, maker(3), design, ...below], 600);
-    // This WebKit keeps the place by itself, and not every one does: without its
-    // help the list has to.
-    await page.addStyleTag({
-      content: "* { overflow-anchor: none !important }",
-    });
-    await fold(page).click();
-    const read = below[4]!;
-    await row(page, read).evaluate((each) =>
-      each.scrollIntoView({ block: "start" }),
-    );
-    await drawn(page);
-    const place = await inWindow(page, read);
-    expect(await inWindow(page, design)).toBeLessThan(0);
-    const from = await layout(page);
-    for (const n of [4, 5]) {
-      const next = maker(n);
-      await changeTeam(page, { terminal: next.terminal });
-      await changeTeam(page, { role: next.role });
-      await expect(row(page, next)).toHaveCount(1);
+// Each width scrolls another element: the document, the pane, the tab's body.
+for (const width of [390, 800, 1200])
+  test(
+    `what a person reads below an open branch stays where it is while the branch grows, ${String(width)}`,
+    { tag: "@webkit" },
+    async ({ page }) => {
+      const below = Array.from({ length: 14 }, (_, n) =>
+        member(41 + n, `Роль ${String(n + 1)}`, "worker"),
+      );
+      await open(page, [pm, lead, maker(3), design, ...below], 600, width);
+      // This WebKit keeps the place by itself, and not every one does: without its
+      // help the list has to.
+      await page.addStyleTag({
+        content: "* { overflow-anchor: none !important }",
+      });
+      await fold(page).click();
+      const read = below[4]!;
+      await row(page, read).evaluate((each) =>
+        each.scrollIntoView({ block: "start" }),
+      );
       await drawn(page);
-      expect(
-        Math.abs((await inWindow(page, read)) - place),
-        "the row being read has not moved in the window",
-      ).toBeLessThanOrEqual(1);
-    }
-    expect((await layout(page)).length).toBe(from.length + 2);
-  },
-);
+      const place = await inWindow(page, read);
+      expect(await inWindow(page, design)).toBeLessThan(0);
+      const from = await layout(page);
+      for (const n of [4, 5]) {
+        const next = maker(n);
+        await changeTeam(page, { terminal: next.terminal });
+        await changeTeam(page, { role: next.role });
+        await expect(row(page, next)).toHaveCount(1);
+        await drawn(page);
+        expect(
+          Math.abs((await inWindow(page, read)) - place),
+          "the row being read has not moved in the window",
+        ).toBeLessThanOrEqual(1);
+      }
+      expect((await layout(page)).length).toBe(from.length + 2);
+    },
+  );
 
 test(
   "a link to an agent in a folded branch opens its branch",

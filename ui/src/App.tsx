@@ -50,7 +50,7 @@ import { TeamSourceContext } from "./team/team-source";
 import { NoticeProvider } from "./shell/notice";
 import { SectionPage } from "./shell/SectionPage";
 import { SectionsDrawer, SectionsRail } from "./shell/Sections";
-import { keepPlace, returnToPlace } from "./shell/list-place";
+import { keepPlace, projectScroller, returnToPlace } from "./shell/list-place";
 import { createSections, type Section } from "./shell/section-list";
 import { TopBar } from "./shell/TopBar";
 import "./shell/shell.css";
@@ -83,19 +83,6 @@ function settleFocus(next: string | null, previous: string | null) {
       ? row
       : document.getElementById("projects-heading");
   target?.focus({ preventScroll: next !== null });
-}
-
-/**
- * Wide layouts scroll the tab body, tablets scroll the pane, and phones
- * scroll the document.
- */
-function projectScroller() {
-  const body = document.querySelector<HTMLElement>(".pane .project-body");
-  if (body && getComputedStyle(body).overflowY === "auto") return body;
-  const pane = body?.closest(".pane");
-  return pane && getComputedStyle(pane).overflowY === "auto"
-    ? pane
-    : document.scrollingElement;
 }
 
 /**

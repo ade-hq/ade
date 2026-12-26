@@ -2,7 +2,7 @@
 // at the top of the window stays there while rows come in above it (ADE-933).
 // Not left to scroll anchoring, which not every WebKit has.
 import { isRendered } from "../format";
-import { pageScroller } from "./list-place";
+import { projectScroller } from "./list-place";
 
 interface Anchor {
   row: Element;
@@ -11,18 +11,30 @@ interface Anchor {
   scrolled: number;
 }
 
+/** Where the rows come into sight: under what stays at the top of the window. */
+function sightTop(scroller: Element): number {
+  const own =
+    scroller === document.scrollingElement
+      ? 0
+      : scroller.getBoundingClientRect().top;
+  const heads = document.querySelectorAll(".topbar, .project-head-main");
+  return Math.max(
+    own,
+    ...[...heads]
+      .filter((head) => getComputedStyle(head).position === "sticky")
+      .map((head) => head.getBoundingClientRect().bottom),
+  );
+}
+
 export function holdPlace(list: HTMLElement, rows: string): () => void {
   let anchor: Anchor | undefined;
   const offsetOf = (row: Element) =>
     row.getBoundingClientRect().top - list.getBoundingClientRect().top;
   const look = () => {
     anchor = undefined;
-    const scroller = pageScroller();
+    const scroller = projectScroller();
     if (!scroller || !isRendered(list)) return;
-    const top =
-      scroller === document.scrollingElement
-        ? 0
-        : scroller.getBoundingClientRect().top;
+    const top = sightTop(scroller);
     for (const row of list.querySelectorAll(rows))
       if (isRendered(row) && row.getBoundingClientRect().top >= top) {
         anchor = { row, offset: offsetOf(row), scrolled: scroller.scrollTop };
@@ -30,7 +42,7 @@ export function holdPlace(list: HTMLElement, rows: string): () => void {
       }
   };
   const sizes = new ResizeObserver(() => {
-    const scroller = pageScroller();
+    const scroller = projectScroller();
     // Another keeper brings its own row back (`keepShown`).
     if (
       scroller &&

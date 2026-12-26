@@ -24,10 +24,23 @@ const names = [
 const rowNames = names.slice(1).map((name) => `[${name}]`);
 
 /** A section's page scrolls in the shell, and on a phone in the document. */
-export function pageScroller(): Element | null {
+function pageScroller(): Element | null {
   const shell = document.getElementById("main");
   return shell && getComputedStyle(shell).overflowY === "auto"
     ? shell
+    : document.scrollingElement;
+}
+
+/**
+ * Wide layouts scroll the tab body, tablets scroll the pane, and phones
+ * scroll the document.
+ */
+export function projectScroller() {
+  const body = document.querySelector<HTMLElement>(".pane .project-body");
+  if (body && getComputedStyle(body).overflowY === "auto") return body;
+  const pane = body?.closest(".pane");
+  return pane && getComputedStyle(pane).overflowY === "auto"
+    ? pane
     : document.scrollingElement;
 }
 
