@@ -162,6 +162,15 @@ pub(crate) fn metered_refusal(
     (!non_metered(row)).then(|| metered(&row.account.id, false))
 }
 
+/// A subscription of which nobody can say yet whether it charges extra. One that is known to is
+/// used only where somebody names it (accounts.md 3.4).
+pub(crate) fn unchecked(row: &AccountRecord) -> bool {
+    !non_metered(row)
+        && row.account.kind == AccountKind::Subscription
+        && row.account.overage != AccountOverage::Possible
+        && !row.account.signed_in_by_key()
+}
+
 impl Service {
     pub(crate) fn move_billing_verified(
         &self,

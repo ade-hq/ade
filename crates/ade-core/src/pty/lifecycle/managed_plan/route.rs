@@ -198,7 +198,7 @@ fn unusable(account: &str, reason: &str) -> super::super::Failure {
 }
 
 /// Whether the account cannot start now, unlike a failure to find that out.
-fn stands_in_the_way(cause: &super::super::Failure) -> bool {
+pub(super) fn stands_in_the_way(cause: &super::super::Failure) -> bool {
     matches!(
         cause.code,
         ErrorCode::AccountUnusable
@@ -212,7 +212,7 @@ fn stands_in_the_way(cause: &super::super::Failure) -> bool {
 
 /// The checks of a start on a named account: its hold, home, sign-in and gates. A preview reads
 /// what is stored and asks no vendor.
-fn startable(
+pub(super) fn startable(
     service: &Service,
     db: &SharedStore,
     project: &str,
@@ -616,10 +616,14 @@ impl Press {
         let project = (self.role.project_id.as_str(), plan);
         let clients = (bound, Some(self.role.client));
         let found = super::unchecked_account(service, &store, project, kind, clients)?;
-        Ok(found.map(|found| match source {
-            Some(source) => (source.client, source.account_id.clone()),
-            None => found,
-        }))
+        let Some(source) = source else {
+            return Ok(found);
+        };
+        let own = store.account(&source.account_id).map_err(store_failure)?;
+        let open = own.as_ref().is_some_and(accounts::moves::unchecked);
+        Ok(found
+            .filter(|_| open)
+            .map(|_| (source.client, source.account_id.clone())))
     }
 
     /// The account without the person's choice: the session's own one while it has room, then the
@@ -956,7 +960,7 @@ pub(super) fn preview_launch(
 }
 
 /// The reason that stands in the way, for a refusal of the plan the first of its accounts.
-fn reason_of(cause: &super::super::Failure) -> String {
+pub(super) fn reason_of(cause: &super::super::Failure) -> String {
     let first = cause
         .details
         .get("candidates")
@@ -977,7 +981,7 @@ fn reason_of(cause: &super::super::Failure) -> String {
         .to_owned()
 }
 
-fn until_of(details: &crate::wire::JsonObject) -> Option<String> {
+pub(super) fn until_of(details: &crate::wire::JsonObject) -> Option<String> {
     ["until", "retry_at", "resets_at"]
         .into_iter()
         .find_map(|name| details.get(name)?.as_str())

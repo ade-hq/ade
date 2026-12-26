@@ -142,7 +142,8 @@ pub(super) fn source_blocked(
 /// The account of a start in a project on all accounts where no checked one can do this work: the
 /// person has not said yet that they bring no extra charges. The start then goes as it does in a
 /// project without a plan, and an agent's start asks the person first (accounts.md 3.4). A checked
-/// account that has no room now is a refusal of the plan as ever.
+/// account that has no room now is a refusal of the plan as ever, and one known to charge extra is
+/// never taken here: it starts only what names it.
 ///
 /// `bound` is the client that the request or the person holds to, `usual` the one it starts with
 /// when nothing holds it.
@@ -173,7 +174,9 @@ pub(super) fn unchecked_account(
         if does(client) && crate::accounts::moves::metered_refusal(&row).is_none() {
             return Ok(None);
         }
-        open.push((client, row.account.id));
+        if crate::accounts::moves::unchecked(&row) {
+            open.push((client, row.account.id));
+        }
     }
     let usual = bound.or(usual);
     let at = (open.iter())
@@ -1822,6 +1825,20 @@ fn no_room(
     failure
 }
 
+/// The same where the account that nobody has checked is the one without room.
+fn no_open_account(client: AccountClient, cause: &super::Failure) -> super::Failure {
+    let (reason, until) = (route::reason_of(cause), route::until_of(&cause.details));
+    error(
+        ErrorCode::NoAccount,
+        &cause.message,
+        true,
+        json!({"reason": reason, "retry_at": until, "client": client, "candidates": [{
+            "account_id": cause.details.get("account_id"), "client": client, "model": null,
+            "effort": null, "reasons": [reason], "until": until,
+        }]}),
+    )
+}
+
 /// Where a refusal and a preview say that slowing down near a limit changed the choice.
 const SLOWED_FROM: &str = "slowed_from";
 
@@ -1858,8 +1875,19 @@ pub(crate) fn first_account(
         let store = db.lock().expect("store poisoned");
         let clients = (Some(role.client), None);
         let open = unchecked_account(service, &store, (&project, &plan), kind, clients)?;
-        if let Some((_, account)) = open {
-            return Ok(account);
+        if let Some((client, account)) = open {
+            let row = store.account(&account).map_err(store_failure)?;
+            let entry = gate::managed::entry(&plan, &account);
+            let full = match row.as_ref().zip(entry) {
+                Some((row, entry)) => {
+                    let at = now();
+                    let fresh_ms = service.accounts.limits.fresh_ms;
+                    gate::reached(&store, row, (&project, entry), at, fresh_ms)
+                        .map_err(store_failure)?
+                }
+                None => None,
+            };
+            return full.map_or(Ok(account), |cause| Err(no_open_account(client, &cause)));
         }
         let mut first = None;
         for (id, _) in gate::managed::entries(&plan) {
@@ -2073,6 +2101,16 @@ pub(crate) fn preview(
         unasked: false,
         new_project: false,
     };
+    // The start would meet the account's own checks, so what is offered has passed them.
+    let refused = if let Some((client, account)) = &unchecked {
+        let to = (*client, account.as_str());
+        match route::startable(service, db, project_id, to, (true, gate::Gates::Asked)) {
+            Err(cause) if !route::stands_in_the_way(&cause) => return Err(cause),
+            passed => passed.err(),
+        }
+    } else {
+        None
+    };
     let (policy, mut criteria) = prepare(service, db, plan, request, review, cwd.as_path(), scan)?;
     let store = db.lock().expect("store poisoned");
     let limits = service.editor_plan_limits(&store, project_id, &criteria.plan.plan)?;
@@ -2114,8 +2152,13 @@ pub(crate) fn preview(
             )
         }
     };
-    let (next, reason, retry_at) = match unchecked {
-        Some((client, account)) => {
+    let (next, reason, retry_at) = match (unchecked, refused) {
+        (Some(_), Some(cause)) => (
+            None,
+            Some(route::reason_of(&cause)),
+            route::until_of(&cause.details),
+        ),
+        (Some((client, account)), None) => {
             let same = role.as_ref().filter(|role| role.client == client);
             let model = same.and_then(|role| role.model.clone()).unwrap_or_default();
             let start = json!({
@@ -2123,7 +2166,7 @@ pub(crate) fn preview(
             });
             (Some(start), None, None)
         }
-        None => (next, reason, retry_at),
+        (None, _) => (next, reason.map(str::to_owned), retry_at),
     };
     let mut seen = BTreeSet::new();
     let taken = next.as_ref().and_then(|next| next["account_id"].as_str());
