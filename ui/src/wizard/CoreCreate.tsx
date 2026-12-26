@@ -52,7 +52,12 @@ import {
 } from "../team/FirstMessage";
 import type { AddedKind, Introduced } from "../team/first-message";
 import { maxRoleName } from "../team/roles";
-import { roleAreas, standingReasons } from "../team/team-source";
+import {
+  availableRoleName,
+  roleAreaNames,
+  roleAreas,
+  standingReasons,
+} from "../team/team-source";
 import { ClientSetup } from "./ClientSetup";
 import {
   addedTitle,
@@ -117,7 +122,7 @@ interface Member {
 function members(mode: AgentMode): Member[] {
   const agents = strings.wizard.agents;
   return mode === "single"
-    ? [{ key: "agent", name: text.agent, hint: text.agentHint, now: true }]
+    ? [{ key: "agent", name: "Agent", hint: text.agentHint, now: true }]
     : [
         { key: "pm", name: agents.pm, hint: agents.pmHint, now: true },
         {
@@ -499,7 +504,10 @@ function AddRoleForm(props: {
   const kind = () => role().introduction;
   const prompt = () => role().prompt;
   const [checked, setChecked] = createSignal(false);
-  const title = () => addedTitle({ area: area(), name: name() });
+  const title = () =>
+    area() === "other"
+      ? name().trim()
+      : availableRoleName(roleAreaNames[area()], props.taken);
   const nameError = () => {
     if (area() !== "other") return null;
     const typed = name().trim();
@@ -524,7 +532,7 @@ function AddRoleForm(props: {
     }
     props.onAdd({
       area: area(),
-      name: area() === "other" ? name().trim() : "",
+      name: title(),
       reason: chosen,
       introduction: kind(),
       pick: { ...newPick(), prompt: prompt() },
@@ -550,24 +558,23 @@ function AddRoleForm(props: {
             onChange={(area) => change({ area })}
           />
         </div>
-        <Show when={area() === "other"}>
-          <div class="single-agent-field">
-            <label for={ids.name}>{form.name}</label>
-            <input
-              id={ids.name}
-              class="role-input"
-              maxlength={maxRoleName}
-              autocomplete="off"
-              aria-describedby={ids.nameHint}
-              aria-invalid={checked() && nameError() ? "true" : undefined}
-              value={name()}
-              onInput={(event) => change({ name: event.currentTarget.value })}
-            />
-            <p id={ids.nameHint} class="role-hint">
-              {form.nameHint}
-            </p>
-          </div>
-        </Show>
+        <div class="single-agent-field">
+          <label for={ids.name}>{form.name}</label>
+          <input
+            id={ids.name}
+            class="role-input"
+            maxlength={maxRoleName}
+            autocomplete="off"
+            aria-describedby={ids.nameHint}
+            aria-invalid={checked() && nameError() ? "true" : undefined}
+            value={title()}
+            readonly={area() !== "other"}
+            onInput={(event) => change({ name: event.currentTarget.value })}
+          />
+          <p id={ids.nameHint} class="role-hint">
+            {form.nameHint}
+          </p>
+        </div>
         <div class="single-agent-field">
           <label for={ids.reason}>{form.reason}</label>
           <Dropdown

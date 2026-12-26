@@ -30,6 +30,48 @@ pub(super) fn addition(_core: &Core) -> &'static str {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn simultaneous_starts_reserve_distinct_english_titles() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let args = |key: &str| {
+        json!({
+            "project_id": pair.project, "role": {"key": key},
+            "client": "claude_code", "account_id": pair.first.id, "cwd": {"kind": "project"},
+        })
+    };
+    let mut saved = args("saved");
+    saved["role"]["title"] = json!("Worker");
+    let saved = owner.mutation("agent.start", saved, Uuid::now_v7()).await;
+    let saved = ok(&saved);
+    assert_eq!(saved["role"]["title"], "Worker");
+    ok(&owner
+        .mutation(
+            "agent.stop",
+            json!({"role_id": saved["role"]["id"], "expect_generation": 1}),
+            Uuid::now_v7(),
+        )
+        .await);
+    ok(&owner
+        .mutation(
+            "role.remove",
+            json!({"role_id": saved["role"]["id"]}),
+            Uuid::now_v7(),
+        )
+        .await);
+
+    let mut other = core.owner().await;
+    let (first, second) = tokio::join!(
+        owner.mutation("agent.start", args("first"), Uuid::now_v7()),
+        other.mutation("agent.start", args("second"), Uuid::now_v7()),
+    );
+    let mut titles =
+        [ok(&first), ok(&second)].map(|result| result["role"]["title"].as_str().unwrap());
+    titles.sort_unstable();
+    assert_eq!(titles, ["Worker 2", "Worker 3"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_a_role_of_a_team_in_claudes_terminal_gets_the_lines_with_its_first_message() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let codex = fake_codex(&core);

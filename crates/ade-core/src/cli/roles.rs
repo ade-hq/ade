@@ -7,6 +7,7 @@ use std::{
 };
 
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use crate::{
     clients::still_runs,
@@ -32,7 +33,7 @@ const BRIEF_LIMIT: u64 = 64 * 1024;
 pub(super) enum Write {
     Start {
         key: String,
-        title: String,
+        title: Option<String>,
         set: Option<ControlSet>,
         worktree: Option<String>,
         saved_checkout: bool,
@@ -173,7 +174,7 @@ impl Write {
                     ));
                 }
                 Ok(Self::Start {
-                    title: options.value("--title").unwrap_or(&key).to_owned(),
+                    title: options.value("--title").map(str::to_owned),
                     key,
                     set,
                     worktree,
@@ -387,7 +388,10 @@ pub(super) async fn execute(
             dialogue,
             task,
         } => {
-            let mut input = json!({"project_id":project,"role":{"key":key,"title":title}});
+            let mut input = json!({"project_id":project,"role":{"key":key}});
+            if let Some(title) = title {
+                input["role"]["title"] = json!(title);
+            }
             if !saved_checkout {
                 input["cwd"] = match worktree {
                     Some(name) => {
@@ -424,7 +428,7 @@ pub(super) async fn execute(
             launch
                 .apply(client, &scope, &json!(vendor), &mut input)
                 .await?;
-            let result = client.write("agent.start", input, args.op_id, None).await?;
+            let result = start_with_title_fallback(client, input, key, args.op_id).await?;
             return launch_result(client, args.json, result, true, true).await;
         }
         Write::Relaunch {
@@ -612,6 +616,31 @@ pub(super) async fn execute(
         println!("{result}");
     }
     Ok(ExitCode::from(exit))
+}
+
+pub(super) async fn start_with_title_fallback(
+    client: &mut Client<'_>,
+    mut input: Value,
+    key: &str,
+    op_id: Option<Uuid>,
+) -> Result<Value, Failure> {
+    // An earlier running core rejects the missing field during decoding, before admission.
+    let op_id = Some(client.write_id(op_id));
+    let result = client
+        .write("agent.start", input.clone(), op_id, None)
+        .await;
+    if input["role"].get("title").is_none()
+        && result.as_ref().is_err_and(|failure| {
+            !failure.error.admitted
+                && failure.error.code == "invalid_argument"
+                && failure.error.details.get("pointer").and_then(Value::as_str)
+                    == Some("/args/role/title")
+        })
+    {
+        input["role"]["title"] = json!(key);
+        return client.write("agent.start", input, op_id, None).await;
+    }
+    result
 }
 
 /// What keeps a role whose own command still runs, until when, and the way out (control.md 8).

@@ -4,6 +4,7 @@
 // both ask the same and count the same.
 import { strings } from "../strings";
 import { isExhausted } from "./session";
+import { roleAreaNames } from "./team-source";
 import type {
   Account,
   Agent,
@@ -57,7 +58,7 @@ export function roleName(
 ): string {
   return draft.area === "other"
     ? draft.customName.trim()
-    : strings.team.roleForm.areas[draft.area];
+    : roleAreaNames[draft.area];
 }
 
 const clientOrder: readonly ClientId[] = [

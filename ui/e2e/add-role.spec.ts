@@ -897,7 +897,7 @@ test("@webkit adopting a running agent keeps the separate role draft", async ({
     await overview
       .getByRole("button", { name: "Добавить ПМ", exact: true })
       .click();
-    await expect(name).toHaveValue("ПМ");
+    await expect(name).toHaveValue("PM");
   };
 
   await addRole.click();

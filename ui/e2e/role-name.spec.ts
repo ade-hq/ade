@@ -64,8 +64,8 @@ function pms(stored: string) {
 }
 
 for (const [language, width, stored, shown] of [
-  ["ru", 390, "PM", "ПМ"],
-  ["ru", 1440, "PM", "ПМ"],
+  ["ru", 390, "PM", "PM"],
+  ["ru", 1440, "PM", "PM"],
   ["en", 390, "ПМ", "PM"],
 ] as const)
   test(`the PM has one name in every list and in its tab, ${language}-${String(width)}`, async ({

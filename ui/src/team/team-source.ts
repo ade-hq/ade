@@ -510,6 +510,29 @@ export const roleAreas = [
 ] as const;
 export type RoleArea = (typeof roleAreas)[number];
 
+export const roleAreaNames = {
+  development: "Development",
+  design: "Design",
+  marketing: "Marketing",
+  content: "Content",
+  outreach: "Outreach",
+  devops: "DevOps",
+  other: "",
+} satisfies Record<RoleArea, string>;
+
+/** For titles ADE generates, a taken title advances to the next number. */
+export function availableRoleName(
+  base: string,
+  titles: readonly string[],
+): string {
+  if (!base) return base;
+  const taken = new Set(titles.map((title) => title.trim().toLowerCase()));
+  let name = base;
+  for (let number = 2; taken.has(name.toLowerCase()); number++)
+    name = `${base} ${number}`;
+  return name;
+}
+
 /** Why a role stands instead of being a task's worker. */
 export const standingReasons = [
   "account",

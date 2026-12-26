@@ -82,7 +82,7 @@ async function openForm(
     await form
       .getByRole("combobox", { name: words.team.roleForm.who, exact: true })
       .click();
-    await form.getByRole("option", { name: /^(PM|ПМ)$/ }).click();
+    await form.getByRole("option", { name: "PM" }).click();
   }
   const field = (name: string) =>
     form.getByRole("combobox", { name, exact: true });

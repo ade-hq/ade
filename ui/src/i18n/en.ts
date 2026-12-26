@@ -4282,7 +4282,7 @@ export const en = {
       pm: "PM",
       pmHint: "runs the project and talks to you",
       development: "Development",
-      developmentHint: "lead assigns tasks to workers",
+      developmentHint: "Gives tasks to workers and checks their work.",
       added: "starts after you confirm",
       remove: (name: string) => `Remove ${name} from the team`,
       removeShort: "Remove",
@@ -7652,7 +7652,7 @@ export const en = {
     } satisfies Record<Common_ControlSet, string>,
     setHints: {
       pm: "Runs the project: starts, stops and removes any role",
-      lead: "Starts the workers and reviewers of its own team",
+      lead: "Gives tasks to workers and checks their work.",
       duty: "Brings roles back after a limit or a crash, starts nobody",
       worker: "Reads its own tab and does its own task",
       reviewer: "Reads its own tab and reviews other work",

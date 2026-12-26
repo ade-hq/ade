@@ -43,7 +43,7 @@ const labels = {
     add: "Добавить роль",
     name: "Название роли",
     role: "Ревьюер",
-    pm: "ПМ",
+    pm: "PM",
     start: "Запустить",
     openStart: "Запустить агента",
     startClaude: "Запустить Claude Code",

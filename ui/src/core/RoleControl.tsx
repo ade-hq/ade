@@ -22,6 +22,7 @@ import type { ControlActions } from "../data/projects-source";
 import { Dropdown } from "../shell/Dropdown";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
+import { en } from "../i18n/en";
 import { useControlActions } from "./ApprovalRows";
 import { languageName, type RoleLanguage } from "./answer-language";
 import { clientPromptsLine, type ClientPrompts } from "./client-prompts";
@@ -373,15 +374,12 @@ export function useRoleRecovery(
   };
 }
 
-/**
- * A role's name as every screen shows it: the PM of the set has its name in the
- * language of the window, a name that a person gave stays as written.
- */
+/** Older PM titles still use the interface label until their alias is available. */
 export function rosterTitle(
   title: string,
   control: Common_ControlRole | undefined,
 ): string {
-  return control?.set === "pm" && (title === "PM" || title === "ПМ")
+  return control?.set === "pm" && title === "ПМ"
     ? strings.control.sets.pm
     : title;
 }
@@ -429,7 +427,7 @@ export function RoleControlLine(props: {
         title={strings.control.setHints[props.control.set]}
       >
         <span class="visually-hidden">{text.set}: </span>
-        {strings.control.sets[props.control.set]}
+        {en.control.sets[props.control.set]}
       </span>
       <span>{started()}</span>
       <Show when={props.control.keep}>

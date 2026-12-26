@@ -1115,7 +1115,7 @@ impl<'a, 'c> Run<'a, 'c> {
                 project_id: project_id.clone(),
                 role: RoleName {
                     key: wanted.key.clone(),
-                    title: wanted.title.clone(),
+                    title: Some(wanted.title.clone()),
                 },
                 client: Some(wanted.client),
                 client_chosen: false,

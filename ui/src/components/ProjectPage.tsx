@@ -78,6 +78,7 @@ import { WorktreeTab } from "../overview/WorktreeTab";
 import { ProjectHeader } from "../shell/ProjectHeader";
 import { UsersIcon } from "../shell/icons";
 import { strings } from "../strings";
+import { availableRoleName } from "../team/team-source";
 import type { TaskPlaces } from "../team/PartyLink";
 import { createProjectTeam, roleTask } from "../team/project-team";
 import { OwnerPages } from "../team/OwnerPages";
@@ -266,7 +267,12 @@ export function ProjectPage(props: {
     terminals.action.clear();
     roleDraft.opened[1](false);
     if (pmDraft.kind[0]() === undefined) {
-      pmDraft.name[1](strings.control.sets.pm);
+      pmDraft.name[1](
+        availableRoleName(
+          "PM",
+          roster.roles().map(({ title }) => title),
+        ),
+      );
       pmDraft.kind[1]("pm");
     }
     pmDraft.opened[1](true);

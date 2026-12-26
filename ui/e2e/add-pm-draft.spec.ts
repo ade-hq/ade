@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { introductions } from "../src/i18n/introductions/ru";
+import { introductions } from "../src/i18n/introductions/en";
 import { addControlCore, ago, teamId } from "./support/control-core";
 
 test.use({ viewport: { width: 390, height: 844 }, locale: "ru-RU" });
@@ -66,7 +66,7 @@ test("@webkit Add PM opens its own draft and Add Role restores the role draft", 
   await page.getByRole("option", { name: "work", exact: true }).click();
   await overviewTab.click();
   await addPm.click();
-  await expect(roleName).toHaveValue("ПМ");
+  await expect(roleName).toHaveValue("PM");
   await expect(task).toHaveValue(introductions.pm);
   await expect(server).toHaveCount(0);
   await form.getByRole("button", { name: "Отмена", exact: true }).click();

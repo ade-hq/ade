@@ -30,6 +30,7 @@ import { Dropdown } from "../shell/Dropdown";
 import { createPress } from "../shell/press";
 import { strings } from "../strings";
 import { FirstTaskField, TeamRoleField } from "../team/FirstMessage";
+import { availableRoleName } from "../team/team-source";
 import { firstMessage, type Introduced } from "../team/first-message";
 import { RoleForm } from "../team/RoleForm";
 import { clientNames } from "../terminal/agents";
@@ -224,7 +225,12 @@ export function CoreRoleForm(props: {
   const choose = (kind: Introduced) => {
     draft.kind[1](kind);
     if (kind === "pm" && !draft.name[0]().trim())
-      draft.name[1](strings.control.sets.pm);
+      draft.name[1](
+        availableRoleName(
+          "PM",
+          (roles() ?? []).map(({ title }) => title),
+        ),
+      );
   };
   const [prompt, setPrompt] = draft.task;
   const [confirmed, setConfirmed] = createSignal(false);

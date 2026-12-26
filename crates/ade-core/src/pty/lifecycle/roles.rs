@@ -46,7 +46,7 @@ use crate::{
             RelaunchArgs, RolePermission, RoleProfile, RoleProfileInput, SandboxMode,
             SetProfileArgs, SetSandboxArgs, StartArgs, StopArgs,
         },
-        common::{CoreState, Principal},
+        common::{CoreState, Principal, PrincipalKind},
         control::{ControlKeep, ControlRole, ControlSet, KeepArgs, RoleResult, SetControlArgs},
         projects::ProjectOrigin,
         tasks::{TaskActor, TaskHolder, TaskMailKind, TaskMailbox},
@@ -398,6 +398,28 @@ fn control_invalid(pointer: &str, reason: &str) -> Failure {
         false,
         json!({"pointer": pointer, "reason": reason}),
     )
+}
+
+fn generated_title(set: ControlSet, started_in_role: bool, roles: &[AdapterRole]) -> String {
+    let base = match set {
+        ControlSet::Pm => "PM",
+        ControlSet::Lead if started_in_role => "Development Lead",
+        ControlSet::Lead => "Lead",
+        ControlSet::Duty => "Duty",
+        ControlSet::Worker => "Worker",
+        ControlSet::Reviewer => "Reviewer",
+        ControlSet::Agent => "Agent",
+    };
+    let mut title = base.to_owned();
+    let mut number = 2;
+    while roles
+        .iter()
+        .any(|role| role.title.eq_ignore_ascii_case(&title))
+    {
+        title = format!("{base} {number}");
+        number += 1;
+    }
+    title
 }
 
 pub(crate) fn worktree_sandbox_availability(
@@ -1175,11 +1197,14 @@ impl Manager {
                     .ok_or_else(|| not_found("project", &args.project_id))?
             };
             let roles = store
-                .roles(Some(&args.project_id), false)
+                .roles(Some(&args.project_id), args.role.title.is_none())
                 .map_err(store_failure)?;
             let principal = &receipt.request.principal;
-            let has_role = !roles.is_empty();
-            let existing = roles.into_iter().find(|role| role.key == args.role.key);
+            let has_role = roles.iter().any(|role| role.removed_at.is_none());
+            let existing = roles
+                .iter()
+                .find(|role| role.removed_at.is_none() && role.key == args.role.key)
+                .cloned();
             let started_by = crate::ipc::control::grants::started_by(principal);
             if started_by != crate::wire::control::ControlStartedBy::Owner
                 && !ApprovalRequest::for_receipt(&receipt.request, approval_id).outside()
@@ -1317,7 +1342,9 @@ impl Manager {
                 id: Uuid::now_v7().to_string(),
                 project_id: args.project_id.clone(),
                 key: args.role.key.clone(),
-                title: args.role.title.clone(),
+                title: args.role.title.clone().unwrap_or_else(|| {
+                    generated_title(set, principal.kind == PrincipalKind::Role, &roles)
+                }),
                 client,
                 model: None,
                 effort: None,

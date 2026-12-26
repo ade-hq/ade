@@ -3291,7 +3291,7 @@
         "project_id": { "$ref": "#/$defs/Uuid7" },
         "role": {
           "type": "object",
-          "required": ["key", "title"],
+          "required": ["key"],
           "properties": { "key": { "$ref": "#/$defs/Slug" }, "title": { "type": "string", "minLength": 1, "maxLength": 80 } },
           "additionalProperties": false
         },

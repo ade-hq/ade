@@ -47,7 +47,7 @@ struct Seat {
 const SEATS: [Seat; 5] = [
     Seat {
         key: "pm",
-        title: "ПМ",
+        title: "PM",
         task: None,
         steps: [
             "I am putting together a plan for the demo app.",
@@ -59,7 +59,7 @@ const SEATS: [Seat; 5] = [
     },
     Seat {
         key: "lead",
-        title: "Лид",
+        title: "Lead",
         task: None,
         steps: [
             "I am reviewing the project plan.",
@@ -71,7 +71,7 @@ const SEATS: [Seat; 5] = [
     },
     Seat {
         key: "worker-1",
-        title: "Разработчик 1",
+        title: "Worker 1",
         task: Some(0),
         steps: [
             "I am reading the counter task.",
@@ -83,7 +83,7 @@ const SEATS: [Seat; 5] = [
     },
     Seat {
         key: "worker-2",
-        title: "Разработчик 2",
+        title: "Worker 2",
         task: Some(1),
         steps: [
             "I am reading the styles task.",
@@ -95,7 +95,7 @@ const SEATS: [Seat; 5] = [
     },
     Seat {
         key: "reviewer",
-        title: "Ревьюер",
+        title: "Reviewer",
         task: None,
         steps: [
             "I am reading the acceptance criteria.",
@@ -204,7 +204,7 @@ pub(crate) fn create(
                 project_id: project.id.clone(),
                 role: RoleName {
                     key: seat.key.into(),
-                    title: seat.title.into(),
+                    title: Some(seat.title.into()),
                 },
                 client: Some(AccountClient::ClaudeCode),
                 client_chosen: false,
