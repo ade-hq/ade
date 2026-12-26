@@ -1903,11 +1903,18 @@ impl Manager {
             }
             if route::concerns(&store, args)? {
                 // The route asks vendors, so what no account changes is refused before it.
-                let (_, row, _, _) = relaunchable(service, &store, receipt, args, approval_id)?;
+                let (_, row, _, pristine) =
+                    relaunchable(service, &store, receipt, args, approval_id)?;
                 let session = self.session(&row)?;
                 super::moves::refuse_moving(&session)?;
-                let gates = if core { Gates::Strict } else { Gates::Asked };
-                route::Press::relaunch(service, &store, receipt, args, gates)?
+                if pristine.is_some() {
+                    // A bare resume of a pristine process goes back to its own account.
+                    // Keep the caller's arguments so relaunchable can check the evidence again.
+                    None
+                } else {
+                    let gates = if core { Gates::Strict } else { Gates::Asked };
+                    route::Press::relaunch(service, &store, receipt, args, gates)?
+                }
             } else {
                 None
             }
@@ -1930,6 +1937,7 @@ impl Manager {
         };
         let pick = route.as_ref().and_then(|route| route.pick.clone());
         let mut reset = None;
+        let mut pristine_account = None;
         let (mut role, row, location, resume, project_record, pristine) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
@@ -1946,6 +1954,9 @@ impl Manager {
                     return Err(not_resumable("missing_account"));
                 }
                 if let Some(source) = source {
+                    if pristine.is_some() {
+                        pristine_account = Some(source.clone());
+                    }
                     // The accounts of Codex share one history: the plain relaunch below resumes
                     // there, and only the other clients carry it.
                     let shares = route.is_some() && binding.client == AccountClient::Codex;
@@ -1977,7 +1988,10 @@ impl Manager {
                     let (target, _) = crate::accounts::select(
                         &store,
                         &ResolveArgs {
-                            account_id: args.account_id.clone(),
+                            account_id: args
+                                .account_id
+                                .clone()
+                                .or_else(|| pristine_account.clone()),
                             client: args.client.unwrap_or(role.client),
                             role_id: Some(role.id.clone()),
                             project_id: Some(role.project_id.clone()),
@@ -2107,7 +2121,7 @@ impl Manager {
             &project_record,
             LaunchOptions {
                 managed: mode,
-                account_id: args.account_id.as_deref(),
+                account_id: args.account_id.as_deref().or(pristine_account.as_deref()),
                 registered_role: true,
                 prompt: prompt.as_deref(),
                 resume: resume.as_ref(),
@@ -2126,6 +2140,9 @@ impl Manager {
         )?;
         launch.choice = choice;
         launch.client_choice = client_choice;
+        if pristine_account.is_some() {
+            launch.saves_account = false;
+        }
         if let Some(route) = &route {
             launch.saves_account = false;
             launch.non_metered = route.non_metered;

@@ -509,3 +509,62 @@ async fn an_explicit_resume_reads_the_unread_dispatch_of_its_open_assignment() {
         resumed.args
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_unread_dispatch_resume_uses_the_same_codex_account_in_a_planned_project() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut team = Team::start(&core).await;
+    let (account, worker, first) = team.codex(&core, &launches).await;
+    codex_turn(&core, &account, &worker, &first, "task_started").await;
+    let current = team
+        .assignment(&worker, "Existing assignment in a planned project")
+        .await;
+    let response = dispatch(&mut team.owner, current).await;
+    let assignment = ok(&response)["assignment_id"].as_str().unwrap();
+    codex_turn(&core, &account, &worker, &first, "task_complete").await;
+
+    // Re-create an unread letter that lay beside the older core's bare resume.
+    let mark = "UPDATE messages SET state = ?1
+                WHERE json_extract(notice, '$.event') = 'dispatched'
+                  AND json_extract(notice, '$.assignment_id') = ?2";
+    assert_eq!(
+        core.db().execute(mark, ["delivered", assignment]).unwrap(),
+        1
+    );
+    let (idle, reopened) = team.resume(&worker, &launches).await;
+    assert_eq!(reopened.session, first.session);
+    assert_eq!(core.db().execute(mark, ["queued", assignment]).unwrap(), 1);
+    plan(&core, &team.project, &[(&account, None)], &[], false);
+
+    let other = team.assignment(&idle, "A second assignment").await;
+    let response = dispatch(&mut team.owner, other).await;
+    assert_eq!(response["error"]["code"], "role_busy", "{response}");
+    assert_eq!(
+        response["error"]["details"]["resume_only"], true,
+        "{response}"
+    );
+    assert_eq!(
+        response["error"]["details"]["resume_role"], idle["role"]["key"],
+        "{response}"
+    );
+    let mut args = stop(&idle);
+    args["session"] = json!("resume");
+    let answer = team
+        .owner
+        .mutation("agent.relaunch", args, Uuid::now_v7())
+        .await;
+    assert!(
+        answer["result"]["terminal"].is_object(),
+        "the resume offered for the unread dispatch must succeed with an account plan: {answer}"
+    );
+    let resumed = launches.recv_timeout(BOUND).unwrap();
+    assert_eq!(resumed.session, first.session);
+    assert!(
+        resumed
+            .args
+            .last()
+            .unwrap()
+            .contains(&crate::agents::open_wait::read_mail(1))
+    );
+}
