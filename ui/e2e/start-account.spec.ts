@@ -5433,7 +5433,7 @@ async function openSmallList(
   page: Page,
   language: Language,
   options: Result<"account.model_options">,
-  width: 800 | 390 = 800,
+  width: 1440 | 800 | 390 = 800,
 ) {
   const form = await openPlanForm(
     page,
@@ -5445,7 +5445,8 @@ async function openSmallList(
     },
     width,
   );
-  await page.setViewportSize({ width, height: width === 800 ? 600 : 844 });
+  const height = { 1440: 900, 800: 600, 390: 844 }[width];
+  await page.setViewportSize({ width, height });
   // The plan's own item names the account too and stands above it.
   await form.account.click();
   await page.getByRole("option", { name: claude.label }).last().click();
@@ -5551,15 +5552,29 @@ for (const language of ["ru", "en"] as const)
         page,
       }) => {
         const list = await openSmallList(page, language, options(), width);
+        // Under a listed default, two lines high, the smallest window shows two
+        // rows whole and ends in the middle of the next (ADE-884).
+        const whole = width === 800 && held !== "the documented names" ? 2 : 3;
         await expect
           .poll(() => list.evaluate(wholeRows))
-          .toBeGreaterThanOrEqual(3);
+          .toBeGreaterThanOrEqual(whole);
         expect(await refused(page, language), "in the open menu").toBeLessThan(
           1,
         );
         await expect
           .poll(() => list.evaluate(wholeRows))
-          .toBeGreaterThanOrEqual(3);
+          .toBeGreaterThanOrEqual(whole);
+        // The footer with the sentence and the chosen row are whole.
+        await expect(page.locator(".model-catalog-footer")).toBeInViewport({
+          ratio: 1,
+        });
+        expect(
+          await list.evaluate(
+            standsWhole,
+            '[role="option"][aria-selected="true"]',
+          ),
+        ).toBe(true);
+        if (width === 800) await endsMidRow(list);
         await page.keyboard.press("Escape");
         await expect(list).toBeHidden();
         await expect(
@@ -5591,3 +5606,236 @@ for (const language of ["ru", "en"] as const)
           .evaluate((button) => button.scrollIntoView({ block: "center" }));
         expect(await refused(page, language)).toBeLessThan(1);
       });
+
+/** A list with more rows than its menu has room for. */
+const long = (): Result<"account.model_options"> => {
+  const list = kept(60_000);
+  const older = ["claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"];
+  return {
+    ...list,
+    models: [
+      ...list.models,
+      ...older.map((id) => ({
+        id,
+        resolved_id: id,
+        output_micros_per_mtok: null,
+        efforts: null,
+      })),
+    ],
+  };
+};
+
+/** How much of the row on the lower edge of the list is seen, from 0 to 1. */
+function shareOnEdge(box: Element): number {
+  const edge =
+    box.getBoundingClientRect().top + box.clientTop + box.clientHeight;
+  for (const row of box.querySelectorAll('[role="option"]')) {
+    const place = row.getBoundingClientRect();
+    if (place.top < edge && place.bottom > edge)
+      return (edge - place.top) / place.height;
+  }
+  return 0;
+}
+
+/** Whether the row of `selector` stands whole inside the list. */
+function standsWhole(box: Element, selector: string): boolean {
+  const shown = box.getBoundingClientRect();
+  const place = box.querySelector(selector)!.getBoundingClientRect();
+  return place.top >= shown.top - 1 && place.bottom <= shown.bottom + 1;
+}
+
+async function endsMidRow(list: Locator) {
+  await expect.poll(() => list.evaluate(shareOnEdge)).toBeGreaterThan(0.33);
+  expect(await list.evaluate(shareOnEdge)).toBeLessThan(0.67);
+}
+
+for (const width of [800, 1440] as const)
+  test(
+    `A model list with rows below ends in the middle of one at ${width}`,
+    {
+      tag: "@webkit",
+      annotation: {
+        type: "why-widths",
+        description:
+          "the window's height bounds the menu at 800, its own cap at 1440",
+      },
+    },
+    async ({ page }) => {
+      const list = await openSmallList(page, "ru", long(), width);
+      await endsMidRow(list);
+      await expect(list).toBeInViewport({ ratio: 1 });
+      await list.evaluate((box) => (box.scrollTop = box.scrollHeight));
+      expect(
+        await list.evaluate(standsWhole, '[role="option"]:last-of-type'),
+      ).toBe(true);
+    },
+  );
+
+test(
+  "A model list is cut when rows come while it is open, and not before",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const rows = long();
+    const one = { ...rows, models: rows.models.slice(0, 1) };
+    const list = await openSmallList(page, "ru", one);
+    // The default, the one model and «Другая модель…», with no limit of its own.
+    await expect(list.getByRole("option")).toHaveCount(3);
+    expect(await list.evaluate((box) => box.style.maxBlockSize)).toBe("");
+    // The page's next look at the list, and the press below, bring them all.
+    await answerWith(page, "account.model_options", rows);
+    await answerWith(page, "account.model_options_refresh", rows);
+    await expect(list.getByRole("option")).toHaveCount(9);
+    await endsMidRow(list);
+    // A refresh that brings nothing adds a sentence under the list.
+    await refused(page, "ru");
+    await endsMidRow(list);
+  },
+);
+
+test(
+  "The chosen model and each row the keys mark stand whole in a cut list",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const list = await openSmallList(page, "ru", long());
+    // The keyboard stays on the field, which `press` focuses.
+    const field = page.getByRole("combobox", {
+      name: catalogs.ru.modelPicker.model,
+      exact: true,
+    });
+    for (let row = 0; row < 4; row += 1) await field.press("ArrowDown");
+    await field.press("Enter");
+    await expect(list).toBeHidden();
+    await field.press("Enter");
+    const chosen = '[role="option"][aria-selected="true"]';
+    await expect.poll(() => list.evaluate(standsWhole, chosen)).toBe(true);
+    await endsMidRow(list);
+    const marked = '[role="option"][data-active]';
+    for (const key of ["ArrowDown", "ArrowUp"])
+      for (let row = 0; row < 9; row += 1) {
+        await field.press(key);
+        expect(await list.evaluate(standsWhole, marked)).toBe(true);
+      }
+  },
+);
+
+// Probe only (ADE-818): the frames of Claude's lists for the PM.
+const efforts818 = ["low", "medium", "high", "xhigh", "max", "ultracode"];
+function list818(
+  source: "documented" | "vendor_client",
+  status: "ready" | "stale",
+  fetched: string | null,
+  rows: (readonly [string, string | null])[],
+  unreached = false,
+): Result<"account.model_options"> {
+  return {
+    default_model: source === "documented" ? null : "claude-opus-5-6",
+    models: rows.map(([id, resolved]) => ({
+      id,
+      output_micros_per_mtok: null,
+      efforts: efforts818,
+      ...(resolved ? { resolved_id: resolved } : {}),
+    })),
+    efforts: efforts818,
+    catalog: {
+      account_id: claude.id,
+      account_kind: "subscription",
+      source,
+      fetched_at: fetched,
+      stale_at: null,
+      published_on: null,
+      refreshable: true,
+      status,
+      error: unreached ? "source_failed" : null,
+    },
+  };
+}
+const listed818 = [
+  ["opus", "claude-opus-5-6"],
+  ["fable", "claude-fable-5-2"],
+  ["sonnet", "claude-sonnet-5-6"],
+  ["haiku", "claude-haiku-5-5"],
+  ["claude-opus-5-5", "claude-opus-5-5"],
+  ["claude-opus-5", "claude-opus-5"],
+  ["claude-sonnet-5-5", "claude-sonnet-5-5"],
+  ["claude-fable-5", "claude-fable-5"],
+  ["claude-opus-4-8", "claude-opus-4-8"],
+  ["claude-sonnet-4-6", "claude-sonnet-4-6"],
+] as const;
+const scenes818 = {
+  "before-first-list": () =>
+    list818("documented", "stale", null, [
+      ["opus", null],
+      ["sonnet", null],
+      ["haiku", null],
+      ["fable", null],
+    ]),
+  listed: () =>
+    list818("vendor_client", "ready", new Date().toISOString(), [...listed818]),
+  "no-network": () =>
+    list818(
+      "vendor_client",
+      "stale",
+      new Date(Date.now() - 30 * 3_600_000).toISOString(),
+      [...listed818],
+      true,
+    ),
+};
+
+for (const [width, height] of [
+  [390, 844],
+  [800, 600],
+  [1440, 900],
+] as const)
+  for (const [scene, list] of Object.entries(scenes818))
+    test(`frames 818 ${scene} ${width}`, async ({ page }, info) => {
+      models[claude.id] = list();
+      const form = await openPlanForm(
+        page,
+        "new role",
+        "ru",
+        { previews: { new: claudeByPlan, resume: claudeByPlan } },
+        width,
+      );
+      await page.setViewportSize({ width, height });
+      // The plan's own item names the account too and stands above it.
+      await form.account.click();
+      await page.getByRole("option", { name: claude.label }).last().click();
+      await expect(form.model).toBeEnabled();
+      await form.model.scrollIntoViewIfNeeded();
+      await page.screenshot({
+        path: info.outputPath(`ade-818-${scene}-closed-ru-${width}.png`),
+      });
+      await form.model.click();
+      await expect(page.getByRole("option").first()).toBeVisible();
+      await page.screenshot({
+        path: info.outputPath(`ade-818-${scene}-open-ru-${width}.png`),
+      });
+      // A press that brings nothing new. Over a list that is ready the same
+      // answer is a success, so the refused one says it failed.
+      if (scene === "listed") {
+        const held = list();
+        await answerWith(page, "account.model_options_refresh", {
+          ...held,
+          catalog: {
+            ...held.catalog!,
+            status: "stale",
+            error: "source_failed",
+          },
+        });
+      }
+      const words = catalogs.ru.modelPicker;
+      await page
+        .getByRole("button", { name: words.refresh, exact: true })
+        .click();
+      await expect(
+        page.locator(".model-catalog-unrefreshed[data-said]"),
+      ).toBeVisible();
+      await page.screenshot({
+        path: info.outputPath(`ade-818-${scene}-pressed-open-ru-${width}.png`),
+      });
+      await page.keyboard.press("Escape");
+      await form.model.scrollIntoViewIfNeeded();
+      await page.screenshot({
+        path: info.outputPath(`ade-818-${scene}-pressed-closed-ru-${width}.png`),
+      });
+    });
