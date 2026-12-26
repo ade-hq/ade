@@ -24,6 +24,7 @@ jobs:
         include:
           - {part: library, runner: ubuntu-24.04}
           - {part: files, runner: ubuntu-24.04}
+          - {part: halves, runner: ubuntu-24.04}
     defaults:
       run:
         shell: bash

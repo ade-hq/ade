@@ -402,12 +402,13 @@ impl Press {
     /// The account this press starts on, or why it starts on none.
     pub fn route(&self, service: &Service, db: &SharedStore) -> Result<Route> {
         if let Some(source) = self.source.as_ref().filter(|_| self.stays) {
+            let unchecked = self.unchecked(service, db)?.is_some();
             // The caller weighs it with the wait that this restart answers (`check_go_on`).
             return Ok(Route {
                 account_id: source.account_id.clone(),
                 client: source.client,
                 pick: None,
-                non_metered: true,
+                non_metered: !unchecked,
             });
         }
         if let Some(chosen) = self.chosen(service, db, false)?
@@ -594,9 +595,56 @@ impl Press {
             && moves::check_resume_history(service, adapter, &to, &source.id).is_ok())
     }
 
+    /// The account of a project on all accounts where no checked one can do this work
+    /// (`unchecked_account`). A session goes on where it is.
+    fn unchecked(
+        &self,
+        service: &Service,
+        db: &SharedStore,
+    ) -> Result<Option<(AccountClient, String)>> {
+        let plan = &self.plan.plan;
+        if plan.accounts.is_none() {
+            return Ok(None);
+        }
+        let (kind, _) = active_route(db, &self.role)?;
+        let source = self.source.as_ref();
+        if source.is_some_and(|source| gate::managed::entry(plan, &source.account_id).is_none()) {
+            return Ok(None);
+        }
+        let bound = source.map(|source| source.client).or(self.client);
+        let store = db.lock().expect("store poisoned");
+        let project = (self.role.project_id.as_str(), plan);
+        let clients = (bound, Some(self.role.client));
+        let found = super::unchecked_account(service, &store, project, kind, clients)?;
+        Ok(found.map(|found| match source {
+            Some(source) => (source.client, source.account_id.clone()),
+            None => found,
+        }))
+    }
+
     /// The account without the person's choice: the session's own one while it has room, then the
     /// plan's pick. The pick stands from here on, whatever other account gets better meanwhile.
     fn by_plan(&self, service: &Service, db: &SharedStore, preview: bool) -> Result<Route> {
+        if let Some((client, account_id)) = self.unchecked(service, db)? {
+            if let Some(source) = &self.source {
+                self.own_account(service, db, source, preview)?;
+            } else {
+                let to = (client, account_id.as_str());
+                startable(
+                    service,
+                    db,
+                    &self.role.project_id,
+                    to,
+                    (preview, self.gates),
+                )?;
+            }
+            return Ok(Route {
+                account_id,
+                client,
+                pick: None,
+                non_metered: false,
+            });
+        }
         let mut excluded = BTreeSet::new();
         let mut own = None;
         if let Some(source) = &self.source {

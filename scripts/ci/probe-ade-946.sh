@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Probe for ADE-946, on its own branch only.
 set -uo pipefail
+failed=0
 run() {
   echo "=== $*"
-  cargo test --locked -p ade-core --features sandbox "$@" > run.log 2>&1
+  cargo test --locked -p ade-core "$@" > run.log 2>&1
   local status=$?
   echo "exit $status"
   grep -aE "^test result|^test .*(FAILED|all_accounts|wizards_first)" run.log
@@ -13,11 +14,28 @@ run() {
     failed=1
   fi
 }
-failed=0
-if [[ $PART == library ]]; then
-  run --lib -- account_plan:: store:: usage:: pick:: accounts:: wire:: ipc::tests
-else
-  run --test project_create --test project_plan --test store_control --test store_creations --test store_database \
-    --test store_handovers --test store_tasks --test handover_flow --test account_plan_editor --no-fail-fast
-fi
+store=crates/ade-core/src/store/account_plan.rs
+case $PART in
+library) run --features sandbox --lib -- account_plan:: store:: usage:: pick:: accounts:: wire:: ipc::tests ;;
+files)
+  run --features test-loopback,sandbox --no-fail-fast --test project_create --test project_plan \
+    --test store_control --test store_creations --test store_database --test store_handovers \
+    --test store_tasks --test handover_flow --test account_plan_editor
+  ;;
+halves)
+  # The person's word is not looked at: the case has to be red on the person's agent.
+  perl -0pi -e 's/Ok\(self\s*\.role_choice\(role\)\?\s*\.is_none_or\(\|\(_, chosen\)\| chosen != account\)\)/let _ = role; Ok(true)/' "$store"
+  git diff --quiet -- "$store" && { echo "the half did not apply"; exit 1; }
+  run --features sandbox --lib -- all_accounts::only_an_account
+  ((failed)) || { echo "the half stayed green"; exit 1; }
+  failed=0
+  git checkout -q HEAD -- "$store"
+  # New projects as before: the wizard's case has to be red on the project's accounts.
+  perl -0pi -e 's/None if subscriptions\(connection\)\?\.is_empty\(\) =>/None if true =>/' "$store"
+  git diff --quiet -- "$store" && { echo "the half did not apply"; exit 1; }
+  run --features test-loopback,sandbox --test project_create the_wizards_first_agent
+  ((failed)) || { echo "the half stayed green"; exit 1; }
+  failed=0
+  ;;
+esac
 exit "$failed"

@@ -11,7 +11,7 @@ use crate::{
     },
     store::{
         AccountRecord, AccountStay, TerminalRecord,
-        account_plan::{AccountPlanSource, EffectiveAccountPlan},
+        account_plan::{AccountPlan, AccountPlanSource, EffectiveAccountPlan},
     },
     supervisor::duty,
     wire::{
@@ -111,7 +111,7 @@ pub(super) fn read(store: &Store, project: &str) -> Result<Option<EffectiveAccou
 pub(super) fn source_blocked(
     service: &Service,
     store: &Store,
-    project: &str,
+    (project, role): (&str, &str),
     account: &str,
 ) -> Result<bool> {
     let Some(plan) = read(store, project)?.filter(|plan| plan.plan.auto_move) else {
@@ -120,7 +120,10 @@ pub(super) fn source_blocked(
     let Some(row) = store.account(account).map_err(store_failure)? else {
         return Ok(true);
     };
-    if gate::managed::entry(&plan.plan, account).is_none() {
+    if store
+        .outside_plan(&plan.plan, role, account)
+        .map_err(store_failure)?
+    {
         return Ok(true);
     }
     Ok(gate::stopping(
@@ -134,6 +137,49 @@ pub(super) fn source_blocked(
         .map_err(store_failure)?,
     )
     .is_some())
+}
+
+/// The account of a start in a project on all accounts where no checked one can do this work: the
+/// person has not said yet that they bring no extra charges. The start then goes as it does in a
+/// project without a plan, and an agent's start asks the person first (accounts.md 3.4). A checked
+/// account that has no room now is a refusal of the plan as ever.
+///
+/// `bound` is the client that the request or the person holds to, `usual` the one it starts with
+/// when nothing holds it.
+pub(super) fn unchecked_account(
+    service: &Service,
+    store: &Store,
+    (project, plan): (&str, &AccountPlan),
+    kind: Kind,
+    (bound, usual): (Option<AccountClient>, Option<AccountClient>),
+) -> Result<Option<(AccountClient, String)>> {
+    if plan.accounts.is_none() {
+        return Ok(None);
+    }
+    let policy = load(service, store)?;
+    let options = policy.options(project, kind);
+    let does = |client| match bound {
+        Some(bound) => bound == client,
+        None => options.iter().any(|option| option.client == client),
+    };
+    let mut open = Vec::new();
+    for (id, _) in gate::managed::entries(plan) {
+        let row = store.account(id).map_err(store_failure)?;
+        // A paused account takes no work.
+        let Some(row) = row.filter(|row| row.account.limit_ceiling_percent != Some(0)) else {
+            continue;
+        };
+        let client = row.account.client;
+        if does(client) && crate::accounts::moves::metered_refusal(&row).is_none() {
+            return Ok(None);
+        }
+        open.push((client, row.account.id));
+    }
+    let usual = bound.or(usual);
+    let at = (open.iter())
+        .position(|(client, _)| Some(*client) == usual)
+        .or_else(|| open.iter().position(|(client, _)| does(*client)));
+    Ok(at.map(|at| open.swap_remove(at)))
 }
 
 pub(super) fn kind(role: &AdapterRole) -> Kind {
@@ -1801,10 +1847,11 @@ pub(crate) fn preview(
         let saved = store
             .project_account_plan(project_id)
             .map_err(store_failure)?;
+        let draft = draft.cloned().unwrap_or_else(|| saved.adoption_draft());
         let plan = EffectiveAccountPlan {
             source: AccountPlanSource::Project,
             revision: saved.revision,
-            plan: draft.cloned().unwrap_or_else(|| saved.adoption_draft()),
+            plan: store.with_accounts(draft).map_err(store_failure)?,
         };
         let terminal = stored_role_terminal(&store, role.as_ref())?;
         let active = if let Some(row) = &terminal
@@ -1856,6 +1903,7 @@ pub(crate) fn preview(
         (role, plan, active, chosen_by, came_from, outcome, cwd)
     };
     let active_id = active.as_ref().map(|row| row.account_id.as_str());
+    let mut unchecked = None;
     let (request, review) = if let Some(role) = &role {
         let (kind, review) = active_route(db, role)?;
         let store = db.lock().expect("store poisoned");
@@ -1863,12 +1911,22 @@ pub(crate) fn preview(
             Some(id) => successor(&store, role, kind, id)?,
             // Nothing runs, so this is what the next start would take.
             None => {
-                let asks = Asks::within(chosen_client(&store, role)?);
+                let held = chosen_client(&store, role)?;
+                let plan = (project_id.as_str(), &plan.plan);
+                let clients = (held, Some(role.client));
+                unchecked = unchecked_account(service, &store, plan, kind, clients)?;
+                let asks = Asks::within(held);
                 named_start(project_id, kind, false, asks)
             }
         };
         (request, review)
     } else {
+        {
+            let store = db.lock().expect("store poisoned");
+            let plan = (project_id.as_str(), &plan.plan);
+            let kind = Kind::Implementation;
+            unchecked = unchecked_account(service, &store, plan, kind, (chosen, None))?;
+        }
         let asks = Asks::within(chosen);
         let request = named_start(project_id, Kind::Implementation, true, asks);
         (request, None)
@@ -1931,11 +1989,23 @@ pub(crate) fn preview(
             )
         }
     };
+    let (next, reason, retry_at) = match unchecked {
+        Some((client, account)) => {
+            let same = role.as_ref().filter(|role| role.client == client);
+            let model = same.and_then(|role| role.model.clone()).unwrap_or_default();
+            let start = json!({
+                "account_id": account, "client": client, "model": model, "transition": "start"
+            });
+            (Some(start), None, None)
+        }
+        None => (next, reason, retry_at),
+    };
     let mut seen = BTreeSet::new();
+    let taken = next.as_ref().and_then(|next| next["account_id"].as_str());
     let skipped: Vec<_> = decision.candidates.iter().filter_map(|row| {
         let id = row.account_id.as_deref()?;
         let blocker = row.blockers.first()?;
-        (Some(id) != active_id && seen.insert(id) &&
+        (Some(id) != active_id && taken != Some(id) && seen.insert(id) &&
             !matches!(&decision.outcome, pick::Outcome::Selected(selected) if selected.account_id == id))
             .then(|| json!({"account_id": id, "reason": blocker.reason}))
     }).collect();

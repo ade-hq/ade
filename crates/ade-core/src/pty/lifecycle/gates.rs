@@ -531,9 +531,13 @@ impl Manager {
             }
             let plan = super::managed_plan::read(&store, &target.project)?;
             let account = store.account(&target.account).map_err(store_failure)?;
-            let removed = plan.as_ref().is_some_and(|plan| {
-                account.is_none() || gate::managed::entry(&plan.plan, &target.account).is_none()
-            });
+            let removed = match &plan {
+                Some(_) if account.is_none() => true,
+                Some(plan) => store
+                    .outside_plan(&plan.plan, &role, &target.account)
+                    .map_err(store_failure)?,
+                None => false,
+            };
             // A dialogue's limit is kept as its account's reading (recovery.md, "Limits and
             // resets") for choices and starts. It does not stop the agent that stands at that
             // limit: the stop would not ask whether anything raises it again.

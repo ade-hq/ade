@@ -1,6 +1,9 @@
 //! A project that works on all connected subscriptions (accounts.md 3.4).
 use super::{role_profile::relaunch, *};
-use crate::store::account_plan::AccountPlanAccounts;
+use crate::store::{
+    Change,
+    account_plan::{AccountPlanAccounts, AccountPlanMode},
+};
 
 /// An account as a person connects it: nobody has said yet whether it can charge extra.
 async fn unchecked(core: &Core, owner: &mut Client, name: &str) -> Account {
@@ -140,8 +143,9 @@ async fn only_an_account_that_the_person_named_keeps_its_agent_outside_the_list(
     let (by_person, launch) = core
         .launch(&mut owner, &project, &key.id, "paid", "worker")
         .await;
+    // The end of a turn is where an agent outside the list stops, before anything reads it idle.
     let mut peer = verified_claude(&core, &by_person["terminal"], &launch, false).await;
-    idle(&core, &mut peer, &by_person["terminal"], &launch).await;
+    report_idle(&mut peer, &by_person["terminal"], &launch).await;
     let (_, process) = core
         .launch(&mut owner, &project, &listed.id, "pm", "pm")
         .await;
@@ -150,7 +154,7 @@ async fn only_an_account_that_the_person_named_keeps_its_agent_outside_the_list(
         .launch(&mut pm, &project, &other.id, "other", "worker")
         .await;
     let mut peer = verified_claude(&core, &by_agent["terminal"], &launch, false).await;
-    idle(&core, &mut peer, &by_agent["terminal"], &launch).await;
+    report_idle(&mut peer, &by_agent["terminal"], &launch).await;
 
     check_gates(&core, &project);
     wait("the agent on an account that an agent named", || {
@@ -229,4 +233,51 @@ async fn all_accounts_are_the_subscriptions_connected_now() {
     let default = json!({"account_id":later.id});
     ok(&owner.req("account.set_default", default).await);
     assert_eq!(listed(), [later.id, first.id]);
+}
+
+/// Event: a person with paid keys alone makes a project. All accounts would hold none for it, and
+/// its first agent would be refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_project_works_on_all_accounts_once_a_subscription_is_connected() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let created = |key: &str| {
+        let project = core.project(key);
+        let handle = core.service().store_handle().unwrap();
+        let mut store = handle.lock().unwrap();
+        store
+            .apply(&[Change::SnapshotAccountPlan(&project)])
+            .unwrap();
+        store.project_account_plan(&project).unwrap()
+    };
+    Account::register(&core, &mut owner, "key", AccountClient::ClaudeCode, true).await;
+    let paid = created("paid");
+    assert_eq!(paid.mode, AccountPlanMode::Legacy);
+    let only = unchecked(&core, &mut owner, "only").await;
+    let saved = created("team");
+    assert_eq!(saved.plan.accounts, Some(AccountPlanAccounts::All));
+    assert!(saved.plan.auto_move);
+    assert_eq!(saved.plan.allowed[0].account.account_id, only.id);
+}
+
+/// Event: the last subscription is removed from a project that works on all of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_no_subscription_left_a_start_is_refused_as_with_an_empty_plan() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let (empty, all) = (core.project("empty"), core.project("all"));
+    Account::register(&core, &mut owner, "key", AccountClient::ClaudeCode, true).await;
+    plan(&core, &empty, &[], &[], true);
+    works_on_all(&core, &all);
+    let expected = start_as(&mut owner, &empty, "worker").await["error"].clone();
+    let refused = start_as(&mut owner, &all, "worker").await["error"].clone();
+    assert_eq!(expected["code"], "no_account", "{expected}");
+    assert_eq!(refused["code"], expected["code"], "{refused}");
+    assert_eq!(refused["details"]["reason"], expected["details"]["reason"]);
+    assert_no_launch(&core);
+
+    let first = unchecked(&core, &mut owner, "first").await;
+    let started = start_as(&mut owner, &all, "worker").await;
+    assert_account(ok(&started), &first);
+    assert_home(&last_launch(&core), &first);
 }
