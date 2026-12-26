@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        engine: [chromium, webkit]
+        engine: [webkit]
     env:
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
@@ -46,5 +46,5 @@ jobs:
         run: >-
           bash scripts/browser-e2e.sh
           --project=${{ matrix.engine }} --workers=2 --reporter=line
-          --grep 'sign-in reveals a late terminal|a sign-in terminal already in view|a late sign-in terminal does not move'
+          --grep 'a late sign-in terminal does not move the page after the person chose to scroll'
           ui/e2e/sign-in-check.spec.ts

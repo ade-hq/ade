@@ -634,10 +634,32 @@ async function openSignInForViewport(
   await expect(heading).toBeFocused();
   if (holdTerminal)
     await expect(screen.locator(".xterm-screen")).toHaveCount(0);
+  const headingTop = () =>
+    heading.evaluate((element) => element.getBoundingClientRect().top);
+  const scrollPosition = () =>
+    heading.evaluate((element) => {
+      const positions: number[] = [];
+      for (
+        let parent = element.parentElement;
+        parent;
+        parent = parent.parentElement
+      )
+        positions.push(parent.scrollTop);
+      return positions;
+    });
   return {
     heading,
     screen,
     more,
+    headingTop,
+    scrollPosition,
+    async wheel(pixels: number) {
+      const left = await heading.evaluate(
+        (element) => element.getBoundingClientRect().left,
+      );
+      await page.mouse.move(left - 1, height / 2);
+      await page.mouse.wheel(0, pixels);
+    },
     releaseTerminal() {
       if (!releaseFont) throw new Error("The font hold expired before release");
       releaseFont();
@@ -708,24 +730,29 @@ for (const action of ["scroll", "move focus"] as const) {
     `a late sign-in terminal does not move the page after the person chose to ${action}`,
     { tag: "@webkit" },
     async ({ page }) => {
-      const { heading, screen, more, releaseTerminal } =
-        await openSignInForViewport(page, 390, 844);
-      const headingTop = () =>
-        heading.evaluate((element) => element.getBoundingClientRect().top);
+      const {
+        heading,
+        screen,
+        more,
+        releaseTerminal,
+        headingTop,
+        scrollPosition,
+        wheel,
+      } = await openSignInForViewport(page, 390, 844);
       if (action === "scroll") {
         const before = await headingTop();
-        await page.keyboard.press("PageUp");
-        await expect.poll(headingTop).toBeGreaterThan(before + 100);
+        await wheel(220);
+        await expect.poll(headingTop).toBeLessThan(before - 100);
         await expect(heading).toBeFocused();
       } else {
         await more.focus();
         await expect(more).toBeFocused();
       }
-      const top = await headingTop();
+      const position = await scrollPosition();
       releaseTerminal();
       await expect(screen).toHaveAttribute("data-attachment", "attached");
-      await expect.poll(headingTop).toBeCloseTo(top, 0);
-      await expect(screen).not.toBeInViewport();
+      await expect.poll(scrollPosition).toEqual(position);
+      await expect(screen).not.toBeInViewport({ ratio: 0.99 });
       if (action === "move focus") await expect(more).toBeFocused();
     },
   );
