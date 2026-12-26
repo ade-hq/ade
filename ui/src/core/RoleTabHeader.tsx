@@ -1950,11 +1950,6 @@ export function RoleTabHeader(props: {
     if (detailsToggle?.getAttribute("aria-expanded") === "false")
       detailsToggle.click();
   };
-  const openScreen = () => {
-    if (detailsToggle?.getAttribute("aria-expanded") === "true")
-      detailsToggle.click();
-    props.onScreen?.();
-  };
   /** Why the role waits, and a launch the client did not confirm. */
   const roleNotes = () => (
     <>
@@ -1995,7 +1990,7 @@ export function RoleTabHeader(props: {
             launch={current()}
             program={clientNames[agent().client]}
             title={title()}
-            onOpen={props.onScreen && openScreen}
+            onOpen={props.single ? props.onScreen : undefined}
           />
         )}
       </Show>
