@@ -1,0 +1,94 @@
+name: ADE-902 macOS review cases
+on:
+  push:
+    branches: [DXVSI/probe-ade-902-macos-review]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  macos:
+    name: macOS review cases
+    if: github.repository == 'ade-hq/ade'
+    runs-on: macos-15
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: bun run build
+      - name: Verify the reporting fixtures
+        run: node --test scripts/ci/fixtures/{macos-tests,windows-cases,windows-tests}.fixture.mjs
+      - name: Read the named test outcomes
+        run: |
+          export CARGO_TERM_COLOR=never LC_ALL=C
+          cargo test --locked -p ade-core --features test-loopback,sandbox --test claude_adapter \
+            -- --exact compaction::compaction_round_trip_is_generation_bound_and_writes_no_input \
+            compaction::a_compaction_by_command_returns_the_files_of_an_ordinary_launch \
+            compaction::a_compaction_of_a_full_context_returns_the_files_of_an_ordinary_launch \
+            compaction::compaction_forwarder_is_silent_without_control 2>&1 | tee compaction.log
+          cargo test --locked -p ade-core --features test-loopback,sandbox --test homes_generation \
+            -- --exact generator_handover_only_activates_selected_targets_after_review 2>&1 | tee generator.log
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib \
+            -- --exact ipc::control::tests::account_plan::standing::beside::four_starts_on_the_account_of_an_idle_agent_all_go_after_one_question \
+            ipc::control::tests::account_plan::standing::beside::four_starts_by_the_plan_beside_an_idle_agent_all_go_after_one_question \
+            ipc::control::tests::account_plan::standing::beside::a_start_that_needs_the_week_asks_beside_a_session_that_reports_five_hours_alone \
+            ipc::control::tests::account_plan::standing::beside::a_start_by_the_plan_that_needs_the_week_asks_beside_such_a_session_too \
+            ipc::control::tests::account_plan::standing::limit_move::before_stop::an_account_that_nobody_is_signed_in_to_does_not_cost_the_agent_its_session 2>&1 | tee standing.log
+          cargo test --locked -p ade-platform --test contract -- --exact --test-threads=1 \
+            job::pty::child_fds_only_stdio session::pty::child_fds_only_stdio 2>&1 | tee contract.log
+          cargo test --locked -p ade-platform --test macos_ipc_lifetime \
+            -- --exact lifetime::autostart_off_keeps_core 2>&1 | tee lifetime.log
+          node --input-type=module <<'PROBE'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          import { linesOf, outcomesOf, programsOf } from './scripts/ci/windows-report.mjs';
+
+          function verify(program, cases, expectedSkipped) {
+            const rows = programsOf(linesOf(readFileSync(`${program}.log`, 'utf8')));
+            assert.equal(rows.length, 1);
+            const result = outcomesOf(rows[0]);
+            for (const [name, status] of result.results) {
+              const reason = result.left.get(name);
+              console.log(`${program}: ${name}: ${reason ? `did nothing, ${reason}` : status}`);
+            }
+            console.log(`${program}: ${result.ran} ran, ${result.left.size} did nothing`);
+            assert.equal(result.complete, true);
+            assert.equal(result.skipProblem, undefined);
+            assert.equal(result.failed + result.ignored, 0);
+            assert.equal(result.results.size, cases);
+            assert.equal(result.ran + result.left.size, cases);
+            if (expectedSkipped) {
+              assert.deepEqual([...result.left.keys()], expectedSkipped);
+            } else if (result.left.size) {
+              assert.equal(result.left.get('lifetime::autostart_off_keeps_core'),
+                'the fixture could not register autostart');
+            }
+          }
+
+          verify('compaction', 4, ['compaction::compaction_forwarder_is_silent_without_control']);
+          verify('generator', 1, ['generator_handover_only_activates_selected_targets_after_review']);
+          verify('standing', 5, []);
+          verify('contract', 2, ['job::pty::child_fds_only_stdio']);
+          verify('lifetime', 1);
+          PROBE
