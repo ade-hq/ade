@@ -437,7 +437,7 @@ export function RoleTabHeader(props: {
   /** Why the agent is still down and what the person has to do. */
   const backNote = () => {
     const current = back();
-    return current && comesBackNote(current);
+    return current && comesBackNote(current, props.terminal.agent?.client);
   };
   const title = () => rosterTitle(props.terminal.title, control());
   const canSetSandbox = () =>
@@ -2719,6 +2719,7 @@ export function RoleTabHeader(props: {
             <Match when={panel() === "recovery"}>
               <RecoveryForm
                 roleId={agent().role_id}
+                client={agent().client}
                 projectId={props.controls.projectId()}
                 title={title()}
                 onClose={() => closeOptions()}
