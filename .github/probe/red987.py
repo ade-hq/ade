@@ -31,7 +31,9 @@ ROOM_NOTICE = "a_wait_after_room_says_room_and_not_a_reset"
 NOTICE = "crates/ade-core/src/notifications/waiting.rs"
 ENDED = "crates/ade-core/src/tasks/ended.rs"
 UNTIL = "room_before_the_named_reset_is_never_told_as_the_reset"
+CASE_FILE = "crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/after_reset.rs"
 EXPECTED = {
+    "no-until-undated": (["room_before_the_named_reset_is_never_told_as_the_reset"], []),
     "no-until": (
         [
             UNTIL,
@@ -83,6 +85,14 @@ elif half == "no-notice":
         "WaitReason::LimitReset if wait.by_room => Self::LimitRoom,",
         "WaitReason::LimitReset if wait.by_room && false => Self::LimitRoom,",
     )
+elif half == "no-until-undated":
+    patch(
+        ENDED,
+        "Some(reset) if !self.asked.by_room => Some(reset.at),",
+        "Some(reset) if !self.asked.by_room || true => Some(reset.at),",
+    )
+    start = "async fn room_before_the_named_reset_is_never_told_as_the_reset() {\n    for named in "
+    patch(CASE_FILE, start + "[true, false] {", start + "[false] {")
 elif half == "no-until":
     patch(
         ENDED,
