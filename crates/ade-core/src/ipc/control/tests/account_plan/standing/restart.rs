@@ -395,6 +395,38 @@ async fn whatever_stands_in_the_way_at_the_account_holds_the_restart_back_alone(
     restarted(&core, role, reset).await;
 }
 
+/// Event: the account of an agent at its limit is signed in with a key by the time the limit resets,
+/// and nobody is there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_account_known_to_be_signed_in_with_a_key_is_not_restarted_after_its_reset() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    // Held by another obstacle first, so that no look restarts it before the sign-in is stored.
+    account(&core, &pair.first, "overage", Some("possible"));
+    let reset = now() - 30 * MINUTE;
+    has_room(&core, &pair, &role, reset).await;
+    held_back(&core, &mut owner, &pair, &role, "metered").await;
+
+    let signed_in = |method: &str| {
+        let changed = core.db().execute(
+            "UPDATE accounts SET overage = 'none', sign_in = json_set(sign_in, '$.method', ?1)
+             WHERE id = ?2",
+            params![method, pair.first.id],
+        );
+        assert_eq!(changed.unwrap(), 1);
+    };
+    signed_in("api_key");
+    held_back(&core, &mut owner, &pair, &role, "metered").await;
+    assert!(lines(&core, &role).is_empty());
+
+    signed_in("claude.ai");
+    restarted(&core, role, reset).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_wait_for_a_reading_leaves_the_one_restart_for_later() {
     if !has_a_probe() {

@@ -19,6 +19,7 @@ export const accountClients = [
 /** The ways of a sign-in that is paid by use, as the clients name them (1.4). */
 const keyMethods: readonly string[] = [
   "apiKey",
+  "amazonBedrock",
   "api_key",
   "api_key_helper",
   "third_party",
@@ -32,6 +33,13 @@ export const reportedKind = (
   signIn: Pick<Common_AccountSignIn, "method"> | null,
 ): Common_AccountKind =>
   keyMethods.includes(signIn?.method ?? "") ? "api_key" : "subscription";
+
+/** Whether a stored subscription is signed in with a key, so every use is paid. */
+export const paidByKey = ({
+  kind,
+  sign_in,
+}: Pick<Common_Account, "kind" | "sign_in">): boolean =>
+  kind === "subscription" && reportedKind(sign_in) === "api_key";
 
 /**
  * Variables that outrank a Claude home's own sign-in; removed for a

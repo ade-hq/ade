@@ -1,5 +1,6 @@
 // The account moves a role tab shows (accounts.md 5): one record per role, the
 // newest the core has told, and the line for a refused request.
+import { paidByKey } from "../accounts/clients";
 import { stopShown } from "../accounts/gates";
 import { usageTotal } from "../actions/reasons/role";
 import type { PageRead } from "../data/page-read";
@@ -63,7 +64,8 @@ const uncharged = (
 ): boolean =>
   account.id !== currentId &&
   account.kind === "subscription" &&
-  account.overage === "none";
+  account.overage === "none" &&
+  !paidByKey(account);
 
 const signedOut = ({ sign_in }: Common_Account): boolean =>
   sign_in.state === "signed_out" || sign_in.state === "expired";
