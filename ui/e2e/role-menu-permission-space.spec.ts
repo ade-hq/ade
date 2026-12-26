@@ -31,7 +31,9 @@ test("@webkit the next permission menu releases space after a settled answer wit
     name: "Доступ к компьютеру",
     exact: true,
   });
-  const row = menu.locator(".role-tab-action").filter({ has: choice });
+  const row = menu.locator(".role-tab-action").filter({
+    has: page.getByRole("button", { name: "Доступ к компьютеру", exact: true }),
+  });
   const height = () =>
     row.evaluate((element) => element.getBoundingClientRect().height);
 
