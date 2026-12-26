@@ -611,6 +611,13 @@ test(
       start(page, tab),
       "a pending Start keeps its keyboard focus",
     ).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(opener(page, tab)).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(
+      start(page, tab),
+      "a pending Start stays in the row's keyboard order",
+    ).toBeFocused();
     await page.keyboard.press("Enter");
     await start(page, tab).dispatchEvent("click");
     expect(
@@ -877,15 +884,6 @@ for (const [width, height] of [
         "only the wide layout places Start alongside the opener",
       ).toBe(width === 1440);
       await frame("stopped", row(page, long));
-      await start(page, long).click();
-      await expect(start(page, long)).toBeDisabled();
-      await expect(row(page, long).getByRole("status")).toBeVisible();
-      await frame("after-press", row(page, long));
-      expect(await heldRelaunches(page, true)).toBe(1);
-      await expect(opener(page, long)).toHaveAttribute(
-        "data-state",
-        "waiting_input",
-      );
 
       await start(page, failed).scrollIntoViewIfNeeded();
       await expectWholeRowWords(
@@ -895,6 +893,9 @@ for (const [width, height] of [
       await expect(state(page, signedOut)).toContainText("входа в аккаунт");
       await frame("sign-in-lost", row(page, signedOut));
       await expect(start(page, automatic)).toHaveCount(0);
+      await expectWholeRowWords(
+        row(page, automatic).locator(".agent-row-name-text"),
+      );
       await frame("automatic-return", row(page, automatic));
 
       await start(page, refused).click();
@@ -903,6 +904,16 @@ for (const [width, height] of [
         ru.core.launchAccount.reasons.ceiling,
       );
       await frame("refusal", row(page, refused));
+
+      await start(page, long).click();
+      await expect(start(page, long)).toBeDisabled();
+      await expect(row(page, long).getByRole("status")).toBeVisible();
+      await frame("after-press", row(page, long));
+      expect(await heldRelaunches(page, true)).toBe(1);
+      await expect(opener(page, long)).toHaveAttribute(
+        "data-state",
+        "waiting_input",
+      );
     },
   );
 
