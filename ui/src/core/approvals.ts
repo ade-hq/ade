@@ -1,5 +1,6 @@
 // What «Ждёт вас» reads from an approval (control.md 5.3): which ones still
 // wait, in what order, and which card offers the second button of 5.4.
+import { lastSegment } from "../format";
 import type { ControlAccount } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
 import type { Common_ControlApproval } from "../ipc/wire.generated";
@@ -81,13 +82,28 @@ export function proposedStep(approval: Common_ControlApproval): {
 }
 
 /** What for, in the owner's words; an operation without words keeps its name. */
-export function approvalWhat(approval: Common_ControlApproval): string {
+/**
+ * `roleTitle` names the agents of a `role.reap`, which the core lists by key
+ * in the request's text; without it they stay keys.
+ */
+export function approvalWhat(
+  approval: Common_ControlApproval,
+  roleTitle: (key: string) => string = (key) => key,
+): string {
   const { subject } = approval;
   const proposed = proposedStep(approval);
   if (proposed) return text.strictness.what(proposed.branch, proposed.next);
   // A start keeps its own words: the press starts an agent too.
   if (subject.same_maker && approval.op !== "agent.start")
     return text.sameMaker.what(subject.same_maker.key);
+  // Two deletions are told apart by their folder; an older core names none.
+  if (approval.op === "worktree.remove" && subject.worktree_path)
+    return text.removeFolder(lastSegment(subject.worktree_path));
+  if (approval.op === "role.reap" && subject.text) {
+    const keys = subject.text.split(", ");
+    const named = keys.slice(0, 2).map(roleTitle);
+    return text.reapNamed(named.join(", "), keys.length - named.length);
+  }
   const role = subject.role_title ?? subject.role_key ?? text.agent;
   return text.what[approval.op]?.(role) ?? approval.op;
 }

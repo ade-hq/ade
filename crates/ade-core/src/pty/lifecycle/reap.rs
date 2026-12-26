@@ -69,15 +69,15 @@ impl Manager {
         let (candidates, more) = {
             let store = store.lock().expect("store poisoned");
             let _pass = policy.pass(service)?;
-            let (candidates, more) = candidates(&store, principal, &args.project_id, ids)?;
-            let keys = candidates
+            let (candidates, more, named) = candidates(&store, principal, &args.project_id, ids)?;
+            let keys = candidates[..named]
                 .iter()
                 .map(|role| role.key.as_str())
                 .collect::<Vec<_>>();
             let terms = Terms {
                 project: args.project_id.clone(),
                 subject: ControlApprovalSubject {
-                    text: Some(keys.join(", ")),
+                    text: (!keys.is_empty()).then(|| keys.join(", ")),
                     ..Default::default()
                 },
                 reasons: approval.cli_write(),
@@ -388,7 +388,7 @@ fn candidates(
     principal: &Principal,
     project: &str,
     ids: Option<&[String]>,
-) -> Result<(Vec<AdapterRole>, bool)> {
+) -> Result<(Vec<AdapterRole>, bool, usize)> {
     if let Some(ids) = ids {
         let mut seen = HashSet::new();
         let roles = ids
@@ -403,7 +403,8 @@ fn candidates(
                     .ok_or_else(|| not_found("role", id))
             })
             .collect::<Result<Vec<_>>>()?;
-        return Ok((roles, false));
+        let named = roles.len();
+        return Ok((roles, false, named));
     }
     let mut candidates = Vec::new();
     let mut kept = Vec::new();
@@ -441,12 +442,14 @@ fn candidates(
         }
     }
     let more = candidates.len() + kept.len() > REAP_LIMIT;
+    // A question about them names these alone: the rest of the list stays whatever is answered.
+    let named = candidates.len().min(REAP_LIMIT);
     candidates.extend(
         kept.into_iter()
             .take(REAP_LIMIT.saturating_sub(candidates.len())),
     );
     candidates.truncate(REAP_LIMIT);
-    Ok((candidates, more))
+    Ok((candidates, more, named))
 }
 
 fn is_worker_or_reviewer(role: &AdapterRole) -> bool {

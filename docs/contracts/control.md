@@ -764,6 +764,8 @@ A running Codex, Qwen Code or Antigravity role is therefore kept with `no_source
 
 `dry_run` returns the same without removing. `more` is true when the limit of 20 left roles out. Repeating the call is safe. `role.keep` protects a role until a time or until it is taken back. Event: a worker waits for a build that takes longer than the hour of 7.1 and looks finished. It stops `role.reap` only; `agent.stop` and `role.remove` still work.
 
+A caller from outside without a session asks the owner first (5.1). The question's `text` lists the keys of the roles the reap may take: all that were named, and without names not those it always keeps (standing, started by the owner, kept without an end, or never given a task). With none left it has no `text`. The reap and its result go through all of them as before.
+
 `ade role reap --remove-worktree` then calls `worktree.remove` for each reaped role's worktree that no other role holds and prints the refusals; a worktree with unsaved, unmerged or ignored files stays (core-ipc 4.4.5), and so does one the person pinned (core-ipc 4.4.9).
 
 After a task closes, by `task.close` or `merge.record`, the core runs the automatic column. What it keeps is written to the trace and stays for the next `ade role reap`. Worktrees stay here, and a failed stop does not undo the close. Then the cleanup pass of core-ipc 4.4.9 looks at the project's folders; it removes one only in the automatic mode, which only the owner turns on. Roles have no timer; that pass has a daily one.

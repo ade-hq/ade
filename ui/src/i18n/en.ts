@@ -7493,6 +7493,12 @@ export const en = {
         "worktree.remove": () => "Delete a worktree",
         "control.session.open": () => "Open a command line session",
       } as Record<string, (role: string) => string>,
+      removeFolder: (folder: string) => `Delete worktree ${folder}`,
+      reapNamed: (names: string, more: number) =>
+        more > 0
+          ? `Remove finished agents: ${names} and ${String(more)} more`
+          : `Remove finished agents: ${names}`,
+      reapList: "Agents to remove",
       reasons: {
         api_account: "account paid per use",
         overage_account: "subscription can spend past its plan",
