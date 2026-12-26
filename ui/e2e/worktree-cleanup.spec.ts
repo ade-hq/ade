@@ -1373,6 +1373,49 @@ test.describe("A folder's own row", () => {
     );
 
     test(
+      "is told by ear from another one with the same title, by the branch (ADE-935)",
+      { tag: "@webkit" },
+      async ({ page }) => {
+        // A task has one folder, so only those without a readable name share
+        // a title.
+        const branches = { "try-sandbox": id(35, 1), "old-copy": id(35, 2) };
+        const same = ["try-sandbox", "old-copy"] as const;
+        await open(page, "en", (setup) => {
+          for (const name of same) {
+            const branch = branches[name];
+            const path = `/projects/.worktrees/payments/${branch}`;
+            const own = folderId(name);
+            const found = setup.worktrees.find((item) => item.id === own)!;
+            Object.assign(found, { branch, path, task: branch });
+            setup.plan.find((item) => item.worktree_id === own)!.branch =
+              branch;
+          }
+        });
+        for (const name of same) {
+          const row = toggle(ownRow(page, name));
+          await expect(row).toHaveAccessibleName(
+            new RegExp(`No task.*${branches[name]}`),
+          );
+          // Nothing of it is on the screen.
+          const branch = await row.locator(".wt-row-branch").boundingBox();
+          expect(branch!.width).toBeLessThanOrEqual(1);
+          await row.tap();
+          await expect(
+            button(
+              ownRow(page, name),
+              `Delete worktree No task, ${branches[name]}`,
+            ),
+          ).toBeVisible();
+        }
+        // A title of its own needs no branch.
+        await expect(
+          toggle(ownRow(page, "card-form")),
+        ).not.toHaveAccessibleName(/feature\//);
+        await insideWindow(page, page.locator(".core-worktree-list"));
+      },
+    );
+
+    test(
       "stays under the finger when the reasons come late (ADE-935)",
       { tag: "@webkit" },
       async ({ page }) => {
