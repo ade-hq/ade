@@ -898,6 +898,30 @@ for (const [width, height] of extraWidth
           animations: "disabled",
         });
       };
+      const automaticFrame = async (file: string) => {
+        await frame(file, row(page, automatic));
+        const name = await row(page, automatic)
+          .locator(".agent-row-name-text")
+          .evaluate((name) => {
+            const { overflowX, textOverflow, whiteSpace } =
+              getComputedStyle(name);
+            return {
+              overflowX,
+              textOverflow,
+              whiteSpace,
+              client: name.clientWidth,
+              scroll: name.scrollWidth,
+            };
+          });
+        console.log(
+          `Automatic-return name at ${width}: ${JSON.stringify(name)}`,
+        );
+      };
+      if (removal === "capture-main") {
+        await expect(start(page, automatic)).toHaveCount(0);
+        await automaticFrame("main-automatic-return");
+        return;
+      }
       await expect(state(page, long)).toHaveText(
         ru.terminal.role.limitWasReset,
       );
@@ -969,6 +993,22 @@ for (const [width, height] of extraWidth
         );
         return;
       }
+      await start(page, failed).scrollIntoViewIfNeeded();
+      await expectWholeRowWords(
+        state(page, failed).locator(":scope > span:last-child"),
+      );
+      await frame("failed-try", row(page, failed));
+      await expect(state(page, signedOut)).toContainText("входа в аккаунт");
+      await frame("sign-in-lost", row(page, signedOut));
+      await expect(start(page, automatic)).toHaveCount(0);
+      await automaticFrame("automatic-return");
+
+      await start(page, refused).click();
+      const refusal = row(page, refused).getByRole("alert");
+      await expect(refusal).toContainText(
+        ru.core.launchAccount.reasons.ceiling,
+      );
+      await frame("refusal", row(page, refused));
       await start(page, long).click();
       await expect(start(page, long)).toBeDisabled();
       await expect(row(page, long).getByRole("status")).toBeVisible();
@@ -978,23 +1018,6 @@ for (const [width, height] of extraWidth
         "data-state",
         "waiting_input",
       );
-
-      await start(page, failed).scrollIntoViewIfNeeded();
-      await expectWholeRowWords(
-        state(page, failed).locator(":scope > span:last-child"),
-      );
-      await frame("failed-try", row(page, failed));
-      await expect(state(page, signedOut)).toContainText("входа в аккаунт");
-      await frame("sign-in-lost", row(page, signedOut));
-      await expect(start(page, automatic)).toHaveCount(0);
-      await frame("automatic-return", row(page, automatic));
-
-      await start(page, refused).click();
-      const refusal = row(page, refused).getByRole("alert");
-      await expect(refusal).toContainText(
-        ru.core.launchAccount.reasons.ceiling,
-      );
-      await frame("refusal", row(page, refused));
     },
   );
 
