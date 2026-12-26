@@ -7,6 +7,7 @@ import {
   addControlCore,
   agentTerminal,
   ago,
+  heldRoleLists,
   leadRole,
   publishTerminal,
   roles,
@@ -65,6 +66,7 @@ async function stand(
   seat: "pm" | "lead" | "worker" | "reviewer" | null,
   startedByOwner = seat === "lead",
   single = soloWaiting,
+  holdRoleList = false,
 ) {
   await page.addInitScript(() =>
     localStorage.setItem("ade.ui.language.v1", "ru"),
@@ -78,6 +80,7 @@ async function stand(
     sessions: [],
     consents: [],
     unreadWait,
+    holdRoleList,
     dialogueTurn: null,
     dialogueRead: {
       state: "available",
@@ -250,6 +253,106 @@ test(
         exact: true,
       }),
     ).toHaveText("1 непрочитанное");
+  },
+);
+
+test(
+  "ADE-930 a worker has no mark before or after the role list answers",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await stand(
+      page,
+      queued,
+      "unread_wait_routing",
+      "worker",
+      false,
+      soloWaiting,
+      true,
+    );
+    await page.goto(tabUrl);
+    const header = page.locator(".role-tab-header").filter({ visible: true });
+    await expect(header).toBeVisible();
+    await expect.poll(() => heldRoleLists(page)).toBeGreaterThan(0);
+    const badge = header.locator(".unread-mail-mark");
+    await expect(badge, "worker mark while the role list is held").toHaveCount(
+      0,
+    );
+
+    expect(await heldRoleLists(page, true)).toBeGreaterThan(0);
+    await header.locator(".role-tab-more").click();
+    await expect(
+      header.getByRole("button", { name: "Восстановление", exact: true }),
+    ).toBeVisible();
+    await expect(badge).toHaveCount(0);
+  },
+);
+
+test(
+  "ADE-930 an idle lead gets only the unread-wait mark after the role list answers",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await stand(
+      page,
+      unread,
+      "unread_wait_routing",
+      "lead",
+      true,
+      soloWaiting,
+      true,
+    );
+    await page.goto(tabUrl);
+    const header = page.locator(".role-tab-header").filter({ visible: true });
+    await expect(header).toBeVisible();
+    await expect.poll(() => heldRoleLists(page)).toBeGreaterThan(0);
+    await expect(
+      header.locator(".unread-mail-mark"),
+      "lead mark while the role list is held",
+    ).toHaveCount(0);
+
+    expect(await heldRoleLists(page, true)).toBeGreaterThan(0);
+    await expect(
+      header.getByRole("img", { name: mark, exact: true }),
+    ).toHaveText(mark);
+    await expect(
+      header.getByText("1 непрочитанное", { exact: true }),
+    ).toHaveCount(0);
+  },
+);
+
+test(
+  "ADE-930 a single agent keeps its queued-mail mark while the role list is held",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await stand(
+      page,
+      queued,
+      "unread_wait_routing",
+      "worker",
+      false,
+      soloQueued,
+      true,
+    );
+    await page.goto(
+      `/?project=${singleId}&tab=terminals&terminal=${agentTerminal}`,
+    );
+    const header = page.locator(".role-tab-header").filter({ visible: true });
+    await expect(header).toBeVisible();
+    await expect.poll(() => heldRoleLists(page)).toBeGreaterThan(0);
+    const badge = header.getByRole("img", {
+      name: "1 непрочитанное сообщение",
+      exact: true,
+    });
+    await expect(
+      badge,
+      "single-agent mark while the role list is held",
+    ).toHaveText("1 непрочитанное");
+
+    expect(await heldRoleLists(page, true)).toBeGreaterThan(0);
+    await header.locator(".role-tab-more").click();
+    await expect(
+      header.getByRole("button", { name: "Восстановление", exact: true }),
+    ).toBeVisible();
+    await expect(badge).toHaveText("1 непрочитанное");
   },
 );
 
