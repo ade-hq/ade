@@ -572,6 +572,8 @@ A start without a prompt has nothing to confirm and goes from `spawned` to `exit
 | `exited` | 1 | the last 40 lines of the tab |
 | `unverified` | 5 | the last 40 lines of the tab, and: `Started, brief not confirmed. Do not start it again. Look at the screen, then: ade terminal wait <role> --until brief_running` |
 
+In text output `ade role start` prints the granted control set on a `Rights:` line and, when `lead` or `pm` has a different set, tells the caller that the key grants no rights and how to start with `--as lead`.
+
 If the answer to the start itself is lost, the command exits 5 with `unknown` and has no generation to speak of. That is resolved first (2.5); the launch state is looked at afterwards.
 
 Event: a lead starts a worker in a project this account never opened, takes the started process for a working agent, and waits an hour for its report. Second event: it takes silence for a failure and starts a second worker in the same checkout. The screen is for the lead to read; ADE draws no conclusion from it (rule 4) and answers no trust dialog (adapters 5.3). The owner answers it in the tab, or beforehand: Claude Code keeps the answer per repository ("In a worktree, it uses the main checkout's root", [permissions](https://code.claude.com/docs/en/permissions#project-allow-rules-and-workspace-trust)), so accepting it once in the project folder with that account covers the worktrees of every later task.

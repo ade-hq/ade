@@ -13,7 +13,7 @@ mod repeat;
 mod reviews;
 mod roles;
 #[cfg(test)]
-pub(crate) use roles::run_on;
+pub(crate) use roles::{run_on, start_rights};
 mod settings;
 mod sprints;
 mod strictness;

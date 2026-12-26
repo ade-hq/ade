@@ -710,6 +710,62 @@ fn control_file(launch: &Launch) -> PathBuf {
         .unwrap()
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pm_starting_a_lead_sees_the_granted_rights() {
+    let core = Core::start_with_claude_managed_settings(account_plan::SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let account = core.account(&mut owner).await;
+    let mut printed = Vec::new();
+    for (project_key, lead_rights) in [("with-default", false), ("with-lead", true)] {
+        let project = core.project(project_key);
+        let (_, pm_process) = core
+            .launch(&mut owner, &project, &account, "pm", "pm")
+            .await;
+        let (mut pm, welcome) = core.capability(&pm_process).await;
+        assert_eq!(welcome["principal"]["set"], "pm", "{welcome}");
+        let mut args = json!({"project_id":project,"role":{"key":"lead","title":"Lead"},
+            "client":"claude_code","account_id":account,"cwd":{"kind":"project"}});
+        if lead_rights {
+            args["control"] = json!({"set":"lead"});
+        }
+        let mut response = pm
+            .mutation("agent.start", args.clone(), Uuid::now_v7())
+            .await;
+        if lead_rights {
+            assert_eq!(response["error"]["code"], "approval_required", "{response}");
+            let id = &response["error"]["details"]["approval_id"];
+            ok(&owner
+                .req(
+                    "control.approval.decide",
+                    json!({"approval_id":id,"decision":"approve"}),
+                )
+                .await);
+            pm.id += 1;
+            pm.send(
+                &json!({"t":"req","id":pm.id,"op":"agent.start","op_id":Uuid::now_v7(),
+                "approval":{"approval_id":id},"args":args}),
+            )
+            .await;
+            response = pm.read().await;
+        }
+        let role = &ok(&response)["role"];
+        assert_eq!(
+            role["control"]["set"],
+            if lead_rights { "lead" } else { "worker" },
+            "{role}"
+        );
+        printed.push(crate::cli::start_rights(role));
+        core.launches.recv_timeout(BOUND).unwrap();
+    }
+    assert_eq!(
+        printed,
+        [
+            "Rights: worker\nThe role key gives no rights. For lead rights, remove the role and start it with --as lead.\n",
+            "Rights: lead\n",
+        ]
+    );
+}
+
 fn read_proof(launch: &Launch) -> String {
     fs::read_to_string(control_file(launch)).unwrap()
 }
