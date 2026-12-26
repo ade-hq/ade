@@ -27,7 +27,20 @@ ONCE = "room_is_gone_on_for_once_until_a_turn_ends_well"
 DIALOGUE = "a_dialogue_gets_one_line_for_room_until_a_turn_ends_well"
 CODEX = "a_done_codex_turn_lifts_the_mark_past_the_cut_one"
 # Per part: the cases that have to be red, and those that have to be green.
+ROOM_NOTICE = "a_wait_after_room_says_room_and_not_a_reset"
+NOTICE = "crates/ade-core/src/notifications/waiting.rs"
+ENDED = "crates/ade-core/src/tasks/ended.rs"
+UNTIL = "room_before_the_named_reset_is_never_told_as_the_reset"
 EXPECTED = {
+    "no-until": (
+        [
+            UNTIL,
+            "a_restart_of_adehq_tells_nobody_again_of_an_agent_that_stands_at_the_same_limit",
+            "an_agent_that_a_person_starts_again_at_the_same_limit_is_told_next_after_its_reset",
+        ],
+        [],
+    ),
+    "no-notice": ([ROOM_NOTICE], []),
     "no-turn": ([ONCE, DIALOGUE, CODEX], []),
     "no-done-at": ([CODEX], []),
     "main": (
@@ -64,6 +77,18 @@ def judge(half, log):
 half = sys.argv[1]
 if half == "judge":
     judge(sys.argv[2], sys.argv[3])
+elif half == "no-notice":
+    patch(
+        NOTICE,
+        "WaitReason::LimitReset if wait.by_room => Self::LimitRoom,",
+        "WaitReason::LimitReset if wait.by_room && false => Self::LimitRoom,",
+    )
+elif half == "no-until":
+    patch(
+        ENDED,
+        "Some(reset) if !self.asked.by_room => Some(reset.at),",
+        "Some(reset) if !self.asked.by_room || true => Some(reset.at),",
+    )
 elif half == "no-mark":
     patch(PTY, "one.spent |= spent;", "one.spent |= spent && false;")
 elif half == "no-turn":

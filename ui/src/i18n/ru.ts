@@ -1808,10 +1808,10 @@ export const ru: typeof en = {
         `Лимит аккаунта${account ? ` «${account}»` : ""} сброшен, но агент ещё не продолжил. ${restart ? "Напишите ему или нажмите «Перезапустить и продолжить»." : "Напишите ему."}`,
       /** The same where the account shows room and no announced reset is over (ADE-987). */
       limitRoom: (account: string | null, restart: boolean) =>
-        `На аккаунте${account ? ` «${account}»` : ""} снова есть место. ${restart ? "Напишите ему или нажмите «Перезапустить и продолжить»." : "Напишите ему."}`,
+        `На аккаунте${account ? ` «${account}»` : ""} снова есть место, но агент ещё не продолжил. ${restart ? "Напишите ему или нажмите «Перезапустить и продолжить»." : "Напишите ему."}`,
       /** adehq went on for such room once, and the limit refused again. */
       limitRefusedAgain: (restart: boolean) =>
-        `Лимит отказал снова, хотя на аккаунте показано место. ${restart ? "Напишите ему или нажмите «Перезапустить и продолжить»." : "Напишите ему."}`,
+        `Лимит отказал снова, хотя на аккаунте показано место. ${restart ? "Напишите агенту или нажмите «Перезапустить и продолжить»." : "Напишите агенту."}`,
       limitHasRoom: "Снова есть место",
       notRestarted: (reason: string) =>
         `adehq не перезапустил его сам: ${reason}.`,

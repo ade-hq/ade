@@ -744,3 +744,46 @@ async fn read_dispatch_once(core: &Core, launch: &Launch, work: Work) {
     let inbox = receiver.req("mail.inbox", query).await;
     assert_eq!(ok(&inbox)["messages"], json!([]), "{inbox}");
 }
+
+/// Event: the account shows room before the reset that the stop names, or where it names none
+/// (ADE-987). Until the wait begins, the time of that answer must not be told as the reset.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn room_before_the_named_reset_is_never_told_as_the_reset() {
+    for named in [true, false] {
+        let mut team = team().await;
+        let (role, work, mut record) = at_its_limit(&mut team, "worker").await;
+        let terminal = role.terminal["id"].as_str().unwrap();
+        if !named {
+            under_lock(&team.core, || {
+                let unnamed = "UPDATE generations SET launch =
+                        json_set(launch, '$.adapter.binding.limit.resets_at', NULL)
+                     WHERE terminal_id = ?1 AND n = 1";
+                let changed = team.core.db().execute(unnamed, params![terminal]);
+                assert_eq!(changed.unwrap(), 1);
+            });
+            record.as_object_mut().unwrap().remove("until");
+        }
+        let proved = traced(&team.core, PROVED);
+        let room = (2, now() + 300 * MINUTE);
+        five_hour(&team.core, &team.pair.first, room, now());
+        wait("room", || {
+            (traced(&team.core, PROVED) > proved).then_some(())
+        })
+        .await;
+        let service = team.core.service();
+        service
+            .pty
+            .test_observe_task_turn(&service, terminal, now());
+        assert_eq!(work.ended(&team.core), record, "named: {named}");
+        assert_eq!(work.told(&team.core).len(), 1, "one limit is told once");
+
+        service.pty.age_reset_proofs(MINUTE);
+        let shown = waits_for(&mut team.owner, &team.pair, &role, "limit_reset").await;
+        assert_eq!(shown["by_room"], true, "{shown}");
+        wait("the record of the wait", || {
+            (work.ended(&team.core)["reason"] == "limit_reset").then_some(())
+        })
+        .await;
+        assert_eq!(work.ended(&team.core)["until"], Value::Null);
+    }
+}

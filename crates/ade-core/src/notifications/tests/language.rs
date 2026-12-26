@@ -12,6 +12,7 @@ use crate::{
         agents::AccountClient,
         control::{ControlApproval, ControlApprovalState, ControlRequester},
         session::{RestoreEntry, RestoreOutcome},
+        terminals::{WaitReason, Waits},
     },
 };
 
@@ -191,6 +192,49 @@ fn an_approval_without_a_project_is_named_after_adehq() {
                 .control_approval(service, &core.store, &card);
         },
     );
+}
+
+/// Event: an account shows room again with no announced reset over, and the person would look for
+/// a reset that never happened.
+#[test]
+fn a_wait_after_room_says_room_and_not_a_reset() {
+    let core = Core::start(|_| {});
+    for (by_room, [english, russian]) in [
+        (
+            true,
+            [
+                "Room again, but the agent did not go on: write to it",
+                "Снова есть место, но агент не продолжил: напишите ему",
+            ],
+        ),
+        (
+            false,
+            [
+                "The limit has reset, but the agent did not go on: write to it",
+                "Лимит сброшен, но агент не продолжил: напишите ему",
+            ],
+        ),
+    ] {
+        let wait = Waits {
+            id: "limit_reset:1:1796720400000".into(),
+            reason: WaitReason::LimitReset,
+            since: "2026-12-24T10:00:00.000Z".into(),
+            obstacle: None,
+            by_room,
+        };
+        core.says(
+            [
+                ["Project · Role", english, "Open in Overview"],
+                ["Project · Role", russian, "Открыть в «Обзоре»"],
+            ],
+            |service| {
+                let who = ("Project", "Role");
+                service
+                    .notifications
+                    .wait_began(service, &wait, who, "terminal");
+            },
+        );
+    }
 }
 
 #[test]

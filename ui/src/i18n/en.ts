@@ -1812,10 +1812,10 @@ export const en = {
         `The limit of ${account ? `account “${account}”` : "the account"} has reset, but the agent has not gone on yet. ${restart ? "Write to it or press “Restart and go on”." : "Write to it."}`,
       /** The same where the account shows room and no announced reset is over (ADE-987). */
       limitRoom: (account: string | null, restart: boolean) =>
-        `${account ? `Account “${account}”` : "The account"} has room again. ${restart ? "Write to it or press “Restart and go on”." : "Write to it."}`,
+        `${account ? `Account “${account}”` : "The account"} has room again, but the agent has not gone on yet. ${restart ? "Write to it or press “Restart and go on”." : "Write to it."}`,
       /** adehq went on for such room once, and the limit refused again. */
       limitRefusedAgain: (restart: boolean) =>
-        `The limit refused again although the account shows room. ${restart ? "Write to it or press “Restart and go on”." : "Write to it."}`,
+        `The limit refused again although the account shows room. ${restart ? "Write to the agent or press “Restart and go on”." : "Write to the agent."}`,
       limitHasRoom: "Room again",
       notRestarted: (reason: string) =>
         `adehq did not restart it by itself: ${reason}.`,

@@ -1,4 +1,4 @@
-name: ADE probe 987 red
+name: ADE probe 987 library
 
 # On the probe branch only, never merged.
 on:
@@ -14,15 +14,11 @@ env:
   CARGO_TERM_COLOR: never
 
 jobs:
-  red:
-    name: Red half ${{ matrix.half }}
-    strategy:
-      fail-fast: false
-      matrix:
-        half: [no-turn, no-done-at, main]
+  linux:
+    name: Linux Clippy, core library, halves
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 80
     defaults:
       run:
         shell: bash
@@ -35,6 +31,7 @@ jobs:
         with:
           node-version: "24.23.0"
           package-manager-cache: false
+      - run: node scripts/check-public.mjs
       - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - run: bun install --frozen-lockfile
       - name: Restore the Cargo download cache
@@ -45,31 +42,51 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-      - run: bun run build
+      - run: bun run format:rust
+      - id: build
+        run: bun run build
+      - name: Clippy
+        run: bun run lint:rust
       - run: bash scripts/ci/tests-in-memory.sh
-      - name: The half, red or green by what is expected of it
-        timeout-minutes: 40
-        env:
-          HALF: ${{ matrix.half }}
+      - name: Core library
+        id: library
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 30
+        run: bun run test:rust:library
+      - name: Core library, control
+        if: ${{ !cancelled() && (steps.library.outcome == 'success' || steps.library.outcome == 'failure') }}
+        timeout-minutes: 30
+        run: bun run test:rust:library:control
+      - name: Without the notice branch, the case is red
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 20
         run: |
           set +o pipefail
           cp .github/probe/red987.py "$RUNNER_TEMP/red987.py"
-          cp crates/ade-core/src/agents/standing.rs "$RUNNER_TEMP/branch-standing.rs"
-          filters=(room_ for_room a_done_codex_turn)
-          if [ "$HALF" = main ]; then
-            git checkout -q 4bbca1bd30ac8c394f7f1884d707b2e89bdea531
-            git log -1 --format='main: %H'
-            filters=(a_reading_that_failed_or_came_before a_limit_without_a_used_up_window room_in_the_accounts_own_answer room_before_the_awaited_reset)
-          fi
-          python3 -I "$RUNNER_TEMP/red987.py" "$HALF" "$RUNNER_TEMP/branch-standing.rs"
+          python3 -I "$RUNNER_TEMP/red987.py" no-notice
           git diff
           code=0
-          cargo test --locked -p ade-core --features sandbox --lib --no-fail-fast -- "${filters[@]}" > "half-$HALF.log" 2>&1 || code=$?
-          echo "== half $HALF: exit $code"
-          grep -a "^test \|^test result\|panicked at\|^assertion\|^  left\|^ right\|^waiting\|^error\|^nobody" "half-$HALF.log" | cut -c1-300 | tail -90
-          python3 -I "$RUNNER_TEMP/red987.py" judge "$HALF" "half-$HALF.log"
+          cargo test --locked -p ade-core --features sandbox --lib --no-fail-fast -- notifications:: > half-no-notice.log 2>&1 || code=$?
+          echo "== half no-notice: exit $code"
+          git checkout -q -- crates
+          grep -a "^test result\|FAILED\|panicked at\|^  left\|^ right\|^waiting\|^error" half-no-notice.log | cut -c1-300 | tail -30
+          python3 -I "$RUNNER_TEMP/red987.py" judge no-notice half-no-notice.log
+      - name: Without the until mend, the case is red
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 20
+        run: |
+          set +o pipefail
+          cp .github/probe/red987.py "$RUNNER_TEMP/red987.py"
+          python3 -I "$RUNNER_TEMP/red987.py" no-until
+          git diff
+          code=0
+          cargo test --locked -p ade-core --features sandbox --lib --no-fail-fast -- after_reset:: > half-no-until.log 2>&1 || code=$?
+          echo "== half no-until: exit $code"
+          git checkout -q -- crates
+          grep -a "^test result\|FAILED\|panicked at\|^  left\|^ right\|^waiting\|^error" half-no-until.log | cut -c1-300 | tail -30
+          python3 -I "$RUNNER_TEMP/red987.py" judge no-until half-no-until.log
       - if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: red-987-${{ matrix.half }}
+          name: library-987
           path: 'half-*.log'
