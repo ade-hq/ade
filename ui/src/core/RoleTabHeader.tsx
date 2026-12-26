@@ -53,7 +53,7 @@ import {
   PlayIcon,
   StopIcon,
 } from "../shell/icons";
-import { isOfOneModel, windowsOf } from "../usage/leading-window";
+import { isOfOneModel, modelsUsedUp, windowsOf } from "../usage/leading-window";
 import { aboveKeyboard } from "../shell/keyboard";
 import { growAbove, MoreMenu, placeUnder } from "../shell/MoreMenu";
 import { PHONE_QUERY } from "../shell/phone";
@@ -821,27 +821,39 @@ export function RoleTabHeader(props: {
     const current = (at: string | null | undefined) =>
       !at || Date.parse(at) > now;
     // The core has proved that the session's own limit is over (ADE-529).
-    const own = resetWait() ? undefined : agent().limit;
+    const stop = resetWait() ? undefined : agent().limit;
+    const own = stop && current(stop.resets_at) ? stop : undefined;
+    const windows = windowsOf(
+      readingAccount()?.limits?.windows ?? [],
+      props.terminal.limit_models,
+    ).filter(
+      (window) =>
+        window.reached &&
+        current(window.resets_at) &&
+        // An older reading holds only until the reset it names.
+        (window.resets_at || !limitUnread()),
+    );
     const resets = [
-      ...(own && current(own.resets_at) ? [own.resets_at] : []),
-      ...windowsOf(
-        readingAccount()?.limits?.windows ?? [],
-        props.terminal.limit_models,
-      )
-        .filter(
-          (window) =>
-            window.reached &&
-            current(window.resets_at) &&
-            // An older reading holds only until the reset it names.
-            (window.resets_at || !limitUnread()),
-        )
-        .map((window) => window.resets_at),
+      ...(own ? [own.resets_at] : []),
+      ...windows.map((window) => window.resets_at),
     ];
     if (resets.length === 0) return undefined;
     const known = resets
       .filter((at): at is string => at != null)
       .sort((a, b) => Date.parse(b) - Date.parse(a));
-    return { resetsAt: known[0] ?? null };
+    // The session's own stop is of the window that ends with it (accounts.md 4.4).
+    const measured =
+      !own ||
+      windows.some(
+        ({ resets_at }) =>
+          resets_at &&
+          own.resets_at &&
+          Date.parse(resets_at) === Date.parse(own.resets_at),
+      );
+    return {
+      resetsAt: known[0] ?? null,
+      models: measured ? modelsUsedUp(windows) : [],
+    };
   };
   /** ADE-570: files that a compaction took from the agent at work. */
   const rereadNote = () => {
@@ -1042,13 +1054,20 @@ export function RoleTabHeader(props: {
   );
   const badge = () =>
     blocked() ?? roleStateLabel(props.terminal, recovery(), stateClock());
-  const limit = () => {
+  /** `label`: the class under which the word keeps «Лимит» before it in a wide header too. */
+  const limit = ():
+    { short: string; full?: string; label?: string } | undefined => {
     // The badge of the state says it already.
-    if (reachedLimit())
-      return badge() === text.state.at_limit
-        ? undefined
-        : { short: text.limitReached };
-    if (limitUnread()) return { short: text.limitUnknown };
+    const reached = reachedLimit();
+    if (reached) {
+      if (badge() === text.state.at_limit) return undefined;
+      const { list, limits } = strings.usage;
+      return reached.models.length > 0
+        ? { short: list(reached.models.map(limits.modelUsedUp)) }
+        : { short: text.limitReached, label: "role-tab-limit-reached" };
+    }
+    if (limitUnread())
+      return { short: text.limitUnknown, label: "role-tab-limit-unknown" };
     return accountLimitLabel(
       readingAccount(),
       clock(),
@@ -2287,10 +2306,10 @@ export function RoleTabHeader(props: {
         </Show>
         <Show when={limit()}>
           {(value) => (
-            <div class={limitUnknown() ? "role-tab-limit-unknown" : undefined}>
+            <div class={value().label}>
               <dt>{text.limit}</dt>
               <dd>
-                <AccountLimit {...value()} />
+                <AccountLimit short={value().short} full={value().full} />
               </dd>
             </div>
           )}

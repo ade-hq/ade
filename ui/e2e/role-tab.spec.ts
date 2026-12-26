@@ -2660,7 +2660,7 @@ test.describe("starting a stopped role", () => {
   };
   // ADE-881: the used-up week of one model leaves the account to the others.
   test(
-    "the replace form says «Достигнут» only for a limit of all models",
+    "the replace form says «Лимит исчерпан» only for a limit of all models",
     { tag: "@chromium" },
     async ({ page }) => {
       await page.clock.setFixedTime(now);
@@ -2702,15 +2702,16 @@ test.describe("starting a stopped role", () => {
       const header = page.getByRole("region", { name: "Агент", exact: true });
       await header.getByRole("button", { name: "Ещё действия" }).click();
       await header
+        .getByRole("group", { name: "Ещё действия" })
         .getByRole("button", { name: "Заменить агента, модель или аккаунт…" })
         .click();
       const form = header.getByRole("form", { name: "Заменить агента" });
       await form.getByRole("combobox", { name: "Аккаунт" }).click();
       const open = header.getByRole("option", { name: /^Рабочий аккаунт/ });
       await expect(open).toContainText(/30\s?%, Fable исчерпан/);
-      await expect(open).not.toContainText("Достигнут");
+      await expect(open).not.toContainText("Лимит исчерпан");
       const full = header.getByRole("option", { name: /^Резервная подписка/ });
-      await expect(full).toContainText("Достигнут");
+      await expect(full).toContainText("Лимит исчерпан");
       await expect(full).not.toContainText("Fable");
     },
   );
@@ -2796,9 +2797,7 @@ test.describe("starting a stopped role", () => {
       const header = page.getByRole("region", { name: "Агент", exact: true });
       const line = "Лимит аккаунта «Рабочий аккаунт» исчерпан, сброс в 14:00.";
       await expect(header.locator(".role-tab-limit > p")).toHaveText(line);
-      await expect(
-        header.getByText("Достигнут", { exact: true }),
-      ).toBeVisible();
+      await expect(header.getByText("исчерпан", { exact: true })).toBeVisible();
       // «Запустить» stays first and available, described by the fact alone:
       // with usage credits the account may still work (review 2, B1).
       const start = page.locator(".stopped-role").getByRole("button", {

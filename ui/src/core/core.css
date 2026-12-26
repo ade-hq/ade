@@ -1486,7 +1486,7 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
 
 .role-tab-header[data-folded]
   .role-tab-facts
-  > :not(.role-tab-usage, .role-tab-limit-unknown)
+  > :not(.role-tab-usage, .role-tab-limit-unknown, .role-tab-limit-reached)
   dt {
   position: absolute;
   inline-size: 1px;

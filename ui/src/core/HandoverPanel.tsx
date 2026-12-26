@@ -121,8 +121,7 @@ function limitLine(account: Common_Account, now: number): string | undefined {
     (window) => !window.resets_at || Date.parse(window.resets_at) > now,
   );
   const leading = leadingWindow(windows);
-  if (leading?.reached && !isOfOneModel(leading))
-    return text.limitLine(strings.terminal.role.limitReached);
+  if (leading?.reached && !isOfOneModel(leading)) return text.limitUsedUp;
   const percent = leading?.reached ? null : (leading?.used_percent ?? null);
   const said = [
     percent === null ? null : strings.percentOf(percent),

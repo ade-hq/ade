@@ -392,7 +392,7 @@ test.describe("an agent whose other account keeps its reserve", () => {
       await expect(header.locator(".role-tab-facts dd").first()).toBeVisible();
       await expect(
         header.locator(".role-tab-facts dd", {
-          hasText: /^(Достигнут|Reached)$/,
+          hasText: /^(исчерпан|used up)$/,
         }),
       ).toHaveCount(0);
       await expect(notice.locator("p")).toHaveText(text.tab);

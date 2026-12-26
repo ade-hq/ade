@@ -1334,6 +1334,7 @@ export const en = {
     defaultAccount: (label: string | null) =>
       label ? `Default · ${label}` : "Default",
     limitLine: (value: string) => `Limit: ${value}`,
+    limitUsedUp: "Limit used up",
     context: "Context",
     resume: "Continue this session",
     fresh: "New session with the context handed over",
@@ -1792,8 +1793,8 @@ export const en = {
       unknown: "No data",
       dash: "—",
       default: "Default",
-      limitReached: "Reached",
-      /** Always after its label "Limit". */
+      /** This one and the next always stand after their label "Limit". */
+      limitReached: "used up",
       limitUnknown: "unknown",
       limitUnread: `The limit is unknown: ${appName} could not connect its status line to Claude Code, and limit readings come through it.`,
       lost: "Interrupted",

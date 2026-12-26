@@ -1336,6 +1336,7 @@ export const ru: typeof en = {
     defaultAccount: (label: string | null) =>
       label ? `По умолчанию · ${label}` : "По умолчанию",
     limitLine: (value: string) => `Лимит: ${value}`,
+    limitUsedUp: "Лимит исчерпан",
     context: "Контекст",
     resume: "Продолжить эту сессию",
     fresh: "Новая сессия с передачей контекста",
@@ -1793,8 +1794,8 @@ export const ru: typeof en = {
       unknown: "Нет данных",
       dash: "—",
       default: "По умолчанию",
-      limitReached: "Достигнут",
-      /** Always after its label «Лимит». */
+      /** This one and the next always stand after their label «Лимит». */
+      limitReached: "исчерпан",
       limitUnknown: "неизвестен",
       limitUnread: `Лимит неизвестен: ${appName} не смог подключить к Claude Code свою строку состояния, а данные о лимите приходят через неё.`,
       lost: "Прерван",

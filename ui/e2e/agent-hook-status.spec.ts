@@ -407,7 +407,7 @@ for (const [name, notes, window, shown] of [
     "a reached limit stands until the reset it names",
     ["statusline_unavailable"],
     { reached: true },
-    /Достигнут/,
+    /исчерпан/,
   ],
   [
     "an old reached limit without a reset is not current",
@@ -641,13 +641,33 @@ test(
     const facts = headerOf(page).locator(".role-tab-facts");
     const line = headerOf(page).locator(".role-tab-limit");
     await expect(facts).toContainText("30");
-    await expect(facts).not.toContainText("Достигнут");
+    await expect(facts).not.toContainText("исчерпан");
     await expect(line).toHaveCount(0);
 
     // The person changes the model inside the session.
     await publishTerminal(page, { ...opus, limit_models: ["Fable"] });
-    await expect(facts).toContainText("Достигнут");
+    await expect(facts).toContainText("Fable исчерпан");
     await expect(line).toContainText("сброс");
+
+    // The session stopped at a limit: at one of all models, then at Fable's own week.
+    const stopped = (resets_at: string) => ({
+      ...opus,
+      limit_models: ["Fable"],
+      agent: {
+        ...opus.agent!,
+        limit: {
+          kind: "usage_limit" as const,
+          resets_at,
+          source: "forwarder" as const,
+        },
+      },
+    });
+    const word = facts.locator(".role-tab-limit-reached dd");
+    await publishTerminal(page, stopped(iso(now + 7_200_000)));
+    await expect(word).toHaveText("исчерпан");
+    await publishTerminal(page, stopped(fable.resets_at!));
+    await expect(word).toHaveCount(0);
+    await expect(facts).toContainText("Fable исчерпан");
     await publishTerminal(page, opus);
     await expect(line).toHaveCount(0);
   },
