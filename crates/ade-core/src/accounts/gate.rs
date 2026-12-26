@@ -208,6 +208,13 @@ pub(crate) fn length_ms(window: &AccountLimitWindow) -> Option<i64> {
     minutes.checked_mul(MINUTE_MS)
 }
 
+/// When the window was read, in a reading taken at `reading`. One that a newer reading only took
+/// over is older than that reading, and its length runs from its own time.
+pub(crate) fn read_time(window: &AccountLimitWindow, reading: Option<i64>) -> Option<i64> {
+    let own = window.read_at.as_deref().and_then(parse_limit_timestamp);
+    own.or(reading)
+}
+
 /// Classify the normalized windows using the same names and lengths as the gates.
 pub(crate) fn window_class(window: &AccountLimitWindow) -> UsageWindowClass {
     match length_ms(window) {
@@ -240,6 +247,7 @@ fn windows(reading: Option<&AccountLimitReading>, at: i64) -> Windows<'_> {
     let mut unknown = reading.verdict == LimitVerdict::Unknown;
     let mut current = Vec::new();
     for window in &reading.windows {
+        let read_at = read_time(window, read_at);
         let length = length_ms(window);
         let reset = match window.resets_at.as_deref() {
             Some(reset) => {
@@ -676,10 +684,73 @@ pub(crate) fn asked_refusal(
     at: i64,
     fresh_ms: i64,
 ) -> std::result::Result<Option<Error<ErrorCode>>, StoreError> {
-    Ok(asked_checks(limits, store, row, project, at, fresh_ms)?
+    let refusal = asked_checks(limits, store, row, project, at, fresh_ms)?
         .into_iter()
         .find_map(|check| check.refusal_on(row))
-        .map(|refusal| says_unaskable(row, refusal)))
+        .map(|refusal| says_unaskable(row, refusal));
+    refusal
+        .map(|refusal| says_others(limits, store, row, project, at, refusal))
+        .transpose()
+}
+
+/// A refusal by the window of one model says when the account's other models can start.
+fn says_others(
+    limits: &super::limits::Policy,
+    store: &Store,
+    row: &AccountRecord,
+    project: Option<&str>,
+    at: i64,
+    mut refusal: Error<ErrorCode>,
+) -> std::result::Result<Error<ErrorCode>, StoreError> {
+    let model = refusal
+        .details
+        .get("model")
+        .and_then(|model| model.as_str());
+    if let Some(model) = model
+        && other_models(limits, store, row, model, project, at)?
+    {
+        refusal.details.insert("other_models".into(), json!(true));
+    }
+    Ok(refusal)
+}
+
+/// Whether nothing but the windows of `model` holds the account: every gate passes without them,
+/// and none is unknown. A window of another model that would hold counts against it. `row` is the
+/// record as the start sees it.
+pub(crate) fn other_models(
+    limits: &super::limits::Policy,
+    store: &Store,
+    row: &AccountRecord,
+    model: &str,
+    project: Option<&str>,
+    at: i64,
+) -> std::result::Result<bool, StoreError> {
+    let Some(reading) = &row.account.limits else {
+        return Ok(false);
+    };
+    let read = parse_limit_timestamp(&reading.read_at);
+    let over = |window: &AccountLimitWindow| {
+        of_one_model(window) && duty::window_end(window, read).is_some_and(|end| end <= at)
+    };
+    let windows: Vec<_> = (reading.windows.iter().chain(&reading.set_aside))
+        .filter(|window| {
+            window.model.as_deref() != Some(model) && !of_apps(window) && !over(window)
+        })
+        .cloned()
+        .collect();
+    // Without a plan no gate looks at the vendor's own limit.
+    let open = |window: &AccountLimitWindow| percent(window).is_some_and(|used| used < 100.0);
+    if windows.is_empty() || !windows.iter().all(open) {
+        return Ok(false);
+    }
+    let mut others = row.clone();
+    others.account.limits = Some(AccountLimitReading {
+        windows,
+        set_aside: Vec::new(),
+        ..reading.clone()
+    });
+    let checks = asked_checks(limits, store, &others, project, at, limits.fresh_ms)?;
+    Ok(checks.iter().all(|check| check.reason().is_none()))
 }
 
 /// A refusal for a share or a ceiling that cannot be checked says so where the account can never
@@ -815,12 +886,15 @@ impl Service {
                     && (check.gate.state == LimitGateState::Unknown || taken_over(&row, &check))
                 {
                     None
-                } else if gates == Gates::Asked {
-                    check
-                        .refusal_on(&row)
-                        .map(|refusal| says_unaskable(&row, refusal))
                 } else {
-                    check.refusal_on(&row)
+                    let refusal = check.refusal_on(&row).map(|refusal| match gates {
+                        Gates::Asked => says_unaskable(&row, refusal),
+                        _ => refusal,
+                    });
+                    refusal
+                        .map(|refusal| says_others(limits, &store, &row, project, at, refusal))
+                        .transpose()
+                        .map_err(store_error)?
                 }
             };
             if let Some(refusal) = refusal {
@@ -845,12 +919,16 @@ impl Service {
         let store = handle.lock().expect("store poisoned");
         refuse_held(&store, id)?;
         let row = self.as_start_sees(&store, &get(&store, id)?, start);
-        let refusal = checks(&store, &row, project, now(), self.accounts.limits.fresh_ms)
+        let (limits, at) = (&self.accounts.limits, now());
+        let refusal = checks(&store, &row, project, at, limits.fresh_ms)
             .map_err(store_error)?
             .into_iter()
             .filter(|check| check.gate.state != LimitGateState::Unknown)
             .find_map(|check| check.refusal_on(&row));
-        refusal.map_or(Ok(()), Err)
+        let Some(refusal) = refusal else {
+            return Ok(());
+        };
+        Err(says_others(limits, &store, &row, project, at, refusal).map_err(store_error)?)
     }
 
     /// The project's current share of every live subscription (accounts.md 4.4).

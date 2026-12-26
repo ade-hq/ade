@@ -1046,6 +1046,11 @@ export const ru: typeof en = {
         modelLimitUntil: (model: string, until: string) =>
           `недельный лимит ${model} исчерпан до ${moment(until)}`,
         modelLimit: (model: string) => `недельный лимит ${model} исчерпан`,
+        /** The ceiling or the share that this week has reached. */
+        ofModel: (reason: string, model: string) =>
+          `${reason} (недельный лимит ${model})`,
+        otherModels: (reason: string) =>
+          `${reason}, а другие модели на этом аккаунте запустить можно`,
         ceiling: "он дошёл до потолка, заданного для подписки",
         share: "проект исчерпал свой предел на этой подписке",
         reserve: "он дошёл до порога для резервного списка",

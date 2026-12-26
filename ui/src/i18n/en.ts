@@ -1041,6 +1041,11 @@ export const en = {
         modelLimitUntil: (model: string, until: string) =>
           `its weekly ${model} limit is used up until ${moment(until)}`,
         modelLimit: (model: string) => `its weekly ${model} limit is used up`,
+        /** The ceiling or the share that this week has reached. */
+        ofModel: (reason: string, model: string) =>
+          `${reason} (weekly ${model} limit)`,
+        otherModels: (reason: string) =>
+          `${reason}; other models can still start on this account`,
         ceiling: "it reached the ceiling set for the subscription",
         share: "the project used up its limit on this subscription",
         reserve: "it reached the limit set for the reserve list",

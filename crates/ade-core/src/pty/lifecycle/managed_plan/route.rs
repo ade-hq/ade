@@ -589,6 +589,13 @@ impl Press {
             reading.and_then(|reading| service.accounts.limits.closed_model(reading))
         {
             refusal.details.insert("model".into(), json!(model));
+            let (limits, project) = (&service.accounts.limits, self.role.project_id.as_str());
+            let store = db.lock().expect("store poisoned");
+            if gate::other_models(limits, &store, &row, model, Some(project), now())
+                .map_err(store_failure)?
+            {
+                refusal.details.insert("other_models".into(), json!(true));
+            }
         }
         Err(refusal)
     }
@@ -877,8 +884,10 @@ pub(super) fn preview_launch(
             "reason": chosen.refusal.as_ref().map(reason_of),
             "retry_at": details.and_then(until_of),
         });
-        if let Some(model) = details.and_then(|details| details.get("model")) {
-            choice["model"] = model.clone();
+        for said in ["model", "other_models"] {
+            if let Some(value) = details.and_then(|details| details.get(said)) {
+                choice[said] = value.clone();
+            }
         }
         choice
     });

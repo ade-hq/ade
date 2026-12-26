@@ -1594,10 +1594,10 @@ pub(crate) fn reset_passed(row: &AccountRecord, at: i64) -> bool {
 }
 
 /// When a window of a reading taken at `read` ends.
-fn window_end(window: &AccountLimitWindow, read: Option<i64>) -> Option<i64> {
+pub(crate) fn window_end(window: &AccountLimitWindow, read: Option<i64>) -> Option<i64> {
     match window.resets_at.as_deref() {
         Some(reset) => parse_limit_timestamp(reset),
-        None => read
+        None => gate::read_time(window, read)
             .zip(gate::length_ms(window).filter(|length| *length > 0))
             .map(|(read, length)| read.saturating_add(length)),
     }

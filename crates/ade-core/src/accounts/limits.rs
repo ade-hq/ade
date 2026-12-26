@@ -10,8 +10,9 @@ use serde_json::{Number, Value};
 
 use super::{
     Result, claude_usage, codex,
-    gate::{of_apps, of_one_model},
+    gate::{Model, Unsure, of_apps, of_one_model, percent, read_time},
     get,
+    moves::metered_refusal,
     sign_in::After,
     store_error,
 };
@@ -494,8 +495,11 @@ impl Service {
         let before = row.account.limits.as_ref();
         let name = refused_window(before, reset, at);
         // A window that has ended is kept too: `duty::as_after_reset` reads it as empty, and
-        // without it the reading would be a part one, which no share can be judged on.
-        let dated = |window: &AccountLimitWindow| window.name != name && end(window).is_some();
+        // without it the reading would be a part one, which no share can be judged on. The week of
+        // one model ends by its length where the vendor gave no reset.
+        let dated = |window: &AccountLimitWindow| {
+            window.name != name && (end(window).is_some() || of_one_model(window))
+        };
         let mut windows = taken_over(before, dated);
         windows.push(AccountLimitWindow {
             name: name.into(),
@@ -548,12 +552,8 @@ impl Service {
             return Ok(None);
         }
         let (mut windows, complete) = claude_windows(rate_limits);
-        // A status line says nothing of the windows of one model. One that is full stays until it
-        // resets, or until Claude Code is asked again: its use cannot fall before that.
         let room = self.accounts.limits.room_percent;
-        windows.extend(taken_over(row.account.limits.as_ref(), |window| {
-            of_one_model(window) && fills(room, window) && end(window) > Some(at)
-        }));
+        windows.extend(kept_weeks(room, row.account.limits.as_ref(), at));
         let reading =
             self.accounts
                 .limits
@@ -565,6 +565,42 @@ impl Service {
         self.publish_account(row, false);
         // The caller checks the gates of 4.4 for the generations on this account.
         Ok(Some(id))
+    }
+
+    /// Ends the used-up week of a model on which Claude has answered since the week was read: the
+    /// vendor has reset it ahead of time (accounts.md 4.3).
+    pub(crate) fn end_answered_weeks(
+        &self,
+        store: &mut Store,
+    ) -> std::result::Result<(), StoreError> {
+        for answer in store.take_answers() {
+            let Some(binding) = store.claude_account(&answer.terminal, answer.generation)? else {
+                continue;
+            };
+            let Some(mut row) = store.account(&binding.account_id)? else {
+                continue;
+            };
+            // Where the account can go on at a cost, Claude answers with the week used up, and bills
+            // it: such an answer says nothing of the week.
+            if metered_refusal(&row).is_some() {
+                continue;
+            }
+            let Some(mut reading) = row.account.limits.clone() else {
+                continue;
+            };
+            let known = reading.windows.len();
+            let read = parse_limit_timestamp(&reading.read_at);
+            (reading.windows).retain(|window| !disproved(window, read, &answer.model, answer.at));
+            if reading.windows.len() == known {
+                continue;
+            }
+            judge(self.accounts.limits.room_percent, &mut reading);
+            let why = row.limit_failure.map(|(why, _)| why);
+            if store.save_claude_limits(&mut row, Some(reading), why, now())? {
+                self.publish_account(row, false);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -754,6 +790,29 @@ fn taken_over(
         reading.windows.iter().map(read)
     });
     windows.filter(|window| keeps(window)).collect()
+}
+
+/// The weeks of single models that stay beside a status line, which says nothing of them. One that
+/// is full does so until it ends: at its reset, or its length after it was read.
+fn kept_weeks(
+    room: Room,
+    before: Option<&AccountLimitReading>,
+    at: i64,
+) -> Vec<AccountLimitWindow> {
+    taken_over(before, |window| {
+        of_one_model(window)
+            && fills(room, window)
+            && duty::window_end(window, None).is_some_and(|end| end > at)
+    })
+}
+
+/// Whether an answer on `model` at `at` shows that this used-up week has been reset. One that is
+/// only nearly full can still answer.
+fn disproved(window: &AccountLimitWindow, read: Option<i64>, model: &str, at: i64) -> bool {
+    of_one_model(window)
+        && percent(window).is_some_and(|used| used >= 100.0)
+        && read_time(window, read).is_some_and(|read| read < at)
+        && Model::new(Some(model), &[]).counts(window, Unsure::Passes)
 }
 
 /// Which window a refusal means that names only its reset. A window that runs has the end that was

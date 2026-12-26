@@ -1,5 +1,7 @@
 //! One model of a subscription has used up its own week (ADE-881, accounts.md 4.4): the others go on
 //! there, and what adehq does with that model waits for its reset.
+use std::io::Write as _;
+
 use super::*;
 
 const FABLE: &str = "claude-fable-5-2";
@@ -32,6 +34,35 @@ fn fable_week(core: &Core, account: &Account, (used, reset): (u8, i64), kept: Op
         params![account.id, reading.to_string(), at],
     );
     assert_eq!(stored.unwrap(), 1);
+}
+
+/// Changes one value of the stored reading.
+fn change(core: &Core, account: &Account, path: &str, value: Value) {
+    let changed = core.db().execute(
+        "UPDATE account_readings SET reading = json_set(reading, ?2, json(?3)) WHERE account_id = ?1",
+        params![account.id, path, value.to_string()],
+    );
+    assert_eq!(changed.unwrap(), 1);
+}
+
+/// Whether Fable's week still stands in the stored reading. Under the core's lock: a look at a
+/// transcript counts its answers and judges the week in one hold.
+fn week_stands(core: &Core, account: &Account) -> bool {
+    let store = core.service().store_handle().unwrap();
+    let _held = store.lock().unwrap();
+    let query = "SELECT reading FROM account_readings WHERE account_id = ?1";
+    let reading: String = core
+        .db()
+        .query_row(query, [&account.id], |row| row.get(0))
+        .unwrap();
+    let reading: Value = serde_json::from_str(&reading).unwrap();
+    let mut windows = reading["windows"].as_array().unwrap().iter();
+    windows.any(|window| window["model"] == "Fable")
+}
+
+/// Claude Code is never asked for its limits in this folder, on any system.
+fn nobody_can_ask(account: &Account) {
+    fs::write(account.home.join("remote-settings.json"), "{}").unwrap();
 }
 
 async fn start_on(
@@ -69,6 +100,7 @@ async fn a_start_by_hand_is_refused_for_the_used_up_model_alone() {
     assert_eq!(details["window"], FABLE_WEEK, "{refused}");
     assert_eq!(details["model"], "Fable", "{refused}");
     assert_eq!(details["resets_at"], json!(timestamp(reset)), "{refused}");
+    assert_eq!(details["other_models"], true, "{refused}");
     assert_no_launch(&core);
 
     let started = start_on(&mut owner, &pair.project, "opus", Some(OPUS), account).await;
@@ -241,4 +273,236 @@ async fn a_used_up_week_that_was_only_kept_is_asked_about_before_a_refusal() {
     let started = start_on(&mut owner, &pair.project, "worker", Some(FABLE), account).await;
     assert_account(ok(&started), &pair.first);
     assert_home(&last_launch(&core), &pair.first);
+    // The answer shows the weeks of single models, so the kept one is over.
+    assert!(!week_stands(&core, &pair.first));
+}
+
+/// Event: nobody can ask the account any more, and the vendor gave no reset for the used-up week.
+/// It ends seven days after it was read, however new the reading beside it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_kept_week_without_a_reset_ends_seven_days_after_it_was_read() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    nobody_can_ask(&pair.first);
+    let account = Some(&pair.first);
+    let without_a_reset = |read: i64| {
+        fable_week(&core, &pair.first, (100, now()), Some(read));
+        change(&core, &pair.first, "$.windows[2].resets_at", json!(null));
+    };
+
+    without_a_reset(now() - 6 * 24 * HOUR);
+    let refused = start_on(&mut owner, &pair.project, "worker", Some(FABLE), account).await;
+    let details = &refused["error"]["details"];
+    assert_eq!(details["reason"], "vendor_limit_reached", "{refused}");
+    assert_eq!(details["model"], "Fable", "{refused}");
+    assert_no_launch(&core);
+
+    without_a_reset(now() - 7 * 24 * HOUR - MINUTE);
+    let started = start_on(&mut owner, &pair.project, "worker", Some(FABLE), account).await;
+    assert_account(ok(&started), &pair.first);
+    assert_home(&last_launch(&core), &pair.first);
+}
+
+/// A Fable agent on the first account, whose used-up week was read half an hour ago and only kept
+/// since. Nobody can ask the account.
+struct Beside {
+    core: Core,
+    owner: Client,
+    pair: Pair,
+    transcript: PathBuf,
+    answers: i64,
+    _peer: Client,
+}
+
+impl Beside {
+    /// `overage`: what is known of extra usage on the account.
+    async fn start(overage: &str) -> Self {
+        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let account = Some(&pair.first);
+        let started = start_on(&mut owner, &pair.project, "fable", Some(FABLE), account).await;
+        let terminal = ok(&started)["terminal"].clone();
+        let launch = last_launch(&core);
+        let transcript = transcript(&launch);
+        // Only what the case itself writes is an answer.
+        fs::write(&transcript, "").unwrap();
+        let mut beside = Self {
+            _peer: verified_claude(&core, &terminal, &launch, false).await,
+            core,
+            owner,
+            pair,
+            transcript,
+            answers: 0,
+        };
+        let known = json!({"account_id": beside.pair.first.id, "overage": overage});
+        ok(&beside.owner.req("account.update", known).await);
+        nobody_can_ask(&beside.pair.first);
+        let read = now() - 30 * MINUTE;
+        fable_week(
+            &beside.core,
+            &beside.pair.first,
+            (100, now() + 48 * HOUR),
+            Some(read),
+        );
+        beside
+    }
+
+    /// Claude has answered on this model, and the core has read it.
+    async fn answered(&mut self, model: &str, at: Option<i64>) {
+        self.answers += 1;
+        let mut row = json!({"type": "assistant", "uuid": Uuid::now_v7(),
+            "message": {"id": format!("answer-{}", self.answers), "model": model,
+                "usage": {"input_tokens": 3, "output_tokens": 4}}});
+        if let Some(at) = at {
+            row["timestamp"] = json!(timestamp(at));
+        }
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(&self.transcript)
+            .unwrap();
+        writeln!(file, "{row}").unwrap();
+        drop(file);
+        let (core, count) = (&self.core, self.answers);
+        wait("the transcript to be read", || {
+            let query = "SELECT count(*) FROM usage_records";
+            let read: i64 = core.db().query_row(query, [], |row| row.get(0)).unwrap();
+            (read == count).then_some(())
+        })
+        .await;
+    }
+
+    fn stands(&self) -> bool {
+        week_stands(&self.core, &self.pair.first)
+    }
+}
+
+/// Event: the vendor has reset the week ahead of time, and an agent that runs goes on with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_on_the_model_ends_its_kept_week() {
+    let mut beside = Beside::start("none").await;
+    // Claude went on with another model, or a helper of the session runs on one.
+    beside.answered(OPUS, Some(now())).await;
+    assert!(beside.stands());
+    // An old transcript that is read only now, and a record that does not say when it was made.
+    beside.answered(FABLE, Some(now() - HOUR)).await;
+    assert!(beside.stands());
+    beside.answered(FABLE, None).await;
+    assert!(beside.stands());
+
+    beside.answered(FABLE, Some(now() - 1)).await;
+    assert!(!beside.stands());
+    let Beside {
+        core, owner, pair, ..
+    } = &mut beside;
+    let account = Some(&pair.first);
+    let started = start_on(owner, &pair.project, "another", Some(FABLE), account).await;
+    assert_account(ok(&started), &pair.first);
+    assert_home(&last_launch(core), &pair.first);
+}
+
+/// Event: the week is used up and Claude answers all the same, because it bills the turn. Nor does
+/// an answer count where nobody knows whether it was billed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_that_can_be_billed_ends_no_week() {
+    for overage in ["possible", "unknown"] {
+        let mut beside = Beside::start(overage).await;
+        beside.answered(FABLE, Some(now() - 1)).await;
+        assert!(beside.stands(), "{overage}");
+    }
+}
+
+/// Event: Fable's week and the five hours are both used up. The week lifts last and gives the
+/// refusal its name, but no other model can start either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_other_model_is_promised_while_the_five_hours_are_used_up() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    fable_week(&core, &pair.first, (100, now() + 48 * HOUR), None);
+    change(&core, &pair.first, "$.windows[0].used_percent", json!(100));
+    change(&core, &pair.first, "$.windows[0].reached", json!(true));
+    let account = Some(&pair.first);
+    let refused = start_on(&mut owner, &pair.project, "fable", Some(FABLE), account).await;
+    let details = &refused["error"]["details"];
+    assert_eq!(details["model"], "Fable", "{refused}");
+    assert!(details.get("other_models").is_none(), "{refused}");
+    let refused = start_on(&mut owner, &pair.project, "opus", Some(OPUS), account).await;
+    let details = &refused["error"]["details"];
+    assert_eq!(details["reason"], "vendor_limit_reached", "{refused}");
+    assert_no_launch(&core);
+}
+
+/// Event: Fable's week is not used up, but it has reached the ceiling that a person set, or the
+/// share of the project.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ceiling_and_a_share_say_when_only_one_model_has_reached_them() {
+    for reason in ["ceiling_reached", "share_reached"] {
+        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        if reason == "ceiling_reached" {
+            let ceiling = json!({"account_id": pair.first.id, "limit_ceiling_percent": 80});
+            ok(&owner.req("account.update", ceiling).await);
+        } else {
+            let handle = core.service().store_handle().unwrap();
+            let mut db = handle.lock().unwrap();
+            let stored = db.project_account_plan(&pair.project).unwrap();
+            let mut plan = stored.plan;
+            for entry in &mut plan.allowed {
+                entry.limit_share_percent = Some(50);
+            }
+            db.replace_account_plan(&pair.project, stored.revision, plan)
+                .unwrap();
+        }
+        fable_week(&core, &pair.first, (85, now() + 48 * HOUR), None);
+        let account = Some(&pair.first);
+        let refused = start_on(&mut owner, &pair.project, "fable", Some(FABLE), account).await;
+        let details = &refused["error"]["details"];
+        assert_eq!(details["reason"], reason, "{refused}");
+        assert_eq!(details["model"], "Fable", "{refused}");
+        assert_eq!(details["other_models"], true, "{refused}");
+
+        // The week of all models has reached the same bound.
+        change(&core, &pair.first, "$.windows[1].used_percent", json!(82));
+        let refused = start_on(&mut owner, &pair.project, "fable", Some(FABLE), account).await;
+        let details = &refused["error"]["details"];
+        assert_eq!(details["reason"], reason, "{refused}");
+        assert!(details.get("other_models").is_none(), "{refused}");
+        assert_no_launch(&core);
+    }
+}
+
+/// Event: the person chose the account for the role, and the window shows before the press why it
+/// cannot start there on this model.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_preview_of_a_press_names_the_model_too() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let account = Some(&pair.first);
+    let started = start_on(&mut owner, &pair.project, "worker", Some(OPUS), account).await;
+    let started = ok(&started).clone();
+    let _ = last_launch(&core);
+    let stopped = owner
+        .mutation("agent.stop", stop(&started), Uuid::now_v7())
+        .await;
+    ok(&stopped);
+    choice::choose(&core, &started["role"]["id"], &pair.first);
+    fable_week(&core, &pair.first, (100, now() + 48 * HOUR), None);
+    let mut picker = directory_test_picker(&core).await;
+    let asked = |model: &str| {
+        json!({"project_id": pair.project, "role_id": started["role"]["id"], "session": "new",
+               "model": model})
+    };
+    let shown = picker.req("account.plan.preview", asked(FABLE)).await;
+    let choice = &ok(&shown)["choice"];
+    assert_eq!(choice["reason"], "vendor_limit_reached", "{shown}");
+    assert_eq!(choice["model"], "Fable", "{shown}");
+    assert_eq!(choice["other_models"], true, "{shown}");
+    let shown = picker.req("account.plan.preview", asked(OPUS)).await;
+    let choice = &ok(&shown)["choice"];
+    assert!(choice["reason"].is_null(), "{shown}");
+    assert!(choice.get("model").is_none(), "{shown}");
 }

@@ -5148,6 +5148,7 @@ export type Common_AccountPlanRoleChoice = {
   reason: string | null;
   retry_at: Common_Timestamp | null;
   model?: string;
+  other_models?: true;
 };
 
 export type Accounts_profile_choice = {

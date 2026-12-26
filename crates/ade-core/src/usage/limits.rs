@@ -129,8 +129,7 @@ pub(super) fn window_view(
     as_of: i64,
 ) -> UsageLimitWindow {
     let reset = window.resets_at.as_deref().and_then(parse_limit_timestamp);
-    let own = window.read_at.as_deref().and_then(parse_limit_timestamp);
-    let read_at = own.or(read_at);
+    let read_at = gate::read_time(window, read_at);
     let length_end = read_at
         .zip(gate::length_ms(window))
         .map(|(read_at, length)| read_at + length);

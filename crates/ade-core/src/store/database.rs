@@ -73,6 +73,7 @@ impl Store {
             unconfirmed_backups,
             fence: None,
             pending_cursors: Default::default(),
+            answers: Vec::new(),
             profile_paths: None,
             usage_sink: None,
             _instance: None,

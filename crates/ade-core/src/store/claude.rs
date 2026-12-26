@@ -44,6 +44,15 @@ struct Drained {
     compactions: u32,
 }
 
+/// An answer of Claude Code whose usage was counted: the model took that turn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Answer {
+    pub(crate) terminal: String,
+    pub(crate) generation: u64,
+    pub(crate) model: String,
+    pub(crate) at: Millis,
+}
+
 /// Terminal, generation and transcript path of one cursor row.
 pub(super) type CursorKey = (String, u64, String);
 
@@ -848,6 +857,11 @@ impl Store {
         Ok(())
     }
 
+    /// The answers that were counted since the last call.
+    pub(crate) fn take_answers(&mut self) -> Vec<Answer> {
+        std::mem::take(&mut self.answers)
+    }
+
     /// Pairs the compactions just read with their hooks. One without a hook left the role without
     /// its files (control.md 7.4).
     fn follow_compactions(&self, state: &mut Generation, rows: u32) -> Result<(), StoreError> {
@@ -1131,6 +1145,7 @@ impl Store {
                 return read(true, compactions);
             }
             let mut changed_hours = Vec::new();
+            let mut answers = Vec::new();
             if batch.read_bytes != cursor && !batch.records.is_empty() {
                 let tx = self.connection.transaction()?;
                 let (client, source) = match state.binding.client {
@@ -1159,6 +1174,16 @@ impl Store {
                         None,
                     )? {
                         changed_hours.push(record.hour);
+                        // A record without a time of its own has the time of this read, which says
+                        // nothing of when Claude answered.
+                        if state.binding.client == AccountClient::ClaudeCode && record.at < at {
+                            answers.push(Answer {
+                                terminal: terminal.into(),
+                                generation,
+                                model: record.model,
+                                at: record.at,
+                            });
+                        }
                     }
                 }
                 if changed_hours.is_empty() || !state.profile.current() {
@@ -1171,6 +1196,7 @@ impl Store {
                         params![terminal, sqlite_integer(generation)?, path, sqlite_integer(batch.read_bytes)?])?;
                     tx.commit()?;
                     self.notify_usage_commit(terminal, generation, &changed_hours);
+                    self.answers.append(&mut answers);
                     self.pending_cursors.remove(key);
                 }
             }

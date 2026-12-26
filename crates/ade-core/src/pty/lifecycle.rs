@@ -1667,6 +1667,9 @@ impl Manager {
             store
                 .save_claude(&row.id, &adapter)
                 .map_err(store_failure)?;
+            service
+                .end_answered_weeks(&mut store)
+                .map_err(store_failure)?;
             // The drained batch moves the project's share (accounts.md 4.4).
             if adapter.profile.current()
                 && let Some(binding) = store
@@ -2427,6 +2430,9 @@ fn update_adapter(
             .sync_claude_usage(&session.id, &mut adapter, false)
             .map_err(store_failure)?;
     }
+    service
+        .end_answered_weeks(&mut store)
+        .map_err(store_failure)?;
     // These come from the running process too.
     for overload in overloads {
         adapter.overloaded(overload);

@@ -400,8 +400,45 @@ export function choiceReason(
   reason: unknown,
   until: unknown,
   client?: Common_AccountClient,
-  /** The model whose own limit it is. */
-  model?: unknown,
+  /** The model whose own limit it is, and whether nothing else holds the account. */
+  own: { model?: unknown; other_models?: unknown } = {},
+): string {
+  const { model } = own;
+  if (typeof model !== "string") return plainReason(reason, until, client);
+  const words = text.reasons;
+  const said = modelReason(reason, until, client, model);
+  return own.other_models === true ? words.otherModels(said) : said;
+}
+
+/** The same where the week of one model is what the account has reached. */
+function modelReason(
+  reason: unknown,
+  until: unknown,
+  client: Common_AccountClient | undefined,
+  model: string,
+): string {
+  const words = text.reasons;
+  switch (reason) {
+    case "vendor_limit_reached":
+    case "restore_limit":
+    case "reading_full":
+    case "left_on_limit":
+    case "no_room":
+      return typeof until === "string"
+        ? words.modelLimitUntil(model, until)
+        : words.modelLimit(model);
+    case "ceiling_reached":
+    case "share_reached":
+      return words.ofModel(plainReason(reason, until, client), model);
+    default:
+      return plainReason(reason, until, client);
+  }
+}
+
+function plainReason(
+  reason: unknown,
+  until: unknown,
+  client: Common_AccountClient | undefined,
 ): string {
   if (
     reason === "ceiling_unknown" &&
@@ -416,10 +453,6 @@ export function choiceReason(
     case "restore_limit":
     case "reading_full":
     case "left_on_limit":
-    case "no_room":
-      if (typeof model === "string")
-        return at ? words.modelLimitUntil(model, at) : words.modelLimit(model);
-      if (reason === "no_room") return words.unavailable;
       return at ? words.limitUntil(at) : words.limit;
     case "ceiling_reached":
       return words.ceiling;
@@ -474,12 +507,7 @@ function accountLine(
     if (choice.reason)
       return text.chosenBlocked(
         account,
-        choiceReason(
-          choice.reason,
-          choice.retry_at,
-          choice.client,
-          choice.model,
-        ),
+        choiceReason(choice.reason, choice.retry_at, choice.client, choice),
       );
     return session === "new"
       ? text.newChosen(account)
@@ -509,7 +537,7 @@ export function refusedBeforePress(
 ): CoreError | undefined {
   const choice = preview?.choice;
   if (!choice?.applies || !choice.reason) return undefined;
-  const { account_id, reason, retry_at } = choice;
+  const { account_id, reason, retry_at, model, other_models } = choice;
   return new CoreError({
     code: "account_unusable",
     message: "The chosen account cannot start",
@@ -521,6 +549,8 @@ export function refusedBeforePress(
       account_id,
       reason,
       ...(retry_at ? { retry_at } : {}),
+      ...(model ? { model } : {}),
+      ...(other_models ? { other_models } : {}),
     },
   });
 }
@@ -572,7 +602,7 @@ export function launchErrorText(
       reason,
       rest.until ?? rest.resets_at ?? rest.retry_at,
       client?.(account_id),
-      rest.model,
+      rest,
     );
     return running
       ? text.refusedRunning(account, why, replacing)

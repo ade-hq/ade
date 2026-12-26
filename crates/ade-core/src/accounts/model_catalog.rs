@@ -33,7 +33,7 @@ use crate::{
     ipc::Fault,
     pick::Tuple,
     store::{AccountRecord, ProjectRecord, Store, StoreError, account_plan::EffectiveAccountPlan},
-    supervisor::{Service, now, timestamp},
+    supervisor::{Service, duty, now, timestamp},
     wire::{
         accounts::{
             AccountClient, AccountKind, AccountModelOption, HomeLocation, ModelCatalog,
@@ -1058,8 +1058,14 @@ impl Service {
             return row.clone();
         }
         let model = self.start_model(store, row, start);
+        let reading = row.account.limits.as_ref();
+        let read = reading.and_then(|reading| parse_limit_timestamp(&reading.read_at));
+        let at = now();
         gate::narrowed(self.accounts.limits.room_percent, row, |window| {
-            model.counts(window, start.unsure)
+            // The week of one model can be older than the reading, and so end before the rest.
+            let over = gate::of_one_model(window)
+                && duty::window_end(window, read).is_some_and(|end| end <= at);
+            !over && model.counts(window, start.unsure)
         })
     }
 

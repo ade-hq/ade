@@ -1391,6 +1391,7 @@
                   "percent": { "type": "integer", "minimum": 0, "maximum": 100 },
                   "window": { "type": "string", "maxLength": 64 },
                   "model": { "description": "The model that the window limits, where it limits one alone (accounts.md 4.4).", "type": "string", "minLength": 1, "maxLength": 128 },
+                  "other_models": { "description": "Nothing but the windows of that model holds the account for this start: without them the vendor limit, the ceiling, the shares and the overflow maximum all pass and none of them is unknown (accounts.md 4.4). Absent otherwise.", "const": true },
                   "resets_at": { "$ref": "#/$defs/Timestamp" },
                   "until": { "description": "account_held: when the hold ends (pick.md).", "$ref": "#/$defs/Timestamp" }
                 }
@@ -4227,7 +4228,8 @@
         "applies": {"type": "boolean"},
         "reason": {"anyOf": [{"type": "string"}, {"type": "null"}]},
         "retry_at": {"anyOf": [{"$ref": "#/$defs/Timestamp"}, {"type": "null"}]},
-        "model": {"description": "The model whose own limit the reason is about (accounts.md 4.4). Absent otherwise.", "type": "string", "minLength": 1, "maxLength": 128}
+        "model": {"description": "The model whose own limit the reason is about (accounts.md 4.4). Absent otherwise.", "type": "string", "minLength": 1, "maxLength": 128},
+        "other_models": {"description": "Nothing but the windows of that model holds the account for this start: without them the vendor limit, the ceiling, the shares and the overflow maximum all pass and none of them is unknown (accounts.md 4.4). Absent otherwise.", "const": true}
       },
       "required": ["account_id", "client", "applies", "reason", "retry_at"],
       "additionalProperties": false

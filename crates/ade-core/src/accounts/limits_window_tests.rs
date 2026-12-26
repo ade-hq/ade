@@ -53,6 +53,52 @@ fn without_a_reading_the_distance_of_the_reset_names_the_window() {
     assert_eq!(refused_window(Some(&ended), AT + 3 * HOUR, AT), "five_hour");
 }
 
+/// Fable's week, used up, without a reset.
+fn fable(used: u32) -> AccountLimitWindow {
+    AccountLimitWindow {
+        model: Some("Fable".into()),
+        resets_at: None,
+        ..window("seven_day_scoped.1", used, AT)
+    }
+}
+
+#[test]
+fn a_kept_week_without_a_reset_is_not_renewed_by_the_readings_that_keep_it() {
+    const DAY: i64 = 24 * HOUR;
+    let room = Policy::default().room_percent;
+    let mut before = reading(vec![fable(100)]);
+    let read = before.read_at.clone();
+    // A status line each day, and each keeps the week with its first time.
+    for day in 1..7 {
+        let at = AT - HOUR + day * DAY;
+        let kept = kept_weeks(room, Some(&before), at);
+        assert_eq!(kept.len(), 1, "day {day}");
+        assert_eq!(kept[0].read_at.as_ref(), Some(&read));
+        before = Policy::default().reading(LimitSource::ClaudeStatusline, kept, true, at);
+    }
+    let ended = AT - HOUR + 7 * DAY;
+    assert!(kept_weeks(room, Some(&before), ended).is_empty());
+}
+
+#[test]
+fn only_a_later_answer_on_the_model_disproves_a_used_up_week() {
+    const MODEL: &str = "claude-fable-5-2";
+    let ended =
+        |window: &AccountLimitWindow, model: &str, at: i64| disproved(window, Some(AT), model, at);
+    assert!(ended(&fable(100), MODEL, AT + 1));
+    assert!(!ended(&fable(100), MODEL, AT));
+    assert!(!ended(&fable(100), "claude-opus-5-5", AT + 1));
+    // It has room for one more answer.
+    assert!(!ended(&fable(93), MODEL, AT + 1));
+    // It says nothing of the week of all models.
+    assert!(!ended(&window("seven_day", 100, AT + HOUR), MODEL, AT + 1));
+    let kept = AccountLimitWindow {
+        read_at: Some(timestamp(AT - HOUR)),
+        ..fable(100)
+    };
+    assert!(ended(&kept, MODEL, AT));
+}
+
 #[test]
 fn a_window_that_is_taken_over_keeps_the_time_at_which_it_was_read() {
     let first = reading(vec![

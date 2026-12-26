@@ -256,11 +256,12 @@ test("a reason the app has no words for is still a sentence", () => {
 test("the used-up week of one model is said with its name", () => {
   const until = "2026-12-28T07:00:00.000Z";
   const { reasons } = text;
+  const fable = { model: "Fable" };
   for (const reason of ["vendor_limit_reached", "no_room"]) {
-    expect(choiceReason(reason, until, "claude_code", "Fable")).toBe(
+    expect(choiceReason(reason, until, "claude_code", fable)).toBe(
       reasons.modelLimitUntil("Fable", until),
     );
-    expect(choiceReason(reason, null, "claude_code", "Fable")).toBe(
+    expect(choiceReason(reason, null, "claude_code", fable)).toBe(
       reasons.modelLimit("Fable"),
     );
   }
@@ -276,6 +277,70 @@ test("the used-up week of one model is said with its name", () => {
   });
   expect(launchErrorText(refused, name)).toBe(
     text.refused("A", reasons.modelLimitUntil("Fable", until)),
+  );
+});
+
+test("other models are promised only where nothing else holds the account", () => {
+  const said = ({ core }: typeof en | typeof ru, name: string) => {
+    const { reasons } = core.launchAccount;
+    return [
+      reasons.otherModels(reasons.modelLimit(name)),
+      reasons.ofModel(reasons.ceiling, name),
+      reasons.otherModels(reasons.ofModel(reasons.share, name)),
+    ];
+  };
+  expect(said(ru, "Fable")).toEqual([
+    "недельный лимит Fable исчерпан, а другие модели на этом аккаунте запустить можно",
+    "он дошёл до потолка, заданного для подписки (недельный лимит Fable)",
+    "проект исчерпал свой предел на этой подписке (недельный лимит Fable), а другие модели на этом аккаунте запустить можно",
+  ]);
+  expect(said(en, "Fable")).toEqual([
+    "its weekly Fable limit is used up; other models can still start on this account",
+    "it reached the ceiling set for the subscription (weekly Fable limit)",
+    "the project used up its limit on this subscription (weekly Fable limit); other models can still start on this account",
+  ]);
+
+  const { reasons } = text;
+  const alone = { model: "Fable", other_models: true };
+  for (const [reason, own] of [
+    ["vendor_limit_reached", reasons.modelLimit("Fable")],
+    ["ceiling_reached", reasons.ofModel(reasons.ceiling, "Fable")],
+    ["share_reached", reasons.ofModel(reasons.share, "Fable")],
+  ] as const) {
+    expect(choiceReason(reason, null, "claude_code", { model: "Fable" })).toBe(
+      own,
+    );
+    expect(choiceReason(reason, null, "claude_code", alone)).toBe(
+      reasons.otherModels(own),
+    );
+  }
+  // Without the model there is nothing that the others could be compared with.
+  expect(
+    choiceReason("ceiling_reached", null, "claude_code", {
+      other_models: true,
+    }),
+  ).toBe(reasons.ceiling);
+});
+
+test("a refusal before the press names the model that the preview names", () => {
+  const until = "2026-12-28T07:00:00.000Z";
+  const preview = {
+    choice: {
+      account_id: "a",
+      client: "claude_code",
+      applies: true,
+      reason: "vendor_limit_reached",
+      retry_at: until,
+      model: "Fable",
+      other_models: true,
+    },
+  } as unknown as LaunchPreview;
+  const { reasons } = text;
+  expect(launchErrorText(refusedBeforePress(preview, "role"), name)).toBe(
+    text.refused(
+      "A",
+      reasons.otherModels(reasons.modelLimitUntil("Fable", until)),
+    ),
   );
 });
 
