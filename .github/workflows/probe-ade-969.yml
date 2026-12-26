@@ -22,15 +22,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {part: red, runner: ubuntu-24.04}
-          - {part: old_head, runner: ubuntu-24.04}
-          - {part: red_memory, runner: ubuntu-24.04}
+          - {part: restarts_head, runner: ubuntu-24.04}
+          - {part: restarts_red, runner: ubuntu-24.04}
           - {part: library, runner: ubuntu-24.04}
-          - {part: stores, runner: ubuntu-24.04}
-          - {part: rest, runner: ubuntu-24.04}
-          - {part: files, runner: ubuntu-24.04}
           - {part: clippy, runner: ubuntu-24.04}
-          - {part: unit, runner: ubuntu-24.04}
     defaults:
       run:
         shell: bash

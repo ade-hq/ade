@@ -26,7 +26,32 @@ rounds() {
     grep -aA12 "panicked at" run.log | cut -c1-2500
   done
 }
+# The two cases of the restart after a reset, each line and the whole panic.
+restarts() {
+  for round in $(seq "$1"); do
+    echo "=== round $round: $2"
+    cargo test --locked -p ade-core --features sandbox --lib -- --nocapture --test-threads=1 "$2" > run.log 2>&1
+    echo "exit $?"
+    grep -q '^error' run.log && grep -aA14 '^error' run.log | head -60
+    grep -aE "questions before|the agent stands|^test result" run.log | cut -c1-400
+    grep -aA6 "panicked at" run.log | cut -c1-1500
+  done
+}
+product_of() {
+  for file in $(git diff --name-only "$1" HEAD -- crates/ade-core/src | grep -vE '/tests/|/tests\.rs'); do
+    if git cat-file -e "$1:$file" 2>/dev/null; then git checkout -q "$1" -- "$file" || exit 1; fi
+  done
+}
 case $PART in
+restarts_head)
+  restarts 3 a_reading_with_room_restarts_no_agent
+  restarts 3 a_restart_asks_for_the_limits_first
+  ;;
+restarts_red)
+  product_of 98f84420c && restarts 1 a_restart_asks_for_the_limits_first
+  git checkout -q HEAD -- crates
+  product_of 1c0925e00baa8bd58f920ca95e168b528c6904be && restarts 1 a_reading_with_room_restarts_no_agent
+  ;;
 old_part_one) git checkout -q 1c0925e00baa8bd58f920ca95e168b528c6904be -- crates && rounds ;;
 old_before_words) git checkout -q c127d606c5dda2a99ba7d6cd37946f36e7807d7c -- crates && rounds ;;
 old_head) rounds ;;

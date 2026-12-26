@@ -1872,7 +1872,7 @@ export const en = {
           "This role already left this account at its limit, and the limit has not reset yet.",
         reading_full: "This account has no limit left.",
         reading_unknown: "Could not tell how much limit this account has left.",
-        metered: "This account may charge beyond its limit.",
+        metered: "Work on this account can cost money.",
       } as Partial<Record<string, string>>,
       autoMoveSkipped: {
         billing_route_unknown: "Subscription billing could not be verified.",
