@@ -104,6 +104,37 @@ fn record_core_reason(paths: &dyn Paths, reason: &str) -> Result<PathBuf, Platfo
     record_desktop_failure(paths, &format!("the window has no core: {reason}"))
 }
 
+#[tauri::command(async)]
+pub fn core_request_problem(
+    webview: tauri::Webview,
+    operation: String,
+    kind: String,
+    pending: u32,
+) {
+    if webview.label() != "main"
+        || operation.len() > 64
+        || !operation.contains('.')
+        || !operation.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'_')
+        })
+        || !matches!(
+            kind.as_str(),
+            "before_welcome"
+                | "request_limit"
+                | "request_id_in_use"
+                | "request_frame"
+                | "reply_handler"
+                | "core_bye"
+                | "untranslated_core_error"
+        )
+    {
+        return;
+    }
+    save(&format!(
+        "core request {operation}: {kind} (pending={pending})"
+    ));
+}
+
 /// The page is in the window: from here a failure is no failed start.
 pub fn opened() {
     OPENED.store(true, Ordering::Release);

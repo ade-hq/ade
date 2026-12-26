@@ -88,6 +88,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         ui_ready,
         failed_start::core_not_reached,
+        failed_start::core_request_problem,
         open_output_url,
         editors::editor_options,
         editors::open_editor,
@@ -124,6 +125,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         ui_ready,
         failed_start::core_not_reached,
+        failed_start::core_request_problem,
         open_output_url,
         editors::editor_options,
         editors::open_editor,

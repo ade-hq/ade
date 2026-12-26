@@ -2,7 +2,7 @@
 //! stands in the way (docs/contracts/recovery.md, a terminal: a restart).
 use ade_platform::Signal;
 
-use super::*;
+use super::{super::all_accounts::works_on_all, *};
 use crate::{
     agents::{continuation, open_wait},
     notifications::Language,
@@ -392,6 +392,27 @@ async fn whatever_stands_in_the_way_at_the_account_holds_the_restart_back_alone(
     assert!(lines(&core, &role).is_empty());
 
     account(&core, &pair.first, "limit_ceiling_percent", None);
+    restarted(&core, role, reset).await;
+}
+
+/// Event: a person named an account that can charge extra for one agent, and its limit has reset at
+/// night. Their word was for their own start, and nobody is there for this one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_account_named_by_a_person_that_can_charge_extra_is_not_restarted_without_them() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    works_on_all(&core, &pair.project);
+    account(&core, &pair.first, "overage", Some("possible"));
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    let reset = now() - 30 * MINUTE;
+    has_room(&core, &pair, &role, reset).await;
+    held_back(&core, &mut owner, &pair, &role, "metered").await;
+    assert!(lines(&core, &role).is_empty());
+
+    account(&core, &pair.first, "overage", Some("none"));
     restarted(&core, role, reset).await;
 }
 

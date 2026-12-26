@@ -1,5 +1,6 @@
 //! Managed account plans through the role dispatcher and fake vendor processes.
 
+mod all_accounts;
 mod answer_letters;
 mod choice;
 mod client_prompts;
@@ -15,6 +16,7 @@ mod kept_reserve;
 mod mail_wake;
 mod model_rows;
 mod named_model;
+mod new_project;
 mod new_roles;
 mod old_numbers;
 mod open_code;
@@ -164,6 +166,7 @@ fn plan(
         project,
         revision,
         AccountPlan {
+            accounts: None,
             auto_move,
             allowed: primary
                 .iter()

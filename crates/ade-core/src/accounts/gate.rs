@@ -11,7 +11,10 @@ use super::{Result, get, store_error};
 use crate::{
     ipc::error,
     pick::Hold,
-    store::{AccountRecord, Store, StoreError},
+    store::{
+        AccountRecord, Store, StoreError,
+        account_plan::{AccountPlan, AccountPlanSource},
+    },
     supervisor::{Service, duty, now, timestamp},
     wire::{
         accounts::{
@@ -357,10 +360,7 @@ fn attributed_share(
     limit: Option<u8>,
     usage: &mut Usage<'_>,
 ) -> std::result::Result<(f64, bool), StoreError> {
-    // The boundary bucket counts whole for this project and only counts for
-    // others when it starts exactly on the window boundary.
-    let hour = start.div_euclid(HOUR_MS) * HOUR_MS;
-    let others_from = if hour == start { hour } else { hour + HOUR_MS };
+    let (hour, others_from) = share_hours(start);
     let (project, others) = usage(hour, others_from)?;
     let (project, all) = match project.saturating_add(others) {
         0 => (1.0, 1.0),
@@ -371,6 +371,39 @@ fn attributed_share(
         attributed / all,
         limit.is_some_and(|limit| attributed >= f64::from(limit) * all),
     ))
+}
+
+fn share_hours(start: i64) -> (i64, i64) {
+    // Count the whole boundary bucket for this project, but only count it for
+    // other projects when it starts exactly on the window boundary.
+    let hour = start.div_euclid(HOUR_MS) * HOUR_MS;
+    let others_from = if hour == start { hour } else { hour + HOUR_MS };
+    (hour, others_from)
+}
+
+/// Whether the share gate's selected window has weighted usage in the ledger.
+/// The gate also has a percent when it falls back to the whole reading.
+pub(crate) fn recorded_share_percent(
+    gate: &AccountLimitGate,
+    reading: Option<&AccountLimitReading>,
+    at: i64,
+    usage: &mut Usage<'_>,
+) -> std::result::Result<Option<u8>, StoreError> {
+    let (Some(name), Some(percent)) = (gate.window.as_deref(), gate.percent) else {
+        return Ok(None);
+    };
+    let current = windows(reading, at);
+    let Some(start) = current
+        .current
+        .iter()
+        .find(|entry| entry.window.name == name)
+        .and_then(|entry| entry.start)
+    else {
+        return Ok(None);
+    };
+    let (from, others_from) = share_hours(start);
+    let (project, others) = usage(from, others_from)?;
+    Ok((project.saturating_add(others) > 0).then_some(percent))
 }
 
 /// Output tokens weigh 5 input tokens for Claude Code and 8 for Codex and
@@ -448,6 +481,17 @@ pub(crate) fn checks(
     at: i64,
     fresh_ms: i64,
 ) -> std::result::Result<Vec<Check>, StoreError> {
+    checks_by(store, row, (project, None), at, fresh_ms)
+}
+
+/// `checks` by a plan of the project that is not saved yet, or by the saved one.
+fn checks_by(
+    store: &Store,
+    row: &AccountRecord,
+    (project, draft): (Option<&str>, Option<&AccountPlan>),
+    at: i64,
+    fresh_ms: i64,
+) -> std::result::Result<Vec<Check>, StoreError> {
     let mut checks = Vec::new();
     if row.account.kind != AccountKind::Subscription {
         return Ok(checks);
@@ -464,26 +508,24 @@ pub(crate) fn checks(
             .as_ref()
             .is_some_and(|row| row.removed_at.is_none())
     }) {
-        Some(project) => {
-            let plan = store.effective_account_plan(project)?;
-            (plan.source == crate::store::account_plan::AccountPlanSource::Project)
-                .then_some((project, plan))
-        }
+        Some(project) => match draft {
+            Some(draft) => Some((project, draft.clone())),
+            None => {
+                let saved = store.effective_account_plan(project)?;
+                (saved.source == AccountPlanSource::Project).then_some((project, saved.plan))
+            }
+        },
         _ => None,
     };
-    if let Some((project, saved)) = &managed
-        && let Some(entry) = managed::entry(&saved.plan, &row.account.id)
+    if let Some((project, plan)) = &managed
+        && let Some(entry) = managed::entry(plan, &row.account.id)
     {
-        return Ok(managed::project(store, row, project, entry, at, fresh_ms)?
-            .gates
+        // On all accounts, one that nobody has checked for extra charges starts as in a project
+        // without a plan, where a limit that nobody has read refuses nothing (accounts.md 3.4).
+        let open = plan.accounts.is_some() && super::moves::metered_refusal(row).is_some();
+        return Ok(listed_checks(store, row, (project, entry), at, fresh_ms)?
             .into_iter()
-            .filter_map(|gate| {
-                Some(Check {
-                    kind: gate.kind,
-                    limit: gate.limit_percent?,
-                    gate: gate.gate,
-                })
-            })
+            .filter(|check| !(open && check.reason() == Some(VENDOR_UNKNOWN)))
             .collect());
     }
     if let Some(limit) = row.account.limit_ceiling_percent
@@ -506,6 +548,37 @@ pub(crate) fn checks(
         });
     }
     Ok(checks)
+}
+
+/// The gates of an account by its entry of a plan.
+fn listed_checks(
+    store: &Store,
+    row: &AccountRecord,
+    (project, entry): (&str, managed::Entry<'_>),
+    at: i64,
+    fresh_ms: i64,
+) -> std::result::Result<Vec<Check>, StoreError> {
+    let gates = managed::project(store, row, project, entry, at, fresh_ms)?.gates;
+    let checks = gates.into_iter().filter_map(|gate| {
+        Some(Check {
+            kind: gate.kind,
+            limit: gate.limit_percent?,
+            gate: gate.gate,
+        })
+    });
+    Ok(checks.collect())
+}
+
+/// The refusal of a start by a plan that no project has yet, for a gate known as reached.
+pub(crate) fn reached(
+    store: &Store,
+    row: &AccountRecord,
+    plan: (&str, managed::Entry<'_>),
+    at: i64,
+    fresh_ms: i64,
+) -> std::result::Result<Option<Error<ErrorCode>>, StoreError> {
+    let checks = listed_checks(store, row, plan, at, fresh_ms)?;
+    Ok(stopping(checks).and_then(|check| check.refusal(&row.account.id)))
 }
 
 /// The first gate that stops a running generation: only `at` stops one.
@@ -556,12 +629,23 @@ pub(crate) fn asked_checks(
     at: i64,
     fresh_ms: i64,
 ) -> std::result::Result<Vec<Check>, StoreError> {
+    asked_checks_by(limits, store, row, (project, None), at, fresh_ms)
+}
+
+fn asked_checks_by(
+    limits: &super::limits::Policy,
+    store: &Store,
+    row: &AccountRecord,
+    plan: (Option<&str>, Option<&AccountPlan>),
+    at: i64,
+    fresh_ms: i64,
+) -> std::result::Result<Vec<Check>, StoreError> {
     if !duty::cannot_be_asked(row) {
-        return checks(store, row, project, at, fresh_ms);
+        return checks_by(store, row, plan, at, fresh_ms);
     }
     let judged = judged(limits, row, at);
     let held = used_up(&judged, at);
-    let mut found = checks(store, &judged, project, at, fresh_ms)?;
+    let mut found = checks_by(store, &judged, plan, at, fresh_ms)?;
     found.retain_mut(|check| {
         if check.kind != GateKind::VendorLimit || check.gate.state != LimitGateState::Unknown {
             return true;
@@ -755,6 +839,26 @@ impl Service {
             .filter(|check| check.gate.state != LimitGateState::Unknown)
             .find_map(|check| check.refusal(id));
         refusal.map_or(Ok(()), Err)
+    }
+
+    /// The gates of a start that somebody would ask for once this draft is saved. As in
+    /// `plan_start_gates`, what the press can still learn by asking refuses nothing here.
+    pub(crate) fn draft_start_gates(
+        &self,
+        id: &str,
+        (project, draft): (&str, &AccountPlan),
+    ) -> Result<()> {
+        let handle = self.store_handle().ok_or_else(crate::ipc::internal)?;
+        let store = handle.lock().expect("store poisoned");
+        let row = get(&store, id)?;
+        let unaskable = duty::cannot_be_asked(&row);
+        let (limits, plan) = (&self.accounts.limits, (Some(project), Some(draft)));
+        let refusal = asked_checks_by(limits, &store, &row, plan, now(), limits.fresh_ms)
+            .map_err(store_error)?
+            .into_iter()
+            .filter(|check| unaskable || check.gate.state != LimitGateState::Unknown)
+            .find_map(|check| check.refusal(id));
+        refusal.map_or(Ok(()), |refusal| Err(says_unaskable(&row, refusal)))
     }
 
     /// The project's current share of every live subscription (accounts.md 4.4).

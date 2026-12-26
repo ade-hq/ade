@@ -82,12 +82,35 @@ impl Service {
         store: &mut Store,
         principal: &Principal,
         args: &AccountPlanSetArgs,
+        knows_all: bool,
     ) -> Result<JsonObject> {
         let _pass = self
             .lan
             .fence
             .pass(principal)
             .map_err(|_| Fault::CapabilityRevoked.into_error())?;
+        // A window that was open before the update shows all accounts as the list of now. Saving
+        // that would leave out every account connected later, and nobody asked for it.
+        if !knows_all
+            && args
+                .plan
+                .as_ref()
+                .is_some_and(|plan| plan.accounts.is_none())
+            && works_on_all(store, args.project_id.as_deref())?
+        {
+            return Err(error(
+                ErrorCode::InvalidArgument,
+                "All connected accounts are chosen here. Restart adehq or reload the page to change it.",
+                false,
+                json!({"pointer": "/args/plan", "reason": "account_plan_all"}),
+            ));
+        }
+        // All accounts are written with both lists empty.
+        if args.plan.as_ref().is_some_and(|plan| {
+            plan.accounts.is_none() && plan.allowed.is_empty() && plan.overflow.is_empty()
+        }) {
+            return Err(empty_plan_error());
+        }
         let Some(project) = args.project_id.as_deref() else {
             let saved = store
                 .set_default_account_plan(args.revision, args.plan.clone())
@@ -126,6 +149,22 @@ impl Service {
     }
 }
 
+fn works_on_all(store: &Store, project: Option<&str>) -> Result<bool> {
+    let plan = match project {
+        Some(project) => {
+            validate_project(store, project)?;
+            Some(
+                store
+                    .project_account_plan(project)
+                    .map_err(store_error)?
+                    .plan,
+            )
+        }
+        None => store.default_account_plan().map_err(store_error)?.plan,
+    };
+    Ok(plan.is_some_and(|plan| plan.accounts.is_some()))
+}
+
 fn plan_error(cause: StoreError) -> Error<ErrorCode> {
     match cause {
         StoreError::AccountPlanConflict { revision } => error(
@@ -134,7 +173,17 @@ fn plan_error(cause: StoreError) -> Error<ErrorCode> {
             true,
             json!({"reason": "account_plan_changed", "revision": revision}),
         ),
+        StoreError::AccountPlanEmpty => empty_plan_error(),
         StoreError::InvalidData(reason) => invalid("/args/plan", reason),
         other => store_error(other),
     }
+}
+
+fn empty_plan_error() -> Error<ErrorCode> {
+    error(
+        ErrorCode::InvalidArgument,
+        "Add an account to save the plan.",
+        false,
+        json!({"pointer": "/args/plan", "reason": "account_plan_empty"}),
+    )
 }

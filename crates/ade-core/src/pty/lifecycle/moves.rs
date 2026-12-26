@@ -802,7 +802,7 @@ impl Manager {
                     if !managed_plan::source_blocked(
                         service,
                         &db,
-                        &role.project_id,
+                        (&role.project_id, &role.id),
                         &source.account_id,
                     )? || session.running().is_some()
                         || !db

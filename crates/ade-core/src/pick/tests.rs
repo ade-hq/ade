@@ -593,6 +593,7 @@ fn the_release_policy_lists_only_what_the_adapters_can_start() {
 
 fn managed_plan(allowed: &[&str], overflow: &[&str]) -> AccountPlan {
     AccountPlan {
+        accounts: None,
         auto_move: false,
         allowed: allowed
             .iter()

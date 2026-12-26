@@ -7,6 +7,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
   For,
   Show,
+  createEffect,
   createMemo,
   createSignal,
   onSettled,
@@ -26,6 +27,7 @@ import {
   More,
   ScopeBar,
   StaleChip,
+  UsedPercent,
   WindowValue,
   createCuts,
   createTableWidth,
@@ -34,10 +36,11 @@ import {
 } from "./parts";
 import type { UsagePlace } from "./address";
 import { ReadTime } from "./ReadTime";
-import { readBar } from "./refresh";
+import { needsSignIn, readBar } from "./refresh";
 import {
   classWindow,
   clientName,
+  hasLimitWindows,
   paceText,
   readingText,
   roomText,
@@ -149,22 +152,11 @@ function SlowedChip(props: { account: LimitsAccount }) {
   );
 }
 
-/** A refused folder is named instead: its last sign-in says nothing of it. */
-function signedOut(account: LimitsAccount): boolean {
-  return (
-    account.home === undefined &&
-    (account.sign_in === "signed_out" ||
-      account.sign_in === "expired" ||
-      (account.reading.state === "none" &&
-        account.reading.why === "signed_out"))
-  );
-}
-
 function showApiBudget(account: LimitsAccount): boolean {
   return (
     account.kind !== "subscription" &&
     account.home === undefined &&
-    !signedOut(account)
+    !needsSignIn(account)
   );
 }
 
@@ -191,7 +183,7 @@ function AccountObservations(props: { account: LimitsAccount }) {
     if (account.kind !== "subscription" && !grant) {
       return [{ label: labels.budget, value: labels.noData }];
     }
-    if (account.home || signedOut(account)) return [];
+    if (account.home || needsSignIn(account)) return [];
     if (showApiBudget(account) && grant) {
       return [
         { label: labels.remaining, value: usd(grant.remaining_usd) },
@@ -314,6 +306,7 @@ export function budgetText(cap: Common_AccountSpendCap): string {
 
 function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
   const [allProjects, setAllProjects] = createSignal(false);
+  const [pressedRead, setPressedRead] = createSignal(false);
   let projects: HTMLUListElement | undefined;
   const reading = () => props.account.reading;
   // The last numbers belong to the former folder, so a refused one shows none.
@@ -322,13 +315,17 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
     return "windows" in current && !props.account.home ? current : null;
   };
   const why = () =>
-    signedOut(props.account) ? null : limitStatus(props.account);
+    needsSignIn(props.account) ? null : limitStatus(props.account);
   const shown = () =>
     allProjects()
       ? props.account.projects
       : props.account.projects.slice(0, detailProjects);
   const hidden = () => props.account.projects.length - shown().length;
   const busy = () => props.watch.reading(props.account.account_id);
+  const manualRead = () => busy() && pressedRead();
+  createEffect(busy, (reading) => {
+    if (!reading) setPressedRead(false);
+  });
   const bar = () => readBar(props.account);
   const accountHref = () =>
     `${settingsHref("accounts")}#${accountSettingsId(props.account.account_id)}`;
@@ -370,30 +367,30 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
         {(current) => (
           <>
             <ul class="usage-windows">
-              <For each={current().windows}>
+              <For each={current().windows} keyed={(window) => window.name}>
                 {(window) => (
-                  <li data-window={window.name}>
+                  <li data-window={window().name}>
                     <span
                       class="usage-window-name"
                       data-scoped={
-                        window.name.startsWith("seven_day_scoped.")
+                        window().name.startsWith("seven_day_scoped.")
                           ? ""
                           : undefined
                       }
-                      title={window.model}
+                      title={window().model}
                     >
-                      {windowName(window, current().windows)}
+                      {windowName(window(), current().windows)}
                     </span>
                     <div>
                       <WindowValue
-                        window={window}
+                        window={window()}
                         muted={current().state === "stale"}
                         detail
                         paced={slowdowns(props.account).some(
                           ({ reason, window: name }) =>
-                            reason === "weekly_pace" && name === window.name,
+                            reason === "weekly_pace" && name === window().name,
                         )}
-                        room={roomText(window, props.account)}
+                        room={roomText(window(), props.account)}
                       />
                     </div>
                   </li>
@@ -533,17 +530,30 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
             type="button"
             class="ov-button"
             aria-label={
-              busy() ? undefined : text.readLabel(props.account.label)
+              manualRead() ? text.reading : text.readLabel(props.account.label)
             }
             aria-describedby={bar() ? "usage-read-bar" : undefined}
             aria-disabled={busy() ? "true" : undefined}
+            aria-busy={manualRead() ? "true" : undefined}
             disabled={bar() !== null}
             onClick={() => {
-              if (!busy()) props.watch.read(props.account.account_id);
+              if (busy()) return;
+              props.watch.read(props.account.account_id);
+              setPressedRead(true);
             }}
           >
-            {busy() ? text.reading : text.read}
+            <span class="usage-read-label" aria-hidden="true">
+              <span data-inactive={manualRead() ? "" : undefined}>
+                {text.read}
+              </span>
+              <span data-inactive={manualRead() ? undefined : ""}>
+                {text.reading}
+              </span>
+            </span>
           </button>
+          <span class="visually-hidden" role="status">
+            {manualRead() ? text.reading : ""}
+          </span>
           <Show when={bar()}>
             {(why) => (
               <span class="muted" id="usage-read-bar">
@@ -577,7 +587,9 @@ function AccountLine(props: RowProps & { cut: Cut }) {
   };
   const busy = () => props.watch.reading(props.account.account_id);
   const valued = () =>
-    !busy() && !props.account.home && view()?.percent !== null && view();
+    !props.account.home && view()?.percent !== null && view();
+  const refreshing = () =>
+    busy() && !props.account.home && !hasLimitWindows(props.account.reading);
   const room = () =>
     (props.account.reading.state === "stale" ? staleRoom : labelRoom)[
       valued() ? "bar" : "reason"
@@ -628,17 +640,17 @@ function AccountLine(props: RowProps & { cut: Cut }) {
                 value={current().percent ?? 0}
                 tone={usageTone(current().percent ?? 0)}
               />
-              <span class="usage-percent">
-                {strings.percentOf(current().percent ?? 0)}
-              </span>
+              <UsedPercent percent={current().percent ?? 0} />
             </span>
           )}
         </Show>
-        <Show when={busy() || said() || slowdowns(props.account).length > 0}>
+        <Show
+          when={refreshing() || said() || slowdowns(props.account).length > 0}
+        >
           <span class="usage-limit-line">
-            <Show when={busy() || said()}>
+            <Show when={refreshing() || said()}>
               <span class="usage-limit-text">
-                {busy() ? text.reading : said()}
+                {refreshing() ? text.reading : said()}
               </span>
             </Show>
             <SlowedChip account={props.account} />
@@ -777,6 +789,10 @@ function AccountCells(
   const Control = dynamic(() => (expandable() ? "button" : "div"));
   const reading = () => props.account.reading;
   const status = () => limitStatus(props.account);
+  const refreshing = () =>
+    props.watch.reading(props.account.account_id) &&
+    !props.account.home &&
+    !hasLimitWindows(reading());
   // A table's cell has room for both sentences of this reason.
   const rest = () => {
     const current = reading();
@@ -897,10 +913,7 @@ function AccountCells(
           )}
         </Show>
         <td>
-          <Show
-            when={!props.watch.reading(props.account.account_id)}
-            fallback={text.reading}
-          >
+          <Show when={!refreshing()} fallback={text.reading}>
             <Show
               when={!expandable() && grantUpdate(props.account)}
               fallback={<ReadTime account={props.account} />}

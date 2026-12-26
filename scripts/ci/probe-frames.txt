@@ -1,27 +1,71 @@
 
-for (const width of [390, 800, 1024, 1200, 1440]) {
-  test.describe("frames946 row", () => {
-    test.use({ timezoneId: "UTC" });
-    test(`frames946 row ${width}`, async ({ page }, info) => {
-      await page.clock.install({ time: today.now });
-      await open(
-        page,
-        "ru",
-        width,
-        {
-          previews: {
-            ...byPlan,
-            new: { ...preview(null, "start"), retry_at: today.next },
-          },
-          roles: [upperRole],
-        },
-        "agents",
-      );
-      if (width === 800) await page.setViewportSize({ width: 800, height: 600 });
-      const { row, start } = waitingRow(page, "ru", upperRole);
-      await expect(start).toBeDisabled();
-      await row.scrollIntoViewIfNeeded();
-      await page.screenshot({ path: info.outputPath(`row-off-${width}.png`) });
+const sizes946 = [
+  { width: 390, height: 844 },
+  { width: 800, height: 600 },
+  { width: 1024, height: 768 },
+  { width: 1200, height: 900 },
+  { width: 1440, height: 900 },
+];
+for (const size of sizes946) {
+  const shoot = async (page: Page, info: { outputPath: (name: string) => string }, name: string) => {
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    await page.screenshot({
+      path: info.outputPath(`${name}-${size.width}.png`),
+      animations: "disabled",
     });
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(size.width);
+  };
+  const top = (block: Locator) =>
+    block
+      .locator("h4")
+      .evaluate((node) => node.scrollIntoView({ block: "start" }));
+  test(`frames946 now ${size.width}`, async ({ page }, info) => {
+    const block = await open(page, { oldLimit: 40, size });
+    await top(block);
+    await shoot(page, info, "1-now");
+    await block.getByRole("button", { name: words.toChosen }).click();
+    await shoot(page, info, "2-now-to-chosen");
+    await block.getByRole("button", { name: words.cancel, exact: true }).click();
+    await block.getByRole("button", { name: words.toAll }).click();
+    await shoot(page, info, "3-now-to-all");
+  });
+  test(`frames946 all ${size.width}`, async ({ page }, info) => {
+    const block = await open(page, { plan: all, accounts: many, size });
+    await top(block);
+    await shoot(page, info, "4-all");
+    await block.getByRole("button", { name: words.showAll(8) }).click();
+    await block
+      .locator("li[data-account]")
+      .last()
+      .evaluate((node) => node.scrollIntoView({ block: "center" }));
+    await shoot(page, info, "5-all-open");
+  });
+  test(`frames946 chosen ${size.width}`, async ({ page }, info) => {
+    const block = await open(page, {
+      plan: list([row(work), row(studio, 50)], {
+        overflow: [
+          {
+            account_id: home.id,
+            client: home.client,
+            maximum: { window: "seven_day", max_percent: 60 },
+          },
+        ],
+      }),
+      size,
+    });
+    await top(block);
+    await shoot(page, info, "6-chosen");
+    await block
+      .locator(`li[data-account="${studio.id}"]`)
+      .getByRole("button", { name: new RegExp(`^${words.setLimit}`) })
+      .click();
+    await shoot(page, info, "7-limit");
+    await tick(block, studio).uncheck();
+    await shoot(page, info, "8-leaves");
+    await save(block).click();
+    await expect(block.getByText(words.saved, { exact: true })).toBeVisible();
+    await shoot(page, info, "9-saved");
   });
 }

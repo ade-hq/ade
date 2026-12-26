@@ -733,6 +733,8 @@ impl Pins<'_, '_> {
             return Ok(());
         }
         draft.allowed = allowed;
+        // A pin names its accounts, so the project no longer works on all of them.
+        draft.accounts = None;
         let current_auto_move = draft.auto_move;
         draft.auto_move = choice.auto_move.unwrap_or(current_auto_move);
         let Some(policy) = &self.policy else {

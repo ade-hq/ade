@@ -58,6 +58,7 @@ import { ErrorMessage, createAnswerView } from "./parts";
 import "./control.css";
 
 const text = strings.control.waiting;
+const paidWork = strings.control.consents.paidWork;
 
 /** Role control as the page's source offers it; null where it is not known. */
 export function useControl(): () => ControlState | null {
@@ -330,6 +331,8 @@ function ApprovalFacts(props: {
   const facts = text.facts;
   const subject = () => props.approval.subject;
   const terms = () => subject().terms;
+  const subscriptionOverage = () =>
+    terms().account_kind === "subscription" ? terms().overage : undefined;
   const program = () => {
     const client = terms().client;
     return client && strings.accounts.clients[client];
@@ -409,15 +412,21 @@ function ApprovalFacts(props: {
           </Fact>
         )}
       </Show>
-      <Show when={terms().overage}>
+      <Show when={subscriptionOverage()}>
         {(overage) => (
-          <Fact label={facts.overage}>
-            {strings.accounts.overage[overage()]}
-            <Show when={now()?.overage !== overage() && now()}>
+          <Fact label={paidWork.title}>
+            {paidWork[overage()]}
+            <Show
+              when={
+                now()?.kind === "subscription" &&
+                now()?.overage !== overage() &&
+                now()
+              }
+            >
               {(current) => (
                 <span class="approval-now">
                   {" · "}
-                  {text.now(strings.accounts.overage[current().overage])}
+                  {text.now(paidWork[current().overage])}
                 </span>
               )}
             </Show>
@@ -811,7 +820,10 @@ function ApprovalRow(props: {
             <p class="approval-changed">
               {text.termsChanged(
                 accountLabel(),
-                strings.accounts.overage[current().overage],
+                current().kind === "subscription" ||
+                  props.approval.reasons.includes("overage_account")
+                  ? paidWork[current().overage]
+                  : strings.accounts.overage[current().overage],
               )}
             </p>
           )}
@@ -854,7 +866,7 @@ function ApprovalRow(props: {
         </div>
         <Show when={consent()}>
           <p id={hintId} class="muted approval-hint">
-            {text.allowHint(accountLabel())}
+            {paidWork.explanation} {text.allowHint(accountLabel())}
           </p>
         </Show>
         <Show when={error()}>

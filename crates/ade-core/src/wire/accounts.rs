@@ -26,6 +26,8 @@ pub(crate) fn strip_receipt_bindings(operation: &mut super::common::Operation) {
 pub use super::agents::AccountClient;
 pub const FEATURE: &str = "accounts";
 pub(crate) const PLAN_FEATURE: &str = "account_plan";
+/// `accounts: "all"` in a plan. A window offers it only where the core names it.
+pub(crate) const PLAN_ALL_FEATURE: &str = "account_plan_all";
 const PLAN_GET: &str = "account.plan.get";
 const PLAN_SET: &str = "account.plan.set";
 const PLAN_PREVIEW: &str = "account.plan.preview";
@@ -333,6 +335,14 @@ wire_enum!(AccountPlanUnavailable {
 });
 
 impl Account {
+    /// The client says that it is signed in with a key or a cloud provider, which bill every use.
+    pub(crate) fn signed_in_by_key(&self) -> bool {
+        matches!(
+            self.sign_in.method.as_deref(),
+            Some("apiKey" | "api_key" | "api_key_helper" | "third_party")
+        )
+    }
+
     pub fn is_metered(&self) -> bool {
         self.kind != AccountKind::Subscription
             || self.overage != AccountOverage::None

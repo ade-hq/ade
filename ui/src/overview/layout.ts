@@ -201,11 +201,10 @@ const rowsBesideLimits = 3;
  * taller than CI beside it. When CI starts the row at the left edge, the
  * limits fill the rest of it, and the next three blocks are one-line rows the
  * width of the grid (Worktree, Нагрузка, Деплой by default), those rows move
- * up into CI's columns and the limits run down beside them, so neither column
- * ends in empty space. The last of the three rows becomes a flexible track:
+ * up into CI's columns and the limits run down beside them.
+ * The last of the three rows becomes a flexible track:
  * when the limits need more height than CI and the three rows, only that row
- * takes it, below its block, which keeps to its top. CI and the rows keep
- * their own height, so CI never turns into an empty box (PM read at 1200px).
+ * takes it below its card. CI and the compact cards keep their own height.
  * Any other arrangement stays as placed.
  */
 export function besideLimits(placed: {

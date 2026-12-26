@@ -93,6 +93,7 @@ pub enum StoreError {
     AccountPlanConflict {
         revision: i64,
     },
+    AccountPlanEmpty,
     ManagedAccountPlan,
 }
 
@@ -131,6 +132,9 @@ impl std::fmt::Display for StoreError {
                     "account plan changed; reload revision {revision}"
                 )
             }
+            Self::AccountPlanEmpty => {
+                formatter.write_str("account plan has no registered accounts")
+            }
             Self::ManagedAccountPlan => {
                 formatter.write_str("legacy write to a managed account plan")
             }
@@ -148,7 +152,9 @@ impl std::error::Error for StoreError {
             Self::Io(error) => Some(error),
             Self::Json(error) => Some(error),
             Self::InvalidData(_) | Self::InvalidOperationId | Self::OperationNotRunning(_) => None,
-            Self::AccountPlanConflict { .. } | Self::ManagedAccountPlan => None,
+            Self::AccountPlanConflict { .. }
+            | Self::AccountPlanEmpty
+            | Self::ManagedAccountPlan => None,
         }
     }
 }

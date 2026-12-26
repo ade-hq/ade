@@ -397,6 +397,7 @@ pub(super) fn share_view(
         gate,
         basis,
         inferred_end,
+        attributed_percent: None,
     }
 }
 
@@ -604,7 +605,7 @@ pub(super) fn compute(
             } else {
                 None
             };
-            let share = if let Some(limits) = &plan_limits {
+            let mut share = if let Some(limits) = &plan_limits {
                 limits
                     .gates
                     .iter()
@@ -617,6 +618,22 @@ pub(super) fn compute(
             } else {
                 None
             };
+            if let Some(share) = &mut share {
+                share.attributed_percent = gate::recorded_share_percent(
+                    &share.gate,
+                    reading,
+                    as_of,
+                    &mut |from, others_from| {
+                        weights.sum(
+                            store,
+                            &account.id,
+                            &project_row.id,
+                            (from, others_from),
+                            gate::output_weight(account.client),
+                        )
+                    },
+                )?;
+            }
             related.push(UsageLimitsProject {
                 project_id: project_row.id.clone(),
                 name: project_row.name.clone(),

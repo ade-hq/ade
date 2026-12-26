@@ -36,6 +36,7 @@ import { AccountForm, ClaudeSignInNote, billingText } from "./AccountForm";
 import { createAddAccount } from "./AddAccount";
 import { AccountPlanEditor } from "./AccountPlanEditor";
 import { accountSettingsId } from "./AccountPlanStatus";
+import { createRemovalImpact } from "./removal-impact";
 import { AccountImport } from "./AccountImport";
 import { canPickFolder } from "./folderPicker";
 import { askedAccounts } from "./extra-charges";
@@ -547,6 +548,13 @@ function AccountItem(props: {
     action.running,
   );
   const [confirming, setConfirming] = createSignal(false);
+  const removalImpact = createRemovalImpact(
+    props.core,
+    props.actions,
+    confirming,
+    () => account().id,
+  );
+  const checkingRemoval = () => removalImpact().phase !== "done";
   const [editing, setEditing] = createSignal(false);
   // The folder, billing and the vendor's steps open under the line.
   const [details, setDetails] = createSignal(false);
@@ -1307,17 +1315,49 @@ function AccountItem(props: {
       </div>
       <Show when={confirming()}>
         <div
-          class="core-confirm"
+          class="core-confirm account-remove-confirm"
           role="group"
           aria-label={text.removeLabel(account().label)}
         >
           <p>{text.confirmRemove(account().label, account().home.path)}</p>
-          <button type="button" onClick={() => void remove()}>
+          <Show when={removalImpact().phase === "checking"}>
+            <p role="status">{text.removeImpact.checking}</p>
+          </Show>
+          <Show when={removalImpact().projects.length === 1}>
+            <p role="status">
+              {text.removeImpact.single(removalImpact().projects[0]!)}
+            </p>
+          </Show>
+          <Show when={removalImpact().projects.length > 1}>
+            <div class="account-remove-impact" role="status">
+              <p>{text.removeImpact.multiple}</p>
+              <ul>
+                <For each={removalImpact().projects.slice(0, 3)}>
+                  {(project) => <li>{project}</li>}
+                </For>
+              </ul>
+              <Show when={removalImpact().projects.length > 3}>
+                <p>
+                  {text.removeImpact.more(removalImpact().projects.length - 3)}
+                </p>
+              </Show>
+            </div>
+          </Show>
+          <Show when={removalImpact().incomplete}>
+            <p role="status">{text.removeImpact.incomplete}</p>
+          </Show>
+          <button
+            type="button"
+            onClick={() => void remove()}
+            hidden={checkingRemoval()}
+            disabled={checkingRemoval()}
+          >
             {text.confirmRemoveButton}
           </button>
           <button
             type="button"
             class="quiet"
+            hidden={checkingRemoval()}
             onClick={() => setConfirming(false)}
           >
             {text.cancel}

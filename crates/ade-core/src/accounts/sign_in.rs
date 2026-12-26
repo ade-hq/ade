@@ -696,11 +696,7 @@ impl Service {
 /// sign-in or its key, so there the kind says only who pays (accounts.md 1.8).
 fn signs_in_by_tab(account: &Account) -> bool {
     account.client == AccountClient::OpenCode2
-        || (account.kind == AccountKind::Subscription
-            && !matches!(
-                account.sign_in.method.as_deref(),
-                Some("apiKey" | "api_key" | "api_key_helper" | "third_party")
-            ))
+        || (account.kind == AccountKind::Subscription && !account.signed_in_by_key())
 }
 
 fn login_args(client: AccountClient) -> Option<&'static [&'static str]> {
