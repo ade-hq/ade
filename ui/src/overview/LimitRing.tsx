@@ -73,16 +73,15 @@ export function LimitRing(
         <span class="ov-limit-dial">
           <svg viewBox="0 0 44 44" aria-hidden="true">
             <circle class="ov-limit-track" cx="22" cy="22" r="18.5" />
-            <Show when={filled() > 0}>
-              <circle
-                class="ov-limit-fill"
-                cx="22"
-                cy="22"
-                r="18.5"
-                pathLength="100"
-                stroke-dasharray={`${String(filled())} 100`}
-              />
-            </Show>
+            <circle
+              class="ov-limit-fill"
+              cx="22"
+              cy="22"
+              r="18.5"
+              pathLength="100"
+              stroke-dasharray={`${String(filled())} 100`}
+              visibility={filled() > 0 ? undefined : "hidden"}
+            />
           </svg>
           <span
             class="ov-limit-value"

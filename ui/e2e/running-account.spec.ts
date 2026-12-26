@@ -302,7 +302,7 @@ test(
     await publishTerminal(page, again);
     await expect
       .soft(names)
-      .toHaveText(["Codex по ключу", "Claude, ночной", "Claude, основной"]);
+      .toHaveText(["Claude, ночной", "Codex по ключу", "Claude, основной"]);
     await expect.soft.poll(() => reads(page)).toEqual([keyAccount]);
   },
 );
