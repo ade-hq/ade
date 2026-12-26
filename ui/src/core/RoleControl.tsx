@@ -447,7 +447,7 @@ export function RoleControlLine(props: {
           title={strings.control.setHints[props.control.set]}
         >
           <span class="visually-hidden">{text.set}: </span>
-          {set()}
+          {en.control.sets[props.control.set]}
         </span>
       </Show>
       <Show when={!props.noStarter}>
