@@ -3216,6 +3216,57 @@ test(
   },
 );
 
+// ADE-946: a press would start nobody before the reset, so it is off, as in the PM's card.
+test.describe("a waiting role while every limit is used up", () => {
+  test.use({ timezoneId: "UTC" });
+
+  test("@chromium Its start is off until the reset and comes on by itself", async ({
+    page,
+  }, info) => {
+    await page.clock.install({ time: today.now });
+    await addLateAnswers(page);
+    const view = await open(
+      page,
+      "ru",
+      1440,
+      {
+        previews: {
+          ...byPlan,
+          new: { ...preview(null, "start"), retry_at: today.next },
+        },
+        roles: [upperRole],
+      },
+      "agents",
+    );
+    const { row, model, start } = waitingRow(page, "ru", upperRole);
+    const why = `${view.words.byPlanNone}.${startable.ru}`;
+    await expect(row).toContainText(why);
+    await expect(start).toBeDisabled();
+    await expect(start).toHaveAccessibleDescription(why);
+    // The button keeps the focus, and a key starts nothing either.
+    await start.focus();
+    await page.keyboard.press("Enter");
+    await expect(row).toContainText(why);
+    await shot(page, { path: info.outputPath("ade-946-row-off-ru-1440.png") });
+
+    await answerWith(page, planOp, preview(planned, "start"));
+    await page.clock.fastForward(
+      Date.parse(today.next) - today.now.getTime() + 60_000,
+    );
+    await expect(row).toContainText(view.words.newByPlan(planned.label));
+    await expect(model).toHaveText("Codex · GPT-5.6");
+    await expect(start).toBeEnabled();
+    await expect(start).toBeFocused();
+    expect(await view.changed()).toEqual([]);
+    await start.click();
+    await expect.poll(view.changed).toEqual(["agent.start"]);
+    expect((await view.changes())[0]!.args).toMatchObject({
+      role: { key: upperRole.key },
+      expect_account_id: planned.id,
+    });
+  });
+});
+
 for (const width of [390, 1440]) {
   test(`A waiting role pressed as the question of the row above comes starts alone, ${width}`, async ({
     page,
