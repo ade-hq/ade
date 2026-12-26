@@ -1159,7 +1159,7 @@ export function ProjectTerminals(props: {
   /** The tab whose «Запустить» starts the project's agent, for the empty line. */
   agentTab: string;
   /** The task a role holds, from the task journal; none without it. */
-  taskOf?: (roleId: string) => RoleTask | null;
+  taskOf?: (roleId: string) => RoleTask | null | undefined;
   /** Where a role works, for its «⋯». */
   places?: RolePlaces;
 }) {

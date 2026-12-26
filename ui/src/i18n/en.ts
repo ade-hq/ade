@@ -1771,6 +1771,9 @@ export const en = {
       deaf: "does not hear messages",
       /** Under that mark in the role's own tab: what to do. */
       deafAdvice: `The role is not waiting for team messages. Write to it in the terminal: after its answer ${appName} reminds it to listen.`,
+      /** Nobody has to act: a worker with a task, whose dispatcher or PM is told. */
+      deafTeamTold:
+        "The agent is not listening for messages now. If a message lies unread for five minutes, whoever gave the task or the PM is told. You need do nothing for now.",
       unreadMail: "Unread mail",
       unreadWaitMark: (count: number) =>
         `has not read ${numbers.format(count)} ${count === 1 ? "message" : "messages"}`,

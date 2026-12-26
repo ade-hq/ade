@@ -1,0 +1,203 @@
+// ADE-933: whom it concerns that an agent does not listen for messages. For a
+// worker with a task the core tells whoever gave it or the PM, so its mark is
+// grey and asks nothing of the person. The core is the bridge of `control-core.ts`.
+import { expect, test, type Page } from "@playwright/test";
+import { ru } from "../src/i18n/ru";
+import type {
+  Common_ControlSet,
+  Common_TaskDetail,
+  Common_Terminal,
+} from "../src/ipc/wire.generated";
+import {
+  addControlCore,
+  ago,
+  leadRole,
+  publishTerminal,
+  roles,
+  teamId,
+  terminals,
+  workerRole,
+  workerTerminal,
+} from "./support/control-core";
+import { everythingWaits, nothingWaits } from "./support/waiting-core";
+
+const words = ru.terminal.role;
+const tabUrl = `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`;
+const rosterUrl = `/?project=${teamId}&tab=agents`;
+const base = terminals.find((item) => item.id === workerTerminal)!;
+const deaf: Common_Terminal = {
+  ...base,
+  deaf: true,
+  agent: {
+    ...base.agent!,
+    state: "waiting_input",
+    state_since: ago(4),
+    idle_confirmed_at: ago(3),
+    session: { ...base.agent!.session, verification: "verified" },
+  },
+};
+/** A letter that the core makes the person's to see to. */
+const mine: Common_Terminal = {
+  ...deaf,
+  unread_mail: true,
+  unread_mail_count: 1,
+  waits: { id: "unread:1:1796718330000", reason: "unread", since: ago(2) },
+};
+
+const holder = { kind: "role", role_id: workerRole } as const;
+const task: Common_TaskDetail = {
+  ...everythingWaits().waiting.tasks[0]!,
+  step: "worker",
+  status: "working",
+  holder: {
+    holder,
+    purpose: "work",
+    assignment_id: "01a254bc-f780-7938-8003-000000000001",
+  },
+  assignments: [],
+};
+
+async function stand(
+  page: Page,
+  set: Common_ControlSet,
+  tasks: Common_TaskDetail[],
+  terminal = deaf,
+) {
+  await page.addInitScript(() =>
+    localStorage.setItem("ade.ui.language.v1", "ru"),
+  );
+  const { waiting } = nothingWaits();
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    unreadWait: "unread_wait_routing",
+    terminals: [terminal],
+    waiting: { ...waiting, terminals: [terminal], tasks },
+    roles: roles.map((role) =>
+      role.id === workerRole
+        ? {
+            ...role,
+            state: terminal.agent!.state,
+            control: {
+              ...role.control!,
+              set,
+              started_by:
+                set === "worker"
+                  ? ({ kind: "role", role_id: leadRole } as const)
+                  : ({ kind: "owner" } as const),
+              launch: null,
+            },
+          }
+        : role,
+    ),
+  });
+}
+
+const header = (page: Page) =>
+  page.locator(".role-tab-header").filter({ visible: true });
+const mark = (page: Page) =>
+  page.locator(".deaf-mark").filter({ visible: true });
+
+/** The mark as the person sees it: amber asks for them, grey does not. */
+async function expectMark(page: Page, tone: "amber" | "grey") {
+  await expect(mark(page)).toHaveText(words.deaf);
+  const [color, amber] = await mark(page).evaluate((each) => {
+    const probe = document.createElement("span");
+    probe.style.color = "var(--warn)";
+    each.parentElement!.append(probe);
+    const warn = getComputedStyle(probe).color;
+    probe.remove();
+    return [getComputedStyle(each).color, warn];
+  });
+  if (tone === "amber") expect(color).toBe(amber);
+  else expect(color).not.toBe(amber);
+}
+
+const unfold = (page: Page) => page.locator(".row-fold-toggle").click();
+const attention = (page: Page) => page.locator(".row-fold-attention");
+
+test.use({ viewport: { width: 1200, height: 900 } });
+
+test(
+  "a worker with a task that does not listen asks nothing of the person until its letter is theirs",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    await stand(page, "worker", [task]);
+    await page.goto(tabUrl);
+    await expect(header(page).getByText(words.deafTeamTold)).toBeVisible();
+    await expectMark(page, "grey");
+    await expect(mark(page)).toHaveAttribute("title", words.deafTeamTold);
+    await expect(header(page).getByText(words.deafAdvice)).toHaveCount(0);
+
+    await page.goto(rosterUrl);
+    await expect(page.locator(".row-fold")).toBeVisible();
+    await expect(attention(page)).toHaveCount(0);
+    await unfold(page);
+    await expectMark(page, "grey");
+
+    // Nobody of the team could be told, so the core gives the wait to the person.
+    await publishTerminal(page, mine);
+    await expect(attention(page)).toBeVisible();
+    await expectMark(page, "amber");
+    await page.goto(tabUrl);
+    await expect(header(page).getByText(words.deafAdvice)).toBeVisible();
+    await expect(header(page).getByText(words.deafTeamTold)).toHaveCount(0);
+  },
+);
+
+test(
+  "a worker without a task that does not listen asks the person to write to it",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    await stand(page, "worker", []);
+    await page.goto(tabUrl);
+    await expect(header(page).getByText(words.deafAdvice)).toBeVisible();
+    await expectMark(page, "amber");
+    await expect(mark(page)).not.toHaveAttribute("title");
+  },
+);
+
+test(
+  "a lead that does not listen asks the person to write to it, whatever it holds",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    await stand(page, "lead", [task]);
+    await page.goto(tabUrl);
+    await expect(header(page).getByText(words.deafAdvice)).toBeVisible();
+    await expectMark(page, "amber");
+  },
+);
+
+test.describe("the low header", () => {
+  test.use({ viewport: { width: 800, height: 600 } });
+
+  test(
+    "the state under a mark begins where the mark does, as far from the edge as from the mark",
+    { tag: "@webkit" },
+    async ({ page }) => {
+      await stand(page, "worker", [task]);
+      await page.goto(tabUrl);
+      const summary = page.locator(
+        ".terminal-head[data-compact] .role-summary",
+      );
+      const state = summary.locator(":scope > .role-tab-state");
+      await expect(state).toHaveText(words.state.waiting_input);
+      await expect(mark(page)).toBeVisible();
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      const [upper, lower, card] = await Promise.all(
+        [mark(page), state, page.locator(".terminal-head[data-compact]")].map(
+          async (each) => (await each.boundingBox())!,
+        ),
+      );
+      const between = lower!.y - (upper!.y + upper!.height);
+      const below = card!.y + card!.height - (lower!.y + lower!.height);
+      // They do not fit beside each other here, so the state has its own line.
+      expect(between).toBeGreaterThan(0);
+      expect(Math.abs(lower!.x - upper!.x)).toBeLessThanOrEqual(1);
+      expect(below).toBeGreaterThanOrEqual(between - 3);
+      expect(below).toBeLessThanOrEqual(between + 3);
+    },
+  );
+});

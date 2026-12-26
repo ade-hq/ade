@@ -40,7 +40,8 @@ import {
   createProjectTerminals,
   type ProjectTerminalActions,
 } from "../core/ProjectTerminals";
-import { RoleTabHeader, roleStateLabel, DeafMark } from "../core/RoleTabHeader";
+import { DeafMark } from "../core/DeafMark";
+import { RoleTabHeader, roleStateLabel } from "../core/RoleTabHeader";
 import { UnreadMail } from "../core/UnreadMail";
 import { plainModel, roleModel, rosterModel } from "../core/roster-model";
 import { createWaitingLaunch } from "../core/waiting-launch";
@@ -112,7 +113,7 @@ function RosterRow(props: {
   onCard?: { line: string; alone: boolean };
   accountMissing: boolean;
   state: string;
-  task: RoleTask | null;
+  task: RoleTask | null | undefined;
   /** What the agent does without a task: the demo's activity. */
   activity: string;
   unreadMail?: boolean;
@@ -151,7 +152,11 @@ function RosterRow(props: {
           roleId={props.roleId}
           terminalState={props.terminal?.state}
         />
-        <DeafMark shown={props.terminal?.deaf} />
+        <DeafMark
+          shown={props.terminal?.deaf}
+          terminal={props.terminal}
+          task={props.task}
+        />
         <Show when={props.terminal}>
           {(terminal) => (
             // This roster has no «Запуск не подтверждён» of its own.
@@ -323,7 +328,7 @@ function DemoGroup(props: {
 function CoreTabRow(props: {
   controls: ProjectTerminalActions;
   terminal: Common_Terminal;
-  task: RoleTask | null;
+  task: RoleTask | null | undefined;
   href: (roleId: string) => string;
   projectTitle: string;
   sandbox?: true;
@@ -391,7 +396,7 @@ function CoreWaitingRow(props: {
   controls: ProjectTerminalActions;
   hold: Hold;
   role: Common_AdapterRole;
-  task: RoleTask | null;
+  task: RoleTask | null | undefined;
   href: (roleId: string) => string;
   projectTitle: string;
 }) {

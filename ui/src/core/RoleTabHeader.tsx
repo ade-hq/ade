@@ -83,8 +83,8 @@ import {
 } from "./HookStatusLine";
 import { strings } from "../strings";
 import { restartObstacle } from "../waiting/agent-wait";
-import { isWorkSeat } from "../waiting/unread";
 import { RestoreTabNote, restoreResetTime } from "./RestoreSummary";
+import { DeafMark, useDeafFor } from "./DeafMark";
 import { UnreadMail } from "./UnreadMail";
 import {
   atMoveLimit,
@@ -1918,18 +1918,24 @@ export function RoleTabHeader(props: {
   /** Why the role left its task, or what looks wrong while it works. */
   const taskMark = () =>
     holderMark(ownTask()?.ended, ownTask()?.warning, stopClock());
+  const deafConcerns = useDeafFor(
+    () => props.terminal,
+    () => props.task,
+  );
   const deafAdvice = () => {
-    const seat = control()?.set;
     const seatPending =
       props.controls.client()?.welcome.features.includes("control") &&
       !controlActions()?.rolesReady();
     return deaf() &&
       agent().state !== "at_limit" &&
       !seatPending &&
-      !isWorkSeat(seat)
+      deafConcerns() === "person"
       ? text.deafAdvice
       : undefined;
   };
+  /** Nothing to do, so it is said among the notes and not as a warning. */
+  const deafTeamTold = () =>
+    deaf() && deafConcerns() === "team" ? text.deafTeamTold : undefined;
   // Follow roleNotes order within a tone. The launch already has its own chip.
   const warnings = createMemo(() => {
     const lines: { words: string; tone: "danger" | "warn" | "notice" }[] = [];
@@ -2002,6 +2008,9 @@ export function RoleTabHeader(props: {
       {/* At a limit a message only meets the limit again. */}
       <Show when={deafAdvice()}>
         {(advice) => <p class="role-tab-notice">{advice()}</p>}
+      </Show>
+      <Show when={deafTeamTold()}>
+        {(told) => <p class="role-tab-notice muted">{told()}</p>}
       </Show>
       {/* ADE-75: why a ceiling or a project share holds the role. */}
       <Show when={gateReason()}>
@@ -2387,7 +2396,7 @@ export function RoleTabHeader(props: {
           roleId={agent().role_id}
           terminalState={props.terminal.state}
         />
-        <DeafMark shown={deaf()} />
+        <DeafMark shown={deaf()} terminal={props.terminal} task={props.task} />
         {/* The sandbox's stand-in shows the mark of the client it plays. */}
         <ClientName client={agent().client}>
           {props.sandbox
@@ -2540,7 +2549,11 @@ export function RoleTabHeader(props: {
               roleId={agent().role_id}
               terminalState={props.terminal.state}
             />
-            <DeafMark shown={deaf()} />
+            <DeafMark
+              shown={deaf()}
+              terminal={props.terminal}
+              task={props.task}
+            />
             {stateChip(true)}
             <Show when={limitNote()}>
               <dl class="role-tab-facts">{account()}</dl>
@@ -3314,15 +3327,6 @@ export function RoleTabHeader(props: {
       </Show>
       {props.launchers}
     </section>
-  );
-}
-
-/** «не слышит сообщения»: a team's role that stands without its open wait. */
-export function DeafMark(props: { shown?: boolean }) {
-  return (
-    <Show when={props.shown}>
-      <span class="deaf-mark">{text.deaf}</span>
-    </Show>
   );
 }
 

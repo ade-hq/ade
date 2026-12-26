@@ -420,7 +420,7 @@ export function ProjectPage(props: {
             if (tasks === null) return { folder, task: "unread" };
             if (tasks === "failed") return { folder, task: tasks };
             const roleId = terminal.agent?.role_id ?? "";
-            const held = roleTask(team.settled(), roleId);
+            const held = roleTask(team.settled(), roleId) ?? null;
             return { folder, task: agentTask(tasks, folder, roleId, held) };
           },
           task: links.onTask,

@@ -168,8 +168,9 @@ export function createProjectTeam(
 export function roleTask(
   session: TeamSession | null,
   roleId: string,
-): RoleTask | null {
-  if (!session || !roleId) return null;
+): RoleTask | null | undefined {
+  if (!session) return undefined;
+  if (!roleId) return null;
   const held = session.team.tasks.filter((task) => holds(roleId, task));
   const first =
     held.find((task) => task.holderEnded) ??

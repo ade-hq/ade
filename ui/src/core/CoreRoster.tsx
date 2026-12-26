@@ -51,12 +51,12 @@ import {
 } from "./RoleControl";
 import { comesBack } from "./comes-back";
 import {
-  DeafMark,
   ManagedLaunchNotice,
   RoleTabHeader,
   roleStateLabel,
 } from "./RoleTabHeader";
 import { ownerStandingMail } from "../waiting/unread";
+import { DeafMark } from "./DeafMark";
 import { UnreadMail } from "./UnreadMail";
 import { useControlActions } from "./ApprovalRows";
 import { explainsLaunch, HookStatusChip } from "./HookStatusLine";
@@ -181,6 +181,8 @@ function RoleRow(props: {
   under?: string;
   /** What a row in a branch says beside its rights, on their line. */
   task?: RoleTask | null;
+  /** The task it holds, wherever it is said; undefined until the tasks are read. */
+  held?: RoleTask | null;
   /** The role is gone; this is what was last known of it. */
   gone?: { control?: Common_ControlRole };
   onOpen: (terminalId: string) => void;
@@ -283,7 +285,11 @@ function RoleRow(props: {
         roleId={agent().role_id}
         terminalState={props.terminal.state}
       />
-      <DeafMark shown={props.terminal.deaf} />
+      <DeafMark
+        shown={props.terminal.deaf}
+        terminal={props.terminal}
+        task={props.held}
+      />
       <HookStatusChip
         terminal={props.terminal}
         launchNoticeShown={unverifiedLaunch(control(), props.terminal) !== null}
@@ -911,8 +917,8 @@ export function CoreRoster(props: {
   onAdd: (defaults?: RoleLaunchDefaults) => RoleForm;
   onClose: () => void;
   onAddPm: () => void;
-  /** The task a role holds, from the task journal; none without it. */
-  taskOf?: (roleId: string) => RoleTask | null;
+  /** The task a role holds; undefined until the task journal is read. */
+  taskOf?: (roleId: string) => RoleTask | null | undefined;
 }) {
   const titleId = createUniqueId();
   const columns = text.roster.columns;
@@ -956,7 +962,11 @@ export function CoreRoster(props: {
   );
   const rows = press.hold(() => ({ top: tree().top, branches: branches() }));
   /** Something about an agent waits for somebody, or it is down with its work open. */
-  const needsAttention = ({ terminal, roleId, control: own }: TreeRow) => {
+  const needsAttention = (row: TreeRow) => {
+    const { terminal, roleId, control: own } = row;
+    // The mark of a letter is there exactly when it is the person's to see to
+    // (`ownerTerminalMail`, `ownerStandingMail`).
+    if ((terminal ?? row.waiting)?.unread_mail) return true;
     if (!terminal) return false;
     const recovery = control()?.recovery(roleId);
     const task = props.taskOf?.(roleId);
@@ -1067,6 +1077,7 @@ export function CoreRoster(props: {
           sandbox={props.sandbox}
           under={under}
           task={under ? task() : null}
+          held={props.taskOf?.(row().roleId)}
           gone={row().gone && { control: row().control }}
           onOpen={props.onOpen}
         />
