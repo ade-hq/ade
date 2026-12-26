@@ -120,7 +120,7 @@ function account(
     sign_in: {
       state: "signed_in",
       source: "vendor_status",
-      method: "claude.ai",
+      method: client === "codex" ? "chatgpt" : "claude.ai",
       identity: null,
       plan: null,
       expires_at: null,

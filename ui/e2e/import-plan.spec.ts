@@ -366,6 +366,7 @@ for (const locale of ["ru", "en"] as const) {
         ...account,
         label: i ? "Studio" : "Work",
         client: "codex" as const,
+        sign_in: { ...account.sign_in, method: "chatgpt" },
         overage: "none" as const,
         home: { ...account.home, path: `/accounts/codex-${i}` },
       }));
@@ -649,6 +650,7 @@ for (const locale of ["ru", "en"] as const) {
           ...account,
           label: index ? "Studio" : "Work",
           client: "codex",
+          sign_in: { ...account.sign_in, method: "chatgpt" },
           overage: "none",
           home: { ...account.home, path: `/accounts/codex-${index}` },
         })),
@@ -755,6 +757,7 @@ for (const locale of ["ru", "en"] as const) {
           ...account,
           label: index ? "Studio" : "Work",
           client: "codex",
+          sign_in: { ...account.sign_in, method: "chatgpt" },
           overage: "none",
           home: { ...account.home, path: `/accounts/codex-${index}` },
         })),

@@ -2385,6 +2385,7 @@ test("@chromium a waiting role the plan gives another client's account keeps its
     ...account,
     id: spare,
     client: "codex",
+    sign_in: { ...account.sign_in, method: "chatgpt" },
     label: "Codex из плана",
     is_default: false,
   });
@@ -2496,6 +2497,7 @@ test("@chromium browser Back from a deferred plan lets the new agent start at cr
   await addFixtureAccount(page, {
     ...account,
     client: "codex",
+    sign_in: { ...account.sign_in, method: "chatgpt" },
     label: "Codex",
   });
   await button(words.next).click();

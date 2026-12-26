@@ -64,9 +64,13 @@ function account(label: string, index: number): Common_Account {
     client: "codex",
   };
 }
-const own = account("Codex 1", 1);
-const planned = account("Codex 2", 2);
-const chosen = account("Codex 3", 3);
+function codex(label: string, index: number): Common_Account {
+  const base = account(label, index);
+  return { ...base, sign_in: { ...base.sign_in, method: "chatgpt" } };
+}
+const own = codex("Codex 1", 1);
+const planned = codex("Codex 2", 2);
+const chosen = codex("Codex 3", 3);
 const qwen: Common_Account = {
   ...account("Qwen 1", 5),
   client: "qwen_code",

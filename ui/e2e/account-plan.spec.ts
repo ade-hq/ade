@@ -33,6 +33,10 @@ function fixtureAccount(label: string, index: number): Common_Account {
     id: `01a254bc-f780-7004-8004-5eed0000001${index}`,
     label,
     client: index === 0 ? "claude_code" : "codex",
+    sign_in: {
+      ...baseAccount!.sign_in,
+      method: index === 0 ? "claude.ai" : "chatgpt",
+    },
   };
 }
 const claude = fixtureAccount("Claude Code 1", 0);
