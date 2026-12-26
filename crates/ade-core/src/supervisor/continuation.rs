@@ -204,7 +204,7 @@ fn managed(
     kept: Option<&'static str>,
     at: i64,
 ) -> Option<&'static str> {
-    let step = service.pty.go_on(service, &one.episode, adapter, kept);
+    let step = service.pty.go_on(&one.episode, adapter, kept);
     match step {
         Ok(GoOn::Received) => return Some("delivered"),
         Ok(GoOn::Kept(reason)) => return Some(reason),

@@ -280,7 +280,6 @@ impl Manager {
     /// found against it. A generation that runs no more has nothing to give it to.
     pub(crate) fn go_on(
         &self,
-        service: &Service,
         episode: &Episode,
         adapter: &crate::claude::Generation,
         kept: Option<&'static str>,
