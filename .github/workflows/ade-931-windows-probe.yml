@@ -1,0 +1,55 @@
+name: ADE-931 Windows credential bounds
+on:
+  push:
+    branches: [DXVSI/probe-ade-931-secret-bounds]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  windows-secret-contract:
+    name: Windows credential input contract
+    runs-on: windows-2025
+    timeout-minutes: 22
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Require the case to fail before input validation
+        run: |
+          source=crates/ade-platform/src/windows/secrets.rs
+          case=windows_secrets::windows_secret_rejects_invalid_labels_and_long_targets
+          cp "$source" "$RUNNER_TEMP/ade-931-fixed.rs"
+          trap 'cp "$RUNNER_TEMP/ade-931-fixed.rs" "$source"' EXIT
+          git show 46a5565a4a6a1379779f01287429fe7c12d80665:"$source" > "$source"
+          log="$RUNNER_TEMP/ade-931-red.log"
+          set +e
+          cargo test --locked -p ade-platform --test windows_paths_shell_secrets "$case" -- --exact --nocapture 2>&1 | tee "$log"
+          status=${PIPESTATUS[0]}
+          set -e
+          test "$status" -eq 101
+          grep -F "test $case ... FAILED" "$log"
+          grep -E 'CredWriteW|called .*unwrap_err.* on an .*Ok.* value' "$log"
+      - name: Run the fixed case with a real credential set
+        run: |
+          log="$RUNNER_TEMP/ade-931-green.log"
+          cargo test --locked -p ade-platform --test windows_paths_shell_secrets windows_secrets::windows_secret_rejects_invalid_labels_and_long_targets -- --exact --nocapture 2>&1 | tee "$log"
+          grep -F 'RAN windows_secret_rejects_invalid_labels_and_long_targets: Windows label and target bounds' "$log"
+      - name: Lint Windows platform code and tests
+        run: cargo clippy --locked -p ade-platform --all-targets -- -D warnings
