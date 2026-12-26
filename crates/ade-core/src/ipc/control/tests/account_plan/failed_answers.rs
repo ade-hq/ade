@@ -244,3 +244,67 @@ async fn failed_agy_reads_for_start_wait_for_the_next_interval() {
     assert_eq!(failed.load(Ordering::Acquire), 3);
     assert!(launches.try_recv().is_err());
 }
+
+/// Fills the windows of one model group. The answers of the client fail from here on, so this
+/// reading stands.
+fn fill_group(core: &Core, account: &Account, failed: &AtomicUsize, group: &str) {
+    failed.store(1, Ordering::Release);
+    let store = core.service().store_handle().unwrap();
+    let _held = store.lock().unwrap();
+    let query = "SELECT reading FROM account_readings WHERE account_id = ?1";
+    let reading: String = core
+        .db()
+        .query_row(query, [&account.id], |row| row.get(0))
+        .unwrap();
+    let mut reading: Value = serde_json::from_str(&reading).unwrap();
+    let mut filled = 0;
+    for window in reading["windows"].as_array_mut().unwrap() {
+        if window["name"].as_str().unwrap().starts_with(group) {
+            window["used_percent"] = json!(100);
+            window["reached"] = json!(true);
+            filled += 1;
+        }
+    }
+    assert_eq!(filled, 2, "{reading}");
+    reading["verdict"] = json!("full");
+    reading["read_at"] = json!(timestamp(now()));
+    let stored = core.db().execute(
+        "UPDATE account_readings SET reading = ?2, read_at = ?3 WHERE account_id = ?1",
+        params![account.id, reading.to_string(), now()],
+    );
+    assert_eq!(stored.unwrap(), 1);
+}
+
+/// Event: one group of Antigravity's models is used up, and the plan chooses a model of the other
+/// (docs/contracts/accounts.md 4.4). The start runs on what the plan has chosen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_used_up_group_of_antigravity_does_not_refuse_the_model_that_the_plan_chose() {
+    const GEMINI: &str = "gemini-4-neon-high";
+    const HOSTED: &str = "claude-opus-5-5-high";
+    for (full, free, held) in [
+        ("Gemini Models.", HOSTED, GEMINI),
+        ("Claude and GPT models.", GEMINI, HOSTED),
+    ] {
+        let core = Core::start(FakeContainment::Cgroup);
+        let mut owner = core.owner().await;
+        let (account, failed, launches) = agy(&core, &mut owner).await;
+        let project = core.project("team");
+        plan(&core, &project, &[(&account, None)], &[], false);
+        fill_group(&core, &account, &failed, full);
+        let mut started = Vec::new();
+        for (key, model) in [("held", held), ("free", free)] {
+            let args = json!({"project_id":project, "role":{"key":key,"title":key},
+                "client":"antigravity", "client_chosen":true, "model":model,
+                "cwd":{"kind":"project"}, "control":{"set":"worker"}, "prompt":"Count the rows"});
+            started.push(owner.mutation("agent.start", args, Uuid::now_v7()).await);
+        }
+        let (refused, started) = (&started[0], &started[1]);
+        assert_eq!(refused["error"]["code"], "no_account", "{refused}");
+        let weighed = refused["error"]["details"]["candidates"].to_string();
+        assert!(weighed.contains("vendor_limit_reached"), "{refused}");
+        assert_account(ok(started), &account);
+        assert_eq!(ok(started)["role"]["model"], free, "{started}");
+        launches.recv_timeout(BOUND).unwrap();
+        assert!(launches.try_recv().is_err(), "one start alone");
+    }
+}
