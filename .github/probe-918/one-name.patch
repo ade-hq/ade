@@ -1,0 +1,17 @@
+diff --git a/crates/ade-core/src/ipc/dispatch.rs b/crates/ade-core/src/ipc/dispatch.rs
+index 56a405041..36a86d3cb 100644
+--- a/crates/ade-core/src/ipc/dispatch.rs
++++ b/crates/ade-core/src/ipc/dispatch.rs
+@@ -583,11 +583,7 @@ impl Service {
+         let named = |name: &str| call.args.get(name).and_then(Value::as_str);
+         let asker = named("approval_id").and_then(|id| self.approvals.asker(id));
+         // The operation's name would make one agent of all whose approvals are decided.
+-        let object = if call.is_a_word_to_an_agent() {
+-            call.named_object()
+-        } else {
+-            Some(call.object())
+-        };
++        let object = Some(call.object());
+         let mut names = Vec::from_iter(object);
+         let Some(store) = self.store_handle() else {
+             return names;

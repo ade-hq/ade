@@ -1,0 +1,179 @@
+diff --git a/crates/ade-core/src/ipc/dispatch.rs b/crates/ade-core/src/ipc/dispatch.rs
+index 56a405041..af57bbc8d 100644
+--- a/crates/ade-core/src/ipc/dispatch.rs
++++ b/crates/ade-core/src/ipc/dispatch.rs
+@@ -228,13 +228,6 @@ impl Call {
+         )
+     }
+ 
+-    pub(super) fn ends_an_agent(&self) -> bool {
+-        matches!(
+-            self.decoded,
+-            Ok(Request::AgentStop(_) | Request::TerminalClose(_))
+-        )
+-    }
+-
+     /// What the request changes, as far as its arguments name it: a role before its project. A
+     /// request that names nothing stands for its operation.
+     pub(super) fn object(&self) -> String {
+diff --git a/crates/ade-core/src/ipc/turns.rs b/crates/ade-core/src/ipc/turns.rs
+index bae4fa638..6805400ef 100644
+--- a/crates/ade-core/src/ipc/turns.rs
++++ b/crates/ade-core/src/ipc/turns.rs
+@@ -9,8 +9,8 @@ use crate::{events::ConnectionId, supervisor::Service, wire::common::Principal};
+ 
+ /// The pause between two tries of a request that another program's lock on the store refused.
+ const HELD_STORE_PAUSE: Duration = Duration::from_millis(150);
+-/// How long a press waits for the end of the try before it. The store mostly refuses well within
+-/// this time, so a try that takes longer has got past it. The end of an agent is waited for whole.
++/// How long a press waits for the end of the try before it. The store refuses well within this
++/// time, so a try that takes longer has got past it.
+ const HEAD_START: Duration = Duration::from_secs(1);
+ 
+ /// Whom a request waits for before it begins.
+@@ -29,14 +29,6 @@ struct Open {
+     request: u32,
+     object: String,
+     received_at: Instant,
+-    ends_an_agent: bool,
+-}
+-
+-/// What waits for its turn in the order the connection sent it.
+-enum Waiting {
+-    Request(Call),
+-    /// Which agent it is for has not been looked up.
+-    Word(Call),
+ }
+ 
+ /// The presses on one object that keep their order: its switches always, a word to an agent behind
+@@ -76,7 +68,7 @@ pub(super) async fn take(
+     binding: Binding,
+     mut pending: mpsc::Receiver<Call>,
+ ) {
+-    let mut in_order = VecDeque::<Waiting>::new();
++    let mut in_order = VecDeque::<Call>::new();
+     let mut in_order_busy = false;
+     let mut running = JoinSet::new();
+     let mut rows = Vec::<Row>::new();
+@@ -99,18 +91,9 @@ pub(super) async fn take(
+                 }
+             });
+         };
+-        if !in_order_busy && let Some(next) = in_order.pop_front() {
++        if !in_order_busy && let Some(call) = in_order.pop_front() {
+             in_order_busy = true;
+-            match next {
+-                Waiting::Word(word) if !(rows.is_empty() && open.is_empty()) => {
+-                    let service = service.clone();
+-                    running.spawn_blocking(move || {
+-                        let names = service.names_of(&word);
+-                        Ended::Named(word, names)
+-                    });
+-                }
+-                Waiting::Request(call) | Waiting::Word(call) => start(&mut running, call),
+-            }
++            start(&mut running, call);
+         }
+         let next = rows.iter().filter_map(|row| row.next).min();
+         let begins = tokio::select! {
+@@ -121,13 +104,7 @@ pub(super) async fn take(
+                         service_failure(&service, id);
+                         return;
+                     }
+-                    Ok(Ended::Named(word, names)) => {
+-                        match speak(&mut rows, &open, word, names) {
+-                            Some(word) => start(&mut running, word),
+-                            None => in_order_busy = false,
+-                        }
+-                        None
+-                    }
++                    Ok(Ended::Named(word, names)) => speak(&mut rows, &open, word, names),
+                     Ok(Ended::Ran { turn, request, left }) => {
+                         in_order_busy &= turn != Turn::InOrder;
+                         open.retain(|press| press.request != request);
+@@ -149,8 +126,12 @@ pub(super) async fn take(
+                 let Some(call) = call else {
+                     return;
+                 };
+-                if call.is_a_word_to_an_agent() {
+-                    in_order.push_back(Waiting::Word(call));
++                if call.is_a_word_to_an_agent() && !(rows.is_empty() && open.is_empty()) {
++                    let service = service.clone();
++                    running.spawn_blocking(move || {
++                        let names = service.names_of(&call);
++                        Ended::Named(call, names)
++                    });
+                     None
+                 } else {
+                     line_up(&mut rows, call)
+@@ -162,13 +143,10 @@ pub(super) async fn take(
+                 request: press.id,
+                 object: press.object(),
+                 received_at: press.received_at().into(),
+-                ends_an_agent: press.ends_an_agent(),
+             });
+         }
+         match begins {
+-            Some(call) if call.turn() == Turn::InOrder => {
+-                in_order.push_back(Waiting::Request(call));
+-            }
++            Some(call) if call.turn() == Turn::InOrder => in_order.push_back(call),
+             Some(call) => start(&mut running, call),
+             None => {}
+         }
+@@ -219,7 +197,7 @@ fn speak(rows: &mut Vec<Row>, open: &[Open], word: Call, names: Vec<String>) ->
+         refused: false,
+         first: Some(press.request),
+         behind: VecDeque::from([word]),
+-        next: (!press.ends_an_agent).then(|| press.received_at + HEAD_START),
++        next: Some(press.received_at + HEAD_START),
+     });
+     None
+ }
+@@ -230,12 +208,7 @@ fn row_of<'a>(rows: &'a mut [Row], names: &[String]) -> Option<&'a mut Row> {
+ }
+ 
+ /// A held store refused `call`: it goes before the presses on the same object that came after it.
+-fn stand_back(
+-    rows: &mut Vec<Row>,
+-    in_order: &mut VecDeque<Waiting>,
+-    call: Call,
+-    names: Vec<String>,
+-) {
++fn stand_back(rows: &mut Vec<Row>, in_order: &mut VecDeque<Call>, call: Call, names: Vec<String>) {
+     if row_of(rows, &names).is_none() {
+         rows.push(Row {
+             names: names.clone(),
+@@ -248,17 +221,12 @@ fn stand_back(
+     let row = row_of(rows, &names).expect("the row was just made");
+     row.refused = true;
+     row.names = names;
++    let (behind, ahead): (VecDeque<_>, VecDeque<_>) = std::mem::take(in_order)
++        .into_iter()
++        .partition(|later| !later.passes_a_held_press() && row.names.contains(&later.object()));
++    *in_order = ahead;
+     row.behind.push_back(call);
+-    for next in std::mem::take(in_order) {
+-        match next {
+-            Waiting::Request(later)
+-                if !later.passes_a_held_press() && row.names.contains(&later.object()) =>
+-            {
+-                row.behind.push_back(later);
+-            }
+-            next => in_order.push_back(next),
+-        }
+-    }
++    row.behind.extend(behind);
+     row.behind.make_contiguous().sort_by_key(Call::received_at);
+     if row.first.is_none() {
+         row.next = Some(Instant::now() + HELD_STORE_PAUSE);
+@@ -278,8 +246,7 @@ fn step_up(rows: &mut Vec<Row>) -> Option<Call> {
+     };
+     row.first = Some(call.id);
+     // The last switch counts, so the ones behind a switch wait for its end.
+-    let whole = call.turn() == Turn::Switch || call.ends_an_agent();
+-    row.next = (!whole).then(|| now + HEAD_START);
++    row.next = (call.turn() != Turn::Switch).then(|| now + HEAD_START);
+     Some(if row.refused {
+         call.behind_a_held_press()
+     } else {
