@@ -1,0 +1,83 @@
+name: ADE-932 CLI receipt
+
+on:
+  push:
+    branches: ["DXVSI/probe-ade-932-cli-receipt"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  selected:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public content
+        run: node scripts/check-public.mjs
+      - name: Set up the runner
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Keep Rust test files in memory
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Verify the dispatch receipts on both cores
+        run: |
+          base=bbc552b4f69b7b1eeb821f4db5ce0d6794855822
+          baseline="$RUNNER_TEMP/ade-932-base"
+          log="$RUNNER_TEMP/ade-932-cli.log"
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/ade-932-target"
+          git fetch --depth=1 origin "$base"
+          git worktree add --detach "$baseline" "$base"
+          for file in crates/ade-core/tests/fixtures/cli_tasks.rs crates/ade-core/tests/fixtures/claude/cli-writes.mjs; do
+            cp "$file" "$baseline/$file"
+          done
+          failures=0
+          probe() {
+            local dir=$1 case="task_commands::$2" marker=${3:-}
+            printf '\n%s %s\n' "$(git -C "$dir" rev-parse HEAD)" "$case"
+            local status=0
+            (
+              cd "$dir"
+              cargo test --locked -p ade-core --features test-loopback --test ade_cli "$case" -- --exact --nocapture
+            ) > "$log" 2>&1 || status=$?
+            tail -100 "$log"
+            if [[ -n "$marker" ]]; then
+              if [[ "$status" -eq 0 ]] || ! grep -F "test $case ... FAILED" "$log" || ! grep -F "$marker" "$log"; then
+                failures=1
+              fi
+            elif [[ "$status" -ne 0 ]] || ! grep -F "test $case ... ok" "$log"; then
+              failures=1
+            fi
+          }
+          for root in "$baseline" "$GITHUB_WORKSPACE"; do
+            (
+              cd "$root"
+              bun install --frozen-lockfile
+              bun run build
+            )
+          done
+          fresh=fresh_claude_dispatch_tells_the_giver_to_inspect_the_agent
+          claude=the_printed_claude_resume_starts_the_assignment_in_a_planned_project
+          codex=the_printed_codex_resume_starts_the_assignment
+          queued=an_idle_dispatch_reports_the_queue_before_the_worker_can_return
+          running=dispatch_during_a_turn_prints_that_the_task_is_waiting
+          warning="dispatch must warn when the assigned agent will not read its task"
+          probe "$baseline" "$fresh" "the giver must hear at once that fresh Claude will not read the task"
+          probe "$baseline" "$claude" "$warning"
+          probe "$baseline" "$codex" "$warning"
+          probe "$baseline" "$queued" "idle dispatch must return a pending operation"
+          probe "$baseline" "$running" "dispatch did not say that the task is waiting"
+          for case in "$fresh" "$claude" "$codex" "$queued" "$running" report_review_and_commit_merge_commands; do
+            probe "$GITHUB_WORKSPACE" "$case"
+          done
+          exit "$failures"
