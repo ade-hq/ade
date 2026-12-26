@@ -100,17 +100,36 @@ export function stepLine(
 /** Why the owner cannot continue the session, in words (handover.md 4.2). */
 export function resumeReasons(
   reasons: readonly Common_AdapterHandoverResumeReason[],
+  source: Common_AccountClient,
+  target: Common_AccountClient,
 ): string {
-  return reasons.map((reason) => text.resumeReasons[reason]).join(" ");
+  return reasons
+    .map((reason) =>
+      reason === "other_client"
+        ? text.program.otherClient(
+            strings.accounts.clients[source],
+            strings.accounts.clients[target],
+          )
+        : text.resumeReasons[reason],
+    )
+    .join(" ");
 }
 
 export function noteReason(
   reason: Common_AdapterHandoverNoteReason | undefined | null,
+  client?: Common_AccountClient,
 ): string {
+  if (reason === "client_cannot_confirm_idle" && client)
+    return text.program.cannotConfirmIdle(strings.accounts.clients[client]);
   return reason ? text.noteReasons[reason] : text.noteReasons.unknown;
 }
 
-function unavailable(reason: Common_AdapterHandoverUnavailable | undefined) {
+function unavailable(
+  reason: Common_AdapterHandoverUnavailable | undefined,
+  client?: Common_AccountClient,
+) {
+  if (reason === "unsupported_client" && client)
+    return text.program.unsupported(strings.accounts.clients[client]);
   return reason ? text.unavailable[reason] : text.unavailable.unknown;
 }
 
@@ -132,6 +151,7 @@ export type PackRow = {
 export function packRows(
   parts: readonly Common_AdapterHandoverPart[],
   note: { requested: boolean; reason?: string },
+  client?: Common_AccountClient,
 ): PackRow[] {
   const rows: PackRow[] = [];
   const find = <K extends Common_AdapterHandoverPart["kind"]>(kind: K) =>
@@ -165,7 +185,7 @@ export function packRows(
       label: text.rows.worktree,
       value:
         worktree.state === "unavailable" || !detail
-          ? text.rows.unavailable(unavailable(worktree.reason))
+          ? text.rows.unavailable(unavailable(worktree.reason, client))
           : text.rows.branch(detail),
     });
   }
@@ -175,7 +195,7 @@ export function packRows(
     : carried(transcript)
       ? text.rows.excerpt(transcript.detail?.turns ?? 0)
       : transcript.state === "unavailable"
-        ? text.rows.noExcerpt(unavailable(transcript.reason))
+        ? text.rows.noExcerpt(unavailable(transcript.reason, client))
         : text.rows.noExcerpt(text.rows.emptyExcerpt);
   rows.push({
     key: "note",
@@ -194,7 +214,7 @@ export function packRows(
       label: text.rows.instructions,
       value:
         instructions.state === "unavailable"
-          ? text.rows.unavailable(unavailable(instructions.reason))
+          ? text.rows.unavailable(unavailable(instructions.reason, client))
           : files.length
             ? text.rows.files(files.length)
             : text.rows.none,
@@ -217,7 +237,7 @@ export function packRows(
         messages.state === "unavailable"
           ? messages.reason === "no_mailbox"
             ? text.rows.noMailbox
-            : text.rows.unavailable(unavailable(messages.reason))
+            : text.rows.unavailable(unavailable(messages.reason, client))
           : text.rows.messageCount(messages.detail?.included ?? 0),
     });
   }
@@ -286,7 +306,10 @@ export function missingNoteLine(
   const excerpt = carried(
     handover.parts.find((part) => part.kind === "transcript"),
   );
-  return text.result.noNote(noteReason(handover.note.reason), excerpt);
+  return text.result.noNote(
+    noteReason(handover.note.reason, handover.from.client),
+    excerpt,
+  );
 }
 
 /** What runs now, as the core says it. */
@@ -311,6 +334,13 @@ export function failureLines(handover: Common_AdapterHandover): string[] {
   if (!failure) return [text.result.failedUnknown];
   if (failure.code === "not_idle" && handover.running === "outgoing")
     return [text.result.notIdle];
+  const program = strings.accounts.clients[handover.to.client];
+  const namedFailure =
+    failure.code === "client_not_installed"
+      ? text.program.notInstalled
+      : failure.code === "no_account"
+        ? text.program.noAccount
+        : undefined;
   const reason =
     failure.code === "timeout"
       ? failure.what === "stop"
@@ -318,7 +348,8 @@ export function failureLines(handover: Common_AdapterHandover): string[] {
         : failure.what === "build"
           ? text.failure.buildTimeout
           : text.failure.timeout
-      : (text.failure.codes[failure.code] ??
+      : ((program && namedFailure?.(program)) ??
+        text.failure.codes[failure.code] ??
         strings.core.errors[failure.code] ??
         text.failure.unknown(failure.code));
   const lines = [text.result.failed(text.phases[failure.phase], reason)];

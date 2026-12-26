@@ -884,7 +884,9 @@ test("single-agent project actions open the overview, start form and project mod
 
   await launch.click();
   const form = entry.getByRole("form", { name: "Агент", exact: true });
-  await expect(form.getByRole("combobox", { name: "Клиент" })).toBeVisible();
+  await expect(
+    form.getByRole("combobox", { name: "Программа агента" }),
+  ).toBeVisible();
   await expect(form.getByRole("combobox", { name: "Аккаунт" })).toBeVisible();
   await expect(
     form.getByRole("combobox", { name: "Модель", exact: true }),

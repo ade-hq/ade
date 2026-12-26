@@ -43,7 +43,7 @@ export function savedLanguageNote(
 ): string | undefined {
   if ((agent.profile?.answer_language ?? null) !== saved) return text.nextStart;
   return saved && agent.notes.includes("language_not_applied")
-    ? text.notApplied
+    ? text.notApplied(strings.accounts.clients[agent.client])
     : undefined;
 }
 

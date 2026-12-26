@@ -65,10 +65,11 @@ export function fullAccessLines(
   client: Common_AccountClient,
   folderTrustOff = false,
 ): string[] {
-  if (client === "codex") return [text.fullNote, text.codexNote];
+  const note = text.fullNote(strings.accounts.clients[client]);
+  if (client === "codex") return [note, text.codexNote];
   return client === "qwen_code" && folderTrustOff
-    ? [text.fullNote, text.qwenTrust]
-    : [text.fullNote];
+    ? [note, text.qwenTrust]
+    : [note];
 }
 
 const runs = ({ state }: Pick<Common_Terminal, "state">) =>

@@ -422,7 +422,9 @@ export function goneAccount(
     ...choice,
     why: offer.byPlan
       ? strings.accounts.plan.clientUnavailable
-      : strings.handover.resumeReasons.client_mismatch,
+      : strings.handover.program.clientMismatch(
+          strings.accounts.clients[account.client],
+        ),
   };
 }
 

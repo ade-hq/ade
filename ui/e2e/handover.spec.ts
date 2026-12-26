@@ -1325,7 +1325,7 @@ for (const width of [390, 1024, 1200, 1440]) {
     if (width >= 1024)
       await expect(page.locator("nav.rail .project-list")).toBeVisible();
     const form = await openPanel(header);
-    await choose(form, "Клиент", /^Codex/);
+    await choose(form, "Программа агента", /^Codex/);
     const note = form.getByRole("checkbox", {
       name: "Попросить агента написать записку перед остановкой",
     });
@@ -1402,10 +1402,10 @@ for (const width of [390, 1440]) {
     await capture(header, info.outputPath(`handover-case-b-${width}.png`));
 
     // Case C: another client gets the context as a file.
-    await choose(form, "Клиент", /^Codex/);
+    await choose(form, "Программа агента", /^Codex/);
     await expect(resume).toBeDisabled();
     await expect(resume).toHaveAccessibleDescription(
-      "Сессию другого клиента продолжить нельзя: новый агент получит контекст файлом.",
+      "Сессию Claude Code нельзя продолжить в Codex. Новый агент получит контекст файлом.",
     );
     await expect(fresh).toBeChecked();
     await expect(
@@ -1440,7 +1440,7 @@ for (const width of [390, 1440]) {
     await expect(form).toBeVisible();
 
     // Case D: the same client in a new session with the pack.
-    await choose(form, "Клиент", /^Claude Code/);
+    await choose(form, "Программа агента", /^Claude Code/);
     await expect(resume).toBeEnabled();
     await fresh.check();
     await expect(fresh).toBeChecked();
@@ -1492,10 +1492,10 @@ for (const width of [390, 1440]) {
     );
     // Another client: continuing becomes unavailable, with its reason.
     await expect(resume).toBeEnabled();
-    await choose(form, "Клиент", /^Codex/);
+    await choose(form, "Программа агента", /^Codex/);
     await expect(resume).toBeDisabled();
     await expect(resume).toHaveAccessibleDescription(
-      "Сессию другого клиента продолжить нельзя: новый агент получит контекст файлом.",
+      "Сессию Claude Code нельзя продолжить в Codex. Новый агент получит контекст файлом.",
     );
     await expect(
       form.getByRole("button", { name: "Заменить", exact: true }),
@@ -1564,7 +1564,7 @@ for (const width of [390, 1440]) {
     await start(page, width);
     const header = await singleAgent(page);
     const form = await openPanel(header);
-    await choose(form, "Клиент", /^Codex/);
+    await choose(form, "Программа агента", /^Codex/);
     // The core's estimate has arrived: the note and the check are on.
     await expect(
       form.getByRole("checkbox", {
@@ -2154,7 +2154,9 @@ for (const width of [390, 1440]) {
     await item.focus();
     await page.keyboard.press("Enter");
     const form = header.getByRole("form", { name: "Заменить агента" });
-    await expect(form.getByRole("combobox", { name: "Клиент" })).toBeFocused();
+    await expect(
+      form.getByRole("combobox", { name: "Программа агента" }),
+    ).toBeFocused();
     await form
       .getByRole("radio", { name: "Новая сессия с передачей контекста" })
       .focus();
@@ -2680,7 +2682,7 @@ test("the core's longest message wraps on a phone in both blocks", async ({
 // the fields scroll in their own region above the bar (ADE-383).
 const fieldNames = {
   ru: [
-    "Клиент",
+    "Программа агента",
     "Аккаунт",
     "Модель",
     "Усилие",
@@ -2689,7 +2691,7 @@ const fieldNames = {
     "Доступ к компьютеру",
   ],
   en: [
-    "Client",
+    "Agent program",
     "Account",
     "Model",
     "Effort",

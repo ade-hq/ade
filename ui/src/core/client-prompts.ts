@@ -5,6 +5,7 @@ import { createEffect, createSignal, onCleanup } from "solid-js";
 import { notConnected } from "../data/start-reason";
 import { CoreError, type CoreClient } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
+import type { Common_AccountClient } from "../ipc/wire.generated";
 import { strings } from "../strings";
 
 type Asked = Args<"agent.client_prompts">;
@@ -15,24 +16,28 @@ const text = strings.rolePermission;
 /** What stands beside «Как у клиента»; nothing for a client that asks. */
 export function clientPromptsLine(
   prompts: ClientPrompts | undefined,
+  client: Common_AccountClient,
 ): string | undefined {
+  const name = strings.accounts.clients[client];
   switch (prompts) {
     case "does_not_ask":
-      return text.clientDoesNotAsk;
+      return text.clientDoesNotAsk(name);
     case "reviews":
-      return text.clientReviews;
+      return text.clientReviews(name);
     case "unknown":
-      return text.clientUnknown;
+      return text.clientUnknown(name);
     default:
       return undefined;
   }
 }
 
 /** The longest of the lines, for a place that keeps room for the one that comes. */
-export const longestClientPromptsLine = (): string =>
-  [text.clientDoesNotAsk, text.clientReviews, text.clientUnknown].reduce(
-    (longest, line) => (line.length > longest.length ? line : longest),
-  );
+export const longestClientPromptsLine = (
+  client: Common_AccountClient,
+): string =>
+  [text.clientDoesNotAsk, text.clientReviews, text.clientUnknown]
+    .map((line) => line(strings.accounts.clients[client]))
+    .reduce((longest, line) => (line.length > longest.length ? line : longest));
 
 /** A core that does not know the question leaves the form as it was before it. */
 export function promptsAfterRefusal(error: unknown): ClientPrompts | undefined {

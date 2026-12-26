@@ -531,8 +531,9 @@ export function HandoverPanel(props: {
     if (freshRegistration()) return text.profile.freshSession;
     const answer = preview();
     if (answer && answer.resume.reasons.length)
-      return resumeReasons(answer.resume.reasons);
-    if (!sameClient()) return text.resumeReasons.other_client;
+      return resumeReasons(answer.resume.reasons, current(), client());
+    if (!sameClient())
+      return resumeReasons(["other_client"], current(), client());
     if (leavesLocal()) return text.resumeReasons.plain_home;
     return props.resumeReason() ?? text.resumeReasons.unknown;
   };
@@ -678,6 +679,7 @@ export function HandoverPanel(props: {
       running() && chosenWhen() === "wait"
         ? answer.reason
         : (answer.reason_now ?? answer.reason),
+      current(),
     );
   };
   const noteOn = () => noteAvailable() && (note() ?? true);
@@ -715,15 +717,19 @@ export function HandoverPanel(props: {
   );
 
   const rows = () =>
-    packRows(preview()?.parts ?? [], {
-      requested: noteOn(),
-      // Turned off by the owner: the row says so, not the core's reason.
-      reason: noteOn()
-        ? undefined
-        : noteAvailable()
-          ? text.noteReasons.not_requested
-          : noteWhy(),
-    });
+    packRows(
+      preview()?.parts ?? [],
+      {
+        requested: noteOn(),
+        // Turned off by the owner: the row says so, not the core's reason.
+        reason: noteOn()
+          ? undefined
+          : noteAvailable()
+            ? text.noteReasons.not_requested
+            : noteWhy(),
+      },
+      current(),
+    );
   const thin = () => fresh() && packIsThin(preview()?.parts ?? [], noteOn());
 
   // Reviews B1: every choice the panel sends (continue or not, the note, the

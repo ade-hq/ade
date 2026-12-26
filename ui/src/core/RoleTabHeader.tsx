@@ -2487,10 +2487,14 @@ export function RoleTabHeader(props: {
                   <RoleAction
                     label={strings.rolePermission.label}
                     icon={<ShieldIcon />}
-                    hint={permissionHint(clientPromptsLine(clientPrompts()))}
+                    hint={permissionHint(
+                      clientPromptsLine(clientPrompts(), agent().client),
+                    )}
                     room={
                       clientDecides()
-                        ? permissionHint(longestClientPromptsLine())
+                        ? permissionHint(
+                            longestClientPromptsLine(agent().client),
+                          )
                         : undefined
                     }
                     run={closeThen(() => toggleOptions("permission"))}
@@ -2686,6 +2690,7 @@ export function RoleTabHeader(props: {
             <Match when={panel() === "language"}>
               <AnswerLanguageField
                 anchored
+                client={agent().client}
                 value={saved().language}
                 busy={props.controls.busy()}
                 note={languageNote()}
@@ -3023,7 +3028,9 @@ export function RoleTabHeader(props: {
       <Show when={removing()}>
         <div class="core-confirm role-tab-remove">
           <p>
-            {text.removeConfirm}
+            {agent().client
+              ? text.removeConfirmFor(strings.accounts.clients[agent().client])
+              : text.removeConfirm}
             <Show
               when={
                 !props.single &&
