@@ -402,7 +402,7 @@ pub(crate) fn follow_rollout(state: &mut Generation, at: i64) -> Option<i64> {
         .began
         .filter(|began| bound_at(state).is_some_and(|bound| *began > bound) && *began <= at);
     if follows_rollout(state, &rollout) {
-        let carried = state.carried().is_some();
+        let carried = state.carried_limit.is_some();
         if carried || rollout.shown == AdapterState::AtLimit {
             let recorded = parse_limit_timestamp(&rollout.recorded);
             if bound_at(state).is_none_or(|bound| recorded.is_none_or(|at| at < bound)) {
@@ -613,6 +613,98 @@ mod tests {
         // A bound session's state comes from its hooks and its rollout.
         follow_hook_review(&mut state, Some(true), 6);
         assert_eq!(state.binding.state, AdapterState::WaitingInput);
+    }
+
+    fn resumes_a_carried_limit(home: &std::path::Path, bound: i64) -> Generation {
+        let mut state = generation();
+        state.home = home.to_path_buf();
+        state.generation = 2;
+        state.binding.session_mode = AdapterSessionMode::Resume;
+        state.binding.session.id = Some("s-1".into());
+        state.carried_limit = Some(crate::claude::CarriedLimit {
+            generation: 1,
+            since: bound - 10_000,
+            resets_at: bound - 1_000,
+            by_person: false,
+        });
+        state.takes_up_limit(bound - 500);
+        assert_eq!(state.binding.state, AdapterState::AtLimit);
+        state
+    }
+
+    fn assert_current_rollout_releases_the_limit(state: &mut Generation, bound: i64) {
+        let sessions = state.home.join("sessions");
+        std::fs::create_dir(&sessions).unwrap();
+        let rollout = sessions.join("rollout-2026-12-11T00-00-00-s-1.jsonl");
+        let meta = json!({"type":"session_meta","payload":{"id":"s-1"}});
+        let complete = |at| {
+            json!({"type":"event_msg", "timestamp":crate::supervisor::timestamp(at),
+                   "payload":{"type":"task_complete"}})
+        };
+        let old = complete(bound - 1);
+        std::fs::write(&rollout, format!("{meta}\n{old}\n")).unwrap();
+        follow_rollout(state, bound + 500);
+        assert!(state.binding.limit.is_some());
+        assert!(state.carried_limit.is_some());
+
+        let current = complete(bound + 600);
+        std::fs::write(&rollout, format!("{meta}\n{old}\n{current}\n")).unwrap();
+        follow_rollout(state, bound + 700);
+        assert_eq!(state.binding.state, AdapterState::WaitingInput);
+        assert!(
+            state.binding.limit.is_none() && state.carried_limit.is_none(),
+            "a current rollout completion must clear both carried limit fields"
+        );
+    }
+
+    #[test]
+    fn a_current_rollout_clears_the_carried_limit_after_startup_hook_review() {
+        let home = tempfile::tempdir().unwrap();
+        let bound = parse_limit_timestamp("2026-12-11T00:00:01.000Z").unwrap();
+        let mut state = resumes_a_carried_limit(home.path(), bound);
+        follow_hook_review(&mut state, Some(true), bound - 200);
+        assert_eq!(state.binding.state, AdapterState::WaitingApproval);
+        assert!(state.binding.limit.is_some());
+        assert!(state.carried_limit.is_some());
+        let resume = ReportArgs {
+            generation: 2,
+            ..report(
+                AdapterReportSource::CodexHook,
+                Some("SessionStart"),
+                json!({"session_id":"s-1","source":"resume"}),
+            )
+        };
+        assert!(observe(&mut state, &resume, bound));
+        assert_eq!(state.binding.state, AdapterState::WaitingInput);
+        assert_current_rollout_releases_the_limit(&mut state, bound);
+    }
+
+    #[test]
+    fn a_current_rollout_clears_the_carried_limit_after_permission_request() {
+        let home = tempfile::tempdir().unwrap();
+        let bound = parse_limit_timestamp("2026-12-11T00:00:01.000Z").unwrap();
+        let mut state = resumes_a_carried_limit(home.path(), bound);
+        let resume = ReportArgs {
+            generation: 2,
+            ..report(
+                AdapterReportSource::CodexHook,
+                Some("SessionStart"),
+                json!({"session_id":"s-1","source":"resume"}),
+            )
+        };
+        assert!(observe(&mut state, &resume, bound));
+        assert_eq!(state.binding.state, AdapterState::AtLimit);
+        let ask = ReportArgs {
+            generation: 2,
+            ..report(
+                AdapterReportSource::CodexHook,
+                Some("PermissionRequest"),
+                json!({"session_id":"s-1"}),
+            )
+        };
+        assert!(observe(&mut state, &ask, bound + 100));
+        assert_eq!(state.binding.state, AdapterState::WaitingApproval);
+        assert_current_rollout_releases_the_limit(&mut state, bound);
     }
 
     #[test]
