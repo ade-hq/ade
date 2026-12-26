@@ -510,5 +510,13 @@ async fn a_held_codex_sign_in_probe_does_not_keep_the_window_from_stopping_agent
 
     held.holds.store(false, Ordering::Release);
     let (_, created) = checking.await.unwrap();
-    assert_eq!(ok(&created)["account"]["sign_in"]["state"], "signed_in");
+    let id = &ok(&created)["account"]["id"];
+    let listed = owner.req("account.list", json!({})).await;
+    let account = ok(&listed)["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|account| account["id"] == *id)
+        .unwrap();
+    assert_eq!(account["sign_in"]["state"], "signed_in");
 }
