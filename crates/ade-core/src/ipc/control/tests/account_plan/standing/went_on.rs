@@ -55,8 +55,8 @@ async fn goes_on(core: &Core, role: &mut Role, reset: i64) {
     let left = reset * 1000 + 100 - now();
     tokio::time::sleep(Duration::from_millis(left.try_into().unwrap_or(0))).await;
     prompted(core, role, "next").await;
-    role.reports("PostToolUse", json!({"tool_name": "Read"}))
-        .await;
+    let tool = json!({"tool_name": "Read", "prompt_id": "next"});
+    role.reports("PostToolUse", tool).await;
     shows(role, "next", 5, now() / 1000 + 5 * 3600).await;
 }
 
@@ -94,7 +94,8 @@ async fn an_agent_at_work_after_its_limit_comes_back() {
 async fn an_agent_whose_turn_after_its_limit_is_over_comes_back() {
     let (mut core, _vendor, _owner, mut role, reset) = at_its_limit(4).await;
     goes_on(&core, &mut role, reset).await;
-    role.reports("Stop", json!({"background_tasks": []})).await;
+    let stop = json!({"background_tasks": [], "prompt_id": "next"});
+    role.reports("Stop", stop).await;
     becomes(&core, &role, "waiting_input").await;
     comes_back(&mut core, &role).await;
 }
@@ -127,6 +128,24 @@ async fn an_agent_whose_old_turn_reports_after_the_next_prompt_stays_down() {
     prompted(&core, &mut role, "again").await;
     let tool = json!({"tool_name": "Bash", "prompt_id": "limit"});
     role.reports("PostToolUse", tool).await;
+    let stop = json!({"background_tasks": [], "prompt_id": "limit"});
+    role.reports("Stop", stop).await;
+    becomes(&core, &role, "waiting_input").await;
+    assert_eq!(limit(&core, &role)["kind"], "usage_limit");
+    assert!(recoveries(&mut core).await.is_empty());
+}
+
+/// Event: the same, and what that tool gave back is too long for the forwarder, which then sends the
+/// name of the event alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_whose_old_turn_reports_at_length_after_the_next_prompt_stays_down() {
+    let (mut core, _vendor, _owner, mut role, _) = at_its_limit(3600).await;
+    prompted(&core, &mut role, "again").await;
+    let cut = json!({"t": "ntf", "op": "adapter.report", "args": {
+        "terminal_id": role.terminal["id"], "generation": role.terminal["generation"],
+        "source": "claude_hook", "event": "PostToolUse", "payload": {}, "truncated": true,
+        "payload_bytes": 256 * 1024 + 1}});
+    role.peer.send(&cut).await;
     let stop = json!({"background_tasks": [], "prompt_id": "limit"});
     role.reports("Stop", stop).await;
     becomes(&core, &role, "waiting_input").await;

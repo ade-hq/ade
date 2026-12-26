@@ -633,7 +633,8 @@ async fn an_agent_that_goes_on_before_the_announced_reset_is_not_stopped_by_its_
         .await;
         let next = json!({"prompt_id": "next", "prompt": "Go on"});
         role.reports("UserPromptSubmit", next).await;
-        role.reports("Stop", json!({"background_tasks": []})).await;
+        let stop = json!({"prompt_id": "next", "background_tasks": []});
+        role.reports("Stop", stop).await;
         wait("the end of the next turn", || {
             (role.state(&core) == "waiting_input").then_some(())
         })
