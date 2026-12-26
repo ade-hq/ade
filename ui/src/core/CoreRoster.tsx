@@ -53,6 +53,7 @@ import {
   UnreadMail,
 } from "./RoleTabHeader";
 import { useControlActions } from "./ApprovalRows";
+import { removes } from "./ade-887-probe";
 import { explainsLaunch, HookStatusChip } from "./HookStatusLine";
 import { createAnswerView, ErrorMessage, PressNote, Progress } from "./parts";
 import { moveErrorText } from "./moves";
@@ -131,7 +132,14 @@ function offersStart(
 ) {
   if (terminal.state !== "exited" && terminal.state !== "lost") return false;
   const back = comesBack(terminal, recovery);
-  return back?.kind !== "waiting" && back?.kind !== "starting";
+  if (back?.kind === "held") {
+    if (back.reason === "try_failed" && removes("failed-try")) return false;
+    if (back.reason === "sign_in" && removes("lost-sign-in")) return false;
+  }
+  return (
+    removes("automatic-return") ||
+    (back?.kind !== "waiting" && back?.kind !== "starting")
+  );
 }
 
 function RoleRow(props: {
@@ -169,7 +177,7 @@ function RoleRow(props: {
   };
   const running = () => requestedHere() && controls.action.running();
   const refusal = props.hold(() =>
-    controls.operationError()
+    !removes("row-refusal") && controls.operationError()
       ? controls.roleRefusal("agent.relaunch", agent().role_id)
       : undefined,
   );
@@ -189,6 +197,7 @@ function RoleRow(props: {
       class="agent-row"
       data-opener={`roster:${props.terminal.id}`}
       data-state={agent().state}
+      tabindex={showStart() && removes("keyboard-arrow") ? -1 : undefined}
       data-roster-start={
         showStart() || (props.open && requestedHere()) ? "" : undefined
       }
@@ -301,7 +310,8 @@ function RoleRow(props: {
                 error={error()}
                 texts={moveErrorText}
                 chooseAccount={(roleId) => {
-                  props.onOpen(props.terminal.id);
+                  if (!removes("account-picker"))
+                    props.onOpen(props.terminal.id);
                   controls.askAccount(roleId);
                 }}
               />

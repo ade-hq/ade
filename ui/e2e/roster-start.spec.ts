@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { readFileSync } from "node:fs";
 import { ru } from "../src/i18n/ru";
 import type {
   Common_RoleRecovery,
@@ -32,6 +33,8 @@ const startText = ru.team.roster.live;
 const recoveryText = ru.control.recovery;
 const id = (number: number) =>
   `01a254bc-f780-7887-8887-${String(number).padStart(12, "0")}`;
+
+const removal = readFileSync(".github/ade-887-removal", "utf8").trim();
 
 function stopped(position: number, title: string, resumable = false) {
   const source = terminals[0]!;
@@ -114,9 +117,10 @@ async function open(
     "accounts" | "launches" | "planPreviews" | "recovery"
   > = {},
 ) {
-  await page.addInitScript(() =>
-    localStorage.setItem("ade.ui.language.v1", "ru"),
-  );
+  await page.addInitScript((activeRemoval) => {
+    localStorage.setItem("ade.ui.language.v1", "ru");
+    sessionStorage.setItem("ade.887.removal", activeRemoval);
+  }, removal);
   const listed = [pm, ...agents].map((tab) => ({
     ...roles[1]!,
     id: tab.agent!.role_id,
@@ -140,6 +144,22 @@ async function open(
     ...setup,
   });
   await page.goto(rosterUrl);
+  if (removal === "button-column") {
+    // Put the action back in the old narrow arrow column.
+    await page.addStyleTag({
+      content: `
+        .roster-table[data-live] .roster-item:has(> .roster-start) {
+          grid-template-columns: minmax(0, 1fr) 1.25rem;
+        }
+        .roster-table[data-live] .roster-item > .roster-start {
+          grid-column: 2;
+          grid-row: 1;
+          overflow: hidden;
+          padding-inline: 0;
+        }
+      `,
+    });
+  }
 }
 
 const opener = (page: Page, tab: Common_Terminal) =>

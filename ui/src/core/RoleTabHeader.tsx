@@ -123,6 +123,7 @@ import {
 } from "./client-prompts";
 import { rosterModel } from "./roster-model";
 import { StartError } from "./StartError";
+import { removes } from "./ade-887-probe";
 import {
   AnswerLanguageField,
   PermissionField,
@@ -1115,7 +1116,11 @@ export function RoleTabHeader(props: {
       args: () =>
         !local() &&
         accountPlan.enabled() &&
+        (!removes("tab-preview") ||
+          props.rosterStart ||
+          session !== "resume") &&
         (!props.rosterStart ||
+          removes("preview-budget") ||
           (!busyReason() && startsResume() === (session === "resume"))) &&
         (session === "new" || !resumeReason())
           ? {
@@ -1633,6 +1638,7 @@ export function RoleTabHeader(props: {
       }
       showReason={props.startOnly}
       run={closeThen(() => {
+        if (props.rosterStart && removes("start-request")) return;
         const fallback = managedFallback();
         if (fallback) {
           fallback();
