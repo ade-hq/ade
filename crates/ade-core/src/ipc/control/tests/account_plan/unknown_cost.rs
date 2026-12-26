@@ -173,6 +173,7 @@ impl Standin {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_that_names_opencode_waits_for_the_person() {
     if !AccountClient::OpenCode2.definition().launch_available {
+        ade_platform::fixture_fs::left_out("ADE-786: OpenCode launch is qualified only on Linux");
         return;
     }
     for by_key in [true, false] {

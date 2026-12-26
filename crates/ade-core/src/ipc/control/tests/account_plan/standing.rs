@@ -311,6 +311,16 @@ fn has_a_probe() -> bool {
     ade_platform::host_os() != ade_platform::HostOs::Windows
 }
 
+fn require_probe() -> bool {
+    let available = has_a_probe();
+    if !available {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
+    }
+    available
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn standing_roles_are_read_once_beside_their_sessions_with_the_switch_or_without_it() {
     let (core, vendor, mut owner, pair) = fixture().await;
@@ -368,7 +378,7 @@ async fn standing_roles_are_read_once_beside_their_sessions_with_the_switch_or_w
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn old_figures_and_a_failed_reading_prove_nothing_and_the_last_reading_stays() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, vendor, mut owner, pair) = fixture().await;
@@ -391,7 +401,7 @@ async fn old_figures_and_a_failed_reading_prove_nothing_and_the_last_reading_sta
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_role_that_goes_on_within_the_minute_does_not_stand() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, vendor, mut owner, pair) = fixture().await;
@@ -789,7 +799,7 @@ async fn pressed(core: &Core, owner: &mut Client, role: Role, wait: &Value) -> (
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_terminal_without_the_switch_waits_once_and_goes_on_when_the_person_says_so() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
@@ -843,7 +853,7 @@ async fn a_terminal_without_the_switch_waits_once_and_goes_on_when_the_person_sa
 /// The switch lets adehq restart the agent in a terminal, and never write into it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_terminal_with_the_switch_is_restarted_once_and_nothing_is_typed() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, _vendor, mut owner, pair) = fixture().await;
@@ -863,7 +873,7 @@ async fn a_terminal_with_the_switch_is_restarted_once_and_nothing_is_typed() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_closed_gate_refuses_the_restart_and_leaves_the_agent_as_it_is() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, _vendor, mut owner, pair) = fixture().await;
@@ -892,7 +902,7 @@ async fn a_closed_gate_refuses_the_restart_and_leaves_the_agent_as_it_is() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_role_the_plan_moved_off_the_chosen_account_goes_on_where_its_session_is() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, _vendor, mut owner, pair) = fixture().await;
@@ -915,7 +925,7 @@ async fn a_role_the_plan_moved_off_the_chosen_account_goes_on_where_its_session_
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_line_of_a_restart_that_shows_up_nowhere_becomes_a_wait_of_its_own() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let core = Core::start_fixture(
@@ -1010,7 +1020,7 @@ async fn a_window_used_up_during_a_hold_is_awaited_when_the_hold_is_over() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hold_refuses_the_restart_until_it_is_lifted() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, _vendor, mut owner, pair) = fixture().await;
@@ -1031,7 +1041,7 @@ async fn a_hold_refuses_the_restart_until_it_is_lifted() {
 /// The restart was admitted and waits for the agent to be idle before it stops it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hold_set_between_the_check_and_the_stop_leaves_the_agent_running() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, _vendor, mut owner, pair) = fixture().await;

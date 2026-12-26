@@ -81,6 +81,7 @@ async fn the_preview_calls_no_opencode_session_missing() {
 async fn a_handover_does_not_count_on_the_server_that_it_ends() {
     let client = AccountClient::OpenCode2;
     if !client.definition().launch_available {
+        ade_platform::fixture_fs::left_out("ADE-786: OpenCode launch is qualified only on Linux");
         return;
     }
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
@@ -236,6 +237,7 @@ async fn a_stopped_role_of_a_persons_server_starts_by_key_on_claude_code() {
 async fn a_stopped_role_of_a_persons_server_takes_no_local_model_to_an_account() {
     let client = AccountClient::OpenCode2;
     if !client.definition().launch_available {
+        ade_platform::fixture_fs::left_out("ADE-786: OpenCode launch is qualified only on Linux");
         return;
     }
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
@@ -271,6 +273,7 @@ async fn a_stopped_role_of_a_persons_server_takes_no_local_model_to_an_account()
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_waiting_role_of_a_persons_server_is_started_on_it() {
     if crate::agents::opencode::local::available().is_err() {
+        ade_platform::fixture_fs::left_out("ADE-786: OpenCode launch is qualified only on Linux");
         return;
     }
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);

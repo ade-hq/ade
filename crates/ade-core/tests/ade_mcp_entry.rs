@@ -23,7 +23,13 @@ const CORE: &str = env!("CARGO_BIN_EXE_ade-core");
 /// The fakes are shell scripts and loopback servers started through the entry, which is a link to
 /// the core binary: the tests run on Linux and macOS and return at once on Windows.
 fn posix() -> bool {
-    ade_platform::host_os() != ade_platform::HostOs::Windows
+    let available = ade_platform::host_os() != ade_platform::HostOs::Windows;
+    if !available {
+        ade_platform::fixture_fs::left_out(
+            "the test fixtures run POSIX scripts and need native Windows stand-ins",
+        );
+    }
+    available
 }
 
 const REVISION: &str = "0123456789abcdef0123456789abcdef01234567";

@@ -448,6 +448,9 @@ async fn an_agent_that_names_an_account_that_cannot_start_stops_nobody() {
 async fn a_plans_pick_that_cannot_start_stops_nobody_and_can_be_pressed_again() {
     // On Windows a start takes the vendor's program too.
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        ade_platform::fixture_fs::left_out(
+            "the test needs POSIX fixture semantics, a launcher, or file permissions",
+        );
         return;
     }
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);

@@ -769,6 +769,7 @@ mod tests {
     #[test]
     fn an_enabled_plugin_never_starts_the_real_app_server() {
         if !Path::new("/bin/sh").exists() {
+            ade_platform::fixture_fs::left_out("the executable fixture requires /bin/sh");
             return;
         }
         let fixture = make();

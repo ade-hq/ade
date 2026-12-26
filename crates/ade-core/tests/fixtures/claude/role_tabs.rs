@@ -435,6 +435,9 @@ fn a_slow_managed_claude_registry_does_not_block_stopping_another_role() {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     if host_os() != HostOs::Linux || !matches!(std::env::consts::ARCH, "x86_64" | "aarch64") {
+        ade_platform::fixture_fs::left_out(
+            "ADE-903: this fixture needs a qualified managed Claude package and a native Linux launcher",
+        );
         return;
     }
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

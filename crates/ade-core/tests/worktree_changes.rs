@@ -116,6 +116,9 @@ impl Core {
     /// A project whose last commit has these files.
     fn start(files: &[(&str, &str)]) -> Option<Self> {
         if std::env::consts::OS != "linux" {
+            ade_platform::fixture_fs::left_out(
+                "the worktree changes fixture needs a native Git and shell setup",
+            );
             return None;
         }
         let scratch = tempfile::tempdir().unwrap();

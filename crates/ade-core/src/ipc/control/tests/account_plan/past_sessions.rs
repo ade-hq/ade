@@ -317,9 +317,15 @@ async fn managed_dialogue_resumes_the_selected_claude_session_on_its_source() {
 
     let core = Core::start(FakeContainment::Cgroup);
     let Some(platform) = npm_platform(&core.root.path().join("native")) else {
+        ade_platform::fixture_fs::left_out(
+            "ADE-903: no qualified managed Claude package on this host",
+        );
         return;
     };
     let Some(native) = qualified_native() else {
+        ade_platform::fixture_fs::left_out(
+            "ADE-903: no qualified managed Claude package on this host",
+        );
         return;
     };
     let mut owner = core.owner().await;
@@ -412,9 +418,15 @@ async fn a_permission_request_shows_in_the_state_and_is_announced_once() {
 
     let core = Core::start(FakeContainment::Cgroup);
     let Some(platform) = npm_platform(&core.root.path().join("native")) else {
+        ade_platform::fixture_fs::left_out(
+            "ADE-903: no qualified managed Claude package on this host",
+        );
         return;
     };
     let Some(native) = qualified_native() else {
+        ade_platform::fixture_fs::left_out(
+            "ADE-903: no qualified managed Claude package on this host",
+        );
         return;
     };
     let mut owner = core.owner().await;

@@ -445,7 +445,11 @@ impl Lead {
 
 /// OpenCode starts on Linux alone.
 fn starts() -> bool {
-    AccountClient::OpenCode2.definition().launch_available
+    let available = AccountClient::OpenCode2.definition().launch_available;
+    if !available {
+        ade_platform::fixture_fs::left_out("ADE-786: OpenCode launch is qualified only on Linux");
+    }
+    available
 }
 
 /// Event: a lead has ended its turn, and its worker's hand-in lies in the mailbox until a person

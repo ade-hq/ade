@@ -16,7 +16,13 @@ use ade_memory::{config::EnvMap, launcher::Spawn};
 /// The fakes are shell scripts, so the tests that start them run on Linux and macOS and return at
 /// once on Windows, where the unit tests of the crate still run.
 pub fn posix() -> bool {
-    ade_platform::host_os() != ade_platform::HostOs::Windows
+    let available = ade_platform::host_os() != ade_platform::HostOs::Windows;
+    if !available {
+        ade_platform::fixture_fs::left_out(
+            "the test fixtures run POSIX scripts and need native Windows stand-ins",
+        );
+    }
+    available
 }
 
 pub const FAKE_BM: &str = include_str!("fake-basic-memory.sh");

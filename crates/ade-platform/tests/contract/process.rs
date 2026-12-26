@@ -606,6 +606,7 @@ pub fn survivors_session_mode(env: &Env) {
         STDIN_ONLY,
     );
     if !session_mode(escaped.tree.as_ref()) {
+        ade_platform::fixture_fs::left_out("the fixture needs Unix session containment");
         return;
     }
     let escapee = grandchild(&marker);
@@ -670,6 +671,7 @@ pub fn survivors_live_tree_populated(env: &Env) {
 pub fn survivors_skip_own_units(env: &Env) {
     let child = env.spawn_piped(&["--no-read"], STDIN_ONLY);
     let Containment::Session { sid, tty } = child.tree.containment().clone() else {
+        ade_platform::fixture_fs::left_out("the fixture needs Unix session containment");
         return;
     };
     let live = child.tree.identity().clone();

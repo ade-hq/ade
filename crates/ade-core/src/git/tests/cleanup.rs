@@ -115,7 +115,7 @@ impl Case {
         if self.programs_are_told() {
             return Some(self);
         }
-        left_out("the system cannot tell which programs work in a folder");
+        left_out("ADE-904: the system cannot tell which programs work in a folder");
         None
     }
 

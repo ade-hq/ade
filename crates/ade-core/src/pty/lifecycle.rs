@@ -3323,6 +3323,9 @@ mod sandbox_tests {
     #[test]
     fn account_preflight_keeps_auto_file_fallback_only_when_unavailable() {
         if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            ade_platform::fixture_fs::left_out(
+                "the native Git account preflight fixture is qualified only on Linux",
+            );
             return;
         }
         let temp = tempfile::tempdir().unwrap();

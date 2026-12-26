@@ -26,6 +26,9 @@ struct RealCore {
 impl RealCore {
     async fn start() -> Option<Self> {
         if std::env::consts::OS != "linux" {
+            ade_platform::fixture_fs::left_out(
+                "ADE-904: automatic cleanup needs native process enumeration and a native Git fixture",
+            );
             return None;
         }
         let (core, environment) = Self::begin(tempfile::tempdir().unwrap());

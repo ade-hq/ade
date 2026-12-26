@@ -43,6 +43,9 @@ impl Fixture {
     fn new() -> Option<Self> {
         // This fixture exercises the native Linux process supervisor and tools.
         if std::env::consts::OS != "linux" {
+            ade_platform::fixture_fs::left_out(
+                "the project registry fixture needs native Git, links, and process supervision",
+            );
             return None;
         }
         let scratch = tempfile::tempdir().unwrap();

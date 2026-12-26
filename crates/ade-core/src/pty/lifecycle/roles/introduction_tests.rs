@@ -194,6 +194,7 @@ fn an_npm_codex_gets_the_language_and_a_lone_command_file_does_not_on_windows() 
     use crate::clients::start::tests::{NODE_LINE, Prefix};
 
     if ade_platform::host_os() != HostOs::Windows {
+        ade_platform::fixture_fs::left_out("the test checks native Windows behavior");
         return;
     }
     let fixture = Fixture::new();

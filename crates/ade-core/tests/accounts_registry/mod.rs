@@ -2332,6 +2332,9 @@ fn idle_claude_limits_read_uses_the_account_home_and_caches_the_capture() {
 #[test]
 fn idle_claude_model_call_blocks_only_that_account_and_version_after_restart() {
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no Claude probe, and the native fixture is qualified only on Linux",
+        );
         return;
     }
     let mut fx = Fixture::start("", true);
@@ -2430,6 +2433,9 @@ fn idle_claude_model_call_blocks_only_that_account_and_version_after_restart() {
 #[test]
 fn idle_claude_incomplete_and_api_retry_probes_stay_blocked_after_restart() {
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no Claude probe, and the native fixture is qualified only on Linux",
+        );
         return;
     }
     let mut fx = Fixture::start("", true);

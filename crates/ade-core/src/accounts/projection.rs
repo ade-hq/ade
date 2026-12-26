@@ -894,6 +894,9 @@ mod tests {
     fn codex_version_and_saved_approvals_decide_who_needs_a_person() {
         // Without LOCALAPPDATA the fake Windows has no default Codex location to find.
         if ade_platform::host_os() == ade_platform::HostOs::Windows {
+            ade_platform::fixture_fs::left_out(
+                "the test needs POSIX fixture semantics, a launcher, or file permissions",
+            );
             return;
         }
         let quiet = HookCase {
@@ -1066,6 +1069,9 @@ mod tests {
     fn a_trust_codex_saves_keeps_the_folder_and_ends_the_question() {
         // Without LOCALAPPDATA the fake Windows has no default Codex location to find.
         if ade_platform::host_os() == ade_platform::HostOs::Windows {
+            ade_platform::fixture_fs::left_out(
+                "the test needs POSIX fixture semantics, a launcher, or file permissions",
+            );
             return;
         }
         let (created, record) = codex_account();
@@ -1091,6 +1097,9 @@ mod tests {
     #[test]
     fn a_trust_in_a_replaced_folder_counts_for_nothing_and_asks_nothing() {
         if ade_platform::host_os() == ade_platform::HostOs::Windows {
+            ade_platform::fixture_fs::left_out(
+                "the test needs POSIX fixture semantics, a launcher, or file permissions",
+            );
             return;
         }
         let (created, record) = codex_account();

@@ -835,6 +835,7 @@ mod tests {
     fn a_handover_whose_first_write_failed_says_so_with_the_reason() {
         // Windows has no pinned Node yet (homes.md 1.11).
         if ade_platform::host_os() == ade_platform::HostOs::Windows {
+            ade_platform::fixture_fs::left_out("Rulesync needs a pinned Windows Node build");
             return;
         }
         // The fixture's own account is one of Claude Code, and the store never changes the client of
@@ -936,6 +937,9 @@ mod tests {
     #[test]
     fn a_rulesync_changed_before_the_first_write_is_reviewed_and_handed_over_again() {
         if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            ade_platform::fixture_fs::left_out(
+                "the generator handover fixture is qualified only on Linux",
+            );
             return;
         }
         let (service, _scratch) = fixture::real();

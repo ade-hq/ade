@@ -15,6 +15,9 @@ impl Orchard {
     /// `None` on Windows, where ADE copies nothing yet (1.6).
     fn new() -> Option<Self> {
         if host_os() == HostOs::Windows {
+            ade_platform::fixture_fs::left_out(
+                "the approval fixture needs native paths and launchers",
+            );
             return None;
         }
         let dir = tempfile::tempdir().unwrap();

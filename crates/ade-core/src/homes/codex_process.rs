@@ -509,6 +509,7 @@ mod tests {
     fn a_wrapper_script_is_a_launch_shape_and_a_native_program_is_n() {
         let sleep = Path::new("/bin/sleep");
         if !Path::new("/proc/self/stat").exists() || !sleep.exists() {
+            ade_platform::fixture_fs::left_out("the test reads Linux procfs and starts /bin/sleep");
             return;
         }
         let dir = tempfile::tempdir().unwrap();
@@ -938,6 +939,7 @@ mod tests {
     #[test]
     fn a_native_stand_in_codex_with_hooks_in_cmd_is_confirmed_on_windows() {
         if host_os() != HostOs::Windows {
+            ade_platform::fixture_fs::left_out("the test checks native Windows behavior");
             return;
         }
         let (_dir, root) = stand_in_root();
@@ -990,6 +992,9 @@ mod tests {
     #[test]
     fn an_npm_stand_in_codex_that_replaces_its_launcher_is_confirmed() {
         if host_os() == HostOs::Windows {
+            ade_platform::fixture_fs::left_out(
+                "the test needs POSIX fixture semantics, a launcher, or file permissions",
+            );
             return;
         }
         let (_dir, root) = stand_in_root();
@@ -1143,6 +1148,9 @@ mod tests {
     #[test]
     fn a_hard_linked_stand_in_codex_is_confirmed_on_macos() {
         if ade_platform::host_os() != ade_platform::HostOs::Macos {
+            ade_platform::fixture_fs::left_out(
+                "the test needs Darwin process or filesystem behavior",
+            );
             return;
         }
         let (_dir, root) = stand_in_root();
@@ -1187,6 +1195,9 @@ mod tests {
     #[test]
     fn a_process_of_another_user_is_not_confirmed_on_macos() {
         if ade_platform::host_os() != ade_platform::HostOs::Macos {
+            ade_platform::fixture_fs::left_out(
+                "the test needs Darwin process or filesystem behavior",
+            );
             return;
         }
         let launchd = Shape::Native(PathBuf::from("/sbin/launchd"));

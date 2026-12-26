@@ -135,6 +135,7 @@ async fn every_launch_of_the_one_agent_has_the_introduction_once() {
 async fn opencode_finds_the_introduction_beside_the_folders_of_its_launches() {
     let client = AccountClient::OpenCode2;
     if !client.definition().launch_available {
+        ade_platform::fixture_fs::left_out("ADE-786: OpenCode launch is qualified only on Linux");
         return;
     }
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);

@@ -17,7 +17,13 @@ const EXECUTABLE: &str = "bin/runtime";
 const SCRIPT: &[u8] = b"#!/bin/sh\nprintf '%s' '$VERSION' > \"$3\"\nwhile [ ! -f \"$1\" ]; do /bin/sleep 0.02; done\nexit \"$2\"\n";
 
 pub(crate) fn linux_platform(root: &Path) -> Option<Platform> {
-    (Store::qualification() == Qualification::Linux).then(|| native_platform(root))
+    if Store::qualification() != Qualification::Linux {
+        ade_platform::fixture_fs::left_out(
+            "the runtime package fixture uses Linux pins and shell executables",
+        );
+        return None;
+    }
+    Some(native_platform(root))
 }
 
 /// The real platform layer on the systems where npm packages are qualified: Linux and macOS
@@ -533,6 +539,7 @@ fn zip_bundle(version: &str) -> Vec<u8> {
 #[tokio::test(flavor = "multi_thread")]
 async fn windows_installs_a_zip_package_through_the_store() {
     if Store::qualification() != Qualification::Windows {
+        ade_platform::fixture_fs::left_out("the test checks native Windows behavior");
         return;
     }
     let root = tempfile::tempdir().unwrap();
@@ -668,6 +675,9 @@ pub(crate) async fn install_npm_fixture(platform: &Platform, pin: &NpmPackage<'_
 async fn npm_installs_only_verified_archives_and_reuses_the_previous_version_offline() {
     let scratch = tempfile::tempdir().unwrap();
     let Some(platform) = npm_platform(scratch.path()) else {
+        ade_platform::fixture_fs::left_out(
+            "the native npm fixture needs qualification on this host",
+        );
         return;
     };
     let store = Store::new(&platform);

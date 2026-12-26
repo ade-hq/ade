@@ -64,8 +64,18 @@ pub(super) fn dialogue_pin() -> Option<NpmPackage<'static>> {
 pub(super) async fn dialogue_package(core: &Core) -> Option<(PathBuf, &'static str)> {
     use crate::runtime_packages::tests::{install_npm_fixture, npm_platform};
 
-    let platform = npm_platform(&core.root.path().join("native"))?;
-    let package = dialogue_pin()?;
+    let Some(platform) = npm_platform(&core.root.path().join("native")) else {
+        ade_platform::fixture_fs::left_out(
+            "ADE-903: no qualified managed Claude package on this host",
+        );
+        return None;
+    };
+    let Some(package) = dialogue_pin() else {
+        ade_platform::fixture_fs::left_out(
+            "ADE-903: no qualified managed Claude executable for this architecture",
+        );
+        return None;
+    };
     let mut installer = core.machine.another_instance();
     installer.machine_load = platform.machine_load;
     let program = install_npm_fixture(&installer, &package).await;
@@ -264,6 +274,7 @@ async fn a_lead_starts_a_worker_in_dialogue_and_cannot_change_the_mode_later() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agents_server_request_needs_approval_before_discovery() {
     if crate::agents::opencode::local::available().is_err() {
+        ade_platform::fixture_fs::left_out("ADE-786: OpenCode launch is qualified only on Linux");
         return;
     }
     let Some(core) = dialogue_core().await else {
@@ -307,6 +318,7 @@ async fn an_agents_server_request_needs_approval_before_discovery() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agents_relaunch_on_a_server_needs_approval_before_the_key_and_the_server() {
     if crate::agents::opencode::local::available().is_err() {
+        ade_platform::fixture_fs::left_out("ADE-786: OpenCode launch is qualified only on Linux");
         return;
     }
     let Some(core) = dialogue_core().await else {

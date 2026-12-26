@@ -210,7 +210,12 @@ pub(crate) mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_newer_path_claude_does_not_supply_the_managed_composer() {
-        let Some(pin) = pin() else { return };
+        let Some(pin) = pin() else {
+            ade_platform::fixture_fs::left_out(
+                "ADE-903: no qualified managed Claude package on this host",
+            );
+            return;
+        };
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path().canonicalize().unwrap();
         let (mut platform, machine) = fake::platform(fake::FakeConfig::new(&root)).unwrap();
