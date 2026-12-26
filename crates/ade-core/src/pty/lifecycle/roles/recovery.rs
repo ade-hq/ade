@@ -368,12 +368,13 @@ impl Admission {
             .map_err(store_failure)?;
         Ok(
             if self.by_time
-                && duty::cannot_be_asked_with_policy(
-                    &service.platform,
-                    &service.accounts.limits,
-                    &account,
-                    policy,
-                )
+                && (policy.is_none()
+                    || duty::cannot_be_asked_with_policy(
+                        &service.platform,
+                        &service.accounts.limits,
+                        &account,
+                        policy,
+                    ))
             {
                 duty::as_after_reset(&service.accounts.limits, &account, now())
             } else {
@@ -458,18 +459,22 @@ impl Admission {
         let policy = self.read_model_policy(service, handle)?;
         let store = &handle.lock().expect("store poisoned");
         self.check_plan(store)?;
-        if self.plan.is_some() || policy.is_some() {
-            let account = self.check_account(service, store, policy.as_ref())?;
-            gate::refuse_held(store, &self.account_id)?;
-            if let Some(refusal) = self.start_refusal(
-                service,
-                store,
-                &account,
-                Some(&self.episode.project_id),
-                policy.as_ref(),
-            )? {
-                return Err(refusal);
+        if self.plan.is_none() {
+            if policy.is_some() {
+                self.check_account(service, store, policy.as_ref())?;
             }
+            return Ok(());
+        }
+        let account = self.check_account(service, store, policy.as_ref())?;
+        gate::refuse_held(store, &self.account_id)?;
+        if let Some(refusal) = self.start_refusal(
+            service,
+            store,
+            &account,
+            Some(&self.episode.project_id),
+            policy.as_ref(),
+        )? {
+            return Err(refusal);
         }
         Ok(())
     }
