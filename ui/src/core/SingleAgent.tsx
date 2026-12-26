@@ -46,6 +46,7 @@ import {
   type StartDraft,
 } from "./start-draft";
 import { NoAccount } from "../accounts/NoAccount";
+import { RoleFieldRow } from "./RoleFieldRow";
 import { LocalServerField } from "./LocalServerField";
 import { createStarts } from "../accounts/StartAccounts";
 import {
@@ -1334,6 +1335,40 @@ export function StartForm(props: {
       },
     }),
   );
+  const named = createNamedModel(client, undefined, draft.named);
+  const options = heldModelOptions(
+    createModelOptions(props.controls.accounts, () =>
+      props.open && !props.collapsed && !local() && ownClient()
+        ? {
+            ...(byPlan() && shownPlanned()
+              ? {
+                  client: startClient(),
+                  account_id: shownPlanned(),
+                }
+              : {
+                  client: client(),
+                  account_id: past.selected()
+                    ? (past.destination() ??
+                      past.selected()?.account_id ??
+                      undefined)
+                    : account() || undefined,
+                }),
+            project_id: props.controls.projectId(),
+          }
+        : undefined,
+    ),
+    press.hold,
+  );
+  const planLine = press.hold(() =>
+    byPlan()
+      ? planPick(
+          selection()?.preview?.next,
+          plannedAccount(),
+          options.options()?.models,
+          pickedClient(),
+        )
+      : undefined,
+  );
   const launchOrder = () => {
     if (selection()?.managed) {
       const nameOf = (id: string) => accountName(props.controls.accounts(), id);
@@ -1475,11 +1510,15 @@ export function StartForm(props: {
         <p id={ids.lead} class="visually-hidden">
           {text.lead}
         </p>
-        <div class="single-agent-fields">
+        <div class="single-agent-fields role-fields">
           {/* The way out stands there before the system answers, too. */}
           <Show when={local() || choice.local() || choice.localPending()}>
             <SettingsSwitch
-              class={local() || choice.local() ? undefined : "local-pending"}
+              class={
+                local() || choice.local()
+                  ? "role-model-server"
+                  : "role-model-server local-pending"
+              }
               label={text.local.source}
               checked={local()}
               disabled={busy()}
@@ -1506,117 +1545,87 @@ export function StartForm(props: {
             )}
           </Show>
           <Show when={!local()}>
-            <div class="single-agent-field">
-              <label for={ids.client}>{text.client}</label>
-              <div class="client-select">
-                <Dropdown
-                  id={ids.client}
-                  label={text.client}
-                  describedBy={clientLine() ? ids.clientStays : undefined}
-                  name="client"
-                  value={onPlan() ? "" : client()}
-                  disabled={busy()}
-                  options={[
-                    ...(planned()
-                      ? [{ value: "" as const, label: text.clientByPlan }]
-                      : []),
-                    ...choice.options(client()),
-                  ]}
-                  onChange={(value) => {
-                    const pick = value || undefined;
-                    setOwnAccount(undefined);
-                    draft.named[1](undefined);
-                    if (props.onClient) props.onClient(pick);
-                    else setOwnPick(pick);
-                    setPlanAsked(!pick);
-                    if (!pick) past.setFresh(true);
-                    unnamed.forget();
-                  }}
-                />
+            <RoleFieldRow>
+              <div class="single-agent-field">
+                <label for={ids.client}>{text.client}</label>
+                <div class="client-select">
+                  <Dropdown
+                    id={ids.client}
+                    label={text.client}
+                    describedBy={clientLine() ? ids.clientStays : undefined}
+                    name="client"
+                    value={onPlan() ? "" : client()}
+                    disabled={busy()}
+                    options={[
+                      ...(planned()
+                        ? [{ value: "" as const, label: text.clientByPlan }]
+                        : []),
+                      ...choice.options(client()),
+                    ]}
+                    onChange={(value) => {
+                      const pick = value || undefined;
+                      setOwnAccount(undefined);
+                      draft.named[1](undefined);
+                      if (props.onClient) props.onClient(pick);
+                      else setOwnPick(pick);
+                      setPlanAsked(!pick);
+                      if (!pick) past.setFresh(true);
+                      unnamed.forget();
+                    }}
+                  />
+                </div>
               </div>
-            </div>
-            <ClientStays id={ids.clientStays} line={clientLine()} />
+              <ClientStays id={ids.clientStays} line={clientLine()} />
+              <Show when={ownClient() && !past.selected()}>
+                <div class="single-agent-field">
+                  <label for={ids.account}>{text.account}</label>
+                  <Dropdown
+                    id={ids.account}
+                    class="start-account"
+                    fullValueTitle
+                    label={text.account}
+                    describedBy={
+                      unoffered()?.why
+                        ? ids.goneAccount
+                        : !unoffered() && planLine()
+                          ? ids.planPick
+                          : undefined
+                    }
+                    name="account"
+                    value={unoffered()?.id ?? account()}
+                    disabled={busy()}
+                    options={[
+                      { value: "", label: launchOrder() },
+                      ...accountOptions(accounts(), planGivesClient()),
+                      ...goneOption(unoffered()),
+                    ]}
+                    onChange={(id) =>
+                      setOwnAccount(accountChoice(accounts(), id))
+                    }
+                  />
+                  <Show when={unoffered()?.why}>
+                    {(why) => (
+                      <small id={ids.goneAccount} class="handover-why">
+                        {why()}
+                      </small>
+                    )}
+                  </Show>
+                  <Show when={!unoffered() && planLine()}>
+                    {(line) => (
+                      <small id={ids.planPick} class="handover-why">
+                        {line()}
+                      </small>
+                    )}
+                  </Show>
+                </div>
+              </Show>
+            </RoleFieldRow>
             <Show when={ownClient()} keyed>
               {(_anew) => {
-                const named = createNamedModel(client, undefined, draft.named);
-                const options = heldModelOptions(
-                  createModelOptions(props.controls.accounts, () =>
-                    props.open && !props.collapsed
-                      ? {
-                          ...(byPlan() && shownPlanned()
-                            ? {
-                                client: startClient(),
-                                account_id: shownPlanned(),
-                              }
-                            : {
-                                client: client(),
-                                account_id: past.selected()
-                                  ? (past.destination() ??
-                                    past.selected()?.account_id ??
-                                    undefined)
-                                  : account() || undefined,
-                              }),
-                          project_id: props.controls.projectId(),
-                        }
-                      : undefined,
-                  ),
-                  press.hold,
-                );
-                const planLine = press.hold(() =>
-                  byPlan()
-                    ? planPick(
-                        selection()?.preview?.next,
-                        plannedAccount(),
-                        options.options()?.models,
-                        pickedClient(),
-                      )
-                    : undefined,
-                );
                 return (
-                  <>
-                    <Show when={!past.selected()}>
-                      <div class="single-agent-field">
-                        <label for={ids.account}>{text.account}</label>
-                        <Dropdown
-                          id={ids.account}
-                          class="start-account"
-                          label={text.account}
-                          describedBy={
-                            unoffered()?.why
-                              ? ids.goneAccount
-                              : !unoffered() && planLine()
-                                ? ids.planPick
-                                : undefined
-                          }
-                          name="account"
-                          value={unoffered()?.id ?? account()}
-                          disabled={busy()}
-                          options={[
-                            { value: "", label: launchOrder() },
-                            ...accountOptions(accounts(), planGivesClient()),
-                            ...goneOption(unoffered()),
-                          ]}
-                          onChange={(id) =>
-                            setOwnAccount(accountChoice(accounts(), id))
-                          }
-                        />
-                        <Show when={unoffered()?.why}>
-                          {(why) => (
-                            <small id={ids.goneAccount} class="handover-why">
-                              {why()}
-                            </small>
-                          )}
-                        </Show>
-                        <Show when={!unoffered() && planLine()}>
-                          {(line) => (
-                            <small id={ids.planPick} class="handover-why">
-                              {line()}
-                            </small>
-                          )}
-                        </Show>
-                      </div>
-                    </Show>
+                  <RoleFieldRow>
                     <ModelPicker
+                      roleLayout
                       live={options}
                       model={named.model()}
                       effort={named.effort()}
@@ -1627,13 +1636,13 @@ export function StartForm(props: {
                       disabled={busy()}
                       planned={byPlan()}
                     />
-                    <HooksQuestion live={options} />
-                  </>
+                  </RoleFieldRow>
                 );
               }}
             </Show>
+            <HooksQuestion live={options} />
           </Show>
-          <div class="worktree-sandbox-row">
+          <RoleFieldRow class="role-profile-row worktree-sandbox-row">
             <WorktreeSandboxField
               value={mode()}
               capability={props.controls.worktreeSandbox()}
@@ -1642,39 +1651,6 @@ export function StartForm(props: {
               fixedCheckout={Boolean(past.selected())}
               change={setSandbox}
             />
-            <Show when={!past.selected()}>
-              {/* The worktrees arrive on their own; the field waits for them
-                alone. */}
-              <Loading fallback={null}>
-                <div class="single-agent-field">
-                  <label for={ids.folder}>{strings.terminal.checkout}</label>
-                  <Dropdown
-                    id={ids.folder}
-                    label={strings.terminal.checkout}
-                    describedBy={goneFolder() ? ids.goneFolder : undefined}
-                    name="folder"
-                    value={folder()?.id ?? ""}
-                    disabled={busy()}
-                    options={[
-                      { value: "", label: strings.terminal.mainCheckout },
-                      ...props.controls.worktrees().map((worktree) => ({
-                        value: worktree.id,
-                        label: worktree.path,
-                      })),
-                      ...goneOption(goneFolder()),
-                    ]}
-                    onChange={(id) =>
-                      setFolder(folderChoice(props.controls.worktrees(), id))
-                    }
-                  />
-                  <Show when={goneFolder()}>
-                    <small id={ids.goneFolder} class="handover-why">
-                      {strings.team.task.folderDeleted}
-                    </small>
-                  </Show>
-                </div>
-              </Loading>
-            </Show>
             <RoleProfileFields
               client={startClient()}
               language={shownLanguage(
@@ -1694,7 +1670,41 @@ export function StartForm(props: {
               changeLanguage={setLanguage}
               changePermission={setPermission}
             />
-          </div>
+          </RoleFieldRow>
+          <Show when={!past.selected()}>
+            {/* The worktrees arrive on their own; the field waits for them
+                alone. */}
+            <Loading fallback={null}>
+              <div class="single-agent-field role-checkout-field">
+                <label for={ids.folder}>{strings.terminal.checkout}</label>
+                <Dropdown
+                  id={ids.folder}
+                  label={strings.terminal.checkout}
+                  describedBy={goneFolder() ? ids.goneFolder : undefined}
+                  name="folder"
+                  value={folder()?.id ?? ""}
+                  disabled={busy()}
+                  options={[
+                    { value: "", label: strings.terminal.mainCheckout },
+                    ...props.controls.worktrees().map((worktree) => ({
+                      value: worktree.id,
+                      label: worktree.path,
+                    })),
+                    ...goneOption(goneFolder()),
+                  ]}
+                  onChange={(id) =>
+                    setFolder(folderChoice(props.controls.worktrees(), id))
+                  }
+                />
+                <Show when={goneFolder()}>
+                  <small id={ids.goneFolder} class="handover-why">
+                    {strings.team.task.folderDeleted}
+                  </small>
+                </Show>
+              </div>
+            </Loading>
+          </Show>
+
           <PermissionWarning
             id={ids.warning}
             client={startClient()}

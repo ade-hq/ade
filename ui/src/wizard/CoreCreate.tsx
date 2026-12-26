@@ -22,6 +22,7 @@ import {
   heldModelOptions,
 } from "../clients/ModelPicker";
 import { SettingsSwitch } from "../components/SettingsSwitch";
+import { RoleFieldRow } from "../core/RoleFieldRow";
 import { LocalServerField } from "../core/LocalServerField";
 import { createClientChoice, type ClientChoice } from "../clients/ClientChoice";
 import { ClientName } from "../clients/ClientMark";
@@ -195,6 +196,7 @@ function AgentRow(props: {
     fields: createUniqueId(),
     client: createUniqueId(),
     account: createUniqueId(),
+    accountHint: createUniqueId(),
     setup: createUniqueId(),
     add: createUniqueId(),
   };
@@ -288,13 +290,19 @@ function AgentRow(props: {
       <Show when={!local()}>
         <HooksQuestion live={options} />
       </Show>
-      <div id={ids.fields} class="wizard-agent-fields" hidden={!open()}>
+      <div
+        id={ids.fields}
+        class="wizard-agent-fields role-fields"
+        hidden={!open()}
+      >
         <Show
           when={local() || props.choice.local() || props.choice.localPending()}
         >
           <SettingsSwitch
             class={
-              local() || props.choice.local() ? undefined : "local-pending"
+              local() || props.choice.local()
+                ? "role-model-server"
+                : "role-model-server local-pending"
             }
             label={source}
             checked={local()}
@@ -346,53 +354,57 @@ function AgentRow(props: {
           </Show>
         </Show>
         <Show when={!local()}>
-          <div class="single-agent-field">
-            <label for={ids.client}>{text.client}</label>
-            <Dropdown
-              id={ids.client}
-              label={text.client}
-              value={props.pick.client}
-              options={props.choice.options(props.pick.client, true)}
-              onChange={(client) =>
-                props.onPick({ client, account: "", model: "", effort: "" })
-              }
-            />
-          </div>
-          <div class="single-agent-field">
-            <label for={ids.account}>{text.account}</label>
-            <Dropdown
-              id={ids.account}
-              label={text.account}
-              value={props.pick.account}
-              options={[
-                { value: "", label: text.launchOrder },
-                ...own().map((account) => ({
-                  value: account.id,
-                  label: account.label,
-                  hint: accountHint(account),
-                })),
-              ]}
-              onChange={(account) => props.onPick({ account })}
-            />
-            <Show when={own().length === 0}>
-              <p class="role-hint">
-                {text.problem.noAccount(
-                  strings.accounts.clients[props.pick.client],
-                )}
-              </p>
-              <button
-                id={ids.add}
-                type="button"
-                class="ov-button wizard-add"
-                onClick={() => {
-                  setSettingUp(props.pick.client);
-                  focusOn(ids.setup);
-                }}
-              >
-                {text.setup.add}
-              </button>
-            </Show>
-          </div>
+          <RoleFieldRow class="wizard-role-fields">
+            <div class="single-agent-field">
+              <label for={ids.client}>{text.client}</label>
+              <Dropdown
+                id={ids.client}
+                label={text.client}
+                value={props.pick.client}
+                options={props.choice.options(props.pick.client, true)}
+                onChange={(client) =>
+                  props.onPick({ client, account: "", model: "", effort: "" })
+                }
+              />
+            </div>
+            <div class="single-agent-field">
+              <label for={ids.account}>{text.account}</label>
+              <Dropdown
+                id={ids.account}
+                fullValueTitle
+                label={text.account}
+                describedBy={own().length === 0 ? ids.accountHint : undefined}
+                value={props.pick.account}
+                options={[
+                  { value: "", label: text.launchOrder },
+                  ...own().map((account) => ({
+                    value: account.id,
+                    label: account.label,
+                    hint: accountHint(account),
+                  })),
+                ]}
+                onChange={(account) => props.onPick({ account })}
+              />
+              <Show when={own().length === 0}>
+                <p id={ids.accountHint} class="role-hint">
+                  {text.problem.noAccount(
+                    strings.accounts.clients[props.pick.client],
+                  )}
+                </p>
+                <button
+                  id={ids.add}
+                  type="button"
+                  class="ov-button wizard-add"
+                  onClick={() => {
+                    setSettingUp(props.pick.client);
+                    focusOn(ids.setup);
+                  }}
+                >
+                  {text.setup.add}
+                </button>
+              </Show>
+            </div>
+          </RoleFieldRow>
           <Show when={setup()}>
             <ClientSetup
               id={ids.setup}
@@ -407,13 +419,16 @@ function AgentRow(props: {
           </Show>
           <Show when={props.pick.client} keyed>
             {(_client) => (
-              <ModelPicker
-                live={options}
-                model={props.pick.model}
-                effort={props.pick.effort}
-                onModel={(model) => props.onPick({ model, effort: "" })}
-                onEffort={(effort) => props.onPick({ effort })}
-              />
+              <RoleFieldRow class="wizard-role-fields">
+                <ModelPicker
+                  roleLayout
+                  live={options}
+                  model={props.pick.model}
+                  effort={props.pick.effort}
+                  onModel={(model) => props.onPick({ model, effort: "" })}
+                  onEffort={(effort) => props.onPick({ effort })}
+                />
+              </RoleFieldRow>
             )}
           </Show>
         </Show>

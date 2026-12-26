@@ -76,6 +76,7 @@ export function ModelPicker(props: {
   describedBy?: string;
   live?: ReturnType<typeof createModelOptions> & { hold?: Hold };
   anchored?: boolean;
+  roleLayout?: boolean;
   onCustom?: (custom: boolean) => void;
   /**
    * ADE-817: for a form where «Default» starts nothing. With no models to list, the identifier is
@@ -88,6 +89,10 @@ export function ModelPicker(props: {
   const effortId = createUniqueId();
   const planId = createUniqueId();
   const typedHintId = createUniqueId();
+  const catalogHintId = createUniqueId();
+  const refreshFailedId = createUniqueId();
+  const offlineId = createUniqueId();
+  const tryLaterId = createUniqueId();
   const [typing, setEditing] = createSignal(false);
   const editing = () => typing() && !props.planned;
   const chosen = () => (props.planned ? "" : props.model);
@@ -136,10 +141,16 @@ export function ModelPicker(props: {
     const notice = props.live?.refreshNotice();
     return notice ? text[notice] : "";
   };
+  const catalogHint = () => props.live && !props.planned && catalogLabel();
+  const refreshFailed = () => props.live?.unrefreshed();
+  const offline = () => source() && catalog()?.status === "offline";
+  const tryLater = () =>
+    options()?.refresh_throttled && props.live?.refreshNotice() === "tryLater";
   const footer = () => (
     <div class="model-catalog-footer">
       <div class="model-catalog-status">
         <span
+          id={catalogHintId}
           role="status"
           class={
             source() === "documented" ? "model-catalog-documented" : undefined
@@ -173,29 +184,25 @@ export function ModelPicker(props: {
         {/* Beside the button, which is tall enough for its two lines, so a
             low window loses no row of the list to it. */}
         <span
+          id={refreshFailedId}
           role="status"
           class="model-catalog-unrefreshed"
-          data-said={props.live?.unrefreshed() ? "" : undefined}
+          data-said={refreshFailed() ? "" : undefined}
         >
-          {props.live?.unrefreshed() ? text.refreshFailed : ""}
+          {refreshFailed() ? text.refreshFailed : ""}
         </span>
       </div>
       <div role="status">
-        <Show when={source() && catalog()?.status === "offline"}>
-          <div>{text.offline}</div>
+        <Show when={offline()}>
+          <div id={offlineId}>{text.offline}</div>
         </Show>
-        <Show
-          when={
-            options()?.refresh_throttled &&
-            props.live?.refreshNotice() === "tryLater"
-          }
-        >
-          <div>{text.tryLater}</div>
+        <Show when={tryLater()}>
+          <div id={tryLaterId}>{text.tryLater}</div>
         </Show>
         {/* The sentence beside the button says it where it stands, so it is
             said once. */}
         <span class="visually-hidden">
-          {props.live?.unrefreshed() ? "" : refreshNotice()}
+          {refreshFailed() ? "" : refreshNotice()}
         </span>
       </div>
     </div>
@@ -311,10 +318,22 @@ export function ModelPicker(props: {
           }
           id={modelId}
           label={text.model}
+          fullValueTitle={props.roleLayout}
           // A list cut after a whole row would not be seen to go on.
           cutRow
           describedBy={
-            [props.describedBy, props.plan?.line ? planId : undefined]
+            [
+              props.describedBy,
+              props.plan?.line ? planId : undefined,
+              ...(props.roleLayout && catalogHint()
+                ? [
+                    catalogHintId,
+                    refreshFailed() ? refreshFailedId : undefined,
+                    offline() ? offlineId : undefined,
+                    tryLater() ? tryLaterId : undefined,
+                  ]
+                : []),
+            ]
               .filter(Boolean)
               .join(" ") || undefined
           }
