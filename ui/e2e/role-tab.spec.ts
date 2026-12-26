@@ -3912,7 +3912,7 @@ test.describe("account move", () => {
         await expect(page.getByRole("alert")).toBeVisible();
         await expect(form).toBeVisible();
         await expect(
-          form.getByRole("combobox", { name: "Клиент" }),
+          form.getByRole("combobox", { name: "Программа агента" }),
         ).toBeFocused();
         expect(
           await page.evaluate(
@@ -5736,7 +5736,7 @@ for (const width of [390, 1024, 1200, 1440, 1974]) {
     await expect(popover).toBeVisible();
     expect(await body.boundingBox()).toEqual(before);
 
-    for (const name of ["Клиент", "Аккаунт", "Модель", "Усилие"]) {
+    for (const name of ["Программа агента", "Аккаунт", "Модель", "Усилие"]) {
       const field = popover.getByRole("combobox", { name, exact: true });
       const list = popover.getByRole("listbox", { name, exact: true });
       await field.click();

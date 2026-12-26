@@ -238,9 +238,8 @@ export function CoreRoleForm(props: {
     () => !resume(),
     true,
   );
-  const [useLocal, setUseLocal] = createSignal(false);
-  const [destination, setDestination] =
-    createSignal<Args<"agent.start">["local"]>();
+  const [useLocal, setUseLocal] = draft.local;
+  const [destination, setDestination] = draft.destination;
   const local = () => useLocal() && !resume();
   /** The client field stands on «По плану». */
   const onPlan = () => planGivesClient() && !selectedAccount();

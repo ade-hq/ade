@@ -1723,7 +1723,10 @@ test(
       .getByRole("button", { name: "Start the agent", exact: true })
       .click();
     const form = page.locator(".single-agent-start");
-    const client = form.getByRole("combobox", { name: "Client", exact: true });
+    const client = form.getByRole("combobox", {
+      name: "Agent program",
+      exact: true,
+    });
     await expect(client).toHaveText("By the plan");
     await client.click();
     await page
@@ -1781,7 +1784,9 @@ for (const width of [390, 1024, 1200, 1440]) {
       const form = panel.locator(".single-agent-start");
       await expect(form).toBeVisible();
       await expect(
-        form.getByRole("combobox", { name: ru ? "Клиент" : "Client" }),
+        form.getByRole("combobox", {
+          name: ru ? "Программа агента" : "Agent program",
+        }),
       ).toBeVisible();
       await expect(
         form.getByRole("combobox", { name: ru ? "Аккаунт" : "Account" }),

@@ -722,7 +722,7 @@ for (const [language, width] of [
         });
         await expect(form).toHaveCount(0);
         await toggle.click();
-        await expect(language).toHaveText("Как у клиента");
+        await expect(language).toHaveText("Как у агента");
       });
 
       test("the start form says that the chosen session is gone", async ({

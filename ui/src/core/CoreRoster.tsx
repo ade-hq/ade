@@ -34,7 +34,7 @@ import {
 import { ChevronRight } from "../team/icons";
 import { clientNames, terminalClient } from "../terminal/agents";
 import { CoreRoleForm, type RoleLaunchDefaults } from "./CoreRoleForm";
-import type { RoleDraft } from "./start-draft";
+import { createRoleDraft, type RoleDraft } from "./start-draft";
 import type { RoleAdoption } from "./RoleAdoption";
 import {
   RoleControlLine,
@@ -620,7 +620,7 @@ export function CoreRoster(props: {
   adoption: RoleAdoption;
   /** Brings the role's terminal into view. */
   onOpen: (terminalId: string) => void;
-  adding: boolean;
+  adding: "role" | "pm" | false;
   terminalDefaults?: RoleLaunchDefaults;
   /** What stands in «Добавить роль», kept by the page. */
   draft: RoleDraft;
@@ -647,17 +647,20 @@ export function CoreRoster(props: {
   const rowRefused = () =>
     waiting().some((role) => props.controls.startRefusal(role.key));
   const seed = () => props.terminalDefaults ?? defaults();
+  const adoptionDraft = createMemo(() =>
+    seed() ? createRoleDraft() : undefined,
+  );
   let addButton: HTMLButtonElement | undefined;
   let opener: HTMLButtonElement | undefined;
-  const add = (from: HTMLButtonElement, seed?: RoleLaunchDefaults) => {
+  const add = (from: HTMLButtonElement, launch?: RoleLaunchDefaults) => {
     opener = from;
-    setDefaults(seed);
+    if (launch) setDefaults(launch);
     props.controls.action.clear();
-    props.onAdd(true, Boolean(seed));
+    props.onAdd(true, Boolean(seed()));
   };
   const close = () => {
+    if (props.adding === "role") setDefaults(undefined);
     props.onAdd(false);
-    setDefaults(undefined);
     props.controls.action.clear();
     const button = opener;
     opener = undefined;
@@ -672,7 +675,7 @@ export function CoreRoster(props: {
         <span class="count">
           {strings.number(count() + standalone().length)}
         </span>
-        <Show when={props.controls.roleAvailable() && !props.adding}>
+        <Show when={props.controls.roleAvailable() && props.adding !== "role"}>
           <button
             ref={(element) => (addButton = element)}
             type="button"
@@ -690,19 +693,23 @@ export function CoreRoster(props: {
           onAdd={props.onAddPm}
         />
       </Show>
-      <Show when={props.adding}>
-        <CoreRoleForm
-          controls={props.controls}
-          defaults={seed()}
-          draft={seed() ? undefined : props.draft}
-          roles={
-            props.roster.read().state === "done"
-              ? props.roster.roles()
-              : undefined
-          }
-          hideOperation={rowRefused()}
-          onClose={close}
-        />
+      <Show when={props.adding} keyed>
+        {(kind) => (
+          <CoreRoleForm
+            controls={props.controls}
+            defaults={kind === "role" ? seed() : undefined}
+            draft={
+              kind === "role" ? (adoptionDraft() ?? props.draft) : props.draft
+            }
+            roles={
+              props.roster.read().state === "done"
+                ? props.roster.roles()
+                : undefined
+            }
+            hideOperation={rowRefused()}
+            onClose={close}
+          />
+        )}
       </Show>
       <Show when={failed() && !(props.adding && props.controls.roleControl())}>
         <p class="muted" role="status">
@@ -889,7 +896,7 @@ export function CoreRoster(props: {
                             type="button"
                             class="ov-button"
                             disabled={
-                              props.adding ||
+                              Boolean(props.adding) ||
                               props.controls.busy() ||
                               props.adoption.checking()
                             }

@@ -281,38 +281,44 @@ export const ru: typeof en = {
 
   /** The desktop window's real source: the core's connection, actions and errors. */
   answerLanguage: {
+    fromProgram: (program: string) =>
+      `adehq язык не задаёт, решают настройки самого ${program}.`,
+    fromAgent: "adehq язык не задаёт, решают настройки программы агента.",
     label: "Язык ответов",
-    asClient: "Как у клиента",
+    asClient: "Как у агента",
     names: { ru: "Русский", en: "Английский" },
     nextStart: "Применится при следующем запуске",
-    notApplied:
-      "При этом запуске язык ответов не задан. Агент отвечает так, как настроен его клиент.",
+    notApplied: (program: string) =>
+      `При этом запуске язык ответов не задан. Агент отвечает на языке из настроек ${program}.`,
     willBe: (language: string) => `Язык ответов: ${language}`,
   },
   rolePermission: {
+    fullNoteGeneric:
+      "Программа агента будет выполнять команды и менять файлы без вопросов. Без песочницы рабочей копии программе доступны все файлы, к которым у вас есть доступ на этом компьютере.",
     label: "Доступ к компьютеру",
-    asClient: "Как у клиента",
+    asClient: "Как у агента",
     full: "Полный доступ",
     nextStart: "Применится при следующем запуске",
-    clientDoesNotAsk:
-      "Клиент не будет спрашивать разрешений: так заданы его собственные настройки.",
-    clientReviews:
-      "Клиент сам решает, когда спросить вас: действия проверяет его модель.",
-    clientUnknown: "adehq не видит, будет ли клиент спрашивать разрешение.",
-    fullNote:
-      "Клиент будет выполнять команды и менять файлы без вопросов. Без песочницы рабочей копии ему доступны все файлы, доступные вам на этом компьютере.",
+    clientDoesNotAsk: (program: string) =>
+      `${program} не будет спрашивать разрешений: так заданы его настройки.`,
+    clientReviews: (program: string) =>
+      `${program} решает, когда спрашивать разрешение. Действия проверяет его модель.`,
+    clientUnknown: (program: string) =>
+      `adehq пока не знает, будет ли ${program} спрашивать разрешение.`,
+    fullNote: (program: string) =>
+      `${program} будет выполнять команды и менять файлы без вопросов. Без песочницы рабочей копии программе доступны все файлы, к которым у вас есть доступ на этом компьютере.`,
     codexNote:
       "Полный доступ в Codex отключает и его собственную песочницу: команды выполняются без ограничений и без запросов.",
     qwenTrust:
       "Qwen Code будет спрашивать разрешение, пока не доверяет этой папке.",
     blocked:
-      "Настройки Claude Code на этом компьютере запрещают режим без запросов. Измените их или выберите «Как у клиента».",
+      "Настройки Claude Code на этом компьютере запрещают режим без запросов. Измените их или выберите «Как у агента».",
     launcher:
-      "Полный доступ не работает с такой установкой Codex: рядом с файлом codex.cmd нет пакета npm. Установите Codex через npm или выберите «Как у клиента».",
+      "Полный доступ не работает с такой установкой Codex: рядом с файлом codex.cmd нет пакета npm. Установите Codex через npm или выберите «Как у агента».",
     resumeUnread:
       "adehq не удалось узнать права из настроек Codex, поэтому сессия не продолжена: в ней могли остаться прежние права. Попробуйте ещё раз или начните новую сессию.",
     willBe: (permission: string) => `Права: ${permission}`,
-    chipAsClient: "Права как у клиента",
+    chipAsClient: "Права как у агента",
     newRoles: {
       apply: "Применить к существующим ролям",
       count: (roles: number, permission: string) =>
@@ -477,14 +483,14 @@ export const ru: typeof en = {
         critical: "Критические задачи",
         design: "Дизайн",
       },
-      client: "Клиент",
-      chooseClient: "Клиент…",
+      client: "Программа агента",
+      chooseClient: "Программа агента…",
       chooseModel: "Выберите модель",
       noModels: "В каталоге нет моделей",
-      defaultSuggestions: (account: string) =>
-        `Варианты из аккаунта клиента по умолчанию (${account}).`,
-      lastKnownSuggestions: (account: string) =>
-        `Последние известные варианты из аккаунта клиента по умолчанию (${account}).`,
+      defaultSuggestions: (account: string, program: string) =>
+        `Варианты из аккаунта ${program} по умолчанию (${account}).`,
+      lastKnownSuggestions: (account: string, program: string) =>
+        `Последние известные варианты из аккаунта ${program} по умолчанию (${account}).`,
       suggestionsUnavailable: "Нет вариантов из аккаунта по умолчанию.",
       enterModelId: "Ввести ID модели…",
       useModelId: "Использовать ID",
@@ -1190,13 +1196,25 @@ export const ru: typeof en = {
   },
 
   handover: {
+    program: {
+      otherClient: (source: string, target: string) =>
+        `Сессию ${source} нельзя продолжить в ${target}. Новый агент получит контекст файлом.`,
+      clientMismatch: (program: string) =>
+        `Этот аккаунт относится к ${program}.`,
+      cannotConfirmIdle: (program: string) =>
+        `${program} не сообщает, что агент на паузе`,
+      unsupported: (program: string) =>
+        `adehq пока не умеет читать данные ${program}`,
+      notInstalled: (program: string) => `программа ${program} не установлена`,
+      noAccount: (program: string) => `у ${program} нет аккаунта`,
+    },
     menu: "Заменить агента…",
     title: "Заменить агента",
     busy: "Идёт передача агента. Дождитесь её конца или остановите агента.",
     disconnected: `Нет связи с ${appName}: дождитесь, пока она вернётся.`,
     asking: "Ответьте на вопрос ниже.",
     inputHeld: "Идёт передача: ввод временно закрыт",
-    client: "Клиент",
+    client: "Программа агента",
     now: "сейчас",
     clientReasons: {
       notInstalled: "не установлен",
@@ -1324,9 +1342,9 @@ export const ru: typeof en = {
       missing: "Файл сессии недоступен.",
       lease_held: `Продолжить этот разговор пока нельзя: он открыт в терминале, или ${appName} ещё не убедился, что прежний процесс агента завершён.`,
       other_client:
-        "Сессию другого клиента продолжить нельзя: новый агент получит контекст файлом.",
+        "Сессию другой программы нельзя продолжить. Новый агент получит контекст файлом.",
       not_found: "Аккаунт не найден.",
-      client_mismatch: "Это аккаунт другого клиента.",
+      client_mismatch: "Этот аккаунт относится к другой программе агента.",
       same_account: "Это тот же аккаунт.",
       plain_home:
         "Текущий или выбранный аккаунт хранит сессии в своей папке: перенести сессию нельзя.",
@@ -1354,7 +1372,8 @@ export const ru: typeof en = {
       not_requested: "вы её не просили",
       not_running: "агент не запущен",
       unverified: "сессия не подтверждена",
-      client_cannot_confirm_idle: "этот клиент не сообщает, что агент на паузе",
+      client_cannot_confirm_idle:
+        "программа агента не сообщает, что агент на паузе",
       not_idle: "агент сейчас работает",
       draft_possible: "в терминале может быть недописанный ответ",
       not_submitted: "запрос не дошёл до агента",
@@ -1371,7 +1390,7 @@ export const ru: typeof en = {
     unavailable: {
       session_pending: "сессия ещё не подтверждена",
       session_unverified: "сессия не подтверждена",
-      unsupported_client: "этот клиент пока не читается",
+      unsupported_client: "adehq пока не умеет читать данные программы агента",
       file_missing: "файла сессии нет",
       file_unreadable: "файл сессии не читается",
       no_mailbox: "почты ролей пока нет",
@@ -1558,8 +1577,8 @@ export const ru: typeof en = {
         not_idle: "агент не освободился вовремя",
         internal: `внутренняя ошибка ${appName}`,
         conflict: "состояние роли изменилось",
-        client_not_installed: "клиент не установлен",
-        no_account: "у клиента нет аккаунта",
+        client_not_installed: "программа агента не установлена",
+        no_account: "у программы агента нет аккаунта",
         account_unusable: "аккаунт нельзя использовать",
         spawn_failed: "новый агент не запустился",
         core_unreachable: `${appName} не ответил`,
@@ -1667,7 +1686,7 @@ export const ru: typeof en = {
       start: "Запустить",
       changeAccount: "Сменить аккаунт",
       /** ADE-620: beside the one above, opens the setting of the client. */
-      changeClient: "Сменить клиента",
+      changeClient: "Сменить программу",
       limitLine: (account: string | null, reset: string | null) =>
         `Лимит аккаунта${account ? ` «${account}»` : ""} исчерпан${reset ? `, сброс ${at(reset)}` : ""}.`,
       /** The role's state while its limit has reset and it stands (ADE-529). */
@@ -1753,7 +1772,9 @@ export const ru: typeof en = {
         "Сессия ещё не записана: Claude Code сохраняет её после первого сообщения.",
       leaseHeld: `Сессия занята. ${appName} ещё не убедился, что прежний процесс агента завершён.`,
       removeConfirm:
-        "Удалить роль и закрыть её вкладку? История сессий сохранится у клиента.",
+        "Удалить роль и закрыть её вкладку? История сессий сохранится у агента.",
+      removeConfirmFor: (program: string) =>
+        `Удалить роль и закрыть её вкладку? История сессий сохранится в ${program}.`,
       lastPm: "Команда останется без ПМ.",
       confirmRunning: "Прервать работу агента?",
       restartedMeanwhile:
@@ -1941,7 +1962,7 @@ export const ru: typeof en = {
       unavailable:
         "Это ядро adehq не запускает агентов. Обновите adehq на компьютере.",
       lead: "Один агент работает в папке проекта, без команды.",
-      client: "Клиент",
+      client: "Программа агента",
       account: "Аккаунт",
       model: "Модель",
       modelDefault: "Модель по умолчанию",
@@ -1997,9 +2018,9 @@ export const ru: typeof en = {
       /** ADE-620: nobody picked the client, so the project's plan gives it. */
       clientByPlan: "По плану",
       clientFromPlan:
-        "Клиента выбирает план проекта: при лимите агент может перейти и на аккаунт другого клиента.",
-      clientStays: (client: string) =>
-        `Агент останется на ${client}: при лимите он перейдёт на другой аккаунт этого клиента или дождётся сброса. Чтобы он мог сменить клиента, выберите «По плану».`,
+        "Программу агента выбирает план проекта. При лимите агент может перейти на аккаунт другой программы.",
+      clientStays: (program: string) =>
+        `Агент останется на ${program}. При лимите он перейдёт на другой аккаунт этой программы или дождётся сброса. Чтобы разрешить смену программы, выберите «По плану».`,
       clientWaits: (client: string) =>
         `Агент останется на ${client}. При лимите он дождётся сброса: автопереключение аккаунтов в плане выключено.`,
       launchOrder: "По порядку запуска",
@@ -3749,7 +3770,7 @@ export const ru: typeof en = {
         }),
       columns: {
         agent: "Агент",
-        model: "Клиент и модель",
+        model: "Программа и модель",
         account: "Аккаунт",
         state: "Состояние",
         task: "Задача",
@@ -4068,7 +4089,7 @@ export const ru: typeof en = {
       } satisfies Record<RoleArea, string>,
       name: "Название роли",
       nameHint: "До 40 знаков, например «Поддержка».",
-      model: "Клиент и модель",
+      model: "Программа и модель",
       modelHint:
         "Сначала стоит Claude Opus: его adehq берёт для постоянных ролей, если вы не выберете другую модель.",
       account: "Аккаунт",
@@ -4081,8 +4102,8 @@ export const ru: typeof en = {
         `осталось ${percentOf(Math.max(0, 100 - week))} недели`,
       spent: (reset: string | null) =>
         reset ? `лимит исчерпан, сброс ${atReady(reset)}` : "лимит исчерпан",
-      noAccounts: (client: string) =>
-        `У клиента ${client} нет аккаунтов. Выберите другую модель.`,
+      noAccounts: (program: string) =>
+        `У ${program} нет аккаунтов. Выберите другую модель.`,
       reason: "Почему роль постоянная",
       reasons: {
         account: "У области свой аккаунт: рекламный кабинет, магазин, сервис",
@@ -5445,7 +5466,7 @@ export const ru: typeof en = {
       previous: "Предыдущие аккаунты",
       next: "Следующие аккаунты",
       order: "Порядок аккаунтов",
-      client: "По клиентам",
+      client: "По программам",
       api: "Сортировать: API-аккаунты первыми",
       emptyCell: "Нет записей",
       more: "Показать ещё проекты",
@@ -5899,7 +5920,7 @@ export const ru: typeof en = {
         "Рейтинга пока нет: adehq ещё не ведёт задачи и не знает, какие из них закрыла модель.",
       columns: {
         model: "Модель",
-        client: "Клиент",
+        client: "Программа агента",
         hours: "Часы с расходом",
         roles: "Роли",
         projects: "Проекты",
@@ -7594,7 +7615,7 @@ export const ru: typeof en = {
         why: "Почему спрашивает",
         requester: "Кто просит",
         set: "Набор операций",
-        client: "Клиент",
+        client: "Программа агента",
         account: "Аккаунт",
         kind: "Оплата",
         overage: "Сверх плана",

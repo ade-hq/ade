@@ -207,30 +207,47 @@ export function ProjectPage(props: {
     },
   );
   const roleDraft = keptForms.role;
-  const [adding, setAdding] = createSignal(untrack(roleDraft.opened[0]));
+  const pmDraft = keptForms.pm;
+  const [adding, setAdding] = createSignal<"role" | "pm" | false>(
+    untrack(() =>
+      pmDraft.opened[0]() ? "pm" : roleDraft.opened[0]() ? "role" : false,
+    ),
+  );
   const addRole = (open: boolean, seeded = false) => {
-    if (!open) {
+    if (open) {
+      pmDraft.opened[1](false);
+      if (!seeded) roleDraft.opened[1](true);
+      setAdding("role");
+    } else if (adding() === "pm") {
+      pmDraft.clear();
+      setAdding(false);
+    } else {
       setTerminalDefaults(undefined);
       roleDraft.clear();
-    } else if (!seeded) roleDraft.opened[1](true);
-    setAdding(open);
+      setAdding(false);
+    }
   };
   const [terminalDefaults, setTerminalDefaults] =
     createSignal<RoleLaunchDefaults>();
   // The answer to a start was lost, or the page was loaded again before it came.
   if (terminals && roster)
-    closeWhenStarted(roleDraft.key[0], {
-      waits: terminals.action.running,
-      roles: roster.roles,
-      terminals: terminals.terminals,
-      close(key) {
-        const sent = terminals.attemptedLaunch();
-        // What was said about the answer is settled with the form.
-        if (sent?.op === "agent.start" && sent.args.role.key === key)
-          terminals.action.clear();
-        addRole(false);
-      },
-    });
+    for (const [kind, draft] of [
+      ["role", roleDraft],
+      ["pm", pmDraft],
+    ] as const)
+      closeWhenStarted(draft.key[0], {
+        waits: terminals.action.running,
+        roles: roster.roles,
+        terminals: terminals.terminals,
+        close(key) {
+          const sent = terminals.attemptedLaunch();
+          // What was said about the answer is settled with the form.
+          if (sent?.op === "agent.start" && sent.args.role.key === key)
+            terminals.action.clear();
+          if (adding() === kind) addRole(false);
+          else draft.clear();
+        },
+      });
   const [openingFromTerminals, setOpeningFromTerminals] = createSignal<{
     defaults?: RoleLaunchDefaults;
   }>();
@@ -239,11 +256,13 @@ export function ProjectPage(props: {
     if (!terminals || single() || !roster?.missingPm() || terminals.busy())
       return;
     terminals.action.clear();
-    setTerminalDefaults(undefined);
-    roleDraft.area[1]("other");
-    roleDraft.name[1](strings.control.sets.pm);
-    roleDraft.kind[1]("pm");
-    addRole(true);
+    roleDraft.opened[1](false);
+    if (pmDraft.kind[0]() === undefined) {
+      pmDraft.name[1](strings.control.sets.pm);
+      pmDraft.kind[1]("pm");
+    }
+    pmDraft.opened[1](true);
+    setAdding("pm");
     props.navigation.selectTab(projectId, "agents", "roles");
     onSettled(() =>
       article?.querySelector<HTMLElement>(".core-role-form h4")?.focus(),
@@ -692,7 +711,7 @@ export function ProjectPage(props: {
                 onOpen={openTerminal}
                 adding={adding()}
                 terminalDefaults={terminalDefaults()}
-                draft={roleDraft}
+                draft={adding() === "pm" ? pmDraft : roleDraft}
                 onAdd={addRole}
                 onAddPm={addPm}
                 taskOf={(roleId) => roleTask(team.settled(), roleId)}
@@ -782,7 +801,7 @@ export function ProjectPage(props: {
                           type="button"
                           class="terminal-adopt ov-button"
                           disabled={
-                            adding() ||
+                            Boolean(adding()) ||
                             terminalControls().busy() ||
                             roleAdoption.checking()
                           }

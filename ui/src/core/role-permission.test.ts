@@ -30,26 +30,26 @@ const texts = {
     next: "Применится при следующем запуске",
     qwen: "Qwen Code будет спрашивать разрешение, пока не доверяет этой папке.",
     blocked:
-      "Настройки Claude Code на этом компьютере запрещают режим без запросов. Измените их или выберите «Как у клиента».",
+      "Настройки Claude Code на этом компьютере запрещают режим без запросов. Измените их или выберите «Как у агента».",
     launcher:
-      "Полный доступ не работает с такой установкой Codex: рядом с файлом codex.cmd нет пакета npm. Установите Codex через npm или выберите «Как у клиента».",
+      "Полный доступ не работает с такой установкой Codex: рядом с файлом codex.cmd нет пакета npm. Установите Codex через npm или выберите «Как у агента».",
     resumeUnread:
       "adehq не удалось узнать права из настроек Codex, поэтому сессия не продолжена: в ней могли остаться прежние права. Попробуйте ещё раз или начните новую сессию.",
     full: "Права: Полный доступ",
-    client: "Права: Как у клиента",
+    client: "Права: Как у агента",
     language: "Язык ответов: Русский",
   },
   en: {
     next: "Applies on next start",
     qwen: "Qwen Code will ask for permission until it trusts this folder.",
     blocked:
-      "Claude Code settings on this computer forbid the no-prompt mode. Change them, or choose As the client.",
+      "Claude Code settings on this computer forbid the no-prompt mode. Change them or choose “As the agent has it”.",
     launcher:
-      "Full access does not work with this Codex installation: its codex.cmd file has no npm package beside it. Install Codex with npm, or choose As the client.",
+      "Full access does not work with this Codex installation: its codex.cmd file has no npm package beside it. Install Codex with npm or choose “As the agent has it”.",
     resumeUnread:
       "adehq could not read the permissions in Codex's settings, so the session was not resumed: it may still have the earlier ones. Try again or start a new session.",
     full: "Permissions: Full access",
-    client: "Permissions: As the client",
+    client: "Permissions: As the agent has it",
     language: "Answer language: Russian",
   },
 };
@@ -166,8 +166,8 @@ test("the header marks what the running agent was launched with", async () => {
 });
 
 test.each([
-  ["ru", "Полный доступ", "Права как у клиента"],
-  ["en", "Full access", "Permissions as the client"],
+  ["ru", "Полный доступ", "Права как у агента"],
+  ["en", "Full access", "Permissions as the agent has them"],
 ] as const)(
   "the chip in %s names a role that differs from the setting",
   async (lang, fullAccess, asClient) => {
@@ -242,7 +242,7 @@ describe.each(["ru", "en"] as const)("the lines in %s", (lang) => {
     ).toBeUndefined();
     expect(note("exited", "qwen_code", launched, "full")).toBeUndefined();
     expect(note("running", "qwen_code", undefined, "full")).toBeUndefined();
-    // Beside "As the client" the sentence would be about another launch.
+    // Beside "As the agent has it" the sentence would be about another launch.
     expect(note("running", "qwen_code", launched, "default")).toBeUndefined();
     for (const client of ["claude_code", "codex", "antigravity"] as const) {
       expect(fullAccessLines(client, true)).not.toContain(words.qwen);

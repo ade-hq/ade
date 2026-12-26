@@ -2063,7 +2063,7 @@ for (const kind of ["new role", "project agent"] as const) {
       await expect(form.line("Codex", "GPT-5.6")).toBeVisible();
       await expect(form.dialogue).toHaveCount(0);
       await form.chooseFullAccess();
-      await expect(form.warning).toContainText(fullNote);
+      await expect(form.warning).toContainText(fullNote("Codex"));
       await expect(form.warning).toContainText(codexNote);
       await form.start.click();
       await expect.poll(form.view.changed).toHaveLength(1);
@@ -2077,7 +2077,7 @@ for (const kind of ["new role", "project agent"] as const) {
 
       // An account picked by name brings the field's client back.
       await form.pick(form.account, claude.label);
-      await expect(form.warning).toContainText(fullNote);
+      await expect(form.warning).toContainText(fullNote("Claude Code"));
       await expect(form.warning).not.toContainText(codexNote);
       await form.dialogue.click();
       await expect(form.dialogue).toBeChecked();
@@ -2140,7 +2140,7 @@ for (const kind of ["new role", "project agent"] as const) {
     await expect(form.account).toContainText(view.words.byPlan(claude.label));
     await expect(after).toBeVisible();
     await expect(before).toHaveCount(0);
-    await expect(warning).toContainText(fullNote);
+    await expect(warning).toContainText(fullNote("Claude Code"));
     await expect(warning).not.toContainText(codexNote);
 
     await start.click();
@@ -2228,7 +2228,7 @@ test(
     await expect.soft(form.line("Codex", "GPT-5.6")).toBeVisible();
     await expect.soft(form.model).toBeDisabled();
     await form.chooseFullAccess();
-    await expect(form.warning).toContainText(fullNote);
+    await expect(form.warning).toContainText(fullNote("Codex"));
     await expect.soft(form.warning).toContainText(codexNote);
     await form.start.click();
     await expect.poll(view.changed).toHaveLength(1);

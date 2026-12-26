@@ -102,10 +102,11 @@ function createRuleSuggestions(
           row.kind === catalog.account_kind,
       );
     if (!account) return;
+    const program = strings.accounts.clients[account.client];
     const label =
       catalog.status === "ready"
-        ? text.defaultSuggestions(account.label)
-        : text.lastKnownSuggestions(account.label);
+        ? text.defaultSuggestions(account.label, program)
+        : text.lastKnownSuggestions(account.label, program);
     return { options, label };
   });
   let openMenus = 0;

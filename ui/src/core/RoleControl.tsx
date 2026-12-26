@@ -93,6 +93,7 @@ export function WorktreeSandboxField(props: {
 
 /** The language the role answers in. */
 export function AnswerLanguageField(props: {
+  client?: Common_AccountClient;
   value: RoleLanguage;
   busy?: boolean;
   /** Open the list at the field, as the other fields of a role's panel do. */
@@ -103,6 +104,13 @@ export function AnswerLanguageField(props: {
 }) {
   const words = strings.answerLanguage;
   const id = createUniqueId();
+  const hint = () =>
+    props.note ??
+    (props.value === null
+      ? props.client
+        ? words.fromProgram(strings.accounts.clients[props.client])
+        : words.fromAgent
+      : undefined);
   return (
     <div class="single-agent-field answer-language-field">
       <label for={id}>{words.label}</label>
@@ -112,7 +120,7 @@ export function AnswerLanguageField(props: {
         anchored={props.anchored}
         value={props.value ?? "client"}
         busy={props.busy}
-        describedBy={props.note ? `${id}-note` : undefined}
+        describedBy={hint() ? `${id}-note` : undefined}
         options={[
           { value: "client", label: languageName(null) },
           ...(["ru", "en"] as const).map((value) => ({
@@ -122,10 +130,12 @@ export function AnswerLanguageField(props: {
         ]}
         onChange={(value) => props.change(value === "client" ? null : value)}
       />
-      <Show when={props.note}>
-        <span id={`${id}-note`} class="worktree-sandbox-hint">
-          {props.note}
-        </span>
+      <Show when={hint()}>
+        {(line) => (
+          <span id={`${id}-note`} class="worktree-sandbox-hint">
+            {line()}
+          </span>
+        )}
       </Show>
     </div>
   );
@@ -195,7 +205,11 @@ const accessWarnings = (
 ) => {
   if (value === "full") return fullAccessLines(client, folderTrustOff);
   return clientPrompts === "does_not_ask"
-    ? [strings.rolePermission.clientDoesNotAsk]
+    ? [
+        strings.rolePermission.clientDoesNotAsk(
+          strings.accounts.clients[client],
+        ),
+      ]
     : [];
 };
 
@@ -259,7 +273,7 @@ export function PermissionField(props: {
   /** What the client makes of it, where that is no warning. */
   const clientLine = () =>
     props.value === "default" && !warned()
-      ? clientPromptsLine(props.clientPrompts)
+      ? clientPromptsLine(props.clientPrompts, props.client)
       : undefined;
   const hints = () => [
     ...new Set([props.note, clientLine()].filter((line) => line !== undefined)),
@@ -322,6 +336,7 @@ export function RoleProfileFields(props: {
   return (
     <>
       <AnswerLanguageField
+        client={props.client}
         value={props.language}
         busy={props.busy}
         anchored={props.anchored}
