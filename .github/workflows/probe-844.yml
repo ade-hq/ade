@@ -1,0 +1,122 @@
+name: ADE-844 branch picker probe
+
+on:
+  push:
+    branches: ["DXVSI/probe-ade-844-branches"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  native:
+    name: Branch cases on ${{ matrix.os }}
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: &checkout actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: &node actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Red on Linux with each required behaviour removed
+        id: red
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        run: bash .github/probe-844-red.sh
+      - name: Green on the unmodified source
+        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib ipc::control::tests::project_branches:: -- --test-threads=1
+      - name: Require red evidence
+        if: always() && runner.os == 'Linux'
+        env:
+          RED_OUTCOME: ${{ steps.red.outcome }}
+        run: test "$RED_OUTCOME" = success
+
+  browser:
+    name: Branch picker in ${{ matrix.engine }}
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [webkit, chromium]
+    env:
+      PLAYWRIGHT_PROJECT: ${{ matrix.engine }}
+      NO_COLOR: "1"
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: *checkout
+        with:
+          persist-credentials: false
+      - uses: *node
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: node scripts/check-browser-cases.mjs
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Red without the relevant picker behavior
+        id: red
+        continue-on-error: true
+        shell: bash
+        run: |
+          if [[ $PLAYWRIGHT_PROJECT = chromium ]]; then
+            case_name="a core without project_branches keeps the target input"
+            node .github/probe-844-mutate.mjs old-core
+          else
+            case_name="branch picker keeps the target through a refused fetch and saves the chosen remote"
+            node .github/probe-844-mutate.mjs failed-fetch-ui
+          fi
+          bun run build
+          if bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=1 --retries=0 --reporter=list ui/e2e/project-branches.spec.ts -g "$case_name" 2>&1 | tee "$RUNNER_TEMP/red.log"; then
+            echo "The mutated case passed"
+            exit 1
+          fi
+          grep -E "✘.*$case_name" "$RUNNER_TEMP/red.log"
+      - name: Green and capture frames in Russian
+        if: always()
+        shell: bash
+        run: |
+          git restore -- ui/src/core/BranchPicker.tsx
+          bun run build
+          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=1 --retries=0 --reporter=list ui/e2e/project-branches.spec.ts
+      - name: Upload Russian review frames
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-844-${{ matrix.engine }}-frames
+          path: artifacts/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Require red evidence
+        if: always()
+        env:
+          RED_OUTCOME: ${{ steps.red.outcome }}
+        run: test "$RED_OUTCOME" = success
