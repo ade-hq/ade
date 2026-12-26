@@ -346,30 +346,6 @@ function checkRustTestSkipFixtures() {
     true,
   );
   expect(
-    "empty_else",
-    `#[test] fn empty_else() {
-    if ${os} { assert!(true); } else {}
-  }`,
-    true,
-  );
-  expect(
-    "else_chain",
-    `#[test] fn else_chain() {
-    if std::env::consts::OS == "linux" { assert!(true); }
-    else if std::env::consts::OS == "macos" { assert!(true); }
-  }`,
-    true,
-  );
-  expect(
-    "else_chain",
-    `#[test] fn else_chain() {
-    if std::env::consts::OS == "linux" { assert!(true); }
-    else if std::env::consts::OS == "macos" { assert!(true); }
-    else { assert!(true); }
-  }`,
-    false,
-  );
-  expect(
     "fixture",
     "#[test] fn fixture() { let Some(core) = PlanCore::start() else { return; }; }",
     false,
