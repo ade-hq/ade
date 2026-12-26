@@ -6,7 +6,7 @@ import { paidByKey } from "../accounts/clients";
 import { refusedHome } from "../accounts/home-state";
 import { notAsked, refusedStart, type Start } from "../accounts/StartAccounts";
 import type { AccountActions } from "../data/projects-source";
-import type { Args } from "../ipc/wire";
+import type { Args, Result } from "../ipc/wire";
 import type {
   Common_Account,
   Common_AccountClient,
@@ -32,9 +32,12 @@ export const mayStart = (account: Common_Account) =>
 export async function askTarget(
   actions: Pick<AccountActions, "list" | "resolve">,
   args: Omit<Args<"account.resolve">, "account_id">,
+  onResolved?: (resolution: Result<"account.resolve">) => void,
 ): Promise<ReplaceTarget> {
   try {
-    return { account: (await actions.resolve(args)).account };
+    const resolution = await actions.resolve(args);
+    onResolved?.(resolution);
+    return { account: resolution.account };
   } catch (error) {
     const refused = refusedStart(actions, error);
     if (refused.kind !== "none" && refused.kind !== "unusable")
@@ -135,6 +138,9 @@ export function createReplaceTargets(input: {
   const [targets, setTargets] = createSignal<
     ReadonlyMap<Common_AccountClient, ReplaceTarget>
   >(new Map());
+  const [resolutions, setResolutions] = createSignal<
+    ReadonlyMap<Common_AccountClient, Result<"account.resolve">>
+  >(new Map());
   const [focus, setFocus] = createSignal(0);
   const focused = () => setFocus((count) => count + 1);
   window.addEventListener("focus", focused);
@@ -162,17 +168,31 @@ export function createReplaceTargets(input: {
       if (!actions) return;
       let live = true;
       for (const client of clients)
-        void askTarget(actions, { client, role_id, project_id }).then(
-          (target) => {
-            if (!live || ("refused" in target && target.refused === notAsked))
-              return;
-            setTargets((held) => new Map(held).set(client, target));
+        void askTarget(
+          actions,
+          { client, role_id, project_id },
+          (resolution) => {
+            if (live)
+              setResolutions((held) => new Map(held).set(client, resolution));
           },
-        );
+        ).then((target) => {
+          if (!live || ("refused" in target && target.refused === notAsked))
+            return;
+          setTargets((held) => new Map(held).set(client, target));
+          if ("refused" in target)
+            setResolutions((held) => {
+              const next = new Map(held);
+              next.delete(client);
+              return next;
+            });
+        });
       return () => {
         live = false;
       };
     },
   );
-  return (client: Common_AccountClient) => targets().get(client);
+  return Object.assign(
+    (client: Common_AccountClient) => targets().get(client),
+    { resolution: (client: Common_AccountClient) => resolutions().get(client) },
+  );
 }

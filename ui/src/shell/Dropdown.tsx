@@ -69,6 +69,8 @@ export function Dropdown<T extends string>(props: {
    */
   busy?: boolean;
   describedBy?: string;
+  /** Fields that shorten their value still show the whole label on hover. */
+  fullValueTitle?: boolean;
   class?: string;
   onOpen?: () => void;
   onClose?: () => void;
@@ -193,21 +195,43 @@ export function Dropdown<T extends string>(props: {
 
   // The side of a menu with a footer on its field, chosen once at its opening.
   let footerUp = false;
-  /** Whether it opens upward: it does not fit below, and there is more above. */
-  const fitsAbove = () => {
+  /** Measure the list and its footer before choosing the side. */
+  const measureFooterMenu = () => {
     if (props.anchored || !props.footer || !button || !list || !popup)
-      return false;
-    const box = button.getBoundingClientRect();
-    const below = window.innerHeight - box.bottom;
+      return { up: false, short: false };
+    let box = button.getBoundingClientRect();
+    let below = window.innerHeight - box.bottom;
     // The rows wrap as they will in a menu as wide as its field.
     popup.style.setProperty("--dropdown-width", `${String(box.width)}px`);
+    const rowsHeight = list.scrollHeight;
+    const short = rowsHeight <= roomBelow;
     const needed = Math.min(
       // All the rows, with what stands around them.
-      list.scrollHeight + popup.offsetHeight - list.clientHeight,
+      rowsHeight + popup.offsetHeight - list.clientHeight,
       menuHigh *
         parseFloat(getComputedStyle(document.documentElement).fontSize),
     );
-    return needed > below - 12 && box.top - ceiling(box) - 8 > below - 12;
+    const missing = Math.ceil(needed - (below - 12));
+    // Move a short list's field only if it can stay visible and gain all the room.
+    if (short && missing > 0 && box.top - ceiling(box) >= missing) {
+      for (let node = button.parentElement; node; node = node.parentElement) {
+        if (
+          node !== document.scrollingElement &&
+          !/auto|scroll/.test(getComputedStyle(node).overflowY)
+        )
+          continue;
+        if (node.scrollHeight - node.clientHeight - node.scrollTop < missing)
+          continue;
+        node.scrollBy({ top: missing, behavior: "instant" });
+        box = button.getBoundingClientRect();
+        below = window.innerHeight - box.bottom;
+        break;
+      }
+    }
+    return {
+      up: needed > below - 12 && box.top - ceiling(box) - 8 > below - 12,
+      short,
+    };
   };
 
   /** What a list stands high with its frame and the marked row, whole. */
@@ -372,7 +396,8 @@ export function Dropdown<T extends string>(props: {
   createEffect(open, (shown) => {
     if (!shown || !root || !button || !popup) return;
     // Measure the trigger after opening has reflowed the form.
-    footerUp = fitsAbove();
+    const { up, short } = measureFooterMenu();
+    footerUp = up;
     if (
       !footerUp &&
       (props.footer || props.anchored) &&
@@ -382,9 +407,9 @@ export function Dropdown<T extends string>(props: {
     }
     position();
     const revealFrame = requestAnimationFrame(() => {
-      // The footer of a menu that opens upward stays under its field, in view:
-      // by now the popup is drawn there.
-      if (footerUp)
+      // A short list that had to open above keeps its field under the pointer.
+      // Longer lists still bring their footer into view.
+      if (up && !short)
         popup?.scrollIntoView({ block: "nearest", inline: "nearest" });
       cut();
       reveal(active());
@@ -640,6 +665,7 @@ export function Dropdown<T extends string>(props: {
         <span
           id={emptyLabel() ? descriptionId : undefined}
           class={["dropdown-value", emptyLabel() && "muted"]}
+          title={props.fullValueTitle ? selected()?.label : undefined}
           lang={selected()?.lang}
           style={{ "font-family": labelFont(selected()) }}
         >

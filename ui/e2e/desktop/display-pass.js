@@ -29,7 +29,7 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
           terminals: "Терминалы",
           modelRanking: "Рейтинг моделей",
           settings: "Настройки",
-          pm: "ПМ",
+          pm: "PM",
           holder: "Сейчас у",
           boardAssignees: "Исполнители на доске",
           unassigned: "Не назначены",
@@ -299,19 +299,32 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
       ? items
       : null;
   });
-  await until("the PM title and role chip agree", () => {
-    const chip = fullTeam.querySelector(
-      '.role-control[data-set="pm"] .role-set',
-    );
-    if (!chip) return false;
-    const visibleLabel = [...chip.childNodes]
+  // ADE-933: a kind that only repeats the name is left out, another one is said.
+  const kindOf = (set, name) => {
+    const row = all(`.role-control[data-set="${set}"]`, fullTeam)
+      .map((control) => control.closest(".agent-row"))
+      .find((item) => text(item.querySelector(".agent-row-name")) === name);
+    if (!row) return undefined;
+    const chip = row.querySelector(".role-set");
+    if (!chip) return null;
+    return [...chip.childNodes]
       .filter((node) => node.nodeType === Node.TEXT_NODE)
       .map((node) => node.textContent)
       .join("")
       .trim();
-    const title = chip.closest(".agent-row").querySelector(".agent-row-name");
-    return visibleLabel === labels.pm && text(title) === labels.pm;
-  });
+  };
+  await until(
+    "the PM's row",
+    () => kindOf("pm", labels.pm) !== undefined || null,
+  );
+  await until(
+    "the PM's name without a chip that repeats it",
+    () => kindOf("pm", labels.pm) === null || null,
+  );
+  await until(
+    "the reviewer's name with the chip of its kind",
+    () => kindOf("worker", "Reviewer") === "Worker" || null,
+  );
   const tableLayout = shown(fullTeam.querySelector(".roster-columns"));
   for (const row of rows) {
     const identity = row.querySelector(".agent-row-name");
@@ -429,7 +442,7 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
     labels.boardAssignees,
   );
   await requireText(".task-detail .board-detail-facts dd", labels.unassigned);
-  if (text(holder.nextElementSibling) !== "Разработчик 1")
+  if (text(holder.nextElementSibling) !== "Worker 1")
     throw new Error(
       "the task must show its actual holder alongside the empty board assignment",
     );
@@ -453,7 +466,7 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
   await projectPanel(labels.terminals);
   const limit = await until("the sandbox worker with a limit", () =>
     all(".project-terminal-actions button").find(
-      (button) => shown(button) && text(button).startsWith("Разработчик 2"),
+      (button) => shown(button) && text(button).startsWith("Worker 2"),
     ),
   );
   limit.click();

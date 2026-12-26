@@ -545,6 +545,12 @@ function bridge(
   Object.assign(window, {
     isTauri: true,
     ADE_ADD_ROLE_REQUESTS: requests,
+    ADE_ADD_ROLE_UPDATE_LIMIT(accountId: string, percent: number) {
+      const account = accounts.find(({ id }) => id === accountId);
+      if (!account?.limits?.windows[0]) return;
+      account.limits.windows[0].used_percent = percent;
+      event("account.updated", { account });
+    },
     ...(setup.sandbox
       ? { ADE_ADD_ROLE_AGENT_START_CALLS: agentStartCalls }
       : {}),
@@ -897,7 +903,7 @@ test("@webkit adopting a running agent keeps the separate role draft", async ({
     await overview
       .getByRole("button", { name: "Добавить ПМ", exact: true })
       .click();
-    await expect(name).toHaveValue("ПМ");
+    await expect(name).toHaveValue("PM");
   };
 
   await addRole.click();
@@ -1386,6 +1392,38 @@ for (const width of [390, 1024, 1200, 1440, 3400]) {
 }
 
 const catalogs = { en, ru: russian };
+
+test(
+  "ADE-938 single-agent limits keep the same SVG fills on a new reading",
+  {
+    tag: ["@chromium", "@nightly-webkit"],
+  },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await openProject(page, "en", { single: true, singleOverview: "default" });
+    const limits = page.locator('[data-block="agent-limits"]');
+    const fills = limits.locator(".ov-limit-fill");
+    await expect(fills).toHaveCount(2);
+    const original = await fills.elementHandles();
+    await page.evaluate((accountId) => {
+      (
+        window as unknown as {
+          ADE_ADD_ROLE_UPDATE_LIMIT: (id: string, percent: number) => void;
+        }
+      ).ADE_ADD_ROLE_UPDATE_LIMIT(accountId, 21);
+    }, mainAccount);
+    await expect(limits.locator(".ov-limit-value").first()).toHaveText("21%");
+    expect(
+      await fills.evaluateAll(
+        (nodes, before) =>
+          nodes.length === before.length &&
+          nodes.every((node, index) => node === before[index]),
+        original,
+      ),
+      "a new single-agent reading keeps the original fill elements",
+    ).toBe(true);
+  },
+);
 
 // ADE-631 (accounts.md 3.1): the client has accounts and none is the default. The overview said that
 // there is no account, and the person went to add one that is there.
@@ -2191,3 +2229,62 @@ for (const language of ["ru", "en"] as const) {
     }
   }
 }
+
+test(
+  "the PM form opens with an editable English first task in the Russian interface",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "The brief requires the editable first task in Chromium and in the WebKit engine used by the desktop shell.",
+    },
+  },
+  async ({ page, context }, info) => {
+    await page.setViewportSize({ width: 800, height: 600 });
+    await openProject(page, "ru", { singleOverview: "hand" });
+    await page
+      .getByRole("button", { name: "Добавить ПМ", exact: true })
+      .click();
+    const form = page.getByRole("form", { name: "Добавить роль", exact: true });
+    const task = form.getByLabel("Первое задание", { exact: true });
+    await expect(task).toHaveValue(/^You are this project's PM in adehq/);
+    await expect(task).not.toHaveValue(/\p{Script=Cyrillic}/u);
+    await expect(
+      form.getByRole("combobox", { name: "Язык общения с вами", exact: true }),
+    ).toHaveText("Русский, как в интерфейсе");
+    await capture(page, info, "ade-925-pm-ru-800");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(task).toBeVisible();
+    await capture(page, info, "ade-925-pm-ru-390");
+    await page.setViewportSize({ width: 800, height: 600 });
+    await task.fill("  Проверьте эту форму.  ");
+    await expect(task).toHaveValue("  Проверьте эту форму.  ");
+    await form.getByRole("button", { name: "Запустить", exact: true }).click();
+    await expect
+      .poll(() => requests(page))
+      .toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            op: "agent.start",
+            args: expect.objectContaining({ prompt: "Проверьте эту форму." }),
+          }),
+        ]),
+      );
+    const english = await context.newPage();
+    await english.setViewportSize({ width: 800, height: 600 });
+    await openProject(english, "en", { singleOverview: "hand" });
+    await english
+      .getByRole("button", { name: en.team.roster.addPm, exact: true })
+      .click();
+    await expect(
+      english.getByLabel("First assignment", { exact: true }),
+    ).toHaveValue(/^You are this project's PM in adehq/);
+    await expect(
+      english.getByRole("combobox", {
+        name: "Language used with you",
+        exact: true,
+      }),
+    ).toHaveText("English, as in the interface");
+    await capture(english, info, "ade-925-pm-en-800");
+  },
+);

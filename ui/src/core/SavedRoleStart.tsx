@@ -6,12 +6,14 @@ import {
   createMemo,
   createSignal,
   createUniqueId,
+  onCleanup,
   onSettled,
 } from "solid-js";
 import { createModelOptions, ModelPicker } from "../clients/ModelPicker";
 import { CoreError } from "../ipc/client";
 import type { Common_AdapterRole } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
+import type { Hold } from "../shell/press";
 import { strings } from "../strings";
 import { ClientSetup } from "../wizard/ClientSetup";
 import {
@@ -22,6 +24,15 @@ import {
 } from "../wizard/creation";
 import { onReturn } from "../wizard/plan-check";
 import { accountName } from "./launch-account";
+import {
+  describeResolution,
+  hasBinding,
+  liveResolution,
+  matchingResolutionRetry,
+  resolutionLine,
+  sameResolutionRequest,
+  type ShownResolution,
+} from "./legacy-launch";
 import { ErrorMessage, useCore } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import {
@@ -39,6 +50,7 @@ export function SavedRoleStart(props: {
   role: Common_AdapterRole;
   open: boolean;
   launch: WaitingLaunch;
+  hold: Hold;
   /** A person is at work here: the panel is open or an account is picked. */
   onInUse?: (inUse: boolean) => void;
 }) {
@@ -47,18 +59,47 @@ export function SavedRoleStart(props: {
   const id = createUniqueId();
   const [attempt, recheck] = createSignal(0);
   const [result, setResult] = createSignal<
-    { id: string; label: string } | { error: unknown } | null
+    | { id: string; label: string; shown?: ShownResolution }
+    | { error: unknown }
+    | null
   >(null);
   const [setup, setSetup] = createSignal(false);
+  const [defaultOffer, setDefaultOffer] = createSignal(false);
   const [accountChoice, chooseAccount] = createSignal("");
   let button: HTMLButtonElement | undefined;
   let card: HTMLDivElement | undefined;
+  const actionRef = (element: HTMLButtonElement) => {
+    button = element;
+    onCleanup(() => {
+      if (document.activeElement === element)
+        onSettled(() => {
+          if (button?.isConnected) button.focus({ preventScroll: true });
+        });
+    });
+  };
   createEffect(
     () => setup() || !!accountChoice(),
     (inUse) => props.onInUse?.(inUse),
   );
   const review = () => recheck((count) => count + 1);
   onReturn(review);
+  const request = () => ({
+    role_id: props.role.id,
+    client: props.role.client,
+    project_id: controls.projectId(),
+    account_id: accountChoice() || undefined,
+  });
+  const retry = () => {
+    const error = controls.startRefusal(props.role.key);
+    return !launch.planned()
+      ? matchingResolutionRetry(
+          controls.launchResolutionRetry(error),
+          error,
+          request(),
+          "new",
+        )
+      : undefined;
+  };
 
   createEffect(
     () => {
@@ -74,21 +115,44 @@ export function SavedRoleStart(props: {
           installed: [...accounts.installs().values()].filter(
             (install) => install.state === "succeeded",
           ).length,
-          role_id: props.role.id,
-          client: props.role.client,
-          project_id: controls.projectId(),
-          account_id: picked || undefined,
+          request: request(),
           plannedAccount: picked ? undefined : launch.account(),
           plannedRefusal: picked ? undefined : launch.accountRefusal(),
+          planned: launch.planned(),
           revision: accounts.projectRevision(controls.projectId()),
           refusal: controls.startRefusal(props.role.key),
+          retry: retry(),
           attempt: attempt(),
         }
       );
     },
     (input) => {
-      setResult(null);
+      setResult((held) =>
+        input &&
+        input.connected &&
+        !input.planned &&
+        !input.retry &&
+        held &&
+        "shown" in held &&
+        held.shown &&
+        sameResolutionRequest(held.shown.request, input.request)
+          ? held
+          : null,
+      );
       if (!input || !input.connected) return;
+      const { accounts, request } = input;
+      if (input.retry) {
+        const resolution = input.retry.next ?? input.retry.previous.resolution;
+        if (resolution)
+          setResult({
+            id: resolution.account.id,
+            label: resolution.account.label,
+            shown: hasBinding(resolution)
+              ? { request, session: "new", resolution }
+              : undefined,
+          });
+        return;
+      }
       if (input.plannedRefusal) {
         setResult({ error: input.plannedRefusal });
         return;
@@ -101,16 +165,26 @@ export function SavedRoleStart(props: {
           id: input.plannedAccount,
           label: accountName(input.accounts, input.plannedAccount),
         });
-        if (setup() && account && signedIn(account)) close();
+        if (setup() && !defaultOffer() && account && signedIn(account)) close();
         return;
       }
       let live = true;
-      const { accounts, role_id, client, project_id, account_id } = input;
-      void accounts.resolve({ role_id, client, project_id, account_id }).then(
-        ({ account }) => {
+      void accounts.resolve(request).then(
+        (resolution) => {
           if (!live) return;
-          setResult({ id: account.id, label: account.label });
-          if (setup() && signedIn(account)) close();
+          const { account } = resolution;
+          if (!account) {
+            setResult(null);
+            return;
+          }
+          setResult({
+            id: account.id,
+            label: account.label,
+            shown: hasBinding(resolution)
+              ? { request, session: "new", resolution }
+              : undefined,
+          });
+          if (setup() && !defaultOffer() && signedIn(account)) close();
         },
         (error: unknown) => {
           if (live) setResult({ error });
@@ -167,7 +241,7 @@ export function SavedRoleStart(props: {
     return !!account && awaitsSignIn(core, account);
   };
   /** What stands in place of «Запустить», and the button that opens the way out of it. */
-  const stopped = () => {
+  const needsSetup = () => {
     if (unsigned())
       return {
         line: strings.accounts.signInLeft,
@@ -181,6 +255,7 @@ export function SavedRoleStart(props: {
       }
     );
   };
+  const stopped = props.hold(needsSetup);
   const panelActions = () => {
     const accounts = controls.accounts();
     return accounts && watchPanel(accounts);
@@ -218,6 +293,23 @@ export function SavedRoleStart(props: {
   });
   const unchosen = () => !!asked()?.missing;
   const empty = () => !!asked()?.empty;
+  const legacy = props.hold(() => {
+    const shown = ready()?.shown;
+    return !launch.planned() && shown
+      ? {
+          ...shown,
+          resolution: liveResolution(shown.resolution, controls.accounts()),
+        }
+      : undefined;
+  });
+  const legacyWords = props.hold(() =>
+    describeResolution(
+      legacy()?.resolution,
+      "new",
+      model().trim() || props.role.model,
+    ),
+  );
+  const accountHintId = createUniqueId();
   function openSetup() {
     setSetup(true);
     onSettled(() => document.getElementById(id)?.focus());
@@ -262,9 +354,21 @@ export function SavedRoleStart(props: {
       </Show>
       <Switch
         fallback={
-          <p class="muted" role="status">
-            {strings.accounts.plan.checking}
-          </p>
+          <>
+            <p class="muted" role="status">
+              {strings.accounts.plan.checking}
+            </p>
+            <Show when={props.open && !launch.planned()}>
+              <button
+                ref={actionRef}
+                type="button"
+                class="ov-button"
+                onClick={review}
+              >
+                {strings.wizard.agents.retry}
+              </button>
+            </Show>
+          </>
         }
       >
         <Match when={props.role.local}>
@@ -274,6 +378,7 @@ export function SavedRoleStart(props: {
                 {strings.terminal.single.local.source} · {choice().model}
               </p>
               <button
+                ref={actionRef}
                 type="button"
                 class="ov-button"
                 disabled={controls.busy()}
@@ -290,12 +395,14 @@ export function SavedRoleStart(props: {
             <>
               <p class="muted">{blocked().line}</p>
               <button
-                ref={(element) => (button = element)}
+                ref={actionRef}
                 type="button"
                 class="ov-button"
                 aria-expanded={setup() ? "true" : "false"}
                 aria-controls={setup() ? id : undefined}
-                onClick={openSetup}
+                onClick={() => {
+                  if (needsSetup()) openSetup();
+                }}
               >
                 {blocked().label}
               </button>
@@ -303,44 +410,84 @@ export function SavedRoleStart(props: {
           )}
         </Match>
         <Match when={ready()}>
-          {(account) => (
-            <>
-              <p class="muted" translate="no">
-                {account().label}
+          <>
+            <Show
+              when={legacy()}
+              fallback={
+                <Show when={launch.planned() && ready()?.label}>
+                  {(label) => (
+                    <p class="muted" translate="no">
+                      {label()}
+                    </p>
+                  )}
+                </Show>
+              }
+            >
+              {(shown) => {
+                const slot = "\uFFFC";
+                const parts = () =>
+                  resolutionLine(shown().resolution, "new", slot).split(slot);
+                return (
+                  <div class="legacy-account-hint" id={accountHintId}>
+                    <p class="muted">
+                      {parts()[0]}
+                      <span translate="no">
+                        {shown().resolution.account.label}
+                      </span>
+                      {parts()[1]}
+                    </p>
+                    <Show when={legacyWords()?.cost}>
+                      {(cost) => <p class="role-launch-cost">{cost()}</p>}
+                    </Show>
+                  </div>
+                );
+              }}
+            </Show>
+            <button
+              ref={actionRef}
+              type="button"
+              class="ov-button"
+              disabled={
+                controls.busy() ||
+                (!accountChoice() && launch.naming()) ||
+                unchosen()
+              }
+              aria-label={strings.team.roster.live.start(props.role.title)}
+              aria-describedby={
+                [
+                  legacyWords() ? accountHintId : undefined,
+                  empty() ? whyId : undefined,
+                ]
+                  .filter(Boolean)
+                  .join(" ") || undefined
+              }
+              onClick={() => {
+                launch.start(
+                  accountChoice(),
+                  needsModel() ? model().trim() : undefined,
+                  legacy(),
+                );
+              }}
+            >
+              {strings.team.roster.live.startShort}
+            </button>
+            <Show when={empty()}>
+              <p id={whyId} class="muted">
+                {strings.core.pickPolicy.chooseModel}
               </p>
-              <button
-                ref={(element) => (button = element)}
-                type="button"
-                class="ov-button"
-                disabled={
-                  controls.busy() ||
-                  (!accountChoice() && launch.naming()) ||
-                  unchosen()
-                }
-                aria-label={strings.team.roster.live.start(props.role.title)}
-                aria-describedby={empty() ? whyId : undefined}
-                onClick={() =>
-                  launch.start(
-                    accountChoice(),
-                    needsModel() ? model().trim() : undefined,
-                  )
-                }
-              >
-                {strings.team.roster.live.startShort}
-              </button>
-              <Show when={empty()}>
-                <p id={whyId} class="muted">
-                  {strings.core.pickPolicy.chooseModel}
-                </p>
-              </Show>
-            </>
-          )}
+            </Show>
+          </>
         </Match>
         <Match when={failure()}>
           {(failed) => (
             <>
               <ErrorMessage error={failed().error} lineOnly />
-              <button type="button" class="ov-button" onClick={review}>
+              <button
+                ref={actionRef}
+                type="button"
+                class="ov-button"
+                onClick={review}
+              >
                 {strings.wizard.agents.retry}
               </button>
             </>
@@ -360,6 +507,11 @@ export function SavedRoleStart(props: {
           client={props.role.client}
           actions={panelActions()}
           onClose={close}
+          onDefaultOffer={(open) => {
+            const wasOpen = defaultOffer();
+            setDefaultOffer(open);
+            if (wasOpen && !open && setup()) review();
+          }}
           savedRole
         />
       </Show>

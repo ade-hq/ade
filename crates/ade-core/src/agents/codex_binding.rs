@@ -303,6 +303,17 @@ fn bound_at(state: &Generation) -> Option<i64> {
     parse_limit_timestamp(at)
 }
 
+/// A saved turn end belongs to this generation only if it follows its binding.
+pub(crate) fn own_turn_ended_at(state: &Generation) -> Option<i64> {
+    let bound = bound_at(state)?;
+    state
+        .turn
+        .end
+        .as_ref()
+        .map(|end| end.at)
+        .filter(|at| *at >= bound)
+}
+
 /// Whether the last turn is known to have ended by itself in this generation; `None` when the
 /// generation reported no session: Codex does so with the first message, so it saw no turn. The
 /// rollout outlives the process, so this also answers for an ended generation.
@@ -367,35 +378,58 @@ pub(crate) fn follow_hook_review(state: &mut Generation, open: Option<bool>, at:
         return;
     }
     match (open, state.binding.state) {
-        (Some(true), AdapterState::Starting | AdapterState::Unknown) => {
+        (Some(true), AdapterState::Starting | AdapterState::Unknown | AdapterState::AtLimit) => {
             state.state(AdapterState::WaitingApproval, at);
         }
-        (Some(false), AdapterState::WaitingApproval) => state.state(AdapterState::Unknown, at),
+        (Some(false), AdapterState::WaitingApproval) => {
+            state.state(AdapterState::Unknown, at);
+            state.takes_up_limit(at);
+        }
         _ => {}
     }
 }
 
 /// The display state of a verified Codex binding from its bound session's rollout (adapters.md
 /// 6.3). An approval shown by the bound session's hook stays until a later record of that rollout.
-pub(crate) fn follow_rollout(state: &mut Generation, at: i64) {
+/// Returns a turn start later than this generation's binding for launch confirmation.
+pub(crate) fn follow_rollout(state: &mut Generation, at: i64) -> Option<i64> {
     if state.binding.client != AccountClient::Codex || state.binding.state == AdapterState::Ended {
-        return;
+        return None;
     }
-    let Some(rollout) = later_rollout(state) else {
-        return;
-    };
-    follow_turn(state, &rollout);
-    if rollout.shown != state.binding.state {
-        state.state(rollout.shown, at);
+    let rollout = bound_rollout(state)?;
+    // A start timestamp equal to the binding cannot establish which happened first.
+    let began = rollout
+        .began
+        .filter(|began| bound_at(state).is_some_and(|bound| *began > bound) && *began <= at);
+    if follows_rollout(state, &rollout) {
+        let carried = state.carried_limit.is_some();
+        if carried || rollout.shown == AdapterState::AtLimit {
+            let recorded = parse_limit_timestamp(&rollout.recorded);
+            if bound_at(state).is_none_or(|bound| recorded.is_none_or(|at| at < bound)) {
+                return began;
+            }
+        }
+        if carried {
+            state.binding.limit = None;
+            state.carried_limit = None;
+            state.binding.state_since = crate::supervisor::timestamp(at);
+        }
+        follow_turn(state, &rollout);
+        if carried || rollout.shown != state.binding.state {
+            state.state(rollout.shown, at);
+        }
     }
+    began
+}
+
+fn follows_rollout(state: &Generation, rollout: &RolloutState) -> bool {
+    state.binding.state != AdapterState::WaitingApproval
+        || rollout.recorded > state.binding.state_since
 }
 
 /// The record's state, unless an approval shown by the hook is later than it.
 fn later_rollout(state: &Generation) -> Option<RolloutState> {
-    bound_rollout(state).filter(|rollout| {
-        state.binding.state != AdapterState::WaitingApproval
-            || rollout.recorded > state.binding.state_since
-    })
+    bound_rollout(state).filter(|rollout| follows_rollout(state, rollout))
 }
 
 /// Reads the end of the last turn alone, for a generation that ends.
@@ -579,6 +613,98 @@ mod tests {
         // A bound session's state comes from its hooks and its rollout.
         follow_hook_review(&mut state, Some(true), 6);
         assert_eq!(state.binding.state, AdapterState::WaitingInput);
+    }
+
+    fn resumes_a_carried_limit(home: &std::path::Path, bound: i64) -> Generation {
+        let mut state = generation();
+        state.home = home.to_path_buf();
+        state.generation = 2;
+        state.binding.session_mode = AdapterSessionMode::Resume;
+        state.binding.session.id = Some("s-1".into());
+        state.carried_limit = Some(crate::claude::CarriedLimit {
+            generation: 1,
+            since: bound - 10_000,
+            resets_at: bound - 1_000,
+            by_person: false,
+        });
+        state.takes_up_limit(bound - 500);
+        assert_eq!(state.binding.state, AdapterState::AtLimit);
+        state
+    }
+
+    fn assert_current_rollout_releases_the_limit(state: &mut Generation, bound: i64) {
+        let sessions = state.home.join("sessions");
+        std::fs::create_dir(&sessions).unwrap();
+        let rollout = sessions.join("rollout-2026-12-11T00-00-00-s-1.jsonl");
+        let meta = json!({"type":"session_meta","payload":{"id":"s-1"}});
+        let complete = |at| {
+            json!({"type":"event_msg", "timestamp":crate::supervisor::timestamp(at),
+                   "payload":{"type":"task_complete"}})
+        };
+        let old = complete(bound - 1);
+        std::fs::write(&rollout, format!("{meta}\n{old}\n")).unwrap();
+        follow_rollout(state, bound + 500);
+        assert!(state.binding.limit.is_some());
+        assert!(state.carried_limit.is_some());
+
+        let current = complete(bound + 600);
+        std::fs::write(&rollout, format!("{meta}\n{old}\n{current}\n")).unwrap();
+        follow_rollout(state, bound + 700);
+        assert_eq!(state.binding.state, AdapterState::WaitingInput);
+        assert!(
+            state.binding.limit.is_none() && state.carried_limit.is_none(),
+            "a current rollout completion must clear both carried limit fields"
+        );
+    }
+
+    #[test]
+    fn a_current_rollout_clears_the_carried_limit_after_startup_hook_review() {
+        let home = tempfile::tempdir().unwrap();
+        let bound = parse_limit_timestamp("2026-12-11T00:00:01.000Z").unwrap();
+        let mut state = resumes_a_carried_limit(home.path(), bound);
+        follow_hook_review(&mut state, Some(true), bound - 200);
+        assert_eq!(state.binding.state, AdapterState::WaitingApproval);
+        assert!(state.binding.limit.is_some());
+        assert!(state.carried_limit.is_some());
+        let resume = ReportArgs {
+            generation: 2,
+            ..report(
+                AdapterReportSource::CodexHook,
+                Some("SessionStart"),
+                json!({"session_id":"s-1","source":"resume"}),
+            )
+        };
+        assert!(observe(&mut state, &resume, bound));
+        assert_eq!(state.binding.state, AdapterState::WaitingInput);
+        assert_current_rollout_releases_the_limit(&mut state, bound);
+    }
+
+    #[test]
+    fn a_current_rollout_clears_the_carried_limit_after_permission_request() {
+        let home = tempfile::tempdir().unwrap();
+        let bound = parse_limit_timestamp("2026-12-11T00:00:01.000Z").unwrap();
+        let mut state = resumes_a_carried_limit(home.path(), bound);
+        let resume = ReportArgs {
+            generation: 2,
+            ..report(
+                AdapterReportSource::CodexHook,
+                Some("SessionStart"),
+                json!({"session_id":"s-1","source":"resume"}),
+            )
+        };
+        assert!(observe(&mut state, &resume, bound));
+        assert_eq!(state.binding.state, AdapterState::AtLimit);
+        let ask = ReportArgs {
+            generation: 2,
+            ..report(
+                AdapterReportSource::CodexHook,
+                Some("PermissionRequest"),
+                json!({"session_id":"s-1"}),
+            )
+        };
+        assert!(observe(&mut state, &ask, bound + 100));
+        assert_eq!(state.binding.state, AdapterState::WaitingApproval);
+        assert_current_rollout_releases_the_limit(&mut state, bound);
     }
 
     #[test]

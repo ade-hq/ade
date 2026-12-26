@@ -57,7 +57,8 @@ use crate::{
         JsonObject,
         accounts::{AccountBinding, ResolvedBy, SignInResult},
         agents::{
-            AdapterNote, DialogueUpdated, LaunchResult, SandboxMode, StopOutcome, StopResult,
+            AdapterNote, AdapterVerification, DialogueUpdated, LaunchResult, SandboxMode,
+            StopOutcome, StopResult,
         },
         common::{ErrorCode, Size},
         events::{StreamEndReason, SubscriptionData},
@@ -124,6 +125,7 @@ struct Spawn {
     save_profile: Option<crate::wire::agents::RoleProfileInput>,
     trust_project: Option<CanonicalPath>,
     assignment_id: Option<String>,
+    unread_dispatch_after_reset: Option<crate::wire::agents::UnreadDispatchAfterReset>,
     sign_in_account: Option<String>,
     handover: Option<handovers::SpawnCommit>,
     recovery: Option<roles::recovery::Admission>,
@@ -527,6 +529,7 @@ impl Manager {
                 save_profile: None,
                 trust_project: None,
                 assignment_id: None,
+                unread_dispatch_after_reset: None,
                 sign_in_account: sign_in.map(|binding| binding.account_id.clone()),
                 handover: None,
                 recovery: None,
@@ -555,6 +558,7 @@ impl Manager {
             save_profile,
             trust_project,
             assignment_id,
+            unread_dispatch_after_reset,
             sign_in_account,
             mut handover,
             recovery,
@@ -1171,6 +1175,7 @@ impl Manager {
                         handover: None,
                         r#move: None,
                         assignment_id,
+                        unread_dispatch_after_reset,
                     })
                 } else {
                     object(TerminalResult { terminal: view })
@@ -1338,6 +1343,7 @@ impl Manager {
                 handover: Some(handover),
                 r#move: None,
                 assignment_id: None,
+                unread_dispatch_after_reset: None,
             }))
         };
         if let Some(receipt) = receipt {
@@ -2389,11 +2395,14 @@ fn update_adapter(
     // Codex says on the terminal that its question is open, so this needs no folder.
     crate::agents::codex_binding::follow_hook_review(&mut adapter, hook_review, now());
     // The approval and the rollout are read in the account's folder.
-    if adapter.profile.current() {
+    let turn_started = if adapter.profile.current() {
         clear_codex_trust(service, &mut adapter);
-        crate::agents::codex_binding::follow_rollout(&mut adapter, now());
+        let turn_started = crate::agents::codex_binding::follow_rollout(&mut adapter, now());
         adapter.find_refusal(now());
-    }
+        turn_started
+    } else {
+        None
+    };
     if let Some(at) = process.writer.last_write() {
         adapter.input(at);
     }
@@ -2453,14 +2462,30 @@ fn update_adapter(
         .expect("OpenCode monitor poisoned")
         .as_ref()
         .and_then(crate::agents::opencode::monitor::Monitor::took_first);
-    // The evidence comes before the bound: an answer read at its end still counts.
+    let used_tokens = adapter.binding.usage.as_ref().is_some_and(|usage| {
+        usage.input_tokens > 0
+            || usage.cache_read_tokens > 0
+            || usage.cache_write_tokens > 0
+            || usage.output_tokens > 0
+    });
+    // The evidence comes before the bound: a report read at its end still counts.
     let launch_changed = process
         .launch
         .lock()
         .expect("PTY launch poisoned")
         .as_mut()
         .is_some_and(|launch| {
-            let confirmed = taken.is_some_and(|at| launch.message_taken(process.generation, at));
+            let mut confirmed =
+                taken.is_some_and(|at| launch.message_taken(process.generation, at));
+            if adapter.profile.current()
+                && adapter.binding.session.verification == AdapterVerification::Verified
+            {
+                confirmed = confirmed
+                    || turn_started.is_some_and(|at| {
+                        launch.confirm_from(process.generation, "turn_start", at)
+                    })
+                    || (used_tokens && launch.confirm_from(process.generation, "usage", now()));
+            }
             launch.expire(Instant::now()) || confirmed
         });
     // One request can follow another with the state unchanged.
@@ -2528,7 +2553,7 @@ fn update_adapter(
                 &mut store,
                 &session.id,
                 process.generation,
-                adapter.limit_reset(now()),
+                adapter.stands_until(now()),
             )
             .map_err(store_failure)?,
         false => None,

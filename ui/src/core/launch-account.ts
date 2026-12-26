@@ -3,8 +3,10 @@
 import { createEffect, createMemo, createSignal, type Signal } from "solid-js";
 import { modelName } from "../clients/model-name";
 import { clientFacts } from "../accounts/clients";
+import { paidBilling } from "../accounts/paid-billing";
 import { refusedUnasked, unmeasuredName } from "../accounts/unmeasured";
-import type { PlanAtLimit } from "../accounts/AccountPlanStatus";
+import type { PlanAtLimit, PlanMode } from "../accounts/AccountPlanStatus";
+import { sameStamp } from "../data/kept";
 import type { AccountActions } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
@@ -16,6 +18,7 @@ import type {
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import { chosenClientLine, endsWithReset } from "./holds";
+import { isOwnServerModel } from "./roster-model";
 
 const text = strings.core.launchAccount;
 const paused = strings.core.paused;
@@ -24,6 +27,23 @@ type Asked = Args<"account.plan.preview">;
 export type LaunchPreview = Result<"account.plan.preview">;
 export type LaunchSession = "new" | "resume";
 type Name = (accountId: string) => string;
+
+/** Whether the form lets the launch order choose the account. */
+export function usesAccountLaunchOrder(
+  accounts: readonly Common_Account[],
+  selection: {
+    mode?: PlanMode;
+    account?: string;
+    requiresChoice?: boolean;
+  },
+): boolean {
+  return (
+    (selection.mode ?? "none") === "none" &&
+    !selection.account &&
+    !selection.requiresChoice &&
+    accounts.length > 0
+  );
+}
 
 export function accountName(actions: AccountActions | null, id: string) {
   return (
@@ -39,8 +59,8 @@ export function accountName(actions: AccountActions | null, id: string) {
 export function createLaunchPreview(input: {
   actions: () => AccountActions | null;
   args: () => Asked | undefined;
-  /** Whatever can change the answer besides the press itself. */
-  version: () => unknown;
+  /** The values that can change the answer without changing the request. */
+  version: () => readonly unknown[];
 }) {
   const [answer, setAnswer] = createSignal<{
     key: string;
@@ -50,33 +70,34 @@ export function createLaunchPreview(input: {
     const args = input.args();
     return args && JSON.stringify(args);
   };
-  createEffect(
-    () => ({
-      actions: input.actions(),
-      key: key(),
-      version: input.version(),
-    }),
-    ({ actions, key }) => {
-      if (!actions || !key) return;
-      // An earlier lookup of this press failed, and this one may name the account after all.
-      setAnswer((held) =>
-        held?.key === key && !held.preview ? undefined : held,
-      );
-      let active = true;
-      actions.previewPlan(JSON.parse(key) as Asked).then(
-        (preview) => {
-          if (active) setAnswer({ key, preview });
-        },
-        // The press goes without the account then, and the core still picks it.
-        () => {
-          if (active) setAnswer({ key });
-        },
-      );
-      return () => {
-        active = false;
-      };
+  const request = createMemo(
+    () => {
+      const actions = input.actions();
+      const connection = actions?.shownConnection();
+      return [actions, key(), connection, ...input.version()] as const;
     },
+    { equals: sameStamp },
   );
+  createEffect(request, ([actions, key]) => {
+    if (!actions || !key) return;
+    // An earlier lookup of this press failed, and this one may name the account after all.
+    setAnswer((held) =>
+      held?.key === key && !held.preview ? undefined : held,
+    );
+    let active = true;
+    actions.previewPlan(JSON.parse(key) as Asked).then(
+      (preview) => {
+        if (active) setAnswer({ key, preview });
+      },
+      // The press goes without the account then, and the core still picks it.
+      () => {
+        if (active) setAnswer({ key });
+      },
+    );
+    return () => {
+      active = false;
+    };
+  });
   const own = () => {
     const held = answer();
     return held && held.key === key() ? held : undefined;
@@ -94,6 +115,30 @@ export function shownAccount(
 ): string | undefined {
   const choice = byPlan ? undefined : preview?.choice;
   return choice?.applies ? choice.account_id : preview?.next?.account_id;
+}
+
+/** What use of the account named for this start may cost. */
+export function launchCostHint(
+  preview: LaunchPreview | undefined,
+  role: LaunchPair,
+  listed: readonly Common_Account[] | undefined,
+): string | undefined {
+  if (preview?.choice?.applies && preview.choice.reason) return undefined;
+  if (isOwnServerModel(newSessionPair(preview, role)?.model)) return undefined;
+  const accountId = shownAccount(preview);
+  const account = listed?.find((entry) => entry.id === accountId);
+  return accountCostHint(account);
+}
+
+export function accountCostHint(
+  account: Common_Account | undefined,
+): string | undefined {
+  if (!account) return undefined;
+  const billing = paidBilling(account);
+  if (billing === "paid") return text.paidStart;
+  if (billing === "unknown") return text.maybePaidStart;
+  if (account.overage === "possible" || account.overage === "unknown")
+    return text.overageStart;
 }
 
 /**
@@ -586,4 +631,6 @@ export type AttemptedLaunch =
       args: Args<"agent.relaunch">;
       /** Pressed in «Заменить агента», with or without a pack. */
       replaces?: boolean;
+      /** Pressed in the project's «Агенты» row. */
+      roster?: true;
     };

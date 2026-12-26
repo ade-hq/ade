@@ -88,6 +88,13 @@ impl Service {
             .fence
             .pass(principal)
             .map_err(|_| Fault::CapabilityRevoked.into_error())?;
+        if args
+            .plan
+            .as_ref()
+            .is_some_and(|plan| plan.allowed.is_empty() && plan.overflow.is_empty())
+        {
+            return Err(empty_plan_error());
+        }
         let Some(project) = args.project_id.as_deref() else {
             let saved = store
                 .set_default_account_plan(args.revision, args.plan.clone())
@@ -134,7 +141,17 @@ fn plan_error(cause: StoreError) -> Error<ErrorCode> {
             true,
             json!({"reason": "account_plan_changed", "revision": revision}),
         ),
+        StoreError::AccountPlanEmpty => empty_plan_error(),
         StoreError::InvalidData(reason) => invalid("/args/plan", reason),
         other => store_error(other),
     }
+}
+
+fn empty_plan_error() -> Error<ErrorCode> {
+    error(
+        ErrorCode::InvalidArgument,
+        "Add an account to save the plan.",
+        false,
+        json!({"pointer": "/args/plan", "reason": "account_plan_empty"}),
+    )
 }

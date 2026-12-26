@@ -105,10 +105,10 @@ test("only account and installation problems for a role starting now allow defer
   }
 });
 
-test("each kind of role gets its introduction in the interface's language", () => {
+test("each kind of role gets its English introduction in both interfaces", () => {
   for (const chosen of languages) {
     use(chosen);
-    const texts = catalogs[chosen].wizard.introductions;
+    const texts = catalogs.en.wizard.introductions;
     expect(prompts({ added: [added("worker"), added("reviewer")] })).toEqual([
       texts.pm,
       texts.lead,
@@ -200,7 +200,7 @@ const single = (prompt: string | null, control = true) =>
 test("the single agent is introduced with the commands only where the core takes them", () => {
   for (const chosen of languages) {
     use(chosen);
-    const texts = catalogs[chosen].wizard.introductions;
+    const texts = catalogs.en.wizard.introductions;
     expect(single(null)[0]?.introduction).toBe(texts.agent);
     expect(single(null, false)[0]?.introduction).toBe(texts.agentPlain);
   }

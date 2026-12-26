@@ -173,6 +173,10 @@
   justify-self: end;
 }
 
+.global-roster-relaunch > .role-tab-action {
+  row-gap: var(--space-1);
+}
+
 /* The roster's table, with no «⋯» column: a row takes the whole line, and
    a long name is cut to its line (whole in its title). */
 @container (min-width: 52rem) {

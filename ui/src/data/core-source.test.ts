@@ -141,6 +141,7 @@ describe("projects source mapping", () => {
       task: "task-1",
       branch: "main",
       state: "ready",
+      created_at: at,
     });
   });
 

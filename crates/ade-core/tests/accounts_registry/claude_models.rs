@@ -274,6 +274,33 @@ fn the_list_of_an_account_is_the_programs_own_in_its_order_and_outlives_the_core
 }
 
 #[test]
+fn the_default_model_names_its_source_without_changing_legacy_options() {
+    let Some((mut fx, _, id)) = account(answers()) else {
+        return;
+    };
+    let program = options(&fx, &id);
+    assert_eq!(program["default_model"], "claude-opus-5-6");
+    assert_eq!(program["default_model_source"], "program");
+
+    fs::write(
+        fx.dir("listed").join("settings.json"),
+        r#"{"model":"claude-haiku-5-5"}"#,
+    )
+    .unwrap();
+    let account = options(&fx, &id);
+    assert_eq!(account["default_model"], "claude-haiku-5-5");
+    assert_eq!(account["default_model_source"], "account_settings");
+    assert_eq!(account["catalog"]["source"], "vendor_client");
+
+    let old = ok(fx.read(
+        "account.model_options",
+        json!({"client": "claude_code", "account_id": id}),
+    ));
+    assert_eq!(old["default_model"], "claude-haiku-5-5");
+    assert!(old.get("default_model_source").is_none());
+}
+
+#[test]
 fn an_answer_without_a_proved_sign_in_leaves_the_kept_list_as_it_was() {
     let Some((fx, claude, id)) = account(answers()) else {
         return;

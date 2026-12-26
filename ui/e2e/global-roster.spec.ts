@@ -15,7 +15,7 @@ import {
 } from "@playwright/test";
 import { expectColumns } from "./support/columns";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
-import type { Args } from "../src/ipc/wire";
+import type { Args, Result } from "../src/ipc/wire";
 import type {
   Common_Account,
   Common_AdapterRole,
@@ -348,6 +348,7 @@ type Setup = FixtureBuild & {
   unreadableCode: string;
   /** Projects whose `role.list` answers only on `releaseRoles()`. */
   held: string[];
+  holdMissingAccount?: true | "legacy";
   starts: { role: Common_AdapterRole; terminal: Common_Terminal }[];
 };
 
@@ -358,6 +359,11 @@ type RosterRequests = {
 /** What the fake core adds to the page. */
 interface HeldRoles {
   releaseRoles(): void;
+}
+
+interface RosterScrollFixture {
+  publishRosterTerminal(terminal: Common_Terminal): void;
+  releaseMissingAccount(): boolean;
 }
 
 /** Runs in the page: everything it needs comes in `setup`. */
@@ -397,6 +403,7 @@ function coreBridge(setup: Setup) {
   };
   const callbacks = new Map<number, (message: unknown) => void>();
   const held: (() => void)[] = [];
+  const heldAccounts: (() => void)[] = [];
   const release: HeldRoles = {
     releaseRoles: () => held.splice(0).forEach((answer) => answer()),
   };
@@ -418,6 +425,18 @@ function coreBridge(setup: Setup) {
     send({ t: "res", id, ev, ok: true, result });
   const publish = (name: string, data: object) =>
     send({ t: "evt", sub: 1, ev: ++ev, name, data });
+  if (setup.holdMissingAccount) {
+    const scroll: RosterScrollFixture = {
+      publishRosterTerminal: (terminal) =>
+        publish("terminal.updated", { terminal }),
+      releaseMissingAccount: () => {
+        const pending = heldAccounts.splice(0);
+        pending.forEach((answer) => answer());
+        return pending.length > 0;
+      },
+    };
+    Object.assign(window, scroll);
+  }
   const refuse = (id: number, code: string, details: object) =>
     send({
       t: "res",
@@ -485,6 +504,31 @@ function coreBridge(setup: Setup) {
         return reply(id, { worktrees: [] });
       case "account.list":
         return reply(id, { accounts: setup.accounts });
+      case "account.plan.get":
+        return reply(id, {
+          revision: 1,
+          mode: "managed",
+          plan: { auto_move: true, allowed: [], overflow: [] },
+          roles: [],
+          limits: [],
+        } satisfies Result<"account.plan.get">);
+      case "account.plan.preview":
+        return reply(id, {
+          outcome: null,
+          active: null,
+          next: null,
+          reason: "no_account_in_plan",
+          retry_at: null,
+          limits: [],
+          auto_move: true,
+          skipped: [],
+        } satisfies Result<"account.plan.preview">);
+      case "account.resolve":
+        if (setup.holdMissingAccount && args.client === "qwen_code")
+          return heldAccounts.push(() =>
+            refuse(id, "no_account", { client: args.client }),
+          );
+        return refuse(id, "unsupported", { what: op });
       case "control.approval.list":
         return reply(id, { approvals: [] });
       case "control.session.list":
@@ -617,6 +661,9 @@ function coreBridge(setup: Setup) {
                   "agents",
                   "accounts",
                   "tasks",
+                  ...(setup.holdMissingAccount === true
+                    ? ["account_plan"]
+                    : []),
                   ...(setup.starts.length ? ["control"] : []),
                 ],
                 limits,
@@ -644,6 +691,7 @@ async function addCore(
     held?: Common_Project[];
     terminals?: Common_Terminal[];
     starts?: RoleSpec[];
+    holdMissingAccount?: true | "legacy";
   },
 ) {
   await addCoreBridge<Setup>(page, coreBridge, {
@@ -661,11 +709,17 @@ async function addCore(
       ...(options.terminals ?? []),
     ],
     roles: roles.map(roleOf),
-    accounts: [claudeAccount, codexAccount, qwenAccount, longAccount],
+    accounts: [
+      claudeAccount,
+      codexAccount,
+      ...(options.holdMissingAccount ? [] : [qwenAccount]),
+      longAccount,
+    ],
     tasks: options.tasks ?? [],
     unreadable: (options.unreadable ?? []).map((item) => item.id),
     unreadableCode,
     held: (options.held ?? []).map((item) => item.id),
+    holdMissingAccount: options.holdMissingAccount,
     starts: (options.starts ?? []).map((spec) => ({
       role: roleOf(spec),
       terminal: terminalOf(spec)!,
@@ -839,6 +893,186 @@ function requests(page: Page) {
 }
 
 test(
+  "keeps the targeted launch card visible when its account answer grows it after a terminal update",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 800, height: 600 });
+    const pm = paymentRoles[0]!;
+    const design = paymentRoles[3]!;
+    await addCore(
+      page,
+      [
+        pm,
+        ...Array.from({ length: 5 }, (_, index) => ({
+          ...pm,
+          key: `worker-${index}`,
+          serial: 50 + index,
+          title: `Worker ${index}`,
+        })),
+        design,
+      ],
+      { projects: [payments], holdMissingAccount: true },
+    );
+    await openAgents(page, "/?section=agents");
+    // Chromium can otherwise restore the card's view through scroll anchoring.
+    await page.addStyleTag({
+      content: "* { overflow-anchor: none !important; }",
+    });
+    await row(page, design.title, payments.name).click();
+    const card = page.locator('[data-role-key="design"] .saved-role-start');
+    await expect(card).toBeFocused();
+    await expect(card).toHaveAttribute("data-settling", "");
+    await expect(card).toBeInViewport({ ratio: 1 });
+
+    const pmTab = { ...terminalOf(pm)!, title: "PM refreshed" };
+    await page.evaluate((terminal) => {
+      (window as unknown as RosterScrollFixture).publishRosterTerminal(
+        terminal,
+      );
+    }, pmTab);
+    await expect(
+      page.getByRole("button", { name: pmTab.title, exact: true }),
+    ).toBeAttached();
+
+    // A managed plan has only a status line while the account answer is held.
+    // Put the bottom of that one-line card where a new row will clip it.
+    await expect(card.getByRole("status")).toBeVisible();
+    await expect(card.getByRole("button")).toHaveCount(0);
+    // A scroll event alone does not cancel the product's resize observer.
+    const pending = await card.evaluate((element) => {
+      const pane = element.closest<HTMLElement>(".pane")!;
+      const box = element.getBoundingClientRect();
+      const line = element.querySelector('[role="status"]')!;
+      pane.scrollTop += box.bottom - pane.getBoundingClientRect().bottom + 2;
+      return {
+        height: box.height,
+        lineHeight: line.getBoundingClientRect().height,
+      };
+    });
+    await expect(card).toBeInViewport({ ratio: 1 });
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          (window as unknown as RosterScrollFixture).releaseMissingAccount(),
+        ),
+      )
+      .toBe(true);
+    await expect(
+      card.getByRole("button", { name: "Добавить аккаунт" }),
+    ).toBeVisible();
+    await expect
+      .poll(() =>
+        card.evaluate((element) => element.getBoundingClientRect().height),
+      )
+      .toBeGreaterThanOrEqual(pending.height + pending.lineHeight);
+    await expect(card).toBeFocused();
+    await expect(
+      card,
+      "the grown account card stays above the viewport edge",
+    ).toBeInViewport({ ratio: 1 });
+  },
+);
+
+test(
+  "keeps the targeted launch card visible when the pane clamps at the same final size",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "The browser clamps its own scroll during the temporary height change.",
+    },
+  },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 800, height: 600 });
+    const pm = paymentRoles[0]!;
+    const design = paymentRoles[3]!;
+    await addCore(
+      page,
+      [
+        pm,
+        ...Array.from({ length: 5 }, (_, index) => ({
+          ...pm,
+          key: `worker-${index}`,
+          serial: 50 + index,
+          title: `Worker ${index}`,
+        })),
+        design,
+      ],
+      { projects: [payments], holdMissingAccount: "legacy" },
+    );
+    await openAgents(page, "/?section=agents");
+    await page.addStyleTag({
+      content: "* { overflow-anchor: none !important; }",
+    });
+    await row(page, design.title, payments.name).click();
+    const card = page.locator('[data-role-key="design"] .saved-role-start');
+    await expect(card).toBeFocused();
+    await expect(card.getByRole("button", { name: "Повторить" })).toBeVisible();
+    await expect(card.locator("xpath=ancestor::ul")).toHaveAttribute(
+      "data-keeping",
+      "",
+    );
+
+    const clamp = await card.evaluate(async (element) => {
+      await document.fonts.ready;
+      const frame = () =>
+        new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      const pane = element.closest<HTMLElement>(".pane")!;
+      const list = element.closest(".roster")!;
+      pane.scrollTop = pane.scrollHeight;
+      await frame();
+      await frame();
+      const height = element.getBoundingClientRect().height;
+      const before = list.getBoundingClientRect().height;
+      const from = pane.scrollTop;
+      const children = element.querySelectorAll<HTMLElement>(":scope > *");
+      // Force layout while the contents are gone. Restore them in the same
+      // task so the ResizeObserver sees the original height on its next turn.
+      for (const child of children) child.style.display = "none";
+      const clamped = pane.scrollTop;
+      for (const child of children) child.style.removeProperty("display");
+      return {
+        before,
+        height,
+        from,
+        clamped,
+        after: list.getBoundingClientRect().height,
+        clipped:
+          element.getBoundingClientRect().bottom -
+          pane.getBoundingClientRect().bottom,
+      };
+    });
+    expect(clamp.clamped).toBeLessThan(clamp.from);
+    expect(clamp.after).toBe(clamp.before);
+    expect(clamp.clipped).toBeGreaterThan(0);
+
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          (window as unknown as RosterScrollFixture).releaseMissingAccount(),
+        ),
+      )
+      .toBe(true);
+    await expect(
+      card.getByRole("button", { name: "Добавить аккаунт" }),
+    ).toBeVisible();
+    expect(
+      await card.evaluate((element) => element.getBoundingClientRect().height),
+    ).toBe(clamp.height);
+    expect(
+      await card.evaluate(
+        (element) => element.closest(".roster")!.getBoundingClientRect().height,
+      ),
+    ).toBe(clamp.before);
+    await expect(card).toBeFocused();
+    await expect(
+      card,
+      "the scroll clamp leaves the card in view",
+    ).toBeInViewport({ ratio: 1 });
+  },
+);
+
+test(
   "the empty roster describes single-agent projects as not started",
   { tag: "@nightly-webkit" },
   async ({ page }) => {
@@ -897,13 +1131,13 @@ test("single-agent project actions open the overview, start form and project mod
   });
   await expect(submit).toBeFocused();
   await submit.click();
-  await expect(row(page, "Агент", solo.name)).toBeVisible();
+  await expect(row(page, "Agent", solo.name)).toBeVisible();
   expect(await requests(page)).toContainEqual({
     op: "agent.start",
     args: expect.objectContaining({
       project_id: solo.id,
       client: "claude_code",
-      role: { key: "agent", title: "Агент" },
+      role: { key: "agent", title: "Agent" },
       cwd: { kind: "project" },
     }),
   });
@@ -954,7 +1188,7 @@ test(
     });
     await form.getByRole("checkbox").check();
     await form.getByRole("button", { name: "Продолжить", exact: true }).click();
-    await expect(row(page, "Агент", handProject.name)).toBeVisible();
+    await expect(row(page, "Agent", handProject.name)).toBeVisible();
     await expect(entry).toHaveCount(0);
     await expect(page.locator(".global-roster-summary")).toHaveText(
       "2 роли в 2 проектах",
@@ -963,7 +1197,7 @@ test(
     expect(sent.map(({ op }) => op)).toEqual(["terminal.list", "agent.start"]);
     expect(sent[1]?.args).toMatchObject({
       project_id: handProject.id,
-      role: { key: "agent", title: "Агент" },
+      role: { key: "agent", title: "Agent" },
       resume_from_session: {
         terminal_id: plainTab.id,
         expect_generation: plainTab.generation,

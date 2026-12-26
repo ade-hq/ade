@@ -28,6 +28,11 @@ import {
   unnamedReason,
   type LaunchPreview,
 } from "./launch-account";
+import {
+  createLegacyResolution,
+  describeResolution,
+  type ShownResolution,
+} from "./legacy-launch";
 import { useCore } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import { rosterModel } from "./roster-model";
@@ -155,6 +160,7 @@ export function startWaitingRole(
     /** Chosen on the card of a role that has none. */
     model?: string;
   } = {},
+  resolution?: ShownResolution,
 ) {
   controls.mutateRole(
     "agent.start",
@@ -176,6 +182,10 @@ export function startWaitingRole(
     },
     undefined,
     onFailure,
+    false,
+    undefined,
+    undefined,
+    resolution,
   );
 }
 
@@ -187,13 +197,15 @@ export function createWaitingLaunch(
   keepClient: boolean | (() => boolean) = false,
   /** The row asks for an account by itself: the client is chosen only with a picked account. */
   asksAlone?: () => boolean,
+  directLegacy?: () => boolean,
+  open: () => boolean = () => true,
 ) {
   const keeps = () =>
     typeof keepClient === "function" ? keepClient() : keepClient;
   const [asked, setAsked] = createSignal(0);
   const planMode = usePlanMode({
     actions: controls.accounts,
-    projectId: controls.projectId,
+    projectId: () => (open() ? controls.projectId() : undefined),
     asked,
   });
   const launch = createLaunchPreview({
@@ -216,6 +228,24 @@ export function createWaitingLaunch(
     ],
   });
   const mode = hold(() => (role().local ? ("none" as const) : planMode()));
+  const legacy = createLegacyResolution({
+    actions: controls.accounts,
+    request: () =>
+      open() && !role().local && mode() === "none" && directLegacy?.()
+        ? {
+            project_id: controls.projectId(),
+            role_id: role().id,
+            client: role().client,
+          }
+        : undefined,
+    session: () => "new",
+    refusal: () => controls.startRefusal(role().key),
+    retry: controls.launchResolutionRetry,
+    version: () => controls.accounts()?.projectRevision(controls.projectId()),
+  });
+  const shownLegacy = hold(legacy.shown);
+  const legacyWords = () =>
+    describeResolution(shownLegacy()?.resolution, "new", role().model);
   const loading = hold(launch.loading);
   const preview = hold(launch.preview);
   /** The core has not named the account yet, so a press starts nothing. */
@@ -251,6 +281,8 @@ export function createWaitingLaunch(
     planned: () => mode() !== "none",
     /** The account cell holds a sentence, too long for its column. */
     wholeRow: () => !naming() && needsWholeRow(preview()),
+    resolved: () => Boolean(legacyWords()),
+    cost: () => legacyWords()?.cost,
     /** The account a person chose for the role, by its name, whether or not it can start now. */
     chosenAccount: () => {
       const choice = preview()?.choice;
@@ -267,6 +299,8 @@ export function createWaitingLaunch(
     line: hold(() => {
       if (role().local) return strings.terminal.single.local.source;
       if (naming()) return strings.accounts.plan.checking;
+      if (mode() === "none")
+        return legacyWords()?.line ?? strings.team.roster.live.accountAtLaunch;
       const line = launchLine(
         preview(),
         "new",
@@ -287,7 +321,7 @@ export function createWaitingLaunch(
     why: () =>
       unnamed.waiting() && !naming() ? unnamedReason(preview()) : undefined,
     /** A picked account is explicit. The plan's account is an expectation. */
-    start(picked?: string, model?: string) {
+    start(picked?: string, model?: string, fromCard?: ShownResolution) {
       if (!picked) {
         if (naming()) return;
         // A pause that came during the press is drawn after it.
@@ -299,13 +333,23 @@ export function createWaitingLaunch(
           return;
         }
       }
-      startWaitingRole(controls, role(), undefined, {
-        ...(picked ? { account_id: picked } : shownArgs(preview())),
-        ...(keeps() || (asksAlone?.() && (picked || mode() === "none"))
-          ? { client_chosen: true }
-          : {}),
-        ...(model ? { model } : {}),
-      });
+      const resolution = fromCard ?? shownLegacy();
+      startWaitingRole(
+        controls,
+        role(),
+        undefined,
+        {
+          ...(picked ? { account_id: picked } : shownArgs(preview())),
+          ...(resolution
+            ? { expect_account_id: resolution.resolution.binding.account_id }
+            : {}),
+          ...(keeps() || (asksAlone?.() && (picked || mode() === "none"))
+            ? { client_chosen: true }
+            : {}),
+          ...(model ? { model } : {}),
+        },
+        resolution,
+      );
     },
   };
 }
@@ -337,17 +381,26 @@ export function createListLaunch(
   role: () => Common_AdapterRole,
   hold: Hold,
   place: () => HTMLElement | undefined,
+  open: () => boolean,
 ) {
   const core = useCore();
   const always = role().key === "pm" || lacksModel(role());
   const [alone, setAlone] = createSignal(false);
   const [inUse, setInUse] = createSignal(false);
-  const launch = createWaitingLaunch(controls, role, hold, always, alone);
+  const launch = createWaitingLaunch(
+    controls,
+    role,
+    hold,
+    always,
+    alone,
+    () => !always && !alone(),
+    open,
+  );
   /** Whether the row is to ask by itself; `undefined` leaves it as it is. */
   const wanted = () => {
     const accounts = controls.accounts();
     // A role on a person's own server starts without an account.
-    if (always || role().local || !accounts || launch.naming())
+    if (!open() || always || role().local || !accounts || launch.naming())
       return undefined;
     const list = accounts.list();
     const waits = (account: Common_Account) => awaitsSignIn(core, account);

@@ -1115,7 +1115,7 @@ impl<'a, 'c> Run<'a, 'c> {
                 project_id: project_id.clone(),
                 role: RoleName {
                     key: wanted.key.clone(),
-                    title: wanted.title.clone(),
+                    title: Some(wanted.title.clone()),
                 },
                 client: Some(wanted.client),
                 client_chosen: false,
@@ -1127,7 +1127,10 @@ impl<'a, 'c> Run<'a, 'c> {
                 expect_account_id: None,
                 model: wanted.model.clone(),
                 effort: wanted.effort.clone(),
-                prompt: wanted.prompt.clone(),
+                prompt: wanted
+                    .prompt
+                    .as_deref()
+                    .map(|text| crate::agents::introductions::team(text).into_owned()),
                 size: None,
                 control: None,
                 task: None,

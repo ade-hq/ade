@@ -2319,7 +2319,7 @@ export type Common_adapter_start_args = {
   project_id: Common_Uuid7;
   role: {
     key: Common_Slug;
-    title: string;
+    title?: string;
   };
   cwd?: Common_AdapterCwd;
   client?: Common_AccountClient;
@@ -2373,6 +2373,10 @@ export type Common_adapter_relaunch_result = {
   terminal: Common_Terminal;
   handover?: Common_AdapterHandover;
   move?: Common_AccountMove;
+  unread_dispatch_after_reset?: {
+    by_itself: boolean;
+    at?: Common_Timestamp;
+  };
 };
 
 export type Common_adapter_stop_args = {
@@ -2827,6 +2831,7 @@ export type Common_account_generator_layer_result = {
     "written" | "shown" | "other_source" | "remove_line" | "off" | "checked";
   paths: Common_DisplayPath[];
   items: Common_GeneratorLayerItem[];
+  node_download_failed?: boolean;
 };
 
 export type Common_account_detect_args = {
@@ -2978,6 +2983,8 @@ export type Accounts_model_options_args = {
 
 export type Common_account_model_options_result = {
   default_model: Common_AdapterModel | null;
+  default_model_source?:
+    "account_settings" | "project_settings" | "launch_environment" | "program";
   models: Common_AccountModelOption[];
   efforts: Common_AdapterEffort[];
   catalog?: Common_AccountModelCatalog;
@@ -3486,6 +3493,7 @@ export type Common_task_create_args = {
 
 export type Common_task_result = {
   queued_dispatch?: Common_TaskQueuedDispatch;
+  unread_dispatch?: Common_TaskUnreadDispatch;
   task: Common_TaskSummary;
   assignment_id?: Common_Uuid7;
   receipt_id?: Common_Uuid7;
@@ -4439,6 +4447,7 @@ export type Common_AdapterBinding = {
   client: Common_AccountClient;
   session_mode: Common_AdapterSessionMode;
   model: Common_AdapterModel | null;
+  observed_model?: Common_AdapterModel;
   effort: Common_AdapterEffort | null;
   session: Common_AdapterSession;
   state: Common_AdapterState;
@@ -6230,7 +6239,7 @@ export type Common_TaskQueuedDispatch = {
   task_id: Common_Uuid7;
   dispatcher: Common_TaskActor;
   target_role_id: Common_Uuid7;
-  purpose: "work" | "review";
+  purpose: "work" | "review" | "lead";
   attempt: number;
   created_at: Common_Timestamp;
   superseded_at: Common_Timestamp | null;
@@ -6238,6 +6247,13 @@ export type Common_TaskQueuedDispatch = {
   reason?: "author_running" | "approval_pending";
   assignment_id?: Common_Uuid7;
   error?: Common_ErrorV1;
+};
+
+export type Common_TaskUnreadDispatch = {
+  role: Common_Slug;
+  title: string;
+  resume: boolean;
+  resume_by_owner: boolean;
 };
 
 export type Common_TaskCommentBody = string;
@@ -7815,6 +7831,7 @@ export type Common_UsageLimitShare = {
   basis:
     "zero_limit" | "reached" | "observed" | "no_current_window" | "unknown";
   inferred_end: boolean;
+  attributed_percent?: number;
 };
 
 export type Common_UsageLimitsProject = {

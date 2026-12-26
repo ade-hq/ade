@@ -13,7 +13,7 @@ use crate::{
         control::{ContextResult, ControlOperation, ControlProject, ControlSet, ControlStartedBy},
         requests::Request,
         strictness::SET_OP,
-        tasks::{TaskAssignmentState, TaskPurpose, TaskRef, TaskState},
+        tasks::{TaskAssignmentState, TaskDispatchQueueState, TaskPurpose, TaskRef, TaskState},
         worktrees::Location,
     },
 };
@@ -411,6 +411,16 @@ fn role_in_scope(
     }
 }
 
+pub(crate) fn asks_lead_promotion(principal: &Principal, args: &StartArgs) -> bool {
+    principal.kind == crate::wire::common::PrincipalKind::Role
+        && principal.set == Some(ControlSet::Pm)
+        && args.cwd.is_none()
+        && args
+            .control
+            .as_ref()
+            .is_some_and(|control| control.set == ControlSet::Lead)
+}
+
 pub(crate) fn start_scope(
     store: &Store,
     principal: &Principal,
@@ -448,7 +458,10 @@ pub(crate) fn start_scope(
     {
         return Err(out());
     }
-    if args.cwd.is_none() && matches!(set, ControlSet::Worker | ControlSet::Reviewer) {
+    if args.cwd.is_none()
+        && matches!(set, ControlSet::Worker | ControlSet::Reviewer)
+        && !asks_lead_promotion(principal, args)
+    {
         return Err(error(
             ErrorCode::InvalidArgument,
             "A worker or reviewer needs a working directory",
@@ -930,7 +943,34 @@ pub(in crate::ipc) fn scope(
         _ if crate::wire::tasks::OPS.contains(&op) => return Err(crate::tasks::unsupported()),
         _ => false,
     };
-    if allowed { Ok(()) } else { Err(out()) }
+    if allowed {
+        return Ok(());
+    }
+    if let Request::TaskReturn(call) = request
+        && let Caller::Role { role_id, .. } = caller
+        && let Some(task) = store
+            .task(&TaskRef::Id {
+                task_id: call.args.task_id.clone(),
+            })
+            .map_err(|_| internal())?
+            .filter(|task| task.summary.project_id == project)
+        && let Some(entry) = store
+            .task_dispatches(&task.summary.id)
+            .map_err(|_| internal())?
+            .into_iter()
+            .find(|entry| {
+                entry.state == TaskDispatchQueueState::Queued && entry.target_role_id == *role_id
+            })
+    {
+        let key = task.summary.key;
+        return Err(error(
+            ErrorCode::Conflict,
+            &format!("{key} is queued for this role. Return it after the assignment starts."),
+            true,
+            json!({"task_key": key, "reason": entry.reason}),
+        ));
+    }
+    Err(out())
 }
 
 fn task_in_project(

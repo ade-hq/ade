@@ -143,6 +143,7 @@ export interface PlacedBlock {
   row: number;
   columns: number;
   rows: number;
+  fillTrack?: boolean;
 }
 
 /**
@@ -201,11 +202,10 @@ const rowsBesideLimits = 3;
  * taller than CI beside it. When CI starts the row at the left edge, the
  * limits fill the rest of it, and the next three blocks are one-line rows the
  * width of the grid (Worktree, Нагрузка, Деплой by default), those rows move
- * up into CI's columns and the limits run down beside them, so neither column
- * ends in empty space. The last of the three rows becomes a flexible track:
- * when the limits need more height than CI and the three rows, only that row
- * takes it, below its block, which keeps to its top. CI and the rows keep
- * their own height, so CI never turns into an empty box (PM read at 1200px).
+ * up into CI's columns and the limits run down beside them.
+ * The last of the three rows becomes a flexible track. Its card fills the
+ * track beside a short, folded limits preview so the columns end level.
+ * With a taller preview or an open list, the card keeps its content height.
  * Any other arrangement stays as placed.
  */
 export function besideLimits(placed: {
@@ -245,12 +245,13 @@ export function besideLimits(placed: {
     under.push(row);
   }
   const moved = new Set(under.map((block) => block.id));
+  const last = under.at(-1)?.id;
   return {
     blocks: placed.blocks.map((block) =>
       block.id === "limits"
         ? { ...block, rows: 1 + rowsBesideLimits }
         : moved.has(block.id)
-          ? { ...block, columns: ci.columns }
+          ? { ...block, columns: ci.columns, fillTrack: block.id === last }
           : block,
     ),
     rows: placed.rows.map((track, index) =>

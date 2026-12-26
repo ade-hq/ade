@@ -3172,7 +3172,10 @@ test("ADE-800 closes agent details before focusing the terminal from Dialogue at
     exact: true,
   });
   await infoButton.click();
-  await page.locator(".role-details .role-launch-actions button").click();
+  await expect(
+    page.locator(".role-details .role-launch-actions button"),
+  ).toHaveCount(0);
+  await page.locator(".terminal-head .role-tab-dialog").click();
   await expect(infoButton).toHaveAttribute("aria-expanded", "false");
   await expect(page.locator(".role-details .more-menu-list")).toBeHidden();
   await expect(page.locator(".terminal-mount textarea")).toBeFocused();

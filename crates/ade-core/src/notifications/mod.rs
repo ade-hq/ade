@@ -37,6 +37,7 @@ use crate::{
 };
 
 pub(crate) use agent::{Agent, client_name};
+pub(crate) use not_recovered::words as recovery_words;
 pub(crate) use stopped::Stopped;
 pub(crate) use turns::Typed;
 pub(crate) use waiting::Asks;
@@ -261,7 +262,7 @@ impl Notifications {
         store: &crate::store::Store,
         card: &crate::wire::control::ControlApproval,
     ) {
-        use crate::wire::control::ControlRequester;
+        use crate::wire::control::{ControlApprovalReason, ControlRequester};
         let project = card
             .project_id
             .as_ref()
@@ -271,7 +272,23 @@ impl Notifications {
             ControlRequester::Role { title, .. } => title.clone(),
             ControlRequester::Cli { .. } => "CLI".into(),
         };
-        let (text, label) = Asks::Permission.words(Language::chosen(service));
+        let language = Language::chosen(service);
+        let (text, label) = Asks::Permission.words(language);
+        let text = if card
+            .reasons
+            .contains(&ControlApprovalReason::OverageAccount)
+        {
+            match language {
+                Language::English => {
+                    "Paid work after the limit. When the subscription limit runs out, the agent can keep working for an extra charge if the account has enabled it."
+                }
+                Language::Russian => {
+                    "Платная работа после лимита. Когда лимит подписки кончается, агент может продолжить за отдельные деньги, если в аккаунте включена такая оплата."
+                }
+            }
+        } else {
+            text
+        };
         self.deliver_labelled(
             service,
             (format!("{project} · {agent}"), text.into()),

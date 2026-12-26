@@ -81,7 +81,11 @@ fn install(platform: &Arc<Platform>) -> Result<Runtime, ProjectionError> {
     .join();
     match installed {
         Ok(Ok(Ok(runtime))) => Ok(runtime),
-        Ok(Ok(Err(error))) => Err(ProjectionError::new(Reason::Rulesync, error.detail)),
+        Ok(Ok(Err(error))) => {
+            let mut cause = ProjectionError::new(Reason::Rulesync, error.detail);
+            cause.runtime_failure = Some((error.step, error.failure));
+            Err(cause)
+        }
         _ => Err(ProjectionError::new(Reason::Rulesync, NOT_PROVISIONED)),
     }
 }

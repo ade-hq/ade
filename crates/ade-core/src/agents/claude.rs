@@ -37,8 +37,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use self::limit_stop::LimitStop;
 pub(crate) use self::limit_stop::{LimitRefusal, used_up_until};
+use self::limit_stop::{LimitStop, TurnAfterLimit};
 use super::{
     continuation::Cut,
     managed::Permission,
@@ -316,6 +316,8 @@ pub struct Generation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) failed_turn: Option<FailedTurn>,
     last_status: Option<(Option<String>, Option<u64>)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) observed_model: Option<String>,
     /// Antigravity CLI: when the quota bucket that is used up resets, from the last status line
     /// (adapters.md 6.5), in milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -338,10 +340,17 @@ pub struct Generation {
     /// `StopFailure` of the same turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     limit_refusal: Option<LimitRefusal>,
+    /// Claude Code: the turn that has begun since the limit in the binding, while nothing shows yet
+    /// that the model has answered it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn_after_limit: Option<TurnAfterLimit>,
+    /// Claude Code: the latest reset that this session has told and gone on before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    over_before: Option<i64>,
     /// What the core cut when it ended this generation for another account.
     #[serde(default, skip_serializing_if = "Cut::nothing")]
     pub(crate) cut: Cut,
-    /// Claude Code: the limit that this launch still stands at, from the generation before it.
+    /// The limit that this launch still stands at, from the generation before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) carried_limit: Option<CarriedLimit>,
     /// The state the generation ended in; `None` when an older core ended it.
@@ -425,11 +434,14 @@ impl Generation {
             overloads: Vec::new(),
             failed_turn: None,
             last_status: None,
+            observed_model: None,
             quota_reset: None,
             limit_input: None,
             quota_mark: None,
             limit_stop: None,
             limit_refusal: None,
+            turn_after_limit: None,
+            over_before: None,
             cut: Cut::default(),
             carried_limit: None,
             ended_in: None,
@@ -595,6 +607,9 @@ impl Generation {
             if event != Some("StopFailure") {
                 self.limit_refusal = None;
             }
+        }
+        if hook && self.binding.client == AccountClient::ClaudeCode {
+            self.answered_after_limit(report, at);
         }
         // Before the truncated reports are dropped: a long last message cuts
         // a `Stop` down to its name, and the turn is over all the same.
@@ -811,6 +826,14 @@ impl Generation {
                 .and_then(|window| window["used_percentage"].as_f64())
                 .filter(|percent| (0.0..=100.0).contains(percent))
                 .map(|percent| percent.round() as u8);
+            if self.binding.session.verification == AdapterVerification::Verified
+                && let Some(model) = body
+                    .get("model")
+                    .and_then(|value| value["id"].as_str())
+                    .and_then(crate::accounts::model_id)
+            {
+                self.observed_model = Some(model);
+            }
         }
         let fields = (
             body.get("prompt_id")
@@ -858,11 +881,20 @@ impl Generation {
 
     /// The reset of the usage limit that this generation stands at, while it lies ahead. A limit
     /// told without one, and the limit of one model, name none.
-    pub(crate) fn limit_reset(&self, at: i64) -> Option<i64> {
+    pub(crate) fn stands_until(&self, at: i64) -> Option<i64> {
         let limit = self.binding.limit.as_ref();
         let limit = limit.filter(|limit| limit.kind == AdapterLimitKind::UsageLimit)?;
         let reset = crate::wire::accounts::parse_limit_timestamp(limit.resets_at.as_deref()?)?;
         Some(reset).filter(|reset| *reset > at)
+    }
+
+    /// The latest reset that this generation has told of its account's limits, while it lies ahead.
+    /// It does not say that the agent stands at a limit until then: the agent can have gone on, or
+    /// have met another limit since that ended sooner. The account's reading can rest on what the
+    /// session told, and the gates must not stop an agent by its own word.
+    pub(crate) fn limit_reset(&self, at: i64) -> Option<i64> {
+        let over = self.over_before.filter(|reset| *reset > at);
+        self.stands_until(at).max(over)
     }
 
     fn at_usage_limit(&mut self, resets_at: i64, at: i64) {
@@ -942,6 +974,7 @@ impl Generation {
         self.compaction_reread = None;
         self.compaction_half = None;
         self.context_used_percent = None;
+        self.observed_model = None;
         self.leased_sessions.insert(id.into());
         self.binding.session = AdapterSession {
             id: Some(id.into()),
@@ -961,6 +994,7 @@ impl Generation {
     }
 
     pub(super) fn unverify(&mut self, at: i64) {
+        self.observed_model = None;
         self.binding.session.verification = AdapterVerification::Unverified;
         self.binding.session.resumable = false;
         self.binding.idle_confirmed_at = None;

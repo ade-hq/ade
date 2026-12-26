@@ -60,12 +60,17 @@ export function Card(props: {
   qualifier?: string;
   /** A count chip after the title. */
   count?: number;
+  shortPreview?: boolean;
   head?: JSX.Element;
   children: JSX.Element;
 }) {
   const titleId = createUniqueId();
   return (
-    <section class={`ov-card ov-${props.area}`} aria-labelledby={titleId}>
+    <section
+      class={`ov-card ov-${props.area}`}
+      aria-labelledby={titleId}
+      data-short-preview={props.shortPreview ? "" : undefined}
+    >
       <div class="ov-head">
         {props.icon}
         <h3 id={titleId}>

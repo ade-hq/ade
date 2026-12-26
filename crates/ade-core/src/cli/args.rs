@@ -22,10 +22,13 @@ Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
   pick history [--task ID] [--role ID] [--after SEQ] [--limit N]
   project run show | clear | set --label TEXT --command COMMAND [--cwd main|worktree]
   role list | show ROLE
+  role start ROLE --as lead [--task KEY --for lead]
+    Ask the owner to make an idle or stopped worker the lead and resume its conversation.
   role start KEY [--as SET] [--title TEXT] (--worktree WORKTREE | --main)
     [--client CLIENT] [--account LABEL_OR_ID] [--model MODEL] [--effort EFFORT] [--sandbox off|worktree]
     [--dialogue] [--brief FILE]
     [--task KEY --for work|review [--continues ROLE --cause CAUSE] [--same-maker WHY]]
+    For a review, use --task KEY --for review. The reviewer set is automatic.
     The project's account plan gives the client, the account and the model. Add --client in a
     project without a plan, when a person named the client, and always beside --account or --model:
     the role then starts on it or is refused. Without --client an agent's start stays on the client
@@ -44,7 +47,9 @@ Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
   terminal wait TAB... [--until CONDITION[,CONDITION...]] [--after TIME] [--timeout SECONDS]
   dialogue ROLE [--limit N]
   worktree list
-  worktree create TASK [--branch NAME | --existing-branch NAME] [--base REF]
+  worktree create KEY [--branch NAME | --existing-branch NAME] [--base REF]
+    Uses the lowercase key as the folder name and adds a number if it is taken.
+    With --op-id, it tries only the original name.
   worktree remove WORKTREE [--delete-branch] [--accept-ignored DIGEST] [--external]
   worktree cleanup [--remove WORKTREE...] | log [--limit N]
     Cleanup lists the task folders that can go and why the others stay. It removes only the

@@ -78,6 +78,7 @@ import { WorktreeTab } from "../overview/WorktreeTab";
 import { ProjectHeader } from "../shell/ProjectHeader";
 import { UsersIcon } from "../shell/icons";
 import { strings } from "../strings";
+import { availableRoleName } from "../team/team-source";
 import type { TaskPlaces } from "../team/PartyLink";
 import { createProjectTeam, roleTask } from "../team/project-team";
 import { OwnerPages } from "../team/OwnerPages";
@@ -266,7 +267,12 @@ export function ProjectPage(props: {
     terminals.action.clear();
     roleDraft.opened[1](false);
     if (pmDraft.kind[0]() === undefined) {
-      pmDraft.name[1](strings.control.sets.pm);
+      pmDraft.name[1](
+        availableRoleName(
+          "PM",
+          roster.roles().map(({ title }) => title),
+        ),
+      );
       pmDraft.kind[1]("pm");
     }
     pmDraft.opened[1](true);
@@ -414,7 +420,7 @@ export function ProjectPage(props: {
             if (tasks === null) return { folder, task: "unread" };
             if (tasks === "failed") return { folder, task: tasks };
             const roleId = terminal.agent?.role_id ?? "";
-            const held = roleTask(team.settled(), roleId);
+            const held = roleTask(team.settled(), roleId) ?? null;
             return { folder, task: agentTask(tasks, folder, roleId, held) };
           },
           task: links.onTask,
@@ -514,6 +520,7 @@ export function ProjectPage(props: {
       // Whether the role still waits is the roster's answer, not the
       // palette's: it may have started meanwhile.
       whenRoleKnown(roleId, () => {
+        roster.seek(roleId);
         const role = roster.waiting().find((each) => each.id === roleId);
         if (!role || role.key === "pm" || terminals.busy()) {
           host.openRole(roleId);
@@ -530,6 +537,18 @@ export function ProjectPage(props: {
               )
             : null;
         }, 10000);
+        const start = article?.querySelector<HTMLButtonElement>(
+          `[data-role-key="${CSS.escape(role.key)}"] button[data-waiting-start="legacy-account"]`,
+        );
+        if (
+          start &&
+          !start.disabled &&
+          start.getAttribute("aria-disabled") !== "true" &&
+          isRendered(start)
+        ) {
+          start.click();
+          return;
+        }
         startWaitingRole(terminals, role, cancelFocus);
       });
     },
@@ -544,6 +563,7 @@ export function ProjectPage(props: {
         return;
       }
       whenRoleKnown(roleId, () => {
+        roster.seek(roleId);
         const tab = roster
           .terminals()
           .find((terminal) => terminal.agent?.role_id === roleId);
@@ -883,7 +903,11 @@ export function ProjectPage(props: {
               project={props.project}
               open={props.active && tabs.selected() === "worktree"}
               tasks={folderTaskRead()}
-              links={{ terminal: showTerminal, task: links.onTask }}
+              links={{
+                terminal: showTerminal,
+                task: links.onTask,
+                folder: showFolder,
+              }}
             />
           ) : (
             <WorktreeTab project={props.project} />

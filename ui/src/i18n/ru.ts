@@ -50,7 +50,7 @@ import type { Dimension, Period, ResourcePart } from "../usage/address";
 import type { UsageProblem } from "../usage/usage-source";
 
 import { createFormatters } from "./formatters";
-import { introductions } from "./introductions/ru";
+import { introductions } from "./introductions/en";
 import type { RestoreCounts } from "../core/RestoreSummary";
 import type { en } from "./en";
 
@@ -93,6 +93,7 @@ const {
   pluralRules,
   clock,
   moment,
+  datedMoment,
   wholeDay,
   ago,
   when,
@@ -158,6 +159,22 @@ const notInMain = (mergeRecorded: boolean): string =>
   mergeRecorded
     ? "Слияние ещё не видно на этом компьютере. Обновите основную ветку проекта."
     : "Этих изменений ещё нет в основной ветке на этом компьютере. Если их уже влили, обновите её.";
+
+const paidWork = {
+  title: "Платная работа после лимита",
+  explanation:
+    "Когда лимит подписки кончается, агент может продолжить за отдельные деньги, если в аккаунте включена такая оплата.",
+  revokeHint:
+    "Запретить её можно в настройках проекта, «Платная работа после лимита».",
+  none: "Доплата после лимита выключена",
+  possible: "Возможна доплата после лимита",
+  unknown: "adehq не знает, включена ли оплата",
+  accountSettings: "Настройки аккаунта",
+};
+
+/** «А», «Б» и «В» */
+const quoted = (names: readonly string[]): string =>
+  new Intl.ListFormat("ru").format(names.map((name) => `«${name}»`));
 
 export const ru: typeof en = {
   desktopPickers: {
@@ -281,16 +298,16 @@ export const ru: typeof en = {
 
   /** The desktop window's real source: the core's connection, actions and errors. */
   answerLanguage: {
-    fromProgram: (program: string) =>
-      `adehq язык не задаёт, решают настройки самого ${program}.`,
-    fromAgent: "adehq язык не задаёт, решают настройки программы агента.",
-    label: "Язык ответов",
-    asClient: "Как у агента",
+    label: "Язык общения с вами",
+    inInterface: {
+      ru: "Русский, как в интерфейсе",
+      en: "Английский, как в интерфейсе",
+    },
     names: { ru: "Русский", en: "Английский" },
     nextStart: "Применится при следующем запуске",
     notApplied: (program: string) =>
       `При этом запуске язык ответов не задан. Агент отвечает на языке из настроек ${program}.`,
-    willBe: (language: string) => `Язык ответов: ${language}`,
+    willBe: (language: string) => `Язык общения с вами: ${language}`,
   },
   rolePermission: {
     fullNoteGeneric:
@@ -727,6 +744,20 @@ export const ru: typeof en = {
       confirmRemove: "Да, удалить",
       cancel: "Отмена",
       removing: "Удаляем worktree",
+      /** ADE-935: что сделать до удаления, после «Удалить» в строке папки. */
+      first: {
+        terminals: (names: readonly string[]) =>
+          names.length > 1
+            ? `Сначала завершите работу в терминалах ${quoted(names)}.`
+            : `Сначала завершите работу в терминале${names.length === 1 ? ` ${quoted(names)}` : ""}.`,
+        files: "Сначала сохраните файлы коммитом или удалите их.",
+      },
+      /** ADE-935: программы самого человека удалению не мешают. */
+      confirmPrograms: (names: readonly string[]) =>
+        names.length > 1
+          ? `В папке работают программы ${quoted(names)}, их несохранённая работа может пропасть. Всё равно удалить?`
+          : `В папке работает программа${names.length === 1 ? ` ${quoted(names)}` : ""}, её несохранённая работа может пропасть. Всё равно удалить?`,
+      checkChanges: "Проверьте, что изменилось, потом удалите папку.",
       /** ADE-685: the folder is gone, and the core kept its branch. */
       branchKept: {
         not_merged: (branch: string) =>
@@ -766,17 +797,35 @@ export const ru: typeof en = {
         noTask: "Без задачи",
         tasksFailed: "Не удалось загрузить задачи",
       },
+      /** ADE-935: одна строка на папку. */
+      table: {
+        columns: {
+          task: "Задача",
+          branch: "Ветка",
+          who: "Кто здесь",
+          unsaved: "Не сохранено в Git",
+        },
+        main: "Основная",
+        nobody: "никого",
+        offline: "неизвестно, нет связи",
+        last: (title: string, at: string) => `последним был ${title}, ${at}`,
+        more: (count: number) => `и ещё ${numbers.format(count)}`,
+        unknown: "изменения не прочитаны",
+      },
       /** ADE-545: уборка папок завершённых задач (core-ipc.md 4.4.9). */
       cleanup: {
         title: "Уборка",
         summary: (ready: number, stay: number) =>
           `Можно убрать: ${numbers.format(ready)}. Останутся: ${numbers.format(stay)}.`,
         nothing: "Убирать пока нечего",
+        choose: "Убрать…",
+        byItself: `${appName} сам проверяет папки раз в сутки и после закрытия задачи.`,
         lastCheck: (iso: string) => `Последняя проверка: ${moment(iso)}`,
         checking: (done: number, total: number) =>
           `Проверяем папки: ${numbers.format(done)} из ${numbers.format(total)}`,
         ready: "Можно убрать",
-        readyNote: "Задачи закрыты, изменения уже в основной ветке.",
+        readyNote: (tasks: number) =>
+          `${tasks > 1 ? "Задачи закрыты" : "Задача закрыта"}, изменения уже в основной ветке.`,
         byHand: "Можно убрать вручную",
         stays: "Останутся",
         remove: (count: number) =>
@@ -787,7 +836,7 @@ export const ru: typeof en = {
         removed: (count: number, size: string | null) =>
           `Убрано: ${numbers.format(count)}.${size ? ` Освободилось ${size}.` : ""}`,
         kept: (count: number) =>
-          `Не убрано: ${numbers.format(count)}. Причина указана у каждой папки.`,
+          `Не убрано: ${numbers.format(count)}. ${count === 1 ? "Причина указана в её строке." : "Причина указана у каждой папки."}`,
         notRemoved: "Не удалось убрать.",
         finish: "Закончить удаление",
         off: "Уборка выключена в настройках",
@@ -797,6 +846,8 @@ export const ru: typeof en = {
         historyEmpty: "За 30 дней ничего не убрано",
         historyMore: "Показать ещё",
         removedAt: (iso: string) => moment(iso),
+        /** After the title of a folder that has another one's. */
+        madeAt: (iso: string) => `создана ${moment(iso)}`,
         sizeUnknown: "размер неизвестен",
         by: {
           automatic: "автоматически",
@@ -813,28 +864,28 @@ export const ru: typeof en = {
         closed: (iso: string) => `Задача закрыта ${at(iso)}.`,
         cutOff:
           "Удаление прервалось на середине, часть файлов уже удалена. Ветка цела, удаление можно закончить.",
+        cutOffLine: "Удаление прервалось на середине:",
         cutOffNew: (count: number) =>
           `Удаление прервалось на середине, а в папке есть новые файлы: ${numbers.format(count)}. Перенесите их в другое место, потом закончите удаление.`,
         reasons: {
           pinned: () =>
             "Закреплена вами. Снимите отметку «Не убирать эту папку», если она больше не нужна.",
-          external: () =>
-            "Лежит вне папки проектов. Удалить её можно в её строке ниже.",
+          external: () => "Лежит вне папки проектов. Удалить её можно здесь.",
           busy: () => "Папка сейчас создаётся или удаляется.",
           missing: () =>
             "Папки нет на месте. Подключите диск или верните папку.",
           in_use: (names: readonly string[]) =>
             names.length === 0
-              ? "Здесь открыт терминал. Завершите работу в нём."
+              ? "Останется: здесь открыт терминал."
               : names.length === 1
-                ? `Здесь открыт терминал: ${names.join()}. Завершите работу в нём.`
-                : `Здесь открыты терминалы: ${names.join(", ")}. Завершите работу в них.`,
+                ? `Останется: здесь открыт терминал ${quoted(names)}.`
+                : `Останется: здесь открыты терминалы ${quoted(names)}.`,
           may_be_in_use: () =>
             `Здесь могли остаться запущенные программы. После перезагрузки компьютера ${appName} проверит ещё раз.`,
           outside_program: (programs: readonly string[]) =>
-            programs.length === 1
-              ? `В папке работает программа: ${programs.join()}. Закройте её.`
-              : `В папке работают программы: ${programs.join(", ")}. Закройте их.`,
+            programs.length > 1
+              ? `Останется: в папке работают программы ${quoted(programs)}.`
+              : `Останется: в папке работает программа${programs.length === 1 ? ` ${quoted(programs)}` : ""}.`,
           will_resume: (name: string | undefined) =>
             `Агент ${name ? `${name} ` : ""}должен продолжить здесь работу. Дайте ему продолжить или остановите его.`,
           task_open: (keys: readonly string[]) =>
@@ -850,13 +901,13 @@ export const ru: typeof en = {
           submodules: () =>
             `В папке есть подмодули Git, такие папки ${appName} не удаляет. Удалите её в терминале.`,
           uncommitted: (count: number) =>
-            `Есть несохранённые в Git файлы: ${numbers.format(count)}. Сохраните их коммитом или удалите.`,
+            `Останется: есть файлы, не сохранённые в Git (${numbers.format(count)}).`,
           changed_since_close: () =>
-            "После закрытия задачи ветка или коммит в папке изменились. Проверьте, что добавилось.",
+            "Останется: папка изменилась после закрытия задачи.",
           not_in_main: (recorded: boolean) => notInMain(recorded),
           pushed_only: (recorded: boolean) => notInMain(recorded),
           ignored_files: (names: string) =>
-            `Есть файлы, которых нет в Git: ${names}. Проверьте их и удалите папку в её строке ниже.`,
+            `Есть файлы, которых нет в Git: ${names}. Проверьте их и удалите папку здесь.`,
           not_by_ade: () => `Папку создал не ${appName}, сам он её не удалит.`,
           no_closed_task: () => "У папки нет задачи.",
           removal_failed: (error: string) =>
@@ -1019,6 +1070,9 @@ export const ru: typeof en = {
       planPicksAll: "Программу, модель и аккаунт выберет план",
       planPicksAccount: "Аккаунт выберет план",
       newPair: (pair: string) => `Программа и модель: ${pair}.`,
+      paidStart: "Аккаунт платный: работа тратит деньги.",
+      maybePaidStart: "Аккаунт может быть платным.",
+      overageStart: "Сверх подписки возможна доплата.",
       /** In a replacement the person picks the client. */
       planModel: (model: string) => `Модель выберет план: ${model}.`,
       newByPlan: (account: string) =>
@@ -1032,6 +1086,15 @@ export const ru: typeof en = {
         `Продолжится на «${account}»: на прежнем аккаунте нет места`,
       sameChosen: (account: string) =>
         `Продолжится на «${account}», этот аккаунт выбрали вы`,
+      roleAccount: "это аккаунт агента",
+      projectAccount: "это аккаунт проекта",
+      defaultAccount: "это аккаунт по умолчанию",
+      startsOn: (account: string, source: string) =>
+        `Начнётся на «${account}», ${source}`,
+      continuesOn: (account: string, source: string) =>
+        `Продолжится на «${account}», ${source}`,
+      resolvedChanged: (from: string, to: string) =>
+        `Аккаунт изменился: теперь «${to}» вместо «${from}». Нажмите ещё раз.`,
       sameNotCarried: (account: string, chosen: string) =>
         `Продолжится на «${account}»: этот разговор нельзя перенести на «${chosen}». Ваш выбор подействует в новой сессии.`,
       refused: (account: string, reason: string) =>
@@ -1668,6 +1731,15 @@ export const ru: typeof en = {
     effort: "Усилие",
     default: "По умолчанию",
     namedDefault: (model: string) => `По умолчанию · ${model}`,
+    defaultFromAccount: (account: string) => `из настроек аккаунта ${account}`,
+    defaultFromProject: "из настроек проекта",
+    defaultFromEnvironment: "из среды запуска",
+    defaultAccountSentence: (model: string, account: string) =>
+      `${model}, из настроек аккаунта «${account}».`,
+    defaultProjectSentence: (model: string) => `${model}, из настроек проекта.`,
+    launchOrderDefault:
+      "На другом аккаунте модель по умолчанию может отличаться.",
+    defaultModelAndEffort: "Модель и усилие по умолчанию",
     other: "Другая модель…",
     notListed: "нет в списке этого аккаунта",
     custom: "Идентификатор модели",
@@ -1718,6 +1790,7 @@ export const ru: typeof en = {
   },
   terminal: {
     changingRole: "Меняем сессию агента…",
+    startingRole: "Запускаем агента…",
     role: {
       title: "Агент",
       resume: "Продолжить",
@@ -1752,7 +1825,12 @@ export const ru: typeof en = {
       deaf: "не слышит сообщения",
       /** Under that mark in the role's own tab: what to do. */
       deafAdvice: `Роль не ждёт сообщений команды. Напишите ей в терминале: после ответа ${appName} напомнит ей слушать.`,
+      /** Nobody has to act: a worker, of whose letters the dispatcher or the PM is told. */
+      deafTeamTold:
+        "Агент сейчас не ждёт сообщений. Если письмо пролежит пять минут, об этом узнает тот, кто дал задачу, или PM. От вас пока ничего не нужно.",
       unreadMail: "Непрочитанные сообщения",
+      unreadWaitMark: (count: number) =>
+        `не прочитал писем: ${numbers.format(count)}`,
       /** The mark by a role's name; its label names what is counted. */
       unreadMailCount: (count: number) =>
         counted(count, {
@@ -2326,6 +2404,7 @@ export const ru: typeof en = {
       terminalView: "Терминал",
       dialogueView: "Диалог",
       readOnly: "Только чтение. Писать агенту нужно в терминале.",
+      readOnlyStopped: "Только чтение.",
       loading: "Читаем диалог…",
       noRecord: "Записи сессии пока нет.",
       empty: "В записи сессии пока нет сообщений.",
@@ -3866,7 +3945,7 @@ export const ru: typeof en = {
         } as Record<string, string>,
         startNew: "Запустить новую роль",
         firstTaskNow:
-          "Агент прочитает этот текст сразу после запуска и ответит. Это расходует лимит аккаунта. Текст можно изменить или очистить.",
+          "Агент прочитает первое задание при запуске и потратит лимит аккаунта на ответ. Текст можно изменить или очистить.",
         firstTaskNone:
           "Агент запустится без сообщения и будет ждать, пока вы напишете.",
         launchUnavailable: (client: string) =>
@@ -3883,6 +3962,17 @@ export const ru: typeof en = {
         removeShort: "Убрать",
         loading: "Читаем роли проекта…",
         failed: "Роли не загрузились.",
+        /** The agents a role started, folded under its row. */
+        branch: {
+          of: (title: string) => `Под «${title}»:`,
+          none: "Агентов нет",
+          working: (count: number) => `работает: ${numbers.format(count)}`,
+          free: (count: number) => `свободно: ${numbers.format(count)}`,
+          stopped: (count: number) => `остановлено: ${numbers.format(count)}`,
+          attention: (count: number) =>
+            `требует внимания: ${numbers.format(count)}`,
+          removed: "Убран",
+        },
       },
       noTask: "нет задачи",
       moreTasks: (count: number) => `и ещё ${numbers.format(count)}`,
@@ -4300,17 +4390,17 @@ export const ru: typeof en = {
       question: "Кто будет в команде?",
       team: "Команда",
       always: "всегда в команде",
-      pm: "ПМ",
+      pm: "PM",
       pmHint: "ведёт проект и говорит с вами",
-      development: "Разработка",
-      developmentHint: "лид раздаёт задачи воркерам",
+      development: "Development",
+      developmentHint: "раздаёт работу исполнителям и проверяет её",
       added: "запустится после «Да»",
       remove: (name: string) => `Убрать «${name}» из команды`,
       removeShort: "Убрать",
       removed: (name: string) => `Роль «${name}» убрана из команды.`,
       joined: (name: string) => `Роль «${name}» добавлена в команду.`,
       workers:
-        "Воркеров для задач запускает лид, когда задачи появятся: их здесь нет.",
+        "Исполнителей для задач запускает лид, когда задачи появятся: их здесь нет.",
       cost: (usd: number) => `около ${dollars.format(usd)} за 7 дней`,
       total: (roles: number, usd: number) =>
         `${counted(roles, {
@@ -4357,7 +4447,7 @@ export const ru: typeof en = {
         "Клонируйте репозиторий во вкладке терминала, затем выберите его папку.",
       mode: "Как работать",
       team: "Команда",
-      teamHint: "ПМ начнёт сразу, Разработка подождёт вашего запуска",
+      teamHint: "PM начнёт сразу, Development подождёт вашего запуска",
       single: "Один агент",
       singleHint: "Один агент без команды",
       nobody: "Пока никого не запускать",
@@ -4498,7 +4588,7 @@ export const ru: typeof en = {
       introduction: "Вводная",
       introductionHint: "Выбирает только текст ниже. Права роли не меняются.",
       firstTaskHint:
-        "Роль получит этот текст первым сообщением. Его можно изменить, дополнить заданием или очистить, тогда сообщения не будет.",
+        "Агент получит этот текст первым заданием. Его можно изменить или очистить.",
       firstTaskNow: (name: string) =>
         `${name} прочитает этот текст сразу после создания проекта и ответит. Это расходует лимит аккаунта. Текст можно изменить или очистить.`,
       firstTaskNone: (name: string) =>
@@ -4825,16 +4915,14 @@ export const ru: typeof en = {
       chosenShort: (iso: string) => `выбрали вы ${at(iso)}`,
       fromStart: "Так начинает каждый новый проект",
       fromStartShort: "так начинает каждый новый проект",
-      unread: (names: string, count: number) =>
+      changeAfterTurn: (names: string, count: number) =>
+        `${names} сейчас ${count === 1 ? "работает" : "работают"} по прежней строгости. Новая начнёт действовать после текущего хода.`,
+      changeWhenWorking: (names: string, count: number) =>
         count === 1
-          ? `Ещё не знает о смене: ${names}. Узнает после своего хода или со следующим сообщением.`
-          : `Ещё не знают о смене: ${names}. Узнают после своего хода или со следующим сообщением.`,
-      unreadMore: (names: string, rest: number) =>
-        `${names} и ещё ${numbers.format(rest)}`,
-      unreadAgent:
-        "Агент ещё не знает о смене. Скажите ему сами или запустите его заново.",
-      unreadShort: (count: number) =>
-        `${count === 1 ? "ещё не знает" : "ещё не знают"}: ${numbers.format(count)}`,
+          ? `${names} узнает о новой строгости, когда снова начнёт работу.`
+          : `${names} узнают о новой строгости, когда снова начнут работу.`,
+      changeAfterRestart: (name: string) =>
+        `${name} работает по прежней строгости. Перезапустите агента или напишите ему о новой.`,
       noCi: "CI не подключён, поэтому все тесты агент запускает сам.",
       lost: "Проверять некому: модели другого поставщика в проекте больше нет. Задачи не вливаются.",
       lostShort: "нужен второй поставщик",
@@ -4943,8 +5031,27 @@ export const ru: typeof en = {
     limits: {
       title: "Лимиты проекта",
       periods: { fiveHour: "5 ч", week: "неделя", month: "месяц" },
+      projectAccounts: "Аккаунты проекта",
+      readingPlan: "Читаем аккаунты проекта…",
+      planReadFailed: "Не удалось прочитать аккаунты проекта.",
+      defaultAccount:
+        "Если для роли аккаунт не выбран, adehq берёт аккаунт по умолчанию для каждой программы. При запуске можно выбрать другой.",
+      newAgentDefault: "Новый агент берёт аккаунт по умолчанию.",
+      defaultAccountMark: "По умолчанию",
+      outsidePlan: "Не из аккаунтов проекта",
+      workingNow: "Работают сейчас",
+      otherAccounts: "Другие аккаунты",
+      working: (names: string, count: number) =>
+        `${count === 1 ? "Работает" : "Работают"}: ${names}`,
+      leftLabel: "осталось",
+      left: (percent: string) => `осталось ${percent}`,
+      projectUsed: (percent: string, window: string) =>
+        `Проект потратил ${percent} лимита (${window}).`,
+      noProjectUsage: "Проект не работал на нём за последние 30 дней",
+      noGroupUsage: "Проект не работал на этих аккаунтах за последние 30 дней",
+      agentReports: "Новые числа появятся, когда агент сообщит лимиты.",
       none: "Аккаунтов нет",
-      noneText: "Лимиты появятся, когда у проекта будут агенты.",
+      noneText: "Подключите аккаунт или добавьте его в настройках проекта.",
       reset: (time: string) => `сброс ${time}`,
       goesOn: (role: string, from: string, to: string) =>
         `${role}: лимит на «${from}» исчерпан, работа продолжается на «${to}»`,
@@ -5654,6 +5761,7 @@ export const ru: typeof en = {
       reading: "читаю…",
       read: "Обновить",
       readLabel: (account: string) => `Обновить лимиты: ${account}`,
+      usedLabel: "занято",
       readFailed: "Не удалось прочитать лимиты этого аккаунта.",
       qwenOpen: "Открыть окно Qwen",
       qwenTitle: (account: string) => `Qwen: ${account}`,
@@ -6210,6 +6318,15 @@ export const ru: typeof en = {
       conflict:
         "План изменился в другом окне настроек. Загрузите его заново и проверьте изменения перед сохранением.",
       loading: "Загрузка плана аккаунтов…",
+      emptySave: "Добавьте аккаунт, чтобы сохранить план.",
+      addFromEmpty: "Добавить аккаунт",
+      noProjectAccount:
+        "У агентов проекта нет доступного аккаунта. Добавьте аккаунт, на котором они будут работать.",
+      retrying: "Повторяем загрузку плана аккаунтов…",
+      readTooLarge:
+        "План аккаунтов слишком большой, ядро не может его передать.",
+      readRefused: (code: string) =>
+        `Ядро отказало в загрузке плана аккаунтов (${code}).`,
       checking: "Проверяем доступность аккаунтов…",
       unknown: "Нет данных",
       unavailable: "Аккаунт недоступен",
@@ -6751,6 +6868,7 @@ export const ru: typeof en = {
         checked: "Проверка слоя завершена.",
       },
       checkLayer: "Проверить папки программ",
+      layerNodeDownloadFailed: `${appName} не смог проверить папки программ, потому что не удалось скачать Node.`,
       itemState: {
         present: "На месте",
         owner: "Используется ваш файл",
@@ -7037,6 +7155,8 @@ export const ru: typeof en = {
     },
     makeDefault: "Сделать по умолчанию",
     makeDefaultLabel: (label: string) => `Сделать по умолчанию: ${label}`,
+    paidDefault: (label: string) =>
+      `Сейчас по умолчанию «${label}», этот аккаунт платный.`,
     edit: "Изменить",
     editLabel: (label: string) => `Изменить: ${label}`,
     remove: "Убрать из adehq",
@@ -7045,8 +7165,17 @@ export const ru: typeof en = {
     details: (label: string) => `Подробнее: ${label}`,
     addMenu: (client: string) => `Добавить аккаунт ${client}`,
     confirmRemove: (label: string, path: string) =>
-      `Убрать «${label}» из adehq? Папка ${path}, история и вход в ней останутся. Добавить её можно снова.`,
+      `Убрать «${label}» из adehq? Папка ${path}, история и вход в ней останутся. Аккаунт можно будет добавить снова.`,
     confirmRemoveButton: "Да, убрать",
+    removeImpact: {
+      single: (project: string) =>
+        `Агенты проекта «${project}» останутся без аккаунта.`,
+      multiple: "Агенты останутся без аккаунта в этих проектах:",
+      more: (count: number) => `и ещё ${numbers.format(count)}`,
+      checking: "Проверяем, в каких проектах используется этот аккаунт…",
+      incomplete:
+        "Не удалось проверить все проекты, где используется этот аккаунт.",
+    },
     cancel: "Отмена",
     removing: "Убираем аккаунт",
     settingDefault: "Меняем аккаунт по умолчанию",
@@ -7672,7 +7801,7 @@ export const ru: typeof en = {
     } satisfies Record<Common_ControlSet, string>,
     setHints: {
       pm: "Ведёт проект: запускает, останавливает и убирает любые роли",
-      lead: "Запускает исполнителей и ревьюеров своей команды",
+      lead: "Раздаёт работу исполнителям и проверяет её",
       duty: "Возвращает роли после лимита или сбоя, ничего не запускает",
       worker: "Читает свою вкладку и делает свою задачу",
       reviewer: "Читает свою вкладку и проверяет чужую работу",
@@ -7683,6 +7812,12 @@ export const ru: typeof en = {
       cli: "Командная строка",
       session: (name: string) => `Сессия «${name}»`,
       agent: "агента",
+      promotion: {
+        what: (role: string) => `Сделать ${role} лидом?`,
+        explanation: (task?: string) =>
+          "Лид раздаёт задачи исполнителям и проверяет их работу. Разговор продолжится в той же вкладке." +
+          (task ? ` Задача ${task} перейдёт этой роли.` : ""),
+      },
       what: {
         "agent.start": (role: string) => `Запустить «${role}»`,
         "agent.relaunch": (role: string) => `Перезапустить «${role}»`,
@@ -7703,7 +7838,7 @@ export const ru: typeof en = {
       reapList: "Кого убрать",
       reasons: {
         api_account: "аккаунт с оплатой за использование",
-        overage_account: "подписка может тратить сверх плана",
+        overage_account: paidWork.title,
         unmeasured_limit:
           "расход подписки не измерить, а у проекта стоит предел",
         standing_role: "новая постоянная роль",
@@ -7717,7 +7852,7 @@ export const ru: typeof en = {
       /** The reasons as the closed row names them, beside who asks. */
       tags: {
         api_account: "оплата за использование",
-        overage_account: "сверх плана",
+        overage_account: paidWork.title,
         unmeasured_limit: "расход не измерить",
         standing_role: "постоянная роль",
         external_worktree: "папка вне adehq",
@@ -7739,7 +7874,6 @@ export const ru: typeof en = {
         client: "Программа агента",
         account: "Аккаунт",
         kind: "Оплата",
-        overage: "Сверх плана",
         model: "Модель",
         effort: "Усилие",
         folder: "Папка",
@@ -7795,9 +7929,9 @@ export const ru: typeof en = {
       open: "Подробнее",
       approve: "Разрешить",
       deny: "Отклонить",
-      allowInProject: "Разрешать в этом проекте",
+      allowInProject: "Разрешить платную работу после лимита",
       allowHint: (account: string) =>
-        `Разрешит этот запрос и согласится на траты сверх плана для «${account}» в этом проекте: следующие запуски с этим аккаунтом не спросят. Согласие можно отозвать в настройках проекта.`,
+        `Вы разрешите этот запрос и платную работу после лимита для «${account}» в этом проекте. ${paidWork.revokeHint}`,
       approved: (what: string) => `Разрешено: ${what}.`,
       denied: (what: string) => `Отклонено: ${what}.`,
       // The yes to an agent whose command had ended (control.md 5.2).
@@ -7810,10 +7944,10 @@ export const ru: typeof en = {
         later: "Разрешено. Агент прочитает письмо, когда продолжит работу.",
       },
       allowed: (what: string, account: string) =>
-        `Разрешено: ${what}. Траты сверх плана для «${account}» в проекте разрешены.`,
+        `Разрешено: ${what}. Платная работа после лимита для «${account}» в проекте разрешена.`,
       gone: "Запрос уже решён или истёк.",
       consentFailed:
-        "Согласие не сохранено, запрос не разрешён. Попробуйте ещё раз.",
+        "Разрешение не сохранено, запрос не разрешён. Попробуйте ещё раз.",
       // What became of the request after its consent was saved.
       keptOutcome: {
         refused: ", а сам запрос не разрешён.",
@@ -7825,13 +7959,13 @@ export const ru: typeof en = {
           ". Ядро больше не знает этот запрос, поэтому разрешён ли он, неизвестно.",
       },
       consentKept: (account: string, outcome: string) =>
-        `Согласие на траты сверх плана для «${account}» сохранено${outcome} Следующие запуски с этим аккаунтом в проекте не спросят. Отозвать согласие можно в настройках проекта, «Траты сверх плана».`,
+        `Разрешение на платную работу после лимита для «${account}» сохранено${outcome} ${paidWork.revokeHint}`,
       consentKeptIn: (account: string, project: string, outcome: string) =>
-        `${project}: согласие на траты сверх плана для «${account}» сохранено${outcome} Следующие запуски с этим аккаунтом в проекте не спросят. Отозвать согласие можно в настройках проекта, «Траты сверх плана».`,
+        `${project}: разрешение на платную работу после лимита для «${account}» сохранено${outcome} ${paidWork.revokeHint}`,
       keptSaid: (account: string) =>
-        `Согласие для «${account}» сохранено, а запрос не разрешён.`,
+        `Разрешение для «${account}» сохранено, а запрос не разрешён.`,
       keptUnsure: (account: string) =>
-        `Согласие для «${account}» сохранено; разрешён ли запрос, пока неизвестно.`,
+        `Разрешение для «${account}» сохранено; разрешён ли запрос, пока неизвестно.`,
       keptDismiss: "Понятно",
       termsChanged: (account: string, overage: string) =>
         `Условия изменились после запроса: у «${account}» теперь «${overage}». По этому запросу запуск уже не пройдёт. Отклоните его. Если запуск ещё нужен, попросите отправить новый запрос: в нём будут текущие условия.`,
@@ -7968,6 +8102,10 @@ export const ru: typeof en = {
         /** `act.sign_in` with the name of the account. */
         signInTo: (account: string) =>
           `Войдите в аккаунт «${account}»: «Настройки», «Аккаунты».`,
+        installMissingProgram: (name: string | undefined, button: string) =>
+          name
+            ? `${name} не найден на компьютере. Установите его и нажмите «${button}».`
+            : `Программа агента не найдена на компьютере. Установите её и нажмите «${button}».`,
         /** `button` is the name of the tab's own button. */
         press: (button: string) => `Нажмите «${button}».`,
       },
@@ -7997,6 +8135,11 @@ export const ru: typeof en = {
         possible_survivors: "старый процесс может ещё работать",
         session_open: "разговор открыт в терминале",
         unverified: "сессия не подтверждена",
+        lease_held: "сессия ещё занята другим запуском",
+        client_not_installed: "{client} не найден на компьютере",
+        policy_removed: "настройка перезапуска удалена",
+        role_removed: "роль убрана",
+        tab_missing: "вкладка роли недоступна",
         binding_changed: "сессия сменилась",
         not_resumable: "сессию нельзя возобновить",
         unsupported_resume: "программа агента не может возобновить эту сессию",
@@ -8019,6 +8162,7 @@ export const ru: typeof en = {
         core_restart: "adehq перезапустился во время проверки",
         ended: "роль завершилась",
       } as Record<string, string>,
+      missingAgentProgram: "программа агента не найдена на компьютере",
       last: (
         outcome: string,
         cause: string,
@@ -8040,20 +8184,23 @@ export const ru: typeof en = {
         "Сначала остановите и уберите лишние роли: в режиме «Один агент» живёт одна роль.",
     },
     consents: {
-      title: "Траты сверх плана",
-      hint: "Подписки, с которыми агенты этого проекта запускаются без вопроса, хотя подписка может тратить сверх плана.",
+      title: paidWork.title,
+      paidWork,
       empty:
-        "Согласий нет. Запуск на подписке, которая может тратить сверх плана, сначала спросит вас.",
-      since: (at: string) => `Согласие с ${moment(at)}`,
+        "Разрешений нет. Перед запуском на аккаунте, где такая оплата включена или adehq этого не знает, adehq спросит вас.",
+      since: (at: string, active: boolean) =>
+        active
+          ? `Разрешено с\u00a0${datedMoment(at)}`
+          : `Было разрешено с\u00a0${datedMoment(at)}`,
       notInForceBadge: "Не действует",
-      notInForceWhy: "Оказалось, что подписка может тратить сверх плана.",
-      notInForce:
-        "Не действует: оказалось, что подписка может тратить сверх плана.",
+      notInForceWhy: "Условия аккаунта изменились после разрешения.",
       removedAccount: "Аккаунт удалён",
-      revoke: "Отозвать",
-      revokeLabel: (account: string) => `Отозвать согласие для «${account}»`,
-      revoked: (account: string) => `Согласие для «${account}» отозвано.`,
-      failed: "Не удалось прочитать согласия.",
+      revoke: "Запретить",
+      revokeLabel: (account: string) =>
+        `Запретить платную работу после лимита для «${account}»`,
+      revoked: (account: string) =>
+        `Платная работа после лимита для «${account}» запрещена.`,
+      failed: "Не удалось прочитать разрешения.",
       retry: "Повторить",
     },
     sessions: {

@@ -622,8 +622,19 @@ type TerminalProbe = (terminal: Common_Terminal) => void;
 type ProjectProbe = (project: Common_Project) => void;
 type ClientsProbe = (clients: Common_AccountClientInfo[]) => void;
 type AccountProbe = (account: Common_Account) => void;
+/**
+ * One event of a role that joins the team or leaves it. The core sends a new tab
+ * before its role, and takes a role away before its tab.
+ */
+type TeamChange =
+  | { terminal: Common_Terminal }
+  | { role: Common_AdapterRole }
+  | { roleGone: string }
+  | { terminalGone: string };
+type TeamProbe = (change: TeamChange) => void;
 
 export type ControlSetup = {
+  unreadWait?: "unread_wait" | "unread_wait_routing";
   branchPicker?: {
     offered?: boolean;
     manualRead?: boolean;
@@ -689,6 +700,10 @@ export type ControlSetup = {
     | "no_account"
     | { held: string; account: string }
   )[];
+  /** Hold relaunch requests until the case lets the core answer. */
+  holdRelaunch?: true;
+  /** Hold the role snapshot until the case lets the core answer. */
+  holdRoleList?: boolean;
   /** The files of the role's pack: the core answers `agent.handover_pack`. */
   handoverFiles?: Common_AdapterHandoverFile[];
   /** The turn a tab in «Писать в диалоге» shows; `null` for none. */
@@ -743,6 +758,8 @@ export type ControlSetup = {
     move: Common_AccountMove;
     preview: Result<"account.plan.preview">;
   };
+  /** An in-progress move, with a record of the account reads around it. */
+  accountMove?: Common_AccountMove;
 };
 
 type PaletteSearchEntry = {
@@ -902,6 +919,28 @@ function controlBridge(setup: BridgeSetup) {
   // While true the window's reconnects fail.
   let offline = false;
   const requests: { op: string; args: unknown }[] = [];
+  let holdRoleList = setup.holdRoleList;
+  const heldLists: (() => void)[] = [];
+  if (holdRoleList)
+    Object.assign(window, {
+      ADE_RELEASE_ROLE_LIST: (release: boolean) => {
+        const count = heldLists.length;
+        if (release) {
+          holdRoleList = false;
+          for (const answer of heldLists.splice(0)) answer();
+        }
+        return count;
+      },
+    });
+  const heldRelaunches: (() => void)[] = [];
+  if (setup.holdRelaunch)
+    Object.assign(window, {
+      ADE_RELEASE_RELAUNCH: (release: boolean) => {
+        const count = heldRelaunches.length;
+        if (release) heldRelaunches.shift()?.();
+        return count;
+      },
+    });
   // Apart from `requests`: a page asks it on its own, and cases count those.
   const planQuestions: Record<string, unknown>[] = [];
   let detections = 0;
@@ -1078,6 +1117,8 @@ function controlBridge(setup: BridgeSetup) {
   const features = [
     "agents",
     "accounts",
+    ...(setup.unreadWait ? ["unread_wait"] : []),
+    ...(setup.unreadWait === "unread_wait_routing" ? [setup.unreadWait] : []),
     ...(setup.available ? ["control"] : []),
     ...(setup.ownerPages || waiting ? ["owner_pages"] : []),
     ...(waiting ? ["tasks"] : []),
@@ -1398,6 +1439,32 @@ function controlBridge(setup: BridgeSetup) {
     publish("terminal.updated", { terminal });
   };
   Object.assign(window, { ADE_CONTROL_TERMINAL: publishTab });
+  const changeTeam: TeamProbe = (change) => {
+    if ("terminal" in change) {
+      setup.terminals.push(change.terminal);
+      publish("terminal.added", { terminal: change.terminal });
+    } else if ("role" in change) {
+      setup.roles.push(change.role);
+      publish("role.added", { role: change.role });
+    } else if ("roleGone" in change) {
+      const at = setup.roles.findIndex(({ id }) => id === change.roleGone);
+      setup.roles.splice(at, 1);
+      publish("role.removed", { role_id: change.roleGone });
+    } else {
+      const at = setup.terminals.findIndex(
+        ({ id }) => id === change.terminalGone,
+      );
+      setup.terminals.splice(at, 1);
+      publish("terminal.removed", { terminal_id: change.terminalGone });
+    }
+  };
+  Object.assign(window, { ADE_CONTROL_TEAM: changeTeam });
+  const publishRole = (role: Common_AdapterRole) => {
+    const at = roles.findIndex((item) => item.id === role.id);
+    roles[at] = role;
+    publish("role.updated", { role });
+  };
+  Object.assign(window, { ADE_CONTROL_ROLE: publishRole });
   const publishProjectRow: ProjectProbe = (project) => {
     const at = projects.findIndex((item) => item.id === project.id);
     projects[at] = project;
@@ -1597,6 +1664,16 @@ function controlBridge(setup: BridgeSetup) {
       return refuse(id, "permission_denied", { op, reason: "owner_only" });
     const listed = answerWaiting(id, op, args);
     if (listed) return listed();
+    if (
+      setup.accountMove &&
+      [
+        "account.list",
+        "account.plan.get",
+        "account.project.get",
+        "account.move.get",
+      ].includes(op)
+    )
+      requests.push({ op, args });
     switch (op) {
       case "core.status":
         return reply(id, { ...status, limits, control });
@@ -1621,6 +1698,16 @@ function controlBridge(setup: BridgeSetup) {
         return reply(id, { worktrees: mainFolders(args.project_id) });
       case "account.list":
         return reply(id, { accounts: setup.accounts });
+      case "account.move.preview":
+        if (!setup.accountMove) break;
+        return reply(id, { billing_route_verified: true });
+      case "account.move":
+        if (args.terminal_id !== setup.accountMove?.terminal_id) break;
+        requests.push({ op, args });
+        return reply(id, { move: setup.accountMove });
+      case "account.move.get":
+        if (args.move_id !== setup.accountMove?.move_id) break;
+        return reply(id, { move: setup.accountMove });
       case "agent.local_models":
         if (!setup.localModels) break;
         // The server is still being asked.
@@ -2185,6 +2272,18 @@ function controlBridge(setup: BridgeSetup) {
                   },
                 ],
               });
+            if (holdRoleList && frame.t === "req" && frame.op === "role.list") {
+              heldLists.push(() => answer(frame.id, frame.op, frame.args));
+              return null;
+            }
+            if (
+              setup.holdRelaunch &&
+              frame.t === "req" &&
+              frame.op === "agent.relaunch"
+            ) {
+              heldRelaunches.push(() => answer(frame.id, frame.op, frame.args));
+              return null;
+            }
             if (frame.t === "req") answer(frame.id, frame.op, frame.args);
             return null;
           }
@@ -2224,6 +2323,30 @@ export function controlPaletteSearch(page: Page, release = false) {
       (
         window as unknown as { ADE_CONTROL_PALETTE_SEARCH: PaletteSearchProbe }
       ).ADE_CONTROL_PALETTE_SEARCH(release),
+    release,
+  );
+}
+
+export function heldRelaunches(page: Page, release = false) {
+  return page.evaluate(
+    (shouldRelease) =>
+      (
+        window as unknown as {
+          ADE_RELEASE_RELAUNCH: (release: boolean) => number;
+        }
+      ).ADE_RELEASE_RELAUNCH(shouldRelease),
+    release,
+  );
+}
+
+export function heldRoleLists(page: Page, release = false) {
+  return page.evaluate(
+    (release) =>
+      (
+        window as unknown as {
+          ADE_RELEASE_ROLE_LIST: (release: boolean) => number;
+        }
+      ).ADE_RELEASE_ROLE_LIST(release),
     release,
   );
 }
@@ -2269,6 +2392,17 @@ export function publishTerminal(page: Page, terminal: Common_Terminal) {
         window as unknown as { ADE_CONTROL_TERMINAL: TerminalProbe }
       ).ADE_CONTROL_TERMINAL(terminal),
     terminal,
+  );
+}
+
+/** The core publishes one step of a role that joins the team or leaves it. */
+export function changeTeam(page: Page, change: TeamChange) {
+  return page.evaluate(
+    (change) =>
+      (window as unknown as { ADE_CONTROL_TEAM: TeamProbe }).ADE_CONTROL_TEAM(
+        change,
+      ),
+    change,
   );
 }
 
@@ -2337,5 +2471,18 @@ export function controlRequests(
           ADE_CONTROL_REQUESTS: { op: string; args: Record<string, unknown> }[];
         }
       ).ADE_CONTROL_REQUESTS,
+  );
+}
+
+/** The core publishes this role's new state without changing its terminal. */
+export function publishRole(page: Page, role: Common_AdapterRole) {
+  return page.evaluate(
+    (role) =>
+      (
+        window as unknown as {
+          ADE_CONTROL_ROLE: (role: Common_AdapterRole) => void;
+        }
+      ).ADE_CONTROL_ROLE(role),
+    role,
   );
 }

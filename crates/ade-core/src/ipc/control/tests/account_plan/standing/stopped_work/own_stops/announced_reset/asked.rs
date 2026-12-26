@@ -609,6 +609,45 @@ async fn a_replacement_after_a_limit_in_the_dialogue_leaves_that_account() {
     }
 }
 
+/// Event: the vendor resets the account early, and the agent whose dialogue told the limit goes on
+/// with the person's next message. Nobody can ask that account, so its reading still says that it
+/// is full. The agent is not stopped by what it told itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_goes_on_before_the_announced_reset_is_not_stopped_by_its_own_limit() {
+    for &settings in ways() {
+        let core = looks_often("");
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let Some(dialogue) = Dialogue::install(&core).await else {
+            return;
+        };
+        let accounts = [(&pair.first, None), (&pair.second, None)];
+        plan(&core, &pair.project, &accounts, &[], false);
+        let (mut role, refuse) =
+            at_work_in_dialogue(&core, &mut owner, &pair, &dialogue, settings).await;
+        let reset = now() / 1_000 * 1_000 + 60 * MINUTE;
+        refused_with(&dialogue, &mut role, refuse, refusal_at("five_hour", reset)).await;
+        wait("the limit on the account", || {
+            (reading_of(&core, &pair.first) != Value::Null).then_some(())
+        })
+        .await;
+        let next = json!({"prompt_id": "next", "prompt": "Go on"});
+        role.reports("UserPromptSubmit", next).await;
+        let stop = json!({"prompt_id": "next", "background_tasks": []});
+        role.reports("Stop", stop).await;
+        wait("the end of the next turn", || {
+            (role.state(&core) == "waiting_input").then_some(())
+        })
+        .await;
+        idle(&core, &mut role.peer, &role.terminal, &role.launch).await;
+        check_gates(&core, &pair.project);
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert_eq!(role.state(&core), "waiting_input");
+        let window = window_of(&reading_of(&core, &pair.first), "five_hour");
+        assert_eq!(window["resets_at"], timestamp(reset));
+    }
+}
+
 /// Event: the dialogue tells the limit of one window while the other window's stored end has passed.
 /// Once the told reset has passed too, a ceiling is judged on both, and a person's start goes
 /// through.

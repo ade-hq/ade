@@ -159,6 +159,16 @@ fn editor_keeps_project_and_template_revisions_independent() {
     );
     core.wait_initialized(&mut *stream);
 
+    let home = root.path().join("account-home");
+    std::fs::create_dir_all(&home).unwrap();
+    core.write(
+        &mut *stream,
+        &json!({"t":"req", "id":2, "op":"account.register", "op_id":uuid::Uuid::now_v7(),
+            "args":{"client":"codex", "kind":"subscription", "path":home}}),
+    );
+    let registered = core.read(&mut *stream);
+    assert_eq!(registered["ok"], true, "{registered}");
+
     let mut id = 2;
     let mut send = |op, args| {
         id += 1;
@@ -167,12 +177,17 @@ fn editor_keeps_project_and_template_revisions_independent() {
     let template = send("account.plan.get", json!({}));
     assert_eq!(template["result"]["mode"], "template");
     assert_eq!(template["result"]["plan"], Value::Null);
-    let empty = json!({"auto_move": true, "allowed": [], "overflow": []});
+    let plan = json!({
+        "auto_move": true,
+        "allowed": [{"account_id": registered["result"]["account"]["id"], "client":"codex",
+            "spend_cap": null, "limit_share_percent": null, "five_hour_share_percent": null}],
+        "overflow": [],
+    });
     let updated = send(
         "account.plan.set",
-        json!({"revision": template["result"]["revision"], "plan": empty}),
+        json!({"revision": template["result"]["revision"], "plan": plan}),
     );
-    assert_eq!(updated["result"]["plan"], empty);
+    assert_eq!(updated["result"]["plan"], plan);
 
     let project = send("account.plan.get", json!({"project_id": PROJECT}));
     assert_eq!(project["result"]["mode"], "legacy");
@@ -180,7 +195,7 @@ fn editor_keeps_project_and_template_revisions_independent() {
     let args = json!({
         "project_id": PROJECT,
         "revision": project["result"]["revision"],
-        "plan": empty,
+        "plan": plan,
     });
     let saved = send("account.plan.set", args.clone());
     assert_eq!(saved["result"]["mode"], "managed");
@@ -198,6 +213,6 @@ fn editor_keeps_project_and_template_revisions_independent() {
     assert_eq!(cleared["result"]["plan"], Value::Null);
     let project = send("account.plan.get", json!({"project_id": PROJECT}));
     assert_eq!(project["result"]["mode"], "managed");
-    assert_eq!(project["result"]["plan"], empty);
+    assert_eq!(project["result"]["plan"], plan);
     core.stop(&mut *stream);
 }

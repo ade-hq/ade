@@ -427,6 +427,7 @@ impl Service {
             set_by_organization: false,
         };
         result.default_model = None;
+        result.default_model_source = None;
         result.models.clear();
         result.refresh_throttled = None;
         result.codex_hooks_question = None;

@@ -739,7 +739,8 @@ pub struct LocalDestination {
 #[serde(deny_unknown_fields)]
 pub struct RoleName {
     pub key: String,
-    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -885,6 +886,15 @@ pub struct LaunchResult {
     pub r#move: Option<AccountMove>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assignment_id: Option<Uuid7>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread_dispatch_after_reset: Option<UnreadDispatchAfterReset>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnreadDispatchAfterReset {
+    pub by_itself: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

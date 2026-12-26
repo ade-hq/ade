@@ -275,6 +275,8 @@ pub struct UsageLimitShare {
     pub gate: AccountLimitGate,
     pub basis: UsageBasis,
     pub inferred_end: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attributed_percent: Option<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

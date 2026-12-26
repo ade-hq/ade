@@ -17,7 +17,7 @@ use crate::{
     store::{Change, Episode, HistoryRow, RecoveryWrite, Store, StoreError},
     wire::{
         accounts::{LimitVerdict, ResolveArgs},
-        agents::{RecoveryAuthority, RecoveryHistoryKind},
+        agents::{RecoveryAuthority, RecoveryCause, RecoveryHistoryKind},
     },
 };
 
@@ -133,7 +133,7 @@ pub(super) fn tick(service: &Arc<Service>, store: &Arc<Mutex<Store>>) {
 /// Whether nothing is left to do for this generation.
 fn look(service: &Service, store: &Arc<Mutex<Store>>, one: &mut GoingOn) -> Result<bool> {
     let at = now();
-    let (adapter, kept) = {
+    let (adapter, kept, unread_dispatch) = {
         let guard = store.lock().expect("store poisoned");
         let live = guard
             .terminal(&one.episode.terminal_id)?
@@ -146,15 +146,19 @@ fn look(service: &Service, store: &Arc<Mutex<Store>>, one: &mut GoingOn) -> Resu
             // The next launch looks for the line by itself.
             return Ok(true);
         };
-        let kept = if one.choice == Choice::AfterProof && !one.submitted {
-            kept(service, &guard, &one.episode, one.target)?
+        let (kept, unread_dispatch) = if one.choice == Choice::AfterProof && !one.submitted {
+            (
+                kept(service, &guard, &one.episode, one.target)?,
+                one.episode.cause == RecoveryCause::Reset
+                    && guard.has_unread_dispatch(&one.episode.role_id)?,
+            )
         } else {
-            None
+            (None, false)
         };
-        (adapter, kept)
+        (adapter, kept, unread_dispatch)
     };
     let reason = if one.choice == Choice::AfterProof {
-        managed(service, one, &adapter, kept, at)
+        managed(service, one, &adapter, kept, unread_dispatch, at)
     } else if arrived(store, one, &adapter)? {
         Some("delivered")
     } else {
@@ -202,9 +206,12 @@ fn managed(
     one: &mut GoingOn,
     adapter: &Generation,
     kept: Option<&'static str>,
+    unread_dispatch: bool,
     at: i64,
 ) -> Option<&'static str> {
-    let step = service.pty.go_on(service, &one.episode, adapter, kept);
+    let step = service
+        .pty
+        .go_on(&one.episode, adapter, kept, unread_dispatch);
     match step {
         Ok(GoOn::Received) => return Some("delivered"),
         Ok(GoOn::Kept(reason)) => return Some(reason),

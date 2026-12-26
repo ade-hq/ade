@@ -5,6 +5,7 @@ import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import type {
   Accounts_import_preview_result,
   Accounts_import_receipt,
+  Common_Account,
 } from "../src/ipc/wire.generated";
 
 const catalogs = { en, ru };
@@ -20,6 +21,7 @@ type Setup = FixtureBuild & {
   languages?: Accounts_import_receipt["languages"];
   /** What each role the confirmed import wrote may do (ADE-418). */
   permissions?: Accounts_import_receipt["permissions"];
+  defaultImport?: { paid: Common_Account; added: Common_Account };
 };
 
 function bridge(setup: Setup) {
@@ -32,7 +34,14 @@ function bridge(setup: Setup) {
   let previews = 0;
   const calls: string[] = [];
   const epoch = "01a254bc-f780-7000-8000-5eed00000000";
-  const ev = 1;
+  let ev = 1;
+  let imported = false;
+  const accounts = () =>
+    setup.defaultImport
+      ? imported
+        ? [setup.defaultImport.paid, setup.defaultImport.added]
+        : [setup.defaultImport.paid]
+      : [];
   const core = {
     version: "0.1.0",
     build: setup.build,
@@ -76,6 +85,12 @@ function bridge(setup: Setup) {
     message.set(payload, 1);
     channel?.({ index: index++, message });
   }
+  function updated(
+    name: "account.added" | "account.updated",
+    account: Common_Account,
+  ) {
+    send({ t: "evt", sub: 1, ev: ++ev, name, data: { account } });
+  }
   Object.assign(window, {
     isTauri: true,
     __ADE_DESKTOP__: { locale: setup.locale, ownFrame: false },
@@ -111,6 +126,7 @@ function bridge(setup: Setup) {
               id: number;
               op: string;
               args: {
+                account_id?: string;
                 previous_preview_id?: string;
                 choices?: {
                   holds_reviewed?: boolean;
@@ -166,7 +182,7 @@ function bridge(setup: Setup) {
                     terminals: [],
                     operations: [],
                     worktrees: [],
-                    accounts: [],
+                    accounts: accounts(),
                   },
                 });
                 break;
@@ -177,7 +193,7 @@ function bridge(setup: Setup) {
                 reply({ icons: [] });
                 break;
               case "account.list":
-                reply({ accounts: [] });
+                reply({ accounts: accounts() });
                 break;
               case "terminal.list":
                 reply({ terminals: [] });
@@ -186,6 +202,10 @@ function bridge(setup: Setup) {
                 reply({ worktrees: [] });
                 break;
               case "account.import.preview": {
+                if (setup.defaultImport) {
+                  reply(setup.preview);
+                  break;
+                }
                 if (
                   setup.expiry === "review" &&
                   frame.args.previous_preview_id &&
@@ -238,6 +258,14 @@ function bridge(setup: Setup) {
                 break;
               }
               case "account.import.confirm":
+                if (setup.defaultImport) {
+                  imported = true;
+                  reply({ accounts: 1, pins: 0, roles: 0 });
+                  queueMicrotask(() =>
+                    updated("account.added", setup.defaultImport!.added),
+                  );
+                  break;
+                }
                 if (setup.expiry === "confirm" && !expired) {
                   expire();
                   break;
@@ -252,6 +280,20 @@ function bridge(setup: Setup) {
                     : {}),
                 });
                 break;
+              case "account.set_default": {
+                const imported = setup.defaultImport;
+                if (!imported || frame.args.account_id !== imported.added.id)
+                  throw new Error("Expected the newly imported account");
+                imported.paid.is_default = false;
+                imported.added.is_default = true;
+                updated("account.updated", imported.paid);
+                updated("account.updated", imported.added);
+                reply({
+                  account: imported.added,
+                  previous_default_id: imported.paid.id,
+                });
+                break;
+              }
               case "account.import.cancel":
                 reply({});
                 break;
@@ -1142,3 +1184,89 @@ for (const width of [390, 1440])
       animations: "disabled",
     });
   });
+
+test(
+  "ADE-914 router import offers the newly added subscription as an explicit default in English",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    const paid: Common_Account = {
+      id: "01a254bc-f780-7000-8000-5eed00000041",
+      label: "Usage-billed account for production and incident response",
+      client: "codex",
+      kind: "prepaid",
+      overage: "none",
+      home: {
+        path: "/fixture/codex-paid",
+        canonical_path: "/fixture/codex-paid",
+        location: "elsewhere",
+        origin: "adopted",
+        state: "ok",
+      },
+      is_default: true,
+      sign_in: {
+        state: "unknown",
+        source: "none",
+        method: null,
+        checked_at: null,
+        identity: null,
+        plan: null,
+        expires_at: null,
+      },
+      limits: null,
+      projection: "none",
+      created_at: "2026-12-26T00:00:00.000Z",
+      updated_at: "2026-12-26T00:00:00.000Z",
+    };
+    const row = {
+      ...preview.accounts[0]!,
+      disposition: "new",
+      is_default: false,
+    };
+    const added: Common_Account = {
+      ...paid,
+      id: "01a254bc-f780-7000-8000-5eed00000042",
+      label: row.label,
+      kind: "subscription",
+      is_default: false,
+      home: { ...paid.home, path: row.home, canonical_path: row.home },
+    };
+    await page.setViewportSize({ width: 800, height: 600 });
+    await addCoreBridge(page, bridge, {
+      locale: "en",
+      preview: {
+        ...preview,
+        accounts: [row],
+        pins: [],
+        roles: [],
+        ready: true,
+      },
+      defaultImport: { paid, added },
+    });
+    await page.goto("/?section=settings&settings=accounts");
+    await page
+      .getByRole("button", { name: "Import router settings", exact: true })
+      .click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("button", { name: /accounts\.json/ }).click();
+    await dialog.getByRole("button", { name: /compact\.json/ }).click();
+    await dialog.getByRole("button", { name: "Preview", exact: true }).click();
+    await dialog
+      .getByRole("button", { name: "Confirm import", exact: true })
+      .click();
+    const offer = dialog.getByRole("button", {
+      name: "Make default: work",
+      exact: true,
+    });
+    await expect(offer).toHaveAccessibleDescription(
+      `The default is now “${paid.label}”, and it is paid.`,
+    );
+    const calls = () =>
+      page.evaluate(() => Reflect.get(window, "ADE_IMPORT_CALLS") as string[]);
+    expect(await calls()).not.toContain("account.set_default");
+    await offer.click();
+    await expect(offer).toHaveCount(0);
+    expect(
+      (await calls()).filter((op) => op === "account.set_default"),
+    ).toHaveLength(1);
+  },
+);

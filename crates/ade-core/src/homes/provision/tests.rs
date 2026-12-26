@@ -356,6 +356,47 @@ async fn the_fake_server_provisions_a_runtime_that_verifies() {
 }
 
 #[tokio::test]
+async fn the_node_zip_publishes_only_the_executable_and_licence_when_both_exist() {
+    let machine = machine();
+    let installed = node_dir(&machine.data, "0.0.0");
+    let prefix = "node-v0.0.0-win-x64";
+    let binary = b"fake node binary\n";
+    let licence = b"fake node licence\n";
+    let files: [(&str, &[u8]); 3] = [
+        ("node-v0.0.0-win-x64/node.exe", binary),
+        ("node-v0.0.0-win-x64/npm.cmd", b"npm\n"),
+        ("node-v0.0.0-win-x64/LICENSE", licence),
+    ];
+    for has_licence in [false, true] {
+        let mut world = world();
+        let bytes = super::archive::stored_zip(&files[..2 + usize::from(has_licence)]);
+        world.pins.node.archive = format!("{prefix}.zip");
+        world.pins.node.archive_sha256 = sha256_hex(&bytes);
+        world.pins.node.binary_sha256 = sha256_hex(binary);
+        world
+            .routes
+            .insert(format!("/dist/v0.0.0/{}", world.pins.node.archive), bytes);
+        let server = Server::start(world.routes);
+        let result = ensure_in(&machine.data, &machine.fs, &world.pins, server.sources()).await;
+        if !has_licence {
+            let error = expect_failure(result);
+            assert_eq!(
+                (error.step, error.failure),
+                (Step::Node, Failure::InstallFailed)
+            );
+            assert!(names(installed.parent().unwrap()).is_empty());
+            continue;
+        }
+        assert_eq!(result.unwrap().node, installed.join("node.exe"));
+        assert_eq!(names(&installed), ["LICENSE", "node.exe"]);
+        assert_eq!(fs::read(installed.join("LICENSE")).unwrap(), licence);
+        assert_eq!(fs::read(installed.join("node.exe")).unwrap(), binary);
+        let found = find_in(&machine.data, &machine.fs, &world.pins).unwrap();
+        assert_eq!(found.node, installed.join("node.exe"));
+    }
+}
+
+#[tokio::test]
 async fn a_second_call_reuses_the_install_and_downloads_nothing() {
     let world = world();
     let server = Server::start(world.routes.clone());
@@ -863,7 +904,25 @@ fn the_node_pins_name_the_release_and_hold_sha256_values() {
             assert!(digest.bytes().all(|byte| byte.is_ascii_hexdigit()));
         }
     }
-    assert!(node_pin(HostOs::Windows, "x86_64").is_none());
+    for (arch, archive, archive_digest, binary_digest) in [
+        (
+            "x86_64",
+            "node-v24.24.0-win-x64.zip",
+            "97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc",
+            "48d1892809ac34d21aed7b21b3fbf6d6a4273b34a6637215e02f2d8fcefcb38e",
+        ),
+        (
+            "aarch64",
+            "node-v24.24.0-win-arm64.zip",
+            "e182bd1026a6811c5ef22d8380dcc0bbb78006f752ee911f830f9b418e0da22f",
+            "d195496fd982b3eb399836039a4e94a110c887aa500d33ac3e4c0a4f347de096",
+        ),
+    ] {
+        let pin = node_pin(HostOs::Windows, arch).unwrap();
+        assert_eq!(pin.archive, archive, "{arch}");
+        assert_eq!(pin.archive_sha256, archive_digest, "{arch}");
+        assert_eq!(pin.binary_sha256, binary_digest, "{arch}");
+    }
     assert_eq!(NODE_MODULES_DIGEST.len(), 64);
     assert!(
         NODE_MODULES_DIGEST

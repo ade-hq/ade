@@ -342,7 +342,7 @@ impl Press {
             && store
                 .claude_generation(&row.id, row.generation)
                 .map_err(store_failure)?
-                .is_some_and(|one| one.limit_reset(now()).is_some())
+                .is_some_and(|one| one.stands_until(now()).is_some())
         {
             let held = store.claude_account(&row.id, row.generation);
             full = held.map_err(store_failure)?.map(|one| one.account_id);
