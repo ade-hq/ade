@@ -180,10 +180,10 @@ async fn costly_left(fresh: bool) {
             ok(&owner.req("account.update", args).await);
         }
         if fresh {
-            under_lock(&core, || {
+            past_reset(&core, reset, || {
                 pair.first.reading(&core, 20, now() + 300 * MINUTE);
-                looks_again(&core);
-            });
+            })
+            .await;
         } else {
             past_reset(&core, reset, || {}).await;
         }
@@ -200,9 +200,16 @@ async fn costly_left(fresh: bool) {
             Some(home) if home.as_deref() == Some(pair.first.home.as_os_str()) => {
                 "the account in question"
             }
+            Some(home) if home.as_deref() == Some(pair.second.home.as_os_str()) => {
+                "the second account, where the agent stands"
+            }
             Some(_) => "another account",
         };
         let _ = &worker;
+        let rows = owner.req("account.list", json!({})).await;
+        for one in rows["result"]["accounts"].as_array().into_iter().flatten() {
+            eprintln!("{case}: {} is {} overage {}", one["label"], one["kind"], one["overage"]);
+        }
         eprintln!("{case}: started on {on}");
         if change.is_some() && on == "the account in question" {
             bad.push(case);

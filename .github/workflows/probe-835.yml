@@ -52,7 +52,7 @@ jobs:
         timeout-minutes: 25
         run: |
           code=0
-          cargo test --locked -p ade-core --features sandbox --lib -- --nocapture --test-threads=1 costly_ > run.log 2>&1 || code=$?
+          cargo test --locked -p ade-core --features sandbox --lib -- --nocapture --test-threads=1 costly_left > run.log 2>&1 || code=$?
           grep -a "PROBE\|^test \|^test result\|panicked at\|^waiting for\|started on an account\|^error\|^ *-->" -A1 run.log | cut -c1-600 | uniq -c
           exit $code
 
@@ -100,6 +100,6 @@ jobs:
         timeout-minutes: 25
         run: |
           code=0
-          cargo test --locked -p ade-core --features sandbox --lib -- --nocapture --test-threads=1 costly_ > run.log 2>&1 || code=$?
+          cargo test --locked -p ade-core --features sandbox --lib -- --nocapture --test-threads=1 costly_left > run.log 2>&1 || code=$?
           grep -a "PROBE\|^test \|^test result\|panicked at\|^waiting for\|started on an account\|^error\|^ *-->" -A1 run.log | cut -c1-600 | uniq -c
           exit $code
