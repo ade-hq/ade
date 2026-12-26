@@ -106,6 +106,7 @@ impl Service {
             .read_snapshot(|store: &Store| {
                 let mut result = limits::compute(
                     &self.platform,
+                    &self.accounts.limits,
                     store,
                     args.project_id.as_deref(),
                     as_of,

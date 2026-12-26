@@ -223,6 +223,7 @@ pub(super) fn completeness(
 /// What the store shows of why an account has no stored reading (usage.md 2.2), first match.
 fn none_why(
     platform: &Platform,
+    limits: &account_limits::Policy,
     store: &Store,
     row: &AccountRecord,
     live_claude: bool,
@@ -243,7 +244,7 @@ fn none_why(
             }
         }
         AccountClient::ClaudeCode if !live_claude => {
-            let unavailable = account_limits::claude_probe_unavailable(platform, row);
+            let unavailable = account_limits::claude_probe_unavailable(platform, limits, row);
             if unavailable == Some(UsageNoneWhy::ClaudePlatformUnsupported) {
                 return Ok(UsageNoneWhy::ClaudePlatformUnsupported);
             }
@@ -271,8 +272,9 @@ fn none_why(
 }
 
 /// The reading of an account and the instants at which it changes by itself (usage.md 2.7).
-pub(super) fn reading_view(
+fn reading_view(
     platform: &Platform,
+    limits: &account_limits::Policy,
     store: &Store,
     row: &AccountRecord,
     as_of: i64,
@@ -281,7 +283,7 @@ pub(super) fn reading_view(
     let Some(reading) = &row.account.limits else {
         let live_claude = row.account.client == AccountClient::ClaudeCode
             && store.has_live_claude_account(&row.account.id)?;
-        let why = none_why(platform, store, row, live_claude)?;
+        let why = none_why(platform, limits, store, row, live_claude)?;
         let checked_at = (why == UsageNoneWhy::AgyNoWindows)
             .then(|| row.account.sign_in.checked_at.clone())
             .flatten();
@@ -440,6 +442,7 @@ fn place_of(relation: UsageRelation) -> UsagePlace {
 
 pub(super) fn compute(
     platform: &Platform,
+    limits: &account_limits::Policy,
     store: &Store,
     project: Option<&str>,
     as_of: i64,
@@ -543,11 +546,11 @@ pub(super) fn compute(
                     ),
                     qwen_console::Display::Missing(why) => {
                         qwen_console_why = Some(why);
-                        reading_view(platform, store, row, as_of, fresh_ms)?
+                        reading_view(platform, limits, store, row, as_of, fresh_ms)?
                     }
                 }
             }
-            _ => reading_view(platform, store, row, as_of, fresh_ms)?,
+            _ => reading_view(platform, limits, store, row, as_of, fresh_ms)?,
         };
         changes.extend(deadlines);
         let subscription = account.kind == AccountKind::Subscription;

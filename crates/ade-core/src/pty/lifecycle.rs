@@ -718,8 +718,7 @@ impl Manager {
             .and_then(|()| {
                 // Recheck the admitted recovery before preparing the process and its control role.
                 if let Some(admission) = &recovery {
-                    let store = store.lock().expect("store poisoned");
-                    admission.recheck_before_spawn(service, &store)?;
+                    admission.recheck_before_spawn(service, store)?;
                 }
                 if let Some(project) = &unless_paused {
                     let store = store.lock().expect("store poisoned");

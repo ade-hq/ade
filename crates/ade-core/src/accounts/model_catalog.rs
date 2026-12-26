@@ -53,6 +53,25 @@ const STALE_MS: i64 = 300_000;
 const MIN_ATTEMPT: Duration = Duration::from_secs(30);
 pub(super) const CODEX_VERSION_BUDGET: Duration = Duration::from_secs(10);
 
+/// Windows admission's policy read, bound to the homes read outside the store lock.
+#[derive(Default)]
+pub(crate) struct ClaudeModelPolicy {
+    homes: HashMap<CanonicalPath, (FileId, bool)>,
+    launch_model: Option<String>,
+}
+
+impl ClaudeModelPolicy {
+    fn managed(&self, row: &AccountRecord) -> Option<bool> {
+        let (id, managed) = self.homes.get(&row.canonical)?;
+        (*id == row.file_id).then_some(*managed)
+    }
+
+    pub(crate) fn unaskable(&self, row: &AccountRecord) -> bool {
+        self.managed(row)
+            .is_some_and(|managed| claude_usage::eligibility(row, || managed).is_some())
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 struct Snapshot {
     rows: Vec<AccountModelOption>,
@@ -940,7 +959,8 @@ impl Service {
         let before = read();
         let fresh = before.is_some_and(|at| now() - at < claude_list::FRESH_MS);
         if mode == ModelRefreshMode::IfStale && fresh
-            || claude_usage::unavailable(&self.platform, row).is_some()
+            || claude_usage::unavailable(&self.platform, &self.accounts.limits.claude_policy, row)
+                .is_some()
             || self.catalogue_access(row).is_err()
         {
             return self.read_model_catalog_passive(selection);
@@ -997,6 +1017,64 @@ impl Service {
         (false, launch)
     }
 
+    /// Read only the Windows policy inputs that a decision about these accounts can use.
+    pub(crate) fn read_model_policy<'a>(
+        &self,
+        store: &Mutex<Store>,
+        ids: impl IntoIterator<Item = &'a str>,
+    ) -> std::result::Result<Option<ClaudeModelPolicy>, StoreError> {
+        if host_os() != HostOs::Windows {
+            return Ok(None);
+        }
+        let rows = {
+            let store = store.lock().expect("store poisoned");
+            ids.into_iter()
+                .map(|id| store.account(id))
+                .collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        Ok(self.model_policy_for_rows(rows.iter().flatten()))
+    }
+
+    /// The caller has released the store before reading Windows policy and profile metadata.
+    pub(crate) fn model_policy_for_rows<'a>(
+        &self,
+        rows: impl IntoIterator<Item = &'a AccountRecord>,
+    ) -> Option<ClaudeModelPolicy> {
+        if host_os() != HostOs::Windows {
+            return None;
+        }
+        let mut rows = rows
+            .into_iter()
+            .filter(|row| row.account.client == AccountClient::ClaudeCode)
+            .peekable();
+        let mut policy = ClaudeModelPolicy::default();
+        if rows.peek().is_none() {
+            return Some(policy);
+        }
+        let base = self.platform.shells.base_environment(false).ok();
+        let env = base.as_ref().map(|base| &base.env);
+        let managed = claude_usage::windows_machine_managed(&self.platform, env);
+        policy.launch_model = env
+            .and_then(|env| env.get(OsStr::new("ANTHROPIC_MODEL")))
+            .and_then(OsStr::to_str)
+            .map(str::to_owned);
+        for row in rows {
+            let home = row.canonical.as_path();
+            if self.check_account_home(row).is_ok() {
+                policy
+                    .homes
+                    .entry(row.canonical.clone())
+                    .or_insert_with(|| {
+                        (
+                            row.file_id.clone(),
+                            managed || claude_usage::home_policy_seen(home),
+                        )
+                    });
+            }
+        }
+        Some(policy)
+    }
+
     /// The model of the default row for Claude Code: what the settings and the environment of the
     /// start name, the list's own default when nothing does, and nothing when adehq cannot tell.
     fn claude_default(
@@ -1008,7 +1086,9 @@ impl Service {
     ) -> Result<Option<String>> {
         let project = self.catalogue_launch_directory(args, cwd)?;
         let project = project.as_ref().map(|directory| directory.cwd.as_path());
-        Ok(self.claude_default_in(row, project, launch))
+        Ok(self.claude_default_in(row, project, launch, || {
+            !self.claude_models_unavailable(row)
+        }))
     }
 
     /// The same for a start in the folder `project`, which stands.
@@ -1017,11 +1097,12 @@ impl Service {
         row: &AccountRecord,
         project: Option<&Path>,
         launch: Option<&str>,
+        may_use_list: impl FnOnce() -> bool,
     ) -> Option<String> {
         let home = row.canonical.as_path();
         match claude_list::named(home, project, launch) {
             Named::Model(model) => Some(model),
-            Named::ListDefault if !claude_usage::not_asked(&self.platform, row) => {
+            Named::ListDefault if may_use_list() => {
                 let paths = self.platform.paths.as_ref();
                 let kept = self.accounts.model_catalogs.lists.kept(paths, row);
                 kept.and_then(|kept| kept.default)
@@ -1033,21 +1114,47 @@ impl Service {
     /// The model that a start runs on, by the names under which the account knows its models: what
     /// the start names, or what Claude Code's own settings give there. The one place that resolves
     /// a name for the windows of one model (accounts.md 4.4).
-    fn start_model(&self, store: &Store, row: &AccountRecord, start: &StartOn<'_>) -> gate::Model {
-        let listed = self.claude_names(row);
+    fn start_model(
+        &self,
+        store: &Store,
+        row: &AccountRecord,
+        start: &StartOn<'_>,
+        policy: Option<&ClaudeModelPolicy>,
+    ) -> gate::Model {
         if row.account.client != AccountClient::ClaudeCode {
-            return gate::Model::new(None, &listed);
+            return gate::Model::new(None, &[]);
         }
+        let may_use_list = match policy {
+            Some(policy) => {
+                policy.managed(row) == Some(false)
+                    && !policy.unaskable(row)
+                    && !claude_usage::probe_failure(row)
+            }
+            None => !self.claude_models_unavailable(row),
+        };
+        let listed = if may_use_list {
+            self.kept_claude_names(row)
+        } else {
+            Vec::new()
+        };
         let default;
         let named = match start.model.filter(|model| *model != "default") {
             Some(model) => Some(model),
             None => {
-                let (managed, launch) = self.claude_model_source(row);
+                let (managed, launch) = match policy {
+                    Some(policy) => (
+                        policy.managed(row) != Some(false),
+                        policy.launch_model.clone(),
+                    ),
+                    None => self.claude_model_source(row),
+                };
                 default = if managed {
                     None
                 } else {
                     let folder = start_folder(store, start);
-                    self.claude_default_in(row, folder.as_deref(), launch.as_deref())
+                    self.claude_default_in(row, folder.as_deref(), launch.as_deref(), || {
+                        may_use_list
+                    })
                 };
                 default.as_deref()
             }
@@ -1126,11 +1233,17 @@ impl Service {
 
     /// The models that Claude Code has listed for the account, with what each name stands for.
     pub(crate) fn claude_names(&self, row: &AccountRecord) -> Vec<AccountModelOption> {
-        if row.account.client != AccountClient::ClaudeCode
-            || claude_usage::not_asked(&self.platform, row)
-        {
+        if row.account.client != AccountClient::ClaudeCode || self.claude_models_unavailable(row) {
             return Vec::new();
         }
+        self.kept_claude_names(row)
+    }
+
+    fn claude_models_unavailable(&self, row: &AccountRecord) -> bool {
+        claude_usage::not_asked(&self.platform, &self.accounts.limits.claude_policy, row)
+    }
+
+    fn kept_claude_names(&self, row: &AccountRecord) -> Vec<AccountModelOption> {
         let paths = self.platform.paths.as_ref();
         let kept = self.accounts.model_catalogs.lists.kept(paths, row);
         kept.map(|kept| kept.models).unwrap_or_default()
@@ -1144,10 +1257,20 @@ impl Service {
         row: &AccountRecord,
         start: &StartOn<'_>,
     ) -> AccountRecord {
+        self.for_start_with_policy(store, row, start, None)
+    }
+
+    pub(crate) fn for_start_with_policy(
+        &self,
+        store: &Store,
+        row: &AccountRecord,
+        start: &StartOn<'_>,
+        policy: Option<&ClaudeModelPolicy>,
+    ) -> AccountRecord {
         if !gate::stands_apart(row.account.limits.as_ref()) {
             return row.clone();
         }
-        let model = self.start_model(store, row, start);
+        let model = self.start_model(store, row, start, policy);
         let reading = row.account.limits.as_ref();
         let read = reading.and_then(|reading| parse_limit_timestamp(&reading.read_at));
         let at = now();
@@ -1167,12 +1290,23 @@ impl Service {
         role: &str,
         unsure: gate::Unsure,
     ) -> std::result::Result<AccountRecord, StoreError> {
+        self.for_role_with_policy(store, row, role, unsure, None)
+    }
+
+    pub(crate) fn for_role_with_policy(
+        &self,
+        store: &Store,
+        row: &AccountRecord,
+        role: &str,
+        unsure: gate::Unsure,
+        policy: Option<&ClaudeModelPolicy>,
+    ) -> std::result::Result<AccountRecord, StoreError> {
         let role = store.role(role)?;
         let start = role.as_ref().map_or_else(
             || StartOn::of_project(None, unsure),
             |role| StartOn::role(role, unsure),
         );
-        Ok(self.for_start(store, row, &start))
+        Ok(self.for_start_with_policy(store, row, &start, policy))
     }
 
     /// The record for an agent that stands at a limit. A person can have changed its model since
@@ -1192,7 +1326,7 @@ impl Service {
             || StartOn::of_project(None, gate::Unsure::Counts),
             |role| StartOn::role(role, gate::Unsure::Counts),
         );
-        let model = self.start_model(store, row, &start);
+        let model = self.start_model(store, row, &start, None);
         let room = self.accounts.limits.room_percent;
         Ok(gate::narrowed(room, row, |window| {
             let end = window.resets_at.as_deref().and_then(parse_limit_timestamp);
@@ -1337,7 +1471,8 @@ impl Service {
                 ..Catalogue::local(Err(Why::Unsupported), false)
             };
         }
-        let not_asked = claude_usage::not_asked(&self.platform, row);
+        let not_asked =
+            claude_usage::not_asked(&self.platform, &self.accounts.limits.claude_policy, row);
         let paths = self.platform.paths.as_ref();
         let lists = &self.accounts.model_catalogs.lists;
         let kept = (!not_asked).then(|| lists.kept(paths, row)).flatten();
@@ -1360,7 +1495,9 @@ impl Service {
                 }
             }
         };
-        let askable = !not_asked && claude_usage::unavailable(&self.platform, row).is_none();
+        let askable = !not_asked
+            && claude_usage::unavailable(&self.platform, &self.accounts.limits.claude_policy, row)
+                .is_none();
         Catalogue {
             fresh_ms: Some(claude_list::FRESH_MS),
             ..Catalogue::local(Ok(snapshot), askable)

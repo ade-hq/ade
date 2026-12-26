@@ -18,7 +18,7 @@ use super::{
     claude_usage::{self, Answer, Outcome, PROOF_MS, Said},
     gate::{StartOn, of_everyone},
     get,
-    model_catalog::claude_list,
+    model_catalog::{ClaudeModelPolicy, claude_list},
     store_error,
     whole_run::{self, HELD, Input, Look, Run, Turn},
 };
@@ -220,12 +220,25 @@ impl Service {
         row: &AccountRecord,
         start: &StartOn<'_>,
     ) -> Option<(LimitVerdict, Option<i64>)> {
+        self.undated_verdict_with_policy(store, row, start, None)
+    }
+
+    pub(crate) fn undated_verdict_with_policy(
+        &self,
+        store: &Store,
+        row: &AccountRecord,
+        start: &StartOn<'_>,
+        policy: Option<&ClaudeModelPolicy>,
+    ) -> Option<(LimitVerdict, Option<i64>)> {
         let windows = (self.accounts.answers).read(row, |named| named.undated.clone())??;
         let (limits, at) = (&self.accounts.limits, now());
         let mut row = row.clone();
         let reading = limits.reading(LimitSource::ClaudeUsageControl, windows, true, at);
         row.account.limits = Some(reading);
-        let reading = self.for_start(store, &row, start).account.limits?;
+        let reading = self
+            .for_start_with_policy(store, &row, start, policy)
+            .account
+            .limits?;
         let verdict = limits.start_verdict(Some(&reading), at);
         Some((verdict, limits.closed_until(&reading)))
     }
@@ -315,7 +328,11 @@ impl Service {
             {
                 return Ok((self.limit_result(id, row.account.limits, at), false));
             }
-            let unavailable = claude_usage::unavailable(&self.platform, &row);
+            let unavailable = claude_usage::unavailable(
+                &self.platform,
+                &self.accounts.limits.claude_policy,
+                &row,
+            );
             // From our own question on, since the numbers can be older than it.
             let asked = match (&row.limit_failure, &row.account.limits) {
                 (Some((_, asked)), _) => Some(*asked),

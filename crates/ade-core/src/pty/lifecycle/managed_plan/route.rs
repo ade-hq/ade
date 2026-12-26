@@ -225,7 +225,9 @@ fn startable(
         let store = db.lock().expect("store poisoned");
         gate::refuse_held(&store, account)?;
         let row = store.account(account).map_err(store_failure)?;
-        row.is_some_and(|row| duty::cannot_be_asked(&service.platform, &row))
+        row.is_some_and(|row| {
+            duty::cannot_be_asked(&service.platform, &service.accounts.limits, &row)
+        })
     };
     // A preview drops what is unknown, which a press may learn by asking. Of an account that
     // nobody can ask there is nothing to learn: the form shows what the press will judge.

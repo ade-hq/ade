@@ -38,15 +38,17 @@ pub(crate) const CLAUDE_USAGE_VERSION: &str = "2.1.341";
 /// and the managed settings files (usage.md 2.2).
 pub(crate) fn claude_probe_unavailable(
     platform: &Platform,
+    limits: &Policy,
     row: &AccountRecord,
 ) -> Option<UsageNoneWhy> {
-    claude_usage::unavailable(platform, row)
+    claude_usage::unavailable(platform, &limits.claude_policy, row)
 }
 
 pub(crate) struct Policy {
     pub(crate) room_percent: Room,
     pub(crate) fresh_ms: i64,
     pub(crate) min_interval_ms: i64,
+    pub(crate) claude_policy: claude_usage::PolicyCache,
     probes: Mutex<HashMap<String, Weak<Mutex<()>>>>,
     /// When each account was last asked beside its live session, as it counts for a start. The
     /// store keeps no time of a question that failed there.
@@ -63,6 +65,7 @@ impl Default for Policy {
             room_percent: Room::default(),
             fresh_ms: 300_000,
             min_interval_ms: 60_000,
+            claude_policy: claude_usage::PolicyCache::default(),
             probes: Mutex::default(),
             beside: Mutex::default(),
             agy_asked: Mutex::default(),
@@ -492,7 +495,7 @@ impl Service {
         };
         let unaskable = |row: &AccountRecord| {
             row.account.client == AccountClient::ClaudeCode
-                && duty::cannot_be_asked(&self.platform, row)
+                && duty::cannot_be_asked(&self.platform, &self.accounts.limits, row)
         };
         let Some(mut row) = store.account(&binding.account_id)?.filter(unaskable) else {
             return Ok(None);

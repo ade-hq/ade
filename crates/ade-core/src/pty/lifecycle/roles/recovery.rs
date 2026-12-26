@@ -6,6 +6,7 @@ use crate::{
     accounts::{
         claude_usage::PROOF_MS,
         gate::{self, StartOn, Unsure},
+        model_catalog::ClaudeModelPolicy,
         moves::BillingCheck,
     },
     agents::continuation::{self, Choice},
@@ -331,6 +332,15 @@ impl Admission {
         self.by_time
     }
 
+    pub(in crate::pty::lifecycle) fn read_model_policy(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+    ) -> Result<Option<ClaudeModelPolicy>> {
+        duty::recovery_model_policy(service, store, &self.episode, Some(&self.account_id))
+            .map_err(store_failure)
+    }
+
     fn check_plan(&self, store: &Store) -> Result<()> {
         let plan = super::super::managed_plan::read(store, &self.episode.project_id)?;
         if plan != self.plan {
@@ -350,25 +360,48 @@ impl Admission {
         service: &Service,
         store: &Store,
         account: &AccountRecord,
+        policy: Option<&ClaudeModelPolicy>,
     ) -> Result<AccountRecord> {
         let role = &self.episode.role_id;
         let account = service
-            .for_role(store, account, role, Unsure::Counts)
+            .for_role_with_policy(store, account, role, Unsure::Counts, policy)
             .map_err(store_failure)?;
-        Ok(if self.by_time {
-            duty::as_after_reset(&service.accounts.limits, &account, now())
-        } else {
-            account
-        })
+        Ok(
+            if self.by_time
+                && duty::cannot_be_asked_with_policy(
+                    &service.platform,
+                    &service.accounts.limits,
+                    &account,
+                    policy,
+                )
+            {
+                duty::as_after_reset(&service.accounts.limits, &account, now())
+            } else {
+                account
+            },
+        )
     }
 
     /// Room by the numbers of an unknown time, for this role's model.
-    fn undated_room(&self, service: &Service, store: &Store, row: &AccountRecord) -> Result<bool> {
+    fn undated_room(
+        &self,
+        service: &Service,
+        store: &Store,
+        row: &AccountRecord,
+        policy: Option<&ClaudeModelPolicy>,
+    ) -> Result<bool> {
         let role = live_role(store, &self.episode.role_id)?;
-        Ok(service.undated_room(store, row, &StartOn::role(&role, Unsure::Counts)))
+        Ok(service
+            .undated_verdict_with_policy(store, row, &StartOn::role(&role, Unsure::Counts), policy)
+            .is_some_and(|(verdict, _)| verdict == LimitVerdict::Room))
     }
 
-    fn check_account(&self, service: &Service, store: &Store) -> Result<AccountRecord> {
+    fn check_account(
+        &self,
+        service: &Service,
+        store: &Store,
+        policy: Option<&ClaudeModelPolicy>,
+    ) -> Result<AccountRecord> {
         let account = store
             .account(&self.account_id)
             .map_err(store_failure)?
@@ -379,14 +412,16 @@ impl Admission {
         if route_key(&account) != self.route {
             return Err(refused("account"));
         }
-        let account = self.judged(service, store, &account)?;
+        let account = self.judged(service, store, &account, policy)?;
         let verdict = match self.purpose {
             Purpose::Start => service.start_verdict(&account),
             Purpose::Move => service.recovery_verdict(&account),
         };
         let room = match verdict {
             LimitVerdict::Room => true,
-            LimitVerdict::Unknown => self.undated && self.undated_room(service, store, &account)?,
+            LimitVerdict::Unknown => {
+                self.undated && self.undated_room(service, store, &account, policy)?
+            }
             LimitVerdict::Full => false,
         };
         if !room {
@@ -402,9 +437,10 @@ impl Admission {
         store: &Store,
         account: &AccountRecord,
         project: Option<&str>,
+        policy: Option<&ClaudeModelPolicy>,
     ) -> Result<Option<Failure>> {
         let fresh_ms = service.accounts.limits.fresh_ms;
-        let account = &self.judged(service, store, account)?;
+        let account = &self.judged(service, store, account, policy)?;
         if self.undated {
             gate::undated_refusal(store, account, project, now(), fresh_ms)
         } else {
@@ -417,15 +453,21 @@ impl Admission {
     pub(in crate::pty::lifecycle) fn recheck_before_spawn(
         &self,
         service: &Service,
-        store: &Store,
+        handle: &SharedStore,
     ) -> Result<()> {
+        let policy = self.read_model_policy(service, handle)?;
+        let store = &handle.lock().expect("store poisoned");
         self.check_plan(store)?;
-        if self.plan.is_some() {
-            let account = self.check_account(service, store)?;
+        if self.plan.is_some() || policy.is_some() {
+            let account = self.check_account(service, store, policy.as_ref())?;
             gate::refuse_held(store, &self.account_id)?;
-            if let Some(refusal) =
-                self.start_refusal(service, store, &account, Some(&self.episode.project_id))?
-            {
+            if let Some(refusal) = self.start_refusal(
+                service,
+                store,
+                &account,
+                Some(&self.episode.project_id),
+                policy.as_ref(),
+            )? {
                 return Err(refusal);
             }
         }
@@ -439,6 +481,7 @@ impl Admission {
         service: &Service,
         store: &Store,
         row: &TerminalRecord,
+        policy: Option<&ClaudeModelPolicy>,
     ) -> Result<(Episode, Vec<HistoryRow>)> {
         let mut episode = store
             .open_episode(&self.episode.role_id)
@@ -493,7 +536,7 @@ impl Admission {
             return Err(refused("crash_budget"));
         }
         self.check_plan(store)?;
-        self.check_account(service, store)?;
+        self.check_account(service, store, policy)?;
         if let Some((client, _)) = &episode.session
             && crate::accounts::select(
                 store,
@@ -517,7 +560,7 @@ impl Admission {
         // While the try runs: whether the reset of an account that a move left was proven as it
         // began (`duty::attempt_failed`).
         episode.wait_due_at =
-            duty::proven_reset(service, store, &episode).map_err(store_failure)?;
+            duty::proven_reset(service, store, &episode, policy).map_err(store_failure)?;
         episode.wait_started_at = None;
         episode.probe = 0;
         episode.due_at = None;
@@ -801,10 +844,12 @@ impl Manager {
             };
         }
         if let Some(left) = spare {
+            let policy = duty::recovery_model_policy(service, store, episode, Some(&left.account))
+                .map_err(store_failure)?;
             let (waits, changed) = {
                 let guard = store.lock().expect("store poisoned");
-                let waits =
-                    duty::kept_try_waits(service, &guard, episode, left).map_err(store_failure)?;
+                let waits = duty::kept_try_waits(service, &guard, episode, left, policy.as_ref())
+                    .map_err(store_failure)?;
                 let account = guard.account(&left.account).map_err(store_failure)?;
                 let others = duty::others_changed_at(&guard, &episode.project_id, &left.account);
                 (
@@ -877,10 +922,16 @@ impl Manager {
         }
         // Only the windows that count for the role's model matter from here on.
         let start = StartOn::role(&exact.role, Unsure::Counts);
-        let account = service.for_start(&store.lock().expect("store poisoned"), &account, &start);
+        let policy = service.model_policy_for_rows([&account]);
+        let account = service.for_start_with_policy(
+            &store.lock().expect("store poisoned"),
+            &account,
+            &start,
+            policy.as_ref(),
+        );
         let undated_verdict = |account: &AccountRecord| {
             let store = store.lock().expect("store poisoned");
-            service.undated_verdict(&store, account, &start)
+            service.undated_verdict_with_policy(&store, account, &start, policy.as_ref())
         };
         // Room on a current reading and every start gate clear. A missing,
         // stale or incomplete reading cannot authorize a launch, so the reader
@@ -918,12 +969,19 @@ impl Manager {
         // time is the proof, and the record is judged as it stands after it.
         let by_time = {
             let db = store.lock().expect("store poisoned");
-            let awaited =
-                duty::awaited_reset(service, &db, episode, &account).map_err(store_failure)?;
+            let awaited = duty::awaited_reset(service, &db, episode, &account, policy.as_ref())
+                .map_err(store_failure)?;
             match awaited {
                 Some(since) => matches!(
-                    duty::reset_proof(service, &db, episode, &account.account.id, since)
-                        .map_err(store_failure)?,
+                    duty::reset_proof(
+                        service,
+                        &db,
+                        episode,
+                        &account.account.id,
+                        since,
+                        policy.as_ref()
+                    )
+                    .map_err(store_failure)?,
                     duty::ResetProof::Time { .. }
                 ),
                 None => false,
@@ -1234,8 +1292,11 @@ impl Manager {
         };
         // The account that a move left, where nobody can ask it and its reset is proven by time.
         let by_time = {
+            let policy = duty::recovery_model_policy(service, store, episode, None)
+                .map_err(store_failure)?;
             let db = store.lock().expect("store poisoned");
-            duty::left_proven_by_time(service, &db, episode).map_err(store_failure)?
+            duty::left_proven_by_time(service, &db, episode, policy.as_ref())
+                .map_err(store_failure)?
         };
         let mut unanswered = false;
         let mut fetch = managed_package::Fetch::default();
@@ -1267,19 +1328,23 @@ impl Manager {
                 }
                 Err(cause) => return Err(cause),
             };
-            if let Some(left) = spare
-                && pick.selected.account_id != left.account
-                && duty::kept_try_waits(
+            if let Some(left) = spare.filter(|left| pick.selected.account_id != left.account) {
+                let policy =
+                    duty::recovery_model_policy(service, store, episode, Some(&left.account))
+                        .map_err(store_failure)?;
+                if duty::kept_try_waits(
                     service,
                     &store.lock().expect("store poisoned"),
                     episode,
                     left,
+                    policy.as_ref(),
                 )
                 .map_err(store_failure)?
                 .is_some()
-            {
-                excluded.insert(pick.selected.account_id.clone());
-                continue;
+                {
+                    excluded.insert(pick.selected.account_id.clone());
+                    continue;
+                }
             }
             let client = pick.selected.tuple.client;
             let tab = (exact.row.id.as_str(), exact.row.generation);
@@ -1410,6 +1475,7 @@ impl Manager {
         let turn = repository_turn(service, store, &exact.project.id)?;
         let session = self.session(&exact.row)?;
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+        let policy = admission.read_model_policy(service, store)?;
         let (target, mut role, location) = {
             let db = store.lock().expect("store poisoned");
             handovers::refuse(&db, &exact.role.id)?;
@@ -1427,7 +1493,7 @@ impl Manager {
             // Check the same authority before writing into the successor's history.
             let mut next = current;
             next.generation += 1;
-            admission.admit(service, &db, &next)?;
+            admission.admit(service, &db, &next, policy.as_ref())?;
             let target = match pick.recheck(service, &db, None) {
                 Err(cause) if managed_plan::held_since_choice(&cause) => return Ok(Err(cause)),
                 checked => checked?,

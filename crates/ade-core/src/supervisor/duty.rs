@@ -12,7 +12,7 @@ use std::{
     },
 };
 
-use ade_platform::{ExitStatus, Platform};
+use ade_platform::{ExitStatus, HostOs, Platform, host_os};
 use uuid::Uuid;
 
 use super::{
@@ -21,7 +21,7 @@ use super::{
     now,
 };
 use crate::{
-    accounts::{claude_usage, gate, limits},
+    accounts::{claude_usage, gate, limits, model_catalog::ClaudeModelPolicy},
     ipc::{control::grants::check_role_mutation, receipts::Receipt},
     pick::CAPACITY_BLOCK_MS,
     pty::{RecoveryAttempt as Attempt, SESSION_OPEN},
@@ -868,6 +868,19 @@ fn advance(
     if matches!(result, Attempt::Later) {
         return Ok(result);
     }
+    let wait_policy = match &result {
+        Attempt::Wait {
+            reason: "reading",
+            account,
+            ..
+        } => recovery_model_policy(
+            service,
+            store,
+            &episode,
+            account.as_deref().or(episode.account_id.as_deref()),
+        )?,
+        _ => None,
+    };
     let mut guard = store.lock().expect("store poisoned");
     // The outcome belongs to the state this attempt read: its own admission
     // for a start or an admitted failure, the unchanged wait otherwise. Any
@@ -913,6 +926,7 @@ fn advance(
                 (*reason, *until, *evidence, account.clone()),
                 (began, seen, episode.due_at),
                 at,
+                wait_policy.as_ref(),
             )?;
             drop(guard);
             publish_role(service, store, &episode);
@@ -1100,6 +1114,7 @@ fn schedule_wait(
     (reason, until, evidence, account): (&'static str, Option<i64>, bool, Option<String>),
     (began, seen, read): (i64, Option<i64>, Option<i64>),
     at: i64,
+    policy: Option<&ClaudeModelPolicy>,
 ) -> Result<()> {
     // A wait for a sign-in shows no time. It keeps the known end of another account all the same:
     // until then the day is not counted, and the next look comes by it.
@@ -1172,7 +1187,7 @@ fn schedule_wait(
     // be said for a day.
     if reason == "reading"
         && episode.wait_due_at.is_none_or(|due| due <= at)
-        && time_try_spent(service, store, &episode)?
+        && time_try_spent(service, store, &episode, policy)?
     {
         tell_try_failed(service, store, &mut episode, at)?;
     }
@@ -1180,21 +1195,26 @@ fn schedule_wait(
 }
 
 /// Whether the account that this wait is for has had the one try that its announced time allowed.
-fn time_try_spent(service: &Service, store: &Store, episode: &Episode) -> Result<bool> {
+fn time_try_spent(
+    service: &Service,
+    store: &Store,
+    episode: &Episode,
+    policy: Option<&ClaudeModelPolicy>,
+) -> Result<bool> {
     let Some(account) = episode.account_id.as_deref() else {
         return Ok(false);
     };
     let since = match left_bound(store, episode)?.filter(|left| left.account == account) {
         Some(left) => Some(left.reset),
         None => match store.account(account)? {
-            Some(row) => awaited_reset(service, store, episode, &row)?,
+            Some(row) => awaited_reset(service, store, episode, &row, policy)?,
             None => None,
         },
     };
     let Some(since) = since else {
         return Ok(false);
     };
-    let proof = reset_proof(service, store, episode, account, since)?;
+    let proof = reset_proof(service, store, episode, account, since, policy)?;
     Ok(matches!(proof, ResetProof::Spent))
 }
 
@@ -1348,7 +1368,7 @@ fn attempt_failed(
         let next = if began < bound.reset {
             Some(bound.reset)
         } else {
-            read_since(service, store, &episode, &bound.account, bound.reset)?
+            read_since(service, store, &episode, &bound.account, bound.reset, None)?
                 .and_then(|read| read.next)
                 .filter(|next| *next > began)
         };
@@ -1430,14 +1450,33 @@ fn moved_off(store: &Store, episode: &Episode) -> Result<Option<LeftBound>> {
 }
 
 /// Whether a reading has shown room on the account that was left since its reset.
+pub(crate) fn recovery_model_policy(
+    service: &Service,
+    handle: &Mutex<Store>,
+    episode: &Episode,
+    account: Option<&str>,
+) -> Result<Option<ClaudeModelPolicy>> {
+    if host_os() != HostOs::Windows {
+        return Ok(None);
+    }
+    let left = moved_off(&handle.lock().expect("store poisoned"), episode)?;
+    service.read_model_policy(
+        handle,
+        account
+            .into_iter()
+            .chain(left.as_ref().map(|bound| bound.account.as_str())),
+    )
+}
+
 fn room_since(
     service: &Service,
     store: &Store,
     episode: &Episode,
     bound: &LeftBound,
+    policy: Option<&ClaudeModelPolicy>,
 ) -> Result<bool> {
     Ok(
-        match reset_proof(service, store, episode, &bound.account, bound.reset)? {
+        match reset_proof(service, store, episode, &bound.account, bound.reset, policy)? {
             ResetProof::Reading(read) => !read.full,
             ResetProof::Time { .. } => true,
             ResetProof::Spent | ResetProof::Not => false,
@@ -1471,8 +1510,9 @@ pub(crate) fn reset_proof(
     episode: &Episode,
     account: &str,
     since: i64,
+    policy: Option<&ClaudeModelPolicy>,
 ) -> Result<ResetProof> {
-    if let Some(read) = read_since(service, store, episode, account, since)? {
+    if let Some(read) = read_since(service, store, episode, account, since, policy)? {
         return Ok(ResetProof::Reading(read));
     }
     let Some(row) = store.account(account)? else {
@@ -1486,7 +1526,7 @@ pub(crate) fn reset_proof(
         || read_after
         || row.account.client != AccountClient::ClaudeCode
         || row.account.sign_in.state != SignInState::SignedIn
-        || !cannot_be_asked(&service.platform, &row)
+        || !cannot_be_asked_with_policy(&service.platform, &service.accounts.limits, &row, policy)
     {
         return Ok(ResetProof::Not);
     }
@@ -1509,7 +1549,20 @@ pub(crate) fn reset_proof(
 #[cfg(test)]
 pub(crate) static ASKABLE: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-pub(crate) fn cannot_be_asked(platform: &Platform, row: &AccountRecord) -> bool {
+pub(crate) fn cannot_be_asked(
+    platform: &Platform,
+    limits: &crate::accounts::limits::Policy,
+    row: &AccountRecord,
+) -> bool {
+    cannot_be_asked_with_policy(platform, limits, row, None)
+}
+
+pub(crate) fn cannot_be_asked_with_policy(
+    platform: &Platform,
+    limits: &limits::Policy,
+    row: &AccountRecord,
+    policy: Option<&ClaudeModelPolicy>,
+) -> bool {
     #[cfg(test)]
     if ASKABLE
         .lock()
@@ -1518,7 +1571,10 @@ pub(crate) fn cannot_be_asked(platform: &Platform, row: &AccountRecord) -> bool 
     {
         return false;
     }
-    claude_usage::unaskable(platform, row).is_some()
+    match policy {
+        Some(policy) if row.account.client == AccountClient::ClaudeCode => policy.unaskable(row),
+        _ => claude_usage::unaskable_cached(platform, &limits.claude_policy, row).is_some(),
+    }
 }
 
 /// Whether a start of this agent on the account has begun since `since`.
@@ -1546,8 +1602,10 @@ pub(crate) fn awaited_reset(
     store: &Store,
     episode: &Episode,
     row: &AccountRecord,
+    policy: Option<&ClaudeModelPolicy>,
 ) -> Result<Option<i64>> {
-    let row = service.for_role(store, row, &episode.role_id, gate::Unsure::Counts)?;
+    let row =
+        service.for_role_with_policy(store, row, &episode.role_id, gate::Unsure::Counts, policy)?;
     let reading = row.account.limits.as_ref();
     let closed = reading.and_then(|reading| service.accounts.limits.closed_until(reading));
     if closed.is_some() {
@@ -1571,6 +1629,7 @@ pub(crate) fn left_proven_by_time(
     service: &Service,
     store: &Store,
     episode: &Episode,
+    policy: Option<&ClaudeModelPolicy>,
 ) -> Result<Option<String>> {
     let Some(bound) = left_bound(store, episode)? else {
         return Ok(None);
@@ -1580,7 +1639,7 @@ pub(crate) fn left_proven_by_time(
         .wait_due_at
         .filter(|_| episode.account_id.as_deref() == Some(bound.account.as_str()))
         .unwrap_or(bound.reset);
-    let proof = reset_proof(service, store, episode, &bound.account, since)?;
+    let proof = reset_proof(service, store, episode, &bound.account, since, policy)?;
     Ok(matches!(proof, ResetProof::Time { .. }).then_some(bound.account))
 }
 
@@ -1642,11 +1701,12 @@ pub(crate) fn proven_reset(
     service: &Service,
     store: &Store,
     episode: &Episode,
+    policy: Option<&ClaudeModelPolicy>,
 ) -> Result<Option<i64>> {
     let Some(bound) = moved_off(store, episode)? else {
         return Ok(None);
     };
-    Ok(room_since(service, store, episode, &bound)?.then_some(bound.reset))
+    Ok(room_since(service, store, episode, &bound, policy)?.then_some(bound.reset))
 }
 
 /// What a reading says of an account that a move left.
@@ -1664,11 +1724,18 @@ fn read_since(
     episode: &Episode,
     account: &str,
     since: i64,
+    policy: Option<&ClaudeModelPolicy>,
 ) -> Result<Option<Since>> {
     let Some(row) = store.account(account)? else {
         return Ok(None);
     };
-    let row = service.for_role(store, &row, &episode.role_id, gate::Unsure::Counts)?;
+    let row = service.for_role_with_policy(
+        store,
+        &row,
+        &episode.role_id,
+        gate::Unsure::Counts,
+        policy,
+    )?;
     let Some(reading) = row.account.limits.as_ref() else {
         return Ok(None);
     };
@@ -1718,9 +1785,10 @@ pub(crate) fn kept_try_waits(
     store: &Store,
     episode: &Episode,
     bound: &LeftBound,
+    policy: Option<&ClaudeModelPolicy>,
 ) -> Result<Option<(&'static str, Option<i64>)>> {
     // A signed-out account gives no number, so nobody waits for one.
-    if signed_out(store, &bound.account)? || room_since(service, store, episode, bound)? {
+    if signed_out(store, &bound.account)? || room_since(service, store, episode, bound, policy)? {
         return Ok(None);
     }
     // The time of a wait for that account, not of one for the account where the agent is.
@@ -1731,7 +1799,7 @@ pub(crate) fn kept_try_waits(
     if behind > now() {
         return Ok(Some(("limit", Some(behind))));
     }
-    let read = match reset_proof(service, store, episode, &bound.account, behind)? {
+    let read = match reset_proof(service, store, episode, &bound.account, behind, policy)? {
         ResetProof::Reading(read) => read,
         ResetProof::Time { .. } => return Ok(None),
         ResetProof::Spent | ResetProof::Not => return Ok(Some(("reading", Some(behind)))),

@@ -203,3 +203,102 @@ fn windows_usage_eligibility_applies_policy_before_enabling_the_probe() {
         );
     }
 }
+
+#[test]
+fn windows_policy_checks_both_machine_locations_and_requires_absolute_program_files() {
+    let root = tempfile::tempdir().unwrap();
+    let profile = root.path().join("profile-program-files");
+    let documented = root.path().join("documented-program-files/ClaudeCode");
+    let home = root.path().join("account");
+    let managed = || windows_policy_seen(&home, Some(&profile), &documented);
+    assert!(!managed());
+    for directory in [profile.join("ClaudeCode"), documented.clone()] {
+        fs::create_dir_all(&directory).unwrap();
+        let file = directory.join("managed-settings.json");
+        fs::write(&file, b"{}").unwrap();
+        assert!(managed(), "{}", directory.display());
+        fs::remove_file(file).unwrap();
+        assert!(!managed());
+    }
+    for invalid in [None, Some(Path::new("")), Some(Path::new("relative"))] {
+        assert!(windows_policy_seen(&home, invalid, &documented));
+    }
+}
+
+#[test]
+fn only_an_absent_policy_is_reused_for_the_same_folder() {
+    let (fixture, mut row) = row();
+    let cache = PolicyCache::default();
+    for _ in 0..2 {
+        assert!(cache.read(&row, || true));
+    }
+    assert!(!cache.read(&row, || false));
+    for _ in 0..3 {
+        assert!(!cache.read(&row, || panic!("cached absence was not reused")));
+    }
+    let home = row.canonical.as_path().to_owned();
+    let replacement = home.with_extension("replacement");
+    fs::create_dir(&replacement).unwrap();
+    row.file_id = fixture
+        .service
+        .platform
+        .paths
+        .file_id(&replacement)
+        .unwrap();
+    assert!(cache.read(&row, || true));
+    assert!(!cache.read(&row, || false));
+    cache
+        .absent
+        .lock()
+        .unwrap()
+        .get_mut(&row.canonical)
+        .unwrap()
+        .1 = Instant::now() - Duration::from_secs(65);
+    assert!(cache.read(&row, || true));
+}
+
+#[test]
+fn windows_usage_uses_the_ade_profile_for_the_clients_default_home() {
+    use crate::wire::accounts::HomeLocation;
+
+    if host_os() != HostOs::Windows {
+        return;
+    }
+    let (_fixture, mut row) = row();
+    let root = tempfile::tempdir().unwrap();
+    let (mut platform, machine) = fake::platform(FakeConfig::new(root.path())).unwrap();
+    let program = root.path().join("claude.exe");
+    fs::write(&program, b"fixture").unwrap();
+    let (log, seen) = std::sync::mpsc::channel();
+    machine.register_program(
+        &program,
+        Arc::new(move |ctx, args| {
+            assert_eq!(args, ["--version"]);
+            log.send(ctx.environment().clone()).unwrap();
+            ctx.write_out(b"2.1.358 (Claude Code)\n").unwrap();
+        }),
+    );
+    install_shells(&mut platform, program);
+    let home = platform.paths.home();
+    let default = home.join(".claude");
+    fs::create_dir(&default).unwrap();
+    row.canonical = platform.paths.canonicalize(&default).unwrap();
+    row.file_id = platform.paths.file_id(&default).unwrap();
+    row.account.home.location = HomeLocation::ClientDefault;
+
+    let question = prepare(&platform, &row, WAIT).unwrap();
+    let app_data = home.join("AppData");
+    let local = app_data.join("Local");
+    for env in [seen.try_recv().unwrap(), question.spec.env] {
+        for (name, path) in [
+            ("USERPROFILE", home.to_owned()),
+            ("APPDATA", app_data.join("Roaming")),
+            ("LOCALAPPDATA", local.clone()),
+            ("TEMP", local.join("Temp")),
+            ("TMP", local.join("Temp")),
+        ] {
+            assert_eq!(env.get(OsStr::new(name)), Some(path.as_os_str()), "{name}");
+        }
+        assert!(env.get(OsStr::new("CLAUDE_CONFIG_DIR")).is_none());
+    }
+}

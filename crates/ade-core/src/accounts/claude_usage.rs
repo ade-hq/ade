@@ -1,14 +1,16 @@
 //! One question to Claude Code about the limits of an account, and what its answer tells.
 
 use std::{
+    collections::HashMap,
     ffi::{OsStr, OsString},
     fs::File,
     io::Read,
     path::{Path, PathBuf},
-    time::Duration,
+    sync::Mutex,
+    time::{Duration, Instant},
 };
 
-use ade_platform::{Environment, HostOs, LaunchSpec, Platform, host_os};
+use ade_platform::{CanonicalPath, Environment, FileId, HostOs, LaunchSpec, Platform, host_os};
 use chrono::DateTime;
 use serde::Deserialize;
 use serde_json::{Number, Value};
@@ -35,6 +37,9 @@ use crate::{
 };
 
 const CONTROL_MIN: (u32, u32, u32) = (2, 1, 318);
+// Open only after a real signed-in Windows reading has been accepted (ADE-473).
+const WINDOWS_PROBE_ENABLED: bool = false;
+const WINDOWS_MANAGED_SETTINGS: &str = r"C:\Program Files\ClaudeCode";
 const CONTROL_ID: &str = "ade-usage";
 pub(super) const CONTROL_REQUEST: &[u8] = concat!(
     r#"{"type":"control_request","request_id":"ade-usage","request":{"subtype":"get_usage","skip_behaviors":true}}"#,
@@ -127,26 +132,60 @@ fn policy_seen(home: &Path, program_files: Option<&OsStr>, registry_policy: bool
     let machine = match host_os() {
         HostOs::Linux => PathBuf::from("/etc/claude-code"),
         HostOs::Macos => PathBuf::from("/Library/Application Support/ClaudeCode"),
-        HostOs::Windows => match program_files {
-            Some(root) => Path::new(root).join("ClaudeCode"),
-            None => return true,
-        },
+        HostOs::Windows => {
+            return windows_policy_seen(
+                home,
+                program_files.map(Path::new),
+                Path::new(WINDOWS_MANAGED_SETTINGS),
+            );
+        }
     };
-    ![
-        machine.join("managed-settings.json"),
-        machine.join("managed-settings.d"),
-        machine.join("managed-mcp.json"),
-        home.join("remote-settings.json"),
-        home.join("remote-settings-consent.json"),
-    ]
-    .iter()
-    .all(|path| matches!(path.try_exists(), Ok(false)))
+    machine_policy_seen(&machine)
+        || home_policy_seen(home)
         || host_os() == HostOs::Macos
             && !matches!(
                 Path::new("/Library/Managed Preferences/com.anthropic.claudecode.plist")
                     .try_exists(),
                 Ok(false)
             )
+}
+
+fn windows_policy_seen(home: &Path, program_files: Option<&Path>, documented: &Path) -> bool {
+    windows_machine_policy_seen(program_files, documented) || home_policy_seen(home)
+}
+
+fn windows_machine_policy_seen(program_files: Option<&Path>, documented: &Path) -> bool {
+    let Some(root) = program_files.filter(|root| root.is_absolute()) else {
+        return true;
+    };
+    let profile = root.join("ClaudeCode");
+    machine_policy_seen(&profile) || profile != documented && machine_policy_seen(documented)
+}
+
+fn machine_policy_seen(root: &Path) -> bool {
+    [
+        "managed-settings.json",
+        "managed-settings.d",
+        "managed-mcp.json",
+    ]
+    .iter()
+    .any(|name| !matches!(root.join(name).try_exists(), Ok(false)))
+}
+
+pub(super) fn home_policy_seen(home: &Path) -> bool {
+    ["remote-settings.json", "remote-settings-consent.json"]
+        .iter()
+        .any(|name| !matches!(home.join(name).try_exists(), Ok(false)))
+}
+
+pub(super) fn windows_machine_managed(platform: &Platform, launch: Option<&Environment>) -> bool {
+    platform.shells.claude_registry_policy_seen()
+        || windows_machine_policy_seen(
+            launch
+                .and_then(|env| env.get(OsStr::new("ProgramFiles")))
+                .map(Path::new),
+            Path::new(WINDOWS_MANAGED_SETTINGS),
+        )
 }
 
 /// Whether settings that an organisation manages can be in force in this folder.
@@ -159,23 +198,63 @@ pub(super) fn managed(home: &Path, platform: &Platform, launch: Option<&Environm
 }
 
 /// Why Claude Code is never asked in this folder, whoever is signed in there.
-pub(crate) fn unaskable(platform: &Platform, row: &AccountRecord) -> Option<UsageNoneWhy> {
-    // Asking on Windows is still to be built and proven (ADE-473).
-    if host_os() == HostOs::Windows {
+pub(crate) fn unaskable_cached(
+    platform: &Platform,
+    cache: &PolicyCache,
+    row: &AccountRecord,
+) -> Option<UsageNoneWhy> {
+    eligibility(row, || {
+        if host_os() == HostOs::Windows {
+            cache.policy_seen(platform, row)
+        } else {
+            policy_seen(row.canonical.as_path(), None, false)
+        }
+    })
+}
+
+/// A fresh policy check. The usage client calls this again under the account-folder turn.
+pub(super) fn unaskable(platform: &Platform, row: &AccountRecord) -> Option<UsageNoneWhy> {
+    platform_refusal(row).or_else(|| policy_unaskable(platform, row))
+}
+
+pub(super) fn eligibility(
+    row: &AccountRecord,
+    has_policy: impl FnOnce() -> bool,
+) -> Option<UsageNoneWhy> {
+    platform_refusal(row).or_else(|| policy_unaskable_with(row, has_policy))
+}
+
+fn platform_refusal(row: &AccountRecord) -> Option<UsageNoneWhy> {
+    if host_os() == HostOs::Windows
+        && (row.account.client != AccountClient::ClaudeCode
+            || !WINDOWS_PROBE_ENABLED
+            || windows_system_root(std::env::var_os("SystemRoot")).is_err())
+    {
         return Some(UsageNoneWhy::ClaudePlatformUnsupported);
     }
-    policy_unaskable(platform, row)
+    None
 }
 
 fn policy_unaskable(platform: &Platform, row: &AccountRecord) -> Option<UsageNoneWhy> {
-    let home = row.canonical.as_path();
+    policy_unaskable_with(row, || {
+        let home = row.canonical.as_path();
+        (host_os() == HostOs::Windows
+            && platform.paths.file_id(home).as_ref().ok() != Some(&row.file_id))
+            || probe_policy_seen(platform, home)
+    })
+}
+
+fn policy_unaskable_with(
+    row: &AccountRecord,
+    has_policy: impl FnOnce() -> bool,
+) -> Option<UsageNoneWhy> {
     if let Some((UsageNoneWhy::ClaudePlanUnsupported, _)) = row.limit_failure {
         return Some(UsageNoneWhy::ClaudePlanUnsupported);
     }
     let askable = row.account.kind == AccountKind::Subscription
-        && home_state(home) == HomeState::Ok
+        && home_state(row.canonical.as_path()) == HomeState::Ok
         // Safe mode and disableAllHooks can leave managed hooks active.
-        && !probe_policy_seen(platform, home);
+        && !has_policy();
     (!askable).then_some(UsageNoneWhy::ProbeNotEligible)
 }
 
@@ -187,19 +266,56 @@ fn probe_policy_seen(platform: &Platform, home: &Path) -> bool {
     managed(home, platform, base.as_ref().map(|base| &base.env))
 }
 
+/// Keep only absence. A present or unreadable policy is checked again on the next view.
+#[derive(Default)]
+pub(crate) struct PolicyCache {
+    absent: Mutex<HashMap<CanonicalPath, (FileId, Instant)>>,
+}
+
+impl PolicyCache {
+    fn policy_seen(&self, platform: &Platform, row: &AccountRecord) -> bool {
+        let home = row.canonical.as_path();
+        platform.paths.file_id(home).as_ref().ok() != Some(&row.file_id)
+            || self.read(row, || probe_policy_seen(platform, home))
+    }
+
+    fn read(&self, row: &AccountRecord, has_policy: impl FnOnce() -> bool) -> bool {
+        const MAX_AGE: Duration = Duration::from_secs(60);
+        let mut absent = self.absent.lock().expect("Claude policy cache poisoned");
+        let before = Instant::now();
+        absent.retain(|_, (_, seen)| before.duration_since(*seen) < MAX_AGE);
+        if absent
+            .get(&row.canonical)
+            .is_some_and(|(id, _)| *id == row.file_id)
+        {
+            return false;
+        }
+        // Discard an absence for a previous occupant of the same path.
+        absent.remove(&row.canonical);
+        if has_policy() {
+            return true;
+        }
+        absent.insert(row.canonical.clone(), (row.file_id.clone(), before));
+        false
+    }
+}
+
 /// Whether Claude Code is not asked about the account, whatever its folder holds: on Windows, for a
 /// plan of an organisation, or with a version that is refused or blocked.
-pub(super) fn not_asked(platform: &Platform, row: &AccountRecord) -> bool {
-    unaskable(platform, row).is_some()
-        || row.limit_failure.is_some_and(|(why, _)| {
-            matches!(
-                why,
-                UsageNoneWhy::ClaudeVersionUnsupported
-                    | UsageNoneWhy::ClaudeModelCall
-                    | UsageNoneWhy::ClaudeCaptureIncomplete
-                    | UsageNoneWhy::ProbeBlocked
-            )
-        })
+pub(super) fn not_asked(platform: &Platform, cache: &PolicyCache, row: &AccountRecord) -> bool {
+    unaskable_cached(platform, cache, row).is_some() || probe_failure(row)
+}
+
+pub(super) fn probe_failure(row: &AccountRecord) -> bool {
+    row.limit_failure.is_some_and(|(why, _)| {
+        matches!(
+            why,
+            UsageNoneWhy::ClaudeVersionUnsupported
+                | UsageNoneWhy::ClaudeModelCall
+                | UsageNoneWhy::ClaudeCaptureIncomplete
+                | UsageNoneWhy::ProbeBlocked
+        )
+    })
 }
 
 /// Whether the client of the account was found older than the question.
@@ -209,8 +325,12 @@ pub(super) fn version_refused(row: &AccountRecord) -> bool {
 }
 
 /// Why the account gets no reading while no session runs on it.
-pub(super) fn unavailable(platform: &Platform, row: &AccountRecord) -> Option<UsageNoneWhy> {
-    unaskable(platform, row).or_else(|| {
+pub(super) fn unavailable(
+    platform: &Platform,
+    cache: &PolicyCache,
+    row: &AccountRecord,
+) -> Option<UsageNoneWhy> {
+    unaskable_cached(platform, cache, row).or_else(|| {
         let sign_in = &row.account.sign_in;
         (sign_in.state != SignInState::SignedIn || sign_in.method.as_deref() != Some("claude.ai"))
             .then_some(UsageNoneWhy::ProbeNotEligible)
@@ -220,6 +340,11 @@ pub(super) fn unavailable(platform: &Platform, row: &AccountRecord) -> Option<Us
 pub(super) struct Question {
     pub(super) version: String,
     pub(super) spec: LaunchSpec,
+}
+
+fn windows_system_root(root: Option<OsString>) -> Result<OsString, UsageNoneWhy> {
+    root.filter(|root| !root.is_empty())
+        .ok_or(UsageNoneWhy::ClaudePlatformUnsupported)
 }
 
 pub(super) fn prepare(
@@ -238,10 +363,17 @@ fn prepare_with_system_root(
 ) -> Result<Question, UsageNoneWhy> {
     let mut env = Environment::new();
     if host_os() == HostOs::Windows {
-        let root = system_root()
-            .filter(|root| !root.is_empty())
-            .ok_or(UsageNoneWhy::ClaudePlatformUnsupported)?;
+        let root = windows_system_root(system_root())?;
         env.set("SystemRoot", root);
+        let home = platform.paths.home();
+        let app_data = home.join("AppData");
+        let local = app_data.join("Local");
+        let temp = local.join("Temp");
+        env.set("USERPROFILE", home.as_os_str());
+        env.set("APPDATA", app_data.join("Roaming").as_os_str());
+        env.set("LOCALAPPDATA", local.as_os_str());
+        env.set("TEMP", temp.as_os_str());
+        env.set("TMP", temp.as_os_str());
     }
     let unavailable = UsageNoneWhy::ClaudeProbeFailed;
     let base = platform

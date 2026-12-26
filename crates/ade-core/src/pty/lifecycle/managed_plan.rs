@@ -327,7 +327,8 @@ impl Criteria {
         for (id, _) in gate::managed::entries(&self.plan.plan) {
             let row = store.account(id).map_err(store_failure)?;
             if let Some(row) = row.filter(|row| {
-                !self.excluded.contains(id) && duty::cannot_be_asked(&service.platform, row)
+                !self.excluded.contains(id)
+                    && duty::cannot_be_asked(&service.platform, &service.accounts.limits, row)
             }) {
                 unasked.push(row);
             }

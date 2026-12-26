@@ -2670,6 +2670,18 @@ impl Manager {
         let unless_banned;
         // A relaunch, a move and a handover have kept their choice where they were admitted.
         let admits = !admitted && handover.is_none();
+        let model_policy = if let Some(admission) = &recovery {
+            admission.read_model_policy(service, store)?
+        } else if gated {
+            service
+                .read_model_policy(
+                    store,
+                    account.iter().map(|binding| binding.account_id.as_str()),
+                )
+                .map_err(store_failure)?
+        } else {
+            None
+        };
         {
             let mut store = store.lock().expect("store poisoned");
             if service.window_close_pending() {
@@ -2737,9 +2749,13 @@ impl Manager {
                 if gated {
                     let project = row.project_id.as_deref();
                     let refusal = match &recovery {
-                        Some(admission) => {
-                            admission.start_refusal(service, &store, &record, project)?
-                        }
+                        Some(admission) => admission.start_refusal(
+                            service,
+                            &store,
+                            &record,
+                            project,
+                            model_policy.as_ref(),
+                        )?,
                         None => {
                             let (limits, at) = (&service.accounts.limits, now());
                             let fresh_ms = limits.fresh_ms;
@@ -2752,7 +2768,12 @@ impl Manager {
                                 cwd: Some(row.cwd_canonical.as_path()),
                                 ..StartOn::role(&role, unsure)
                             };
-                            let record = service.for_start(&store, &record, &start);
+                            let record = service.for_start_with_policy(
+                                &store,
+                                &record,
+                                &start,
+                                model_policy.as_ref(),
+                            );
                             if asked {
                                 gate::asked_refusal(
                                     &service.platform,
@@ -2761,7 +2782,7 @@ impl Manager {
                                     &record,
                                     project,
                                     at,
-                                    fresh_ms,
+                                    model_policy.as_ref(),
                                 )
                             } else {
                                 gate::start_refusal(&store, &record, project, at, fresh_ms)
@@ -2809,7 +2830,9 @@ impl Manager {
             // Recheck the episode, policy, authority and room where the spawn is
             // committed; any other start supersedes a pending episode.
             let recovery = match &recovery {
-                Some(admission) => Some(admission.admit(service, &store, &row)?),
+                Some(admission) => {
+                    Some(admission.admit(service, &store, &row, model_policy.as_ref())?)
+                }
                 None => crate::supervisor::duty::supersede(&store, &role.id, now())
                     .map_err(store_failure)?
                     .map(|(episode, row)| (episode, vec![row])),

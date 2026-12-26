@@ -965,7 +965,7 @@ impl Manager {
                     &record,
                     project,
                     now(),
-                    fresh_ms,
+                    None,
                 )
             };
             if let Some(refusal) = refused.map_err(store_failure)? {

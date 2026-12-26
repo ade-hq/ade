@@ -253,8 +253,11 @@ impl Service {
         let start = request.start();
         // The account as this session finds it there: without the windows of other models.
         let judged = |row: &AccountRecord| {
+            let policy = (!request.asked)
+                .then(|| self.model_policy_for_rows([row]))
+                .flatten();
             let store = handle.lock().expect("store poisoned");
-            self.target_verdict(&self.for_start(&store, row, &start))
+            self.target_verdict(&self.for_start_with_policy(&store, row, &start, policy.as_ref()))
         };
         let (row, source, departure) = {
             let store = handle.lock().expect("store poisoned");
