@@ -1,0 +1,155 @@
+import { For, Show, createMemo } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { ClientMark } from "../clients/ClientMark";
+import { strings } from "../strings";
+import { StaleChip } from "../usage/parts";
+import { needsSignIn } from "../usage/refresh";
+import { readingText, windowName, type LimitWindow } from "../usage/texts";
+import type { LimitsAccount } from "../usage/usage-source";
+import { LimitRing } from "./LimitRing";
+import { accountWindows, windowRing } from "./limit-rings";
+
+const text = strings.overview.limits;
+const usage = strings.usage.limits;
+
+function WindowRing(props: {
+  window: LimitWindow;
+  among: readonly LimitWindow[];
+}) {
+  const ring = createMemo(() => windowRing(props.window, props.among));
+  return (
+    <LimitRing
+      name={ring().name}
+      percent={ring().percent}
+      reached={ring().reached}
+      resetsAt={ring().resetsAt}
+      note={ring().note}
+      end={ring().end}
+      forecast={props.window.forecast}
+      remaining
+    />
+  );
+}
+
+export function ProjectLimitRow(props: {
+  account: Pick<LimitsAccount, "account_id" | "client" | "label">;
+  limits?: LimitsAccount | undefined;
+  projectId: string;
+  working?: readonly string[] | undefined;
+  outsidePlan?: boolean | undefined;
+  hidden?: boolean | undefined;
+  reading?: boolean | undefined;
+  readFailed?: boolean | undefined;
+  before?: JSX.Element;
+  after?: JSX.Element;
+  children?: JSX.Element;
+}) {
+  const reading = () => props.limits?.reading;
+  const needsLogin = () => props.limits && needsSignIn(props.limits);
+  const windows = createMemo(() => {
+    const current = reading();
+    return current && !needsLogin() && !props.limits?.home
+      ? accountWindows(current)
+      : [];
+  });
+  const project = () =>
+    props.limits?.projects.find(
+      ({ project_id }) => project_id === props.projectId,
+    );
+  const working = () => props.working ?? [];
+  const hasAgent = () =>
+    working().length > 0 || project()?.relations.includes("bound");
+  const projectShare = () => {
+    if (!props.limits) return null;
+    if (!project()?.relations.includes("used")) return text.noProjectUsage;
+    const share = project()?.share;
+    const current = reading();
+    if (
+      share?.attributed_percent === undefined ||
+      !current ||
+      !("windows" in current)
+    )
+      return null;
+    const window = current.windows.find(
+      ({ name }) => name === share.gate.window,
+    );
+    return window
+      ? text.projectUsed(
+          strings.percentOf(share.attributed_percent),
+          windowName(window, current.windows),
+        )
+      : null;
+  };
+  const status = () => {
+    const current = reading();
+    const home = props.limits?.home;
+    if (home) return usage.home[home];
+    if (needsLogin()) return usage.why.signed_out;
+    if (props.reading) return usage.reading;
+    if (!current) return strings.usage.loading;
+    return readingText(current, props.account.client)?.text ?? usage.noWindow;
+  };
+  const readNote = () => {
+    if (needsLogin() || props.limits?.home) return null;
+    if (props.readFailed) return usage.readFailed;
+    const current = reading();
+    if (!current || !("windows" in current)) return null;
+    if (current.no_new_data) return usage.noNewData(current.read_at);
+    if (
+      current.state === "stale" &&
+      props.account.client === "claude_code" &&
+      hasAgent()
+    )
+      return text.agentReports;
+    return null;
+  };
+
+  return (
+    <li
+      class="ov-limit"
+      data-account={props.account.account_id}
+      hidden={props.hidden}
+    >
+      <div class="ov-limit-who">
+        {props.before}
+        <ClientMark client={props.account.client} />
+        <span class="ov-limit-name" translate="no" title={props.account.label}>
+          {props.account.label}
+        </span>
+        <Show when={windows().length > 0 && reading()}>
+          {(current) => <StaleChip reading={current()} />}
+        </Show>
+        <Show when={props.outsidePlan}>
+          <span class="ov-limit-text muted">{text.outsidePlan}</span>
+        </Show>
+        {props.after}
+      </div>
+      <Show
+        when={windows().length > 0}
+        fallback={<span class="ov-limit-text muted">{status()}</span>}
+      >
+        <div class="ov-limit-windows">
+          <For each={windows()} keyed={(window) => window.name}>
+            {(window) => <WindowRing window={window()} among={windows()} />}
+          </For>
+        </div>
+      </Show>
+      <Show when={readNote()}>
+        {(note) => (
+          <span class="ov-limit-text muted" role="status">
+            {note()}
+          </span>
+        )}
+      </Show>
+      <Show when={projectShare()}>
+        {(line) => <span class="ov-limit-text muted">{line()}</span>}
+      </Show>
+      <Show when={working().length > 0}>
+        <span class="ov-limit-text">
+          {text.working(strings.usage.list(working()))}
+        </span>
+      </Show>
+      {props.children}
+    </li>
+  );
+}

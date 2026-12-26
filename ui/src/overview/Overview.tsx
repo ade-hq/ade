@@ -262,7 +262,6 @@ function Blocks(props: {
           <LimitsCard
             projectId={props.project.id}
             open={props.open}
-            showAll
             terminals={props.coreTeam?.controls.terminals()}
           />
         }

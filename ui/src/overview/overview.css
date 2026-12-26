@@ -983,6 +983,19 @@
   box-shadow: inset 0 1px 0 var(--glass-edge);
 }
 
+.ov-limit[hidden] {
+  display: none;
+}
+
+.ov-limit-left {
+  display: block;
+  font-weight: normal;
+}
+
+.ov-limit-text {
+  overflow-wrap: anywhere;
+}
+
 .ov-limit-who {
   display: flex;
   align-items: center;

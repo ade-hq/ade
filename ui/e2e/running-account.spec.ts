@@ -154,11 +154,16 @@ test(
       name: "Лимиты проекта",
       exact: true,
     });
+    const rows = card.locator("[data-account]:visible");
+    await expect(rows.locator(".ov-limit-name")).toHaveText([
+      "Claude, ночной",
+      "Claude, резервный",
+    ]);
+    await card.getByRole("button", { name: "Показать все (3)" }).click();
     // Two windows of each account: no row is being read any more.
-    await expect(card.locator(".ov-limit-window")).toHaveCount(6);
+    await expect(card.locator(".ov-limit-window:visible")).toHaveCount(6);
     await card.scrollIntoViewIfNeeded();
     await frames("card");
-    const rows = card.locator("[data-account]");
     await expect
       .soft(rows.locator(".ov-limit-name"))
       .toHaveText(["Claude, ночной", "Claude, резервный", "Claude, основной"]);
@@ -286,23 +291,34 @@ test(
       name: "Лимиты проекта",
       exact: true,
     });
-    const rows = card.locator("[data-account]");
+    const rows = card.locator("[data-account]:visible");
     const names = rows.locator(".ov-limit-name");
     await expect(card.locator(".ov-limit-window").first()).toBeVisible();
     await card.scrollIntoViewIfNeeded();
     await frames("card-during");
     await expect
       .soft(names)
-      .toHaveText(["Claude, резервный", "Claude, ночной", "Claude, основной"]);
-    await expect.soft(rows.nth(0)).toContainText(/37\s%/);
+      .toHaveText(["Claude, резервный", "Claude, ночной"]);
+    await expect.soft(rows.nth(0)).toContainText(/63\s%/);
+    const idle = card.locator(`[data-account="${mainAccount}"]`);
+    await expect(idle).toBeHidden();
+    await expect(idle.locator(".ov-limit-name")).toHaveText("Claude, основной");
     await publishTerminal(page, ended);
-    await expect(names).toHaveText(["Claude, ночной", "Claude, основной"]);
+    await expect(names).toHaveText(["Claude, ночной"]);
+    await expect(card.locator(`[data-account="${spareAccount}"]`)).toHaveCount(
+      0,
+    );
+    await expect(idle).toBeHidden();
     await frames("card-after");
     expect(await reads(page)).toEqual([]);
     await publishTerminal(page, again);
-    await expect
-      .soft(names)
-      .toHaveText(["Claude, ночной", "Codex по ключу", "Claude, основной"]);
+    await expect.soft(names).toHaveText(["Claude, ночной", "Codex по ключу"]);
+    await card.getByRole("button", { name: "Показать все (3)" }).click();
+    await expect(names).toHaveText([
+      "Claude, ночной",
+      "Codex по ключу",
+      "Claude, основной",
+    ]);
     await expect.soft.poll(() => reads(page)).toEqual([keyAccount]);
   },
 );

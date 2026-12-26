@@ -32,7 +32,10 @@ function ResetMark() {
 }
 
 export function LimitRing(
-  props: Ring & { forecast?: Common_UsageForecast | undefined },
+  props: Ring & {
+    forecast?: Common_UsageForecast | undefined;
+    remaining?: boolean;
+  },
 ) {
   // The time left moves on by the minute while the card is open.
   const [now, setNow] = createSignal(Date.now());
@@ -52,24 +55,39 @@ export function LimitRing(
       ? props.forecast
       : undefined;
   const value = () =>
-    props.percent === null ? noValue : strings.percentOf(props.percent);
+    props.percent === null ? noValue : strings.percentOf(filled());
   const words = (parts: readonly (string | null)[]) =>
     strings.usage.list(parts.filter((part) => part !== null));
-  const filled = () => Math.max(0, Math.min(100, props.percent ?? 0));
+  const filled = () => {
+    const used = Math.max(0, Math.min(100, props.percent ?? 0));
+    if (!props.remaining) return used;
+    return props.percent === null || props.reached ? 0 : 100 - used;
+  };
   return (
     <div
       class="ov-limit-window"
       data-level={ringLevel(props.reached, props.percent)}
       title={words([
         props.name,
-        props.percent === null ? null : value(),
+        props.percent === null
+          ? null
+          : props.remaining
+            ? strings.overview.limits.left(value())
+            : value(),
         props.note,
         props.end,
       ])}
     >
       {/* The window is the box the ring measures itself by (overview.css). */}
       <div class="ov-limit-ring">
-        <span class="ov-limit-window-name">{props.name}</span>
+        <span class="ov-limit-window-name">
+          {props.name}
+          <Show when={props.remaining && props.percent !== null}>
+            <small class="ov-limit-left">
+              {strings.overview.limits.leftLabel}
+            </small>
+          </Show>
+        </span>
         <span class="ov-limit-dial">
           <svg viewBox="0 0 44 44" aria-hidden="true">
             <circle class="ov-limit-track" cx="22" cy="22" r="18.5" />
@@ -85,7 +103,7 @@ export function LimitRing(
           </svg>
           <span
             class="ov-limit-value"
-            data-full={(props.percent ?? 0) >= 100 ? "" : undefined}
+            data-full={filled() >= 100 ? "" : undefined}
           >
             {value()}
           </span>

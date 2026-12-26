@@ -7815,6 +7815,7 @@ export type Common_UsageLimitShare = {
   basis:
     "zero_limit" | "reached" | "observed" | "no_current_window" | "unknown";
   inferred_end: boolean;
+  attributed_percent?: number;
 };
 
 export type Common_UsageLimitsProject = {

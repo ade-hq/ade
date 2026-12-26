@@ -251,6 +251,16 @@ export function readsOnOpen(account: LimitsAccount): boolean {
   }
 }
 
+export function needsSignIn(account: LimitsAccount): boolean {
+  return (
+    account.home === undefined &&
+    (account.sign_in === "signed_out" ||
+      account.sign_in === "expired" ||
+      (account.reading.state === "none" &&
+        account.reading.why === "signed_out"))
+  );
+}
+
 type ReadBar =
   | "home"
   | "quota_only"

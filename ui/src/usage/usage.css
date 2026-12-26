@@ -280,6 +280,11 @@
   white-space: nowrap;
 }
 
+.usage-percent-pair {
+  display: grid;
+  justify-items: end;
+}
+
 .usage-limit-text {
   min-inline-size: 0;
   color: var(--text-muted);

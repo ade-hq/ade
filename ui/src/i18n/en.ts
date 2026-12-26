@@ -4914,8 +4914,19 @@ export const en = {
     limits: {
       title: "Project limits",
       periods: { fiveHour: "5h", week: "week", month: "month" },
+      projectAccounts: "Project accounts",
+      defaultAccount:
+        "If no account is chosen for the role, adehq uses the default account of each program. You can choose another at the start.",
+      outsidePlan: "Outside the plan",
+      working: (names: string) => `Working: ${names}`,
+      leftLabel: "left",
+      left: (percent: string) => `${percent} left`,
+      projectUsed: (percent: string, window: string) =>
+        `This project used ${percent} of the allowance (${window}).`,
+      noProjectUsage: "No project usage recorded in the last 30 days.",
+      agentReports: "Fresh numbers appear when the agent reports new limits.",
       none: "No accounts",
-      noneText: "Usage limits will appear once the project has agents.",
+      noneText: "Connect an account or add one in Project accounts.",
       reset: (time: string) => `resets ${time}`,
       goesOn: (role: string, from: string, to: string) =>
         `${role}: the limit of “${from}” is used up, work goes on with “${to}”`,
@@ -5615,6 +5626,7 @@ export const en = {
       reading: "reading…",
       read: "Refresh",
       readLabel: (account: string) => `Refresh limits: ${account}`,
+      usedLabel: "used",
       readFailed: "Could not read this account's limits.",
       qwenOpen: "Open Qwen window",
       qwenTitle: (account: string) => `Qwen: ${account}`,

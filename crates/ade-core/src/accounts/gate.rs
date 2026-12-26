@@ -357,10 +357,7 @@ fn attributed_share(
     limit: Option<u8>,
     usage: &mut Usage<'_>,
 ) -> std::result::Result<(f64, bool), StoreError> {
-    // The boundary bucket counts whole for this project and only counts for
-    // others when it starts exactly on the window boundary.
-    let hour = start.div_euclid(HOUR_MS) * HOUR_MS;
-    let others_from = if hour == start { hour } else { hour + HOUR_MS };
+    let (hour, others_from) = share_hours(start);
     let (project, others) = usage(hour, others_from)?;
     let (project, all) = match project.saturating_add(others) {
         0 => (1.0, 1.0),
@@ -371,6 +368,39 @@ fn attributed_share(
         attributed / all,
         limit.is_some_and(|limit| attributed >= f64::from(limit) * all),
     ))
+}
+
+fn share_hours(start: i64) -> (i64, i64) {
+    // Count the whole boundary bucket for this project, but only count it for
+    // other projects when it starts exactly on the window boundary.
+    let hour = start.div_euclid(HOUR_MS) * HOUR_MS;
+    let others_from = if hour == start { hour } else { hour + HOUR_MS };
+    (hour, others_from)
+}
+
+/// Whether the share gate's selected window has weighted usage in the ledger.
+/// The gate also has a percent when it falls back to the whole reading.
+pub(crate) fn recorded_share_percent(
+    gate: &AccountLimitGate,
+    reading: Option<&AccountLimitReading>,
+    at: i64,
+    usage: &mut Usage<'_>,
+) -> std::result::Result<Option<u8>, StoreError> {
+    let (Some(name), Some(percent)) = (gate.window.as_deref(), gate.percent) else {
+        return Ok(None);
+    };
+    let current = windows(reading, at);
+    let Some(start) = current
+        .current
+        .iter()
+        .find(|entry| entry.window.name == name)
+        .and_then(|entry| entry.start)
+    else {
+        return Ok(None);
+    };
+    let (from, others_from) = share_hours(start);
+    let (project, others) = usage(from, others_from)?;
+    Ok((project.saturating_add(others) > 0).then_some(percent))
 }
 
 /// Output tokens weigh 5 input tokens for Claude Code and 8 for Codex and

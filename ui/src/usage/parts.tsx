@@ -328,6 +328,15 @@ export function Legend(props: { text: string }) {
 }
 
 /** One window: a bar only with the vendor's percent, else what is known. */
+export function UsedPercent(props: { percent: number }) {
+  return (
+    <span class="usage-percent-pair">
+      <span class="usage-percent">{strings.percentOf(props.percent)}</span>
+      <small class="usage-limit-text">{text.limits.usedLabel}</small>
+    </span>
+  );
+}
+
 export function WindowValue(props: {
   window: LimitWindow;
   muted?: boolean;
@@ -357,9 +366,7 @@ export function WindowValue(props: {
             value={view().percent ?? 0}
             tone={usageTone(view().percent ?? 0)}
           />
-          <span class="usage-percent">
-            {strings.percentOf(view().percent ?? 0)}
-          </span>
+          <UsedPercent percent={view().percent ?? 0} />
         </span>
       </Show>
       <Show when={said().length > 0}>

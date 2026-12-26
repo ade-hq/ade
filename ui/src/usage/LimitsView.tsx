@@ -27,6 +27,7 @@ import {
   More,
   ScopeBar,
   StaleChip,
+  UsedPercent,
   WindowValue,
   createCuts,
   createTableWidth,
@@ -35,7 +36,7 @@ import {
 } from "./parts";
 import type { UsagePlace } from "./address";
 import { ReadTime } from "./ReadTime";
-import { readBar } from "./refresh";
+import { needsSignIn, readBar } from "./refresh";
 import {
   classWindow,
   clientName,
@@ -151,22 +152,11 @@ function SlowedChip(props: { account: LimitsAccount }) {
   );
 }
 
-/** A refused folder is named instead: its last sign-in says nothing of it. */
-function signedOut(account: LimitsAccount): boolean {
-  return (
-    account.home === undefined &&
-    (account.sign_in === "signed_out" ||
-      account.sign_in === "expired" ||
-      (account.reading.state === "none" &&
-        account.reading.why === "signed_out"))
-  );
-}
-
 function showApiBudget(account: LimitsAccount): boolean {
   return (
     account.kind !== "subscription" &&
     account.home === undefined &&
-    !signedOut(account)
+    !needsSignIn(account)
   );
 }
 
@@ -193,7 +183,7 @@ function AccountObservations(props: { account: LimitsAccount }) {
     if (account.kind !== "subscription" && !grant) {
       return [{ label: labels.budget, value: labels.noData }];
     }
-    if (account.home || signedOut(account)) return [];
+    if (account.home || needsSignIn(account)) return [];
     if (showApiBudget(account) && grant) {
       return [
         { label: labels.remaining, value: usd(grant.remaining_usd) },
@@ -325,7 +315,7 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
     return "windows" in current && !props.account.home ? current : null;
   };
   const why = () =>
-    signedOut(props.account) ? null : limitStatus(props.account);
+    needsSignIn(props.account) ? null : limitStatus(props.account);
   const shown = () =>
     allProjects()
       ? props.account.projects
@@ -650,9 +640,7 @@ function AccountLine(props: RowProps & { cut: Cut }) {
                 value={current().percent ?? 0}
                 tone={usageTone(current().percent ?? 0)}
               />
-              <span class="usage-percent">
-                {strings.percentOf(current().percent ?? 0)}
-              </span>
+              <UsedPercent percent={current().percent ?? 0} />
             </span>
           )}
         </Show>

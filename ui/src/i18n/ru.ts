@@ -4956,8 +4956,19 @@ export const ru: typeof en = {
     limits: {
       title: "Лимиты проекта",
       periods: { fiveHour: "5 ч", week: "неделя", month: "месяц" },
+      projectAccounts: "Аккаунты проекта",
+      defaultAccount:
+        "Если для роли аккаунт не выбран, adehq берёт аккаунт по умолчанию для каждой программы. При запуске можно выбрать другой.",
+      outsidePlan: "Вне плана",
+      working: (names: string) => `Работают: ${names}`,
+      leftLabel: "осталось",
+      left: (percent: string) => `осталось ${percent}`,
+      projectUsed: (percent: string, window: string) =>
+        `Проект потратил ${percent} лимита (${window}).`,
+      noProjectUsage: "Нет записей о работе проекта за 30 дней.",
+      agentReports: "Новые числа появятся, когда агент сообщит лимиты.",
       none: "Аккаунтов нет",
-      noneText: "Лимиты появятся, когда у проекта будут агенты.",
+      noneText: "Подключите аккаунт или добавьте его в настройках проекта.",
       reset: (time: string) => `сброс ${time}`,
       goesOn: (role: string, from: string, to: string) =>
         `${role}: лимит на «${from}» исчерпан, работа продолжается на «${to}»`,
@@ -5667,6 +5678,7 @@ export const ru: typeof en = {
       reading: "читаю…",
       read: "Обновить",
       readLabel: (account: string) => `Обновить лимиты: ${account}`,
+      usedLabel: "занято",
       readFailed: "Не удалось прочитать лимиты этого аккаунта.",
       qwenOpen: "Открыть окно Qwen",
       qwenTitle: (account: string) => `Qwen: ${account}`,

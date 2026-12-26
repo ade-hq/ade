@@ -758,6 +758,33 @@ fn windowed(read_at: i64, five: f64, week: f64) -> AccountLimitReading {
 }
 
 #[test]
+fn a_project_share_only_reports_attribution_for_measured_usage() {
+    let fixture = Fixture::new();
+    fixture.project("p1", 10, false);
+    let mut account = claude("k1", 1);
+    account.reading = Some(windowed(AS_OF, 50.0, 30.0));
+    fixture.account(account);
+    fixture.allow("p1", "k1", 0);
+    let share = || {
+        let answer = at(&fixture, Some("p1"), AS_OF);
+        let project = &find(&answer, "k1").projects[0];
+        serde_json::to_value(project.share.as_ref().unwrap()).unwrap()
+    };
+
+    let fallback = share();
+    assert_eq!(fallback["gate"]["percent"], 50);
+    assert!(fallback.get("attributed_percent").is_none());
+
+    fixture.bucket(BucketSpec {
+        terminal: "measured",
+        ..BucketSpec::new("p1", "r1", Some("k1"), "m", BASE, [100, 0, 0, 0])
+    });
+    let measured = share();
+    assert_eq!(measured["gate"], fallback["gate"]);
+    assert_eq!(measured["attributed_percent"], 50);
+}
+
+#[test]
 fn ceilings_and_shares_equal_the_ones_account_list_and_account_project_get_return() {
     let fixture = Fixture::new();
     // Windows end at least an hour from the test clock, so both reads see the same state.

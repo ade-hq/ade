@@ -16,6 +16,7 @@ import { expectColumns } from "./support/columns";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import type {
   Common_Account,
+  Common_account_plan_result,
   Common_AdapterRole,
   Common_Project,
   Common_Terminal,
@@ -777,8 +778,9 @@ for (const viewport of sizes) {
       // A countdown alone, with the words left to a screen reader, reads
       // like a busy window that is still open (ADE-206 review B1).
       await page.goto("/?project=demo-granit");
-      const week = page
-        .getByRole("region", { name: "Лимиты проекта" })
+      const card = page.getByRole("region", { name: "Лимиты проекта" });
+      await card.getByRole("button", { name: "Показать все (3)" }).click();
+      const week = card
         .locator('[data-account="demo-account-codex-5"] .ov-limit-window')
         .filter({ hasText: "Неделя" });
       await expect(week).toHaveCount(1);
@@ -793,10 +795,16 @@ for (const viewport of sizes) {
       // At the ring's usual size «100 %» was as wide as the ring's inside
       // and ran into the stroke (ADE-206). Its box must leave a pixel clear
       // on each side of the inner circle.
-      await page.goto("/?project=demo-granit");
-      const dial = page
-        .getByRole("region", { name: "Лимиты проекта" })
-        .locator('[data-account="demo-account-codex-5"] .ov-limit-window')
+      const fixture = overviewFixture();
+      const codex = fixture.limits.accounts[1]!;
+      if (codex.reading.state !== "fresh")
+        throw new Error("Missing Codex reading");
+      codex.reading.windows[1] = overviewWindow("week", 0);
+      await addCoreBridge(page, coreBridge, fixture);
+      await page.goto(`/?project=${projectId}`);
+      const card = page.getByRole("region", { name: "Лимиты проекта" });
+      const dial = card
+        .locator(`[data-account="${codexId}"] .ov-limit-window`)
         .filter({ hasText: "Неделя" })
         .locator(".ov-limit-dial");
       await expect(dial.locator(".ov-limit-value")).toHaveText(/^100\s%$/);
@@ -1016,6 +1024,7 @@ const models: Omit<Common_usage_models_result, "period"> = {
 
 type Setup = {
   holdLimitRead?: boolean;
+  accountPlan?: Common_account_plan_result;
   project: Common_Project;
   roles?: Common_AdapterRole[];
   terminals?: Common_Terminal[];
@@ -1243,6 +1252,10 @@ function coreBridge(setup: Setup) {
         return reply(id, { clients: [], candidates: [] });
       case "account.client_icons":
         return reply(id, { icons: [] });
+      case "account.plan.get":
+        return setup.accountPlan
+          ? reply(id, setup.accountPlan)
+          : refuse(id, "unsupported");
       case "account.read_limits": {
         if (setup.holdLimitRead) {
           heldLimitRead = () =>
@@ -1638,10 +1651,10 @@ for (const viewport of [...sizes, { width: 1980, height: 788 }]) {
         .locator("[data-account]")
         .filter({ hasText: "Codex 2" });
       await expect(claude.locator(".ov-limit-window")).toHaveCount(1);
-      await expect(claude).toContainText(/Неделя.*100\s%.*сброс/);
+      await expect(claude).toContainText(/Неделя.*0\s%.*сброс/);
       await expect(codex.locator(".ov-limit-window")).toHaveCount(2);
-      await expect(codex).toContainText(/5 ч.*42\s%.*сброс/);
-      await expect(codex).toContainText(/Неделя.*75\s%.*сброс/);
+      await expect(codex).toContainText(/5 ч.*58\s%.*сброс/);
+      await expect(codex).toContainText(/Неделя.*25\s%.*сброс/);
       await expect(card).not.toContainText("такого лимита нет");
 
       await expect(page.locator(".ov-pm")).toContainText("Остановлен");
@@ -2451,9 +2464,10 @@ for (const viewport of forecastSizes) {
         await expect(page.locator("#projects")).toBeVisible();
       const limits = page.getByRole("region", { name: "Лимиты проекта" });
       const account = limits.locator('[data-account="demo-account-claude-1"]');
-      if (!(await account.isVisible())) {
-        await limits.getByRole("button", { name: "Показать все (5)" }).click();
-      }
+      await expect(
+        account,
+        "a working account is visible with the idle group folded",
+      ).toBeVisible();
       const cardForecast = account.locator("[data-forecast]").first();
       await expect(cardForecast).toBeVisible();
       await expect(cardForecast.locator('[aria-hidden="true"]')).toHaveText(
@@ -3785,7 +3799,7 @@ test.describe("ADE-938 limits card", () => {
           await replaceLimits(page, accounts);
           await expect(rings(page).first()).toHaveAttribute(
             "stroke-dasharray",
-            "52 100",
+            "48 100",
           );
         }),
         "changed percent keeps the same SVG fills",
@@ -3808,7 +3822,7 @@ test.describe("ADE-938 limits card", () => {
       await expect(
         card(page).locator(`[data-account="${codexId}"] .ov-limit-value`),
         "held read leaves the previous numbers on screen",
-      ).toHaveText([/^42\s%$/, /^75\s%$/]);
+      ).toHaveText([/^58\s%$/, /^25\s%$/]);
     },
   );
 
@@ -3858,7 +3872,7 @@ test.describe("ADE-938 limits card", () => {
       await expect(labels(page)).toHaveText(["Claude Code 1", "Codex 2"]);
       fresh(accounts[1]!).windows[1]!.used_percent = 90;
       await replaceLimits(page, accounts);
-      await expect(card(page).getByText(/^90\s%$/)).toBeVisible();
+      await expect(card(page).getByText(/^10\s%$/)).toBeVisible();
       await expect(
         labels(page),
         "changed pressure leaves the open page's order",
@@ -3938,6 +3952,116 @@ test.describe("ADE-938 limits card", () => {
     },
   );
 });
+
+test(
+  "ADE-938 keeps all four working accounts above the idle group",
+  {
+    tag: ["@chromium", "@nightly-webkit"],
+  },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1200, height: 800 });
+    const fixture = overviewFixture();
+    const [terminal] = fixture.terminals ?? [];
+    const [role] = fixture.roles ?? [];
+    const [initial] = fixture.limits.accounts;
+    if (!terminal?.agent || !role || !initial)
+      throw new Error("Missing team fixture");
+    const candidates = [1, 2, 3, 4, 5].map(
+      (index) =>
+        ({
+          ...initial,
+          account_id: `01a254bc-f780-7004-8004-13300000090${String(index)}`,
+          label: `Account ${String(index)}`,
+          place: index === 4 ? "bound" : "allowed",
+          projects: [
+            {
+              project_id: projectId,
+              name: fixture.project.name,
+              relations:
+                index === 4
+                  ? ["bound" as const]
+                  : index === 5
+                    ? ["allowed" as const]
+                    : ["allowed" as const, "bound" as const],
+            },
+          ],
+        }) satisfies typeof initial,
+    );
+    const working = candidates.slice(0, 4);
+    const roles = working.map((account, index) => ({
+      ...role,
+      id: `01a254bc-f780-7003-8003-13300000090${String(index)}`,
+      title: `Agent ${account.label.slice(-1)}`,
+      key: `agent-${String(index)}`,
+      terminal_id: `01a254bc-f780-7002-8002-13300000090${String(index)}`,
+      state: "running" as const,
+    }));
+    const terminals = roles.map((role, index) => ({
+      ...terminal,
+      id: role.terminal_id,
+      state: "running" as const,
+      title: role.title,
+      title_user: role.title,
+      agent: {
+        ...terminal.agent!,
+        role_id: role.id,
+        state: "running" as const,
+      },
+      accounts: [
+        {
+          client: role.client,
+          account_id: working[index]!.account_id,
+          resolved_by: "role" as const,
+        },
+      ],
+    }));
+    await addCoreBridge(page, coreBridge, {
+      ...fixture,
+      roles,
+      terminals,
+      accounts: candidates.map((row) =>
+        account(row.account_id, row.client, row.label),
+      ),
+      limits: { ...fixture.limits, accounts: candidates },
+      features: [...fixture.features, "account_plan"],
+      accountPlan: {
+        revision: 1,
+        mode: "managed",
+        plan: {
+          auto_move: false,
+          allowed: candidates.slice(0, 3).map(({ account_id, client }) => ({
+            account_id,
+            client,
+            spend_cap: null,
+            limit_share_percent: null,
+            five_hour_share_percent: null,
+          })),
+          overflow: [
+            {
+              account_id: candidates[4]!.account_id,
+              client: candidates[4]!.client,
+              maximum: null,
+            },
+          ],
+        },
+        roles: [],
+        limits: [],
+      },
+    });
+    await page.goto(`/?project=${projectId}`);
+    const card = page.getByRole("region", { name: "Лимиты проекта" });
+    const rows = card.locator("[data-account]:visible");
+    const names = rows.locator(".ov-limit-name");
+    await expect.soft(names).toHaveText(working.map(({ label }) => label));
+    await expect.soft(rows.last()).toContainText("Вне плана");
+    await expect.soft(rows.last()).toContainText("Работают: Agent 4");
+    const toggle = card.getByRole("button", { name: "Показать все (5)" });
+    await expect(toggle).toBeVisible();
+    await toggle.click();
+    await expect(names).toHaveText(candidates.map(({ label }) => label));
+  },
+);
+
 test.describe("ADE-938 limit reads", () => {
   test.use({ viewport: { width: 390, height: 844 } });
   const tags = { tag: ["@chromium", "@nightly-webkit"] };
@@ -3964,6 +4088,11 @@ test.describe("ADE-938 limit reads", () => {
         .toBe(1);
       await expect(button).toHaveAccessibleName("Обновить лимиты: Codex 2");
       await expect(button).toHaveAttribute("aria-disabled", "true");
+      const meter = page.locator(
+        `[data-account="${codexId}"] .usage-limit-value`,
+      );
+      await expect(meter.locator(".usage-percent")).toHaveText(/^75\s%$/);
+      await expect(meter.getByText("занято", { exact: true })).toBeVisible();
     },
   );
 
@@ -3986,3 +4115,77 @@ test.describe("ADE-938 limit reads", () => {
     },
   );
 });
+
+for (const preferred of [false, true]) {
+  test(
+    `ADE-938 legacy accounts ${preferred ? "with preferences" : "without preferences"}`,
+    { tag: ["@chromium", "@nightly-webkit"] },
+    async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 800 });
+      const fixture = overviewFixture();
+      const [claude, codex] = fixture.limits.accounts;
+      if (!claude || !codex) throw new Error("Missing legacy fixture");
+      claude.place = preferred ? "allowed" : "other";
+      codex.projects = [
+        {
+          project_id: projectId,
+          name: fixture.project.name,
+          relations: ["saved"],
+        },
+      ];
+      const other = (
+        [
+          "codex",
+          "claude_code",
+          "codex",
+          "claude_code",
+          "codex",
+          "codex",
+        ] as const
+      ).map((client, index) => ({
+        ...codex,
+        client,
+        account_id: `01a254bc-f780-7004-8004-13300000091${String(index)}`,
+        label: `Account ${String(index + 3)}`,
+        place: "other" as const,
+        projects: [],
+        sign_in: index === 5 ? ("signed_out" as const) : ("signed_in" as const),
+      }));
+      fixture.accounts.push(
+        ...other.map((row) => account(row.account_id, row.client, row.label)),
+      );
+      fixture.limits.accounts.push(...other);
+      await addCoreBridge(page, coreBridge, fixture);
+      await page.goto(`/?project=${projectId}`);
+      const card = page.getByRole("region", { name: "Лимиты проекта" });
+      const names = card.locator("[data-account]:visible .ov-limit-name");
+      if (preferred) {
+        await expect(names).toHaveText([claude.label, codex.label]);
+        await expect(card.locator("[data-account]")).toHaveCount(2);
+        return;
+      }
+      await expect(names).toHaveText([
+        claude.label,
+        codex.label,
+        other[0]!.label,
+      ]);
+      await expect(
+        card.getByRole("link", { name: "Аккаунты проекта" }),
+      ).toHaveAttribute(
+        "href",
+        `/?project=${projectId}&tab=settings#project-account-plan`,
+      );
+      await card.getByRole("button", { name: "Показать все (8)" }).click();
+      await expect(names).toHaveText([
+        claude.label,
+        codex.label,
+        ...other.map(({ label }) => label),
+      ]);
+      const last = card.locator("[data-account]:visible").last();
+      await expect(last).toContainText(
+        "Аккаунт не вошёл: лимиты появятся после входа",
+      );
+      await expect(last.locator(".ov-limit-ring")).toHaveCount(0);
+    },
+  );
+}
