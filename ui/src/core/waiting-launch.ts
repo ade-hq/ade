@@ -317,6 +317,8 @@ export function createWaitingLaunch(
       );
     }),
     asked,
+    /** Asks the plan again, as a press that starts nobody does. */
+    askAgain: () => setAsked((times) => times + 1),
     /** Why the last press started nothing. */
     why: () =>
       unnamed.waiting() && !naming() ? unnamedReason(preview()) : undefined,

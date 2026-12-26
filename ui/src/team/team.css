@@ -2247,6 +2247,7 @@ textarea.role-input {
 }
 
 .role-input[aria-invalid="true"],
+.dropdown-button[aria-invalid="true"],
 [role="radiogroup"][aria-invalid="true"] .choice {
   border-color: var(--danger);
 }

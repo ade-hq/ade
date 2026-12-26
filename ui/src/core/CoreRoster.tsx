@@ -405,6 +405,8 @@ function WaitingRow(props: {
   const { launch } = props;
   const { naming } = launch;
   const [asking, setAsking] = createSignal(false);
+  /** The card below says whose account it is, so the head does not say that the launch chooses. */
+  const [decided, setDecided] = createSignal(false);
   let removeButton: HTMLButtonElement | undefined;
   let confirmButton: HTMLButtonElement | undefined;
   const remove = () => {
@@ -469,7 +471,7 @@ function WaitingRow(props: {
             {props.role.local
               ? strings.terminal.single.local.source
               : props.asks
-                ? live.accountAtLaunch
+                ? !decided() && live.accountAtLaunch
                 : launch.line()}
             <Show when={!props.asks && launch.cost()}>
               {(cost) => <small class="role-launch-cost">{cost()}</small>}
@@ -523,6 +525,7 @@ function WaitingRow(props: {
             launch={launch}
             hold={props.hold}
             onInUse={props.onInUse}
+            onDecided={setDecided}
           />
         </Show>
         <Show when={roleModel(launch.pair())}>

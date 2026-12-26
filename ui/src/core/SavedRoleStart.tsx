@@ -47,6 +47,9 @@ import {
   type WaitingLaunch,
 } from "./waiting-launch";
 
+/** A computer that slept keeps no exact time, so a far reset is asked about each hour. */
+const LONGEST_WAIT_MS = 3_600_000;
+
 /** The role already exists. Ask for an account on its saved client before its first start. */
 export function SavedRoleStart(props: {
   controls: ProjectTerminalActions;
@@ -56,6 +59,8 @@ export function SavedRoleStart(props: {
   hold: Hold;
   /** A person is at work here: the panel is open or an account is picked. */
   onInUse?: (inUse: boolean) => void;
+  /** The card names the account, or leaves it to the person: the launch does not choose it. */
+  onDecided?: (decided: boolean) => void;
 }) {
   const { controls, launch } = props;
   const core = useCore();
@@ -87,7 +92,10 @@ export function SavedRoleStart(props: {
     (inUse) => props.onInUse?.(inUse),
   );
   const review = () => recheck((count) => count + 1);
-  onReturn(review);
+  onReturn(() => {
+    review();
+    if (full()) launch.askAgain();
+  });
   const request = () => ({
     role_id: props.role.id,
     client: props.role.client,
@@ -276,7 +284,7 @@ export function SavedRoleStart(props: {
       return;
     return preview;
   };
-  /** The project's accounts are only full: nothing to set up, and a press asks them again. */
+  /** The project's accounts are only full: nothing to set up, and the start waits for the reset. */
   const full = props.hold(() => {
     const preview = refusal();
     if (!preview || accountChoice()) return;
@@ -288,6 +296,28 @@ export function SavedRoleStart(props: {
           roleName(),
           preview.retry_at ?? undefined,
         );
+  });
+  // The core tells no page that a reset has passed, and «Запустить» is off until the plan names an
+  // account: the card asks at that time, and each minute after it while there is still no room.
+  const reset = createMemo(() =>
+    props.open && full() ? (refusal()?.retry_at ?? undefined) : undefined,
+  );
+  createEffect(reset, (until) => {
+    if (!until) return;
+    const at = Date.parse(until);
+    let timer: ReturnType<typeof setTimeout>;
+    const wait = () => {
+      const left = at - Date.now();
+      timer = setTimeout(
+        () => {
+          launch.askAgain();
+          wait();
+        },
+        left > 0 ? Math.min(left + 1_000, LONGEST_WAIT_MS) : 60_000,
+      );
+    };
+    wait();
+    return () => clearTimeout(timer);
   });
   /** Accounts that adehq leaves to the person, since they can charge extra. */
   const charged = props.hold(() => {
@@ -310,6 +340,15 @@ export function SavedRoleStart(props: {
       start: picked || found.length === 1 ? start : undefined,
     };
   });
+  createEffect(
+    () =>
+      launch.planned() &&
+      (!!ready() || !!charged() || plansNobody(launch.preview())),
+    (decided) => {
+      props.onDecided?.(decided);
+      return () => props.onDecided?.(false);
+    },
+  );
   const panelActions = () => {
     const accounts = controls.accounts();
     return accounts && watchPanel(accounts);
@@ -401,7 +440,7 @@ export function SavedRoleStart(props: {
                   label: strings.wizard.core.pickAccount,
                   disabled: true,
                 }
-              : { value: "", label: strings.wizard.core.launchOrder },
+              : { value: "", label: strings.terminal.single.launchOrder },
             ...accountsHere().map((account) => ({
               value: account.id,
               label: account.label,
@@ -461,9 +500,6 @@ export function SavedRoleStart(props: {
         <Match when={charged()}>
           {(found) => (
             <>
-              <Show when={full()}>
-                {(line) => <p class="muted">{line()}</p>}
-              </Show>
               <p class="muted" id={chargedId}>
                 {found().line}
               </p>
@@ -511,10 +547,10 @@ export function SavedRoleStart(props: {
                 ref={actionRef}
                 type="button"
                 class="ov-button"
-                disabled={controls.busy()}
+                // Nobody has room, so a press would start nobody: the card asks again by itself.
+                disabled
                 aria-label={strings.team.roster.live.start(props.role.title)}
                 aria-describedby={fullId}
-                onClick={() => launch.start()}
               >
                 {strings.team.roster.live.startShort}
               </button>
@@ -547,8 +583,9 @@ export function SavedRoleStart(props: {
               fallback={
                 <Show when={launch.planned() && ready()?.label}>
                   {(label) => (
-                    <p class="muted" translate="no">
-                      {label()}
+                    <p class="muted">
+                      {strings.terminal.single.account}:{" "}
+                      <span translate="no">{label()}</span>
                     </p>
                   )}
                 </Show>

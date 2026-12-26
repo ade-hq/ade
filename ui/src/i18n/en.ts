@@ -6137,6 +6137,8 @@ export const en = {
     extraCharges: {
       /** The whole sentence of a form with a list of accounts; `charged` stands beside buttons. */
       leftToPerson,
+      /** At the account field of a form that was sent without one. */
+      unchosen: "Choose an account.",
       charged: (accounts: readonly string[]) =>
         `${leftToPerson(accounts)}. ${accounts.length === 1 ? "You can start on it" : "You can start on one of them"} or check the charges first.`,
       mark: "extra charges are possible",

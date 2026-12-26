@@ -90,9 +90,10 @@ for (const [width, height] of [[390, 844], [800, 600], [1200, 900], [1440, 900]]
     await agentsPanel(page).getByRole("button", { name: "Добавить роль", exact: true }).click();
     const form = page.locator(".core-role-form");
     await expect(form).toContainText("возможна доплата сверх подписки");
+    await form.getByRole("radio", { name: "Разработка", exact: true }).check();
     await shot946(page, `form-${width}`, form);
     await form.getByRole("button", { name: "Запустить", exact: true }).click();
-    await page.waitForTimeout(300);
+    await expect(form.getByRole("alert")).toHaveText("Выберите аккаунт.");
     await shot946(page, `form-pressed-${width}`, form);
   });
 }
