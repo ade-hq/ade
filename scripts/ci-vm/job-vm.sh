@@ -29,7 +29,7 @@ cleanup() {
   if $started && systemctl is-active -q ci-job-guest.service; then
     systemctl stop ci-job-guest.service || return
   fi
-  if [[ -n $readiness_relay ]]; then wait "$readiness_relay"; fi
+  if [[ -n $readiness_relay ]]; then wait "$readiness_relay" || true; fi
   if $tap_created; then ip link delete ci-job; fi
   rm -rf -- "$work"
 }
@@ -150,7 +150,8 @@ case $mode in
           systemctl is-active -q ci-job-guest.service || exit 0
           sleep 1
         done
-        printf '\n%s\n' "$marker" >/dev/ttyS0
+        # Some supervisors have no serial console attached.
+        if ! printf '\n%s\n' "$marker" 2>/dev/null >/dev/ttyS0; then exit 0; fi
       done
     ) </dev/null &
     readiness_relay=$!
