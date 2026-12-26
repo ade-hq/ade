@@ -31,6 +31,13 @@ for (const size of sizes946) {
     await block.getByRole("button", { name: words.toAll }).click();
     await shoot(page, info, "3-now-to-all");
   });
+  test(`frames946 before ${size.width}`, async ({ page }, info) => {
+    const block = await open(page, { oldList: [night, key, work], oldLimit: 40, size });
+    await top(block);
+    await shoot(page, info, "0-old-list");
+    await block.getByRole("button", { name: words.toChosen }).click();
+    await shoot(page, info, "0-old-list-to-chosen");
+  });
   test(`frames946 all ${size.width}`, async ({ page }, info) => {
     const block = await open(page, { plan: all, accounts: many, size });
     await top(block);

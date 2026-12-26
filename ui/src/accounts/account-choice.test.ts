@@ -123,23 +123,29 @@ test("a moved account takes the place of the other in both directions", () => {
   expect(moved(saved, "one", undefined)).toBe(saved);
 });
 
-test("the first list starts where the agents work and keeps the old limit", () => {
+test("a project without a plan shows the accounts of its old list first, in their order", () => {
+  expect(choiceOf(null, accounts, ["key", "two"]).order).toEqual([
+    "key",
+    "two",
+    "one",
+    "three",
+  ]);
+});
+
+test("the first list keeps its order and what stood on each account", () => {
   const start = choiceOf(null, accounts);
   const first = withAll(
     start,
     false,
     accounts,
-    new Set(["two", "one"]),
-    (id) => (id === "one" ? 40 : null),
+    ["two", "one", "gone"],
+    (id) => ({ week: id === "one" ? 40 : null }),
   );
-  expect(planOf(first, accounts)).toEqual(list(entry("one", 40), entry("two")));
+  expect(planOf(first, accounts)).toEqual(list(entry("two"), entry("one", 40)));
   // A look at «all» and back keeps the ticks.
-  const back = withAll(
-    withAll(first, true, accounts, new Set()),
-    false,
-    accounts,
-    new Set(["three"]),
-  );
+  const back = withAll(withAll(first, true, accounts, []), false, accounts, [
+    "three",
+  ]);
   expect(planOf(back, accounts)).toEqual(planOf(first, accounts));
 });
 

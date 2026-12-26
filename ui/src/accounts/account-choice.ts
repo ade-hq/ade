@@ -51,13 +51,18 @@ export function rowOrder(first: readonly string[], accounts: Accounts) {
 }
 
 /** What is saved. An account removed from adehq is no row and leaves with the next save. */
-export function choiceOf(plan: Plan | null, accounts: Accounts): AccountChoice {
+export function choiceOf(
+  plan: Plan | null,
+  accounts: Accounts,
+  /** The list of a project that has no plan, in its order. */
+  before: readonly string[] = [],
+): AccountChoice {
   // A new project without a choice of its own works on all subscriptions.
   if (!plan)
     return {
       all: true,
       autoMove: true,
-      order: rowOrder([], accounts),
+      order: rowOrder(before, accounts),
       chosen: {},
     };
   const all = plan.accounts === "all";
@@ -123,28 +128,25 @@ export const samePlan = (
 
 /**
  * Another answer to «which accounts». The ticks stay while the person looks at the other one, and
- * the first list starts with the accounts where agents of the project work now.
+ * the first list starts with `first`, in that order.
  */
 export function withAll(
   choice: AccountChoice,
   all: boolean,
   accounts: Accounts,
-  working: ReadonlySet<string>,
-  /** The project's old limit, which stood on every account at once. */
-  limit: (id: string) => number | null = () => null,
+  first: readonly string[],
+  /** What stood on an account before this choice. */
+  kept: (id: string) => Partial<ChosenAccount> = () => ({}),
 ): AccountChoice {
   if (all || chosenIds(choice, accounts).length > 0) return { ...choice, all };
-  const first = accounts.filter(({ id }) => working.has(id));
+  const connected = first.filter((id) => accounts.some((one) => one.id === id));
   return {
     ...choice,
     all,
     chosen: Object.fromEntries(
-      first.map(({ id }) => [id, { ...fresh, week: limit(id) }]),
+      connected.map((id) => [id, { ...fresh, ...kept(id) }]),
     ),
-    order: rowOrder(
-      first.map(({ id }) => id),
-      accounts,
-    ),
+    order: rowOrder(connected, accounts),
   };
 }
 
