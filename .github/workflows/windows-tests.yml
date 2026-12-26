@@ -52,3 +52,5 @@ jobs:
         run: bun run build
       - name: Select the source in native and mixed spellings
         run: cargo test --locked -p ade-core --features sandbox --test conformance accounts_registry::generator_finds_the_same_rulesync_source_in_mixed_windows_spelling -- --exact --nocapture
+      - name: Read the old homes cases by name
+        run: cargo test --locked -p ade-core --features sandbox --test homes_engine
