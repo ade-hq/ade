@@ -81,10 +81,11 @@ const DEFAULT_SIZE: Size = Size {
 };
 const MONITOR_INTERVAL: Duration = Duration::from_millis(50);
 const RECORD_INTERVAL: Duration = Duration::from_secs(10);
-/// How long a tab waits after a failed adapter update, from its end. Where another program holds
-/// the database, the update has waited for it under the core's store lock, and one tab that tried
-/// again at once would keep that lock from everybody else.
-const REFUSED_PAUSE: Duration = Duration::from_secs(1);
+/// How long a tab waits after a failed adapter update, and a timer of the core after a pass that met
+/// a held database, from its end. Where another program holds the database, the work has waited for
+/// it under the core's store lock, and one that tried again at once would keep that lock from
+/// everybody else.
+pub(crate) const REFUSED_PAUSE: Duration = Duration::from_secs(1);
 const EXIT_DRAIN: Duration = Duration::from_secs(2);
 pub(super) type SharedStore = Arc<Mutex<Store>>;
 
