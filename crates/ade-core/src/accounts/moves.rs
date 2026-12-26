@@ -235,6 +235,17 @@ impl Service {
         self.prepare_billing(row, cwd, env, codex_openai_thread, Whose::Any)
     }
 
+    /// `prepare_move_billing` for a session that goes on under the account it is on.
+    pub(crate) fn prepare_own_billing(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        env: &mut Environment,
+        codex_openai_thread: bool,
+    ) -> bool {
+        self.prepare_billing(row, cwd, env, codex_openai_thread, Whose::AgentsOwn)
+    }
+
     fn prepare_billing(
         &self,
         row: &AccountRecord,
@@ -655,6 +666,20 @@ impl Service {
         self.route(row, cwd, billing, Start::ByTime, Whose::Any)
     }
 
+    /// `recovery_route` for the session's own account, or `time_route` where the start rests on an
+    /// announced time alone. The token of a subscription goes the same road there as the plan's own
+    /// sign-in.
+    pub(crate) fn own_recovery_route(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        billing: BillingCheck<'_>,
+        on_time: bool,
+    ) -> std::result::Result<(), (bool, &'static str)> {
+        let start = if on_time { Start::ByTime } else { Start::Again };
+        self.route(row, cwd, billing, start, Whose::AgentsOwn)
+    }
+
     fn route(
         &self,
         row: &AccountRecord,
@@ -708,14 +733,14 @@ impl Service {
         Ok(())
     }
 
-    /// The part of `recovery_route` that asks no client.
+    /// The part of `own_recovery_route` that asks no client.
     pub(crate) fn recovery_route_stands(
         &self,
         row: &AccountRecord,
         cwd: &Path,
         billing: BillingCheck<'_>,
     ) -> std::result::Result<(), (bool, &'static str)> {
-        self.route_stands(row, cwd, billing, Whose::Any)
+        self.route_stands(row, cwd, billing, Whose::AgentsOwn)
     }
 
     fn route_stands(

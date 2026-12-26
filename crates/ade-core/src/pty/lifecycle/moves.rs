@@ -242,14 +242,38 @@ pub(super) fn pin_billing_route(
     plan: &mut LaunchPlan,
     codex_openai_thread: bool,
 ) -> bool {
-    if !service.prepare_move_billing(
+    let proven = service.prepare_move_billing(
         target,
         &plan.spec.cwd,
         &mut plan.spec.env,
         codex_openai_thread,
-    ) {
-        return false;
+    );
+    if proven {
+        pin_provider(target, plan);
     }
+    proven
+}
+
+/// `pin_billing_route` for a session that goes on under the account it is on.
+pub(super) fn pin_own_billing_route(
+    service: &Service,
+    account: &crate::store::AccountRecord,
+    plan: &mut LaunchPlan,
+    codex_openai_thread: bool,
+) -> bool {
+    let proven = service.prepare_own_billing(
+        account,
+        &plan.spec.cwd,
+        &mut plan.spec.env,
+        codex_openai_thread,
+    );
+    if proven {
+        pin_provider(account, plan);
+    }
+    proven
+}
+
+fn pin_provider(target: &crate::store::AccountRecord, plan: &mut LaunchPlan) {
     if target.account.client == AccountClient::Codex {
         let provider = ["-c", "model_provider=\"openai\""];
         plan.spec.args.splice(0..0, provider.map(Into::into));
@@ -268,7 +292,6 @@ pub(super) fn pin_billing_route(
                 .collect::<Vec<_>>()
         );
     }
-    true
 }
 
 pub(super) fn billing_environment(service: &Service, client: AccountClient) -> Result<Environment> {

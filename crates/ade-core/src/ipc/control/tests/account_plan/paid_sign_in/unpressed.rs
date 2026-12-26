@@ -195,6 +195,74 @@ async fn a_token_carries_the_agents_own_session_on_and_brings_no_agent_there() {
     assert!(terminal_generation(&case.core, role.terminal(), 2).is_none());
 }
 
+/// Event: the computer restarts, and the agent's own account has the token of the person's
+/// subscription. The agent comes back there by itself, as by the plan's own sign-in, where the client
+/// names the token now. Where it names a key, or gives no answer, the stored token starts nobody, and
+/// the agent's row says which of the two it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ended_agent_comes_back_on_its_own_token_only_where_the_client_names_it() {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        // Nobody is asked there.
+        return;
+    }
+    let token = ("subscription", "none", Some("oauth_token"));
+    // What the client says after the restart, whether the token stands in the account's settings,
+    // where a person puts it, and what comes of it.
+    for (answer, in_settings, held) in [
+        ("unread oauth_token", false, None),
+        ("unread oauth_token", true, None),
+        ("unread silent", false, Some("sign_in_check")),
+        ("unread api_key", false, Some("billing_route")),
+    ] {
+        let mut case = Case::new(AccountClient::ClaudeCode).await;
+        let role = case.working().await;
+        reboot_policy(&mut case.owner, &role.started).await;
+        plan(&case.core, &case.project, &[(&case.own, None)], &[], false);
+        case.without_numbers(token, Some(answer)).await;
+        // Numbers of a minute ago would prove the sign-in, and nobody would ask for new ones.
+        (case.own).reading_at(&case.core, 20, now() + HOUR, now() - 2 * MINUTE);
+        if in_settings {
+            let settings = json!({"env": {"CLAUDE_CODE_OAUTH_TOKEN": "fixture"}});
+            fs::write(case.own.home.join("settings.json"), settings.to_string()).unwrap();
+        }
+        let Working {
+            started,
+            launch,
+            peer,
+        } = role;
+        drop(peer);
+        case.core.restart();
+        println!("{answer}, in the settings {in_settings}: {held:?}");
+        let mut owner = case.core.owner().await;
+        match held {
+            None => assert_eq!(case.launched().session, launch.session),
+            Some("billing_route") => {
+                let last = wait_recovery(&mut owner, &case.project, &started, "failed").await;
+                assert_eq!(last["reason"], "billing_route", "{last}");
+            }
+            Some(reason) => {
+                let until = Instant::now() + BOUND;
+                loop {
+                    let args = json!({"project_id": case.project});
+                    let listed = owner.req("role.list", args).await;
+                    let roles = ok(&listed)["roles"].as_array().unwrap();
+                    let role = roles
+                        .iter()
+                        .find(|role| role["id"] == started["role"]["id"])
+                        .unwrap();
+                    if role["recovery"]["waiting"] == reason {
+                        break;
+                    }
+                    assert!(Instant::now() < until, "{answer}: {role}");
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }
+        }
+        case.nobody_launched();
+        assert_said(&case.core, &case.own, token);
+    }
+}
+
 /// Event: a lead starts a new worker, or a new session of the one that it has.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reading_with_room_begins_no_session_for_an_agent_where_a_key_pays_by_now() {
