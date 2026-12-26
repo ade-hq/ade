@@ -1110,16 +1110,38 @@ impl Service {
                                 == crate::wire::agents::AdapterVerification::Verified
                                 && session.resumable
                         });
-                        let pristine = role
+                        let terminal = role
                             .terminal_id
                             .as_deref()
-                            .and_then(|id| store.terminal(id).ok().flatten())
-                            .is_some_and(|row| {
-                                self.pty
-                                    .pristine_resume(self, &store, &row, role)
-                                    .is_ok_and(|idle| idle.is_some())
-                            });
-                        if verified || pristine {
+                            .and_then(|id| store.terminal(id).ok().flatten());
+                        let can_restart = terminal.is_some_and(|row| match row.state {
+                            crate::wire::terminals::State::Starting
+                            | crate::wire::terminals::State::Running => {
+                                let task = refusal
+                                    .details
+                                    .get("task_id")
+                                    .and_then(serde_json::Value::as_str);
+                                task.is_some_and(|task| {
+                                    match self.pty.dispatch_idle(
+                                        self,
+                                        &store,
+                                        &receipt.request.principal,
+                                        &row,
+                                        role,
+                                        task,
+                                    ) {
+                                        Ok(idle) => idle.is_some(),
+                                        Err(error) => {
+                                            verified
+                                                && error.code == ErrorCode::NotIdle
+                                                && error.details["reason"] == "dispatch_unwoken"
+                                        }
+                                    }
+                                })
+                            }
+                            _ => verified,
+                        });
+                        if can_restart {
                             if crate::ipc::control::grants::check_role_mutation(
                                 &store,
                                 &receipt.request.principal,

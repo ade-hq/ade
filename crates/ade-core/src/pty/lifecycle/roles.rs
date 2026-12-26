@@ -2243,6 +2243,7 @@ impl Manager {
                 store,
                 &session,
                 args.wait_ms.unwrap_or(0),
+                pristine.is_some(),
                 |store| {
                     if core {
                         let process = session.running();
@@ -3245,9 +3246,12 @@ impl Manager {
         store: &SharedStore,
         session: &'a Session,
         wait_ms: u32,
+        pristine: bool,
         recheck: impl Fn(&Store) -> Result<()>,
     ) -> Result<MutexGuard<'a, ()>> {
-        let _pending = session.pending_stop();
+        // The pristine path takes the lifecycle lock immediately and rechecks that nobody else
+        // has already requested a stop. Its writer position fences the stop below that check.
+        let _pending = (!pristine).then(|| session.pending_stop());
         let deadline = Instant::now() + Duration::from_millis(wait_ms.into());
         loop {
             self.check_stopping()?;
