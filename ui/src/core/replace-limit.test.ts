@@ -1,5 +1,6 @@
 // The line of an account in the replace form names the model where only that model's own week has a
 // number (docs/contracts/usage.md 2.3, ADE-881).
+import { flush } from "solid-js";
 import { afterEach, expect, test } from "vitest";
 import type { Common_Account } from "../ipc/wire.generated";
 import { language, setLanguage } from "../strings";
@@ -9,6 +10,7 @@ const now = Date.parse("2026-12-26T06:00:00.000Z");
 const before = language();
 afterEach(() => {
   setLanguage(before);
+  flush();
 });
 
 const account = (
@@ -42,6 +44,7 @@ test.each([
   "a percentage of one model has its name, in %s",
   (chosen, common, fable) => {
     setLanguage(chosen);
+    flush();
     expect(limitLine(account(30, 95, "Fable"), now)).toBe(common);
     expect(limitLine(account(null, 95, "Fable"), now)).toBe(fable);
     // The vendor can leave out which model it is: then the number is nobody's.
