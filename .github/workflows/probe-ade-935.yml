@@ -1,7 +1,7 @@
-name: probe ADE-935 first frames
+name: probe ADE-935 trace of one case
 on:
   push:
-    branches: ["DXVSI/probe-ade-935-frames"]
+    branches: ["DXVSI/probe-ade-935-trace"]
 permissions:
   contents: read
 jobs:
@@ -27,26 +27,14 @@ jobs:
       - run: bun install --frozen-lockfile
       - if: ${{ !cancelled() }}
         run: bun run build && bash scripts/browser-e2e.sh --pull-image
-      - name: Unit cases
-        if: ${{ !cancelled() }}
-        run: bun run test:ui ui/src/core/worktree-table.test.ts ui/src/core/worktree-cleanup.test.ts ui/src/core/worktree-people.test.ts ui/src/core/created-worktree.test.ts
-      - name: Frames
-        if: ${{ !cancelled() }}
+      - name: The case that runs out of time, traced
         run: |
-          bun run e2e:browser --reporter=list --workers=4 --project=webkit -g "pm |slow one" frames-935.spec.ts || code=$?
-          mkdir -p kept && cp -r artifacts/browser kept/frames || true
-          exit ${code:-0}
-      - name: The page's files, Chromium
-        if: ${{ !cancelled() }}
-        run: bun run e2e:browser --reporter=list --workers=4 --project=chromium worktree-cleanup.spec.ts task-folders.spec.ts created-worktree.spec.ts known-at-once.spec.ts
-      - name: The page's files, WebKit
-        if: ${{ !cancelled() }}
-        run: bun run e2e:browser --reporter=list --workers=4 --project=webkit worktree-cleanup.spec.ts task-folders.spec.ts created-worktree.spec.ts
-      - name: Each case without its part of the change
-        if: ${{ !cancelled() }}
-        run: python3 reds-935.py
-      - if: always()
-        run: mkdir -p kept && cp ./*.log kept/ || true
+          code=0
+          for engine in chromium webkit; do
+            bun run e2e:browser --reporter=list --trace=on --project=$engine -g "stays open as the person left it" worktree-cleanup.spec.ts || code=1
+            mkdir -p kept && cp -r artifacts/browser "kept/$engine"
+          done
+          exit $code
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
