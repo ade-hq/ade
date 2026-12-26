@@ -60,6 +60,9 @@ pub(crate) enum Attempt {
     Cancel(&'static str),
     /// The admitted attempt failed to spawn.
     Failed(String),
+    /// Another start was admitted on the account in this pass of the writer: nothing is
+    /// written, and the next pass looks.
+    Later,
 }
 
 impl Attempt {
@@ -179,7 +182,7 @@ fn or_sign_in(
     let Ok(Some(row)) = guard.account(&left.account) else {
         return attempt;
     };
-    *seen = Some(row.changed_at());
+    *seen = (*seen).max(Some(row.changed_at()));
     Attempt::Wait {
         reason: "sign_in",
         until,
@@ -491,6 +494,7 @@ impl Admission {
             sent.op_id = Some(self.op_id.clone());
             rows.push(sent);
         }
+        service.recovery.took(&self.account_id);
         Ok((episode, rows))
     }
 }
@@ -763,7 +767,11 @@ impl Manager {
                 let waits =
                     duty::kept_try_waits(service, &guard, episode, left).map_err(store_failure)?;
                 let account = guard.account(&left.account).map_err(store_failure)?;
-                (waits, account.as_ref().map(AccountRecord::changed_at))
+                let others = duty::others_changed_at(&guard, &episode.project_id, &left.account);
+                (
+                    waits,
+                    account.as_ref().map(AccountRecord::changed_at).max(others),
+                )
             };
             if let Some((reason, until)) = waits {
                 // The wait is on that account: only what is read or changed of it after this wakes it.
@@ -776,7 +784,11 @@ impl Manager {
                 });
             }
         }
-        *seen = exact.seen;
+        *seen = exact.seen.max(duty::others_changed_at(
+            &store.lock().expect("store poisoned"),
+            &episode.project_id,
+            &exact.source,
+        ));
         let ExactResume {
             role,
             row,
@@ -1006,6 +1018,9 @@ impl Manager {
         ) {
             return Ok(Attempt::GiveUp("billing_route".into()));
         }
+        if duty.is_none() && service.recovery.taken(&account.account.id) {
+            return Ok(Attempt::Later);
+        }
         launch.gated = true;
         // The saved account stays the role's preference; the binding's
         // account is used, as a manual resume uses it.
@@ -1203,6 +1218,9 @@ impl Manager {
                 Err(cause) if managed_plan::held_since_choice(&cause) => continue,
                 checked => checked?,
             };
+            if duty.is_none() && service.recovery.taken(&account.account.id) {
+                return Ok(Some(Attempt::Later));
+            }
             let admission = Admission {
                 episode: episode.clone(),
                 op_id: op_id.into(),

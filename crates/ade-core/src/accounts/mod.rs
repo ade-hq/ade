@@ -382,6 +382,10 @@ impl Service {
             store
                 .replace_project_accounts(&settings)
                 .map_err(store_error)?;
+            crate::supervisor::duty::look_again_waiting(store, |_, episode| {
+                episode.project_id == settings.project_id
+            })
+            .map_err(store_error)?;
             self.hub.publish(
                 SubscriptionData::AccountProjectUpdated {
                     settings: settings.clone(),
