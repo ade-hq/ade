@@ -5,7 +5,7 @@ use crate::{
         gate::Gates,
         moves::{BillingCheck, TargetRequest},
     },
-    wire::accounts::MoveSkipReason,
+    wire::accounts::{AccountSignIn, MoveSkipReason, SignInState},
 };
 
 pub(in crate::ipc::control::tests::account_plan) const ALIAS: &str = "custom-review";
@@ -133,12 +133,16 @@ pub(in crate::ipc::control::tests::account_plan) fn install_client(
 }
 
 pub(in crate::ipc::control::tests::account_plan) fn signed_in(core: &Core, account: &Account) {
-    let state = json!({"state":"signed_in","method":"claude.ai"});
+    let state = AccountSignIn {
+        state: SignInState::SignedIn,
+        method: Some("claude.ai".into()),
+        ..AccountSignIn::default()
+    };
     assert_eq!(
         core.db()
             .execute(
                 "UPDATE accounts SET sign_in = ?2 WHERE id = ?1",
-                params![account.id, state.to_string()],
+                params![account.id, serde_json::to_string(&state).unwrap()],
             )
             .unwrap(),
         1

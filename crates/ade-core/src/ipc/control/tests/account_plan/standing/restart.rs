@@ -994,6 +994,7 @@ async fn a_windows_policy_change_during_restart_leaves_the_agent_running() {
     let questions = Arc::new(AtomicUsize::new(0));
     install_client(&mut core, questions);
     signed_in(&core, &pair.first);
+    let since = Instant::now();
     keep_alias(&core, &pair.first);
     let started = start_on(
         &mut owner,
@@ -1009,7 +1010,6 @@ async fn a_windows_policy_change_during_restart_leaves_the_agent_running() {
     allow(&mut owner, &role, "ade", &["reset"], 0).await;
     has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
     at_stop.arrives();
-    let since = Instant::now();
     under_lock(&core, || {
         fable_week(&core, &pair.first, (100, now() + 48 * 60 * MINUTE), None)
     });
@@ -1017,7 +1017,8 @@ async fn a_windows_policy_change_during_restart_leaves_the_agent_running() {
     drop(at_stop);
 
     super::super::wait("the pre-stop refusal", || {
-        (traced(&core, "recovery.standing_restart_refused") > 0).then_some(())
+        (traced(&core, "recovery.standing_restart_refused") > 0 || ended(&core, &role, 1).is_some())
+            .then_some(())
     })
     .await;
     assert_eq!(role.state(&core), "at_limit");
