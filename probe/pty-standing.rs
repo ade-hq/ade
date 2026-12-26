@@ -354,7 +354,7 @@ impl Manager {
                 }
             }
             None => match self.press(service, store, role).inspect_err(|error| {
-                eprintln!("ADE858 press {:?} {} {}", error.code, error.message, error.details);
+                eprintln!("ADE858 press {:?} {} {:?}", error.code, error.message, error.details);
             }) {
                 Ok(()) => {
                     service.trace("recovery.standing_restart");
