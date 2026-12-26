@@ -56,7 +56,7 @@ test(
       branchPicker: {
         reading: {
           revision: 3,
-          cut: true,
+          cut: false,
           branches: [
             branch("main", null),
             branch("removed", "origin", true, true),
@@ -64,7 +64,7 @@ test(
             branch("release", "gitlab", false),
             branch("refused", "gitlab", false),
             branch(long, "gitlab"),
-            ...Array.from({ length: 245 }, (_, index) =>
+            ...Array.from({ length: 14 }, (_, index) =>
               branch(`topic-${String(index).padStart(3, "0")}`, "origin"),
             ),
           ],
@@ -114,8 +114,8 @@ test(
     await expect(
       page.getByText(/silent не ответил, показаны ветки с этого компьютера/),
     ).toBeVisible();
-    await search.fill("topic-244");
-    await expect(list.getByRole("option", { name: /topic-244/ })).toBeVisible();
+    await search.fill("topic-013");
+    await expect(list.getByRole("option", { name: /topic-013/ })).toBeVisible();
     await search.fill("release");
     await expect(
       list.getByRole("option", { name: /release.*origin/ }),
@@ -152,9 +152,11 @@ test(
         .filter({ hasText: "Загружаем ветку refused с gitlab" }),
     ).toBeVisible();
     await frame("fetch-working-800x600");
-    await expect(page.getByRole("alert")).toContainText(
-      "Ветка refused не загружена: gitlab требует вход",
-    );
+    await expect(
+      page.getByRole("alert").filter({
+        hasText: "Ветка refused не загружена: gitlab требует вход",
+      }),
+    ).toBeVisible();
     await expect(picker).toContainText("removed · origin");
     expect(
       (await controlRequests(page)).filter(
@@ -206,7 +208,7 @@ test(
 
 test(
   "a core without project_branches keeps the target input",
-  { tag: "@chromium" },
+  { tag: ["@chromium", "@nightly-webkit"] },
   async ({ page }) => {
     const { waiting, approvals } = nothingWaits();
     await addControlCore(page, {

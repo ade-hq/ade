@@ -188,7 +188,7 @@ impl Repo {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn duplicate_remote_branches_fetch_one_ref_and_target_round_trips() {
+async fn duplicate_remote_branches_fetch_one_ref() {
     let repo = Repo::new();
     repo.remote("origin", Remote::Names(vec!["release".into()]));
     repo.remote("gitlab", Remote::Names(vec!["release".into()]));
@@ -233,6 +233,12 @@ async fn duplicate_remote_branches_fetch_one_ref_and_target_round_trips() {
         }
         assert!(!git.refs.contains_key("refs/remotes/origin/release"));
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_target_round_trips_with_its_remote() {
+    let repo = Repo::new();
+    let mut window = repo.window().await;
     let mut policy = repo.policy(&mut window).await;
     policy["target"] = json!({"branch":"release","remote":"gitlab"});
     ok(&window
@@ -269,7 +275,7 @@ async fn branch_search_reaches_long_names_beyond_the_first_two_hundred() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_silent_remote_and_a_refusal_keep_local_refs_and_other_remote_rows() {
+async fn a_silent_remote_does_not_hide_local_refs_or_a_remote_that_answered() {
     let repo = Repo::new();
     repo.remote("silent", Remote::Silent);
     repo.remote("origin", Remote::Refused);
@@ -306,6 +312,29 @@ async fn a_silent_remote_and_a_refusal_keep_local_refs_and_other_remote_rows() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_offline_project_keeps_its_local_and_tracking_branches() {
+    let repo = Repo::new();
+    repo.remote("origin", Remote::Refused);
+    repo.git
+        .lock()
+        .unwrap()
+        .refs
+        .insert("refs/remotes/origin/kept".into(), 3);
+    let mut window = repo.window().await;
+    repo.list(&mut window, "open", "").await;
+    let done = repo.completed(&mut window).await;
+    assert_eq!(done["remotes"][0]["answered"], false);
+    assert!(done["remotes"][0]["asked_at"].as_i64().is_some());
+    let names: Vec<_> = done["branches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| &row["name"])
+        .collect();
+    assert_eq!(names, [&json!("main"), &json!("kept")]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn git_uses_the_configured_ssh_command_without_password_prompts() {
     let repo = Repo::new();
     repo.remote("sign-in", Remote::Refused);
@@ -326,7 +355,7 @@ async fn git_uses_the_configured_ssh_command_without_password_prompts() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_detached_or_remote_free_checkout_lists_local_branches() {
+async fn a_checkout_without_remotes_lists_local_branches() {
     let repo = Repo::new();
     let mut window = repo.window().await;
     let read = repo.list(&mut window, "open", "").await;
@@ -336,6 +365,23 @@ async fn a_detached_or_remote_free_checkout_lists_local_branches() {
         json!([{"name":"main","remote":null,"last_commit_at":1000,"is_main":true,"on_disk":true,"gone":false}])
     );
     assert!(repo.git.lock().unwrap().asked.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_detached_checkout_lists_local_branches() {
+    let repo = Repo::new();
+    std::fs::write(
+        repo.core.root.path().join("team/.git/HEAD"),
+        format!("{OID}\n"),
+    )
+    .unwrap();
+    repo.remote("origin", Remote::Names(vec!["remote-only".into()]));
+    let mut window = repo.window().await;
+    repo.list(&mut window, "open", "").await;
+    let done = repo.completed(&mut window).await;
+    assert_eq!(done["branches"][0]["name"], "main");
+    assert_eq!(done["branches"][0]["on_disk"], true);
+    assert_eq!(done["branches"][1]["name"], "remote-only");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

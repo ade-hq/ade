@@ -62,7 +62,7 @@ pub(crate) fn list(
             .task_policy(&project.id)
             .map_err(store_error)?
             .map(|policy| policy.target);
-        Ok((project, remotes, local, saved))
+        Ok::<_, Error>((project, remotes, local, saved))
     })?;
     let (answer, jobs) = {
         let mut projects = service.project_branches.0.lock().map_err(|_| internal())?;
