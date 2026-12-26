@@ -1061,8 +1061,8 @@ export function CoreRoster(props: {
   const roleItem = (row: () => TreeRow, under?: string) => {
     // The tree makes its rows anew: only a change of this agent is one here.
     const item = createMemo(() => row().terminal!);
-    const task = () =>
-      row().gone ? null : (props.taskOf?.(row().roleId) ?? null);
+    const gone = createMemo(() => row().gone);
+    const task = () => (gone() ? null : (props.taskOf?.(row().roleId) ?? null));
     return (
       <li class="roster-item">
         <RoleRow
@@ -1075,7 +1075,7 @@ export function CoreRoster(props: {
           under={under}
           task={under ? task() : null}
           held={props.taskOf?.(row().roleId)}
-          gone={row().gone && { control: row().control }}
+          gone={gone() && { control: row().control }}
           onOpen={props.onOpen}
         />
         <Show when={!under}>

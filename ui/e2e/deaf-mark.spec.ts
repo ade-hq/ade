@@ -1,7 +1,7 @@
 // ADE-933: whom it concerns that an agent does not listen for messages. For a
 // worker with a task the core tells whoever gave it or the PM, so its mark is
 // grey and asks nothing of the person. The core is the bridge of `control-core.ts`.
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { ru } from "../src/i18n/ru";
 import type {
   Common_ControlSet,
@@ -155,11 +155,13 @@ test(
     await publishTerminal(page, mine);
     await expect(attention(page)).toBeVisible();
     await expect(letter).toBeVisible();
-    await expectMark(page, "amber");
+    // The letter says it and more, and a nested row has room for one of them.
+    await expect(mark(page)).toHaveCount(0);
     // The page's own way to the tab: a reload would bring the first state back.
     await page.locator(".roster-branch .agent-row").click();
     await expect(header(page).getByText(words.deafAdvice)).toBeVisible();
     await expect(header(page).getByText(words.deafTeamTold)).toHaveCount(0);
+    await expectMark(page, "amber");
   },
 );
 
@@ -183,6 +185,43 @@ test(
     await page.goto(tabUrl);
     await expect(header(page).getByText(words.deafAdvice)).toBeVisible();
     await expectMark(page, "amber");
+  },
+);
+
+test(
+  "a mark in a nested row is whole beside a long name, and a grey one gives way to the task",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const title = "Исполнитель переноса расчёта комиссии платёжного шлюза";
+    const long = { ...queued, title, title_user: title };
+    await stand(page, "worker", [task], long);
+    await page.goto(rosterUrl);
+    await unfold(page);
+    const line = page.locator(".roster-branch .agent-row-line");
+    const whole = async (each: Locator) => {
+      await expect(each).toBeVisible();
+      const [own, room] = await each.evaluate((element) =>
+        [element, element.closest(".agent-row-title")!].map((box) => {
+          const { left, right } = box.getBoundingClientRect();
+          return { left, right };
+        }),
+      );
+      expect(own!.right).toBeLessThanOrEqual(room!.right + 0.5);
+      const name = (await line.locator(".agent-row-name").boundingBox())!;
+      expect(name.width).toBeGreaterThan(72);
+      expect(name.x + name.width).toBeLessThanOrEqual(own!.left + 0.5);
+    };
+    for (const width of [390, 800, 1200]) {
+      await page.setViewportSize({ width, height: 900 });
+      await publishTerminal(page, long);
+      if (width === 800) {
+        await expect(line.locator(".deaf-mark")).toBeHidden();
+        await expect(line.locator(".roster-task-key")).toBeVisible();
+      } else await whole(line.locator(".deaf-mark"));
+      await publishTerminal(page, { ...mine, title, title_user: title });
+      await whole(line.locator(".unread-mail-mark"));
+      await expect(line.locator(".deaf-mark")).toBeHidden();
+    }
   },
 );
 
