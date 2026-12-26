@@ -440,7 +440,11 @@ async fn a_session_on_an_account_signed_in_with_a_key_goes_by_the_plan_to_a_free
                     .await;
                 println!("the answer: {answer}");
                 assert_account(ok(&answer), &case.other);
-                assert_eq!(case.launched().session, role.launch.session);
+                let launch = case.launched();
+                assert_eq!(launch.session, role.launch.session);
+                // The session is the same on both, so the folder says who pays.
+                let home = launch.env.get(OsStr::new("CODEX_HOME"));
+                assert_eq!(home, Some(case.other.home.as_os_str()));
                 assert_eq!(named, json!(case.other.id), "{shown}");
                 let free = ("subscription", "none", Some(by_plan));
                 assert_said(&case.core, &case.other, free);
@@ -598,6 +602,76 @@ async fn a_start_without_numbers_is_refused_where_claude_code_goes_by_the_plan()
     }
     let by_plan = ("subscription", "none", Some("claude.ai"));
     a_start_without_numbers(AccountClient::ClaudeCode, by_plan).await;
+}
+
+/// Event: the client's last word names a key, and the person has set bounds of their own on the
+/// account. That word can be an old one, so naming the account answers who pays and lifts no bound:
+/// only the limit of the vendor's plan is not asked for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_by_name_where_a_key_pays_keeps_the_persons_own_bounds() {
+    for client in CLIENTS {
+        let key = methods(client).1[0];
+        let row = ("subscription", "none", Some(key));
+        // The ceiling, the project's share in five hours, what is used if it is known, the refusal.
+        for (ceiling, share, used, refusal) in [
+            (Some(10), None, Some(20), Some("ceiling_reached")),
+            (Some(50), None, None, Some("ceiling_unknown")),
+            (None, Some(0), Some(20), Some("share_reached")),
+            (None, None, Some(100), None),
+        ] {
+            let mut case = Case::new(client).await;
+            plan(&case.core, &case.project, &[(&case.own, share)], &[], false);
+            if let Some(used) = used {
+                case.own.reading(&case.core, used, now() + HOUR);
+                stands(&case.core, &case.own, row);
+            } else {
+                case.without_numbers(row, None).await;
+            }
+            {
+                let handle = store(&case.core);
+                let _held = handle.lock().unwrap();
+                let set = "UPDATE accounts SET limit_ceiling_percent = ?1 WHERE id = ?2";
+                let changed = case.core.db().execute(set, params![ceiling, case.own.id]);
+                assert_eq!(changed.unwrap(), 1);
+            }
+            let mut person = case.core.owner().await;
+            let started = case.names(&mut person, "person", &case.own).await;
+            println!("{client:?}, ceiling {ceiling:?}, share {share:?}, used {used:?}: {started}");
+            assert_said(&case.core, &case.own, row);
+            let Some(refusal) = refusal else {
+                assert_account(ok(&started), &case.own);
+                case.launched();
+                continue;
+            };
+            let error = &started["error"];
+            assert_eq!(error["code"], "account_unusable", "{started}");
+            assert_eq!(error["details"]["reason"], refusal, "{started}");
+            // A key brings no numbers, so the window says that the bound has to go.
+            let for_good = refusal == "ceiling_unknown";
+            assert_eq!(error["details"]["unaskable"] == true, for_good, "{started}");
+            case.nobody_launched();
+        }
+    }
+}
+
+/// Event: a person opens the project's accounts, and one is signed in with a token. The plan takes
+/// nobody there, since adehq cannot tell whose subscription it is, and its page says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_page_of_the_plan_shows_that_it_takes_no_account_signed_in_with_a_token() {
+    let mut case = Case::new(AccountClient::ClaudeCode).await;
+    for (method, unavailable) in [
+        ("claude.ai", Value::Null),
+        ("oauth_token", json!("metered")),
+    ] {
+        let row = ("subscription", "none", Some(method));
+        stands(&case.core, &case.own, row);
+        let args = json!({"project_id": case.project});
+        let page = case.owner.req("account.plan.get", args).await;
+        assert_said(&case.core, &case.own, row);
+        let limits = ok(&page)["limits"].as_array().unwrap();
+        let own = (limits.iter()).find(|one| one["account_id"] == json!(case.own.id));
+        assert_eq!(own.unwrap()["unavailable"], unavailable, "{method}: {page}");
+    }
 }
 
 #[track_caller]

@@ -26,7 +26,46 @@ rounds() {
     grep -aA12 "panicked at" run.log | cut -c1-2500
   done
 }
+T=crates/ade-core/src/ipc/control/tests/account_plan
+# Product files as this commit has them, under the cases of the head.
+product_of() {
+  local file
+  for file in $(git diff --name-only "$1" HEAD -- crates/ade-core/src | grep -vE '/tests/|/tests\.rs'); do
+    if git cat-file -e "$1:$file" 2>/dev/null; then git checkout -q "$1" -- "$file" || exit 1; fi
+  done
+}
+# What becomes of a token on each road that nobody presses. It prints and judges nothing.
+roads() {
+  cat scripts/ci/token-limit_move.txt >> $T/standing/limit_move.rs
+  cat scripts/ci/token-restart.txt >> $T/standing/restart.rs
+  cat scripts/ci/token-paid_sign_in.txt >> $T/paid_sign_in.rs
+  cargo test --locked -p ade-core --features sandbox --lib --no-fail-fast -- --nocapture --test-threads=1 \
+    token_road the_plan_names_no_account a_new_core_starts_no_key_by_the_time a_key_is_no_way_back_by_the_time \
+    > run.log 2>&1
+  echo "exit $?"
+  grep -q '^error' run.log && grep -aA14 '^error' run.log | head -120
+  grep -aoE "ROAD .*" run.log | cut -c1-600
+  grep -aE "^test result|^test .*\.\.\.|panicked at" run.log | cut -c1-300
+  grep -aA8 "panicked at" run.log | cut -c1-700 | head -60
+}
 case $PART in
+roads_head) roads ;;
+roads_main) product_of 7d3466f6343ac44b7504b7973346231c6ac5bb36; roads ;;
+review_head)
+  for round in 1 2 3; do run --features sandbox --lib -- paid_sign_in key_pays; done
+  ;;
+review_red)
+  # The two new cases on the head before this commit.
+  product_of 3c118277353b195deea042fa3228228e5de065dd
+  run --features sandbox --lib -- a_start_by_name_where_a_key_pays_keeps the_page_of_the_plan_shows
+  git checkout -q HEAD -- crates
+  # One paid method of each client, not the first, taken for a plan: each has to be seen by itself.
+  sed -i 's/^            Some("none") => Payer::Plan,$/            Some("none" | "amazonBedrock" | "third_party") => Payer::Plan,/' \
+    crates/ade-core/src/wire/accounts.rs
+  git diff --stat
+  run --features sandbox --lib -- a_reset_sends_no_agent_on a_reset_sends_no_codex_agent_on
+  failed=0
+  ;;
 old_part_one) git checkout -q 1c0925e00baa8bd58f920ca95e168b528c6904be -- crates && rounds ;;
 old_before_words) git checkout -q c127d606c5dda2a99ba7d6cd37946f36e7807d7c -- crates && rounds ;;
 old_head) rounds ;;

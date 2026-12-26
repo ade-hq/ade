@@ -1,0 +1,43 @@
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn token_road_recovery_after_a_restart_of_the_computer() {
+    let by_answer = [Some("claude.ai"), Some("oauth_token"), Some("api_key")];
+    for (numbers, method) in [true, false]
+        .into_iter()
+        .flat_map(|numbers| by_answer.map(|method| (numbers, method)))
+    {
+        let mut case = Case::new(AccountClient::ClaudeCode).await;
+        let role = case.working().await;
+        reboot_policy(&mut case.owner, &role.started).await;
+        plan(&case.core, &case.project, &[(&case.own, None)], &[], false);
+        let row = ("subscription", "none", method);
+        if numbers {
+            *case.answer.lock().unwrap() = method;
+            stands(&case.core, &case.own, row);
+        } else {
+            case.without_numbers(row, None).await;
+        }
+        let Working { started, peer, .. } = role;
+        drop(peer);
+        case.core.restart();
+        let mut owner = case.core.owner().await;
+        let until = Instant::now() + BOUND;
+        let outcome = loop {
+            if case.core.launches.try_recv().is_ok() {
+                break "STARTED".to_owned();
+            }
+            let args = json!({"project_id": case.project});
+            let listed = owner.req("role.list", args).await;
+            let roles = ok(&listed)["roles"].as_array().unwrap();
+            let own = roles.iter().find(|one| one["id"] == started["role"]["id"]);
+            let recovery = own.unwrap()["recovery"].clone();
+            if recovery["last"]["outcome"] == "failed" || Instant::now() > until {
+                break format!("not started, {recovery}");
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        println!(
+            "ROAD recovery after a restart, stored {method:?}, fresh numbers {numbers}: {outcome}"
+        );
+    }
+}

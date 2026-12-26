@@ -51,7 +51,7 @@ Rules:
 
 Non-metered is a positive determination, never a default: `kind` is `subscription` and `overage` is `none`. Everything else counts as metered: `api_key`, `prepaid`, and a subscription whose `overage` is `possible` or `unknown`. So does a subscription whose client's last answer names a sign-in that is paid by use: `api_key`, `api_key_helper` or `third_party` of Claude Code, `apiKey` or `amazonBedrock` of Codex, and any other way that ADE does not know. `none` is not such a way: nobody is signed in, and the refusal is about the sign-in and not about money. That answer counts at any age: a check that gets no answer changes nothing. The window shows such an account as paid by key. A move uses the same determination plus the sign-in the client reports at the time (5.3). An account of a client that the plan may not choose by itself ([pick.md](pick.md#a-client-the-plan-does-not-choose)) is metered for every move, recovery and line that ADE makes by itself, whatever kind it is stored with: ADE does not know its cost or what is left. An OpenCode 2 account can be stored as a `subscription` with `overage: none`, and ADE cannot check that.
 
-`oauth_token` of Claude Code is a subscription: `overage` counts for it as for any other. The plan and a move do not take it, since ADE cannot tell whose plan the token belongs to.
+`oauth_token` of Claude Code is a subscription: `overage` counts for it as for any other. The plan and a move do not take it, since ADE cannot tell whose plan the token belongs to, and the plan's `limits` name it as `metered`.
 
 `overage` says whether a subscription can spend money past its plan:
 
@@ -574,7 +574,7 @@ New starts. After 3.1 picks account X for a role start or restart in project P (
 
 Unknown is not free: an unknown gate never admits a new start, a move or a use of a share. ADE's shell tabs (3.3) start no agent and are not gated.
 
-**A start that somebody asked for, where a key pays (ADE-969).** An account whose client's last answer names a sign-in with a key ([1.4](#14-kinds-and-metered-accounts)) has no limits to pass, as one stored as `api_key`: no gate holds such a start, and an agent's press is asked of the person. The core's own starts take none of this: where a key pays there is none.
+**A start that somebody asked for, where a key pays (ADE-969).** An account whose client's last answer names a sign-in with a key ([1.4](#14-kinds-and-metered-accounts)) is not asked for the limit of the vendor's plan, and an agent's press there is asked of the person. The bounds that the person set hold as ever: that answer can be an old one, and naming the account says who pays and not that a share, a ceiling or a maximum is lifted. A bound above 0 needs numbers that a key never brings, so its refusal carries `unaskable: true` as above. The core's own starts take none of this: where a key pays there is none.
 
 **A start that somebody asked for, on an account that nobody can ask (ADE-835).** adehq cannot ask Claude Code for the limits of some accounts: on Windows, in a folder with an organisation's managed settings, and on a plan without a limits probe ([recovery.md](recovery.md#account-eligibility-and-wakeups)). An account that can be asked and did not answer is not one of them. A start is asked for when a person makes it in the window or on a phone, or a role makes it through its command: a start, a relaunch, a resume, a past session and «Restart and go on» alike. For such a start:
 

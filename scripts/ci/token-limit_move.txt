@@ -1,0 +1,15 @@
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn token_road_automatic_move() {
+    let mut core = looks_often("reading_min_interval_ms = 1\n");
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let mut role = worker(&core, &mut owner, &pair, "worker").await;
+    let calls = target_status(&mut core, &pair.second, Some("oauth_token"));
+    play(&mut role, "menu_open", in_an_hour()).await;
+    let (_, reason) = left_out(&core, &role).await;
+    println!(
+        "ROAD automatic move, the client says oauth_token: left out, {reason}, asked {}",
+        calls.load(Ordering::SeqCst)
+    );
+}

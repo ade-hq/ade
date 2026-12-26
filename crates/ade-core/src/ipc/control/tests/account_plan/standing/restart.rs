@@ -1037,24 +1037,24 @@ async fn a_reset_sends_no_agent_on_where_a_key_pays() {
     if !has_a_probe() {
         return;
     }
-    let (core, vendor, mut owner, pair) =
-        with_pair(looks_often("reading_min_interval_ms = 1000\n")).await;
-    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
-    allow(&mut owner, &role, "ade", &["reset"], 0).await;
-    signed_in_with(&core, &pair.first, "api_key");
-    let reset = now() - 30 * MINUTE;
-    has_room(&core, &pair, &role, reset).await;
+    // An agent of its own for each: none stands on what was found for the one before.
     for method in ["api_key", "api_key_helper", "third_party"] {
+        let (core, vendor, mut owner, pair) =
+            with_pair(looks_often("reading_min_interval_ms = 1000\n")).await;
+        let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+        allow(&mut owner, &role, "ade", &["reset"], 0).await;
         signed_in_with(&core, &pair.first, method);
+        let reset = now() - 30 * MINUTE;
+        has_room(&core, &pair, &role, reset).await;
         stands_on_a_key(&core, &mut owner, &pair, &role).await;
-    }
-    assert!(lines(&core, &role).is_empty());
+        assert!(lines(&core, &role).is_empty());
 
-    // By the plan's own sign-in the same agent goes on.
-    vendor.says(2, now() + 300 * MINUTE);
-    room(&core, &pair, 0);
-    signed_in_with(&core, &pair.first, "claude.ai");
-    restarted(&core, role, reset).await;
+        // By the plan's own sign-in the same agent goes on.
+        vendor.says(2, now() + 300 * MINUTE);
+        room(&core, &pair, 0);
+        signed_in_with(&core, &pair.first, "claude.ai");
+        restarted(&core, role, reset).await;
+    }
 }
 
 /// The same in adehq's dialogue, where the agent gets a line and no restart.
@@ -1080,6 +1080,12 @@ async fn a_reset_writes_no_line_to_a_dialogue_where_a_key_pays() {
 /// The same for Codex, whose key is a sign-in of its own name.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reset_sends_no_codex_agent_on_where_a_key_pays() {
+    for method in ["apiKey", "amazonBedrock"] {
+        a_codex_agent_stands_on(method).await;
+    }
+}
+
+async fn a_codex_agent_stands_on(method: &str) {
     let core = looks_often("");
     let launches = fake_codex(&core);
     core.service().pty.test_queue_turn_gates();
@@ -1108,7 +1114,7 @@ async fn a_reset_sends_no_codex_agent_on_where_a_key_pays() {
         peer: core.owner().await,
     };
     allow(&mut owner, &role, "ade", &["reset"], 0).await;
-    signed_in_with(&core, &pair.first, "apiKey");
+    signed_in_with(&core, &pair.first, method);
     // Codex's own record of a turn that ended at the limit.
     let limit = json!({"message": "Fixture limit", "codex_error_info": "usage_limit_exceeded"});
     for (event, error, state) in [
@@ -1140,11 +1146,8 @@ async fn a_reset_sends_no_codex_agent_on_where_a_key_pays() {
     two_looks(&core).await;
     print_seen(&core, &mut owner, &pair, &role, "the first look is over").await;
     core.service().pty.age_reset_proofs(MINUTE);
-    for method in ["apiKey", "amazonBedrock"] {
-        signed_in_with(&core, &pair.first, method);
-        stands_on_a_key(&core, &mut owner, &pair, &role).await;
-        assert!(launches.try_recv().is_err());
-    }
+    stands_on_a_key(&core, &mut owner, &pair, &role).await;
+    assert!(launches.try_recv().is_err());
     // By the plan's own sign-in the same agent goes on.
     signed_in_with(&core, &pair.first, "chatgpt");
     room(&core, &pair, 0);
