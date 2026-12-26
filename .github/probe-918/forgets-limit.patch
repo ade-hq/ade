@@ -1,0 +1,15 @@
+diff --git a/crates/ade-core/src/pty/lifecycle.rs b/crates/ade-core/src/pty/lifecycle.rs
+index b1bd963fb..81110c15a 100644
+--- a/crates/ade-core/src/pty/lifecycle.rs
++++ b/crates/ade-core/src/pty/lifecycle.rs
+@@ -1723,9 +1723,7 @@ impl Manager {
+             if adapter.profile.current() {
+                 // recovery.md: the generation's own verified limit decides reset
+                 // recovery; the adapter's end below clears it.
+-                ending.limited = ending
+-                    .limited
+-                    .or_else(|| crate::store::held_limit(&adapter));
++                ending.limited = crate::store::held_limit(&adapter);
+                 adapter.read_turn_end();
+             }
+             confirm_notices(&mut store, &row.id, &adapter)?;
