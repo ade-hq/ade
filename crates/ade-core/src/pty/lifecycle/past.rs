@@ -583,10 +583,11 @@ impl Manager {
                     project_id: project,
                     role: RoleName {
                         key: "agent".into(),
-                        title: args
-                            .title
-                            .clone()
-                            .unwrap_or_else(|| source.client.program().into()),
+                        title: Some(
+                            args.title
+                                .clone()
+                                .unwrap_or_else(|| source.client.program().into()),
+                        ),
                     },
                     client: Some(source.client),
                     client_chosen: false,

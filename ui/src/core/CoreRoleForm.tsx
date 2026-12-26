@@ -23,12 +23,14 @@ import type {
   Common_AccountClient,
   Common_AdapterRole,
 } from "../ipc/wire.generated";
+import { RoleFieldRow } from "./RoleFieldRow";
 import { LocalServerField } from "./LocalServerField";
 import { SettingsSwitch } from "../components/SettingsSwitch";
 import { Dropdown } from "../shell/Dropdown";
 import { createPress } from "../shell/press";
 import { strings } from "../strings";
 import { FirstTaskField, TeamRoleField } from "../team/FirstMessage";
+import { availableRoleName } from "../team/team-source";
 import { firstMessage, type Introduced } from "../team/first-message";
 import { RoleForm } from "../team/RoleForm";
 import { clientNames } from "../terminal/agents";
@@ -45,7 +47,7 @@ import {
   WorktreeSandboxField,
   ClientStays,
 } from "./RoleControl";
-import { shownLanguage } from "./answer-language";
+import { shownLanguage, speaksWithOwner } from "./answer-language";
 import {
   profilePatch,
   shownPermission,
@@ -69,6 +71,7 @@ import {
   planPick,
   shownAccount,
   unnamedReason,
+  usesAccountLaunchOrder,
 } from "./launch-account";
 import { createClientPrompts } from "./client-prompts";
 import type { ErrorTexts } from "./errors";
@@ -148,6 +151,7 @@ export function CoreRoleForm(props: {
   const clientStaysId = createUniqueId();
   const accountId = createUniqueId();
   const planPickId = createUniqueId();
+  const pausedAccountId = createUniqueId();
   const confirmStopHintId = createUniqueId();
   const warningId = createUniqueId();
   /** ADE-620: the client the person picked. Without a pick a plan gives the client. */
@@ -214,10 +218,21 @@ export function CoreRoleForm(props: {
   const teamChoice = createMemo(() =>
     roles() ? roleChoice(team(), draft.area[0](), draft.kind[0]()) : undefined,
   );
+  const showLanguage = () =>
+    props.single ||
+    speaksWithOwner(
+      teamChoice()?.kind,
+      managed() && writesInDialogue(startClient()),
+    );
   const choose = (kind: Introduced) => {
     draft.kind[1](kind);
     if (kind === "pm" && !draft.name[0]().trim())
-      draft.name[1](strings.control.sets.pm);
+      draft.name[1](
+        availableRoleName(
+          "PM",
+          (roles() ?? []).map(({ title }) => title),
+        ),
+      );
   };
   const [prompt, setPrompt] = draft.task;
   const [confirmed, setConfirmed] = createSignal(false);
@@ -480,6 +495,7 @@ export function CoreRoleForm(props: {
   const [settingUp, setSettingUp] = createSignal<ReturnType<typeof lacking>>();
   const addId = createUniqueId();
   const setupId = createUniqueId();
+  const [defaultOffer, setDefaultOffer] = createSignal(false);
   function closeSetup() {
     setSettingUp(undefined);
     onSettled(() =>
@@ -493,6 +509,7 @@ export function CoreRoleForm(props: {
       const open = settingUp();
       return (
         !!open &&
+        !defaultOffer() &&
         !!props.controls
           .accounts()
           ?.list()
@@ -585,7 +602,7 @@ export function CoreRoleForm(props: {
                 : {}),
               ...(sandbox() ? { sandbox: mode() } : {}),
               ...profilePatch(startClient(), saved(), {
-                language: language(),
+                language: showLanguage() ? language() : undefined,
                 permission: permission(),
               }),
               ...(source
@@ -667,10 +684,14 @@ export function CoreRoleForm(props: {
             <p id={confirmStopHintId}>{live.confirmStopHint}</p>
           </div>
         </Show>
-        <div class="single-agent-fields">
+        <div class="single-agent-fields role-fields">
           <Show when={!resume() && (choice.local() || choice.localPending())}>
             <SettingsSwitch
-              class={choice.local() ? undefined : "local-pending"}
+              class={
+                choice.local()
+                  ? "role-model-server"
+                  : "role-model-server local-pending"
+              }
               label={text.local.source}
               checked={local()}
               onChange={(enabled) => {
@@ -694,95 +715,111 @@ export function CoreRoleForm(props: {
             </Show>
           </Show>
           <Show when={!resume() && !local()}>
-            <div class="single-agent-field">
-              <label for={clientId}>{text.client}</label>
-              <Dropdown
-                id={clientId}
-                label={text.client}
-                describedBy={clientLine() ? clientStaysId : undefined}
-                value={onPlan() ? "" : client()}
+            <RoleFieldRow>
+              <div class="single-agent-field">
+                <label for={clientId}>{text.client}</label>
+                <Dropdown
+                  id={clientId}
+                  label={text.client}
+                  describedBy={clientLine() ? clientStaysId : undefined}
+                  value={onPlan() ? "" : client()}
+                  disabled={busy()}
+                  options={[
+                    ...(planned()
+                      ? [{ value: "" as const, label: text.clientByPlan }]
+                      : []),
+                    ...choice
+                      .options(client(), !props.single)
+                      .map((option) => ({
+                        ...option,
+                        label: clientNames[option.value],
+                      })),
+                  ]}
+                  onChange={(value) => {
+                    setPicked(value || undefined);
+                    setSettingUp(undefined);
+                    unnamed.forget();
+                    setAccount(undefined);
+                    named.clear();
+                  }}
+                />
+              </div>
+              <ClientStays id={clientStaysId} line={clientLine()} />
+              <div class="single-agent-field">
+                <label for={accountId}>{text.account}</label>
+                <Dropdown
+                  id={accountId}
+                  class="start-account"
+                  fullValueTitle
+                  label={text.account}
+                  describedBy={
+                    [
+                      unoffered()?.why ? goneAccountId : undefined,
+                      !unoffered() && planLine() ? planPickId : undefined,
+                      selectedAccount() && shownPaused()
+                        ? pausedAccountId
+                        : undefined,
+                    ]
+                      .filter(Boolean)
+                      .join(" ") || undefined
+                  }
+                  value={unoffered()?.id ?? selectedAccount()}
+                  disabled={busy()}
+                  options={[
+                    { value: "", label: firstAccount() },
+                    ...accountOptions(accounts(), planGivesClient()),
+                    ...goneOption(unoffered()),
+                  ]}
+                  onChange={(id) => setAccount(accountChoice(accounts(), id))}
+                />
+                <Show when={unoffered()?.why}>
+                  {(why) => (
+                    <small id={goneAccountId} class="handover-why">
+                      {why()}
+                    </small>
+                  )}
+                </Show>
+                <Show when={!unoffered() && planLine()}>
+                  {(line) => (
+                    <small id={planPickId} class="handover-why">
+                      {line()}
+                    </small>
+                  )}
+                </Show>
+                {/* The plan's item says it itself. */}
+                <Show when={selectedAccount() && shownPaused()}>
+                  <small id={pausedAccountId} class="handover-why">
+                    {strings.accounts.plan.paused}
+                  </small>
+                </Show>
+              </div>
+            </RoleFieldRow>
+            <RoleFieldRow>
+              <ModelPicker
+                roleLayout
+                launchOrder={usesAccountLaunchOrder(accounts(), {
+                  mode: planMode(),
+                  account: unoffered()?.id ?? selectedAccount(),
+                })}
+                live={options}
+                model={named.model()}
+                effort={named.effort()}
                 disabled={busy()}
-                options={[
-                  ...(planned()
-                    ? [{ value: "" as const, label: text.clientByPlan }]
-                    : []),
-                  ...choice.options(client(), !props.single).map((option) => ({
-                    ...option,
-                    label: clientNames[option.value],
-                  })),
-                ]}
-                onChange={(value) => {
-                  setPicked(value || undefined);
-                  setSettingUp(undefined);
-                  unnamed.forget();
-                  setAccount(undefined);
-                  named.clear();
-                }}
-              />
-            </div>
-            <ClientStays id={clientStaysId} line={clientLine()} />
-            <div class="single-agent-field">
-              <label for={accountId}>{text.account}</label>
-              <Dropdown
-                id={accountId}
-                class="start-account"
-                label={text.account}
-                describedBy={
-                  unoffered()?.why
-                    ? goneAccountId
-                    : !unoffered() && planLine()
-                      ? planPickId
-                      : undefined
+                planned={byPlan() && !modelAsked()?.asked}
+                typedHint={
+                  modelAsked()?.asked
+                    ? strings.modelPicker.identifierForm
+                    : undefined
                 }
-                value={unoffered()?.id ?? selectedAccount()}
-                disabled={busy()}
-                options={[
-                  { value: "", label: firstAccount() },
-                  ...accountOptions(accounts(), planGivesClient()),
-                  ...goneOption(unoffered()),
-                ]}
-                onChange={(id) => setAccount(accountChoice(accounts(), id))}
+                onModel={named.setModel}
+                onEffort={named.setEffort}
               />
-              <Show when={unoffered()?.why}>
-                {(why) => (
-                  <small id={goneAccountId} class="handover-why">
-                    {why()}
-                  </small>
-                )}
-              </Show>
-              <Show when={!unoffered() && planLine()}>
-                {(line) => (
-                  <small id={planPickId} class="handover-why">
-                    {line()}
-                  </small>
-                )}
-              </Show>
-              {/* The plan's item says it itself. */}
-              <Show when={selectedAccount() && shownPaused()}>
-                <small class="handover-why">
-                  {strings.accounts.plan.paused}
-                </small>
-              </Show>
-            </div>
-            <ModelPicker
-              live={options}
-              model={named.model()}
-              effort={named.effort()}
-              disabled={busy()}
-              planned={byPlan() && !modelAsked()?.asked}
-              typedHint={
-                modelAsked()?.asked
-                  ? strings.modelPicker.identifierForm
-                  : undefined
-              }
-              onModel={named.setModel}
-              onEffort={named.setEffort}
-            />
+            </RoleFieldRow>
           </Show>
           <Show when={!local()}>
             <HooksQuestion live={options} />
           </Show>
-          <div class="worktree-sandbox-row">
+          <RoleFieldRow class="role-profile-row worktree-sandbox-row">
             <WorktreeSandboxField
               value={mode()}
               busy={busy()}
@@ -791,41 +828,9 @@ export function CoreRoleForm(props: {
               fixedCheckout={Boolean(resume())}
               change={setSandbox}
             />
-            <Show
-              when={
-                mode() === "worktree" &&
-                !resume() &&
-                props.controls.worktreeSandbox()?.available
-              }
-            >
-              <div class="single-agent-field">
-                <label for={folderId}>{strings.terminal.checkout}</label>
-                <Dropdown
-                  id={folderId}
-                  label={strings.terminal.checkout}
-                  describedBy={goneFolder() ? goneFolderId : undefined}
-                  value={folder()}
-                  disabled={busy()}
-                  options={[
-                    { value: "", label: strings.terminal.mainCheckout },
-                    ...props.controls
-                      .worktrees()
-                      .map((tree) => ({ value: tree.id, label: tree.path })),
-                    ...goneOption(goneFolder()),
-                  ]}
-                  onChange={(id) =>
-                    setFolder(folderChoice(props.controls.worktrees(), id))
-                  }
-                />
-                <Show when={goneFolder()}>
-                  <small id={goneFolderId} class="handover-why">
-                    {strings.team.task.folderDeleted}
-                  </small>
-                </Show>
-              </div>
-            </Show>
             <RoleProfileFields
               client={startClient()}
+              showLanguage={showLanguage()}
               language={shownLanguage(
                 startClient(),
                 saved().language,
@@ -843,7 +848,41 @@ export function CoreRoleForm(props: {
               changeLanguage={setLanguage}
               changePermission={setPermission}
             />
-          </div>
+          </RoleFieldRow>
+          <Show
+            when={
+              mode() === "worktree" &&
+              !resume() &&
+              props.controls.worktreeSandbox()?.available
+            }
+          >
+            <div class="single-agent-field role-checkout-field">
+              <label for={folderId}>{strings.terminal.checkout}</label>
+              <Dropdown
+                id={folderId}
+                label={strings.terminal.checkout}
+                describedBy={goneFolder() ? goneFolderId : undefined}
+                value={folder()}
+                disabled={busy()}
+                options={[
+                  { value: "", label: strings.terminal.mainCheckout },
+                  ...props.controls
+                    .worktrees()
+                    .map((tree) => ({ value: tree.id, label: tree.path })),
+                  ...goneOption(goneFolder()),
+                ]}
+                onChange={(id) =>
+                  setFolder(folderChoice(props.controls.worktrees(), id))
+                }
+              />
+              <Show when={goneFolder()}>
+                <small id={goneFolderId} class="handover-why">
+                  {strings.team.task.folderDeleted}
+                </small>
+              </Show>
+            </div>
+          </Show>
+
           <PermissionWarning
             id={warningId}
             client={startClient()}
@@ -941,6 +980,7 @@ export function CoreRoleForm(props: {
             client={client}
             actions={props.controls.accounts()}
             onClose={closeSetup}
+            onDefaultOffer={setDefaultOffer}
             savedRole
           />
         )}

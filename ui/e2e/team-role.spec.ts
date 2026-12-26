@@ -1,7 +1,7 @@
 // ADE-843. A role's set and its key can differ. Check what the person sees
 // and the request sent to the control bridge, including the set implied by a key.
 import { expect, test, type Page } from "@playwright/test";
-import { introductions } from "../src/i18n/introductions/ru";
+import { introductions } from "../src/i18n/introductions/en";
 import {
   addControlCore,
   ahead,
@@ -28,7 +28,7 @@ test.use({ viewport: { width: 390, height: 844 }, locale: "ru-RU" });
 const notice = "В команде нет ПМ";
 const warning = "Команда останется без ПМ.";
 const pmHint = "Ведёт проект: запускает, останавливает и убирает любые роли";
-const leadHint = "Запускает исполнителей и ревьюеров своей команды";
+const leadHint = "Раздаёт работу исполнителям и проверяет её";
 const pm = roles.map((role) =>
   role.id === workerRole
     ? { ...role, control: { ...role.control!, set: "pm" as const } }
@@ -100,21 +100,21 @@ test(
   async ({ page }) => {
     await open(page);
     const role = await add(page);
-    await expect(role.who).toHaveText("Исполнитель");
+    await expect(role.who).toHaveText("Worker");
     await role.who.click();
     await expect(role.form.getByRole("option")).toHaveText([
-      "ПМ",
-      "Лид",
-      "Исполнитель",
-      "Ревьюер",
+      "PM",
+      "Lead",
+      "Worker",
+      "Reviewer",
     ]);
-    await role.form.getByRole("option", { name: "ПМ", exact: true }).click();
-    await expect(role.name).toHaveValue("ПМ");
+    await role.form.getByRole("option", { name: "PM", exact: true }).click();
+    await expect(role.name).toHaveValue("PM");
     await expect(role.who).toHaveAccessibleDescription(pmHint);
     await expect(role.task).toHaveValue(introductions.pm);
     expect(await start(page)).toEqual({
       project_id: teamId,
-      role: { key: "pm", title: "ПМ" },
+      role: { key: "pm", title: "PM" },
       client: "claude_code",
       cwd: { kind: "project" },
       prompt: introductions.pm,
@@ -129,12 +129,12 @@ test(
     await open(page, { roles: noLead });
     const role = await add(page);
     await role.area("Разработка").check();
-    await expect(role.who).toHaveText("Лид");
+    await expect(role.who).toHaveText("Lead");
     await expect(role.who).toHaveAccessibleDescription(leadHint);
     await expect(role.task).toHaveValue(introductions.lead);
     expect(await start(page)).toEqual({
       project_id: teamId,
-      role: { key: "lead", title: "Разработка" },
+      role: { key: "lead", title: "Development" },
       client: "claude_code",
       cwd: { kind: "project" },
       prompt: introductions.lead,
@@ -149,14 +149,14 @@ test(
     await open(page, { roles: pm });
     const role = await add(page);
     await role.area("Разработка").check();
-    await expect(role.who).toHaveText("Исполнитель");
+    await expect(role.who).toHaveText("Worker");
     await role.who.click();
     await expect(role.form.getByRole("option")).toHaveText([
-      "Лид",
-      "Исполнитель",
-      "Ревьюер",
+      "Lead",
+      "Worker",
+      "Reviewer",
     ]);
-    await role.form.getByRole("option", { name: "Лид", exact: true }).click();
+    await role.form.getByRole("option", { name: "Lead", exact: true }).click();
     expect(await start(page)).toMatchObject({
       role: { key: expect.stringMatching(/^role-development-/) },
       control: { set: "lead" },
@@ -171,11 +171,11 @@ test(
   async ({ page }) => {
     await open(page, { roles: noLead });
     const role = await add(page);
-    await role.choose("Ревьюер");
+    await role.choose("Reviewer");
     await role.task.fill("Проверь отчёт");
     await role.area("Разработка").check();
     await page.reload();
-    await expect(role.who).toHaveText("Ревьюер");
+    await expect(role.who).toHaveText("Reviewer");
     await expect(role.task).toHaveValue("Проверь отчёт");
     expect(await start(page)).toMatchObject({
       role: { key: expect.stringMatching(/^role-development-/) },
@@ -205,7 +205,7 @@ test(
     await open(page, { roles: noLead });
     const role = fields(page);
     await expect(role.name).toHaveValue("Команда");
-    await expect(role.who).toHaveText("Лид");
+    await expect(role.who).toHaveText("Lead");
     await expect(role.task).toHaveValue("Проверь проект");
   },
 );
@@ -227,13 +227,13 @@ for (const [screen, path] of [
       await addPm(page).click();
       const role = fields(page);
       await expect(role.area("Другая")).toBeChecked();
-      await expect(role.name).toHaveValue("ПМ");
-      await expect(role.who).toHaveText("ПМ");
+      await expect(role.name).toHaveValue("PM");
+      await expect(role.who).toHaveText("PM");
       await expect(role.task).toHaveValue(introductions.pm);
       await role.name.fill("Руководитель");
       await role.area("Дизайн").check();
       await expect(role.name).toHaveValue("Руководитель");
-      await expect(role.who).toHaveText("ПМ");
+      await expect(role.who).toHaveText("PM");
     },
   );
 }
@@ -280,11 +280,11 @@ test(
       .getByRole("button", { name: "Повторить", exact: true })
       .click();
     await expect(role.who).toBeEnabled();
-    await expect(role.who).toHaveText("Исполнитель");
+    await expect(role.who).toHaveText("Worker");
     await expect(role.task).toHaveValue("Задача до ответа");
     await role.who.click();
     await expect(
-      role.form.getByRole("option", { name: "ПМ", exact: true }),
+      role.form.getByRole("option", { name: "PM", exact: true }),
     ).toHaveCount(0);
   },
 );
@@ -400,15 +400,15 @@ test(
       .click();
     const role = fields(page);
     await role.area("Разработка").check();
-    await expect(role.who).toHaveText("Исполнитель");
+    await expect(role.who).toHaveText("Worker");
     await role.who.click();
     await expect(role.form.getByRole("option")).toHaveText([
-      "Лид",
-      "Исполнитель",
-      "Ревьюер",
+      "Lead",
+      "Worker",
+      "Reviewer",
     ]);
     await role.form
-      .getByRole("option", { name: "Ревьюер", exact: true })
+      .getByRole("option", { name: "Reviewer", exact: true })
       .click();
     expect(await start(page)).toMatchObject({
       control: { set: "reviewer" },
@@ -428,7 +428,7 @@ test(
     await expect(
       role.form.locator("..").locator(".core-role-refusal"),
     ).toBeVisible();
-    await expect(role.who).toHaveText("ПМ");
+    await expect(role.who).toHaveText("PM");
     await role.name.fill("Другой ПМ");
     await role.start.click();
     await expect(role.form).toBeHidden();
@@ -460,7 +460,7 @@ async function refusedStart(page: Page, development: boolean) {
   await expect(
     role.form.locator("..").locator(".core-role-refusal"),
   ).toBeVisible();
-  await role.choose(development ? "Исполнитель" : "ПМ");
+  await role.choose(development ? "Worker" : "PM");
   await role.start.click();
   await expect(role.form).toBeHidden();
   const sent = (await controlRequests(page)).filter(

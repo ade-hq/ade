@@ -1441,6 +1441,12 @@ function controlBridge(setup: BridgeSetup) {
     }
   };
   Object.assign(window, { ADE_CONTROL_TEAM: changeTeam });
+  const publishRole = (role: Common_AdapterRole) => {
+    const at = roles.findIndex((item) => item.id === role.id);
+    roles[at] = role;
+    publish("role.updated", { role });
+  };
+  Object.assign(window, { ADE_CONTROL_ROLE: publishRole });
   const publishProjectRow: ProjectProbe = (project) => {
     const at = projects.findIndex((item) => item.id === project.id);
     projects[at] = project;
@@ -2431,5 +2437,18 @@ export function controlRequests(
           ADE_CONTROL_REQUESTS: { op: string; args: Record<string, unknown> }[];
         }
       ).ADE_CONTROL_REQUESTS,
+  );
+}
+
+/** The core publishes this role's new state without changing its terminal. */
+export function publishRole(page: Page, role: Common_AdapterRole) {
+  return page.evaluate(
+    (role) =>
+      (
+        window as unknown as {
+          ADE_CONTROL_ROLE: (role: Common_AdapterRole) => void;
+        }
+      ).ADE_CONTROL_ROLE(role),
+    role,
   );
 }

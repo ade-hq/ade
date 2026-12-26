@@ -272,17 +272,16 @@ export const en = {
 
   /** The desktop window's real source: the core's connection, actions and errors. */
   answerLanguage: {
-    fromProgram: (program: string) =>
-      `adehq does not set the language. ${program} uses its own settings.`,
-    fromAgent:
-      "adehq does not set the language. The agent program uses its own settings.",
-    label: "Answer language",
-    asClient: "As the agent has it",
+    label: "Language used with you",
+    inInterface: {
+      en: "English, as in the interface",
+      ru: "Russian, as in the interface",
+    },
     names: { ru: "Russian", en: "English" },
     nextStart: "Applies on next start",
     notApplied: (program: string) =>
       `This launch did not set the reply language. The agent uses the language set in ${program}.`,
-    willBe: (language: string) => `Answer language: ${language}`,
+    willBe: (language: string) => `Language used with you: ${language}`,
   },
   rolePermission: {
     fullNoteGeneric:
@@ -1682,6 +1681,11 @@ export const en = {
     effort: "Effort",
     default: "Default",
     namedDefault: (model: string) => `Default · ${model}`,
+    defaultFromAccount: (account: string) => `from the settings of ${account}`,
+    defaultFromProject: "from the project settings",
+    defaultFromEnvironment: "from the launch environment",
+    launchOrderDefault: "The default model may differ on another account.",
+    defaultModelAndEffort: "Default model and effort",
     other: "Other model…",
     notListed: "not in this account's list",
     custom: "Model ID",
@@ -3845,7 +3849,7 @@ export const en = {
         } as Record<string, string>,
         startNew: "Start a new role",
         firstTaskNow:
-          "The agent reads this text right after the start and answers. This uses the account's limit. You can change or clear it.",
+          "The agent reads this first task at startup and uses the account's limit to answer. You can edit or clear it.",
         firstTaskNone:
           "The agent starts without a message and waits for you to write.",
         launchUnavailable: (client: string) =>
@@ -4289,7 +4293,7 @@ export const en = {
       pm: "PM",
       pmHint: "runs the project and talks to you",
       development: "Development",
-      developmentHint: "lead assigns tasks to workers",
+      developmentHint: "gives tasks to workers and checks their work",
       added: "starts after you confirm",
       remove: (name: string) => `Remove ${name} from the team`,
       removeShort: "Remove",
@@ -4481,7 +4485,7 @@ export const en = {
       introductionHint:
         "It only chooses the text below. The role keeps the same rights.",
       firstTaskHint:
-        "The role gets this text as its first message. You can edit it, add an assignment or clear it to send nothing.",
+        "The agent receives this as its first task. You can edit or clear it.",
       firstTaskNow: (name: string) =>
         `The ${name} reads this text and answers it as soon as the project is created. This uses the account's limit. You can edit the text or clear it.`,
       firstTaskNone: (name: string) =>
@@ -7015,6 +7019,8 @@ export const en = {
     },
     makeDefault: "Make default",
     makeDefaultLabel: (label: string) => `Make default: ${label}`,
+    paidDefault: (label: string) =>
+      `The default is now “${label}”, and it is paid.`,
     edit: "Edit",
     editLabel: (label: string) => `Edit: ${label}`,
     remove: "Remove from adehq",
@@ -7657,7 +7663,7 @@ export const en = {
     } satisfies Record<Common_ControlSet, string>,
     setHints: {
       pm: "Runs the project: starts, stops and removes any role",
-      lead: "Starts the workers and reviewers of its own team",
+      lead: "Gives tasks to workers and checks their work",
       duty: "Brings roles back after a limit or a crash, starts nobody",
       worker: "Reads its own tab and does its own task",
       reviewer: "Reads its own tab and reviews other work",
@@ -7668,6 +7674,12 @@ export const en = {
       cli: "Command line",
       session: (name: string) => `Session “${name}”`,
       agent: "an agent",
+      promotion: {
+        what: (role: string) => `Make ${role} the lead?`,
+        explanation: (task?: string) =>
+          "A lead gives tasks to workers and checks their work. The conversation goes on in the same tab." +
+          (task ? ` Task ${task} goes to this role.` : ""),
+      },
       what: {
         "agent.start": (role: string) => `Start “${role}”`,
         "agent.relaunch": (role: string) => `Restart “${role}”`,

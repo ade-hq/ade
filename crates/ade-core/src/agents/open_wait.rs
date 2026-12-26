@@ -115,7 +115,8 @@ pub(crate) fn keeps(role: &AdapterRole, managed: bool) -> bool {
 
 /// The first message of such a role, with the lines at its end.
 pub(crate) fn first_message(prompt: &str) -> String {
-    format!("{}\n{LINES}", prompt.trim_end_matches('\n'))
+    let separator = if prompt.ends_with('\n') { "" } else { "\n" };
+    format!("{prompt}{separator}{LINES}")
 }
 
 /// The same for the line that sends a role on after a restart, in the line's own language.

@@ -148,13 +148,16 @@ impl LaunchApproval {
         if let Some(prompt) = &self.prompt {
             let mut characters = prompt.chars();
             subject.text = Some(characters.by_ref().take(2_000).collect());
-            subject.text_truncated = Some(characters.next().is_some());
+            if !self.request.promotes_role() {
+                subject.text_truncated = Some(characters.next().is_some());
+            }
         }
-        if self.new_role
-            && matches!(
-                subject.terms.set,
-                Some(ControlSet::Pm | ControlSet::Lead | ControlSet::Duty)
-            )
+        if self.request.promotes_role()
+            || (self.new_role
+                && matches!(
+                    subject.terms.set,
+                    Some(ControlSet::Pm | ControlSet::Lead | ControlSet::Duty)
+                ))
         {
             terms.reasons.push(ControlApprovalReason::StandingRole);
         }

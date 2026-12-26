@@ -1,6 +1,6 @@
 // The first message of a role that a person makes (projects.md 1.1): the wizard's roles and
 // «Добавить роль» start from the same introductions and send the text by the same rule.
-import { strings } from "../strings";
+import { introductions } from "../i18n/introductions/en";
 
 /** The kinds of role that have an introduction. */
 export type Introduced = "pm" | "lead" | "worker" | "reviewer";
@@ -16,12 +16,11 @@ export type AddedKind = (typeof addedKinds)[number];
 export const maxFirstMessage = 16_000;
 
 /**
- * The introduction a kind of role starts from, in the interface's language. A
- * role with a language of its own would choose its catalog here. Without role
+ * The built-in introduction is English in every interface. Without role
  * control every `ade` command is refused, so there is no introduction.
  */
 export function introduction(kind: Introduced, control: boolean): string {
-  return control ? strings.wizard.introductions[kind] : "";
+  return control ? introductions[kind] : "";
 }
 
 /**

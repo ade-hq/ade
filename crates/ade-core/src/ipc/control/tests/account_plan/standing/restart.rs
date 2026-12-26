@@ -609,7 +609,7 @@ async fn a_restarted_lead_is_told_to_open_its_wait_again() {
     let reset = now() - 30 * MINUTE;
     has_room(&core, &pair, &role, reset).await;
     let mut role = restarted(&core, role, reset).await;
-    let language = Language::chosen(&core.service());
+    let language = Language::English;
     let line = continuation::line(RecoveryCause::Reset, language);
     let told = format!("{line} {}", open_wait::addition(language));
     assert_eq!(first_message(&role.launch), Some(told.as_str()));

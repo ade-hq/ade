@@ -103,24 +103,27 @@ A role that was brought back, should have gone on and stands is a wait of the pe
 
 ### The text
 
-It is sent in the interface language, by the rule the notifications use. In a dialogue it is signed as adehq's (adapters.md 13.6); in a terminal the text names adehq itself.
+It is sent in English. In a dialogue it is signed as adehq's (adapters.md 13.6); in a terminal the text names adehq itself.
 
-- «adehq: сессия прервалась и теперь возобновлена. Причина: {лимит | перезапуск компьютера или adehq | сбой}. Перечитай свои правила и продолжай начатую задачу. Если незаконченного не было, скажи об этом и остановись.»
 - "adehq: the session was interrupted and is now resumed. Cause: {a limit | a restart of the computer or adehq | a crash}. Read your rules again and go on with the task you had begun. If nothing was unfinished, say so and stop."
 
 For a role that keeps a wait open in the terminal of Claude Code, Qwen Code or Antigravity CLI (tasks.md 3.3) the text goes on:
 
-- «В любом случае держи открытым одно ожидание: запусти в фоне ade event wait, именно эту команду. Когда оно закончится, прочитай, что пришло, и запусти его снова до конца хода.»
 - "In any case keep one wait open: run ade event wait in the background, exactly this command. When it ends, read what it brought, and start it again before you end your turn."
 
-A later launch that looks for the line accepts it with and without this addition, since the role's set can change in between.
+A later launch that looks for the line accepts both the current English and former Russian wording, with and without the corresponding addition, since the role's set can change in between.
 
 The launch on another account after a limit (accounts.md 5.4) begins with the same line, cause "a limit". If the core ended a command of the agent's own that still ran, at the limit or at a gate such as a ceiling (accounts.md 4.4), the line goes on:
 
-- «При переносе остановлена команда терминала, которая ещё работала: проверь, что она успела сделать, и запусти её снова, если она нужна.»
 - "A command of yours that was still running was stopped by the move: check how far it got, and start it again if you still need it."
 
 The core says so only when it saw the command running at the stop, and does not name it.
+
+Former Russian wording, accepted when reading old records.
+
+- «adehq: сессия прервалась и теперь возобновлена. Причина: {лимит | перезапуск компьютера или adehq | сбой}. Перечитай свои правила и продолжай начатую задачу. Если незаконченного не было, скажи об этом и остановись.»
+- «В любом случае держи открытым одно ожидание: запусти в фоне ade event wait, именно эту команду. Когда оно закончится, прочитай, что пришло, и запусти его снова до конца хода.»
+- «При переносе остановлена команда терминала, которая ещё работала: проверь, что она успела сделать, и запусти её снова, если она нужна.»
 
 A role that is still running at its limit has no qualifying end, so it has no episode. The next section is its rule.
 

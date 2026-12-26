@@ -895,6 +895,8 @@ pub struct AccountModelOption {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelOptionsResult {
     pub default_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model_source: Option<DefaultModelSource>,
     pub models: Vec<AccountModelOption>,
     pub efforts: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -905,6 +907,13 @@ pub struct ModelOptionsResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_hooks_question: Option<bool>,
 }
+
+wire_enum!(DefaultModelSource {
+    AccountSettings,
+    ProjectSettings,
+    LaunchEnvironment,
+    Program
+});
 
 wire_enum!(ModelCatalogSource {
     VendorApi,

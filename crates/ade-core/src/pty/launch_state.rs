@@ -118,10 +118,14 @@ impl Launch {
     /// OpenCode sends no report: its server's answer that it took the first message of this
     /// launch is the evidence.
     pub(super) fn message_taken(&mut self, generation: u64, at: i64) -> bool {
+        self.confirm_from(generation, "accepted", at)
+    }
+
+    pub(super) fn confirm_from(&mut self, generation: u64, evidence: &str, at: i64) -> bool {
         if !self.awaits(generation) {
             return false;
         }
-        self.confirm("accepted", at);
+        self.confirm(evidence, at);
         true
     }
 

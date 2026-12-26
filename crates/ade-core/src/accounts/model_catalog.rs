@@ -34,10 +34,10 @@ use crate::{
     supervisor::{Service, now, timestamp},
     wire::{
         accounts::{
-            AccountClient, AccountKind, AccountModelOption, HomeLocation, ModelCatalog,
-            ModelCatalogError as Why, ModelCatalogSource as Source, ModelCatalogStatus as Status,
-            ModelOptionsRefreshArgs, ModelOptionsResult, ModelRefreshMode, ResolveArgs,
-            SignInState,
+            AccountClient, AccountKind, AccountModelOption, DefaultModelSource, HomeLocation,
+            ModelCatalog, ModelCatalogError as Why, ModelCatalogSource as Source,
+            ModelCatalogStatus as Status, ModelOptionsRefreshArgs, ModelOptionsResult,
+            ModelRefreshMode, ResolveArgs, SignInState,
         },
         common::{ErrorCode, Principal},
         pick::ExceptionArgs,
@@ -618,10 +618,12 @@ impl Service {
                     let evidence = Some((&launch.directory, &mut source));
                     let read = if tuple.client == AccountClient::Codex {
                         codex::read(self, &args, &account, false, None, evidence)
+                            .map(|(_, catalogue)| catalogue)
                     } else {
                         self.qwen_model_catalog(&args, &account, None, evidence)
+                            .map(|(_, catalogue)| catalogue)
                     };
-                    let (_, catalogue) = match read {
+                    let catalogue = match read {
                         Ok(catalogue) => catalogue,
                         Err(error)
                             if matches!(error.code, ErrorCode::NotFound | ErrorCode::NoAccount) =>
@@ -768,12 +770,28 @@ impl Service {
             return Ok(self.model_catalog_result(args.client, None, None, Catalogue::default()));
         };
         let (mut default, mut catalogue) = match args.client {
-            AccountClient::Codex => codex::read(self, args, &row, probe, cwd, None)?,
+            AccountClient::Codex => {
+                let (default, catalogue) = codex::read(self, args, &row, probe, cwd, None)?;
+                (
+                    default.map(|model| (model, DefaultModelSource::AccountSettings)),
+                    catalogue,
+                )
+            }
             AccountClient::QwenCode => self.qwen_model_catalog(args, &row, cwd, None)?,
-            _ => self.model_catalog_local(&row),
+            _ => {
+                let (default, catalogue) = self.model_catalog_local(&row);
+                (
+                    default.map(|model| (model, DefaultModelSource::AccountSettings)),
+                    catalogue,
+                )
+            }
         };
-        if args.client == AccountClient::ClaudeCode && catalogue.error != Some(Why::AuthRequired) {
-            default = self.claude_default(args, &row, cwd)?;
+        if args.client == AccountClient::ClaudeCode {
+            default = if catalogue.error == Some(Why::AuthRequired) {
+                None
+            } else {
+                self.claude_default(args, &row, cwd)?
+            };
         }
         // It can wait for a version check, so the selection is checked after it.
         let mut asks = self.codex_question_ahead(&row, probe);
@@ -979,7 +997,7 @@ impl Service {
         args: &ResolveArgs,
         row: &AccountRecord,
         cwd: Option<&Path>,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<(String, DefaultModelSource)>> {
         let home = row.canonical.as_path();
         if claude_usage::managed(home) {
             return Ok(None);
@@ -995,15 +1013,18 @@ impl Service {
                 value.to_str().map(str::to_owned)
             });
         let project = project.as_ref().map(|directory| directory.cwd.as_path());
-        Ok(match claude_list::named(home, project, launch.as_deref()) {
-            Named::Model(model) => Some(model),
-            Named::ListDefault if !claude_usage::not_asked(row) => {
-                let paths = self.platform.paths.as_ref();
-                let kept = self.accounts.model_catalogs.lists.kept(paths, row);
-                kept.and_then(|kept| kept.default)
-            }
-            Named::ListDefault | Named::Unknown => None,
-        })
+        Ok(
+            match claude_list::named_with_source(home, project, launch.as_deref()) {
+                (Named::Model(model), Some(source)) => Some((model, source)),
+                (Named::ListDefault, _) if !claude_usage::not_asked(row) => {
+                    let paths = self.platform.paths.as_ref();
+                    let kept = self.accounts.model_catalogs.lists.kept(paths, row);
+                    kept.and_then(|kept| kept.default)
+                        .map(|model| (model, DefaultModelSource::Program))
+                }
+                _ => None,
+            },
+        )
     }
 
     fn api_scope_is_current(
@@ -1171,7 +1192,7 @@ impl Service {
         &self,
         client: AccountClient,
         row: Option<&AccountRecord>,
-        default_model: Option<String>,
+        default: Option<(String, DefaultModelSource)>,
         catalogue: Catalogue,
     ) -> ModelOptionsResult {
         let at = now();
@@ -1197,8 +1218,10 @@ impl Service {
                     .copied();
             }
         }
+        let (default_model, default_model_source) = default.unzip();
         ModelOptionsResult {
             default_model,
+            default_model_source,
             models,
             efforts: if matches!(client, AccountClient::Codex | AccountClient::QwenCode) {
                 Vec::new()
@@ -1333,7 +1356,7 @@ impl Service {
         row: &AccountRecord,
         cwd: Option<&Path>,
         evidence: Option<(&LaunchDirectory, &mut CatalogueFiles)>,
-    ) -> Result<(Option<String>, Catalogue)> {
+    ) -> Result<(Option<(String, DefaultModelSource)>, Catalogue)> {
         let unavailable = |why| (None, Catalogue::local(Err(why), false));
         if let Err(why) = self.catalogue_access(row) {
             return Ok(unavailable(why));

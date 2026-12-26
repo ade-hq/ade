@@ -612,6 +612,7 @@
 
 .agent-row-waiting .agent-row-account[data-launch-account] > .role-launch-cost {
   display: block;
+  font-size: inherit;
 }
 
 .agent-row-account[data-missing],
@@ -2851,7 +2852,7 @@ textarea.role-input {
   .roster-table[data-live] .agent-row-waiting > .agent-row-actions {
     grid-area: auto;
     grid-column: 3 / -1;
-    justify-content: flex-start;
+    justify-content: flex-end;
   }
 
   /* The sentences about a launch account go across the whole row. */
