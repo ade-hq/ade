@@ -6170,6 +6170,10 @@ export const en = {
       conflict:
         "This plan changed in another settings view. Reload it and review your changes before saving.",
       loading: "Reading account plan…",
+      retrying: "Trying to read the account plan again…",
+      readTooLarge: "The account plan is too large for the core to send.",
+      readRefused: (code: string) =>
+        `The core refused to read the account plan (${code}).`,
       checking: "Checking account eligibility…",
       unknown: "No data",
       unavailable: "Account unavailable",

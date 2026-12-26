@@ -5,11 +5,13 @@ import {
   createMemo,
   createSignal,
   createUniqueId,
+  onCleanup,
   onSettled,
+  untrack,
 } from "solid-js";
 import type { AccountActions, CoreActions } from "../data/projects-source";
 import { ErrorMessage, createAction, createAnswerView } from "../core/parts";
-import { notConnected } from "../data/start-reason";
+import { sameStamp } from "../data/kept";
 import { ClientName } from "../clients/ClientMark";
 import { CoreError } from "../ipc/client";
 import type {
@@ -21,8 +23,10 @@ import { Dropdown } from "../shell/Dropdown";
 import { ChevronDown, TrashIcon } from "../shell/icons";
 import { MoreMenu } from "../shell/MoreMenu";
 import { strings } from "../strings";
+import { createPacer, LIMITS_MS } from "../usage/refresh";
 import {
   AccountPlanStatus,
+  planReadRefusal,
   PlanGate,
   planReason,
   roleTitle,
@@ -40,6 +44,7 @@ import {
 
 const text = strings.accounts.plan;
 const empty: Plan = { auto_move: false, allowed: [], overflow: [] };
+const READ_RETRY_MS = 1_500;
 type Pool = "allowed" | "overflow";
 
 export function PercentField(props: {
@@ -104,8 +109,9 @@ export function AccountPlanEditor(props: {
     revision: number;
     plan: Plan | null;
   }>();
-  const [loadError, setLoadError] = createSignal<unknown>();
-  const [reload, setReload] = createSignal(0);
+  const [loadError, setLoadError] = createSignal<CoreError>();
+  const [retrying, setRetrying] = createSignal(false);
+  const [readAfterConflict, setReadAfterConflict] = createSignal(false);
   const [role, setRole] = createSignal("");
   const [drag, setDrag] = createSignal<{ pool: Pool; id: string }>();
   const account = (id: string) =>
@@ -138,7 +144,7 @@ export function AccountPlanEditor(props: {
     version: () => [
       saved(),
       props.actions.list(),
-      props.core.liveRoles?.(projectId() ?? ""),
+      ...(props.core.liveRoles?.(projectId() ?? "") ?? []),
       props.core.terminalClient(),
     ],
   });
@@ -149,37 +155,75 @@ export function AccountPlanEditor(props: {
     (action.error() instanceof CoreError &&
       (action.error() as CoreError).code === "conflict");
 
-  createEffect(
+  let active = true;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  const inputs = createMemo(
     () => {
       const project = projectId();
       return [
+        props.actions,
         project,
+        props.core.terminalClient(),
         project ? props.actions.projectRevision(project) : undefined,
         project ? props.actions.list() : undefined,
-        reload(),
-        // Each connection reads the plan anew.
-        props.core.terminalClient(),
       ] as const;
     },
-    ([project]) => {
-      let active = true;
-      setLoadError(undefined);
-      void props.actions.getPlan(project).then(
-        (value) => {
-          if (active)
-            setSaved((current) =>
-              current && current.revision > value.revision ? current : value,
-            );
-        },
-        (error: unknown) => {
-          if (active && !notConnected(error)) setLoadError(() => error);
-        },
-      );
-      return () => {
-        active = false;
-      };
-    },
+    { equals: sameStamp },
   );
+  const pacer = createPacer(LIMITS_MS, async () => {
+    if (retry !== undefined) return;
+    const [actions, project, client] = untrack(inputs);
+    if (!client) return;
+    const wanted = () =>
+      active &&
+      sameStamp(untrack(inputs).slice(0, 3), [actions, project, client]);
+    try {
+      const value = await actions.getPlan(project);
+      if (!wanted()) return;
+      setSaved((current) =>
+        current && current.revision > value.revision ? current : value,
+      );
+      setLoadError(undefined);
+      setRetrying(false);
+      setReadAfterConflict(false);
+    } catch (error) {
+      if (!wanted()) return;
+      setRetrying(true);
+      setLoadError(
+        !untrack(saved) && error instanceof CoreError ? error : undefined,
+      );
+      retry = setTimeout(() => {
+        retry = undefined;
+        pacer.poke();
+      }, READ_RETRY_MS);
+    }
+  });
+  function reload() {
+    clearTimeout(retry);
+    retry = undefined;
+    pacer.poke();
+  }
+  createEffect(inputs, ([actions, project, client], previous) => {
+    if (
+      !previous ||
+      !sameStamp(previous.slice(0, 3), [actions, project, client])
+    ) {
+      if (previous && !sameStamp(previous.slice(0, 2), [actions, project])) {
+        setSaved(undefined);
+        setDraft(undefined);
+        setReadAfterConflict(false);
+      }
+      setLoadError(undefined);
+      reload();
+    } else {
+      pacer.poke();
+    }
+  });
+  onCleanup(() => {
+    active = false;
+    clearTimeout(retry);
+    pacer.stop();
+  });
 
   function change(update: (plan: Plan) => Plan) {
     setDraft(
@@ -288,7 +332,7 @@ export function AccountPlanEditor(props: {
 
   function startEdit() {
     const value = saved();
-    if (!value) return;
+    if (!value || readAfterConflict()) return;
     action.clear();
     setDraft({ revision: value.revision, plan: value.plan ?? empty });
   }
@@ -299,8 +343,8 @@ export function AccountPlanEditor(props: {
     setDrag(undefined);
     action.clear();
     if (refresh) {
-      setSaved(undefined);
-      setReload((n) => n + 1);
+      setReadAfterConflict(true);
+      reload();
     }
   }
 
@@ -734,16 +778,23 @@ export function AccountPlanEditor(props: {
         <Show when={loadError()}>
           {(error) => (
             <div>
-              <ErrorMessage error={error()} plain />
-              <button
-                type="button"
-                class="quiet"
-                onClick={() => setReload((n) => n + 1)}
-              >
+              <ErrorMessage error={error()} plain texts={planReadRefusal} />
+              <button type="button" class="quiet" onClick={reload}>
                 {text.reload}
               </button>
             </div>
           )}
+        </Show>
+        <Show
+          when={
+            retrying() &&
+            (saved() || loadError()) &&
+            props.core.connection().state === "live"
+          }
+        >
+          <p class="muted" role="status">
+            {text.retrying}
+          </p>
         </Show>
         <Show
           when={saved()}
@@ -751,7 +802,9 @@ export function AccountPlanEditor(props: {
             <Show when={!loadError()}>
               <p role="status">
                 {props.core.connection().state === "live"
-                  ? text.loading
+                  ? retrying()
+                    ? text.retrying
+                    : text.loading
                   : strings.handover.disconnected}
               </p>
             </Show>
@@ -853,7 +906,12 @@ export function AccountPlanEditor(props: {
                 <Show
                   when={draft()}
                   fallback={
-                    <button type="button" class="quiet" onClick={startEdit}>
+                    <button
+                      type="button"
+                      class="quiet"
+                      disabled={readAfterConflict()}
+                      onClick={startEdit}
+                    >
                       {value().mode === "legacy" ? text.adopt : text.edit}
                     </button>
                   }
