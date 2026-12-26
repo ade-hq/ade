@@ -1,6 +1,7 @@
 """Probe ADE-987: takes one part of the mend out, or puts the changed old cases on main's product."""
 
 import pathlib
+import re
 import sys
 
 STANDING = "crates/ade-core/src/agents/standing.rs"
@@ -22,8 +23,48 @@ def function(text, name):
     return text[start:end]
 
 
+ONCE = "room_is_gone_on_for_once_until_a_turn_ends_well"
+DIALOGUE = "a_dialogue_gets_one_line_for_room_until_a_turn_ends_well"
+CODEX = "a_done_codex_turn_lifts_the_mark_past_the_cut_one"
+# Per part: the cases that have to be red, and those that have to be green.
+EXPECTED = {
+    "no-turn": ([ONCE, DIALOGUE, CODEX], []),
+    "no-done-at": ([CODEX], []),
+    "main": (
+        [
+            "room_in_the_accounts_own_answer_ends_a_limit_that_awaits_nothing",
+            "room_before_the_awaited_reset_ends_the_limit",
+        ],
+        [
+            "a_reading_that_failed_or_came_before_the_reset_is_no_proof",
+            "a_limit_without_a_used_up_window_or_a_date_has_nothing_to_prove",
+        ],
+    ),
+}
+
+
+def judge(half, log):
+    text = pathlib.Path(log).read_text(encoding="utf-8", errors="replace")
+    if "test result:" not in text:
+        sys.exit(f"half {half}: no test ran, so it did not compile or did not start")
+    outcome = dict(re.findall(r"(?m)^test (?:\S+::)?(\w+) \.\.\. (ok|FAILED)", text))
+    red, green = EXPECTED[half]
+    for name in red:
+        print(f"expected red: {name}: {outcome.get(name)}")
+    for name in green:
+        print(f"expected green: {name}: {outcome.get(name)}")
+    others = [n for n, o in outcome.items() if o == "FAILED" and n not in red]
+    print(f"other red: {others}")
+    if not any(outcome.get(name) == "FAILED" for name in red):
+        sys.exit(f"half {half}: none of its named cases is red")
+    if any(outcome.get(name) != "ok" for name in green):
+        sys.exit(f"half {half}: a case that has to be green is not")
+
+
 half = sys.argv[1]
-if half == "no-mark":
+if half == "judge":
+    judge(sys.argv[2], sys.argv[3])
+elif half == "no-mark":
     patch(PTY, "one.spent |= spent;", "one.spent |= spent && false;")
 elif half == "no-turn":
     patch(
