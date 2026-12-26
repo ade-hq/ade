@@ -2,12 +2,15 @@
 //! the core's own lost it, it ended with the core, or a person stopped it. Nobody looks at a stopped
 //! agent again, so each is told from here.
 use super::*;
+use std::collections::HashMap;
+
 use crate::{
-    accounts::gate::managed,
+    accounts::gate::{self, managed},
+    pick::Hold,
     store::{EndReason, Episode, GenerationRecord, account_plan::AccountPlanMode},
     supervisor::{duty, now},
     wire::{
-        accounts::MoveState,
+        accounts::{LimitGateState, MoveState},
         agents::{AccountClient, AdapterHandoverPhase, AdapterNote, AdapterState as AgentState},
     },
 };
@@ -384,6 +387,7 @@ fn stands_again(service: &Service, store: &mut Store, episode: &Episode) -> Resu
             goes_on: (goes_on && !waits).then_some(true),
             // A new try was made: what was said of the one before it does not stand.
             try_failed: None,
+            gave_up: None,
             ..before
         };
         write(service, store, &task, assignment, Some(record))?;
@@ -403,6 +407,131 @@ pub(crate) fn one_try_failed(
         service.trace("tasks.failed_try_record_failed");
         Some(false)
     })
+}
+
+/// The recovery gave up after its three tries: the record of the stop says that only a person
+/// starts the agent now (recovery.md, "Limits and resets").
+pub(crate) fn gave_up(service: &Service, store: &mut Store, episode: &Episode) {
+    if marks_given_up(service, store, episode).is_err() {
+        service.trace("tasks.failed_try_record_failed");
+    }
+}
+
+fn marks_given_up(
+    service: &Service,
+    store: &mut Store,
+    episode: &Episode,
+) -> Result<(), TaskFault> {
+    use TaskWorkerEndedReason as Reason;
+    let (terminal, n) = (&episode.terminal_id, episode.current_generation);
+    for id in store
+        .task_open_for_role(&episode.role_id)
+        .map_err(|_| internal())?
+    {
+        let task = chain::find(store, &Caller::Owner, "worker_ended", &id)?;
+        let assignments = chain::assignments(store, &task)?;
+        let told = assignments
+            .iter()
+            .filter(|one| held_by(one, &episode.role_id, terminal, n))
+            .find_map(|one| Some((one, one.worker_ended.as_ref()?)));
+        let Some((assignment, ended)) = told.filter(|(_, ended)| {
+            matches!(
+                ended.reason,
+                Reason::GateStop | Reason::AtLimit | Reason::NoAccount | Reason::LimitReset
+            )
+        }) else {
+            continue;
+        };
+        let record = TaskWorkerEnded {
+            gave_up: Some(true),
+            try_failed: None,
+            goes_on: None,
+            wait_over: None,
+            ..ended.clone()
+        };
+        write(service, store, &task, assignment, Some(record))?;
+    }
+    Ok(())
+}
+
+/// Whether a share, a ceiling, the client's own limit or a hold would refuse a person's start of
+/// this agent now, on the role's account.
+fn bound_holds(
+    service: &Service,
+    store: &Store,
+    project: &str,
+    assignment: &TaskAssignment,
+) -> Result<bool, StoreError> {
+    let (TaskHolder::Role { role_id }, Some(last)) =
+        (&assignment.holder, assignment.generations.last())
+    else {
+        return Ok(false);
+    };
+    let Some(account) = store.role_account(role_id, last.client)? else {
+        return Ok(false);
+    };
+    let Some(row) = store.account(&account)? else {
+        return Ok(false);
+    };
+    let (limits, at) = (&service.accounts.limits, now());
+    let checks = gate::asked_checks(limits, store, &row, Some(project), at, limits.fresh_ms)?;
+    Ok(Hold::on(store, &account, at)?.is_some()
+        || checks
+            .iter()
+            .any(|check| check.gate.state == LimitGateState::At))
+}
+
+/// Fills in what is judged anew at every serving of a task whose recovery gave up, so that a limit
+/// which a person has raised, or which has reset since, is not told any more.
+pub(crate) fn judge_bounds(
+    service: &Service,
+    store: &Store,
+    project: &str,
+    assignments: &mut [TaskAssignment],
+) {
+    for one in assignments {
+        let given_up = one.state == TaskAssignmentState::Open
+            && (one.worker_ended.as_ref()).is_some_and(|ended| ended.gave_up == Some(true));
+        if !given_up {
+            continue;
+        }
+        let holds = bound_holds(service, store, project, one).unwrap_or_else(|_| {
+            service.trace("tasks.bound_judgement_failed");
+            false
+        });
+        if let Some(ended) = &mut one.worker_ended {
+            // A return that is promised again means that nothing was given up.
+            if ended.goes_on == Some(true) {
+                ended.gave_up = None;
+            } else {
+                ended.bound_holds = holds.then_some(true);
+            }
+        }
+    }
+}
+
+/// Sends a task again once that answer has flipped. `seen` keeps what was answered last: a task is
+/// sent when its recovery gives up, so the first look only remembers.
+pub(crate) fn follow_bounds(
+    service: &Service,
+    store: &Store,
+    seen: &mut HashMap<String, bool>,
+) -> Result<(), TaskFault> {
+    let mut found = HashMap::new();
+    for id in store.tasks_given_up().map_err(|_| internal())? {
+        let task = chain::find(store, &Caller::Owner, "worker_ended", &id)?;
+        let mut assignments = chain::assignments(store, &task)?;
+        judge_bounds(service, store, &task.summary.project_id, &mut assignments);
+        let holds = assignments.iter().any(|one| {
+            (one.worker_ended.as_ref()).is_some_and(|ended| ended.bound_holds == Some(true))
+        });
+        if seen.get(&id).is_some_and(|was| *was != holds) {
+            show(service, store, &id);
+        }
+        found.insert(id, holds);
+    }
+    *seen = found;
+    Ok(())
 }
 
 /// A person has to act before any start: the record of the stop asks for none meanwhile. The mark

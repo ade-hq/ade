@@ -1275,7 +1275,12 @@
   flex-basis: 100%;
 }
 
-/* Why a task's holder stopped, outside a badge (stopTone in stop.ts). */
+/* Why a task's holder stopped, outside a badge (stopTone in stop.ts). The row of a recovery that
+   gave up says a limit that still holds on a line of its own. */
+.stop-words {
+  white-space: pre-line;
+}
+
 .stop-words[data-tone="warn"] {
   color: var(--warn);
 }
