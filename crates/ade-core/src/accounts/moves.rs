@@ -169,6 +169,22 @@ fn metered(account: &str, confirm_spend: bool) -> crate::wire::common::Error<Err
     )
 }
 
+/// Which account a start is checked for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Whose {
+    Any,
+    /// The one that the agent works on already. The token of a subscription pays for it there as
+    /// before, while no agent is brought to an account with one: adehq cannot tell whose plan it is.
+    AgentsOwn,
+}
+
+/// Whether the client names the token of a subscription.
+fn names_a_token(row: &AccountRecord, live: &AccountSignIn) -> bool {
+    row.account.client == AccountClient::ClaudeCode
+        && live.state == SignInState::SignedIn
+        && live.method.as_deref() == Some("oauth_token")
+}
+
 /// The owner's word on the account, and the client's: ADE does not know the cost of one that the
 /// plan may not choose by itself or what is left, whatever kind the account was stored with.
 fn non_metered(row: &AccountRecord) -> bool {
@@ -190,11 +206,22 @@ impl Service {
         cwd: &Path,
         billing: BillingCheck<'_>,
     ) -> bool {
-        self.prepare_move_billing(
+        self.billing_verified(row, cwd, billing, Whose::Any)
+    }
+
+    fn billing_verified(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        billing: BillingCheck<'_>,
+        whose: Whose,
+    ) -> bool {
+        self.prepare_billing(
             row,
             cwd,
             &mut billing.env.clone(),
             billing.codex_openai_thread,
+            whose,
         )
     }
 
@@ -205,6 +232,17 @@ impl Service {
         env: &mut Environment,
         codex_openai_thread: bool,
     ) -> bool {
+        self.prepare_billing(row, cwd, env, codex_openai_thread, Whose::Any)
+    }
+
+    fn prepare_billing(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        env: &mut Environment,
+        codex_openai_thread: bool,
+        whose: Whose,
+    ) -> bool {
         non_metered(row)
             && self.account_home(row).is_some_and(|home| {
                 super::billing_route::prepare(
@@ -214,6 +252,7 @@ impl Service {
                     cwd,
                     env,
                     codex_openai_thread,
+                    whose,
                 )
             })
     }
@@ -529,7 +568,8 @@ impl Service {
         cwd: &Path,
         billing: BillingCheck<'_>,
     ) -> Result<()> {
-        self.checked(row, cwd, billing, Start::Automatic)
+        self.route(row, cwd, billing, Start::Automatic, Whose::Any)
+            .map_err(|cause| left_out(row, cause))
     }
 
     /// The same where the room is judged elsewhere, and only who pays is asked. The question about the
@@ -542,27 +582,41 @@ impl Service {
         cwd: &Path,
         billing: BillingCheck<'_>,
     ) -> Result<()> {
-        if crate::supervisor::duty::cannot_be_asked(row) {
-            self.recovery_route_stands(row, cwd, billing)
-                .map_err(|cause| left_out(row, cause))?;
-            // Another road can have asked, and reading its answer asks nobody.
-            return match self.accounts.proofs.denied(row).map(|live| live.state) {
-                None => Ok(()),
-                Some(SignInState::SignedIn) => Err(left_out(row, (false, "billing_route"))),
-                Some(_) => Err(left_out(row, (false, "sign_in"))),
-            };
-        }
-        self.checked(row, cwd, billing, Start::Unpressed)
+        self.payer_checked(row, cwd, billing, Whose::Any)
     }
 
-    fn checked(
+    /// `check_payer` for a session that goes on under the account it is on, where the token of a
+    /// subscription pays too.
+    pub(crate) fn check_own_payer(
         &self,
         row: &AccountRecord,
         cwd: &Path,
         billing: BillingCheck<'_>,
-        start: Start,
     ) -> Result<()> {
-        self.route(row, cwd, billing, start)
+        self.payer_checked(row, cwd, billing, Whose::AgentsOwn)
+    }
+
+    fn payer_checked(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        billing: BillingCheck<'_>,
+        whose: Whose,
+    ) -> Result<()> {
+        if crate::supervisor::duty::cannot_be_asked(row) {
+            self.route_stands(row, cwd, billing, whose)
+                .map_err(|cause| left_out(row, cause))?;
+            // Another road can have asked, and reading its answer asks nobody.
+            return match self.accounts.proofs.denied(row) {
+                None => Ok(()),
+                Some(live) if whose == Whose::AgentsOwn && names_a_token(row, &live) => Ok(()),
+                Some(live) if live.state == SignInState::SignedIn => {
+                    Err(left_out(row, (false, "billing_route")))
+                }
+                Some(_) => Err(left_out(row, (false, "sign_in"))),
+            };
+        }
+        self.route(row, cwd, billing, Start::Unpressed, whose)
             .map_err(|cause| left_out(row, cause))
     }
 
@@ -573,7 +627,7 @@ impl Service {
         cwd: &Path,
         billing: BillingCheck<'_>,
     ) -> std::result::Result<(), (bool, &'static str)> {
-        self.route(row, cwd, billing, Start::Automatic)
+        self.route(row, cwd, billing, Start::Automatic, Whose::Any)
     }
 
     /// The billing route and the sign-in an unattended launch on the saved
@@ -587,7 +641,7 @@ impl Service {
         cwd: &Path,
         billing: BillingCheck<'_>,
     ) -> std::result::Result<(), (bool, &'static str)> {
-        self.route(row, cwd, billing, Start::Again)
+        self.route(row, cwd, billing, Start::Again, Whose::Any)
     }
 
     /// `recovery_route` for a start that rests on an announced time alone: the client is asked who
@@ -598,7 +652,7 @@ impl Service {
         cwd: &Path,
         billing: BillingCheck<'_>,
     ) -> std::result::Result<(), (bool, &'static str)> {
-        self.route(row, cwd, billing, Start::ByTime)
+        self.route(row, cwd, billing, Start::ByTime, Whose::Any)
     }
 
     fn route(
@@ -607,8 +661,9 @@ impl Service {
         cwd: &Path,
         billing: BillingCheck<'_>,
         start: Start,
+        whose: Whose,
     ) -> std::result::Result<(), (bool, &'static str)> {
-        self.recovery_route_stands(row, cwd, billing)?;
+        self.route_stands(row, cwd, billing, whose)?;
         let live = match row.account.client {
             AccountClient::ClaudeCode => match self.live_claude_sign_in(row, cwd, start) {
                 Ok(Live::SignIn(live)) => Some((live, "claude.ai")),
@@ -643,6 +698,7 @@ impl Service {
         if let Some((live, method)) = live {
             match live.state {
                 SignInState::SignedIn if live.method.as_deref() == Some(method) => {}
+                _ if whose == Whose::AgentsOwn && names_a_token(row, &live) => {}
                 // No answer from the client: ask again at the next check.
                 SignInState::Unknown => return Err((true, "sign_in_check")),
                 SignInState::SignedIn => return Err((false, "billing_route")),
@@ -658,6 +714,16 @@ impl Service {
         row: &AccountRecord,
         cwd: &Path,
         billing: BillingCheck<'_>,
+    ) -> std::result::Result<(), (bool, &'static str)> {
+        self.route_stands(row, cwd, billing, Whose::Any)
+    }
+
+    fn route_stands(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        billing: BillingCheck<'_>,
+        whose: Whose,
     ) -> std::result::Result<(), (bool, &'static str)> {
         self.require_account_home(row)
             .map_err(|_| (false, "home"))?;
@@ -677,7 +743,7 @@ impl Service {
         if !non_metered(row) {
             return Err((false, "metered"));
         }
-        if !self.move_billing_verified(row, cwd, billing) {
+        if !self.billing_verified(row, cwd, billing, whose) {
             return Err((false, "billing_route"));
         }
         Ok(())

@@ -377,6 +377,12 @@ impl Account {
     pub fn is_metered(&self) -> bool {
         self.has_no_plan() || self.overage != AccountOverage::None
     }
+
+    /// Whether the plan of a project may take the account by itself: work there costs nothing more,
+    /// and adehq can tell whose subscription it is.
+    pub fn plan_may_take(&self) -> bool {
+        !self.is_metered() && self.payer() != Payer::Token
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

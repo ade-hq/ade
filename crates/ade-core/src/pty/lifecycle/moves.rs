@@ -303,7 +303,7 @@ pub(in crate::pty) fn check_own_account_pays(
             && (crate::accounts::plain_home(&row.account)
                 || billing_route::codex_saved_openai(service, session)),
     };
-    service.check_payer(row, cwd, billing)
+    service.check_own_payer(row, cwd, billing)
 }
 
 /// Whether a move by hand to `target` is known to be paid by its subscription: what the form

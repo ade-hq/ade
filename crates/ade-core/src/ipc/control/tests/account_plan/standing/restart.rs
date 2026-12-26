@@ -1037,24 +1037,24 @@ async fn a_reset_sends_no_agent_on_where_a_key_pays() {
     if !has_a_probe() {
         return;
     }
-    let (core, vendor, mut owner, pair) =
-        with_pair(looks_often("reading_min_interval_ms = 1000\n")).await;
-    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
-    allow(&mut owner, &role, "ade", &["reset"], 0).await;
-    signed_in_with(&core, &pair.first, "api_key");
-    let reset = now() - 30 * MINUTE;
-    has_room(&core, &pair, &role, reset).await;
+    // An agent of its own for each: none stands on what was found for the one before.
     for method in ["api_key", "api_key_helper", "third_party"] {
+        let (core, vendor, mut owner, pair) =
+            with_pair(looks_often("reading_min_interval_ms = 1000\n")).await;
+        let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+        allow(&mut owner, &role, "ade", &["reset"], 0).await;
         signed_in_with(&core, &pair.first, method);
+        let reset = now() - 30 * MINUTE;
+        has_room(&core, &pair, &role, reset).await;
         stands_on_a_key(&core, &mut owner, &pair, &role).await;
-    }
-    assert!(lines(&core, &role).is_empty());
+        assert!(lines(&core, &role).is_empty());
 
-    // By the plan's own sign-in the same agent goes on.
-    vendor.says(2, now() + 300 * MINUTE);
-    room(&core, &pair, 0);
-    signed_in_with(&core, &pair.first, "claude.ai");
-    restarted(&core, role, reset).await;
+        // By the plan's own sign-in the same agent goes on.
+        vendor.says(2, now() + 300 * MINUTE);
+        room(&core, &pair, 0);
+        signed_in_with(&core, &pair.first, "claude.ai");
+        restarted(&core, role, reset).await;
+    }
 }
 
 /// The same in adehq's dialogue, where the agent gets a line and no restart.
@@ -1075,6 +1075,40 @@ async fn a_reset_writes_no_line_to_a_dialogue_where_a_key_pays() {
         assert_eq!(reasons(&core, &role), ["account"]);
         assert_eq!(dialogue.told(), 0);
     }
+}
+
+/// Event: the account is signed in with a token of the person's own subscription. That pays for the
+/// agent that is on it already, so the reset sends that agent on (docs/contracts/accounts.md 1.4).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reset_sends_an_agent_on_where_a_token_is_stored() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, vendor, mut owner, pair) =
+        with_pair(looks_often("reading_min_interval_ms = 1000\n")).await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    signed_in_with(&core, &pair.first, "oauth_token");
+    let reset = now() - 30 * MINUTE;
+    has_room(&core, &pair, &role, reset).await;
+    vendor.says(2, now() + 300 * MINUTE);
+    room(&core, &pair, 0);
+    restarted(&core, role, reset).await;
+}
+
+/// The same in adehq's dialogue: the line is written and arrives.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reset_writes_the_line_to_a_dialogue_where_a_token_is_stored() {
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let role = dialogue.limited(&core, &mut owner, &pair).await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    signed_in_with(&core, &pair.first, "oauth_token");
+    has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+    decided(&core, &role, &["sent", "delivered"]).await;
+    assert_eq!(dialogue.told(), 1);
 }
 
 /// A Codex agent at its limit on the first account, which has room since a minute after its reset.
@@ -1143,6 +1177,12 @@ async fn codex_after_its_reset(
 /// The same for Codex, whose key is a sign-in of its own name.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reset_sends_no_codex_agent_on_where_a_key_pays() {
+    for method in ["apiKey", "amazonBedrock"] {
+        a_codex_agent_stands_on(method).await;
+    }
+}
+
+async fn a_codex_agent_stands_on(method: &str) {
     let core = looks_often("");
     let launches = fake_codex(&core);
     let mut owner = core.owner().await;
@@ -1151,13 +1191,10 @@ async fn a_reset_sends_no_codex_agent_on_where_a_key_pays() {
         first: Account::create_codex(&mut owner, "first").await,
         second: Account::create_codex(&mut owner, "second").await,
     };
-    let key = || signed_in_with(&core, &pair.first, "apiKey");
+    let key = || signed_in_with(&core, &pair.first, method);
     let role = codex_after_its_reset(&core, &mut owner, &pair, &launches, key).await;
-    for method in ["apiKey", "amazonBedrock"] {
-        signed_in_with(&core, &pair.first, method);
-        stands_on_a_key(&core, &mut owner, &pair, &role).await;
-        assert!(launches.try_recv().is_err());
-    }
+    stands_on_a_key(&core, &mut owner, &pair, &role).await;
+    assert!(launches.try_recv().is_err());
     // By the plan's own sign-in the same agent goes on.
     signed_in_with(&core, &pair.first, "chatgpt");
     room(&core, &pair, 0);
@@ -1248,6 +1285,29 @@ async fn a_reading_with_room_restarts_no_agent_where_a_key_pays_by_now() {
     }
 }
 
+/// Event: the same with the token of the person's own subscription. It pays for the agent that is
+/// there as before, so the reset sends that agent on (docs/contracts/accounts.md 1.4).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reset_sends_an_agent_on_where_a_token_of_a_subscription_pays() {
+    if !has_a_probe() {
+        return;
+    }
+    for in_settings in [true, false] {
+        let (core, vendor, mut owner, pair) = fixture().await;
+        let reset = now() - 30 * MINUTE;
+        let role = held_after_its_reset(&core, &mut owner, &pair, reset).await;
+        vendor.says(2, now() + 300 * MINUTE);
+        *vendor.method.lock().unwrap() = Some("oauth_token");
+        if in_settings {
+            let settings = json!({"env": {"CLAUDE_CODE_OAUTH_TOKEN": "fixture"}});
+            fs::write(pair.first.home.join("settings.json"), settings.to_string()).unwrap();
+        }
+        println!("a token, in the settings {in_settings}");
+        write_hold(&store(&core), &pair.first.id, now() - 1);
+        restarted(&core, role, reset).await;
+    }
+}
+
 /// Event: Claude Code has been updated since the reading, and its sign-in has to be renewed. The bare
 /// question of who is signed in can lose it, so the one about the limits goes first
 /// (docs/contracts/accounts.md 1.5, rule 3), and a key that is named after it starts nothing.
@@ -1303,8 +1363,11 @@ async fn a_reset_sends_an_agent_in_the_persons_codex_folder_on_but_not_where_a_k
             held_back(&core, &mut owner, &pair, &role, "metered").await;
             assert!(launches.try_recv().is_err());
         } else {
-            let again = launches.recv_timeout(BOUND).expect("the agent goes on");
-            assert_eq!(again.session, role.launch.session);
+            let again = launches.recv_timeout(BOUND);
+            if again.is_err() {
+                print_seen(&core, &mut owner, &pair, &role, "nobody went on").await;
+            }
+            assert_eq!(again.unwrap().session, role.launch.session);
         }
     }
 }

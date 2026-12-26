@@ -1,4 +1,4 @@
-name: ADE-969 cases
+name: ADE-969 stored key
 
 # On the probe branch only, never merged.
 on:
@@ -22,20 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {part: quiet_head, runner: ubuntu-24.04}
-          - {part: quiet_red, runner: ubuntu-24.04}
-          - {part: plan_red, runner: ubuntu-24.04}
-          - {part: silence_head, runner: ubuntu-24.04}
-          - {part: silence_red_1, runner: ubuntu-24.04}
-          - {part: silence_red_2, runner: ubuntu-24.04}
-          - {part: unit, runner: ubuntu-24.04}
-          - {part: library_1, runner: ubuntu-24.04}
-          - {part: library_2, runner: ubuntu-24.04}
-          - {part: library_3, runner: ubuntu-24.04}
-          - {part: stores, runner: ubuntu-24.04}
-          - {part: rest, runner: ubuntu-24.04}
-          - {part: files, runner: ubuntu-24.04}
-          - {part: clippy, runner: ubuntu-24.04}
+          - {part: refusal, runner: ubuntu-24.04}
     defaults:
       run:
         shell: bash
@@ -46,7 +33,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 14
+          fetch-depth: 20
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -84,5 +71,7 @@ jobs:
         timeout-minutes: 55
         env:
           PART: ${{ matrix.part }}
-          BEFORE: 1c0925e00baa8bd58f920ca95e168b528c6904be
+          ADE_PLAYWRIGHT_CONTAINER: "1"
+          ADE_CONTAINER_ENGINE: docker
+          BEFORE: 7d3466f6343ac44b7504b7973346231c6ac5bb36
         run: bash scripts/ci/probe-ade-969.sh
