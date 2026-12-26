@@ -38,13 +38,15 @@ export function ownerTerminalMail(
   const hideWait = (legacyWorkSeat || (legacy && seatPending)) && unreadWait;
   const hideMark =
     legacyWorkSeat ||
+    seatPending ||
     (usesUnreadWait(features, set, terminal.state) && !unreadWait);
   if (!hideWait && (!hideMark || !terminal.unread_mail)) return terminal;
+  const clearCount = hideMark && (hideWait || !unreadWait);
   return {
     ...terminal,
     waits: hideWait ? undefined : terminal.waits,
     unread_mail: hideMark ? false : terminal.unread_mail,
-    unread_mail_count: hideMark ? undefined : terminal.unread_mail_count,
+    unread_mail_count: clearCount ? undefined : terminal.unread_mail_count,
   };
 }
 
