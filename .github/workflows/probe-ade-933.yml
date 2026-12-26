@@ -45,7 +45,7 @@ jobs:
       - name: Old files the last mends touch
         if: ${{ !cancelled() }}
         run: |
-          files="dialogue-roles.spec.ts open-wait.spec.ts unread-wait.spec.ts unread-audience.spec.ts limit-reset.spec.ts phone-layout.spec.ts stop-reasons.spec.ts single-agent.spec.ts no-connection.spec.ts roles.spec.ts roster-start.spec.ts"
+          files="dialogue-roles.spec.ts open-wait.spec.ts unread-wait.spec.ts unread-audience.spec.ts limit-reset.spec.ts phone-layout.spec.ts stop-reasons.spec.ts single-agent.spec.ts no-connection.spec.ts roles.spec.ts roster-start.spec.ts roster-states.spec.ts chosen-account.spec.ts background-command.spec.ts approvals.spec.ts"
           bun run e2e:browser --reporter=list --workers=4 --project=chromium $files > first-chromium.log 2>&1 || true
           bun run e2e:browser --reporter=list --workers=4 --project=webkit --grep @webkit $files start-account.spec.ts > first-webkit.log 2>&1 || true
           bun run e2e:browser --reporter=list --workers=4 --project=chromium start-account.spec.ts > rest-chromium.log 2>&1 || true

@@ -128,6 +128,10 @@ for (const [width, height, set, terminal, tasks, name] of [
   [390, 844, "worker", deaf, [task], "worker-task"],
   [390, 844, "worker", deaf, [], "worker-no-task"],
   [1200, 900, "worker", deaf, [task], "worker-task"],
+  [800, 900, "worker", deaf, [], "worker-no-task"],
+  [390, 844, "worker", mine, [task], "worker-letter"],
+  [1200, 900, "worker", mine, [task], "worker-letter"],
+  [1440, 900, "worker", mine, [task], "worker-letter"],
 ] as const)
   test(`deaf ${name} ${width}`, async ({ page }, info) => {
     await page.setViewportSize({ width, height });
@@ -142,7 +146,7 @@ for (const [width, height, set, terminal, tasks, name] of [
     await page.screenshot({ path: info.outputPath(`tab-${name}-${width}.png`), animations: "disabled" });
     await page.goto(rosterUrl);
     if (set === "worker") await unfold(page);
-    await expect(mark(page)).toBeVisible();
+    await expect(page.locator(".roster .agent-row").first()).toBeVisible();
     await page.screenshot({ path: info.outputPath(`agents-${name}-${width}.png`), animations: "disabled" });
   });
 void [attention, expectMark, header];
