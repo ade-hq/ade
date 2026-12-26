@@ -619,6 +619,10 @@ fn every_named_recovery_end_reason_has_words_in_both_languages() {
     for (locale, language, dictionary, _) in languages {
         save(&core.service, locale);
         let window = window_reasons(dictionary);
+        let letter_prefix = match language {
+            Language::English => "Role was not recovered after a crash:",
+            Language::Russian => "Role: восстановление после сбоя не удалось. Причина:",
+        };
         for (reason, sends_notice) in RecoveryEndReason::NAMED {
             let code = reason.code();
             let screen = window
@@ -656,15 +660,26 @@ fn every_named_recovery_end_reason_has_words_in_both_languages() {
                 !letter.contains('{'),
                 "{code} in letters in {locale}: {letter}"
             );
-            if matches!(code, "client_not_installed" | "lease_held")
-                && let Some(screen) = &screen
-            {
-                assert!(
-                    letter.contains(screen),
-                    "{code} in letters in {locale}: {letter}"
+            if let Some(screen) = &screen {
+                assert_eq!(
+                    letter,
+                    format!("{letter_prefix} {screen}."),
+                    "{code} in {locale}"
                 );
             }
         }
+        let forwarded = RecoveryEndReason::from_error_code("internal");
+        assert!(matches!(&forwarded, RecoveryEndReason::Forwarded(_)));
+        assert_eq!(
+            failed_recovery_letter(
+                "Role",
+                RecoveryCause::Crash,
+                forwarded.code(),
+                None,
+                language
+            ),
+            "Role was not recovered after a crash: internal."
+        );
     }
     assert!(missing.is_empty(), "{}", missing.join("\n"));
 

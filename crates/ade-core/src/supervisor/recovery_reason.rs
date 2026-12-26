@@ -5,6 +5,7 @@ macro_rules! reasons {
         failed { $($failed:ident => $failed_code:literal),+ $(,)? }
         cancelled { $($cancelled:ident => $cancelled_code:literal),+ $(,)? }
     ) => {
+        #[derive(Clone)]
         pub(crate) enum RecoveryEndReason {
             $($failed,)+
             $($cancelled,)+
@@ -27,10 +28,9 @@ macro_rules! reasons {
                 $((Self::$failed, true),)+
                 $((Self::$cancelled, false),)+
             ];
-        }
 
-        impl From<&str> for RecoveryEndReason {
-            fn from(code: &str) -> Self {
+            /// Read the code passed up by a launch or preflight error.
+            pub(crate) fn from_error_code(code: &str) -> Self {
                 match code {
                     $($failed_code => Self::$failed,)+
                     $($cancelled_code => Self::$cancelled,)+

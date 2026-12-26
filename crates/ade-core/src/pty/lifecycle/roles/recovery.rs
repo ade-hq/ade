@@ -3,7 +3,11 @@
 //! (recovery.md, reconcile and resume).
 
 use crate::{
-    accounts::{claude_usage::PROOF_MS, gate, moves::BillingCheck},
+    accounts::{
+        claude_usage::PROOF_MS,
+        gate,
+        moves::{BillingCheck, RouteFailure},
+    },
     agents::continuation::{self, Choice},
     claude::{Confirmation, StartSource},
     homes::codex_process::Recorded,
@@ -287,11 +291,11 @@ struct RouteAnswer {
     route: String,
     on_time: bool,
     at: i64,
-    told: std::result::Result<(), (bool, &'static str)>,
+    told: std::result::Result<(), RouteFailure>,
 }
 
 /// What Claude Code answered to one question, and when.
-type TimedAnswer = (i64, std::result::Result<(), (bool, &'static str)>);
+type TimedAnswer = (i64, std::result::Result<(), RouteFailure>);
 
 /// What Claude Code said in this attempt, asked for a start by an announced time: the choice of
 /// another account is made again after every question, and one try asks each account once.
@@ -341,16 +345,12 @@ impl Heard {
     }
 
     /// What the client said of this very account, for as long as an answer proves a sign-in.
-    fn told(
-        &self,
-        route: &str,
-        on_time: bool,
-    ) -> Option<std::result::Result<(), (bool, &'static str)>> {
+    fn told(&self, route: &str, on_time: bool) -> Option<std::result::Result<(), RouteFailure>> {
         let answer = self.route.as_ref()?;
         let counts = answer.route == route
             && answer.on_time >= on_time
             && (0..=PROOF_MS).contains(&(now() - answer.at));
-        counts.then_some(answer.told)
+        counts.then(|| answer.told.clone())
     }
 }
 
@@ -767,7 +767,7 @@ impl Manager {
                             },
                             str::to_owned,
                         );
-                    Attempt::GiveUp(reason.as_str().into())
+                    Attempt::GiveUp(RecoveryEndReason::from_error_code(&reason))
                 })
             }
         };
@@ -1149,12 +1149,12 @@ impl Manager {
                 return Ok(Attempt::busy(source));
             }
             // The account changed each time.
-            None => Err((true, "sign_in_check")),
+            None => Err(RouteFailure::Wait("sign_in_check")),
         };
         match told {
             Ok(()) => {}
-            Err((true, reason)) => return replace(wait(reason, None, false)),
-            Err((false, reason)) => return replace(Attempt::GiveUp(reason.into())),
+            Err(RouteFailure::Wait(reason)) => return replace(wait(reason, None, false)),
+            Err(RouteFailure::GiveUp(reason)) => return replace(Attempt::GiveUp(reason)),
         }
         let Ok(turn) = repository_turn(service, store, &project.id) else {
             return Ok(wait("repository", None, false));
@@ -1225,7 +1225,7 @@ impl Manager {
             &mut launch.plan,
             codex_openai_thread,
         ) {
-            return Ok(Attempt::GiveUp("billing_route".into()));
+            return Ok(Attempt::GiveUp(RecoveryEndReason::BillingRoute));
         }
         if duty.is_none() && service.recovery.taken(&account.account.id) {
             return Ok(Attempt::Later);
@@ -1293,7 +1293,8 @@ impl Manager {
                     return Ok(Attempt::Failed(reason.map_or(code, str::to_owned)));
                 }
                 let refused = refused_start(&failure, Some(source));
-                Ok(refused.unwrap_or(Attempt::GiveUp(code.as_str().into())))
+                Ok(refused
+                    .unwrap_or_else(|| Attempt::GiveUp(RecoveryEndReason::from_error_code(&code))))
             }
         }
     }
@@ -1434,7 +1435,7 @@ impl Manager {
                     .answers
                     .get(&key)
                     .filter(|(at, _)| (0..=PROOF_MS).contains(&(now() - at)))
-                    .copied();
+                    .cloned();
                 let (at, told) = match kept {
                     Some(kept) => kept,
                     None => {
@@ -1446,9 +1447,9 @@ impl Manager {
                         let cwd = exact.location.cwd.as_path();
                         let told = service.time_route(&account, cwd, billing);
                         let at = now();
-                        timed.answers.insert(key, (at, told));
+                        timed.answers.insert(key, (at, told.clone()));
                         // A person can read why the account that was left was passed over.
-                        if proven && matches!(told, Err((true, _))) {
+                        if proven && matches!(told, Err(RouteFailure::Wait(_))) {
                             let kind = RecoveryHistoryKind::Waiting;
                             let mut row = HistoryRow::of(episode, kind, now());
                             row.account_id = Some(account.account.id.clone());
@@ -1469,12 +1470,12 @@ impl Manager {
                 match told {
                     Ok(()) => {}
                     // It is left out of this look only, and the try goes on without it.
-                    Err((true, _)) if proven => {
+                    Err(RouteFailure::Wait(_)) if proven => {
                         timed.left_silent = true;
                         excluded.insert(account.account.id);
                         continue;
                     }
-                    Err((true, reason)) => {
+                    Err(RouteFailure::Wait(reason)) => {
                         return Ok(Some(Attempt::Wait {
                             reason,
                             until: None,
@@ -1482,7 +1483,7 @@ impl Manager {
                             account: None,
                         }));
                     }
-                    Err((false, _)) => {
+                    Err(RouteFailure::GiveUp(_)) => {
                         excluded.insert(account.account.id);
                         continue;
                     }
@@ -1884,7 +1885,10 @@ impl Manager {
                     .details
                     .get("reason")
                     .and_then(|reason| reason.as_str())
-                    .map_or(RecoveryEndReason::LeaseHeld, RecoveryEndReason::from),
+                    .map_or(
+                        RecoveryEndReason::LeaseHeld,
+                        RecoveryEndReason::from_error_code,
+                    ),
             );
         }
         // The account that owns the binding, still registered, allowed for the
@@ -1920,12 +1924,12 @@ impl Manager {
             .as_ref()
             .is_some_and(|plan| gate::managed::entry(&plan.plan, &source).is_none())
         {
-            Some("account_policy")
+            Some(RecoveryEndReason::AccountPolicy)
         } else {
             match &account {
-                None => Some("account_removed"),
+                None => Some(RecoveryEndReason::AccountRemoved),
                 Some(account) if crate::accounts::moves::metered_refusal(account).is_some() => {
-                    Some("metered")
+                    Some(RecoveryEndReason::Metered)
                 }
                 Some(account)
                     if matches!(
@@ -1933,7 +1937,7 @@ impl Manager {
                         SignInState::SignedOut | SignInState::Expired
                     ) =>
                 {
-                    Some("sign_in")
+                    Some(RecoveryEndReason::SignIn)
                 }
                 Some(_) => None,
             }
@@ -1941,16 +1945,16 @@ impl Manager {
         // A person has to sign in before any start, and after the one try by time nothing else
         // would bring the agent back: the recovery stays and says so (recovery.md, "Limits and
         // resets"). It uses no try.
-        let sign_in_waits = refusal == Some("sign_in")
+        let sign_in_waits = matches!(refusal, Some(RecoveryEndReason::SignIn))
             && store
                 .try_failed(&episode.role_id, episode.current_generation)
                 .map_err(store_failure)?
                 .is_some();
-        if let Some(reason) = refusal
-            && !sign_in_waits
+        if !sign_in_waits
             && !plan.as_ref().is_some_and(|plan| plan.plan.auto_move)
+            && let Some(reason) = refusal
         {
-            return give_up(reason.into());
+            return give_up(reason);
         }
         let Ok(location) = role_location(service, store, &project.id, &role_cwd(&row)) else {
             return give_up(RecoveryEndReason::Checkout);

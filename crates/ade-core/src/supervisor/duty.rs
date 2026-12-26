@@ -2487,9 +2487,7 @@ pub(crate) fn failed_recovery_letter(
     client: Option<AccountClient>,
     language: Language,
 ) -> String {
-    let why = matches!(code, "client_not_installed" | "lease_held")
-        .then(|| recovery_words(code, language, client))
-        .flatten();
+    let why = recovery_words(code, language, client);
     if let (Language::Russian, Some(why)) = (language, why.as_deref()) {
         let cause = match cause {
             RecoveryCause::Reboot => "после перезагрузки",
