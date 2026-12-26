@@ -159,6 +159,10 @@ const notInMain = (mergeRecorded: boolean): string =>
     ? "Слияние ещё не видно на этом компьютере. Обновите основную ветку проекта."
     : "Этих изменений ещё нет в основной ветке на этом компьютере. Если их уже влили, обновите её.";
 
+/** «А», «Б» и «В» */
+const quoted = (names: readonly string[]): string =>
+  new Intl.ListFormat("ru").format(names.map((name) => `«${name}»`));
+
 export const ru: typeof en = {
   desktopPickers: {
     chooseFolder: "Выбрать…",
@@ -727,6 +731,20 @@ export const ru: typeof en = {
       confirmRemove: "Да, удалить",
       cancel: "Отмена",
       removing: "Удаляем worktree",
+      /** ADE-935: что сделать до удаления, после «Удалить» в строке папки. */
+      first: {
+        terminals: (names: readonly string[]) =>
+          names.length > 1
+            ? `Сначала завершите работу в терминалах ${quoted(names)}.`
+            : `Сначала завершите работу в терминале${names.length === 1 ? ` ${quoted(names)}` : ""}.`,
+        files: "Сначала сохраните файлы коммитом или удалите их.",
+      },
+      /** ADE-935: программы самого человека удалению не мешают. */
+      confirmPrograms: (names: readonly string[]) =>
+        names.length > 1
+          ? `В папке работают программы ${quoted(names)}, их несохранённая работа может пропасть. Всё равно удалить?`
+          : `В папке работает программа${names.length === 1 ? ` ${quoted(names)}` : ""}, её несохранённая работа может пропасть. Всё равно удалить?`,
+      checkChanges: "Проверьте, что изменилось, потом удалите папку.",
       /** ADE-685: the folder is gone, and the core kept its branch. */
       branchKept: {
         not_merged: (branch: string) =>
@@ -766,17 +784,35 @@ export const ru: typeof en = {
         noTask: "Без задачи",
         tasksFailed: "Не удалось загрузить задачи",
       },
+      /** ADE-935: одна строка на папку. */
+      table: {
+        columns: {
+          task: "Задача",
+          branch: "Ветка",
+          who: "Кто здесь",
+          unsaved: "Не сохранено в Git",
+        },
+        main: "Основная",
+        nobody: "никого",
+        offline: "неизвестно, нет связи",
+        last: (title: string, at: string) => `последним был ${title}, ${at}`,
+        more: (count: number) => `и ещё ${numbers.format(count)}`,
+        unknown: "изменения не прочитаны",
+      },
       /** ADE-545: уборка папок завершённых задач (core-ipc.md 4.4.9). */
       cleanup: {
         title: "Уборка",
         summary: (ready: number, stay: number) =>
           `Можно убрать: ${numbers.format(ready)}. Останутся: ${numbers.format(stay)}.`,
         nothing: "Убирать пока нечего",
+        choose: "Убрать…",
+        byItself: `${appName} сам проверяет папки раз в сутки и после закрытия задачи.`,
         lastCheck: (iso: string) => `Последняя проверка: ${moment(iso)}`,
         checking: (done: number, total: number) =>
           `Проверяем папки: ${numbers.format(done)} из ${numbers.format(total)}`,
         ready: "Можно убрать",
-        readyNote: "Задачи закрыты, изменения уже в основной ветке.",
+        readyNote: (tasks: number) =>
+          `${tasks > 1 ? "Задачи закрыты" : "Задача закрыта"}, изменения уже в основной ветке.`,
         byHand: "Можно убрать вручную",
         stays: "Останутся",
         remove: (count: number) =>
@@ -787,7 +823,7 @@ export const ru: typeof en = {
         removed: (count: number, size: string | null) =>
           `Убрано: ${numbers.format(count)}.${size ? ` Освободилось ${size}.` : ""}`,
         kept: (count: number) =>
-          `Не убрано: ${numbers.format(count)}. Причина указана у каждой папки.`,
+          `Не убрано: ${numbers.format(count)}. ${count === 1 ? "Причина указана в её строке." : "Причина указана у каждой папки."}`,
         notRemoved: "Не удалось убрать.",
         finish: "Закончить удаление",
         off: "Уборка выключена в настройках",
@@ -813,28 +849,28 @@ export const ru: typeof en = {
         closed: (iso: string) => `Задача закрыта ${at(iso)}.`,
         cutOff:
           "Удаление прервалось на середине, часть файлов уже удалена. Ветка цела, удаление можно закончить.",
+        cutOffLine: "Удаление прервалось на середине:",
         cutOffNew: (count: number) =>
           `Удаление прервалось на середине, а в папке есть новые файлы: ${numbers.format(count)}. Перенесите их в другое место, потом закончите удаление.`,
         reasons: {
           pinned: () =>
             "Закреплена вами. Снимите отметку «Не убирать эту папку», если она больше не нужна.",
-          external: () =>
-            "Лежит вне папки проектов. Удалить её можно в её строке ниже.",
+          external: () => "Лежит вне папки проектов. Удалить её можно здесь.",
           busy: () => "Папка сейчас создаётся или удаляется.",
           missing: () =>
             "Папки нет на месте. Подключите диск или верните папку.",
           in_use: (names: readonly string[]) =>
             names.length === 0
-              ? "Здесь открыт терминал. Завершите работу в нём."
+              ? "Останется: здесь открыт терминал."
               : names.length === 1
-                ? `Здесь открыт терминал: ${names.join()}. Завершите работу в нём.`
-                : `Здесь открыты терминалы: ${names.join(", ")}. Завершите работу в них.`,
+                ? `Останется: здесь открыт терминал ${quoted(names)}.`
+                : `Останется: здесь открыты терминалы ${quoted(names)}.`,
           may_be_in_use: () =>
             `Здесь могли остаться запущенные программы. После перезагрузки компьютера ${appName} проверит ещё раз.`,
           outside_program: (programs: readonly string[]) =>
-            programs.length === 1
-              ? `В папке работает программа: ${programs.join()}. Закройте её.`
-              : `В папке работают программы: ${programs.join(", ")}. Закройте их.`,
+            programs.length > 1
+              ? `Останется: в папке работают программы ${quoted(programs)}.`
+              : `Останется: в папке работает программа${programs.length === 1 ? ` ${quoted(programs)}` : ""}.`,
           will_resume: (name: string | undefined) =>
             `Агент ${name ? `${name} ` : ""}должен продолжить здесь работу. Дайте ему продолжить или остановите его.`,
           task_open: (keys: readonly string[]) =>
@@ -850,13 +886,13 @@ export const ru: typeof en = {
           submodules: () =>
             `В папке есть подмодули Git, такие папки ${appName} не удаляет. Удалите её в терминале.`,
           uncommitted: (count: number) =>
-            `Есть несохранённые в Git файлы: ${numbers.format(count)}. Сохраните их коммитом или удалите.`,
+            `Останется: есть файлы, не сохранённые в Git (${numbers.format(count)}).`,
           changed_since_close: () =>
-            "После закрытия задачи ветка или коммит в папке изменились. Проверьте, что добавилось.",
+            "Останется: папка изменилась после закрытия задачи.",
           not_in_main: (recorded: boolean) => notInMain(recorded),
           pushed_only: (recorded: boolean) => notInMain(recorded),
           ignored_files: (names: string) =>
-            `Есть файлы, которых нет в Git: ${names}. Проверьте их и удалите папку в её строке ниже.`,
+            `Есть файлы, которых нет в Git: ${names}. Проверьте их и удалите папку здесь.`,
           not_by_ade: () => `Папку создал не ${appName}, сам он её не удалит.`,
           no_closed_task: () => "У папки нет задачи.",
           removal_failed: (error: string) =>
@@ -1774,6 +1810,9 @@ export const ru: typeof en = {
       deaf: "не слышит сообщения",
       /** Under that mark in the role's own tab: what to do. */
       deafAdvice: `Роль не ждёт сообщений команды. Напишите ей в терминале: после ответа ${appName} напомнит ей слушать.`,
+      /** Nobody has to act: a worker, of whose letters the dispatcher or the PM is told. */
+      deafTeamTold:
+        "Агент сейчас не ждёт сообщений. Если письмо пролежит пять минут, об этом узнает тот, кто дал задачу, или PM. От вас пока ничего не нужно.",
       unreadMail: "Непрочитанные сообщения",
       unreadWaitMark: (count: number) =>
         `не прочитал писем: ${numbers.format(count)}`,
@@ -3908,6 +3947,17 @@ export const ru: typeof en = {
         removeShort: "Убрать",
         loading: "Читаем роли проекта…",
         failed: "Роли не загрузились.",
+        /** The agents a role started, folded under its row. */
+        branch: {
+          of: (title: string) => `Под «${title}»:`,
+          none: "Агентов нет",
+          working: (count: number) => `работает: ${numbers.format(count)}`,
+          free: (count: number) => `свободно: ${numbers.format(count)}`,
+          stopped: (count: number) => `остановлено: ${numbers.format(count)}`,
+          attention: (count: number) =>
+            `требует внимания: ${numbers.format(count)}`,
+          removed: "Убран",
+        },
       },
       noTask: "нет задачи",
       moreTasks: (count: number) => `и ещё ${numbers.format(count)}`,

@@ -219,6 +219,8 @@ for (const language of ["ru", "en"] as const)
           `/?project=${teamId}&tab=agents`,
           byHand,
         );
+        // The second pass finds the branch as it was left.
+        if (!byHand) await page.locator(".row-fold-toggle").click();
         await expectWhole(page.locator(".project-body .agent-row-state"), [
           ...labels,
           team.roster.live.waiting,
