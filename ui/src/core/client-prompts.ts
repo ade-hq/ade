@@ -65,11 +65,13 @@ export function createClientPrompts(input: {
     return args && JSON.stringify(args);
   };
   let asked: string | undefined;
-  let last: {
-    core: CoreClient;
-    key: string;
-    prompts: ClientPrompts | undefined;
-  } | undefined;
+  let last:
+    | {
+        core: CoreClient;
+        key: string;
+        prompts: ClientPrompts | undefined;
+      }
+    | undefined;
   createEffect(
     () => ({ core: input.client(), key: key(), returns: returns() }),
     ({ core, key }) => {
