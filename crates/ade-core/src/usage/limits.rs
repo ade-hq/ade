@@ -280,7 +280,10 @@ pub(super) fn reading_view(
     };
     let (mut view, changes) = render_reading(reading, as_of, fresh_ms);
     if let UsageLimitsReading::Fresh(body) | UsageLimitsReading::Stale(body) = &mut view {
-        body.no_new_data = row.limit_failure.is_some();
+        // Numbers beside a plan that is never asked are a session's own, and as new as it told them.
+        body.no_new_data = row
+            .limit_failure
+            .is_some_and(|(why, _)| why != UsageNoneWhy::ClaudePlanUnsupported);
     }
     if let UsageLimitsReading::Fresh(body) = &mut view
         && body
