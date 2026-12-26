@@ -414,6 +414,13 @@ async fn moved_and_back(core: &Core, owner: &mut Client, pair: &Pair, mut role: 
 async fn a_move_that_went_back_is_no_stop_of_a_person_and_their_relaunch_is_one() {
     for moved in [true, false] {
         let (mut core, _vendor, mut owner, pair) = fixture().await;
+        plan(
+            &core,
+            &pair.project,
+            &[(&pair.first, Some(50)), (&pair.second, None)],
+            &[],
+            false,
+        );
         let mut role = stands(&core, &mut owner, &pair, "worker").await;
         role = if moved {
             moved_and_back(&core, &mut owner, &pair, role).await

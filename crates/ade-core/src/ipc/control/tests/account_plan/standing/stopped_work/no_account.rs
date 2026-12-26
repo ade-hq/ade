@@ -154,6 +154,13 @@ async fn a_recovery_that_waits_for_its_own_reset_leaves_nothing_behind_at_its_en
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn without_a_recovery_the_work_names_a_hold_only_while_it_stands() {
     let (core, mut owner, pair, worker) = team().await;
+    plan(
+        &core,
+        &pair.project,
+        &[(&pair.first, Some(50)), (&pair.second, None)],
+        &[],
+        true,
+    );
     let held = hold(&core, &pair.project, &pair.second).await;
     let free = millis(&held["until"]);
     pair.first.reading(&core, 100, now() + 3 * HOUR);
@@ -192,7 +199,11 @@ async fn a_wait_is_over_only_when_no_other_account_is_on_hold() {
     let third =
         Account::register(&core, &mut owner, "third", AccountClient::ClaudeCode, false).await;
     third.reading(&core, 20, now() + HOUR);
-    let accounts = [(&pair.first, None), (&pair.second, None), (&third, None)];
+    let accounts = [
+        (&pair.first, Some(50)),
+        (&pair.second, None),
+        (&third, None),
+    ];
     plan(&core, &pair.project, &accounts, &[], true);
     let sooner = hold(&core, &pair.project, &pair.second).await;
     let later = hold(&core, &pair.project, &third).await;
@@ -226,7 +237,8 @@ async fn whoever_gave_out_the_work_hears_that_the_core_tries_again_when_a_reserv
         let free = now() + 2 * HOUR;
         let reset = now() + 3 * HOUR;
         nearly_used(&core, &pair.second, 94, free);
-        let mut accounts = vec![(&pair.first, None), (&pair.second, None)];
+        let mut accounts = vec![(&pair.first, Some(50)), (&pair.second, None)];
+        plan(&core, &pair.project, &accounts, &[], true);
         match stop {
             "vendor_limit" => pair.first.reading(&core, 100, reset),
             "ceiling" => {

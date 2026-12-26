@@ -544,6 +544,13 @@ async fn a_move_with_nowhere_to_go_is_kept_as_a_refusal_of_the_role() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
+    plan(
+        &core,
+        &pair.project,
+        &[(&pair.first, Some(50)), (&pair.second, None)],
+        &[],
+        true,
+    );
     let (started, _, _peer) = working(&core, &mut owner, &pair).await;
     super::holds::hold(&core, &pair.project, &pair.second).await;
     pair.first.reading(&core, 100, now() + HOUR);

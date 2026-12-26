@@ -6,6 +6,7 @@ use crate::ipc::control::tests::stop_reasons::{Lead, Mortal, Work, millis};
 mod no_account;
 mod orderly_stop;
 mod own_stops;
+mod spared;
 
 /// The lead has its own account, so that the worker's limit is not its own.
 async fn lead(core: &Core, owner: &mut Client, pair: &Pair, seat: &str) -> Lead {
@@ -106,6 +107,13 @@ async fn an_agent_whose_only_other_account_is_on_hold_is_told_with_the_end_of_th
         )
         .await;
     let work = lead.gives(&started).await;
+    plan(
+        &core,
+        &pair.project,
+        &[(&pair.first, Some(50)), (&pair.second, None)],
+        &[],
+        true,
+    );
     let terminal = &started["terminal"];
     let mut peer = verified_claude(&core, terminal, &launch, false).await;
     idle(&core, &mut peer, terminal, &launch).await;
@@ -212,6 +220,13 @@ async fn an_agent_that_the_plan_stops_at_a_full_account_is_told_when_no_other_ha
         )
         .await;
     let work = lead.gives(&started).await;
+    plan(
+        &core,
+        &pair.project,
+        &[(&pair.first, Some(50)), (&pair.second, None)],
+        &[],
+        true,
+    );
     let terminal = &started["terminal"];
     let mut peer = verified_claude(&core, terminal, &launch, false).await;
     idle(&core, &mut peer, terminal, &launch).await;

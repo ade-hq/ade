@@ -9,7 +9,7 @@ async fn an_agent_that_adehq_stopped_at_a_full_account_is_told_after_its_reset()
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let worker = Worker::idle(&core, &mut owner, &pair).await;
-    nowhere_to_go(&core, &pair, false, None);
+    nowhere_to_go(&core, &pair, false, Some(50));
     two_looks(&core).await;
     pair.first.reading(&core, 100, now() + 60 * MINUTE);
     check_gates(&core, &pair.project);

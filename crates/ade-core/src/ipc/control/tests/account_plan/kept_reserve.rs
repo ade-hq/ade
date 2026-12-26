@@ -141,6 +141,13 @@ struct Agent {
 impl Agent {
     async fn idle(core: &Core, owner: &mut Client) -> Self {
         let pair = Pair::claude(core, owner, false).await;
+        plan(
+            core,
+            &pair.project,
+            &[(&pair.first, Some(50)), (&pair.second, None)],
+            &[],
+            true,
+        );
         let response = start(owner, &pair.project, "worker").await;
         let started = ok(&response).clone();
         let launch = last_launch(core);
@@ -467,6 +474,17 @@ async fn an_account_of_another_client_is_no_way_on_for_the_client_a_person_chose
         let core = core();
         let mut owner = core.owner().await;
         let mixed = Mixed::new(&core, &mut owner).await;
+        plan(
+            &core,
+            &mixed.claude.project,
+            &[
+                (&mixed.claude.first, Some(50)),
+                (&mixed.claude.second, None),
+                (&mixed.codex, None),
+            ],
+            &[],
+            true,
+        );
         let args = mixed.start(json!({"client_chosen":true}));
         let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
         let terminal = &ok(&response)["terminal"];
@@ -529,7 +547,7 @@ async fn an_account_whose_model_is_overloaded_too_is_tried_after_the_later_end()
             account.reading(&core, 20, now() + HOUR);
         }
         // The table of the work has the Codex model first, so the plan gets that account later.
-        plan(&core, &project, &[(&claude, None)], &[], true);
+        plan(&core, &project, &[(&claude, Some(50))], &[], true);
         let response = start(&mut owner, &project, "worker").await;
         let terminal = &ok(&response)["terminal"];
         let launch = last_launch(&core);
@@ -539,7 +557,7 @@ async fn an_account_whose_model_is_overloaded_too_is_tried_after_the_later_end()
         plan(
             &core,
             &project,
-            &[(&claude, None), (&codex, None)],
+            &[(&claude, Some(50)), (&codex, None)],
             &[],
             true,
         );

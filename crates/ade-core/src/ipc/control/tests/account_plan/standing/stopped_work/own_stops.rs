@@ -1434,7 +1434,7 @@ async fn an_agent_stopped_at_a_full_account_without_automatic_moves_is_told_once
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let worker = Worker::idle(&core, &mut owner, &pair).await;
-    nowhere_to_go(&core, &pair, false, None);
+    nowhere_to_go(&core, &pair, false, Some(50));
     let reset = now() + 60 * MINUTE;
     pair.first.reading(&core, 100, reset);
     check_gates(&core, &pair.project);

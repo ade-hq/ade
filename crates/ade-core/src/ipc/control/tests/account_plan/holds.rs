@@ -288,6 +288,13 @@ async fn a_limit_with_the_other_account_on_hold_leaves_the_role_waiting_with_the
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
+    plan(
+        &core,
+        &pair.project,
+        &[(&pair.first, Some(50)), (&pair.second, None)],
+        &[],
+        true,
+    );
     let response = start(&mut owner, &pair.project, "worker").await;
     let started = ok(&response);
     let launch = last_launch(&core);
@@ -347,7 +354,11 @@ async fn a_limit_with_the_other_account_near_its_own_leaves_the_role_waiting_wit
     plan(
         &core,
         &pair.project,
-        &[(&pair.first, None), (&pair.second, None), (&third, None)],
+        &[
+            (&pair.first, Some(50)),
+            (&pair.second, None),
+            (&third, None),
+        ],
         &[],
         true,
     );
@@ -498,7 +509,11 @@ async fn waiting_role(core: &Core, owner: &mut Client) -> Waiting {
     plan(
         core,
         &pair.project,
-        &[(&pair.first, None), (&pair.second, None), (&third, None)],
+        &[
+            (&pair.first, Some(50)),
+            (&pair.second, None),
+            (&third, None),
+        ],
         &[],
         true,
     );

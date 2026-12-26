@@ -231,6 +231,13 @@ async fn a_move_of_a_stopped_agent_fetches_the_claude_that_is_not_there() {
     };
     let (started, launch, peer) = idle_agent(&core, &mut owner, &pair, &dialogue).await;
     let terminal = started["terminal"].clone();
+    plan(
+        &core,
+        &pair.project,
+        &[(&pair.first, Some(50)), (&pair.second, None)],
+        &[],
+        true,
+    );
     let reserved = now() + 120 * MINUTE;
     under_lock(&core, || {
         nearly_used(&core, &pair.second, 94, reserved);

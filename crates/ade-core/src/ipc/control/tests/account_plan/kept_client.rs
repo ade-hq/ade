@@ -202,6 +202,16 @@ async fn an_agent_at_its_limit_goes_on_at_once_when_the_plan_has_its_client_agai
         let mut owner = core.owner().await;
         let agent = Agent::start(&core, &mut owner, true).await;
         let (mixed, started) = (&agent.mixed, &agent.started);
+        plan(
+            &core,
+            &mixed.claude.project,
+            &[
+                (&mixed.claude.first, Some(50)),
+                (&mixed.claude.second, None),
+            ],
+            &[],
+            true,
+        );
         if recovers {
             recovers_after_a_reset(&mut owner, started).await;
         }

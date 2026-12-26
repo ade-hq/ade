@@ -1,6 +1,8 @@
 //! A start that somebody asked for, on an account whose limits cannot be asked
 //! (docs/contracts/accounts.md 4.4), and what adehq does by itself, which looks as strictly as
 //! before.
+mod bounds;
+
 use super::*;
 use crate::{
     tasks::independence::Pool,
@@ -500,7 +502,7 @@ async fn a_replacement_after_a_limit_in_the_dialogue_leaves_that_account() {
         let Some(dialogue) = Dialogue::install(&core).await else {
             return;
         };
-        let accounts = [(&pair.first, None), (&pair.second, None)];
+        let accounts = [(&pair.first, Some(50)), (&pair.second, None)];
         plan(&core, &pair.project, &accounts, &[], false);
         pack_git(&core, true);
         let (mut role, refuse) =
