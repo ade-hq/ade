@@ -558,14 +558,24 @@ fn traced(core: &Core, marker: &str) -> usize {
 /// Event: another program holds the database for seconds while two letters are owed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_held_store_is_tried_with_one_letter_and_at_the_stop_with_all() {
+    let began = std::time::Instant::now();
+    let step = |what: &str| {
+        crate::ipc::control::tests::probe_note(&format!(
+            "case step {what} at {} ms",
+            began.elapsed().as_millis()
+        ));
+    };
     let mut team = Team::new().await;
+    step("team");
     let (first, one) = team.asks("first").await;
     let (second, two) = team.asks("second").await;
     cut_off(&team.core, second).await;
     cut_off(&team.core, first).await;
     let held = holds(&team.core);
+    step("held");
     team.decides(&one, "approve").await;
     team.decides(&two, "approve").await;
+    step("decided");
     let service = team.core.service();
     {
         let shared = service.store_handle().unwrap();
@@ -576,15 +586,20 @@ async fn a_held_store_is_tried_with_one_letter_and_at_the_stop_with_all() {
         let tried = traced(&team.core, "approval.letter_failed") - before;
         assert_eq!(tried, 1, "the tick");
     }
+    step("tick");
     // The core's stop takes the store itself. Only its pass traces a letter as lost.
     service.approvals.stopping(&service);
+    step("stop");
     assert_eq!(traced(&team.core, "approval.letter_lost"), 2, "the stop");
     held.execute_batch("ROLLBACK;").unwrap();
+    step("released");
     let letters = team.told(2).await;
+    step("told");
     assert!(letters[0].contains("agent.start (first)"), "{letters:?}");
     assert!(letters[1].contains("agent.start (second)"), "{letters:?}");
     tokio::time::sleep(Duration::from_millis(1500)).await;
     team.told(2).await;
+    step("end");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
