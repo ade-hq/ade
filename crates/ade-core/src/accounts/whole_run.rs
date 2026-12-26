@@ -95,6 +95,16 @@ impl Turn {
         let state = self.folders.state.lock().expect("folders poisoned");
         !self.beside || state.introduced.contains(&self.folder)
     }
+
+    /// The client of this turn is held: nobody waits for its answer any more, and only a move waits
+    /// for its end.
+    fn hold(&self) {
+        if self.beside {
+            self.folders.hold_beside(&self.folder);
+        } else {
+            self.folders.hold(&self.folder);
+        }
+    }
 }
 
 impl Drop for Turn {
@@ -104,8 +114,11 @@ impl Drop for Turn {
             state.beside.remove(&self.folder);
         } else {
             state.taken.remove(&self.folder);
-            state.held.remove(&self.folder);
             state.introduced.remove(&self.folder);
+        }
+        // These tell of the one of the two that was asked something, and that one ends first.
+        if !state.beside.contains_key(&self.folder) {
+            state.held.remove(&self.folder);
             state.lingering.remove(&self.folder);
             state.wanted.remove(&self.folder);
         }
@@ -148,6 +161,8 @@ impl Folders {
         }
         if beside {
             state.beside.insert(folder.to_owned(), false);
+            // It has not waited for the introduced one, so it must not give way to itself.
+            state.wanted.remove(folder);
         } else {
             state.taken.insert(folder.to_owned(), false);
         }
@@ -198,6 +213,14 @@ impl Folders {
         state.held.insert(folder.to_owned());
         drop(state);
         self.leave_alone(folder);
+    }
+
+    /// The same of one that runs beside an introduced client.
+    fn hold_beside(&self, folder: &Path) {
+        let mut state = self.state.lock().expect("folders poisoned");
+        state.held.insert(folder.to_owned());
+        drop(state);
+        self.leave_beside_alone(folder);
     }
 
     /// The client in `folder` was introduced, and stays for a renewal that it can be in.
@@ -349,7 +372,7 @@ pub(super) fn run(
                 if introduces {
                     turn.folders.introduce(&turn.folder);
                 } else {
-                    turn.folders.hold(&turn.folder);
+                    turn.hold();
                 }
                 let code = Some(0);
                 let _ = tx.send(Run::Held(Output { code, bytes }, given));
@@ -701,6 +724,33 @@ mod tests {
         drop(status);
         folders.begin_stop();
         assert!(folders.enter(one, soon()).is_none());
+    }
+
+    #[test]
+    fn a_question_that_is_held_beside_an_introduced_client_holds_up_a_move_alone() {
+        let folders = Arc::new(Folders::default());
+        let one = Path::new("/one");
+        let introduced = folders.enter(one, soon()).unwrap();
+        folders.introduce(one);
+        let question = folders.enter(one, soon()).expect("a turn beside it");
+        assert!(!folders.gives_way(one), "it gives way to itself");
+        folders.linger(one);
+        question.hold();
+
+        // Nobody waits for its answer any more, so nobody is kept for that long.
+        let asked = Instant::now();
+        let long = asked + Duration::from_secs(20);
+        assert!(folders.enter(one, long).is_none(), "a third client");
+        assert!(asked.elapsed() < Duration::from_secs(10));
+        // A move waits for its end, and that is the end of the question and not of the other one.
+        assert!(folders.holds(one, Duration::ZERO));
+        drop(question);
+        assert!(!folders.holds(one, Duration::ZERO));
+        assert!(!folders.lingers(one));
+        let next = folders.enter(one, soon()).expect("the next one beside it");
+        assert!(next.beside() && next.kept() && !folders.gives_way(one));
+        drop((next, introduced));
+        assert!(folders.wait_idle(Duration::ZERO));
     }
 
     #[test]
