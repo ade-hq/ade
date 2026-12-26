@@ -1,7 +1,7 @@
 name: probe ADE-881 red
 on:
   push:
-    branches: ["DXVSI/probe-ade-881-red2"]
+    branches: ["DXVSI/probe-ade-881-red3"]
 permissions:
   contents: read
 jobs:
@@ -25,10 +25,41 @@ jobs:
       - name: The new Vitest cases
         run: >-
           node node_modules/vitest/vitest.mjs run --config ui/vite.config.ts
-          ui/src/core/launch-account.test.ts ui/src/usage/texts.test.ts
-          -t "the used-up week of one model|other models are promised|a refusal before the press names|the week of the connected apps"
+          ui/src/core/launch-account.test.ts ui/src/usage/texts.test.ts ui/src/core/agent-limit.test.ts
+          -t "the used-up week of one model|other models are promised|a refusal before the press names|the week of the connected apps|an agent shows the fullest"
       - name: The new core cases
         if: ${{ !cancelled() }}
         run: >-
           cargo test --locked -p ade-core --features test-loopback,sandbox --lib --
           model_window:: model_week:: the_ceiling_that_is_shown_does_not_count_the_week_of_one_model
+          the_headline_is_the_week_of_one_model_only
+      - name: The told model
+        if: ${{ !cancelled() }}
+        run: >-
+          cargo test --locked -p ade-core --features test-loopback,sandbox --test claude_adapter --
+          the_model_that_a_session_told_is_of_that_session_alone
+  browser:
+    name: The new browser cases over the old page
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - run: >-
+          bun run e2e:browser --project=chromium --project=webkit --workers="$(nproc)" --reporter=list
+          ui/e2e/agent-hook-status.spec.ts ui/e2e/role-tab.spec.ts ui/e2e/usage.spec.ts
+          -g "a used-up week of one model|only for a limit of all models|The used-up week of one model"

@@ -2752,6 +2752,67 @@ async function addParityBudgets(page: Page, accountIds: string[]) {
   }
 }
 
+// ADE-881: a status line has no window of a single model, so the core keeps the used-up one. The
+// number is as old as the reading it came with, whatever the rest says.
+test.describe("The used-up week of one model", () => {
+  test.use({ viewport: { width: 390, height: 844 }, timezoneId: "UTC" });
+
+  test(
+    "has its name and the time at which it was read",
+    { tag: "@webkit" },
+    async ({ page }, info) => {
+      const week = (name: string, percent: number) => ({
+        ...overviewWindow("week", percent),
+        name,
+        reached: percent === 100,
+        resets_at: parityWeekEnd,
+        ends_at: parityWeekEnd,
+      });
+      const fable = {
+        ...week("seven_day_scoped.1", 100),
+        model: "Fable",
+        read_at: "2026-12-18T09:05:00.000Z",
+      };
+      const claude = parityAccounts()[0]!;
+      await openParity(page, "ru", [
+        {
+          ...claude,
+          reading: {
+            state: "fresh",
+            source: "claude_statusline",
+            read_at: parityShotTime,
+            completeness: "complete",
+            headline: "seven_day",
+            windows: [
+              week("seven_day", 30),
+              fable,
+              week("seven_day_oauth_apps", 100),
+            ],
+          },
+        },
+      ]);
+      const row = page.locator(`[data-account="${parityClaudeId}"]`);
+      // Other models can go on, so the line is not the used-up week.
+      await expect(row).toContainText("30");
+      await expect(row).toContainText("Fable исчерпан");
+      await expect(row).not.toContainText("100");
+      await opener(row).click();
+      const detail = page.locator(".usage-account-detail");
+      const shown = (name: string) => detail.locator(`[data-window="${name}"]`);
+      await expect(shown(fable.name)).toContainText("Неделя (Fable)");
+      await expect(
+        shown(fable.name).locator("[data-window-read]"),
+      ).toContainText("09:05");
+      await expect(shown("seven_day_oauth_apps")).toContainText(
+        "Неделя (сторонние приложения)",
+      );
+      await expect(detail.locator("[data-window-read]")).toHaveCount(1);
+      await expectWholeForecastWords(detail.locator(".usage-window-name"));
+      await captureAt(detail, info, "model-week");
+    },
+  );
+});
+
 for (const viewport of forecastSizes) {
   test.describe(`Limits provider observations at ${String(viewport.width)}px`, () => {
     test.use({ viewport, timezoneId: "UTC" });

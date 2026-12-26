@@ -2658,6 +2658,63 @@ test.describe("starting a stopped role", () => {
       resets_at: "2026-12-10T14:00:00.000Z",
     },
   };
+  // ADE-881: the used-up week of one model leaves the account to the others.
+  test(
+    "the replace form says «Достигнут» only for a limit of all models",
+    { tag: "@chromium" },
+    async ({ page }) => {
+      await page.clock.setFixedTime(now);
+      await page.setViewportSize({ width: 390, height: 844 });
+      const common = spent.limits!.windows[1]!;
+      const account = (id: string, label: string, used: number) => ({
+        ...subscription,
+        id,
+        label,
+        is_default: id === subscription.id,
+        limit_ceiling_percent: undefined,
+        limits: {
+          ...spent.limits!,
+          windows: [
+            { ...common, used_percent: used, reached: used === 100 },
+            {
+              ...common,
+              name: "seven_day_scoped.1",
+              model: "Fable",
+              used_percent: 100,
+              reached: true,
+            },
+          ],
+        },
+      });
+      await addCoreBridge(page, coreBridge, {
+        project,
+        terminal: stopped,
+        epoch,
+        at,
+        accounts: [
+          account(subscription.id, "Рабочий аккаунт", 30),
+          account(secondAccountId, "Резервная подписка", 100),
+        ],
+      });
+      await page.goto(
+        `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+      );
+      const header = page.getByRole("region", { name: "Агент", exact: true });
+      await header.getByRole("button", { name: "Ещё действия" }).click();
+      await header
+        .getByRole("button", { name: "Заменить агента, модель или аккаунт…" })
+        .click();
+      const form = header.getByRole("form", { name: "Заменить агента" });
+      await form.getByRole("combobox", { name: "Аккаунт" }).click();
+      const open = header.getByRole("option", { name: /^Рабочий аккаунт/ });
+      await expect(open).toContainText(/30\s?%, Fable исчерпан/);
+      await expect(open).not.toContainText("Достигнут");
+      const full = header.getByRole("option", { name: /^Резервная подписка/ });
+      await expect(full).toContainText("Достигнут");
+      await expect(full).not.toContainText("Fable");
+    },
+  );
+
   const roleRequests = (page: Page) =>
     page.evaluate(() => Reflect.get(window, "ADE_ROLE_REQUESTS") as unknown);
 

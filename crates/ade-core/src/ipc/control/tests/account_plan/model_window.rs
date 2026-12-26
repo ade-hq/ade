@@ -5,7 +5,7 @@ use std::io::Write as _;
 use super::*;
 
 pub(super) const FABLE: &str = "claude-fable-5-2";
-const OPUS: &str = "claude-opus-5-5";
+pub(super) const OPUS: &str = "claude-opus-5-5";
 const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
 const FABLE_WEEK: &str = "seven_day_scoped.1";
