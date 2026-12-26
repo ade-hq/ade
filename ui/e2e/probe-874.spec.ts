@@ -1,6 +1,13 @@
 // Probe only, never merged: what a deletion request shows, for the PM.
 import { expect, test } from "@playwright/test";
-import { addControlCore, eachReason, teamId } from "./support/control-core";
+import {
+  addControlCore,
+  eachReason,
+  leadRole,
+  teamId,
+  terminals,
+  workerTerminal,
+} from "./support/control-core";
 
 const long =
   "f-9001-reconciliation-report-for-regional-cooperatives-card-form-second-pass";
@@ -67,8 +74,8 @@ for (const [width, height] of [
       path: `artifacts/probe-874/${String(width)}-3-long-open.png`,
     });
     console.log(width, "after the shot", JSON.stringify(await ci()));
-    await page.waitForTimeout(500);
-    console.log(width, "500 ms later", JSON.stringify(await ci()));
+    await page.waitForTimeout(1000);
+    console.log(width, "1000 ms later", JSON.stringify(await ci()));
     await page.screenshot({
       path: `artifacts/probe-874/${String(width)}-3c-long-open-settled.png`,
     });
@@ -97,3 +104,40 @@ for (const [width, height] of [
     });
   });
 }
+
+test("probe-874 note with the lead's tab", async ({ page }) => {
+  const reasons = eachReason();
+  const named = {
+    ...reasons.ignored_files,
+    subject: {
+      ...reasons.ignored_files.subject,
+      worktree_path: `~/project/.worktrees/payments/${long}`,
+    },
+  };
+  const worker = terminals.find((tab) => tab.id === workerTerminal)!;
+  const lead = {
+    ...worker,
+    id: "01a254bc-f780-7002-8002-5eed000000aa",
+    title: "Лид",
+    title_user: "Лид",
+    agent: { ...worker.agent!, role_id: leadRole },
+  };
+  await page.setViewportSize({ width: 390, height: 844 });
+  await addControlCore(page, {
+    available: true,
+    approvals: [named],
+    sessions: [],
+    consents: [],
+    terminals: [lead, { ...worker, position: 1 }],
+    letters: { [named.id]: "unwoken" },
+  });
+  await page.goto(`/?project=${teamId}`);
+  const card = page.getByRole("region", { name: "Ждёт вас" });
+  await card.locator(`[data-approval="${named.id}"] .approval-row`).click();
+  await card.getByRole("button", { name: "Разрешить", exact: true }).click();
+  await expect(
+    card.getByRole("button", { name: "Открыть терминал" }),
+  ).toBeVisible();
+  await page.waitForTimeout(500);
+  await card.screenshot({ path: "artifacts/probe-874/390-4b-note-tab.png" });
+});
