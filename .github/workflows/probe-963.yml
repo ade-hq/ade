@@ -33,9 +33,10 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-      - name: Set up the hosted toolchain and build the embedded web assets
+      - name: Set up the hosted toolchain
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Build the embedded web assets
         run: |
-          bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
           bun install --frozen-lockfile
           bun run build
       - name: Keep Rust test files in memory
