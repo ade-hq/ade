@@ -2162,7 +2162,7 @@ test(
   { tag: "@nightly-webkit" },
   async ({ page }) => {
     const { setup, start } = await createWaitingAccount(page, 1440);
-    const card = page.locator(".saved-role-start");
+    const card = page.locator(".single-agent-card .saved-role-start");
     const action = card.locator(":scope > button");
     await card.evaluate((card) => {
       const duplicates: string[][] = [];
@@ -2213,7 +2213,9 @@ for (const device of ["mouse", "touch"] as const) {
     async ({ page }) => {
       // Chromium also delivers a real click at the end of the CDP touch gesture.
       const { setup, start } = await createWaitingAccount(page, 1440);
-      const action = page.locator(".saved-role-start > button");
+      const action = page.locator(
+        ".single-agent-card .saved-role-start > button",
+      );
       await expect(action).toHaveText("Войти");
       await action.scrollIntoViewIfNeeded();
       const point = await action.evaluate((button) => {
@@ -4769,3 +4771,22 @@ test("@chromium a team's PM and an added role take OpenCode 2 without an account
   ).toBeVisible();
   expect(await sent(page, "agent.start")).toHaveLength(0);
 });
+
+test(
+  "ADE-913 releasing Space from Sign in cannot start the agent after the account becomes ready",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const { setup, start } = await createWaitingAccount(page, 1440);
+    await setup.getByRole("button", { name: "Закрыть", exact: true }).click();
+    const signIn = page
+      .locator(".single-agent-card .saved-role-start")
+      .getByRole("button", { name: "Войти", exact: true });
+    await signIn.focus();
+    await page.keyboard.down("Space");
+    await addFixtureAccount(page);
+    await expect(start).toBeEnabled();
+    await page.keyboard.up("Space");
+    await expect(start).toBeFocused();
+    expect(await sent(page, "agent.start")).toEqual([]);
+  },
+);
