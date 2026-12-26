@@ -40,6 +40,11 @@ import { createPress } from "../shell/press";
 import { strings } from "../strings";
 import { usePlanRead } from "../accounts/AccountPlanStatus";
 import {
+  isOfOneModel,
+  leadingWindow,
+  modelsUsedUp,
+} from "../usage/leading-window";
+import {
   accountName,
   changedAccount,
   clientAtLimit,
@@ -115,12 +120,15 @@ function limitLine(account: Common_Account, now: number): string | undefined {
   const windows = (account.limits?.windows ?? []).filter(
     (window) => !window.resets_at || Date.parse(window.resets_at) > now,
   );
-  if (windows.some((window) => window.reached))
+  const leading = leadingWindow(windows);
+  if (leading?.reached && !isOfOneModel(leading))
     return text.limitLine(strings.terminal.role.limitReached);
-  const used = windows.flatMap((window) => window.used_percent ?? []);
-  return used.length
-    ? text.limitLine(strings.percentOf(Math.max(...used)))
-    : undefined;
+  const percent = leading?.reached ? null : (leading?.used_percent ?? null);
+  const said = [
+    percent === null ? null : strings.percentOf(percent),
+    ...modelsUsedUp(windows).map(strings.usage.limits.modelUsedUp),
+  ].filter((part) => part !== null);
+  return said.length > 0 ? text.limitLine(strings.usage.list(said)) : undefined;
 }
 
 export function HandoverPanel(props: {

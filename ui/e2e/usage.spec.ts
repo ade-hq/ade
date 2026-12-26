@@ -2782,7 +2782,7 @@ test.describe("The used-up week of one model", () => {
             source: "claude_statusline",
             read_at: parityShotTime,
             completeness: "complete",
-            headline: fable.name,
+            headline: "seven_day",
             windows: [
               week("seven_day", 30),
               fable,
@@ -2792,6 +2792,10 @@ test.describe("The used-up week of one model", () => {
         },
       ]);
       const row = page.locator(`[data-account="${parityClaudeId}"]`);
+      // Other models can go on, so the line is not the used-up week.
+      await expect(row).toContainText("30");
+      await expect(row).toContainText("Fable исчерпан");
+      await expect(row).not.toContainText("100");
       await opener(row).click();
       const detail = page.locator(".usage-account-detail");
       const shown = (name: string) => detail.locator(`[data-window="${name}"]`);

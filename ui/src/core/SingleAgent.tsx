@@ -81,7 +81,8 @@ import { ArrowRight, ChevronRight, PlayIcon, UsersIcon } from "../shell/icons";
 import { createPress } from "../shell/press";
 import { followInApp, settingsHref } from "../shell/section-list";
 import { strings } from "../strings";
-import { isAppsWeek, windowGroup } from "../usage/texts";
+import { isAppsWeek } from "../usage/leading-window";
+import { windowGroup } from "../usage/texts";
 import {
   useWaiting,
   type Waiting as WaitingList,

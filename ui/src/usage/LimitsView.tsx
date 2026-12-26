@@ -41,6 +41,7 @@ import {
   paceText,
   readingText,
   roomText,
+  modelsUsedUpText,
   rowWindow,
   shareText,
   windowGroup,
@@ -604,6 +605,7 @@ function AccountLine(props: RowProps & { cut: Cut }) {
         primary?.model ? windowName(primary) : null,
         current?.note ?? null,
         current?.end ?? null,
+        primary && modelsUsedUpText(props.account.reading, [primary]),
       ].filter((part) => part !== null),
     );
     // The number is of these models alone.
@@ -823,6 +825,11 @@ function AccountCells(
               window={current()}
               muted={reading().state === "stale"}
             />
+            <Show
+              when={kind === "week" && modelsUsedUpText(reading(), [current()])}
+            >
+              {(said) => <span class="usage-window-text">{said()}</span>}
+            </Show>
           </div>
         )}
       </Show>

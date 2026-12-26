@@ -19,7 +19,11 @@ import { strings } from "../strings";
 import { usageHref } from "../usage/address";
 import { StaleChip } from "../usage/parts";
 import { readsOnOpen } from "../usage/refresh";
-import { readingText, type LimitWindow } from "../usage/texts";
+import {
+  modelsUsedUpText,
+  readingText,
+  type LimitWindow,
+} from "../usage/texts";
 import {
   UsageSourceContext,
   type LimitsAccount,
@@ -92,6 +96,9 @@ function AccountRow(props: { account: LimitsAccount; watch: LimitsWatch }) {
             {(window) => <WindowRing window={window} among={readings()} />}
           </For>
         </div>
+        <Show when={modelsUsedUpText(props.account.reading, readings())}>
+          {(said) => <span class="ov-limit-text muted">{said()}</span>}
+        </Show>
       </Show>
     </li>
   );

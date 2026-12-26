@@ -7,6 +7,7 @@
 import { runsByHand } from "../data/projects-source";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import { strings } from "../strings";
+import { leadingWindow } from "../usage/leading-window";
 import {
   classWindow,
   rowWindow,
@@ -39,13 +40,8 @@ function windowPressure(window: LimitWindow): number {
 
 /** The window an account would stop at first; null when nothing current is known. */
 export function worstWindow(account: LimitsAccount): LimitWindow | null {
-  return accountWindows(account.reading).reduce<LimitWindow | null>(
-    (worst, window) =>
-      windowPressure(window) > (worst ? windowPressure(worst) : -1)
-        ? window
-        : worst,
-    null,
-  );
+  const worst = leadingWindow(accountWindows(account.reading));
+  return worst && windowPressure(worst) >= 0 ? worst : null;
 }
 
 /**

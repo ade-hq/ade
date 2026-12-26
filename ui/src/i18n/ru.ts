@@ -5795,6 +5795,8 @@ export const ru: typeof en = {
         `лимит сброшен не позже ${moment(time)}, новых данных нет`,
       reached: "исчерпан",
       quotaReached: "Квота исчерпана",
+      /** Behind the line of an account that other models can still use. */
+      modelUsedUp: (model: string) => `${model} исчерпан`,
       resetUnknown: "время сброса неизвестно",
       noPercent: "процент не сообщается",
       noWindow: "такого лимита нет",

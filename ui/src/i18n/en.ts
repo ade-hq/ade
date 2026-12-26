@@ -5742,6 +5742,8 @@ export const en = {
       ended: (time: string) => `limit reset by ${moment(time)}, no new data`,
       reached: "used up",
       quotaReached: "Quota used up",
+      /** Behind the line of an account that other models can still use. */
+      modelUsedUp: (model: string) => `${model} used up`,
       resetUnknown: "reset time unknown",
       noPercent: "percentage not reported",
       noWindow: "no such limit",

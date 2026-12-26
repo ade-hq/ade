@@ -165,21 +165,20 @@ fn percent_of(window: &UsageLimitWindow) -> Option<f64> {
     window.used_percent.as_ref().and_then(Number::as_f64)
 }
 
-/// The `name` of the current window that ranks highest (usage.md 2.3).
+/// The `name` of the current window that ranks highest (usage.md 2.3). One that counts for all
+/// models comes before the week of one model, and the week of the connected apps does not rank.
 pub(super) fn headline(windows: &[UsageLimitWindow]) -> Option<String> {
-    let mut best: Option<(&UsageLimitWindow, (bool, f64))> = None;
-    for window in windows
-        .iter()
-        .filter(|window| window.state == UsageWindowState::Current)
-    {
+    let mut best: Option<(&UsageLimitWindow, (bool, bool, f64))> = None;
+    for window in windows.iter().filter(|window| {
+        window.state == UsageWindowState::Current && !gate::is_apps_week(&window.name)
+    }) {
         let percent = percent_of(window);
         if !window.reached && percent.is_none() {
             continue;
         }
-        let rank = (window.reached, percent.unwrap_or(0.0));
-        let better =
-            best.is_none_or(|(_, held)| rank.0 & !held.0 || (rank.0 == held.0 && rank.1 > held.1));
-        if better {
+        let of_all = !gate::names_one_model(&window.name, window.model.as_deref());
+        let rank = (of_all, window.reached, percent.unwrap_or(0.0));
+        if best.is_none_or(|(_, held)| rank > held) {
             best = Some((window, rank));
         }
     }

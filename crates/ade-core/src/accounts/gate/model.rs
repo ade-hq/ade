@@ -20,12 +20,21 @@ use crate::{
 pub(crate) const APPS_WEEK: &str = "seven_day_oauth_apps";
 
 pub(crate) fn of_apps(window: &AccountLimitWindow) -> bool {
-    window.name == APPS_WEEK
+    is_apps_week(&window.name)
+}
+
+pub(crate) fn is_apps_week(window: &str) -> bool {
+    window == APPS_WEEK
 }
 
 /// Whether the window limits one model alone. The vendor can leave out which one it is.
 pub(crate) fn of_one_model(window: &AccountLimitWindow) -> bool {
-    window.model.is_some() || window.name.starts_with("seven_day_scoped.")
+    names_one_model(&window.name, window.model.as_deref())
+}
+
+/// The same by the name of a window and the model that the vendor gives with it.
+pub(crate) fn names_one_model(window: &str, model: Option<&str>) -> bool {
+    model.is_some() || window.starts_with("seven_day_scoped.")
 }
 
 /// Whether the window counts for every start on the account.

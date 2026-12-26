@@ -9,6 +9,7 @@ import type {
 } from "../ipc/wire.generated";
 import { modelName } from "../clients/model-name";
 import { strings } from "../strings";
+import { isAppsWeek, leadingWindow, modelsUsedUp } from "./leading-window";
 import type {
   LimitsAccount,
   ModelRow,
@@ -119,10 +120,6 @@ function windowPeriod(window: LimitWindow): string {
 const isMain = (name: string): boolean =>
   /^(five_hour|seven_day|(codex\.)?(primary|secondary))$/.test(name);
 
-/** The week of the apps that a person connected to the account. No agent runs under it. */
-export const isAppsWeek = (name: string): boolean =>
-  name === "seven_day_oauth_apps";
-
 /** The window by its length, and by its models or its limit where another one
  * is as long. The client's own name of it is an id and is never shown. */
 export function windowName(
@@ -148,30 +145,15 @@ export function windowName(
   return `${period} (${limits.separateLimit(separate.length > 1 ? place(separate) : null)})`;
 }
 
-/** The order of the core's headline: spent, then by percent, as listed. */
-function ahead(window: LimitWindow, than: LimitWindow): boolean {
-  const current = (item: LimitWindow) => (item.state === "current" ? 1 : 0);
-  const reached = (item: LimitWindow) => (item.reached ? 1 : 0);
-  const percent = (item: LimitWindow) => item.used_percent ?? -1;
-  return (
-    (current(window) - current(than) ||
-      reached(window) - reached(than) ||
-      percent(window) - percent(than)) > 0
-  );
-}
-
-/** The window a column of one class shows: its most used one. */
+/** The window a column of one class shows: the one of that class that leads. */
 export function classWindow(
   reading: Reading,
   kind: LimitWindow["class"],
 ): LimitWindow | null {
   if (!("windows" in reading)) return null;
-  return reading.windows
-    .filter((window) => window.class === kind)
-    .reduce<LimitWindow | null>(
-      (best, window) => (best && !ahead(window, best) ? best : window),
-      null,
-    );
+  return leadingWindow(
+    reading.windows.filter((window) => window.class === kind),
+  );
 }
 
 /** The one window of a phone's row: the core's headline, or the first one. */
@@ -179,9 +161,21 @@ export function rowWindow(reading: Reading): LimitWindow | null {
   if (!("windows" in reading)) return null;
   return (
     reading.windows.find((window) => window.name === reading.headline) ??
-    reading.windows[0] ??
+    reading.windows.find(({ name }) => !isAppsWeek(name)) ??
     null
   );
+}
+
+/** «Fable исчерпан» for each model whose own week is used up, beside the windows that are shown. */
+export function modelsUsedUpText(
+  reading: Reading,
+  shown: readonly LimitWindow[],
+): string | null {
+  if (!("windows" in reading)) return null;
+  const models = modelsUsedUp(reading.windows, shown);
+  return models.length > 0
+    ? strings.usage.list(models.map(limits.modelUsedUp))
+    : null;
 }
 
 /** Why a reading has no windows, with what adehq cannot tell about it. */

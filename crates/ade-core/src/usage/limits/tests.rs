@@ -127,6 +127,32 @@ fn views(windows: &[AccountLimitWindow]) -> Vec<UsageLimitWindow> {
 }
 
 #[test]
+fn the_headline_is_the_week_of_one_model_only_where_no_other_window_ranks() {
+    let far = Some(AS_OF + 3 * HOUR);
+    let headline_of = |windows: &[AccountLimitWindow]| headline(&views(windows));
+    let common = raw("seven_day", Some(30.0), far, None, false);
+    let apps = raw("seven_day_oauth_apps", Some(100.0), far, None, true);
+    let mut fable = raw("seven_day_scoped.1", Some(100.0), far, None, true);
+    // The vendor can leave out which model it is.
+    assert_eq!(
+        headline_of(&[fable.clone(), common.clone()]).as_deref(),
+        Some("seven_day")
+    );
+    fable.model = Some("Fable".into());
+    assert_eq!(
+        headline_of(&[apps.clone(), fable.clone(), common]).as_deref(),
+        Some("seven_day")
+    );
+    let unread = raw("seven_day", None, far, None, false);
+    assert_eq!(
+        headline_of(&[apps.clone(), unread, fable]).as_deref(),
+        Some("seven_day_scoped.1")
+    );
+    // No agent runs under the week of the connected apps.
+    assert_eq!(headline_of(&[apps]), None);
+}
+
+#[test]
 fn the_headline_prefers_a_reached_window_then_the_higher_percent_then_the_first() {
     let far = Some(AS_OF + 3 * HOUR);
     let headline_of = |windows: Vec<AccountLimitWindow>| headline(&views(&windows));
