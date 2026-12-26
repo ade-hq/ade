@@ -1923,6 +1923,7 @@ impl Manager {
         } else {
             match &account {
                 None => Some("account_removed"),
+                Some(account) if account.account.has_no_plan() => Some("billing_route"),
                 Some(account) if crate::accounts::moves::metered_refusal(account).is_some() => {
                     Some("metered")
                 }

@@ -17,7 +17,7 @@ use crate::{
     },
     store::Change,
     wire::{
-        accounts::{AccountBinding, ResolvedBy, parse_limit_timestamp},
+        accounts::{AccountBinding, Payer, ResolvedBy, parse_limit_timestamp},
         agents::{AdapterSessionMode, RelaunchArgs},
         common::Principal,
         projects::ProjectOrigin,
@@ -524,6 +524,9 @@ impl Press {
             let store = db.lock().expect("store poisoned");
             store.account(id).map_err(store_failure)?
         };
+        if (row.as_ref()).is_some_and(|row| row.account.payer() == Payer::Key) {
+            return Err(unusable(id, "billing_unverified"));
+        }
         if row
             .as_ref()
             .is_none_or(|row| accounts::moves::metered_refusal(row).is_some())

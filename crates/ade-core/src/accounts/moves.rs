@@ -619,6 +619,9 @@ impl Service {
         ) {
             return Err((false, "sign_in"));
         }
+        if row.account.has_no_plan() {
+            return Err((false, "billing_route"));
+        }
         if !non_metered(row) {
             return Err((false, "metered"));
         }
