@@ -70,6 +70,7 @@ jobs:
           echo "recovery spawns: $(grep -a -c 'PROBE spawn' shown.log)"
           echo "starts on a key: $(grep -a 'PROBE spawn' shown.log | grep -a -c 'method=\(api_key\|api_key_helper\|third_party\|oauth_token\) ')"
           echo "starts with no told method: $(grep -a 'PROBE spawn' shown.log | grep -a -c 'method=\(untold\|silent\) ')"
+          echo "recoveries given up as conflict: $(grep -a -c 'attempt ends: .*gives up conflict' shown.log)"
           grep -a "^test .*FAILED\|^test result" shown.log
           grep -a -A3 "panicked at" shown.log
           exit "$code"

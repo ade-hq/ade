@@ -224,6 +224,7 @@ impl Core {
                         std::io::Write::write_all(&mut file, b".").unwrap();
                     }
                     let method = method.as_deref().unwrap_or("claude.ai");
+                    crate::supervisor::duty::order(format!("client asked: auth status in {home:?} says {method}"));
                     if method == "silent" {
                         return;
                     }
@@ -245,6 +246,7 @@ impl Core {
                     .unwrap()[1]
                     .clone();
                 let input_bytes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                crate::supervisor::duty::order(format!("PROCESS of the working client started in {:?}", ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"))));
                 send.send(Launch {
                     pid: ctx.pid(),
                     env: ctx.environment().clone(),

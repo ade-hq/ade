@@ -346,6 +346,7 @@ pub(crate) fn others_changed_at(store: &Store, project: &str, own: &str) -> Opti
 
 /// Makes the waiting episodes that `concerns` picks due now: something happened that can give
 /// them room, and no time of it is kept to compare with (recovery.md, account eligibility).
+#[track_caller]
 pub(crate) fn look_again_waiting(
     store: &mut Store,
     concerns: impl Fn(&Store, &Episode) -> bool,
@@ -353,6 +354,7 @@ pub(crate) fn look_again_waiting(
     let at = now();
     for mut episode in store.open_episodes()? {
         if episode.state == EpisodeState::Waiting && concerns(store, &episode) {
+            order(format!("woken: role {} by {}", episode.role_id, std::panic::Location::caller()));
             episode.due_at = Some(at);
             write(store, &episode, Vec::new())?;
         }
@@ -2669,4 +2671,10 @@ pub(crate) fn check_relaunch(
         }
         None => Ok(()),
     }
+}
+
+/// Probe only: one line of the order of a scene, with the one clock.
+pub(crate) fn order(line: String) {
+    let thread = std::thread::current();
+    eprintln!("ORDER {} [{}] {line}", now(), thread.name().unwrap_or("?"));
 }

@@ -1030,12 +1030,14 @@ const METHODS: [Option<&str>; 6] = [
 /// check that hears it. `None`: a stored sign-in whose method nobody told.
 async fn signs_in(core: &Core, account: &Account, method: Option<&str>) {
     if let Some(method) = method {
+        crate::supervisor::duty::order(format!("scene: CLIENT NOW SAYS {method} in {:?}", account.home));
         fs::write(account.home.join("auth-method"), method).unwrap();
         let mut owner = core.owner().await;
         let asked = json!({"account_id": account.id});
         ok(&owner.req("account.check_sign_in", asked).await);
     } else {
         // The client names no method from here on either.
+        crate::supervisor::duty::order(format!("scene: CLIENT NOW SAYS untold in {:?}", account.home));
         fs::write(account.home.join("auth-method"), "untold").unwrap();
         let untold = "UPDATE accounts SET sign_in = json_remove(sign_in, '$.method')
                       WHERE id = ?1";
@@ -1132,6 +1134,7 @@ fn stored_reset(core: &Core, account: &Account) -> Option<String> {
 }
 
 fn never_asked_by(core: &Core, account: &Account, way: Unasked) {
+    crate::supervisor::duty::order(format!("scene: {way:?}: nobody asks {} for limits from here", account.id));
     let reset = stored_reset(core, account);
     match way {
         Unasked::Rule => of_an_organisation(account, true),
@@ -1161,7 +1164,9 @@ fn never_asked_by(core: &Core, account: &Account, way: Unasked) {
 /// What Claude Code alone knows from here on, with no check of adehq's: the person signs in outside
 /// it. `silent`: it gives no answer.
 fn client_says(account: &Account, method: &str) {
+    crate::supervisor::duty::order(format!("scene: client switch to {method} begins in {:?}", account.home));
     fs::write(account.home.join("auth-method"), method).unwrap();
+    crate::supervisor::duty::order(format!("scene: CLIENT NOW SAYS {method} in {:?}", account.home));
 }
 
 /// How often the client of this account was asked who is signed in, since a case named a method.
@@ -1461,7 +1466,9 @@ async fn tries_are_over(core: &Core) {
         (counted_rows(core, running) == 0).then_some(())
     })
     .await;
+    crate::supervisor::duty::order(format!("scene: no try runs; waiting {:?}", waiting_now(core)));
     two_looks(core).await;
+    crate::supervisor::duty::order(format!("scene: tries are over; waiting {:?}", waiting_now(core)));
 }
 
 /// The starts that a recovery has admitted on the accounts of this core: the account, when, whether

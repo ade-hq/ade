@@ -701,7 +701,9 @@ async fn moved_to_a_failing_client(
 /// Puts the client back that was moved aside.
 fn works_again(core: &Core) {
     let (program, aside) = client(core);
+    crate::supervisor::duty::order("scene: the client is put back".into());
     core.machine.move_program(&aside, &program);
+    crate::supervisor::duty::order("scene: the client works again".into());
 }
 
 /// Waits for each of the three tries to fail, one after the other.
@@ -732,6 +734,10 @@ async fn tries_spent_on_the_second_account() -> (Core, Pair, Worker, i64, Starts
     let tried = starts.lock().unwrap().clone();
     let second = Some(pair.second.home.clone());
     assert_eq!(tried, vec![second; 4]);
+    crate::supervisor::duty::order(format!(
+        "scene: three tries are written off; first {} {:?}, second {} {:?}",
+        pair.first.id, pair.first.home, pair.second.id, pair.second.home
+    ));
     (core, pair, worker, reset, starts)
 }
 
@@ -848,6 +854,7 @@ async fn past_reset(core: &Core, reset: i64, readings: impl FnOnce()) -> i64 {
 /// The recovery looks now. Call it under the store's lock.
 fn looks_again(core: &Core) {
     let due = "UPDATE recovery_episodes SET due_at = ?1 WHERE state = 'waiting'";
+    crate::supervisor::duty::order("scene: the case wakes the recovery".into());
     core.db().execute(due, [now()]).unwrap();
 }
 
@@ -1276,12 +1283,14 @@ fn ends_at_its_start(core: &Core, silent: Option<usize>) -> Starts {
             if args == ["--version"] {
                 ctx.write_out(b"2.1.341 (Claude Code)\n").unwrap();
             } else if args == ["auth", "status"] {
+                crate::supervisor::duty::order(format!("failing client asked: auth status in {home:?}"));
                 let status = json!({"authMethod": "claude.ai", "configDirectory": home});
                 ctx.write_out(status.to_string().as_bytes()).unwrap();
             } else if claude_answers::asked(&args) {
                 claude_answers::answer(&ctx);
             } else {
                 let start = {
+                    crate::supervisor::duty::order(format!("PROCESS of the failing client started in {home:?}"));
                     let mut seen = seen.lock().unwrap();
                     seen.push(home);
                     seen.len()
