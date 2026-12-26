@@ -23,6 +23,7 @@ fn role_lookup_prefers_key_then_saved_title_and_names_ambiguous_matches() {
         );
     }
     let failure = lookup_role(&roles, "Worker").expect_err("ambiguous displayed name");
+    assert_eq!(failure.exit, 1);
     assert_eq!(failure.error.code, "ambiguous_role");
     assert!(failure.error.message.contains("Исполнитель (old-worker)"));
     assert!(failure.error.message.contains("Воркер (other-worker)"));

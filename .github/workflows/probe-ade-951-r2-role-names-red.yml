@@ -1,0 +1,66 @@
+name: ADE-951 role name review red
+on:
+  push:
+    branches: ['DXVSI/probe-ade-951-r2-role-names-red']
+permissions:
+  contents: read
+jobs:
+  red:
+    name: Role name review regressions
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 27
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.23.0'
+          package-manager-cache: false
+      - run: node scripts/check-public.mjs
+      - id: packages
+        run: bash scripts/ci/hosted-setup.sh package-key build keyring user-bus sandbox
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/ade-packages
+          key: ${{ steps.packages.outputs.list }}-${{ steps.packages.outputs.week }}
+          restore-keys: ${{ steps.packages.outputs.list }}-
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: bun install --frozen-lockfile && bun run build
+      - run: bash scripts/ci/tests-in-memory.sh
+      - name: Run each new assertion against the unchanged product
+        run: |
+          evidence=0
+          for name in \
+            version_39_assigns_live_role_titles_before_removed_roles \
+            reap_does_not_count_removed_roles_as_ambiguous_live_titles \
+            reap_prefers_a_live_display_title_to_a_removed_saved_title \
+            role_lookup_prefers_key_then_saved_title_and_names_ambiguous_matches
+          do
+            output="$RUNNER_TEMP/$name.log"
+            if cargo test --locked -p ade-core --lib -- "$name" > "$output" 2>&1; then
+              cat "$output"
+              echo "Case passed before the repair: $name"
+              evidence=1
+            else
+              cat "$output"
+              if ! grep -q 'test result: FAILED\. 0 passed; 1 failed' "$output"; then
+                echo "The case did not reach its failed assertion: $name"
+                evidence=1
+              fi
+            fi
+          done
+          if [[ "$evidence" != 0 ]]; then exit 1; fi

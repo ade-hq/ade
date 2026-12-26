@@ -827,6 +827,13 @@ mod tests {
     /// Runs `ade` with `words`, without a session, on a core that starts as `ready` says. Gives the
     /// command's end, how long it took and the requests in the order of their arrival.
     async fn outside(words: &[&str], ready: Ready) -> (Result<(), Failure>, Duration, Vec<Value>) {
+        outside_answering(words, move |request| ready(request["op"].as_str().unwrap())).await
+    }
+
+    async fn outside_answering(
+        words: &[&str],
+        ready: impl Fn(&Value) -> Option<(u64, Value)> + Send + Sync + 'static,
+    ) -> (Result<(), Failure>, Duration, Vec<Value>) {
         let root = tempfile::tempdir().unwrap();
         let (platform, mut listener, _guard) = endpoint_gone_for(root.path(), 0..0);
         let auth = Auth {
@@ -844,12 +851,13 @@ mod tests {
         .to_string();
         let asked = Arc::new(Mutex::new(Vec::new()));
         let requests = asked.clone();
+        let ready = Arc::new(ready);
         let started = Instant::now();
         let server = tokio::spawn(async move {
             // A new connection says hello while the one before it is still open.
             loop {
                 let mut wire = Local::new(listener.accept().await.unwrap().stream);
-                let (welcome, requests) = (welcome.clone(), requests.clone());
+                let (welcome, requests, ready) = (welcome.clone(), requests.clone(), ready.clone());
                 tokio::spawn(async move {
                     // The last try is given up at the deadline, at any point of it.
                     if receive(&mut wire, HELLO_BYTES).await.is_none()
@@ -859,7 +867,7 @@ mod tests {
                     }
                     while let Some(request) = receive(&mut wire, HELLO_BYTES).await {
                         let mut reply = json!({"t":"res","id":request["id"],"ev":0});
-                        match ready(request["op"].as_str().unwrap()) {
+                        match ready(&request) {
                             Some((from, result)) if started.elapsed().as_secs() >= from => {
                                 reply["ok"] = json!(true);
                                 reply["result"] = result;
@@ -957,6 +965,53 @@ mod tests {
                 json!({"kind":"role","role_id":ID})
             );
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reap_does_not_count_removed_roles_as_ambiguous_live_titles() {
+        reap_by_live_title(
+            "Worker",
+            json!({"id":"live","key":"current-worker","title":"Worker"}),
+            json!({"id":"removed","key":"old-worker","title":"Worker","removed_at":"2026-12-10T00:00:00Z"}),
+        )
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reap_prefers_a_live_display_title_to_a_removed_saved_title() {
+        reap_by_live_title(
+            "Development",
+            json!({"id":"live","key":"current-development","title":"Разработка","legacy_title":"Development"}),
+            json!({"id":"removed","key":"old-development","title":"Development","removed_at":"2026-12-10T00:00:00Z"}),
+        )
+        .await;
+    }
+
+    async fn reap_by_live_title(name: &str, live: Value, removed: Value) {
+        // A batch can require historical lookup for a different name.
+        let archived = json!({
+            "id":"history","key":"archived","title":"Another role","removed_at":"2026-12-10T00:00:00Z"
+        });
+        let words = ["role", "reap", "--project", "alpha", name, "archived"];
+        let (ended, _, asked) =
+            outside_answering(&words, move |request| match request["op"].as_str()? {
+                "project.list" => Some((0, json!({"projects":[{"id":"project","key":"alpha"}]}))),
+                "role.list" if request["args"]["include_removed"] == true => {
+                    Some((0, json!({"roles":[live, removed, archived]})))
+                }
+                "role.list" => Some((0, json!({"roles":[live]}))),
+                "role.reap" => Some((0, json!({"reaped":[],"kept":[]}))),
+                _ => None,
+            })
+            .await;
+        if let Err(failure) = ended {
+            panic!("reap by {name:?} failed: {}", failure.error.message);
+        }
+        let reap = asked.iter().find(|request| request["op"] == "role.reap");
+        assert_eq!(
+            reap.unwrap()["args"]["role_ids"],
+            json!(["live", "history"])
+        );
     }
 
     const THIRTY_SECONDS: Range<Duration> = Duration::from_secs(30)..Duration::from_millis(30_100);
