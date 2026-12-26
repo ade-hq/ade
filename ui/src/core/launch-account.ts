@@ -586,4 +586,6 @@ export type AttemptedLaunch =
       args: Args<"agent.relaunch">;
       /** Pressed in «Заменить агента», with or without a pack. */
       replaces?: boolean;
+      /** Pressed in the project's «Агенты» row. */
+      roster?: true;
     };

@@ -111,25 +111,39 @@ async function open(
   agents: Common_Terminal[],
   setup: Pick<
     ControlSetup,
-    "accounts" | "launches" | "planPreviews" | "recovery"
-  > = {},
+    | "accounts"
+    | "launches"
+    | "planPreviews"
+    | "recovery"
+    | "accountMove"
+    | "handoverFiles"
+  > & { localRole?: string } = {},
+  tab = "agents",
 ) {
   await page.addInitScript(() =>
     localStorage.setItem("ade.ui.language.v1", "ru"),
   );
-  const listed = [pm, ...agents].map((tab) => ({
-    ...roles[1]!,
-    id: tab.agent!.role_id,
-    key: tab === pm ? "pm" : `worker-${tab.position}`,
-    title: tab.title,
-    terminal_id: tab.id,
-    state: tab.agent!.state,
-    control: {
-      ...roles[1]!.control!,
-      set: tab === pm ? ("pm" as const) : ("worker" as const),
-      launch: null,
-    },
-  }));
+  const { localRole, ...coreSetup } = setup;
+  const listed = [pm, ...agents].map((terminal) => {
+    const agent = terminal.agent!;
+    return {
+      ...roles[1]!,
+      id: agent.role_id,
+      key: terminal === pm ? "pm" : `worker-${terminal.position}`,
+      title: terminal.title,
+      terminal_id: terminal.id,
+      client: agent.client,
+      state: agent.state,
+      ...(agent.role_id === localRole
+        ? { local: { address: "http://localhost:11434/v1", model: "work" } }
+        : {}),
+      control: {
+        ...roles[1]!.control!,
+        set: terminal === pm ? ("pm" as const) : ("worker" as const),
+        launch: null,
+      },
+    };
+  });
   await addControlCore(page, {
     available: true,
     approvals: [],
@@ -137,9 +151,11 @@ async function open(
     consents: [],
     roles: listed,
     terminals: [pm, ...agents],
-    ...setup,
+    ...coreSetup,
   });
-  await page.goto(rosterUrl);
+  await page.goto(
+    tab === "agents" ? rosterUrl : `/?project=${teamId}&tab=${tab}`,
+  );
 }
 
 const opener = (page: Page, tab: Common_Terminal) =>
@@ -150,6 +166,8 @@ const start = (page: Page, tab: Common_Terminal) =>
   row(page, tab).getByRole("button", { name: startText.start(tab.title) });
 const state = (page: Page, tab: Common_Terminal) =>
   row(page, tab).locator(".agent-state");
+const projectTab = (page: Page, name: string) =>
+  page.locator(".project-tabs").getByRole("tab", { name, exact: true });
 const starts = async (page: Page) =>
   (await controlRequests(page))
     .filter(({ op }) => op === "agent.relaunch")
@@ -222,6 +240,80 @@ test(
     await expect(refusal).toBeVisible();
     await expect(refusal).toContainText("нет зарегистрированного аккаунта");
     await expect(row(page, other).getByRole("alert")).toHaveCount(0);
+  },
+);
+
+test(
+  "a refusal appears in the roster only after a press in that row",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    const tab = stopped(1, "Разработчик");
+    const refusal = "нет зарегистрированного аккаунта";
+    await open(page, [tab], {
+      launches: ["no_account", "no_account", "no_account"],
+    });
+    const tabStart = page.locator(".stopped-role").getByRole("button", {
+      name: "Запустить",
+      exact: true,
+    });
+    const tabRefusal = () =>
+      page.getByRole("alert").filter({ hasText: refusal });
+    await opener(page, tab).click();
+    await tabStart.click();
+    await expect(tabRefusal()).toHaveCount(1);
+    await projectTab(page, "Агенты").click();
+    await expect(
+      row(page, tab).getByRole("alert"),
+      "a tab refusal is never repeated under the row",
+    ).toHaveCount(0);
+
+    await page
+      .getByRole("button", { name: "Добавить роль", exact: true })
+      .click();
+    await start(page, tab).click();
+    await expect(row(page, tab).getByRole("alert")).toContainText(refusal);
+    await expect(tabRefusal()).toHaveCount(1);
+
+    await opener(page, tab).click();
+    await tabStart.click();
+    await expect.poll(() => starts(page)).toHaveLength(3);
+    await expect(tabRefusal()).toHaveCount(1);
+    await projectTab(page, "Агенты").click();
+    await expect(row(page, tab).getByRole("alert")).toHaveCount(0);
+  },
+);
+
+test(
+  "using the roster leaves a typed replacement draft on its tab",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    const tab = stopped(1, "Разработчик", true);
+    await open(page, [tab], { handoverFiles: [] });
+    await opener(page, tab).click();
+    const header = page.locator(".role-tab-header");
+    await header.getByRole("button", { name: "Ещё действия" }).click();
+    await header
+      .getByRole("button", {
+        name: "Заменить агента, модель или аккаунт…",
+        exact: true,
+      })
+      .click();
+    const form = header.getByRole("form", { name: ru.handover.title });
+    await form
+      .getByRole("radio", { name: "Новая сессия с передачей контекста" })
+      .check();
+    const note = form.getByRole("textbox", { name: ru.handover.ownerNote });
+    const draft = "Сначала проверить выгрузку за декабрь.";
+    await note.fill(draft);
+
+    await projectTab(page, "Агенты").press("Enter");
+    await expect(start(page, tab)).toBeVisible();
+    await page.getByRole("heading", { name: "Агенты", exact: true }).click();
+    await projectTab(page, "Терминалы").press("Enter");
+    await expect(
+      note,
+      "the replacement draft survives a press in Agents",
+    ).toHaveValue(draft);
   },
 );
 
@@ -413,6 +505,131 @@ test(
   },
 );
 
+test(
+  "keyboard Start returns focus to its row opener if focus is still at Start",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const tab = stopped(1, "Разработчик");
+    const other = stopped(2, "Автор документации");
+    await open(page, [tab, other], { launches: ["started"] });
+    await opener(page, tab).focus();
+    await page.keyboard.press("Tab");
+    await expect(start(page, tab)).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(start(page, tab)).toHaveCount(0);
+    await expect(
+      opener(page, tab),
+      "keyboard Start leaves focus on its row opener",
+    ).toBeFocused();
+
+    await start(page, other).focus();
+    await opener(page, tab).focus();
+    await publishTerminal(page, {
+      ...other,
+      state: "running",
+      agent: { ...other.agent, state: "waiting_input" },
+    });
+    await expect(start(page, other)).toHaveCount(0);
+    await expect(opener(page, tab)).toBeFocused();
+  },
+);
+
+test(
+  "open stopped rows read only one project plan, including with a local model and an unfinished move",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    await page.clock.install();
+    const moving = {
+      ...stopped(1, "Разработчик", true),
+      restore_limit: { resets_at: ahead(10) },
+    };
+    const worker = stopped(2, "Проверяющий");
+    const localTab = stopped(3, "Разработчик локальной модели");
+    const local = {
+      ...localTab,
+      accounts: [],
+      agent: {
+        ...localTab.agent,
+        client: "open_code2" as const,
+        session: { ...localTab.agent.session, client: "open_code2" as const },
+        model: "ade-local/work",
+      },
+    };
+    await open(page, [moving, worker, local], {
+      localRole: local.agent.role_id,
+      launches: [],
+      planPreviews: {
+        [moving.agent.role_id]: planned,
+        [worker.agent.role_id]: planned,
+      },
+      accountMove: {
+        move_id: id(12),
+        terminal_id: moving.id,
+        role_id: moving.agent.role_id,
+        client: "claude_code",
+        from_account_id: mainAccount,
+        to_account_id: nightAccount,
+        trigger: "manual",
+        evidence: null,
+        vendor_session_id: moving.agent.session.id!,
+        state: "waiting_turn_end",
+        outcome: null,
+        lost: [],
+        failure: null,
+        created_at: ago(1),
+        updated_at: ago(1),
+      },
+    });
+    await opener(page, moving).click();
+    await page
+      .locator(".role-tab-limit")
+      .getByRole("button", {
+        name: "Перенести сессию на другой аккаунт…",
+        exact: true,
+      })
+      .click();
+    const move = page.getByRole("form", {
+      name: "Перенести на другой аккаунт",
+    });
+    await move.getByRole("button", { name: "Перенести", exact: true }).click();
+    await expect
+      .poll(async () =>
+        (await controlRequests(page)).some(({ op }) => op === "account.move"),
+      )
+      .toBe(true);
+    await expect(move).toBeHidden();
+
+    const observed = [
+      "account.list",
+      "account.project.get",
+      "account.move.get",
+      "account.plan.get",
+    ];
+    const reads = async (after: number) =>
+      (await controlRequests(page))
+        .slice(after)
+        .map(({ op }) => op)
+        .filter((op) => observed.includes(op));
+    await projectTab(page, "Обзор").click();
+    const closedAt = (await controlRequests(page)).length;
+    await page.clock.runFor(1250);
+    expect(
+      await reads(closedAt),
+      "the closed roster sends no account reads",
+    ).toEqual([]);
+
+    const openedAt = (await controlRequests(page)).length;
+    await projectTab(page, "Агенты").click();
+    await expect(start(page, local)).toBeVisible();
+    await expect(start(page, moving)).toBeVisible();
+    await page.clock.runFor(1250);
+    expect(
+      await reads(openedAt),
+      "the open roster reads one plan and no lists, shares or moves",
+    ).toEqual(["account.plan.get"]);
+  },
+);
+
 async function expectWholeRowWords(shown: Locator) {
   await expect(shown).toBeVisible();
   const faults = await shown.evaluate((element) => {
@@ -481,10 +698,26 @@ for (const [width, height] of [
       const refused = stopped(2, "Проверяющий");
       const failed = stopped(3, "Автор документации");
       const signedOut = stopped(4, "Дежурный разработчик");
-      const automatic = stopped(5, "Разработчик личного кабинета");
+      const automatic = stopped(5, "Разработчик интеграций");
       await open(page, [long, refused, failed, signedOut, automatic], {
         accounts: signedOutAccounts(nightAccount),
-        launches: ["started", "no_account"],
+        launches: ["started"],
+        planPreviews: {
+          [long.agent.role_id]: planned,
+          [refused.agent.role_id]: {
+            ...planned,
+            next: null,
+            choice: {
+              account_id: mainAccount,
+              client: "claude_code",
+              applies: true,
+              reason: "ceiling_reached",
+              retry_at: null,
+            },
+          },
+          [failed.agent.role_id]: planned,
+          [signedOut.agent.role_id]: planned,
+        },
         recovery: {
           [failed.agent.role_id]: recovery("try_failed"),
           [signedOut.agent.role_id]: {
@@ -495,7 +728,9 @@ for (const [width, height] of [
         },
       });
       const frame = async (name: string, of: Locator) => {
-        await of.scrollIntoViewIfNeeded();
+        await of.evaluate((element) =>
+          element.scrollIntoView({ block: "center" }),
+        );
         await shot(page, {
           path: info.outputPath(`ade-887-ru-${width}-${name}.png`),
           animations: "disabled",
@@ -515,6 +750,25 @@ for (const [width, height] of [
       await expectWholeRowWords(
         start(page, long).locator(".role-action-label"),
       );
+      const sharesLine = await row(page, long).evaluate((item) => {
+        const opener = item.querySelector(".agent-row")!;
+        const start = item.querySelector(".roster-start button")!;
+        // Read the applied layout before comparing the rendered controls.
+        const grid = getComputedStyle(item).gridTemplateColumns;
+        const startColumn = getComputedStyle(start).gridColumnStart;
+        const arrow = opener.getBoundingClientRect();
+        const button = start.getBoundingClientRect();
+        return (
+          grid.split(" ").length > 1 &&
+          startColumn === "2" &&
+          button.left >= arrow.right - 0.5 &&
+          button.top < arrow.bottom
+        );
+      });
+      expect(
+        sharesLine,
+        "only the wide layout places Start alongside the opener",
+      ).toBe(width === 1440);
       await frame("stopped", row(page, long));
       await start(page, long).click();
       await expect(opener(page, long)).toHaveAttribute(
@@ -535,7 +789,9 @@ for (const [width, height] of [
 
       await start(page, refused).click();
       const refusal = row(page, refused).getByRole("alert");
-      await expect(refusal).toContainText("нет зарегистрированного аккаунта");
-      await frame("refusal", refusal);
+      await expect(refusal).toContainText(
+        ru.core.launchAccount.reasons.ceiling,
+      );
+      await frame("refusal", row(page, refused));
     },
   );
