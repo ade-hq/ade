@@ -448,6 +448,15 @@ impl Admission {
                 return Err(refusal);
             }
         }
+        if let Ok(Some(record)) = store.account(&self.account_id) {
+            let home = record.canonical.as_path();
+            let method = std::fs::read_to_string(home.join("auth-method")).unwrap_or_default();
+            let questions = std::fs::read(home.join("asked")).map_or(0, |asked| asked.len());
+            eprintln!(
+                "PROBE spawn account={} method={method} questions={questions}",
+                self.account_id
+            );
+        }
         Ok(())
     }
 
