@@ -19,7 +19,6 @@ import type {
 } from "../ipc/wire.generated";
 import {
   chargedAccounts,
-  someFull,
   type PassedOver,
 } from "../accounts/extra-charges";
 import { refusedCeiling } from "../accounts/unmeasured";
@@ -421,14 +420,9 @@ export function problemText(
   const refusal = role && listRefusal(problem);
   const charged = role ? chargedProblem(problem, role.client, accounts) : [];
   if (role && charged.length > 0)
-    return [
-      ...(someFull(passedOver(problem))
-        ? [text.problem.listFull(role.title)]
-        : []),
-      strings.accounts.extraCharges.charged(
-        charged.map((account) => account.label),
-      ),
-    ].join(" ");
+    return strings.accounts.extraCharges.charged(
+      charged.map((account) => account.label),
+    );
   if (refusal)
     return refusal.cause === "limits"
       ? text.problem.listFull(role.title)

@@ -490,10 +490,8 @@ test("a plan that leaves its account to the person says so, not that none has ro
   expect(launchLine(one, "new", undefined, name)).toBe(
     `${leftToPerson(["A"])}.`,
   );
-  // Another account waits for its limit, and its time is said too.
-  expect(unnamedReason(answer(["a"], until))).toBe(
-    `${text.byPlanNoneUntil(until)} ${leftToPerson(["A"])}.`,
-  );
+  // Another account waits for its limit: the person can act on this one now, so only it is named.
+  expect(unnamedReason(answer(["a"], until))).toBe(`${leftToPerson(["A"])}.`);
   // An answer with an account has nothing to explain.
   const named = preview("a");
   expect(withCharged(named, { list: () => [listed("a")] })).toBe(named);

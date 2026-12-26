@@ -237,11 +237,7 @@ function noAccountLine(
   if (isSlowed(preview)) return text.byPlanSlowed(until);
   if (isOverloaded(preview)) return text.byPlanOverloadedLine(until);
   if (isPaused(preview)) return noAccount(preview);
-  if (preview.charged) {
-    const left = `${noAccount(preview)}.`;
-    // Another account only waits for its limit, so its time is said too.
-    return until ? `${text.byPlanNoneUntil(until)} ${left}` : left;
-  }
+  if (preview.charged) return `${noAccount(preview)}.`;
   if (!chosen) return until ? text.byPlanNoneUntil(until) : noAccount(preview);
   // The plan's item locks the model, so only an account can be chosen beside it.
   return chosenClientLine(

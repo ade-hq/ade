@@ -461,9 +461,6 @@ export function SavedRoleStart(props: {
         <Match when={charged()}>
           {(found) => (
             <>
-              <Show when={full()}>
-                {(line) => <p class="muted">{line()}</p>}
-              </Show>
               <p class="muted" id={chargedId}>
                 {found().line}
               </p>
