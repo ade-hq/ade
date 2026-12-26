@@ -347,6 +347,7 @@ function coreBridge(setup: Setup) {
               const bytes = encoder.encode(
                 "Sign-in output from the program\r\n",
               );
+              console.info("ADE847 probe sent snapshot", bytes.length);
               send({
                 t: "evt",
                 stream: 1,
@@ -834,10 +835,41 @@ for (const elapsed of [1_000, 45_001]) {
   test(
     `the page returns after ${elapsed} ms of a post-exit check`,
     { tag: "@webkit" },
-    async ({ page }) => {
+    async ({ page }, info) => {
+      page.on("console", (message) => {
+        if (message.text().startsWith("ADE847 probe "))
+          console.log(
+            `elapsed=${elapsed} repeat=${info.repeatEachIndex} ${message.text()}`,
+          );
+      });
       await page.clock.install({ time: new Date("2026-12-25T03:00:00.000Z") });
       const { row, tab } = await openSignIn(page, "claude_code", {
         state: "signed_out",
+      }).catch(async (error: unknown) => {
+        const state = await page
+          .evaluate(() => {
+            const screen = document.querySelector(".xterm-screen");
+            const bounds = screen?.getBoundingClientRect();
+            return {
+              visibility: document.visibilityState,
+              viewportHeight: innerHeight,
+              screen: bounds && { top: bounds.top, bottom: bounds.bottom },
+              attachment: screen
+                ?.closest("[data-attachment]")
+                ?.getAttribute("data-attachment"),
+              painted: document
+                .querySelector(".xterm-rows")
+                ?.textContent?.includes("Sign-in output from the program"),
+              announced: document
+                .querySelector(".xterm-accessibility-tree")
+                ?.textContent?.includes("Sign-in output from the program"),
+            };
+          })
+          .catch(() => null);
+        console.log(
+          `elapsed=${elapsed} repeat=${info.repeatEachIndex} ADE847 probe failed ${JSON.stringify(state)}`,
+        );
+        throw error;
       });
       await endSignIn(page, { kind: "unix_code", code: 0 });
       const checking = tab.getByText(checkingResult, { exact: true });
