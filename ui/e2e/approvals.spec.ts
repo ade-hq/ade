@@ -968,7 +968,7 @@ for (const width of widths) {
       "data-set",
       "worker",
     );
-    await expect(identity).toContainText("Исполнитель");
+    await expect(identity).toContainText("Worker");
     await expect(identity).toContainText("Не убирать");
     await expect(line).toContainText("Запуск не подтверждён");
     // The lead never started: its row still names its set and starter.
