@@ -84,6 +84,11 @@ export function Dropdown<T extends string>(props: {
   cutRow?: boolean;
   /** The room below which this popup may choose the upper side. */
   minRoomBelow?: number;
+  /** Optional label rendering that keeps the option's full text for typing. */
+  renderLabel?: (
+    option: DropdownOption<T>,
+    place: "field" | "row",
+  ) => JSX.Element;
 }) {
   const ownId = createUniqueId();
   const buttonId = () => props.id ?? ownId;
@@ -524,7 +529,11 @@ export function Dropdown<T extends string>(props: {
           lang={selected()?.lang}
           style={{ "font-family": labelFont(selected()) }}
         >
-          {selected()?.label ?? ""}
+          <Show when={selected()}>
+            {(option) =>
+              props.renderLabel?.(option(), "field") ?? option().label
+            }
+          </Show>
         </span>
         <ChevronDown />
       </button>
@@ -603,7 +612,7 @@ export function Dropdown<T extends string>(props: {
                           title={option.description}
                           style={{ "font-family": labelFont(option) }}
                         >
-                          {option.label}
+                          {props.renderLabel?.(option, "row") ?? option.label}
                         </span>
                         <Show when={option.hint}>
                           {(hint) => (

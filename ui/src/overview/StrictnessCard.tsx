@@ -20,11 +20,7 @@ import {
   useAway,
   useCore,
 } from "../core/parts";
-import {
-  BranchPicker,
-  offersProjectBranches,
-  type BranchChoice,
-} from "../core/BranchPicker";
+import { BranchPicker, offersProjectBranches } from "../core/BranchPicker";
 import type {
   Common_AdapterRole,
   Common_StrictnessPlace,
@@ -133,11 +129,11 @@ export function StrictnessCard(props: {
   const [expanded, setExpanded] = createSignal(false);
   /** A branch that was named and has no step yet. */
   const [added, setAdded] = createSignal<string>();
-  const [picked, setPicked] = createSignal<BranchChoice>();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
   const answer = createAnswerView(error, busy);
   let field: HTMLInputElement | undefined;
+  const focusField = () => document.getElementById(fieldId)?.focus();
 
   const shown = () => props.strictness.shown();
   const facts = (): StepFacts => ({
@@ -201,14 +197,14 @@ export function StrictnessCard(props: {
       );
       if (branch !== undefined && added() === branch) setAdded(undefined);
       // The row of the branch has left, and the focus with it.
-      if (branch !== undefined && !step) onSettled(() => field?.focus());
+      if (branch !== undefined && !step) onSettled(focusField);
     } catch (cause) {
       if (branch !== undefined && added() !== branch && isBranchGone(cause)) {
         // The reading takes the line of the branch away. The refusal stands
         // only where the line stays.
         await props.strictness.read();
         onSettled(() => {
-          if (document.activeElement === document.body) field?.focus();
+          if (document.activeElement === document.body) focusField();
         });
       }
       setError({ cause });
@@ -226,7 +222,7 @@ export function StrictnessCard(props: {
     else if (added() === branch) {
       setError(null);
       setAdded(undefined);
-      onSettled(() => field?.focus());
+      onSettled(focusField);
     } else void save(branchControl(branch), null, branch);
   };
   const addBranch = (name: string) => {
@@ -489,12 +485,8 @@ export function StrictnessCard(props: {
                   describedBy={hintId}
                   client={client()}
                   projectId={props.projectId}
-                  value={picked()}
                   disabled={busy() || away()}
-                  onPick={(branch) => {
-                    setPicked(branch);
-                    addBranch(branch.name);
-                  }}
+                  onPick={(branch) => addBranch(branch.name)}
                 />
               </span>
             </div>

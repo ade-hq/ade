@@ -66,6 +66,8 @@ export function MergePolicySettings(props: {
     undefined,
   );
   const [busy, setBusy] = createSignal(false);
+  const [targetPreparing, setTargetPreparing] = createSignal(false);
+  const locked = () => busy() || targetPreparing();
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
   const answer = createAnswerView(error, busy);
 
@@ -96,7 +98,13 @@ export function MergePolicySettings(props: {
 
   const save = async (control: string, change: Partial<MergePolicy>) => {
     const current = policy();
-    if (!current || !source.setPolicy) return;
+    if (
+      !current ||
+      !source.setPolicy ||
+      busy() ||
+      (control !== "target" && targetPreparing())
+    )
+      return;
     answer.pressed(control);
     setBusy(true);
     setError(null);
@@ -126,7 +134,7 @@ export function MergePolicySettings(props: {
       <section
         class="settings-section merge-policy"
         aria-labelledby={titleId}
-        aria-busy={busy() ? "true" : undefined}
+        aria-busy={locked() ? "true" : undefined}
       >
         <h4 id={titleId}>{text.title}</h4>
         <p class="muted settings-intro">
@@ -146,7 +154,7 @@ export function MergePolicySettings(props: {
                   label={text.review}
                   labelledBy={reviewId}
                   value={current().independence}
-                  disabled={busy()}
+                  disabled={locked()}
                   options={independences.map((value) => ({
                     value,
                     label: text.independence[value],
@@ -167,7 +175,7 @@ export function MergePolicySettings(props: {
                   label={text.rounds}
                   labelledBy={roundsId}
                   value={String(current().maxRounds)}
-                  disabled={busy()}
+                  disabled={locked()}
                   options={[
                     ...new Set([...roundChoices, String(current().maxRounds)]),
                   ].map((value) => ({
@@ -189,7 +197,7 @@ export function MergePolicySettings(props: {
                   label={text.checks}
                   labelledBy={ciId}
                   value={current().ci.mode}
-                  disabled={busy()}
+                  disabled={locked()}
                   options={ciModes.map((value) => ({
                     value,
                     label: text.ci[value],
@@ -237,7 +245,11 @@ export function MergePolicySettings(props: {
                         aria-describedby={checksHintId}
                         value={checks().join(", ")}
                       />
-                      <button type="submit" class="ov-button" disabled={busy()}>
+                      <button
+                        type="submit"
+                        class="ov-button"
+                        disabled={locked()}
+                      >
                         {text.save}
                       </button>
                     </span>
@@ -274,7 +286,11 @@ export function MergePolicySettings(props: {
                         required
                         value={current().target}
                       />
-                      <button type="submit" class="ov-button" disabled={busy()}>
+                      <button
+                        type="submit"
+                        class="ov-button"
+                        disabled={locked()}
+                      >
                         {text.save}
                       </button>
                     </span>
@@ -300,6 +316,7 @@ export function MergePolicySettings(props: {
                     onPick={({ name, remote }) =>
                       save("target", { target: name, targetRemote: remote })
                     }
+                    onBusy={setTargetPreparing}
                   />
                 </div>
               </Show>

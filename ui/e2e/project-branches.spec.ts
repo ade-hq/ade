@@ -196,6 +196,23 @@ test(
         if (width === 800) {
           const field = await picker.boundingBox();
           expect(popup?.x).toBeCloseTo(field!.x, 0);
+          await expect
+            .poll(() =>
+              list.evaluate((element) => {
+                const { top, bottom } = element.getBoundingClientRect();
+                return [...element.querySelectorAll('[role="option"]')].some(
+                  (row) => {
+                    const box = row.getBoundingClientRect();
+                    return (
+                      box.top >= top &&
+                      box.top < bottom &&
+                      box.bottom > bottom + 2
+                    );
+                  },
+                );
+              }),
+            )
+            .toBe(true);
         }
       }
       await frame(`branches-open-${String(width)}x${String(height)}`);
@@ -414,11 +431,15 @@ test(
     await page.setViewportSize({ width: 1400, height: 900 });
     await expect.poll(popupIsAbove).toBe(true);
     await expectThreeWholeOptions(list);
-    const field = await picker.boundingBox();
-    const popupRight = await list.evaluate(
-      (element) => element.parentElement?.getBoundingClientRect().right,
-    );
-    expect(popupRight).toBeCloseTo((field?.x ?? 0) + (field?.width ?? 0), 0);
+    await expect
+      .poll(async () => {
+        const field = await picker.boundingBox();
+        const popupRight = await list.evaluate(
+          (element) => element.parentElement?.getBoundingClientRect().right,
+        );
+        return (popupRight ?? 0) - ((field?.x ?? 0) + (field?.width ?? 0));
+      })
+      .toBeCloseTo(0, 0);
     expect(await scrollTop()).toBe(before);
     await picker.press("Escape");
 
@@ -436,6 +457,559 @@ test(
       (checksField?.y ?? 0) + (checksField?.height ?? 0),
     );
     expect(await scrollTop()).toBe(checksBefore);
+  },
+);
+
+const targetList = (page: Page) =>
+  page.getByRole("listbox", { name: "Целевая ветка" });
+const branchSearch = (page: Page) =>
+  page.getByRole("searchbox", { name: "Поиск ветки" });
+
+async function holdBranchRead(page: Page, key: string) {
+  await page.evaluate((key) => {
+    const hold = Reflect.get(window, "ADE_BRANCH_HOLD") as (
+      key: string,
+    ) => void;
+    hold(key);
+  }, key);
+}
+
+async function waitForBranchRead(page: Page, key: string) {
+  await page.waitForFunction((key) => {
+    const held = Reflect.get(window, "ADE_BRANCH_READ_HELD") as (
+      key: string,
+    ) => boolean;
+    return held(key);
+  }, key);
+}
+
+async function answerBranchRead(page: Page, key: string) {
+  await page.evaluate(async (key) => {
+    const answer = Reflect.get(window, "ADE_BRANCH_ANSWER_HELD") as (
+      key: string,
+    ) => void;
+    answer(key);
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => resolve()),
+    );
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => resolve()),
+    );
+  }, key);
+}
+
+test(
+  "reopening after a completed search starts the phone list at its catalogue",
+  {
+    tag: ["@chromium", "@nightly-webkit"],
+  },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const picker = await openTarget(page, {
+      revision: 1,
+      cut: false,
+      remotes: [],
+      branches: [
+        branch("main", "origin"),
+        branch("earlier-branch", null),
+        ...Array.from({ length: 20 }, (_, index) =>
+          branch(`release-${String(index)}`, null),
+        ),
+        ...Array.from({ length: 200 }, (_, index) =>
+          branch(`topic-${String(index)}`, null),
+        ),
+        branch("release-found-by-search", "origin"),
+      ],
+    });
+    const list = targetList(page);
+    const search = branchSearch(page);
+    await expect(
+      list.getByRole("option", { name: "earlier-branch" }),
+    ).toBeInViewport();
+    await holdBranchRead(page, "release");
+    await search.fill("release");
+    await waitForBranchRead(page, "release");
+    await answerBranchRead(page, "release");
+    await expect(
+      list.getByRole("option", { name: /release-found-by-search/ }),
+    ).toBeVisible();
+    await expect(
+      list.getByRole("option", { name: "earlier-branch" }),
+    ).toHaveCount(0);
+    await search.press("Escape");
+    await holdBranchRead(page, "open");
+    await picker.click();
+    await waitForBranchRead(page, "open");
+    await expect(search).toHaveValue("");
+    await expect(
+      list.getByRole("option", { name: "earlier-branch" }),
+    ).toBeInViewport({ ratio: 0.99 });
+    await answerBranchRead(page, "open");
+    await expect(
+      list.getByRole("option", { name: "earlier-branch" }),
+    ).toBeInViewport({ ratio: 0.99 });
+  },
+);
+
+test(
+  "a search reply for old text does not replace the current rows",
+  {
+    tag: ["@chromium", "@nightly-webkit"],
+  },
+  async ({ page }) => {
+    await openTarget(page, {
+      revision: 1,
+      cut: false,
+      remotes: [],
+      branches: [
+        branch("main", "origin"),
+        branch("release", null),
+        branch("stable", null),
+      ],
+    });
+    const list = targetList(page);
+    const search = branchSearch(page);
+    await expect(list.getByRole("option", { name: "stable" })).toBeVisible();
+    await holdBranchRead(page, "release");
+    await holdBranchRead(page, "stable");
+    await search.fill("release");
+    await waitForBranchRead(page, "release");
+    await search.fill("stable");
+    await answerBranchRead(page, "release");
+    await expect(list.getByRole("option", { name: "stable" })).toBeVisible();
+    await waitForBranchRead(page, "stable");
+    await answerBranchRead(page, "stable");
+  },
+);
+
+test(
+  "the gone target notice survives a search reply and Escape",
+  {
+    tag: ["@chromium", "@nightly-webkit"],
+  },
+  async ({ page }) => {
+    const picker = await openTarget(
+      page,
+      {
+        revision: 1,
+        cut: false,
+        remotes: [],
+        branches: [
+          branch("removed", "origin", true, true),
+          ...Array.from({ length: 199 }, (_, index) =>
+            branch(`topic-${String(index)}`, null),
+          ),
+          branch("main-from-search", null),
+        ],
+      },
+      { branch: "removed", remote: "origin" },
+    );
+    const notice = picker
+      .locator("../..")
+      .locator("p", { hasText: "На origin этой ветки больше нет" });
+    await expect(notice).toBeVisible();
+    const search = branchSearch(page);
+    await search.fill("main");
+    await expect(
+      targetList(page).getByRole("option", { name: "main-from-search" }),
+    ).toBeVisible();
+    await search.press("Escape");
+    await expect(notice).toBeVisible();
+  },
+);
+
+test(
+  "the branch list shows local rows before a remote update arrives",
+  {
+    tag: ["@chromium", "@nightly-webkit"],
+  },
+  async ({ page }) => {
+    const local: Result<"project.branches"> = {
+      revision: 1,
+      cut: false,
+      branches: [branch("main", null)],
+      remotes: [
+        {
+          name: "origin",
+          asked_at: 1,
+          checking: true,
+          cut: false,
+          answered: null,
+        },
+      ],
+    };
+    await openTarget(page, local, { branch: "main", remote: null });
+    const list = targetList(page);
+    await expect(
+      list.getByRole("option", { name: "main", exact: true }),
+    ).toBeVisible();
+    await expect
+      .poll(async () =>
+        (await controlRequests(page))
+          .filter(({ op }) => op === "project.branches")
+          .map(({ args }) => args.refresh),
+      )
+      .toEqual(["open"]);
+    const remote = list.getByRole("option", { name: /remote-only.*origin/ });
+    await expect(remote).toHaveCount(0);
+    await page.evaluate(
+      ({ reading, projectId }) => {
+        const update = Reflect.get(window, "ADE_BRANCH_UPDATE") as (
+          r: typeof reading,
+          id: string,
+        ) => void;
+        update(reading, projectId);
+      },
+      {
+        projectId: teamId,
+        reading: {
+          ...local,
+          revision: 2,
+          branches: [...local.branches, branch("remote-only", "origin", false)],
+          remotes: [
+            {
+              name: "origin",
+              asked_at: 1,
+              checking: false,
+              cut: false,
+              answered: true,
+            },
+          ],
+        },
+      },
+    );
+    await expect(remote).toBeVisible();
+    await expect(remote).toContainText("Загрузится при выборе");
+    expect(
+      (await controlRequests(page))
+        .filter(({ op }) => op === "project.branches")
+        .map(({ args }) => args.refresh),
+    ).toEqual(["open", "none"]);
+  },
+);
+
+test(
+  "refresh keeps the focused search and remote warnings in the open list",
+  {
+    annotation: [
+      {
+        type: "why-engines",
+        description:
+          "WebKit and Chromium give pressed buttons different mouse focus.",
+      },
+    ],
+  },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 800, height: 600 });
+    const picker = await openTarget(page, {
+      revision: 1,
+      cut: false,
+      branches: [
+        branch("main", "origin"),
+        ...Array.from({ length: 15 }, (_, index) =>
+          branch(`topic-${String(index)}`, null),
+        ),
+      ],
+      remotes: [
+        {
+          name: "silent",
+          asked_at: 1,
+          checking: false,
+          cut: false,
+          answered: false,
+        },
+        {
+          name: "origin",
+          asked_at: 1,
+          checking: false,
+          cut: true,
+          answered: true,
+        },
+        {
+          name: "backup",
+          asked_at: 1,
+          checking: false,
+          cut: false,
+          answered: false,
+        },
+      ],
+    });
+    const list = targetList(page);
+    const search = branchSearch(page);
+    const silent = page.getByText(
+      "silent не ответил, показаны ветки с этого компьютера",
+      { exact: true },
+    );
+    const partial = page.getByText("origin: получены не все ветки", {
+      exact: true,
+    });
+    await expect(silent).toBeInViewport();
+    await expect(partial).toBeInViewport();
+    const overflow = list.getByText(
+      "backup не ответил, показаны ветки с этого компьютера",
+      { exact: true },
+    );
+    await expect(overflow).toBeVisible();
+    expect((await overflow.boundingBox())!.y).toBeLessThan(
+      (await list.getByRole("option").first().boundingBox())!.y,
+    );
+    await search.focus();
+    await page.getByRole("button", { name: "Обновить", exact: true }).click();
+    await expect(picker).toHaveAttribute("aria-expanded", "true");
+    await expect(search).toBeFocused();
+    await expect
+      .poll(
+        async () =>
+          (await controlRequests(page)).filter(
+            ({ op, args }) =>
+              op === "project.branches" && args.refresh === "force",
+          ).length,
+      )
+      .toBe(1);
+    await list.hover();
+    await page.mouse.wheel(0, 1_000);
+    await expect(silent).toBeInViewport();
+    await expect(partial).toBeInViewport();
+    await search.fill("branch-that-does-not-exist");
+    await search.press("Enter");
+    await expect(
+      page.getByText("Ветка не найдена", { exact: true }),
+    ).toBeInViewport();
+    await expect(silent).toBeInViewport();
+    await expect(partial).toBeInViewport();
+    expect(
+      (await controlRequests(page)).filter(
+        ({ op }) => op === "project.branch.prepare",
+      ),
+    ).toHaveLength(0);
+  },
+);
+
+test(
+  "long branch names retain distinct endings in phone rows and in the field",
+  {
+    tag: ["@chromium", "@nightly-webkit"],
+  },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const stem = `long/${"common-branch-name-".repeat(18)}`;
+    const local = [`${stem}first-tail`, `${stem}second-tail`];
+    const picker = await openTarget(page, {
+      revision: 1,
+      cut: false,
+      remotes: [],
+      branches: [
+        branch("main", "origin"),
+        ...local.map((name) => branch(name, null)),
+      ],
+    });
+    const list = targetList(page);
+    for (const name of local) {
+      const row = list.getByRole("option", { name, exact: true });
+      await expect(row).toHaveAttribute("title", name);
+      const label = row.locator(".branch-label > [aria-hidden=true]");
+      const ending = name.slice(stem.length);
+      await expect(label).toHaveText(new RegExp(`…\\s*.+${ending}$`, "s"));
+      expect((await label.textContent())?.split("\n")).toHaveLength(2);
+    }
+    for (const name of local) {
+      await list.getByRole("option", { name, exact: true }).click();
+      const label = picker.locator(".branch-label");
+      await expect(label).toHaveAttribute("title", name);
+      await expect(label.locator("[aria-hidden=true]")).toHaveText(
+        new RegExp(`…[^\\n]+${name.slice(stem.length)}$`),
+      );
+      await picker.click();
+    }
+    const writes = (await controlRequests(page)).filter(
+      ({ op }) => op === "task.policy.set",
+    );
+    expect(writes.map(({ args }) => args.policy)).toMatchObject(
+      local.map((name) => ({ target: { branch: name, remote: null } })),
+    );
+  },
+);
+
+test(
+  "a pushed hand-in offers remote targets only",
+  {
+    tag: ["@chromium", "@nightly-webkit"],
+  },
+  async ({ page }) => {
+    const { waiting, approvals } = nothingWaits();
+    await addControlCore(page, {
+      available: true,
+      waiting,
+      approvals,
+      sessions: [],
+      consents: [],
+      branchPicker: {
+        reading: {
+          revision: 1,
+          cut: false,
+          remotes: [],
+          branches: [
+            branch("main", "origin"),
+            branch("only-here", null),
+            branch("also-remote", "origin"),
+          ],
+        },
+        policy: { ...policy, handin: { ...policy.handin, pushed: true } },
+      },
+    });
+    await page.goto(`/?project=${teamId}&tab=settings`);
+    await page.getByRole("combobox", { name: "Целевая ветка" }).click();
+    const list = targetList(page);
+    await expect(
+      list.getByRole("option", { name: /also-remote.*origin/ }),
+    ).toBeVisible();
+    await expect(list.getByRole("option", { name: "only-here" })).toHaveCount(
+      0,
+    );
+  },
+);
+
+test(
+  "strictness and new worktree keep the picker in bounds and send the chosen branch",
+  {
+    annotation: [
+      {
+        type: "why-widths",
+        description:
+          "The PM checks the phone sheet at 390 and compact desktop at 800. A second desktop width checks the right edge when the field and the popup no longer line up.",
+      },
+      {
+        type: "why-engines",
+        description:
+          "Chromium and WebKit lay out the shared popup differently when it takes its width from the form.",
+      },
+    ],
+  },
+  async ({ page }, info) => {
+    const { waiting, approvals } = nothingWaits();
+    await addControlCore(page, {
+      available: true,
+      waiting,
+      approvals,
+      sessions: [],
+      consents: [],
+      branchPicker: {
+        reading: {
+          revision: 1,
+          cut: false,
+          remotes: [],
+          branches: [
+            branch("main", null),
+            branch("release", "origin"),
+            branch("release", "gitlab"),
+            ...Array.from({ length: 14 }, (_, index) =>
+              branch(`topic-${String(index)}`, "origin"),
+            ),
+          ],
+        },
+        policy,
+      },
+    });
+    const inside = async (list: Locator, width: number, height: number) => {
+      await expect
+        .poll(async () => {
+          const box = await list.locator("..").boundingBox();
+          return (
+            !!box &&
+            box.x >= 0 &&
+            box.y >= 0 &&
+            box.x + box.width <= width + 1 &&
+            box.y + box.height <= height + 1
+          );
+        })
+        .toBe(true);
+    };
+    const frame = (name: string, width: number, height: number) =>
+      shot(page, {
+        path: info.outputPath(`${name}-${String(width)}x${String(height)}.png`),
+        animations: "disabled",
+      });
+    for (const [width, height] of [
+      [390, 844],
+      [800, 600],
+      [1024, 768],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await page.goto(`/?project=${teamId}&tab=worktree`);
+      await page
+        .getByRole("button", { name: "Новый worktree", exact: true })
+        .click();
+      const form = page.getByRole("form", { name: "Новый worktree" });
+      const picker = form.getByRole("combobox", { name: "От ветки" });
+      const list = form.getByRole("listbox", { name: "От ветки" });
+      await picker.click();
+      const release = list.getByRole("option", { name: /release.*gitlab/ });
+      await expect(release).toBeVisible();
+      await inside(list, width, height);
+      if (width !== 1024) await frame("worktree-branches-open", width, height);
+      if (width === 1024) {
+        await release.click();
+        await expect(picker).toContainText("release · gitlab");
+        await form
+          .getByRole("textbox", { name: "Папка задачи" })
+          .fill("branch-picker");
+        await form
+          .getByRole("button", { name: "Создать", exact: true })
+          .click();
+        await expect
+          .poll(
+            async () =>
+              (await controlRequests(page)).find(
+                ({ op }) => op === "worktree.create",
+              )?.args,
+          )
+          .toMatchObject({
+            project_id: teamId,
+            base: { ref: "refs/remotes/gitlab/release" },
+          });
+      }
+      await page.goto(`/?project=${teamId}`);
+      const strictness = page.getByRole("region", { name: "Строгость" });
+      await strictness
+        .getByRole("button", { name: "Строгость" })
+        .click({ position: { x: 24, y: 24 } });
+      const add = strictness.getByRole("combobox", {
+        name: "Ветка со своей строгостью",
+      });
+      const branches = strictness.getByRole("listbox", {
+        name: "Ветка со своей строгостью",
+      });
+      const pick = branches.getByRole("option", { name: /release.*gitlab/ });
+      await add.click();
+      await expect(pick).toBeVisible();
+      await inside(branches, width, height);
+      if (width !== 1024)
+        await frame("strictness-branches-open", width, height);
+      if (width === 1024) {
+        await pick.click();
+        const step = strictness.getByRole("combobox", {
+          name: "release",
+          exact: true,
+        });
+        await step.click();
+        await page.getByRole("option", { name: /^Быстро/ }).click();
+        await expect
+          .poll(
+            async () =>
+              (await controlRequests(page)).find(
+                ({ op }) => op === "strictness.set",
+              )?.args,
+          )
+          .toEqual({ project_id: teamId, branch: "release", step: "fast" });
+        await step.click();
+        await page.getByRole("option", { name: /^Как у проекта/ }).click();
+        await expect(add).toBeFocused();
+        await expect(step).toHaveCount(0);
+        await add.click();
+        await pick.click();
+        await expect(step).toBeVisible();
+      }
+    }
   },
 );
 

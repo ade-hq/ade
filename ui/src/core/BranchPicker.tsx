@@ -1,9 +1,17 @@
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import {
+  For,
+  Show,
+  createEffect,
+  createMemo,
+  createSignal,
+  onCleanup,
+} from "solid-js";
 import type { CoreClient } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
 import { Dropdown, type DropdownOption } from "../shell/Dropdown";
 import { strings } from "../strings";
 import { finishBranchPick } from "./branch-choice";
+import { BranchLabel } from "./BranchLabel";
 import "./branch-picker.css";
 
 type Reading = Result<"project.branches">;
@@ -55,6 +63,10 @@ export function BranchPicker(props: {
   const text = strings.core.branches;
   const [open, setOpen] = createSignal(false);
   const [reading, setReading] = createSignal<Reading>();
+  const [searched, setSearched] = createSignal<{
+    search: string;
+    result: Reading;
+  }>();
   const [query, setQuery] = createSignal("");
   const [invalid, setInvalid] = createSignal(false);
   const [working, setWorking] = createSignal<Branch>();
@@ -62,14 +74,24 @@ export function BranchPicker(props: {
   const [readFailure, setReadFailure] = createSignal(false);
   let picker: HTMLDivElement | undefined;
   let searchField: HTMLInputElement | undefined;
+  let note: HTMLDivElement | undefined;
+  let activePick: symbol | undefined;
+  let closedSearch = "";
+  const endPick = () => {
+    if (!activePick) return;
+    activePick = undefined;
+    setWorking(undefined);
+    props.onBusy?.(false);
+  };
+  onCleanup(endPick);
   const roomForRows = () => {
     const trigger = document.getElementById(props.id);
     if (!trigger) return;
     const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
     // The search and trigger share a touch target. Reserve three and a half
-    // desktop rows, the search and popup padding, and the frame's outer gap.
+    // desktop rows, the fixed notices, popup padding, and the frame's outer gap.
     const search = parseFloat(getComputedStyle(trigger).minBlockSize);
-    return Math.ceil(search + (3.5 * 3 + 1.5) * rem + 15);
+    return Math.ceil(search + (3.5 * 3 + 4.5) * rem + 15);
   };
   const positionTrigger = () => {
     if (!window.matchMedia("(min-width: 44rem)").matches) return;
@@ -96,7 +118,7 @@ export function BranchPicker(props: {
   createEffect(open, (shown) => {
     if (!shown) return;
     const trigger = document.getElementById(props.id);
-    const row = picker?.closest(".merge-policy .settings-row");
+    const row = picker?.closest(".settings-row, .core-form");
     const alignPopup = () => {
       if (!row || !picker) return;
       const { left, right } = row.getBoundingClientRect();
@@ -123,17 +145,24 @@ export function BranchPicker(props: {
     };
   });
   createEffect(
-    () => props.projectId,
+    () => [props.client, props.projectId] as const,
     () => {
+      endPick();
       setReading(undefined);
+      setSearched(undefined);
       setFailure(undefined);
       setReadFailure(false);
     },
   );
+  const searchText = () => query().trim();
+  const visibleReading = () => {
+    const answer = searched();
+    return answer && searchText() === answer.search ? answer.result : reading();
+  };
   const selectedKey = () => (props.value ? branchKey(props.value) : "");
   const filtered = createMemo(() => {
-    const search = query().trim().toLowerCase();
-    return (reading()?.branches ?? []).filter(
+    const search = searchText().toLowerCase();
+    return (visibleReading()?.branches ?? []).filter(
       (row) =>
         (props.local !== false ||
           row.remote !== null ||
@@ -148,28 +177,35 @@ export function BranchPicker(props: {
     ({ client, id, open: shown }) => {
       if (!client || !shown) return;
       let active = true;
-      let seq = 0;
+      let fullSeq = 0;
+      let searchSeq = 0;
       let sub: number | undefined;
       let searchTimer: ReturnType<typeof setTimeout> | undefined;
       let revision = 0;
-      const receive = async (refresh: Refresh = "none") => {
-        const requested = ++seq;
-        const search = query().trim();
+      const receive = async (refresh: Refresh = "none", search = "") => {
+        const requested = search ? ++searchSeq : ++fullSeq;
+        const current = () =>
+          active &&
+          (search
+            ? requested === searchSeq && search === searchText()
+            : requested === fullSeq);
         try {
           const result = await client.request("project.branches", {
             project_id: id,
             refresh,
             search,
           });
-          if (!active || requested !== seq) return;
+          if (!current()) return;
           if (result.revision < revision) {
-            void receive();
+            void receive("none", search);
             return;
           }
-          setReading(result);
+          if (search) setSearched({ search, result });
+          else setReading(result);
+          if (search || !searchText()) setInvalid(false);
           setReadFailure(false);
         } catch {
-          if (active && requested === seq) setReadFailure(true);
+          if (current()) setReadFailure(true);
         }
       };
       const unsubscribe = (id: number) => {
@@ -210,13 +246,20 @@ export function BranchPicker(props: {
         ) {
           revision = Math.max(revision, event.data.revision);
           void receive();
+          const search = searchText();
+          if (search) void receive("none", search);
         }
       });
       load = (refresh = "none") => {
         clearTimeout(searchTimer);
-        if (refresh === "none")
-          searchTimer = setTimeout(() => void receive(), 120);
-        else void receive(refresh);
+        if (refresh === "none") {
+          ++searchSeq;
+          if (searchText())
+            searchTimer = setTimeout(
+              () => void receive("none", searchText()),
+              120,
+            );
+        } else void receive(refresh);
       };
       void subscribe();
       return () => {
@@ -280,8 +323,12 @@ export function BranchPicker(props: {
     )
       return;
     const projectId = props.projectId;
+    const request = Symbol();
+    activePick = request;
     const stillHere = () =>
-      props.client === client && props.projectId === projectId;
+      activePick === request &&
+      props.client === client &&
+      props.projectId === projectId;
     setFailure(undefined);
     setWorking(row);
     props.onBusy?.(true);
@@ -308,13 +355,36 @@ export function BranchPicker(props: {
     } catch {
       if (stillHere()) setFailure(strings.core.errors.internal);
     } finally {
-      setWorking(undefined);
-      props.onBusy?.(false);
+      if (activePick === request) endPick();
     }
   };
 
+  const warnings = createMemo(() => [
+    ...(reading()?.remotes ?? []).flatMap((remote) => {
+      if (remote.answered === false) return [text.remoteRefused(remote.name)];
+      return remote.cut ? [text.remoteCut(remote.name)] : [];
+    }),
+    ...(visibleReading()?.cut ? [text.cut] : []),
+  ]);
+
   return (
-    <div class="branch-picker" ref={(element) => (picker = element)}>
+    <div
+      class="branch-picker"
+      ref={(element) => (picker = element)}
+      onMouseDown={(event) => {
+        if (!(event.target instanceof Element)) return;
+        const target = event.target;
+        if (target.closest(".branch-picker-tools button"))
+          event.preventDefault();
+        else if (
+          (note?.contains(target) || target.closest(".dropdown-sheet-title")) &&
+          !target.closest("input")
+        ) {
+          event.preventDefault();
+          note?.focus();
+        }
+      }}
+    >
       <Dropdown
         id={props.id}
         label={props.label}
@@ -325,18 +395,38 @@ export function BranchPicker(props: {
         busy={!!working()}
         cutRow
         minRoomBelow={roomForRows()}
+        renderLabel={(option, place) => (
+          <BranchLabel name={option.label} place={place} />
+        )}
         onOpen={() => {
           positionTrigger();
-          setQuery("");
-          setInvalid(false);
+          setSearched(undefined);
           setOpen(true);
         }}
-        onClose={() => setOpen(false)}
-        onChange={(key) =>
-          void choose(filtered().find((row) => branchKey(row) === key))
-        }
+        onClose={() => {
+          closedSearch = searchText();
+          setOpen(false);
+          setQuery("");
+          setInvalid(false);
+        }}
+        onChange={(key) => {
+          // Dropdown closes before it reports the choice, including rows that
+          // were found by a search beyond the first page of the catalogue.
+          const lookup = (rows?: Branch[]) =>
+            rows?.find((row) => branchKey(row) === key);
+          const answer = searched();
+          const searchedRows =
+            answer?.search === closedSearch
+              ? answer.result.branches
+              : undefined;
+          void choose(lookup(searchedRows) ?? lookup(reading()?.branches));
+        }}
         note={() => (
-          <div class="branch-picker-note">
+          <div
+            class="branch-picker-note"
+            ref={(element) => (note = element)}
+            tabindex="-1"
+          >
             <div class="branch-picker-tools">
               <input
                 ref={(element) => (searchField = element)}
@@ -355,7 +445,8 @@ export function BranchPicker(props: {
                 onKeyDown={(event) => {
                   if (event.key !== "Enter" || event.isComposing) return;
                   event.preventDefault();
-                  const typed = query().trim();
+                  const typed = searchText();
+                  if (!typed) return;
                   const exact = filtered().filter(
                     (row) =>
                       !row.gone && (row.name === typed || label(row) === typed),
@@ -379,9 +470,17 @@ export function BranchPicker(props: {
                 {strings.modelPicker.refresh}
               </button>
             </div>
+            <For each={warnings().slice(0, 2)}>
+              {(line) => (
+                <p class="branch-picker-remote" role="status" translate="no">
+                  {line}
+                </p>
+              )}
+            </For>
             <Show
               when={
-                invalid() || (query().trim() && reading() && !filtered().length)
+                invalid() ||
+                (searchText() && visibleReading() && !filtered().length)
               }
             >
               <p role="status">{text.notFound}</p>
@@ -389,46 +488,50 @@ export function BranchPicker(props: {
             <Show when={readFailure()}>
               <p role="status">{strings.core.errors.git_failed}</p>
             </Show>
-            <Show when={reading()?.cut}>
-              <p role="status">{text.cut}</p>
-            </Show>
           </div>
         )}
         tail={() => (
-          <For each={reading()?.remotes ?? []}>
-            {(remote) => {
-              const notice = () => {
-                if (remote.answered === false)
-                  return text.remoteRefused(remote.name);
-                if (
-                  remote.answered !== true ||
-                  remote.checking ||
-                  remote.asked_at === null
-                )
-                  return undefined;
-                const time = text.listAt(
-                  remote.name,
-                  listTime(remote.asked_at),
+          <>
+            <For each={warnings().slice(2)}>
+              {(line) => (
+                <p
+                  class="branch-picker-remote"
+                  data-before-rows
+                  role="status"
+                  translate="no"
+                >
+                  {line}
+                </p>
+              )}
+            </For>
+            <For each={reading()?.remotes ?? []}>
+              {(remote) => {
+                const notice = () => {
+                  if (
+                    remote.answered !== true ||
+                    remote.checking ||
+                    remote.cut ||
+                    remote.asked_at === null
+                  )
+                    return undefined;
+                  return text.listAt(remote.name, listTime(remote.asked_at));
+                };
+                return (
+                  <Show when={notice()}>
+                    {(line) => (
+                      <p
+                        class="branch-picker-remote"
+                        role="status"
+                        translate="no"
+                      >
+                        {line()}
+                      </p>
+                    )}
+                  </Show>
                 );
-                return remote.cut
-                  ? `${time} · ${text.remoteCut(remote.name)}`
-                  : time;
-              };
-              return (
-                <Show when={notice()}>
-                  {(line) => (
-                    <p
-                      class="branch-picker-remote"
-                      role="status"
-                      translate="no"
-                    >
-                      {line()}
-                    </p>
-                  )}
-                </Show>
-              );
-            }}
-          </For>
+              }}
+            </For>
+          </>
         )}
       />
       <Show when={selectedGone()}>
