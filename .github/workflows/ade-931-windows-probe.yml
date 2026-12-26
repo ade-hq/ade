@@ -52,4 +52,5 @@ jobs:
           cargo test --locked -p ade-platform --test windows_paths_shell_secrets windows_secrets::windows_secret_rejects_invalid_labels_and_long_targets -- --exact --nocapture 2>&1 | tee "$log"
           grep -F 'RAN windows_secret_rejects_invalid_labels_and_long_targets: Windows label and target bounds' "$log"
       - name: Lint Windows platform code and tests
+        if: ${{ !cancelled() }}
         run: cargo clippy --locked -p ade-platform --all-targets -- -D warnings
