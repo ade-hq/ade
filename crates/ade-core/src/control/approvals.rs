@@ -647,6 +647,10 @@ impl Approvals {
     /// Writes the letters that are due and names the requests whose letter now stands in the
     /// mailbox. The caller holds the store lock, so no other post runs beside this one. A letter
     /// the store refused stays owed to the next post.
+    ///
+    /// Where another connection holds the store, each insert waits for it under that lock, so the
+    /// post ends at the first one it refuses for this, whether the tick or a person's press
+    /// brought it. The post at the core's stop is the last, and tries them all.
     fn post(&self, service: &Service, store: &Store, stopping: bool) -> Vec<String> {
         let open = |id| !stopping && service.hub.is_open(id);
         let mut written = Vec::new();
@@ -662,10 +666,22 @@ impl Approvals {
                 continue;
             };
             let text = letter_text(letter, &entry.card, entry.command.as_deref());
-            let Ok(stands) = write_letter(store, role_id, text) else {
-                service.trace("approval.letter_failed");
-                refused = true;
-                continue;
+            let stands = match write_letter(store, role_id, text) {
+                Ok(stands) => stands,
+                Err(error) => {
+                    // After the stop's pass nothing writes it: the approvals go with the memory.
+                    service.trace(if stopping {
+                        "approval.letter_lost"
+                    } else {
+                        "approval.letter_failed"
+                    });
+                    refused = true;
+                    // Any other failure is this letter's own, and shuts out none behind it.
+                    if error.busy() && !stopping {
+                        break;
+                    }
+                    continue;
+                }
             };
             if stands {
                 written.push(entry.card.id.clone());
