@@ -765,3 +765,33 @@ async fn a_letter_starts_no_turn_in_a_worker_that_has_handed_in() {
     worker.letter();
     worker.hears_no_more_than(0).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn opencode_wakes_for_a_dispatch_without_an_unread_warning() {
+    if !starts() {
+        return;
+    }
+    let mut lead = Lead::idle().await;
+    lead.later(QUIET);
+    let created = lead
+        .owner
+        .mutation(
+            "task.create",
+            json!({"project_id":lead.project,"title":"A task that wakes OpenCode","kind":"research"}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let assigned = lead
+        .owner
+        .mutation(
+            "task.dispatch",
+            json!({"task_id":ok(&created)["task"]["id"],
+                "to":{"kind":"role","role_id":lead.role},"purpose":"lead"}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let result = ok(&assigned);
+    assert!(result["assignment_id"].is_string());
+    assert!(result["unread_dispatch"].is_null(), "{assigned}");
+    lead.hears(1).await;
+}

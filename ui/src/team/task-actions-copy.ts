@@ -1,4 +1,8 @@
-import { language } from "../strings";
+import type {
+  Common_Error,
+  Common_TaskUnreadDispatch,
+} from "../ipc/wire.generated";
+import { language, strings } from "../strings";
 
 const en = {
   dispatch: "Dispatch an agent",
@@ -39,6 +43,18 @@ const en = {
   refused: "Refused by the core",
   retryDispatch:
     "Check the task and refresh eligible agents before trying again.",
+  dispatchUnread: (name: string) =>
+    `Task assigned, but ${name} will not read it on its own.`,
+  dispatchRestart: (restart: string) =>
+    `In the agent’s tab, press ‘${restart}’ to start the task.`,
+  dispatchInspect: "Check the agent’s tab before restarting.",
+  openAgentTab: "Open agent’s tab",
+  dispatchExisting: (restart: string) =>
+    `The agent already has a task it has not read. Press ‘${restart}’ in its tab to start that task.`,
+  dispatchOwner: "Ask the owner to restart the agent in the same session.",
+  dispatchLimit:
+    "The account has reached its limit. Wait for the limit to reset or choose another agent.",
+  dispatchReset: (time: string) => `Reset at ${time}.`,
   retryMerge: "Refresh the merge check and inspect the changes again.",
   assignment: "Assignment accepted",
   queued: "Dispatch queued",
@@ -99,6 +115,18 @@ const ru: typeof en = {
   notAdmitted: "Ядро не приняло запрос. Перед повтором обновите данные задачи.",
   refused: "Ядро отклонило запрос",
   retryDispatch: "Проверьте задачу и обновите список подходящих агентов.",
+  dispatchUnread: (name) =>
+    `Задача назначена, но агент ${name} сам её не прочитает.`,
+  dispatchRestart: (restart) =>
+    `Во вкладке агента нажмите „${restart}“, чтобы он начал задачу.`,
+  dispatchInspect: "Проверьте вкладку агента перед перезапуском.",
+  openAgentTab: "Открыть вкладку агента",
+  dispatchExisting: (restart) =>
+    `У агента уже есть непрочитанная задача. Нажмите «${restart}» в его вкладке, чтобы он начал её выполнять.`,
+  dispatchOwner: "Попросите владельца перезапустить агента в той же сессии.",
+  dispatchLimit:
+    "Аккаунт достиг лимита. Дождитесь его сброса или выберите другого агента.",
+  dispatchReset: (time) => `Сброс в ${time}.`,
   retryMerge: "Обновите проверку слияния и просмотрите изменения снова.",
   assignment: "Агенту назначена задача",
   queued: "Передача в очереди",
@@ -124,3 +152,48 @@ const ru: typeof en = {
 };
 
 export const taskActionCopy = () => (language() === "ru" ? ru : en);
+
+export function errorText(error: Common_Error): string {
+  const reason = error.details.reason;
+  const code =
+    typeof reason === "string" && reason !== error.code
+      ? `${error.code}, ${reason}`
+      : error.code;
+  return `${taskActionCopy().refused} (${code}). ${error.message}`;
+}
+
+export function dispatchError(error: Common_Error): string {
+  const words = taskActionCopy();
+  const reason = error.details.reason;
+  if (
+    error.code === "account_unusable" &&
+    (reason === "at_limit" ||
+      reason === "restore_limit" ||
+      reason === "vendor_limit_reached" ||
+      reason === "ceiling_reached" ||
+      reason === "share_reached" ||
+      reason === "overflow_maximum_exceeded")
+  ) {
+    const at = error.details.retry_at ?? error.details.resets_at;
+    const reset = typeof at === "string" ? new Date(at) : undefined;
+    return reset && Number.isFinite(reset.getTime())
+      ? `${words.dispatchLimit} ${words.dispatchReset(reset.toLocaleString())}`
+      : words.dispatchLimit;
+  }
+  if (error.code === "role_busy" && error.details.resume_only === true) {
+    if (typeof error.details.resume_role === "string")
+      return words.dispatchExisting(strings.terminal.role.restartSession);
+    if (error.details.resume_by_owner === true) return words.dispatchOwner;
+  }
+  return `${errorText(error)} ${words.retryDispatch}`;
+}
+
+export function dispatchUnread(unread: Common_TaskUnreadDispatch): string {
+  const words = taskActionCopy();
+  const next = unread.resume
+    ? words.dispatchRestart(strings.terminal.role.restartSession)
+    : unread.resume_by_owner
+      ? words.dispatchOwner
+      : words.dispatchInspect;
+  return `${words.dispatchUnread(unread.title)} ${next}`;
+}

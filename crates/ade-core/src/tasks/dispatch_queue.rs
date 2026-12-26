@@ -66,6 +66,7 @@ pub(crate) fn new_dispatch(
         principal: receipt.request.principal.clone(),
         args: args.clone(),
         approval_revision: Uuid::now_v7().to_string(),
+        idle_input: None,
     })
 }
 

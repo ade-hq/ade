@@ -7,7 +7,7 @@ use std::ffi::OsString;
 
 use serde_json::{Value, json};
 
-use super::Failure;
+use super::{Args, Command, Failure};
 
 const ALL_DONE: &str = "--all-done";
 const NOT_DONE: &str = "--not-done";
@@ -122,14 +122,19 @@ fn shells() -> &'static [Dialect] {
 /// This run's command, a line for each shell it may be run in. A cut one ends in `…`. None: a
 /// shell here would not give it back as it is, or it holds a secret of the environment.
 pub(super) fn again(raw: &[OsString]) -> Option<String> {
-    let secrets = std::env::vars_os().filter_map(|(name, value)| {
-        let name = name.into_string().ok()?.to_ascii_uppercase();
-        ["TOKEN", "SECRET", "KEY", "PASSWORD"]
-            .iter()
-            .any(|word| name.contains(word))
-            .then(|| value.into_string().ok())?
-    });
-    again_in(shells(), raw, &secrets.collect::<Vec<_>>())
+    again_in(shells(), raw, &environment_secrets())
+}
+
+fn environment_secrets() -> Vec<String> {
+    std::env::vars_os()
+        .filter_map(|(name, value)| {
+            let name = name.into_string().ok()?.to_ascii_uppercase();
+            ["TOKEN", "SECRET", "KEY", "PASSWORD"]
+                .iter()
+                .any(|word| name.contains(word))
+                .then(|| value.into_string().ok())?
+        })
+        .collect()
 }
 
 fn again_in(shells: &[Dialect], raw: &[OsString], secrets: &[String]) -> Option<String> {
@@ -163,7 +168,87 @@ fn again_in(shells: &[Dialect], raw: &[OsString], secrets: &[String]) -> Option<
 
 /// Says how to answer when `raw`, the arguments of this run, had no answer.
 pub(super) fn offer(failure: &mut Failure, raw: &[OsString]) {
+    if offer_dispatch(failure, raw) {
+        return;
+    }
     offer_in(shells(), failure, raw);
+}
+
+fn offer_dispatch(failure: &mut Failure, raw: &[OsString]) -> bool {
+    let Ok(parsed) = Args::parse(raw.to_vec(), false) else {
+        return false;
+    };
+    if !matches!(&parsed.command, Command::Tasks(task) if task.op == "task.dispatch") {
+        return false;
+    }
+    let details = &mut failure.error.details;
+    if failure.error.code == "role_busy"
+        && details.get("resume_only").and_then(Value::as_bool) == Some(true)
+    {
+        if let Some(role) = details.get("resume_role").and_then(Value::as_str) {
+            let commands = dispatch_followup(&parsed, role, true);
+            details.extend(commands);
+            failure.hint = "Restart the same session to read its outstanding assignment.";
+            return true;
+        }
+        if details.get("resume_by_owner").and_then(Value::as_bool) == Some(true) {
+            failure.hint =
+                "Ask the owner to restart the same session to read its outstanding assignment.";
+            return true;
+        }
+    }
+    let reason = details.get("reason").and_then(Value::as_str);
+    if failure.error.code != "account_unusable"
+        || !matches!(
+            reason,
+            Some(
+                "at_limit"
+                    | "restore_limit"
+                    | "vendor_limit_reached"
+                    | "ceiling_reached"
+                    | "share_reached"
+                    | "overflow_maximum_exceeded"
+            )
+        )
+    {
+        return false;
+    }
+    if again_in(shells(), raw, &environment_secrets()).is_some() {
+        let args: Vec<_> = raw.iter().filter_map(|arg| arg.to_str()).collect();
+        let commands: Vec<_> = shells().iter().filter_map(|shell|
+            Some(json!({"shell":shell.name(), "dispatch":command(*shell, &args, "")?.trim_end()}))
+        ).collect();
+        details.insert("run_again".into(), commands.into());
+    }
+    failure.hint =
+        "Wait for the account's limit to reset, then repeat the dispatch, or choose another agent.";
+    true
+}
+
+pub(super) fn dispatch_followup(
+    parsed: &Args,
+    role: &str,
+    resume: bool,
+) -> crate::wire::JsonObject {
+    let mut args = Vec::new();
+    if let Some(project) = parsed.project.as_deref() {
+        args.extend(["--project", project]);
+    }
+    if let Some(session) = parsed.session.as_deref() {
+        args.extend(["--session", session]);
+    }
+    if resume {
+        args.extend(["role", "relaunch", role, "--resume"]);
+    } else {
+        args.extend(["role", "show", role]);
+    }
+    let commands: Vec<_> = shells()
+        .iter()
+        .filter_map(|shell| {
+            Some(json!({"shell":shell.name(), "relaunch":command(*shell, &args, "")?.trim_end()}))
+        })
+        .collect();
+    crate::wire::JsonObject::from_iter([("run_again".into(), commands.into())])
 }
 
 /// The two commands for each of `shells`, or none when one of them would change an argument.
@@ -214,7 +299,7 @@ pub(super) fn lines(details: &crate::wire::JsonObject) -> Vec<String> {
             let shell = (again.len() > 1)
                 .then(|| form["shell"].as_str().map(|shell| format!("{shell}:")))
                 .flatten();
-            let commands = ["all_done", "not_done"]
+            let commands = ["all_done", "not_done", "relaunch", "dispatch"]
                 .into_iter()
                 .filter_map(move |name| form[name].as_str().map(|line| format!("  {line}")));
             shell.into_iter().chain(commands)

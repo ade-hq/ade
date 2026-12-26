@@ -17,7 +17,7 @@ use crate::{
     wire::{
         JsonObject,
         agents::AdapterRole,
-        common::Principal,
+        common::{ErrorCode, Principal},
         control::{ControlApprovalReason, ControlApprovalSubject},
         events::SubscriptionData,
         requests::Request,
@@ -1053,6 +1053,7 @@ impl Service {
             }
             let at = now();
             let mut allowed = None;
+            let mut unread_dispatch = None;
             let (mutation, assignment) = match request {
                 Request::TaskDispatch(call) => {
                     let args = &call.args;
@@ -1078,27 +1079,127 @@ impl Service {
                     };
                     let returning =
                         tasks::dispatch_queue::returning(&store, role.as_ref(), args.purpose)?;
-                    if let Some(terminal) = returning.as_ref() {
-                        let plan = chain::dispatch(
+                    let mut assigned = task.clone();
+                    let mut plan = chain::dispatch(
+                        &store,
+                        &mut assigned,
+                        chain::Dispatch {
+                            caller,
+                            op,
+                            args: &assignment,
+                            to: args.to.clone(),
+                            role: role.as_ref(),
+                            launch: returning.as_ref(),
+                            subject,
+                            review_pool: review_pool.as_ref(),
+                            checks,
+                            at,
+                        },
+                    )
+                    .map_err(|mut refusal| {
+                        if refusal.code != ErrorCode::RoleBusy {
+                            return refusal;
+                        }
+                        let Some(role) = role
+                            .as_ref()
+                            .filter(|role| store.has_unread_dispatch(&role.id).unwrap_or(false))
+                        else {
+                            return refusal;
+                        };
+                        let verified = role.session.as_ref().is_some_and(|session| {
+                            session.client != crate::wire::agents::AccountClient::OpenCode2
+                                && session.verification
+                                    == crate::wire::agents::AdapterVerification::Verified
+                                && session.resumable
+                        });
+                        let terminal = role
+                            .terminal_id
+                            .as_deref()
+                            .and_then(|id| store.terminal(id).ok().flatten());
+                        let can_restart = terminal.is_some_and(|row| match row.state {
+                            crate::wire::terminals::State::Starting
+                            | crate::wire::terminals::State::Running => {
+                                let task = refusal
+                                    .details
+                                    .get("task_id")
+                                    .and_then(serde_json::Value::as_str);
+                                task.is_some_and(|task| {
+                                    match self.pty.dispatch_idle(
+                                        self,
+                                        &store,
+                                        &receipt.request.principal,
+                                        &row,
+                                        role,
+                                        task,
+                                    ) {
+                                        Ok(crate::pty::DispatchReadiness::Resume(_)) => true,
+                                        Ok(crate::pty::DispatchReadiness::Unread(unread)) => {
+                                            unread.resume || unread.resume_by_owner
+                                        }
+                                        _ => false,
+                                    }
+                                })
+                            }
+                            _ => verified,
+                        });
+                        if can_restart {
+                            if crate::ipc::control::grants::check_role_mutation(
+                                &store,
+                                &receipt.request.principal,
+                                "agent.relaunch",
+                                &role.id,
+                            )
+                            .is_ok()
+                            {
+                                refusal
+                                    .details
+                                    .insert("resume_role".into(), role.key.clone().into());
+                                refusal.details.insert("resume_only".into(), true.into());
+                            } else {
+                                refusal
+                                    .details
+                                    .insert("resume_by_owner".into(), true.into());
+                                refusal.details.insert("resume_only".into(), true.into());
+                            }
+                        }
+                        refusal
+                    })?;
+                    let mut idle_input = None;
+                    let mut resume = returning;
+                    if resume.is_none()
+                        && let Some(role) = role.as_ref()
+                        && let Some(id) = role.terminal_id.as_deref()
+                        && let Some(terminal) = store.terminal(id).map_err(|_| internal())?
+                    {
+                        match self.pty.dispatch_idle(
+                            self,
                             &store,
-                            &mut task.clone(),
-                            chain::Dispatch {
-                                caller,
-                                op,
-                                args: &assignment,
-                                to: args.to.clone(),
-                                role: role.as_ref(),
-                                launch: Some(terminal),
-                                subject,
-                                review_pool: review_pool.as_ref(),
-                                checks,
-                                at,
-                            },
-                        )?;
+                            &receipt.request.principal,
+                            &terminal,
+                            role,
+                            task_id,
+                        )? {
+                            crate::pty::DispatchReadiness::Resume(idle) => {
+                                if store
+                                    .idle_dispatch_queued(&role.id, terminal.generation, task_id)
+                                    .map_err(|_| internal())?
+                                {
+                                    return Err(chain::conflict("changed"));
+                                }
+                                idle_input = Some(idle.position);
+                                resume = Some(terminal);
+                            }
+                            crate::pty::DispatchReadiness::Unread(unread) => {
+                                unread_dispatch = Some(unread);
+                            }
+                            crate::pty::DispatchReadiness::Mail => {}
+                        }
+                    }
+                    if let Some(terminal) = resume.as_ref() {
                         let mut mutation = crate::store::tasks::TaskMutation::default();
                         tasks::dispatch_queue::supersede(&store, &mut task, &mut mutation, at)?;
                         let dispatcher = record::actor(caller)?;
-                        let dispatch = tasks::dispatch_queue::new_dispatch(
+                        let mut dispatch = tasks::dispatch_queue::new_dispatch(
                             &receipt,
                             args,
                             terminal,
@@ -1106,6 +1207,7 @@ impl Service {
                             plan.attempt,
                             at,
                         )?;
+                        dispatch.idle_input = idle_input;
                         let pending = dispatch.view.clone();
                         tasks::dispatch_queue::added(&mut task, &mut mutation, dispatch, at);
                         let mut result = record::result(&task, None);
@@ -1117,22 +1219,7 @@ impl Service {
                             &[Change::MutateTask(&task, &mutation)],
                         );
                     }
-                    let mut plan = chain::dispatch(
-                        &store,
-                        &mut task,
-                        chain::Dispatch {
-                            caller,
-                            op,
-                            args: &assignment,
-                            to: args.to.clone(),
-                            role: role.as_ref(),
-                            launch: None,
-                            subject,
-                            review_pool: review_pool.as_ref(),
-                            checks,
-                            at,
-                        },
-                    )?;
+                    task = assigned;
                     tasks::dispatch_queue::supersede(&store, &mut task, &mut plan.mutation, at)?;
                     allowed = self.same_maker_allowed(
                         &store,
@@ -1194,12 +1281,9 @@ impl Service {
             } else {
                 std::slice::from_ref(&change)
             };
-            let result = self.complete_task(
-                &mut store,
-                receipt,
-                &record::result(&task, assignment),
-                changes,
-            )?;
+            let mut result = record::result(&task, assignment);
+            result.unread_dispatch = unread_dispatch;
+            let result = self.complete_task(&mut store, receipt, &result, changes)?;
             if let Some(allowed) = &allowed {
                 self.approvals.consume(self, allowed);
             }

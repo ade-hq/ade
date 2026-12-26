@@ -513,6 +513,33 @@ impl Store {
         )
     }
 
+    pub(crate) fn has_unread_dispatch(&self, role: &str) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM messages m
+             JOIN task_assignments a ON a.id = json_extract(m.notice, '$.assignment_id')
+             JOIN tasks t ON t.id = a.task_id
+             WHERE m.to_role_id = ?1 AND m.state = 'queued' AND m.kind = 'notice'
+               AND json_extract(m.notice, '$.event') = 'dispatched'
+               AND a.role_id = ?1 AND a.ended_at IS NULL AND t.state = 'open')",
+            [role],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(crate) fn role_waits_for_answer(&self, role: &str) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            concat!(
+                "SELECT EXISTS (SELECT 1 FROM messages m
+                 WHERE m.from_role_id = ?1 AND m.state <> 'failed' AND ",
+                super::raised::open_question!(),
+                " AND (m.task_id IS NULL OR EXISTS (SELECT 1 FROM tasks t
+                       WHERE t.id = m.task_id AND t.state = 'open')))"
+            ),
+            [role],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(crate) fn mail_list(&self, args: &MailListArgs) -> Result<MailListResult, StoreError> {
         let (role, session) = holder_columns(args.holder.as_ref());
         let limit = args.limit.unwrap_or(LIST_LIMIT).clamp(1, LIST_LIMIT);

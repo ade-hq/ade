@@ -412,6 +412,16 @@ impl Failure {
                 .and_then(serde_json::Value::as_str)
             {
                 eprintln!("retry_at: {at}");
+            } else if let Some(at) = self
+                .error
+                .details
+                .get("resets_at")
+                .and_then(serde_json::Value::as_str)
+            {
+                let local = chrono::DateTime::parse_from_rfc3339(at)
+                    .map(|stamp| stamp.with_timezone(&chrono::Local).to_rfc3339())
+                    .unwrap_or_else(|_| at.to_owned());
+                eprintln!("resets_at: {local}");
             }
             for line in repeat::lines(&self.error.details) {
                 eprintln!("{line}");
