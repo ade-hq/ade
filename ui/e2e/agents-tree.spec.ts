@@ -560,6 +560,9 @@ test(
       generation: unverified.generation,
     }));
     silent.role.control!.launch = unverified;
+    const blind = agent("Без хуков", (each) => ({
+      agent: { ...each.terminal.agent!, notes: ["hooks_disabled"] },
+    }));
     const needs = [
       signIn,
       someday,
@@ -574,9 +577,7 @@ test(
         const over = ended(each, "exited");
         return { ...over, exit: { ...over.exit!, reason: "spawn_failed" } };
       }),
-      agent("Без хуков", (each) => ({
-        agent: { ...each.terminal.agent!, notes: ["hooks_disabled"] },
-      })),
+      blind,
     ];
     const rest = [
       agent("Работает"),
@@ -625,6 +626,31 @@ test(
           row(page, each),
           `${each.role.title} at ${String(width)}`,
         ).toHaveCount(0);
+      // Where the state does not say it, the notice does, and is whole.
+      for (const notice of [
+        row(page, silent).locator(".agent-row-launch"),
+        row(page, blind).locator(".hook-status-chip"),
+      ])
+        expect(
+          await notice.evaluate((each) => {
+            const box = document.createRange();
+            box.selectNodeContents(each);
+            const { right } = box.getBoundingClientRect();
+            const rooms = [];
+            for (
+              let at: Element = each;
+              !at.matches(".agent-row");
+              at = at.parentElement!
+            )
+              if (
+                getComputedStyle(at).display !== "contents" &&
+                getComputedStyle(at).overflowX !== "visible"
+              )
+                rooms.push(at.getBoundingClientRect().right);
+            return right - Math.min(...rooms);
+          }),
+          `the notice at ${String(width)}`,
+        ).toBeLessThanOrEqual(0.5);
     }
     // The row is one button: who hears it instead of seeing it hears the notice.
     await expect(row(page, silent)).toContainText(ru.control.role.unverified);
