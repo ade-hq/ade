@@ -152,7 +152,15 @@ function readVitest({ report, exit }) {
       problems: ["Vitest's report cannot be read"],
     };
   }
-  const { numPassedTests, testResults } = parsed;
+  const { numPassedTests, numFailedTests, testResults } = parsed;
+  const vitestSkipped = testResults.reduce(
+    (sum, { assertionResults }) =>
+      sum +
+      assertionResults.filter(
+        ({ status }) => status === "skipped" || status === "todo",
+      ).length,
+    0,
+  );
   const failures = testResults.flatMap(({ name, status, assertionResults }) => {
     const file = name.replaceAll("\\", "/").replace(/^.*\/ui\/(?=src\/)/, "");
     const failed = assertionResults
@@ -170,7 +178,13 @@ function readVitest({ report, exit }) {
     problems.push(
       `Vitest ended with exit code ${exit} and names ${failures.length} failed tests`,
     );
-  return { passed: numPassedTests, failures, problems };
+  return {
+    passed: numPassedTests,
+    ran: numPassedTests + numFailedTests,
+    vitestSkipped,
+    failures,
+    problems,
+  };
 }
 
 function readPart(folder, { id, script, read }) {
@@ -220,6 +234,7 @@ export function windowsTests(folder, listText) {
     ? []
     : [...known].filter((name) => !failed.has(name) && !wasSkipped(name));
   const unsteady = failures.filter((name) => flaky.has(name));
+  const rust = results.filter(({ script }) => script.startsWith("test:rust"));
 
   const total = `${count(failures.length, "test fails", "tests fail")} on Windows${
     problems.length ? " in what did run" : ""
@@ -237,13 +252,24 @@ export function windowsTests(folder, listText) {
     "",
     `${total}.`,
     "",
-    `Rust cases: ${results.reduce((sum, { ran = 0 }) => sum + ran, 0)} ran, ${left.length} did nothing here.`,
+    `Rust cases: ${rust.reduce((sum, { ran = 0 }) => sum + ran, 0)} ran, ${left.length} did nothing here.`,
     "",
-    "| Part of `bun run test` | Passed | Failed | Complete |",
-    "| --- | --- | --- | --- |",
+    "Did nothing counts Rust cases that returned early with a reason. Incomplete parts show only results received so far.",
+    "",
+    "| Part of `bun run test` | Ran | Passed | Did nothing | Rust ignored | Vitest skipped or todo | Failed | Complete |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- |",
     ...results.map(
-      ({ script, passed, failures, problems }) =>
-        `| ${script} | ${passed} | ${failures.length} | ${problems.length ? "no" : "yes"} |`,
+      ({
+        script,
+        ran,
+        passed,
+        left = [],
+        ignored,
+        vitestSkipped,
+        failures,
+        problems,
+      }) =>
+        `| ${script} | ${ran ?? "-"} | ${passed} | ${ran === undefined ? "-" : left.length} | ${ignored ?? "-"} | ${vitestSkipped ?? "-"} | ${failures.length} | ${problems.length ? "no" : "yes"} |`,
     ),
     ...(problems.length
       ? ["", "## Not complete", "", ...problems.map((line) => `- ${line}`)]

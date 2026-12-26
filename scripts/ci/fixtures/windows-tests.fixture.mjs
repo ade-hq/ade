@@ -29,16 +29,21 @@ core --lib: reboot::timeout
 
 // What Cargo and libtest print for one test program. A test in `restarts` ran the program again
 // for itself alone, and its output holds that run.
-function program(target, failed = [], { passed = 3, restarts } = {}) {
+function program(
+  target,
+  failed = [],
+  { passed = 3, ignored = [], restarts } = {},
+) {
   const [name, flag, file] = target.split(" ");
   const source =
     flag === "--lib" ? "unittests src\\lib.rs" : `tests\\${file}.rs`;
-  const total = passed + failed.length;
+  const total = passed + failed.length + ignored.length;
   return [
     `     Running ${source} (target\\debug\\build\\${name}/0a1b\\out\\x-0a1b.exe)`,
     "",
     `running ${total} tests`,
     "test paths::works ... ok",
+    ...ignored.map((test) => `test ${test} ... ignored`),
     ...failed.map((test) => `test ${test} ... FAILED`),
     ...(failed.length ? ["", "failures:", ""] : []),
     ...failed.flatMap((test) => [
@@ -62,7 +67,7 @@ function program(target, failed = [], { passed = 3, restarts } = {}) {
       ? ["", "failures:", ...failed.map((test) => `    ${test}`)]
       : []),
     "",
-    `test result: ${failed.length ? "FAILED" : "ok"}. ${passed} passed; ${failed.length} failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s`,
+    `test result: ${failed.length ? "FAILED" : "ok"}. ${passed} passed; ${failed.length} failed; ${ignored.length} ignored; 0 measured; 0 filtered out; finished in 0.01s`,
     "",
     ...(failed.length
       ? [`error: test failed, to rerun pass \`-p ${target}\``]
@@ -91,12 +96,17 @@ function cargo(...programs) {
   };
 }
 
-function vitest(failed = [], status = failed.length ? "failed" : "passed") {
+function vitest(
+  failed = [],
+  status = failed.length ? "failed" : "passed",
+  other = [],
+) {
   return {
     exit: status === "failed" ? 1 : 0,
     log: "Test Files  1\n",
     json: JSON.stringify({
       numPassedTests: 5,
+      numFailedTests: failed.length,
       testResults: [
         {
           name: "D:/a/ade/ade/ui/src/shell/menu.test.ts",
@@ -107,6 +117,10 @@ function vitest(failed = [], status = failed.length ? "failed" : "passed") {
               ancestorTitles: ["", "menu"],
               title,
               status: "failed",
+            })),
+            ...other.map((status) => ({
+              title: `has status ${status}`,
+              status,
             })),
           ],
         },
@@ -187,7 +201,7 @@ test("a gone name is named and stays green, once no pass has it", () => {
   );
 });
 
-test("a known failure that did nothing here is still known", () => {
+test("each part names its counts, and a skipped known failure stays known", () => {
   const adapter = program("core --test adapter");
   adapter.splice(
     adapter.indexOf("test paths::works ... ok") + 1,
@@ -196,13 +210,33 @@ test("a known failure that did nothing here is still known", () => {
     "test roles::second_start ... ok",
   );
   const result = compare({
+    "1-ui": vitest([], "passed", ["skipped", "todo", "pending"]),
     "2-rust": cargo(program("core --lib", [slash]), adapter),
     "3-loopback": cargo(program("core --lib", [slash]), adapter),
+    "4-desktop": cargo(
+      program("desktop --test window", [], { ignored: ["later"] }),
+    ),
   });
   assert.equal(result.code, 0);
   assert.equal(title(result), "Windows unit tests: nothing new, 0 gone");
   assert.match(result.text, /2 did nothing here/);
   assert.match(result.text, /roles::second_start: needs the qualified client/);
+  assert.match(
+    result.text,
+    /^\| test:ui \| 5 \| 5 \| 0 \| - \| 2 \| 0 \| yes \|$/m,
+  );
+  assert.match(
+    result.text,
+    /^\| test:rust \| 6 \| 5 \| 1 \| 0 \| - \| 1 \| yes \|$/m,
+  );
+  assert.match(
+    result.text,
+    /^\| test:rust:loopback \| 6 \| 5 \| 1 \| 0 \| - \| 1 \| yes \|$/m,
+  );
+  assert.match(
+    result.text,
+    /^\| test:rust:desktop-e2e \| 3 \| 3 \| 0 \| 1 \| - \| 0 \| yes \|$/m,
+  );
 });
 
 test("a name that comes and goes is no news either way", () => {
