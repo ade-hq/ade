@@ -210,20 +210,19 @@ fn interrupted_first_transaction_is_reinitialized() {
     let fixture = Fixture::new();
     let image = fixture.root.path().join("uncommitted");
     fs::create_dir(&image).unwrap();
-    let writer = Connection::open(image.join(FILES[0])).unwrap();
-    writer
-        .execute_batch(
-            "PRAGMA journal_mode = WAL;
-         PRAGMA cache_size = 5;
-         BEGIN IMMEDIATE;
-         PRAGMA application_id = 1094993201;
-         CREATE TABLE interrupted (bytes BLOB) STRICT;
-         INSERT INTO interrupted VALUES (zeroblob(100000));
-         PRAGMA user_version = 1;",
-        )
+    // Exit without closing SQLite, as if the writer process was cut off.
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "write_interrupted_first_transaction_image",
+        ])
+        .env("ADE_TEST_UNCOMMITTED_DB", &image)
+        .status()
         .unwrap();
-    // Copy the on-disk image while the transaction is uncommitted.
+    assert!(status.success(), "{status}");
     copy_sqlite_files(&image, fixture.state());
+    // The WAL length also proves that the exact child test ran and wrote the image.
     assert!(fixture.state().join(FILES[1]).metadata().unwrap().len() > 32);
     {
         let (_guard, store) = fixture.open().unwrap();
@@ -241,7 +240,27 @@ fn interrupted_first_transaction_is_reinitialized() {
             .unwrap();
         assert!(!has_interrupted);
     }
-    writer.execute_batch("ROLLBACK").unwrap();
+}
+
+#[test]
+#[ignore = "run by the interrupted first transaction case"]
+fn write_interrupted_first_transaction_image() {
+    let image = PathBuf::from(
+        std::env::var_os("ADE_TEST_UNCOMMITTED_DB").expect("interrupted database directory"),
+    );
+    let writer = Connection::open(image.join(FILES[0])).unwrap();
+    writer
+        .execute_batch(
+            "PRAGMA journal_mode = WAL;
+         PRAGMA cache_size = 5;
+         BEGIN IMMEDIATE;
+         PRAGMA application_id = 1094993201;
+         CREATE TABLE interrupted (bytes BLOB) STRICT;
+         INSERT INTO interrupted VALUES (zeroblob(100000));
+         PRAGMA user_version = 1;",
+        )
+        .unwrap();
+    std::process::exit(0);
 }
 
 #[test]

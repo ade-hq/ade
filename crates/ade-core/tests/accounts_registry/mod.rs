@@ -625,7 +625,9 @@ fn rulesync_can_use_an_xdg_neighbor_but_cannot_use_an_opencode_client_directory(
         options["sources"]
             .as_array()
             .unwrap()
-            .contains(&json!(sibling))
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|path| Path::new(path) == sibling)
     );
     for relative in [
         "fixture-config/opencode",
@@ -3359,7 +3361,12 @@ fn detect_offers_homes_with_a_sign_in_found_by_the_scan_and_leaves_them_untouche
     let mut fx = Fixture::new();
     // The scan reads names only: a profile folder of another tool, nowhere the
     // documented places point at, with a sign-in and with none.
-    let work = fx.home.join("fixture-config/other-tool/profiles/work");
+    let work = fx
+        .home
+        .join("fixture-config")
+        .join("other-tool")
+        .join("profiles")
+        .join("work");
     fixture_claude_home(&work);
     let bare = fx.dir("fixture-config/other-tool/profiles/bare");
     fs::write(bare.join(".claude.json"), "fixture bytes").unwrap();
@@ -3458,7 +3465,11 @@ fn probe_home_asks_the_client_about_a_folder_and_stores_nothing() {
 #[test]
 fn detect_reuses_the_last_scan_until_a_rescan_is_asked_for() {
     let mut fx = Fixture::new();
-    let first = fx.home.join("fixture-config/other-tool/first");
+    let first = fx
+        .home
+        .join("fixture-config")
+        .join("other-tool")
+        .join("first");
     fixture_claude_home(&first);
     let scanned = |result: &Value| -> Vec<Value> {
         result["candidates"]
@@ -3474,7 +3485,11 @@ fn detect_reuses_the_last_scan_until_a_rescan_is_asked_for() {
         [json!(first)]
     );
 
-    let second = fx.home.join("fixture-config/other-tool/second");
+    let second = fx
+        .home
+        .join("fixture-config")
+        .join("other-tool")
+        .join("second");
     fixture_claude_home(&second);
 
     // The walk is reused for ten minutes: the new home is not seen yet.
@@ -4351,4 +4366,58 @@ fn remove_link(link: &Path) -> std::io::Result<()> {
     } else {
         fs::remove_file(link)
     }
+}
+
+#[test]
+fn generator_finds_the_same_rulesync_source_in_mixed_windows_spelling() {
+    let mut fx = Fixture::new();
+    let home = fx.dir(".qwen");
+    let parent = fx.dir("owner-sources");
+    let source = parent.join("team");
+    let rules = source.join(".rulesync").join("rules");
+    fs::create_dir_all(&rules).unwrap();
+    fs::write(
+        source.join("rulesync.jsonc"),
+        r#"{"targets":["qwencode"],"features":["rules"]}"#,
+    )
+    .unwrap();
+    fs::write(rules.join("team.md"), "fixture source").unwrap();
+    let mut args = register_args("qwen_code", &home);
+    args["projection"] = json!("none");
+    let account = ok(fx.write("account.register", args))["account"].clone();
+    let id = account_id(&account);
+    let mixed = |folder: &Path| {
+        let parent = folder.parent().unwrap().canonicalize().unwrap();
+        format!(
+            "{}/{}",
+            parent.display(),
+            folder.file_name().unwrap().display()
+        )
+    };
+
+    let nested = home.join("inside");
+    fs::create_dir(&nested).unwrap();
+    for path in [nested.to_string_lossy().into_owned(), mixed(&nested)] {
+        assert_eq!(
+            refusal(
+                fx.read(
+                    "account.generator.get",
+                    json!({"account_id":id,"source":path})
+                ),
+                "invalid_argument",
+            )["reason"],
+            "rulesync_source_inside_account"
+        );
+    }
+
+    let native = ok(fx.read(
+        "account.generator.get",
+        json!({"account_id":id,"source":source}),
+    ));
+    assert!(native["layer"].is_object(), "{native}");
+    let selected = ok(fx.read(
+        "account.generator.get",
+        json!({"account_id":id,"source":mixed(&source)}),
+    ));
+    assert_eq!(selected["layer"], native["layer"]);
 }

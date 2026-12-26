@@ -12,6 +12,7 @@ import {
   createMemo,
   createSignal,
   createUniqueId,
+  onCleanup,
   onSettled,
   untrack,
 } from "solid-js";
@@ -64,6 +65,7 @@ import {
   failureActions,
   failureText,
   failedStart,
+  isGitConfigProblem,
   planChanges,
   isSetUp,
   repositoryChanges,
@@ -935,6 +937,9 @@ function Problems(props: {
   plan: Common_ProjectCreatePlan;
   accounts: readonly Common_Account[];
   firstId: string;
+  gitConfigId: string;
+  gitRetryId: string;
+  onGitRetry: () => void;
   /**
    * The answers can still change: false for a creation's continue, which
    * plans from its stored arguments, so «Изменить» on a step is left out.
@@ -964,12 +969,32 @@ function Problems(props: {
       <ul>
         <For each={props.plan.problems}>
           {(problem, index) => (
-            <li>
+            <li
+              id={isGitConfigProblem(problem) ? props.gitConfigId : undefined}
+              tabindex={isGitConfigProblem(problem) ? -1 : undefined}
+            >
               <p id={index() === 0 ? props.firstId : undefined}>
                 {problemText(problem, props.accounts)}
               </p>
-              <Show when={actions(problem).length > 0}>
+              <Show
+                when={
+                  isGitConfigProblem(problem) || actions(problem).length > 0
+                }
+              >
                 <div class="wizard-problem-actions">
+                  <Show when={isGitConfigProblem(problem)}>
+                    <button
+                      id={props.gitRetryId}
+                      type="button"
+                      class="ov-button"
+                      aria-disabled={props.planning ? "true" : undefined}
+                      onClick={props.onGitRetry}
+                    >
+                      {props.planning
+                        ? text.problem.gitConfigChecking
+                        : text.problem.gitConfigRetry}
+                    </button>
+                  </Show>
                   <For each={actions(problem)}>
                     {(action) => (
                       <button
@@ -1081,6 +1106,9 @@ export function CorePlanStep(props: {
     plan: createUniqueId(),
     progress: createUniqueId(),
     problem: createUniqueId(),
+    gitConfig: createUniqueId(),
+    gitRetry: createUniqueId(),
+    approve: createUniqueId(),
     blocked: createUniqueId(),
     account: createUniqueId(),
     setup: createUniqueId(),
@@ -1141,6 +1169,12 @@ export function CorePlanStep(props: {
   let lastRequest: Args<"project.plan"> | null = null;
   /** Where focus goes once the plan under review has arrived. */
   let focusAfterPlan: string | null = null;
+  let retryingGit = false;
+  const [gitRetryFocus, setGitRetryFocus] = createSignal<string | null>(null);
+  onCleanup(() => {
+    asked += 1;
+    retryingGit = false;
+  });
   async function loadPlan(request: Args<"project.plan">, again = false) {
     const turn = ++asked;
     lastRequest = request;
@@ -1159,6 +1193,7 @@ export function CorePlanStep(props: {
       );
       setStopped(null);
       if (again && clientsToSetUp(result.plan).length === 0) setSolved(true);
+      return result;
     } catch (error) {
       if (turn === asked) {
         // The same answers are still stopped by it until an answer comes, so
@@ -1172,6 +1207,38 @@ export function CorePlanStep(props: {
       if (turn === asked) setPlanning(false);
     }
   }
+
+  async function checkGitSettingsAgain() {
+    if (asking() || retryingGit || !lastRequest) return;
+    retryingGit = true;
+    const result = await loadPlan(lastRequest);
+    if (!retryingGit || !result) {
+      retryingGit = false;
+      return;
+    }
+    const problems = result.plan.problems;
+    setGitRetryFocus(
+      problems.some(isGitConfigProblem)
+        ? ids.gitRetry
+        : problems.length > 0
+          ? ids.plan
+          : ids.approve,
+    );
+  }
+
+  // The pressed controls retain the displayed plan until the press has settled.
+  createEffect(
+    () => (!planning() && planned() === latestPlan() ? gitRetryFocus() : null),
+    (target) => {
+      if (!target) return;
+      onSettled(() => {
+        if (!retryingGit) return;
+        document.getElementById(target)?.focus();
+        retryingGit = false;
+        setGitRetryFocus(null);
+      });
+    },
+  );
 
   const check = createPlanCheck({
     plan: () => (latestPlan() ?? stopped())?.plan ?? null,
@@ -1214,8 +1281,16 @@ export function CorePlanStep(props: {
   }
 
   createEffect(planned, (shown) => {
-    if (!shown || !focusAfterPlan) return;
-    focusOn(focusAfterPlan);
+    if (!shown || retryingGit) return;
+    if (shown.plan.problems.some(isGitConfigProblem)) {
+      onSettled(() => {
+        const warning = document.getElementById(ids.gitConfig);
+        warning?.scrollIntoView({ block: "center" });
+        warning?.focus({ preventScroll: true });
+      });
+    } else if (focusAfterPlan) {
+      focusOn(focusAfterPlan);
+    }
     focusAfterPlan = null;
   });
 
@@ -1721,6 +1796,9 @@ export function CorePlanStep(props: {
                   plan={shown().plan}
                   accounts={accounts()}
                   firstId={ids.problem}
+                  gitConfigId={ids.gitConfig}
+                  gitRetryId={ids.gitRetry}
+                  onGitRetry={() => void checkGitSettingsAgain()}
                   editable={!bound()}
                   defer={
                     !bound() && canDeferStarts(shown().plan)
@@ -1871,6 +1949,7 @@ export function CorePlanStep(props: {
         </Show>
         <Show when={showPlan()}>
           <button
+            id={ids.approve}
             type="button"
             class="team-confirm"
             disabled={!approvable()}

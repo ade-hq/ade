@@ -50,12 +50,16 @@ jobs:
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - name: Build web assets
         run: bun run build
-      - name: Check the two plain sandbox cases separately
-        env:
-          RUST_BACKTRACE: "1"
+      - name: Run the complete plain sandbox Claude adapter suite three times
         run: |
-          status=0
-          for name in a_codex_completion_needs_both_a_usage_limit_and_a_full_account_reading a_codex_target_without_live_chatgpt_sign_in_is_refused_as_metered; do
-            cargo test --locked -p ade-core --features sandbox --test claude_adapter "role_tabs::codex::moves::$name" -- --exact --show-output || status=1
+          failed=0
+          for round in 1 2 3; do
+            echo "::group::Claude adapter suite, attempt $round"
+            if cargo test --locked -p ade-core --features sandbox --test claude_adapter -- --show-output; then
+              echo "Suite attempt $round completed successfully"
+            else
+              failed=1
+            fi
+            echo "::endgroup::"
           done
-          exit "$status"
+          exit "$failed"

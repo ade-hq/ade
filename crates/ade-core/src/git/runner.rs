@@ -270,7 +270,7 @@ impl GitRunner {
                     } else {
                         stdout
                     },
-                    stderr_tail: sanitize_stderr(&stderr, self.platform.paths.home(), mode),
+                    stderr_tail: sanitize_stderr(&stderr, self.platform.paths.as_ref(), mode),
                 })
             });
 
@@ -838,7 +838,7 @@ fn receive(
     }
 }
 
-fn sanitize_stderr(bytes: &[u8], home: &Path, mode: GitMode<'_>) -> String {
+fn sanitize_stderr(bytes: &[u8], paths: &dyn ade_platform::Paths, mode: GitMode<'_>) -> String {
     // A full clone buffer may start partway through a URL. Drop its first partial line
     // before looking for URLs, then truncate the redacted text.
     let bytes = if mode == GitMode::Clone && bytes.len() == STDERR_BYTES {
@@ -855,14 +855,65 @@ fn sanitize_stderr(bytes: &[u8], home: &Path, mode: GitMode<'_>) -> String {
     } else {
         redact_url_userinfo(&decoded)
     };
-    if let Some(home) = home.to_str().filter(|value| !value.is_empty()) {
-        cleaned = cleaned.replace(home, "~");
+    let home = paths.home();
+    if let Some(home_text) = home.to_str().filter(|value| !value.is_empty())
+        && cleaned.contains(home_text)
+    {
+        let physical = paths.canonicalize(home).ok();
+        let physical = physical.as_ref().and_then(|path| path.as_path().to_str());
+        shorten_home(&mut cleaned, home_text, physical);
     }
     let mut start = cleaned.len().saturating_sub(STDERR_TAIL_BYTES);
     while !cleaned.is_char_boundary(start) {
         start += 1;
     }
     cleaned[start..].to_owned()
+}
+
+/// The physical home can include the lexical alias as a suffix on macOS.
+fn shorten_home(text: &mut String, home: &str, physical: Option<&str>) {
+    let spellings = physical
+        .filter(|path| *path != home)
+        .into_iter()
+        .chain(std::iter::once(home));
+    for path in spellings {
+        let ranges = text
+            .match_indices(path)
+            .filter_map(|(start, matched)| {
+                let end = start + matched.len();
+                let at_start = text[..start].chars().next_back().is_none_or(|before| {
+                    before.is_whitespace()
+                        || matches!(before, '\'' | '"' | '(' | '[' | '=' | ':' | ',' | ';')
+                });
+                // A space can continue a directory name. A separated URL starts a new item.
+                let tail = &text[end..];
+                let next_item = tail.trim_start_matches([' ', '\t']);
+                let before_url = next_item.len() < tail.len()
+                    && (next_item.starts_with("https://") || next_item.starts_with("http://"));
+                let at_end = before_url
+                    || tail.chars().next().is_none_or(|after| {
+                        matches!(
+                            after,
+                            '/' | '\\'
+                                | '\''
+                                | '"'
+                                | ')'
+                                | ']'
+                                | '='
+                                | ':'
+                                | ','
+                                | ';'
+                                | '\r'
+                                | '\n'
+                        )
+                    });
+                (at_start && at_end).then_some(start..end)
+            })
+            .collect::<Vec<_>>();
+        for range in ranges.into_iter().rev() {
+            text.replace_range(range, "~");
+        }
+    }
 }
 
 fn redact_clone_urls(text: &str) -> String {
@@ -918,4 +969,46 @@ pub(crate) fn redact_url_userinfo(mut rest: &str) -> String {
     }
     cleaned.push_str(rest);
     cleaned
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shorten_home;
+
+    #[test]
+    fn home_redaction_does_not_shorten_neighbouring_paths() {
+        let original =
+            "fatal: /private/tmp/x/scratch2/.gitconfig and /parent/private/tmp/x/scratch";
+        let mut diagnostic = original.to_owned();
+        shorten_home(
+            &mut diagnostic,
+            "/tmp/x/scratch",
+            Some("/private/tmp/x/scratch"),
+        );
+        assert_eq!(diagnostic, original);
+    }
+
+    #[test]
+    fn home_redaction_handles_the_physical_home_and_the_alias() {
+        let mut diagnostic = "fatal: bad config line 1 in file /private/tmp/x/scratch/.gitconfig\nerror: unable to access '/tmp/x/scratch/other': Permission denied".to_owned();
+        shorten_home(
+            &mut diagnostic,
+            "/tmp/x/scratch",
+            Some("/private/tmp/x/scratch"),
+        );
+        assert_eq!(
+            diagnostic,
+            "fatal: bad config line 1 in file ~/.gitconfig\nerror: unable to access '~/other': Permission denied"
+        );
+    }
+
+    #[test]
+    fn home_redaction_handles_git_argument_and_diagnostic_separators() {
+        let mut diagnostic = r"--git-dir=Q:\fixtures\scratch;safe.directory:Q:\fixtures\scratch,Q:\fixtures\scratch2;Q:\fixtures\scratch:Q:\fixtures\scratch\config;Q:\fixtures\scratch space".to_owned();
+        shorten_home(&mut diagnostic, r"Q:\fixtures\scratch", None);
+        assert_eq!(
+            diagnostic,
+            r"--git-dir=~;safe.directory:~,Q:\fixtures\scratch2;~:~\config;Q:\fixtures\scratch space"
+        );
+    }
 }
