@@ -4,9 +4,18 @@
 }
 
 .branch-picker-note {
+  order: -1;
+  flex: none;
   padding: var(--space-2);
-  max-block-size: 8rem;
-  overflow: auto;
+}
+
+.branch-picker .dropdown-sheet-title {
+  order: -2;
+}
+
+.branch-picker .dropdown-list {
+  min-block-size: 0;
+  touch-action: pan-y;
 }
 
 .branch-picker-tools {
@@ -31,6 +40,8 @@
 }
 
 .branch-picker-remote {
+  padding-inline: var(--space-2);
+  overflow-wrap: anywhere;
   color: var(--text-muted);
 }
 
