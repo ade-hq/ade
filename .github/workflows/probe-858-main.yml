@@ -1,4 +1,4 @@
-name: ADE probe 858 fixed
+name: ADE probe 858 kept try
 
 # On the probe branch only, never merged.
 on:
@@ -14,7 +14,7 @@ env:
 
 jobs:
   kept:
-    name: the fixed cases
+    name: kept try on main, ubuntu-24.04
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -44,26 +44,17 @@ jobs:
       - name: Build
         timeout-minutes: 30
         run: cargo test --locked -p ade-core --features sandbox --lib --no-run
-      - name: The kept cases, then the hold case without the narrowing
-        timeout-minutes: 20
+      - name: The kept cases on the product as it is
+        timeout-minutes: 15
         run: |
-          set +e
+          set +o pipefail
           export CARGO_TERM_COLOR=never
-          run() { cargo test --locked -p ade-core --features sandbox --lib --no-fail-fast -- --nocapture --test-threads=1 "$1" > "$2" 2>&1; }
-          show() { grep -a "^test result\|panicked at\|^  left\|^ right\|^error\|^test \|WHY \|ran:" "$1" | cut -c1-900; }
-          run own_stops::kept_try:: green.log; green=$?; echo "== the four cases"; show green.log | grep -v "WHY "
-          python3 - <<'PY'
-          p='crates/ade-core/src/supervisor/duty.rs'
-          s=open(p).read()
-          a=s.index('let kept = reason == "limit"'); b=s.index('if kept {', a)
-          s=s[:a]+'let kept = only_the_kept_try_is_left(store, &episode)?;\n        '+s[b:]
-          open(p,'w').write(s)
-          PY
-          run a_wait_for_anything_else_is_still_looked_at_again red.log; red=$?; echo "== without the narrowing"; show red.log
-          echo "green=$green red=$red"
-          [ "$green" = 0 ] && [ "$red" != 0 ] && grep -a -q "panicked at .*kept_try.rs" red.log
+          cargo test --locked -p ade-core --features sandbox --lib --no-fail-fast -- --nocapture --test-threads=1 \
+            own_stops::kept_try:: > kept.log 2>&1 && code=0 || code=$?
+          grep -a "^test \|^test result\|panicked at\|^waiting\|^assertion\|^  left\|^ right\|^WAY \|^ran:\|^NOTHING" kept.log | cut -c1-500 | head -150
+          exit "$code"
       - if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fixed
+          name: kept-on-main
           path: '*.log'

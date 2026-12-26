@@ -493,16 +493,6 @@ impl Store {
         .flatten())
     }
 
-    /// The launches that an episode has made.
-    pub(crate) fn launches_of(&self, episode: &str) -> Result<u32, StoreError> {
-        let count: i64 = self.connection.query_row(
-            "SELECT count(*) FROM recovery_history WHERE episode_id = ?1 AND kind = 'attempt'",
-            [episode],
-            |row| row.get(0),
-        )?;
-        Ok(u32::try_from(count).unwrap_or(u32::MAX))
-    }
-
     /// Whether the role was already told to go on after the reset at `reset`, by a restart of a
     /// standing role or by an episode.
     pub(crate) fn restarted_after(&self, role: &str, reset: Millis) -> Result<bool, StoreError> {

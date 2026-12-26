@@ -91,21 +91,29 @@ async fn only_a_person_starts_the_agent_before_the_reset_of_the_account_that_was
     assert!(now() < reset, "the person did not wait for the reset");
 }
 
-/// Event: before its announced reset the left account is read and shows room. The try that is kept
-/// is made at once, where the move put the agent, and once: the next such reading brings nothing.
+/// Event: before its announced reset the left account is read and shows room, and the kept try that
+/// this lets go fails. The account is read with room three more times. One try in all, where the
+/// agent stands.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn room_on_the_left_account_before_its_reset_brings_one_kept_try() {
+async fn room_on_the_left_account_lets_the_one_kept_try_go_where_the_agent_stands() {
     let (core, pair, _worker, reset, starts) = tries_spent_on_the_second_account().await;
     let before = starts.lock().unwrap().len();
     let mut began = Vec::new();
-    for _ in 0..2 {
+    for _ in 0..4 {
         under_lock(&core, || pair.first.reading(&core, 10, reset));
         looked(&core).await;
         began.push(starts.lock().unwrap().len() - before);
         eprintln!("ran: starts since the tries were spent {began:?}");
     }
     assert!(now() < reset, "looked before the reset");
-    assert_eq!(began, [1, 1], "{}", whole_record(&core));
+    assert_eq!(began, [1; 4], "{}", whole_record(&core));
+    assert_eq!(written_off(&core), 4, "the kept try failed");
+    let made = starts.lock().unwrap()[before].clone();
+    assert_eq!(
+        made,
+        Some(pair.second.home.clone()),
+        "where the agent stands"
+    );
 }
 
 /// Event: the three tries are spent, the account where the agent stands is put on hold for an hour
