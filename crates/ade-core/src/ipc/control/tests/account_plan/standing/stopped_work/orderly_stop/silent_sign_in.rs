@@ -4,6 +4,7 @@
 //! down.
 use super::super::super::resumed::stopped as person_stops;
 use super::*;
+use crate::ipc::control::tests::account_plan::choice::nearly_used;
 
 const ASKED_LAST: &str = "notifications.sign_in_unanswered";
 /// A try of the core that found no account.
@@ -165,6 +166,111 @@ async fn a_core_that_was_closed_for_longer_than_the_hour_starts_nobody_and_tells
     team.restarts().await;
     two_looks(&team.core).await;
     stays_down(&team, &role, &work);
+}
+
+/// Event: the same night, with a third account in the plan that keeps its reserve until some time in
+/// it. That account is tried when adehq runs again, and takes the agent where it has room by then.
+/// Where it has none, that try ends the hour and says so once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reserve_that_ended_in_the_same_night_gets_its_try_before_the_hour_is_over() {
+    for has_room in [true, false] {
+        let mut team = Team::of("recovery_tick_ms = 50\nmove_confirm_ms = 5000\n").await;
+        let claude = AccountClient::ClaudeCode;
+        let third = Account::register(&team.core, &mut team.owner, "third", claude, false).await;
+        let accounts = [&team.pair.first, &team.pair.second, &third].map(|one| (one, None));
+        plan(&team.core, &team.pair.project, &accounts, &[], true);
+        let (role, work) = team.works("worker").await;
+        client_says(&team.pair.second, "silent");
+        team.core.service().accounts.proofs.age(MINUTE);
+        under_lock(&team.core, || {
+            nearly_used(&team.core, &third, 94, now() + 2 * HOUR);
+            team.pair.first.reading(&team.core, 100, now() + 3 * HOUR);
+        });
+        check_gates(&team.core, &team.pair.project);
+        let waits = |account: &Account, reason: &str, silent: bool| {
+            let known = skipped(&team.core, &role.terminal);
+            known.iter().any(|skip| {
+                skip["account_id"] == json!(account.id)
+                    && skip["reason"] == reason
+                    && skip["until"].is_string()
+                    && skip["unanswered"].is_object() == silent
+            })
+        };
+        wait("the two accounts that the agent waits for", || {
+            (waits(&team.pair.second, "reading_unknown", true) && waits(&third, "slowed", false))
+                .then_some(())
+        })
+        .await;
+        assert_no_launch(&team.core);
+
+        let terminal = role.terminal["id"].as_str().unwrap().to_owned();
+        let (used, reset) = if has_room {
+            (20, HOUR)
+        } else {
+            (100, 3 * HOUR)
+        };
+        let id = third.id.clone();
+        let ago = |ms| timestamp(now() - ms);
+        let (since, asked, ended) = (ago(9 * HOUR), ago(9 * HOUR - MINUTE), ago(HOUR));
+        team.restarts_after(move |db| {
+            let block = "SELECT block_id, skipped FROM account_move_blocks
+                         WHERE terminal_id = ?1 AND cleared_at IS NULL";
+            let (block, skipped): (String, String) = db
+                .query_row(block, [&terminal], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap();
+            let mut skipped: Vec<Value> = serde_json::from_str(&skipped).unwrap();
+            for skip in &mut skipped {
+                if skip["unanswered"].is_object() {
+                    skip["unanswered"]["since"] = json!(since);
+                    skip["until"] = json!(asked);
+                } else if skip["account_id"] == json!(id) {
+                    skip["until"] = json!(ended);
+                }
+            }
+            let changed = "UPDATE account_move_blocks SET skipped = ?2 WHERE block_id = ?1";
+            db.execute(changed, params![block, json!(skipped).to_string()])
+                .unwrap();
+            let read = "UPDATE account_readings SET read_at = ?2, reading = json_set(reading,
+                            '$.verdict', ?3, '$.read_at', ?4,
+                            '$.windows[0].used_percent', ?5, '$.windows[0].resets_at', ?6,
+                            '$.windows[0].reached', json(?7)) WHERE account_id = ?1";
+            let verdict = if has_room { "room" } else { "full" };
+            let full = (!has_room).to_string();
+            let at = now();
+            let values = params![
+                id,
+                at,
+                verdict,
+                timestamp(at),
+                used,
+                timestamp(at + reset),
+                full
+            ];
+            assert_eq!(db.execute(read, values).unwrap(), 1);
+        })
+        .await;
+        if !has_room {
+            within_the_hour("the end of the wait", || traced(&team.core, ASKED_LAST) > 0).await;
+            two_looks(&team.core).await;
+            println!("no room: {:?}", skipped(&team.core, &role.terminal));
+            stays_down(&team, &role, &work);
+            continue;
+        }
+        // The account that is tried has the agent, and nobody hears that it stays down.
+        let next = team.core.launches.recv_timeout(BOUND);
+        println!(
+            "room: started {}, told {}",
+            next.is_ok(),
+            work.told(&team.core).len()
+        );
+        let next = next.expect("the third account is tried and takes the agent");
+        assert_resume(&next, &third, &role.launch);
+        let terminal = json!({"id": role.terminal["id"], "generation": 2});
+        let _proof = verified_claude(&team.core, &terminal, &next, true).await;
+        two_looks(&team.core).await;
+        assert_eq!(traced(&team.core, ASKED_LAST), 0);
+        assert_eq!(work.told(&team.core).len(), 1);
+    }
 }
 
 /// Event: before the client answers, the person stops the agent, or switches the moves of the

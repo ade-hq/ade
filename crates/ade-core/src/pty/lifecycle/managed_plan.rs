@@ -1114,7 +1114,9 @@ fn ended_waits(
                 waited.extend(accounts);
                 changed = true;
             }
-            silence::Due::Stops if changed => {}
+            // The try that another account's end brings goes first. Where it finds nobody, it says
+            // that the hour is over (`silence::mark`).
+            silence::Due::Stops | silence::Due::Over if changed => {}
             silence::Due::Stops => {
                 store
                     .update_move_block_skips(&block)

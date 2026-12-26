@@ -265,19 +265,29 @@ const silentSkips = (terminal: Common_Terminal) =>
   [];
 
 /**
- * What a silent client leaves of the agent's wait: when it is asked again, or
- * that the person has to start the agent, once nobody asks and nothing else
- * ends by itself.
+ * The silent account that the line on the agent speaks of: the one that ends
+ * its wait next, or any once nobody asks and nothing else ends by itself.
  */
-function silence(terminal: Common_Terminal): string | undefined {
+function saidSilent(terminal: Common_Terminal) {
+  if (holdEnded(terminal)) return undefined;
   const first = blockedBy(terminal);
   const silent = silentSkips(terminal);
-  const next = silent.find(({ until }) => until && until === first?.until);
-  const said = next?.unanswered ?? (first ? undefined : silent[0]?.unanswered);
-  if (!said || holdEnded(terminal)) return undefined;
-  const program = strings.accounts.clients[said.client];
-  return next?.until
-    ? text.moveAsksAgain(program, next.until)
+  return (
+    silent.find(({ until }) => until && until === first?.until) ??
+    (first ? undefined : silent[0])
+  );
+}
+
+/**
+ * What a silent client leaves of the agent's wait: when it is asked again, or
+ * that the person has to start the agent.
+ */
+function silence(terminal: Common_Terminal): string | undefined {
+  const said = saidSilent(terminal);
+  if (!said?.unanswered) return undefined;
+  const program = strings.accounts.clients[said.unanswered.client];
+  return said.until
+    ? text.moveAsksAgain(program, said.until)
     : text.moveUnanswered(program);
 }
 
@@ -293,13 +303,20 @@ export const standingSkips = (terminal: Common_Terminal) =>
       until || (reason !== "account_held" && reason !== "model_overloaded"),
   ) ?? [];
 
-/** The same without the accounts that the line above them speaks of. */
+/**
+ * The same without what the line above them says already: an account whose
+ * reserve it names, or a program that is asked again, with its time.
+ */
 export const noticeSkips = (terminal: Common_Terminal) => {
   const first = blockedBy(terminal);
-  const silent = silence(terminal) !== undefined;
+  const said = saidSilent(terminal);
   return standingSkips(terminal).filter(
     ({ account_id, reason, until, unanswered }) =>
-      !(silent && unanswered) &&
+      !(
+        unanswered &&
+        unanswered.client === said?.unanswered?.client &&
+        until === said.until
+      ) &&
       (first?.reason !== "slowed" ||
         reason !== first.reason ||
         account_id !== first.account ||
