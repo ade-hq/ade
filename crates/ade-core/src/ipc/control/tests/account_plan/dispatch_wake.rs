@@ -568,3 +568,55 @@ async fn the_unread_dispatch_resume_uses_the_same_codex_account_in_a_planned_pro
             .contains(&crate::agents::open_wait::read_mail(1))
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_question_on_a_closed_task_does_not_block_the_next_dispatch() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut team = Team::start(&core).await;
+    let (account, worker, first) = team.codex(&core, &launches).await;
+    codex_turn(&core, &account, &worker, &first, "task_started").await;
+    let previous = team.assignment(&worker, "A task about to be closed").await;
+    let prior_task = previous["task_id"].clone();
+    ok(&dispatch(&mut team.owner, previous).await);
+    let (mut sender, _) = core.capability(&first).await;
+    let question = sender
+        .mutation(
+            "mail.send",
+            json!({"project_id":team.project,"task_id":prior_task,"kind":"question",
+            "to":{"kind":"role","role_id":team.lead["role"]["id"]},"text":"Which table?"}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let id = ok(&question)["message"]["id"].as_str().unwrap();
+    let closed = team
+        .owner
+        .mutation(
+            "task.close",
+            json!({"task_id":prior_task,"outcome":"abandoned"}),
+            Uuid::now_v7(),
+        )
+        .await;
+    ok(&closed);
+    let unanswered: bool = core
+        .db()
+        .query_row(
+            "SELECT answered_at IS NULL AND state <> 'failed' FROM messages WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(unanswered, "the earlier question must remain unanswered");
+
+    codex_turn(&core, &account, &worker, &first, "task_complete").await;
+    let (idle, _) = team.resume(&worker, &launches).await;
+    let next = team
+        .assignment(&idle, "A different task after the close")
+        .await;
+    let response = dispatch(&mut team.owner, next).await;
+    assert!(
+        response["result"]["queued_dispatch"].is_object(),
+        "the closed task's unanswered question must not block dispatch: {response}"
+    );
+    launched(&launches, &first.session, "the next task did not launch");
+}
