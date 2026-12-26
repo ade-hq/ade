@@ -458,13 +458,17 @@ pub(crate) fn flush(service: &Service, store: &Store) {
     }
 }
 
-/// The part of the mail that moves with time (tasks.md 3.2 and 3.6).
-pub(crate) fn tick(service: &Arc<Service>, store: &mut Store, at: Millis) {
-    if store.expire_mail(service.mail.lease_ms, at).is_err() {
+/// The part of the mail that moves with time (tasks.md 3.2 and 3.6). Whether another program holds
+/// the database: each write waits for it under the store lock, so the pass ends at the first one
+/// refused for this, and the rest stays owed to the next pass.
+pub(crate) fn tick(service: &Arc<Service>, store: &mut Store, at: Millis) -> bool {
+    let expired = store.expire_mail(service.mail.lease_ms, at);
+    if expired.is_err() {
         service.trace("mail.expiry_failed");
     }
-    super::raised::tick(service, store, at);
+    let held = expired.is_err_and(|error| error.busy()) || super::raised::tick(service, store, at);
     flush(service, store);
+    held
 }
 
 impl Service {
@@ -473,8 +477,9 @@ impl Service {
             return;
         };
         let mut store = store.lock().expect("store poisoned");
-        tick(self, &mut store, now());
-        self.approvals.retry(self, &store);
+        if !tick(self, &mut store, now()) {
+            self.approvals.retry(self, &store);
+        }
     }
 }
 

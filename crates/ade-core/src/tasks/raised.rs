@@ -26,21 +26,39 @@ const STEP: Millis = 15 * 60_000;
 /// How long the turns of a role hold back that it does not read.
 const HOLD: Millis = 60 * 60_000;
 
-pub(super) fn tick(service: &Arc<Service>, store: &mut Store, at: Millis) {
+/// Why a step was not taken.
+enum Untaken {
+    /// Another program holds the database, and every further step would wait for it too.
+    Held,
+    /// For a reason of its own, which holds back no other step.
+    Failed,
+}
+
+impl From<TaskFault> for Untaken {
+    fn from(_: TaskFault) -> Self {
+        Self::Failed
+    }
+}
+
+/// Takes the steps that are due. True when it ended early because another program holds the
+/// database.
+pub(super) fn tick(service: &Arc<Service>, store: &mut Store, at: Millis) -> bool {
     let (Ok(questions), Ok(events)) = (store.waiting_questions(), store.unread_events()) else {
         service.trace("mail.steps_unreadable");
-        return;
+        return false;
     };
-    for question in &questions {
-        if raise_question(service, store, question, at).is_err() {
+    let held = |taken: Result<(), Untaken>| {
+        taken.is_err_and(|untaken| {
             service.trace("mail.step_failed");
-        }
-    }
-    for case in cases(events) {
-        if raise_unread(service, store, &case, at).is_err() {
-            service.trace("mail.step_failed");
-        }
-    }
+            matches!(untaken, Untaken::Held)
+        })
+    };
+    questions
+        .iter()
+        .any(|question| held(raise_question(service, store, question, at)))
+        || cases(events)
+            .iter()
+            .any(|case| held(raise_unread(service, store, case, at)))
 }
 
 /// The unread events of one reader are one case, oldest first.
@@ -63,7 +81,7 @@ fn raise_question(
     store: &mut Store,
     question: &Stuck,
     at: Millis,
-) -> Result<(), TaskFault> {
+) -> Result<(), Untaken> {
     let from = question.pm_at.unwrap_or(question.since);
     if question.owner_at.is_some() || at < from + STEP {
         return Ok(());
@@ -113,7 +131,7 @@ fn raise_unread(
     store: &mut Store,
     case: &[Stuck],
     at: Millis,
-) -> Result<(), TaskFault> {
+) -> Result<(), Untaken> {
     let first = &case[0];
     let pm_at = case.iter().filter_map(|event| event.pm_at).min();
     let owner_at = case.iter().filter_map(|event| event.owner_at).min();
@@ -341,7 +359,7 @@ fn write(
     rows: &[Raised<'_>],
     mut notice: Option<Notice>,
     at: Millis,
-) -> Result<(), TaskFault> {
+) -> Result<(), Untaken> {
     let mut changes: Vec<(TaskRecord, TaskMutation)> = Vec::new();
     for row in rows {
         let known = changes
@@ -375,7 +393,10 @@ fn write(
         .iter()
         .map(|(task, mutation)| Change::MutateTask(task, mutation))
         .collect();
-    store.apply(&changes).map_err(|_| internal())?;
+    store.apply(&changes).map_err(|error| match error.busy() {
+        true => Untaken::Held,
+        false => Untaken::Failed,
+    })?;
     super::publish(service, store, since);
     for row in rows {
         if let Ok(Some(message)) = store.mail(&row.message.id) {
