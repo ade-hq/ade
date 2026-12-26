@@ -24,10 +24,12 @@ golden=golden.qcow2
 work=$(mktemp -d "$data/guest.XXXXXXXX")
 tap_created=false
 started=false
+readiness_relay=
 cleanup() {
   if $started && systemctl is-active -q ci-job-guest.service; then
     systemctl stop ci-job-guest.service || return
   fi
+  if [[ -n $readiness_relay ]]; then wait "$readiness_relay"; fi
   if $tap_created; then ip link delete ci-job; fi
   rm -rf -- "$work"
 }
@@ -68,7 +70,7 @@ NET
     genisoimage -quiet -output "$work/seed.iso" -volid cidata -joliet -rock "$work/seed"
     qemu-img create -q -f qcow2 -F qcow2 -b "$data/$image" "$work/disk.qcow2" 100G
     ;;
-  run | probe)
+  run | probe | preflight)
     [[ -f $golden && $(stat -c %a "$golden") == 444 ]]
     qemu-img create -q -f qcow2 -F qcow2 -b "$data/$golden" "$work/disk.qcow2"
     ;;
@@ -106,8 +108,8 @@ until "${agent[@]}" 2>/dev/null; do
   sleep 2
 done
 
-if [[ $mode == run || $mode == probe ]]; then
-  tar -c -C "$scripts" launch-runner.sh probe-runtime.sh |
+if [[ $mode != prepare ]]; then
+  tar -c -C "$scripts" launch-runner.sh probe-runtime.sh runner-startup-error.awk probe-listener-network.sh |
     "$scripts/guest-agent.py" --stdin "$work/agent.sock" /bin/tar \
       --no-same-owner -x -C /usr/local/lib/ci-guest
 fi
@@ -141,8 +143,23 @@ case $mode in
     printf '%s\n' "$LAN_PROBE_ADDRESS" |
       "$scripts/guest-agent.py" --stdin "$work/agent.sock" /bin/bash -c \
         'umask 077; cat >/run/ci-probe-lan'
+    (
+      # Expose readiness while the guest-agent command is still running.
+      for marker in 'CI runner readiness: listening' 'CI runner readiness: job started'; do
+        until grep -qxF -e "$marker" -e "$marker"$'\r' "$work/console.log" 2>/dev/null; do
+          systemctl is-active -q ci-job-guest.service || exit 0
+          sleep 1
+        done
+        printf '\n%s\n' "$marker" >/dev/ttyS0
+      done
+    ) </dev/null &
+    readiness_relay=$!
     "$scripts/guest-agent.py" --stdin --timeout 2700 \
       "$work/agent.sock" /usr/local/lib/ci-guest/launch-runner.sh
+    ;;
+  preflight)
+    "$scripts/guest-agent.py" --stdin --timeout 120 \
+      "$work/agent.sock" /usr/local/lib/ci-guest/launch-runner.sh --preflight
     ;;
   probe)
     bash "$scripts/verify-isolation.sh" "$work/agent.sock"
