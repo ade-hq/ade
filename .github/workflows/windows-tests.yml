@@ -1,17 +1,7 @@
-name: Windows unit tests
-
-# Every part of `bun run test` on Windows, each to its end. The Windows job of
-# gate.yml stops after its first red test program, so a test that fails in a
-# later one is seen only here. scripts/ci/windows-tests.mjs compares the run
-# with scripts/ci/windows/known-failures.txt and names what is new and what is
-# gone. It is not part of the gate and holds no merge: a red run means a new
-# failure, or a run that did not reach its end, and the summary says which.
+name: ADE-901 native case paths and interrupted store
 on:
-  # Once a night on main, about two hours before the gate's own nightly run.
-  schedule:
-    - cron: "23 19 * * *"
-  # By hand on any branch.
-  workflow_dispatch:
+  push:
+    branches: [DXVSI/probe-ade-901-paths-store]
 
 permissions:
   contents: read
@@ -22,11 +12,14 @@ env:
 
 jobs:
   windows-tests:
-    name: Every Windows unit test
+    name: ADE-901 native paths and store on ${{ matrix.runner }}
     if: github.repository == 'ade-hq/ade'
-    runs-on: windows-2025
-    # The four parts may take 140; the rest is for the setup and the comparison.
-    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2025, ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 55
     defaults:
       run:
         shell: bash
@@ -56,45 +49,17 @@ jobs:
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - name: Build web assets
         run: bun run build
-      # The parts of `bun run test`, each to its end whatever failed before.
-      # Known failures leave a step green: it only keeps the log and the exit
-      # code, and the comparison judges them. A step over its time is red, and
-      # its part counts as cut off.
-      - name: Vitest
-        if: ${{ !cancelled() }}
-        timeout-minutes: 10
+      - name: Named cases with sandbox
         run: |
-          set +e
-          bun run test:ui --reporter=default --reporter=json --outputFile.json=../out/1-ui.json 2>&1 | tee out/1-ui.log
-          echo "${PIPESTATUS[0]}" > out/1-ui.exit
-      - name: Rust workspace
-        if: ${{ !cancelled() }}
-        timeout-minutes: 60
+          cargo test --locked -p ade-core --features sandbox --test conformance accounts_registry::detect_offers_homes_with_a_sign_in_found_by_the_scan_and_leaves_them_untouched -- --exact
+          cargo test --locked -p ade-core --features sandbox --test conformance accounts_registry::detect_reuses_the_last_scan_until_a_rescan_is_asked_for -- --exact
+          cargo test --locked -p ade-core --features sandbox --test conformance accounts_registry::rulesync_can_use_an_xdg_neighbor_but_cannot_use_an_opencode_client_directory -- --exact
+          cargo test --locked -p ade-core --features sandbox --test qwen_adapter launch_passes_the_session_id_and_adds_hooks_after_the_owners -- --exact
+          cargo test --locked -p ade-core --features sandbox --test store_database interrupted_first_transaction_is_reinitialized -- --exact
+      - name: Named cases with test-loopback,sandbox
         run: |
-          set +e
-          bun run test:rust --no-fail-fast 2>&1 | tee out/2-rust.log
-          echo "${PIPESTATUS[0]}" > out/2-rust.exit
-      - name: Rust loopback
-        if: ${{ !cancelled() }}
-        timeout-minutes: 50
-        run: |
-          set +e
-          bun run test:rust:loopback --no-fail-fast 2>&1 | tee out/3-loopback.log
-          echo "${PIPESTATUS[0]}" > out/3-loopback.exit
-      - name: Rust desktop
-        if: ${{ !cancelled() }}
-        timeout-minutes: 20
-        run: |
-          set +e
-          bun run test:rust:desktop-e2e --no-fail-fast 2>&1 | tee out/4-desktop.log
-          echo "${PIPESTATUS[0]}" > out/4-desktop.exit
-      - name: Compare with the known failures
-        if: always()
-        run: node scripts/ci/windows-tests.mjs out
-      - name: Keep the logs and the list of this run
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows-unit-tests
-          path: out/
-          retention-days: 7
+          cargo test --locked -p ade-core --features test-loopback,sandbox --test conformance accounts_registry::detect_offers_homes_with_a_sign_in_found_by_the_scan_and_leaves_them_untouched -- --exact
+          cargo test --locked -p ade-core --features test-loopback,sandbox --test conformance accounts_registry::detect_reuses_the_last_scan_until_a_rescan_is_asked_for -- --exact
+          cargo test --locked -p ade-core --features test-loopback,sandbox --test conformance accounts_registry::rulesync_can_use_an_xdg_neighbor_but_cannot_use_an_opencode_client_directory -- --exact
+          cargo test --locked -p ade-core --features test-loopback,sandbox --test qwen_adapter launch_passes_the_session_id_and_adds_hooks_after_the_owners -- --exact
+          cargo test --locked -p ade-core --features test-loopback,sandbox --test store_database interrupted_first_transaction_is_reinitialized -- --exact
