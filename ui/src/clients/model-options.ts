@@ -455,6 +455,7 @@ export function createModelOptions(
   createEffect(connection, () => picker?.connected());
 
   return {
+    client: () => scope()?.client,
     options: () => currentView()?.options,
     unavailable: () => currentView()?.failed ?? false,
     refreshing: () => currentView()?.refreshing ?? false,

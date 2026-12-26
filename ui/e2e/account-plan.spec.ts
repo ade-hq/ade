@@ -918,11 +918,11 @@ test("Keyboard and drag reorder, addition, removal and revision conflict", async
 for (const [language, line] of [
   [
     "ru",
-    "Если агент Claude Code упёрся в лимит аккаунта посреди работы, к другому клиенту он пока не переходит: ждёт сброса или свободного аккаунта Claude.",
+    "Если агент Claude Code упирается в лимит посреди работы, он остаётся в Claude Code и ждёт сброса лимита или свободного аккаунта Claude.",
   ],
   [
     "en",
-    "If a Claude Code agent hits its account limit in the middle of its work, it does not switch to another client yet: it waits for the reset or for a free Claude account.",
+    "If a Claude Code agent hits its account limit mid-task, it stays in Claude Code and waits for the reset or an available Claude account.",
   ],
 ] as const)
   for (const width of [390, 1440])

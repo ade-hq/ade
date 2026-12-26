@@ -71,14 +71,14 @@ test("its words", () => {
     signs.outsideLink,
   ];
   expect(said(ru.accounts.generator)).toEqual([
-    "Rulesync настроен обновлять файлы этого клиента. Его настройки: /rules",
+    "Rulesync настроен обновлять файлы программы. Папка настроек: /rules",
     "В QWEN.md есть строка, которую Rulesync оставляет в своих файлах",
     "Рядом с hooks.json лежит служебный файл Rulesync",
     "Некоторые файлы здесь ведут в папку другого аккаунта: /fixture/.qwen",
     "Некоторые файлы здесь ведут за пределы этой папки",
   ]);
   expect(said(en.accounts.generator)).toEqual([
-    "Rulesync is set up to update this client's files. Its settings: /rules",
+    "Rulesync is set up to update agent program files. Settings folder: /rules",
     "QWEN.md has a line that Rulesync leaves in its files",
     "Rulesync keeps a file of its own next to hooks.json",
     "Some files here are links into another account's folder: /fixture/.qwen",

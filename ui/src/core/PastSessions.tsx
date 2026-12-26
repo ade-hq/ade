@@ -161,10 +161,12 @@ export function createPastSessions(
       setCarry(false);
       keep(false, row);
     },
-    label: (id: string | null) =>
-      id === null
-        ? text.defaultHome
-        : (account(id)?.label ?? strings.accounts.start.unknownAccount),
+    label: (id: string | null) => {
+      const selected = client();
+      return id === null
+        ? text.defaultHome(selected && strings.accounts.clients[selected])
+        : (account(id)?.label ?? strings.accounts.start.unknownAccount);
+    },
     plain: (id: string | null) => {
       const item = account(id);
       return id === null || (item !== undefined && plainHome(item));

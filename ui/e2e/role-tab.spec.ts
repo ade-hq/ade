@@ -5657,7 +5657,7 @@ test("keeps the model menu aligned after a held press", async ({
   await picker.click({ delay: 200 });
   await expect(list).toBeVisible();
   await expect(
-    form.getByText("From client settings", { exact: true }),
+    form.getByText("From Claude Code settings", { exact: true }),
   ).toBeVisible();
   await expect(form.getByText(/List as of|adehq list from/)).toHaveCount(0);
   await expect(

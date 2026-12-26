@@ -1637,7 +1637,7 @@ const qwenGuidance = {
       "Restore the original profile folder on the computer where the account is registered.",
     savedEffort: "High",
     defaultEffort: "Default",
-    configured: "From client settings",
+    configured: "From Qwen Code settings",
   },
   ru: {
     alternative:
@@ -1646,7 +1646,7 @@ const qwenGuidance = {
       "Восстановите исходную папку профиля на компьютере, где зарегистрирован аккаунт.",
     savedEffort: "Высокое",
     defaultEffort: "По умолчанию",
-    configured: "Из настроек клиента",
+    configured: "Из настроек Qwen Code",
   },
 };
 

@@ -1257,7 +1257,7 @@
   overscroll-behavior: contain;
   display: grid;
   gap: 0.125rem;
-  inline-size: min(19rem, calc(100vw - 1rem));
+  inline-size: min(23rem, calc(100vw - 1rem));
   padding: var(--space-1);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -1267,17 +1267,6 @@
 
 .role-tab-menu[hidden] {
   display: none;
-}
-
-/* A phone's small text is larger: the reasons get the width it has to give. */
-@media (max-width: 43.99rem) {
-  .role-tab-menu {
-    inline-size: min(22rem, calc(100vw - 1rem));
-  }
-}
-
-.role-tab-menu-at-limit {
-  inline-size: min(23rem, calc(100vw - 1rem));
 }
 
 .role-tab-menu .role-tab-action {

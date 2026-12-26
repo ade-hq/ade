@@ -39,7 +39,7 @@ test("self-restart: each reason why adehq did not restart a role", () => {
   const reasons: Record<Common_RestartObstacle, string> = {
     off: "restart after a limit reset is off in the role's settings",
     other_authority: "adehq is not the one who brings this role back",
-    unsupported: "this client cannot be restarted with a message",
+    unsupported: "the agent program cannot be restarted with a message",
     unverified: "the session is not confirmed",
     metered: "the account can spend past its plan",
     account_held: "the account is on hold",

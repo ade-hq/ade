@@ -207,7 +207,9 @@ export function SetupChecks(props: { core: CoreActions; onSkip: () => void }) {
                       <code class="setup-check-path">{program.path}</code>
                     </p>
                     <Show when={!program.starts}>
-                      <p class="muted">{copy().clientCannotStart}</p>
+                      <p class="muted">
+                        {copy().clientCannotStart(clientNames[program.client])}
+                      </p>
                     </Show>
                   </>
                 )}

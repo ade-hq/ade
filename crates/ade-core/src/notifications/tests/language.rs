@@ -526,14 +526,19 @@ fn a_failed_recovery_gives_the_reason_in_the_words_of_the_window_and_never_a_cod
             failed(Some(code), bare);
             continue;
         }
+        let (en_end, ru_end) = if matches!(*code, "not_resumable" | "unsupported_resume") {
+            (
+                "Restart the agent with a new session.",
+                "Перезапустите агента с новой сессией.",
+            )
+        } else {
+            ("Resume it when ready.", "Возобновите его, когда нужно.")
+        };
         failed(
             Some(code),
             [
-                &format!("Not recovered: {english}. Resume it when ready."),
-                &format!(
-                    "Не восстановлен: {}. Возобновите его, когда нужно.",
-                    russian[code]
-                ),
+                &format!("Not recovered: {english}. {en_end}"),
+                &format!("Не восстановлен: {}. {ru_end}", russian[code]),
             ],
         );
     }
@@ -561,6 +566,41 @@ fn a_failed_recovery_gives_the_reason_in_the_words_of_the_window_and_never_a_cod
         failed(Some(code), bare);
     }
     failed(None, bare);
+}
+
+#[test]
+fn a_failed_recovery_offers_a_new_session_only_when_it_cannot_resume() {
+    let core = Core::start(|_| {});
+    for (code, texts) in [
+        (
+            "not_resumable",
+            [
+                "Not recovered: the session cannot be resumed. Restart the agent with a new session.",
+                "Не восстановлен: сессию нельзя возобновить. Перезапустите агента с новой сессией.",
+            ],
+        ),
+        (
+            "unsupported_resume",
+            [
+                "Not recovered: the agent program cannot resume this session. Restart the agent with a new session.",
+                "Не восстановлен: программа агента не может возобновить эту сессию. Перезапустите агента с новой сессией.",
+            ],
+        ),
+        (
+            "attempts",
+            [
+                "Not recovered: three attempts failed. Resume it when ready.",
+                "Не восстановлен: три попытки не удались. Возобновите его, когда нужно.",
+            ],
+        ),
+    ] {
+        core.tab_says(texts, |service| {
+            let names = (Some("Project".into()), Some("Role".into()));
+            service
+                .notifications
+                .recovery_failed(service, names, Some(code), None);
+        });
+    }
 }
 
 #[test]
