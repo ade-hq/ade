@@ -484,11 +484,19 @@ fn may_wait(adapter: &Generation, last_write: Option<i64>) -> bool {
         && !adapter.confirmed_idle(last_write)
 }
 
-/// Whether an account that the choice left out without a reading has one by now.
-fn answered_since(service: &Service, store: &Store, skipped: &[AccountMoveSkip]) -> Result<bool> {
+/// Whether an account that the choice left out as unknown has other numbers now than the choice saw.
+fn answered_since(
+    service: &Service,
+    store: &Store,
+    skipped: &[AccountMoveSkip],
+    seen: &managed_plan::history::Seen,
+) -> Result<bool> {
+    let seen = seen.lock().expect("seen numbers poisoned");
     for skip in skipped {
         if skip.reason == MoveSkipReason::ReadingUnknown
+            && let Some(saw) = seen.get(&skip.account_id)
             && let Some(account) = store.account(&skip.account_id).map_err(store_failure)?
+            && account.account.limits != *saw
             && service.recovery_verdict(&account) != LimitVerdict::Unknown
         {
             return Ok(true);
@@ -1286,6 +1294,7 @@ impl Manager {
         };
         let mut settings_at_admission = None;
         let mut plan_pick = None;
+        let mut seen = managed_plan::history::Seen::default();
         let target = if let Some((_, args)) = manual {
             if args.to_account_id == source.account_id {
                 return Err(invalid_argument("/args/to_account_id", "same_account"));
@@ -1350,6 +1359,7 @@ impl Manager {
                         managed_plan::successor(&db, &role, kind, &source.account_id)?,
                     )
                 };
+                seen = asked.seen();
                 loop {
                     let pick = match managed_plan::choose(
                         service,
@@ -1681,9 +1691,9 @@ impl Manager {
                     silent |= crate::accounts::moves::unanswered(&store, skip, None)?;
                 }
                 // An answer that came after the choice has ended the failure for which the account
-                // would be asked again, so this try goes by it. After another one like that the
-                // account is asked again at the usual times.
-                let answered = !silent && answered_since(service, &store, &block.skipped)?;
+                // would be asked again, so this try goes by it, also beside a client that is still
+                // silent. After another one like that the account is asked again at the usual times.
+                let answered = answered_since(service, &store, &block.skipped, &seen)?;
                 if answered && !chose_again {
                     drop(store);
                     drop(_fence);

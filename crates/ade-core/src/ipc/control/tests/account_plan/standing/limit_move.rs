@@ -980,6 +980,10 @@ async fn an_agent_at_its_limit_is_not_stopped_for_an_account_of_another_client()
 #[derive(Default)]
 struct ClaudeCode {
     silent: AtomicBool,
+    /// The client in this folder stays silent whatever the others do.
+    mute: Mutex<Option<PathBuf>>,
+    /// The client names its plan, but the service gives it no numbers.
+    without_numbers: AtomicBool,
     runs: AtomicBool,
     ran: AtomicBool,
 }
@@ -1020,6 +1024,16 @@ impl ClaudeCode {
                             if !matches!(ctx.sleep(Duration::from_millis(20)), Ok(None)) {
                                 return;
                             }
+                        }
+                        let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+                        let home = home.map(PathBuf::from);
+                        while home.is_some() && *double.mute.lock().unwrap() == home {
+                            if !matches!(ctx.sleep(Duration::from_millis(20)), Ok(None)) {
+                                return;
+                            }
+                        }
+                        if double.without_numbers.load(Ordering::Acquire) {
+                            return claude_answers::without_numbers(&ctx);
                         }
                         let limits = claude_answers::Limits {
                             given: now(),
@@ -1169,6 +1183,80 @@ async fn another_answer_right_after_the_second_choice_leaves_the_account_to_the_
     answers_behind_the_choice(&core, &client, &third, &second);
 
     assert_resume(&last_launch(&core), &third, &role.launch);
+}
+
+/// Event: one account answers just after the choice while the client of another one still says
+/// nothing. The agent does not wait for the silent one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_right_after_the_choice_counts_beside_a_client_that_is_still_silent() {
+    if !has_a_probe() {
+        return;
+    }
+    let mut core = looks_often("reading_min_interval_ms = 1\nvendor_command_timeout_ms = 3000\n");
+    let client = ClaudeCode::install(&mut core);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let claude = AccountClient::ClaudeCode;
+    let third = Account::register(&core, &mut owner, "third", claude, false).await;
+    let accounts = [(&pair.first, None), (&pair.second, None), (&third, None)];
+    plan(&core, &pair.project, &accounts, &[], true);
+    let mut role = worker(&core, &mut owner, &pair, "worker").await;
+    *client.mute.lock().unwrap() = Some(third.home.clone());
+    client.silent.store(true, Ordering::Release);
+    for account in [&pair.second, &third] {
+        account.reading_at(&core, 20, in_an_hour(), now() - 10 * MINUTE);
+    }
+    let asked = json!({"account_id": third.id});
+    ok(&owner.req("account.read_limits", asked).await);
+    let terminal = role.terminal["id"].as_str().unwrap();
+    let gate = core.service().pty.park_left_out_of(terminal);
+    play(&mut role, "menu_open", in_an_hour()).await;
+    answers_behind_the_choice(&core, &client, &pair.second, &gate);
+
+    let next = last_launch(&core);
+    *client.mute.lock().unwrap() = None;
+    assert_resume(&next, &pair.second, &role.launch);
+    let told = blocks(&core, &role);
+    assert!(told.is_empty(), "waited for the silent client: {told:?}");
+}
+
+/// Event: the account's numbers lack the window that its share needs, and the service gives no
+/// others. Its client has answered, so nothing is chosen or asked again for this stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn numbers_without_the_window_of_a_share_are_no_late_answer() {
+    if !has_a_probe() {
+        return;
+    }
+    let mut core = looks_often("reading_min_interval_ms = 1\nvendor_command_timeout_ms = 3000\n");
+    let client = ClaudeCode::install(&mut core);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let accounts = [(&pair.first, None), (&pair.second, Some(50))];
+    plan(&core, &pair.project, &accounts, &[], true);
+    let mut role = worker(&core, &mut owner, &pair, "worker").await;
+    client.without_numbers.store(true, Ordering::Release);
+    pair.second.reading(&core, 20, in_an_hour());
+    let renamed = "UPDATE account_readings
+                   SET reading = json_set(reading, '$.windows[0].name', 'seven_day')
+                   WHERE account_id = ?1";
+    let changed = core.db().execute(renamed, [&pair.second.id]);
+    assert_eq!(changed.unwrap(), 1);
+    let terminal = role.terminal["id"].as_str().unwrap().to_owned();
+    let first = core.service().pty.park_left_out_of(&terminal);
+    play(&mut role, "menu_open", in_an_hour()).await;
+    let held = first.parks_within(BOUND);
+    let next = core.service().pty.park_left_out_of(&terminal);
+    first.open();
+    assert!(held, "the choice left no account out");
+    let unknown = (json!(pair.second.id), json!("reading_unknown"));
+    let skipped = left_out(&core, &role).await;
+    // Longer than the time of the first repeat, 3 s after the stop.
+    let again = next.parks_within(Duration::from_secs(5));
+    next.open();
+    assert_eq!(skipped, unknown);
+    assert!(!again, "it chose again without a new answer");
+    stays_where_it_is(&core, &role);
+    assert_no_launch(&core);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
