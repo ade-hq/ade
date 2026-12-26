@@ -1098,6 +1098,8 @@ fn schedule_wait(
     // A wait for a sign-in shows no time. It keeps the known end of another account all the same:
     // until then the day is not counted, and the next look comes by it.
     let shown = |until: Option<i64>| until.filter(|_| reason != "sign_in");
+    // The end of a hold has no time of its own, and the tab has other words after it.
+    let was_held = episode.wait_reason.as_deref() == Some("account_held");
     let changed =
         episode.wait_reason.as_deref() != Some(reason) || episode.wait_due_at != shown(until);
     // The reset that a kept try waits behind stays while the reading after it is still to come.
@@ -1157,7 +1159,7 @@ fn schedule_wait(
     account_follows(service, store, &episode.terminal_id);
     reset_follows(service, store, &episode.terminal_id);
     leave_the_start_for_later(service, store, &episode)?;
-    if timed {
+    if timed || was_held && changed {
         publish_tab(service, store, &episode.terminal_id);
     }
     // A wait for a reading with no time to come, once the one try by time is spent: nothing would
