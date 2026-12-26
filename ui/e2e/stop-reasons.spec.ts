@@ -1498,11 +1498,17 @@ for (const [width, height] of [
   test(
     `the card keeps the branch above the words of a failed try, ${String(width)}`,
     {
-      tag: "@chromium",
-      annotation: {
-        type: "why-widths",
-        description: "a phone shows the list alone, a desktop a narrow rail",
-      },
+      annotation: [
+        {
+          type: "why-widths",
+          description: "a phone shows the list alone, a desktop a narrow rail",
+        },
+        {
+          type: "why-engines",
+          description:
+            "each engine wraps the card's lines itself, WebKit is the window's",
+        },
+      ],
     },
     async ({ page }, info) => {
       const branch = "payments/f-412-card-form";
@@ -1549,6 +1555,12 @@ for (const [width, height] of [
         "попытка не удалась, запустите агента",
       );
       await expect(card.locator(".project-item-branch")).toHaveText(branch);
+      // Both rows are on screen, and neither is cut or breaks a word.
+      await expect(card.locator(".project-item-branch")).toBeVisible();
+      await expect(card.locator(".project-item-state")).toBeVisible();
+      await expectWholeWords(
+        card.locator(".project-item-branch, .project-item-state"),
+      );
       // `toHaveText` also reads words that the card does not draw.
       await expect
         .poll(() =>

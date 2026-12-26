@@ -911,6 +911,15 @@ async fn what_was_last_known_counts_at_any_age_only_where_nobody_can_ask() {
             let started = named(&mut owner, &pair.project, "ceiling", &pair.first).await;
             assert_account(ok(&started), &pair.first);
             assert_home(&last_launch(&core), &pair.first);
+            // The ceiling alone under both numbers, the share still over them: its own refusal.
+            let under = "UPDATE accounts SET limit_ceiling_percent = 10 WHERE id = ?1";
+            under_lock(&core, || {
+                core.db().execute(under, [&pair.first.id]).unwrap()
+            });
+            let refused = named(&mut owner, &pair.project, "over-ceiling", &pair.first).await;
+            let details = &refused["error"]["details"];
+            assert_eq!(details["reason"], "ceiling_reached", "{refused}");
+            assert_no_launch(&core);
         }
     }
 }

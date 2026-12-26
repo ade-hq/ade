@@ -6300,48 +6300,57 @@ for (const [reason, words] of [
 ] as const)
   for (const [width, height] of [
     [390, 844],
+    [800, 600],
     [1440, 900],
   ] as const)
-    test(`a start refused for ${reason} on an account that cannot be asked, ${width}px`, async ({
-      page,
-    }, info) => {
-      const now = new Date("2026-12-10T10:00:00.000Z");
-      const stopped: Common_Terminal = {
-        ...terminal,
-        agent: {
-          ...terminal.agent!,
-          session: { ...terminal.agent!.session, resumable: true },
-          notes: [],
+    test(
+      `a start refused for ${reason} on an account that cannot be asked, ${width}px`,
+      {
+        annotation: {
+          type: "why-widths",
+          description:
+            "the refusal is read on a phone and on the smallest window",
         },
-      };
-      await page.clock.setFixedTime(now);
-      await page.setViewportSize({ width, height });
-      await addCoreBridge(page, coreBridge, {
-        project,
-        terminal: stopped,
-        epoch,
-        at,
-        accounts: [subscription],
-        relaunchRefusal: {
-          account_id: accountId,
-          reason,
-          limit_percent: 50,
-          unaskable: true,
-        },
-      });
-      await page.goto(
-        `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
-      );
-      await page
-        .locator(".stopped-role")
-        .getByRole("button", { name: "Запустить", exact: true })
-        .click();
-      const refusal = page.getByRole("alert").filter({ hasText: words });
-      await expect(refusal).toBeVisible();
-      await page.evaluate(() => document.fonts.ready);
-      await refusal.scrollIntoViewIfNeeded();
-      await shot(page, {
-        path: info.outputPath(`unaskable-${reason}-${width}.png`),
-        animations: "disabled",
-      });
-    });
+      },
+      async ({ page }, info) => {
+        const now = new Date("2026-12-10T10:00:00.000Z");
+        const stopped: Common_Terminal = {
+          ...terminal,
+          agent: {
+            ...terminal.agent!,
+            session: { ...terminal.agent!.session, resumable: true },
+            notes: [],
+          },
+        };
+        await page.clock.setFixedTime(now);
+        await page.setViewportSize({ width, height });
+        await addCoreBridge(page, coreBridge, {
+          project,
+          terminal: stopped,
+          epoch,
+          at,
+          accounts: [subscription],
+          relaunchRefusal: {
+            account_id: accountId,
+            reason,
+            limit_percent: 50,
+            unaskable: true,
+          },
+        });
+        await page.goto(
+          `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+        );
+        await page
+          .locator(".stopped-role")
+          .getByRole("button", { name: "Запустить", exact: true })
+          .click();
+        const refusal = page.getByRole("alert").filter({ hasText: words });
+        await expect(refusal).toBeVisible();
+        await page.evaluate(() => document.fonts.ready);
+        // Nothing scrolls first: the frame is what a person sees after the press.
+        await shot(page, {
+          path: info.outputPath(`unaskable-${reason}-${width}.png`),
+          animations: "disabled",
+        });
+      },
+    );
