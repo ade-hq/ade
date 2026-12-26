@@ -793,20 +793,20 @@
     "default": null,
     "allowed": null,
     "label": {
-      "en": "Spending past the plan",
-      "ru": "Траты сверх плана"
+      "en": "Paid work after the limit",
+      "ru": "Платная работа после лимита"
     },
     "description": {
-      "en": "Allow or revoke this project's use of a subscription after the included limit is exhausted.",
-      "ru": "Разрешает проекту использовать подписку после исчерпания включённого лимита или отзывает это разрешение."
+      "en": "When the subscription limit runs out, the agent can keep working for an extra charge if the account has enabled it. These are the accounts you have allowed to do this in this project.",
+      "ru": "Когда лимит подписки кончается, агент может продолжить за отдельные деньги, если в аккаунте включена такая оплата. Здесь аккаунты, на которых вы разрешили это в проекте."
     },
     "effect": {
-      "en": "The owner's consent can allow additional account charges.",
-      "ru": "Согласие владельца может привести к дополнительным расходам по аккаунту."
+      "en": "Paid work after the limit may incur extra charges on the account.",
+      "ru": "Платная работа после лимита может привести к доплате по аккаунту."
     },
     "restart_required": false,
     "guard": "owner_only",
-    "managed_in": "Project Settings > Spending past the plan"
+    "managed_in": "Project Settings > Paid work after the limit"
   },
   {
     "id": "project_catalogue",

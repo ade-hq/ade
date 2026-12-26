@@ -93,6 +93,7 @@ const {
   isToday,
   clock,
   moment,
+  datedMoment,
   wholeDay,
   ago,
   when,
@@ -163,6 +164,18 @@ const notInMain = (mergeRecorded: boolean): string =>
   mergeRecorded
     ? "The merge is not visible on this computer yet. Update the project's main branch."
     : "These changes are not in the main branch on this computer yet. If they are already merged, update it.";
+
+const paidWork = {
+  title: "Paid work after the limit",
+  explanation:
+    "When the subscription limit runs out, the agent can keep working for an extra charge if the account has enabled it.",
+  revokeHint:
+    "You can turn it off in project settings under “Paid work after the limit”.",
+  none: "Extra charges after the limit are off",
+  possible: "Extra charges are possible after the limit",
+  unknown: "adehq does not know whether extra charges are enabled",
+  accountSettings: "Account settings",
+};
 
 export const en = {
   desktopPickers: {
@@ -4948,8 +4961,27 @@ export const en = {
     limits: {
       title: "Project limits",
       periods: { fiveHour: "5h", week: "week", month: "month" },
+      projectAccounts: "Project accounts",
+      readingPlan: "Reading project accounts…",
+      planReadFailed: "Could not read the project accounts.",
+      defaultAccount:
+        "If no account is chosen for the role, adehq uses the default account of each program. You can choose another at the start.",
+      newAgentDefault: "A new agent uses the default account.",
+      defaultAccountMark: "Default",
+      outsidePlan: "Not a project account",
+      workingNow: "Working now",
+      otherAccounts: "Other accounts",
+      working: (names: string, _count: number) => `Working: ${names}`,
+      leftLabel: "left",
+      left: (percent: string) => `${percent} left`,
+      projectUsed: (percent: string, window: string) =>
+        `This project used ${percent} of the allowance (${window}).`,
+      noProjectUsage: "This project has not worked on it in the last 30 days",
+      noGroupUsage:
+        "This project has not worked on these accounts in the last 30 days",
+      agentReports: "Fresh numbers appear when the agent reports new limits.",
       none: "No accounts",
-      noneText: "Usage limits will appear once the project has agents.",
+      noneText: "Connect an account or add one in Project accounts.",
       reset: (time: string) => `resets ${time}`,
       goesOn: (role: string, from: string, to: string) =>
         `${role}: the limit of “${from}” is used up, work goes on with “${to}”`,
@@ -5649,6 +5681,7 @@ export const en = {
       reading: "reading…",
       read: "Refresh",
       readLabel: (account: string) => `Refresh limits: ${account}`,
+      usedLabel: "used",
       readFailed: "Could not read this account's limits.",
       qwenOpen: "Open Qwen window",
       qwenTitle: (account: string) => `Qwen: ${account}`,
@@ -7764,7 +7797,7 @@ export const en = {
       reapList: "Agents to remove",
       reasons: {
         api_account: "account paid per use",
-        overage_account: "subscription can spend past its plan",
+        overage_account: paidWork.title,
         unmeasured_limit:
           "subscription use cannot be measured, and the project has a limit",
         standing_role: "new standing role",
@@ -7778,7 +7811,7 @@ export const en = {
       /** The reasons as the closed row names them, beside who asks. */
       tags: {
         api_account: "paid per use",
-        overage_account: "past the plan",
+        overage_account: paidWork.title,
         unmeasured_limit: "use not measured",
         standing_role: "standing role",
         external_worktree: "folder outside adehq",
@@ -7800,7 +7833,6 @@ export const en = {
         client: "Agent program",
         account: "Account",
         kind: "Billing",
-        overage: "Past the plan",
         model: "Model",
         effort: "Effort",
         folder: "Folder",
@@ -7857,9 +7889,9 @@ export const en = {
       open: "Details",
       approve: "Approve",
       deny: "Deny",
-      allowInProject: "Allow in this project",
+      allowInProject: "Allow paid work after the limit",
       allowHint: (account: string) =>
-        `Approves this request and consents to spending past the plan for “${account}” in this project, so later starts with this account do not ask. You can take the consent back in the project's settings.`,
+        `You’ll approve this request and allow paid work after the limit for “${account}” in this project. ${paidWork.revokeHint}`,
       approved: (what: string) => `Approved: ${what}.`,
       denied: (what: string) => `Denied: ${what}.`,
       letter: {
@@ -7871,10 +7903,10 @@ export const en = {
         later: "Allowed. The agent reads the letter when it goes on working.",
       },
       allowed: (what: string, account: string) =>
-        `Approved: ${what}. Spending past the plan for “${account}” is allowed in the project.`,
+        `Approved: ${what}. Paid work after the limit is allowed for “${account}” in this project.`,
       gone: "The request was already decided or has expired.",
       consentFailed:
-        "The consent was not saved and the request was not approved. Try again.",
+        "The permission was not saved and the request was not approved. Try again.",
       // What became of the request after its consent was saved.
       keptOutcome: {
         refused: ", but the request itself was not approved.",
@@ -7886,13 +7918,13 @@ export const en = {
           ". The core no longer knows the request, so whether it was approved is unknown.",
       },
       consentKept: (account: string, outcome: string) =>
-        `The consent to spending past the plan for “${account}” is saved${outcome} Later starts with this account in the project will not ask. You can take the consent back in the project's settings, “Spending past the plan”.`,
+        `Permission for paid work after the limit for “${account}” is saved${outcome} ${paidWork.revokeHint}`,
       consentKeptIn: (account: string, project: string, outcome: string) =>
-        `${project}: the consent to spending past the plan for “${account}” is saved${outcome} Later starts with this account in the project will not ask. You can take the consent back in the project's settings, “Spending past the plan”.`,
+        `${project}: permission for paid work after the limit for “${account}” is saved${outcome} ${paidWork.revokeHint}`,
       keptSaid: (account: string) =>
-        `The consent for “${account}” is saved, but the request was not approved.`,
+        `Permission for “${account}” is saved, but the request was not approved.`,
       keptUnsure: (account: string) =>
-        `The consent for “${account}” is saved; whether the request was approved is not known yet.`,
+        `Permission for “${account}” is saved; whether the request was approved is not known yet.`,
       keptDismiss: "Got it",
       termsChanged: (account: string, overage: string) =>
         `The terms changed after the request: “${account}” now reads “${overage}”. A start on this request will no longer go through. Deny it. If the start is still needed, ask for a new request: it will show the current terms.`,
@@ -8100,22 +8132,23 @@ export const en = {
         "Stop and remove the extra roles first: a single-agent project keeps one live role.",
     },
     consents: {
-      title: "Spending past the plan",
-      hint: "Subscriptions this project's agents start with without asking, although the subscription can spend past its plan.",
+      title: paidWork.title,
+      paidWork,
       empty:
-        "No consents. A start on a subscription that can spend past its plan asks you first.",
-      since: (at: string) => `Consent since ${moment(at)}`,
+        "No permissions. Before a start on an account where such payment is on or unknown to adehq, adehq asks you.",
+      since: (at: string, active: boolean) =>
+        active
+          ? `Allowed since\u00a0${datedMoment(at)}`
+          : `Was allowed from\u00a0${datedMoment(at)}`,
       notInForceBadge: "Not in force",
-      notInForceWhy: "The subscription turned out to spend past its plan.",
-      notInForce:
-        "Not in force: the subscription turned out to spend past its plan.",
+      notInForceWhy: "The account terms changed after you gave permission.",
       removedAccount: "Account removed",
-      revoke: "Take back",
+      revoke: "Disallow",
       revokeLabel: (account: string) =>
-        `Take back the consent for “${account}”`,
+        `Disallow paid work after the limit for “${account}”`,
       revoked: (account: string) =>
-        `The consent for “${account}” was taken back.`,
-      failed: "Could not read the consents.",
+        `Paid work after the limit is disallowed for “${account}”.`,
+      failed: "Could not read the permissions.",
       retry: "Retry",
     },
     sessions: {

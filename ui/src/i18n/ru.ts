@@ -93,6 +93,7 @@ const {
   pluralRules,
   clock,
   moment,
+  datedMoment,
   wholeDay,
   ago,
   when,
@@ -174,6 +175,18 @@ const notInMain = (mergeRecorded: boolean): string =>
   mergeRecorded
     ? "Слияние ещё не видно на этом компьютере. Обновите основную ветку проекта."
     : "Этих изменений ещё нет в основной ветке на этом компьютере. Если их уже влили, обновите её.";
+
+const paidWork = {
+  title: "Платная работа после лимита",
+  explanation:
+    "Когда лимит подписки кончается, агент может продолжить за отдельные деньги, если в аккаунте включена такая оплата.",
+  revokeHint:
+    "Запретить её можно в настройках проекта, «Платная работа после лимита».",
+  none: "Доплата после лимита выключена",
+  possible: "Возможна доплата после лимита",
+  unknown: "adehq не знает, включена ли оплата",
+  accountSettings: "Настройки аккаунта",
+};
 
 export const ru: typeof en = {
   desktopPickers: {
@@ -4994,8 +5007,27 @@ export const ru: typeof en = {
     limits: {
       title: "Лимиты проекта",
       periods: { fiveHour: "5 ч", week: "неделя", month: "месяц" },
+      projectAccounts: "Аккаунты проекта",
+      readingPlan: "Читаем аккаунты проекта…",
+      planReadFailed: "Не удалось прочитать аккаунты проекта.",
+      defaultAccount:
+        "Если для роли аккаунт не выбран, adehq берёт аккаунт по умолчанию для каждой программы. При запуске можно выбрать другой.",
+      newAgentDefault: "Новый агент берёт аккаунт по умолчанию.",
+      defaultAccountMark: "По умолчанию",
+      outsidePlan: "Не из аккаунтов проекта",
+      workingNow: "Работают сейчас",
+      otherAccounts: "Другие аккаунты",
+      working: (names: string, count: number) =>
+        `${count === 1 ? "Работает" : "Работают"}: ${names}`,
+      leftLabel: "осталось",
+      left: (percent: string) => `осталось ${percent}`,
+      projectUsed: (percent: string, window: string) =>
+        `Проект потратил ${percent} лимита (${window}).`,
+      noProjectUsage: "Проект не работал на нём за последние 30 дней",
+      noGroupUsage: "Проект не работал на этих аккаунтах за последние 30 дней",
+      agentReports: "Новые числа появятся, когда агент сообщит лимиты.",
       none: "Аккаунтов нет",
-      noneText: "Лимиты появятся, когда у проекта будут агенты.",
+      noneText: "Подключите аккаунт или добавьте его в настройках проекта.",
       reset: (time: string) => `сброс ${time}`,
       goesOn: (role: string, from: string, to: string) =>
         `${role}: лимит на «${from}» исчерпан, работа продолжается на «${to}»`,
@@ -5705,6 +5737,7 @@ export const ru: typeof en = {
       reading: "читаю…",
       read: "Обновить",
       readLabel: (account: string) => `Обновить лимиты: ${account}`,
+      usedLabel: "занято",
       readFailed: "Не удалось прочитать лимиты этого аккаунта.",
       qwenOpen: "Открыть окно Qwen",
       qwenTitle: (account: string) => `Qwen: ${account}`,
@@ -7810,7 +7843,7 @@ export const ru: typeof en = {
       reapList: "Кого убрать",
       reasons: {
         api_account: "аккаунт с оплатой за использование",
-        overage_account: "подписка может тратить сверх плана",
+        overage_account: paidWork.title,
         unmeasured_limit:
           "расход подписки не измерить, а у проекта стоит предел",
         standing_role: "новая постоянная роль",
@@ -7824,7 +7857,7 @@ export const ru: typeof en = {
       /** The reasons as the closed row names them, beside who asks. */
       tags: {
         api_account: "оплата за использование",
-        overage_account: "сверх плана",
+        overage_account: paidWork.title,
         unmeasured_limit: "расход не измерить",
         standing_role: "постоянная роль",
         external_worktree: "папка вне adehq",
@@ -7846,7 +7879,6 @@ export const ru: typeof en = {
         client: "Программа агента",
         account: "Аккаунт",
         kind: "Оплата",
-        overage: "Сверх плана",
         model: "Модель",
         effort: "Усилие",
         folder: "Папка",
@@ -7902,9 +7934,9 @@ export const ru: typeof en = {
       open: "Подробнее",
       approve: "Разрешить",
       deny: "Отклонить",
-      allowInProject: "Разрешать в этом проекте",
+      allowInProject: "Разрешить платную работу после лимита",
       allowHint: (account: string) =>
-        `Разрешит этот запрос и согласится на траты сверх плана для «${account}» в этом проекте: следующие запуски с этим аккаунтом не спросят. Согласие можно отозвать в настройках проекта.`,
+        `Вы разрешите этот запрос и платную работу после лимита для «${account}» в этом проекте. ${paidWork.revokeHint}`,
       approved: (what: string) => `Разрешено: ${what}.`,
       denied: (what: string) => `Отклонено: ${what}.`,
       // The yes to an agent whose command had ended (control.md 5.2).
@@ -7917,10 +7949,10 @@ export const ru: typeof en = {
         later: "Разрешено. Агент прочитает письмо, когда продолжит работу.",
       },
       allowed: (what: string, account: string) =>
-        `Разрешено: ${what}. Траты сверх плана для «${account}» в проекте разрешены.`,
+        `Разрешено: ${what}. Платная работа после лимита для «${account}» в проекте разрешена.`,
       gone: "Запрос уже решён или истёк.",
       consentFailed:
-        "Согласие не сохранено, запрос не разрешён. Попробуйте ещё раз.",
+        "Разрешение не сохранено, запрос не разрешён. Попробуйте ещё раз.",
       // What became of the request after its consent was saved.
       keptOutcome: {
         refused: ", а сам запрос не разрешён.",
@@ -7932,13 +7964,13 @@ export const ru: typeof en = {
           ". Ядро больше не знает этот запрос, поэтому разрешён ли он, неизвестно.",
       },
       consentKept: (account: string, outcome: string) =>
-        `Согласие на траты сверх плана для «${account}» сохранено${outcome} Следующие запуски с этим аккаунтом в проекте не спросят. Отозвать согласие можно в настройках проекта, «Траты сверх плана».`,
+        `Разрешение на платную работу после лимита для «${account}» сохранено${outcome} ${paidWork.revokeHint}`,
       consentKeptIn: (account: string, project: string, outcome: string) =>
-        `${project}: согласие на траты сверх плана для «${account}» сохранено${outcome} Следующие запуски с этим аккаунтом в проекте не спросят. Отозвать согласие можно в настройках проекта, «Траты сверх плана».`,
+        `${project}: разрешение на платную работу после лимита для «${account}» сохранено${outcome} ${paidWork.revokeHint}`,
       keptSaid: (account: string) =>
-        `Согласие для «${account}» сохранено, а запрос не разрешён.`,
+        `Разрешение для «${account}» сохранено, а запрос не разрешён.`,
       keptUnsure: (account: string) =>
-        `Согласие для «${account}» сохранено; разрешён ли запрос, пока неизвестно.`,
+        `Разрешение для «${account}» сохранено; разрешён ли запрос, пока неизвестно.`,
       keptDismiss: "Понятно",
       termsChanged: (account: string, overage: string) =>
         `Условия изменились после запроса: у «${account}» теперь «${overage}». По этому запросу запуск уже не пройдёт. Отклоните его. Если запуск ещё нужен, попросите отправить новый запрос: в нём будут текущие условия.`,
@@ -8147,20 +8179,23 @@ export const ru: typeof en = {
         "Сначала остановите и уберите лишние роли: в режиме «Один агент» живёт одна роль.",
     },
     consents: {
-      title: "Траты сверх плана",
-      hint: "Подписки, с которыми агенты этого проекта запускаются без вопроса, хотя подписка может тратить сверх плана.",
+      title: paidWork.title,
+      paidWork,
       empty:
-        "Согласий нет. Запуск на подписке, которая может тратить сверх плана, сначала спросит вас.",
-      since: (at: string) => `Согласие с ${moment(at)}`,
+        "Разрешений нет. Перед запуском на аккаунте, где такая оплата включена или adehq этого не знает, adehq спросит вас.",
+      since: (at: string, active: boolean) =>
+        active
+          ? `Разрешено с\u00a0${datedMoment(at)}`
+          : `Было разрешено с\u00a0${datedMoment(at)}`,
       notInForceBadge: "Не действует",
-      notInForceWhy: "Оказалось, что подписка может тратить сверх плана.",
-      notInForce:
-        "Не действует: оказалось, что подписка может тратить сверх плана.",
+      notInForceWhy: "Условия аккаунта изменились после разрешения.",
       removedAccount: "Аккаунт удалён",
-      revoke: "Отозвать",
-      revokeLabel: (account: string) => `Отозвать согласие для «${account}»`,
-      revoked: (account: string) => `Согласие для «${account}» отозвано.`,
-      failed: "Не удалось прочитать согласия.",
+      revoke: "Запретить",
+      revokeLabel: (account: string) =>
+        `Запретить платную работу после лимита для «${account}»`,
+      revoked: (account: string) =>
+        `Платная работа после лимита для «${account}» запрещена.`,
+      failed: "Не удалось прочитать разрешения.",
       retry: "Повторить",
     },
     sessions: {
