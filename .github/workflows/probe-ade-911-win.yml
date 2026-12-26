@@ -1,0 +1,85 @@
+name: probe ADE-911 windows
+on:
+  push:
+    branches: ["DXVSI/probe-ade-911-win-a"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  cases:
+    name: ${{ matrix.part }}
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: "the five by name"
+            mend: ""
+            cases: "a_key_on_both_accounts_known_only_to_the_clients_starts_nothing a_new_core_waits_for_the_answer_of_a_silent_client a_silent_left_account_is_passed_over_and_keeps_its_try a_silent_left_account_with_no_other_to_go_to_is_waited_for a_judgement_made_again_asks_no_client_twice"
+          - part: "the crowd"
+            mend: ""
+            cases: "announced_reset signed_outside paid_sign_in"
+          - part: "the crowd with the mended scene"
+            mend: "26c72c794f"
+            cases: "announced_reset signed_outside paid_sign_in"
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The commit under test
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/old" && cp cores_say.py codex-scene.patch "$RUNNER_TEMP/old/"
+          git checkout -q 145ba9fd9083307ac6745f3ca51e328571c9e813 && git log -1 --format=%H
+          git apply "$RUNNER_TEMP/old/codex-scene.patch"
+          python "$RUNNER_TEMP/old/cores_say.py"
+          if [ -n "${{ matrix.mend }}" ]; then git diff 145ba9fd9083 ${{ matrix.mend }} -- crates/ade-core/src/ipc/control/tests/account_plan/standing | git apply; fi
+          git diff --stat
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Mark the skipped cases
+        run: |
+          grep -rl 'if !has_a_probe() {' crates/ade-core/src/ipc/control/tests | while read -r file; do
+            perl -i.bak -pe 's/if !has_a_probe\(\) \{/$& println!("DID NOTHING");/' "$file"
+          done
+      - name: The cases
+        run: |
+          set -o pipefail
+          export CARGO_TERM_COLOR=never
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-fail-fast -- \
+            --no-capture ${{ matrix.cases }} 2>&1 | tee cases.log
+      - name: The two numbers
+        if: ${{ !cancelled() }}
+        run: |
+          echo "passed: $(grep -cE '^test .* \.\.\. ok' cases.log)"
+          echo "failed: $(grep -cE '^test .* \.\.\. FAILED' cases.log)"
+          echo "did nothing: $(grep -c '^DID NOTHING' cases.log)"
+      - name: One line for each core
+        if: ${{ always() }}
+        shell: bash
+        run: grep -aE '\] CORE ' cases.log || true
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cases ${{ matrix.part }}
+          path: cases.log
+          retention-days: 7
