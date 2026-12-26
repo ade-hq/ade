@@ -2211,6 +2211,9 @@ test(
     const task = form.getByLabel("Первое задание", { exact: true });
     await expect(task).toHaveValue(/^You are this project's PM in adehq/);
     await expect(task).not.toHaveValue(/\p{Script=Cyrillic}/u);
+    await expect(
+      form.getByRole("combobox", { name: "Язык общения с вами", exact: true }),
+    ).toHaveText("Русский, как в интерфейсе");
     await capture(page, info, "ade-925-pm-ru-800");
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(task).toBeVisible();
@@ -2235,9 +2238,15 @@ test(
     await english
       .getByRole("button", { name: en.team.roster.addPm, exact: true })
       .click();
-    await expect(english.getByLabel("First task", { exact: true })).toHaveValue(
-      /^You are this project's PM in adehq/,
-    );
+    await expect(
+      english.getByLabel("First assignment", { exact: true }),
+    ).toHaveValue(/^You are this project's PM in adehq/);
+    await expect(
+      english.getByRole("combobox", {
+        name: "Language used with you",
+        exact: true,
+      }),
+    ).toHaveText("English, as in the interface");
     await capture(english, info, "ade-925-pm-en-800");
   },
 );

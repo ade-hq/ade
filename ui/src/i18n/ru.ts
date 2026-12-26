@@ -50,7 +50,7 @@ import type { Dimension, Period, ResourcePart } from "../usage/address";
 import type { UsageProblem } from "../usage/usage-source";
 
 import { createFormatters } from "./formatters";
-import { introductions } from "./introductions/ru";
+import { introductions } from "./introductions/en";
 import type { RestoreCounts } from "../core/RestoreSummary";
 import type { en } from "./en";
 
@@ -281,16 +281,16 @@ export const ru: typeof en = {
 
   /** The desktop window's real source: the core's connection, actions and errors. */
   answerLanguage: {
-    fromProgram: (program: string) =>
-      `adehq язык не задаёт, решают настройки самого ${program}.`,
-    fromAgent: "adehq язык не задаёт, решают настройки программы агента.",
-    label: "Язык ответов",
-    asClient: "Как у агента",
+    label: "Язык общения с вами",
+    inInterface: {
+      ru: "Русский, как в интерфейсе",
+      en: "Английский, как в интерфейсе",
+    },
     names: { ru: "Русский", en: "Английский" },
     nextStart: "Применится при следующем запуске",
     notApplied: (program: string) =>
       `При этом запуске язык ответов не задан. Агент отвечает на языке из настроек ${program}.`,
-    willBe: (language: string) => `Язык ответов: ${language}`,
+    willBe: (language: string) => `Язык общения с вами: ${language}`,
   },
   rolePermission: {
     fullNoteGeneric:

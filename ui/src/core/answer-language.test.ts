@@ -22,22 +22,22 @@ afterEach(() => vi.unstubAllGlobals());
 
 const texts = {
   ru: {
-    client: "Как у агента",
+    client: "Русский, как в интерфейсе",
     ru: "Русский",
     en: "Английский",
     next: "Применится при следующем запуске",
     notApplied:
       "При этом запуске язык ответов не задан. Агент отвечает на языке из настроек Qwen Code.",
-    willBe: "Язык ответов: ",
+    willBe: "Язык общения с вами: ",
   },
   en: {
-    client: "As the agent has it",
+    client: "English, as in the interface",
     ru: "Russian",
     en: "English",
     next: "Applies on next start",
     notApplied:
       "This launch did not set the reply language. The agent uses the language set in Qwen Code.",
-    willBe: "Answer language: ",
+    willBe: "Language used with you: ",
   },
 };
 
@@ -84,7 +84,9 @@ describe.each(["ru", "en"] as const)("the lines in %s", (lang) => {
     expect(savedLanguageNote(agent("codex", null), null)).toBeUndefined();
     expect(savedLanguageNote(agent("codex", "ru"), "ru")).toBeUndefined();
     expect(savedLanguageNote(agent("codex", null), "ru")).toBe(words.next);
-    expect(savedLanguageNote(agent("codex", "ru"), null)).toBe(words.next);
+    expect(
+      savedLanguageNote(agent("codex", lang === "ru" ? "en" : "ru"), null),
+    ).toBe(words.next);
     expect(
       savedLanguageNote(
         agent("qwen_code", "ru", ["language_not_applied"]),

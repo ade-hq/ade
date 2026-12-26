@@ -4,17 +4,27 @@ import type {
   Common_AccountClient,
   Common_AdapterBinding,
   Common_AnswerLanguage,
+  Common_ControlSet,
   Common_RoleProfileInput,
 } from "../ipc/wire.generated";
-import { strings } from "../strings";
+import { language as interfaceLanguage, strings } from "../strings";
 
-/** `null`: as the client's own settings say. */
+/** `null` follows the language of the interface. */
 export type RoleLanguage = Common_AnswerLanguage | null;
 
 const text = strings.answerLanguage;
 
 export function languageName(language: RoleLanguage): string {
-  return language ? text.names[language] : text.asClient;
+  return language
+    ? text.names[language]
+    : text.inInterface[interfaceLanguage()];
+}
+
+export function speaksWithOwner(
+  set: Common_ControlSet | undefined,
+  dialogue: boolean,
+): boolean {
+  return dialogue || set === "pm" || set === "agent";
 }
 
 /** What the row shows for `client`: the person's own choice, else the saved value. */
@@ -41,8 +51,11 @@ export function savedLanguageNote(
   agent: Pick<Common_AdapterBinding, "client" | "profile" | "notes">,
   saved: RoleLanguage,
 ): string | undefined {
-  if ((agent.profile?.answer_language ?? null) !== saved) return text.nextStart;
-  return saved && agent.notes.includes("language_not_applied")
+  const asked = agent.profile?.answer_language ?? null;
+  const desired = saved ?? interfaceLanguage();
+  if (asked !== desired && (asked !== null || saved !== null))
+    return text.nextStart;
+  return agent.notes.includes("language_not_applied")
     ? text.notApplied(strings.accounts.clients[agent.client])
     : undefined;
 }

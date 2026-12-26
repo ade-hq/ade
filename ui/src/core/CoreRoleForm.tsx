@@ -46,7 +46,7 @@ import {
   WorktreeSandboxField,
   ClientStays,
 } from "./RoleControl";
-import { shownLanguage } from "./answer-language";
+import { shownLanguage, speaksWithOwner } from "./answer-language";
 import {
   profilePatch,
   shownPermission,
@@ -215,6 +215,12 @@ export function CoreRoleForm(props: {
   const teamChoice = createMemo(() =>
     roles() ? roleChoice(team(), draft.area[0](), draft.kind[0]()) : undefined,
   );
+  const showLanguage = () =>
+    props.single ||
+    speaksWithOwner(
+      teamChoice()?.kind,
+      managed() && writesInDialogue(startClient()),
+    );
   const choose = (kind: Introduced) => {
     draft.kind[1](kind);
     if (kind === "pm" && !draft.name[0]().trim())
@@ -588,7 +594,7 @@ export function CoreRoleForm(props: {
                 : {}),
               ...(sandbox() ? { sandbox: mode() } : {}),
               ...profilePatch(startClient(), saved(), {
-                language: language(),
+                language: showLanguage() ? language() : undefined,
                 permission: permission(),
               }),
               ...(source
@@ -809,6 +815,7 @@ export function CoreRoleForm(props: {
             />
             <RoleProfileFields
               client={startClient()}
+              showLanguage={showLanguage()}
               language={shownLanguage(
                 startClient(),
                 saved().language,

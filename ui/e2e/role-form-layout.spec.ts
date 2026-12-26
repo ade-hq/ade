@@ -45,6 +45,7 @@ async function openForm(
   page: Page,
   language: "ru" | "en",
   catalogue = options,
+  pm = true,
 ) {
   const words = language === "ru" ? ru : en;
   await page.addInitScript(
@@ -77,6 +78,12 @@ async function openForm(
   const add = words.team.roleForm.title;
   await page.getByRole("button", { name: add, exact: true }).click();
   const form = page.getByRole("form", { name: add, exact: true });
+  if (pm) {
+    await form
+      .getByRole("combobox", { name: words.team.roleForm.who, exact: true })
+      .click();
+    await form.getByRole("option", { name: /^(PM|ПМ)$/ }).click();
+  }
   const field = (name: string) =>
     form.getByRole("combobox", { name, exact: true });
   const modelField = field(words.modelPicker.model);
@@ -88,7 +95,7 @@ async function openForm(
     [modelField, field(words.modelPicker.effort)],
     [
       field(words.worktreeSandbox.label),
-      field(words.answerLanguage.label),
+      ...(pm ? [field(words.answerLanguage.label)] : []),
       field(words.rolePermission.label),
     ],
   ];
@@ -97,7 +104,7 @@ async function openForm(
   });
   await expect(server).toBeVisible();
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
-  return { form, server, rows, modelField, words };
+  return { form, server, rows, modelField, words, language, pm };
 }
 
 async function box(field: Locator) {
@@ -151,12 +158,25 @@ async function measure(
     }
   }
 
-  const language = rows[2]![1]!;
-  await expect
-    .soft(language)
-    .toHaveAccessibleDescription(
-      words.answerLanguage.fromProgram("Claude Code"),
-    );
+  if (form.pm) {
+    const language = rows[2]![1]!;
+    await expect
+      .soft(language)
+      .toHaveText(words.answerLanguage.inInterface[form.language]);
+  } else {
+    await expect(
+      form.form.getByRole("combobox", {
+        name: words.answerLanguage.label,
+        exact: true,
+      }),
+    ).toHaveCount(0);
+    const [sandbox, permission] = boxes[2]!;
+    expect.soft(sandbox!.width).toBeCloseTo(permission!.width, 0);
+    expect.soft(sandbox!.x).toBeCloseTo(first.x, 0);
+    expect
+      .soft(permission!.x + permission!.width)
+      .toBeCloseTo(boxes[0]![1]!.x + boxes[0]![1]!.width, 0);
+  }
   const refresh = form.form.getByRole("button", {
     name: words.modelPicker.refresh,
     exact: true,
@@ -217,6 +237,14 @@ test("@webkit the role form aligns its controls and keeps a changing hint under 
   const width = 900;
   await page.setViewportSize({ width, height: 900 });
   await measure(page, width, await openForm(page, "ru"));
+});
+
+test("@webkit the default worker's two profile controls fill their row", async ({
+  page,
+}) => {
+  const width = 900;
+  await page.setViewportSize({ width, height: 900 });
+  await measure(page, width, await openForm(page, "ru", options, false));
 });
 
 test("@webkit the default model's account and launch-order warning are readable on a phone", async ({

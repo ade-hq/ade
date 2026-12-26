@@ -93,7 +93,6 @@ export function WorktreeSandboxField(props: {
 
 /** The language the role answers in. */
 export function AnswerLanguageField(props: {
-  client?: Common_AccountClient;
   value: RoleLanguage;
   busy?: boolean;
   /** Open the list at the field, as the other fields of a role's panel do. */
@@ -104,13 +103,7 @@ export function AnswerLanguageField(props: {
 }) {
   const words = strings.answerLanguage;
   const id = createUniqueId();
-  const hint = () =>
-    props.note ??
-    (props.value === null
-      ? props.client
-        ? words.fromProgram(strings.accounts.clients[props.client])
-        : words.fromAgent
-      : undefined);
+  const hint = () => props.note;
   return (
     <div class="single-agent-field answer-language-field">
       <label for={id}>{words.label}</label>
@@ -322,6 +315,7 @@ export function PermissionField(props: {
 /** Both values of a role's profile, in the forms that start or replace an agent. */
 export function RoleProfileFields(props: {
   client: Common_AccountClient;
+  showLanguage?: boolean;
   language: RoleLanguage;
   permission: Common_RolePermission;
   busy?: boolean;
@@ -335,13 +329,14 @@ export function RoleProfileFields(props: {
 }) {
   return (
     <>
-      <AnswerLanguageField
-        client={props.client}
-        value={props.language}
-        busy={props.busy}
-        anchored={props.anchored}
-        change={props.changeLanguage}
-      />
+      <Show when={props.showLanguage ?? true}>
+        <AnswerLanguageField
+          value={props.language}
+          busy={props.busy}
+          anchored={props.anchored}
+          change={props.changeLanguage}
+        />
+      </Show>
       <PermissionField
         client={props.client}
         value={props.permission}

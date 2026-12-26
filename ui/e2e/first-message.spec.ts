@@ -4,7 +4,6 @@
 // sends none. Captured filled and emptied.
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { introductions as english } from "../src/i18n/introductions/en";
-import { introductions as russian } from "../src/i18n/introductions/ru";
 import type { Common_Terminal } from "../src/ipc/wire.generated";
 import { expectColumns } from "./support/columns";
 import {
@@ -25,7 +24,7 @@ import { addLateAnswers, answerWith } from "./support/late-answer";
 const labels = {
   ru: {
     locale: "ru-RU",
-    introductions: russian,
+    introductions: english,
     agents: "Агенты",
     add: "Добавить роль",
     name: "Название роли",
@@ -36,7 +35,7 @@ const labels = {
     reviewer: "Ревьюер",
     start: "Запустить",
     answers:
-      "Агент прочитает этот текст сразу после запуска и ответит. Это расходует лимит аккаунта. Текст можно изменить или очистить.",
+      "Агент прочитает первое задание при запуске и потратит лимит аккаунта на ответ. Текст можно изменить или очистить.",
     waits: "Агент запустится без сообщения и будет ждать, пока вы напишете.",
   },
   en: {
@@ -52,7 +51,7 @@ const labels = {
     reviewer: "Reviewer",
     start: "Start",
     answers:
-      "The agent reads this text right after the start and answers. This uses the account's limit. You can change or clear it.",
+      "The agent reads this first task at startup and uses the account's limit to answer. You can edit or clear it.",
     waits: "The agent starts without a message and waits for you to write.",
   },
 } as const;
@@ -215,13 +214,13 @@ test.describe("the rules of the first message", () => {
     async ({ page }) => {
       const role = await newRole(page, "ru");
       await role.choose(text.reviewer);
-      await expect(role.task).toHaveValue(russian.reviewer);
+      await expect(role.task).toHaveValue(english.reviewer);
       await role.choose(text.worker);
-      await expect(role.task).toHaveValue(russian.worker);
+      await expect(role.task).toHaveValue(english.worker);
       await role.choose(text.reviewer);
-      await expect(role.task).toHaveValue(russian.reviewer);
+      await expect(role.task).toHaveValue(english.reviewer);
       expect(await role.start()).toEqual({
-        ...request("ru", russian.reviewer),
+        ...request("ru", english.reviewer),
         control: { set: "reviewer" },
       });
     },
