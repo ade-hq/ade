@@ -191,6 +191,8 @@ Otherwise, use the current generation and queue the dispatch notice in its mailb
 
 Event: the owner denies the resumed launch, and the lead needs the refusal to know the fix was never assigned.
 
+A fresh Claude Code `SessionStart` verifies the session. Before its idle prompt, dispatch uses mail with the unread warning if nothing wakes the agent. A saved, verified resume of the same session can establish rest before the first input or turn. If the recipient of a queued dispatch tries to return that task before admission, `task.return` replies with a retryable conflict containing the task key and the queue reason. Admission still determines who holds the task.
+
 When a role is removed (`role.remove`, `project.remove`), its open assignments end with `role_removed`, those under them with `withdrawn`, and the dispatcher gets a `withdrawn` notice with the result `role_removed`. When a person removed this one role, its text says so: `The person removed it.` The work needs another agent then. The removal of a project and the end of a project's creation do not name them. A takeover (2.7) leaves one with `taken_over` in the mailbox of the first role, so that its agent, resumed later, learns that the task is not its own any more. Restarting, resuming, moving or replacing the agent of a role changes no assignment: the same role goes on with the same task, and the journal records `session_changed`. The role, and not its agent's session, is the holder.
 
 An explicit resume without a brief uses the existing unread-mail prompt when an unread dispatch notice still belongs to an open assignment of that role. The assignment stays open and the relaunch uses its usual approval checks.

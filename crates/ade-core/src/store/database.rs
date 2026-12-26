@@ -2258,6 +2258,17 @@ mod tests {
             ),
             vec![vec![Value::Integer(42)]]
         );
+        drop(store);
+        let reopened = Store::open(paths, &guard).unwrap();
+        assert_eq!(reopened.status().unwrap().schema_version, Some(39));
+        assert_eq!(
+            profile_rows(
+                &reopened.connection,
+                "SELECT idle_input FROM task_dispatch_queue WHERE purpose = 'lead'"
+            ),
+            vec![vec![Value::Integer(42)]]
+        );
+        assert_eq!(assert_migration_backups(&reopened, &[(38, 39)]), backups);
     }
 
     #[test]

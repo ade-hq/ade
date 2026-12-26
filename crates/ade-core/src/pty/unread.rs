@@ -152,6 +152,19 @@ fn before_first_turn(process: &Running, adapter: &Generation) -> bool {
         && process.writer.resting_since(None)
 }
 
+fn verified_resume_source(adapter: &Generation) -> Option<&AdapterSession> {
+    if adapter.binding.session_mode != AdapterSessionMode::Resume {
+        return None;
+    }
+    let session = &adapter.binding.session;
+    adapter.previous.as_ref().filter(|prior| {
+        prior.verification == AdapterVerification::Verified
+            && prior.client == session.client
+            && prior.id.is_some()
+            && prior.id == session.id
+    })
+}
+
 fn pristine(process: &Running, adapter: &Generation) -> Option<DispatchIdle> {
     if adapter.binding.session.verification != AdapterVerification::Pending
         || idle_since(process, adapter).is_none()
@@ -159,16 +172,12 @@ fn pristine(process: &Running, adapter: &Generation) -> Option<DispatchIdle> {
     {
         return None;
     }
-    let prior = adapter.previous.as_ref()?;
-    (prior.verification == AdapterVerification::Verified
-        && prior.client == adapter.binding.session.client
-        && prior.id.is_some()
-        && prior.id == adapter.binding.session.id)
-        .then(|| DispatchIdle {
-            position: 0,
-            binding: prior.clone(),
-            last_write: None,
-        })
+    let prior = verified_resume_source(adapter)?;
+    Some(DispatchIdle {
+        position: 0,
+        binding: prior.clone(),
+        last_write: None,
+    })
 }
 
 impl Unwoken {
@@ -347,7 +356,12 @@ impl Manager {
         {
             let rest = match self.role_rest(&row.id, &adapter) {
                 rest::Rest::Ready { last_write, .. } => Some(last_write),
-                _ if before_first_turn(&process, &adapter) => Some(None),
+                // SessionStart verifies the session, but a fresh launch has not proved rest.
+                _ if verified_resume_source(&adapter).is_some()
+                    && before_first_turn(&process, &adapter) =>
+                {
+                    Some(None)
+                }
                 _ => None,
             };
             // The adapter can confirm idle before the usage pass marks its transcript resumable.

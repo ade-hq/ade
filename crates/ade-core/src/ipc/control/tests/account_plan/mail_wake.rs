@@ -772,6 +772,12 @@ async fn opencode_wakes_for_a_dispatch_without_an_unread_warning() {
         return;
     }
     let mut worker = Lead::of("worker").await;
+    let account = worker.core.account(&mut worker.owner).await;
+    let (_, launch) = worker
+        .core
+        .launch(&mut worker.owner, &worker.project, &account, "lead", "lead")
+        .await;
+    let (mut lead, _) = worker.core.capability(&launch).await;
     worker.turn("succeeded").await;
     worker.later(QUIET);
     let created = worker
@@ -782,8 +788,7 @@ async fn opencode_wakes_for_a_dispatch_without_an_unread_warning() {
             Uuid::now_v7(),
         )
         .await;
-    let assigned = worker
-        .owner
+    let assigned = lead
         .mutation(
             "task.dispatch",
             json!({"task_id":ok(&created)["task"]["id"],
