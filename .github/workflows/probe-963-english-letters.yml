@@ -1,0 +1,70 @@
+name: ADE-963 English recovery letters proof
+on:
+  push:
+    branches: [DXVSI/probe-ade-963-english-letters]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  LC_ALL: C.UTF-8
+  NO_COLOR: "1"
+  CARGO_TERM_COLOR: never
+jobs:
+  letters:
+    name: Clippy, agent language, notifications and recovery letters
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Set up the hosted toolchain
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Install dependencies and build the embedded web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Keep Rust test files in memory
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Run core Clippy with warnings denied
+        run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+      - name: Run the built-in agent language check, all notification tests and duty letter cases
+        run: |
+          cases=(
+            agents::introductions::tests::built_in_text_reaching_agents_has_no_cyrillic
+            notifications::tests::
+            ipc::control::tests::account_plan::standing::stopped_work::a_failed_recovery_is_told_once_to_whoever_gave_out_the_work_and_once_to_the_pm
+            ipc::control::tests::account_plan::standing::stopped_work::own_stops::announced_reset::the_notice_names_the_command_that_the_lead_may_send
+            ipc::control::tests::account_plan::standing::stopped_work::own_stops::announced_reset::a_try_that_does_not_start_is_said_once
+            ipc::control::tests::account_plan::standing::stopped_work::own_stops::announced_reset::an_agent_with_nobody_above_it_waits_for_the_person_after_the_failed_try
+          )
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- "${cases[@]}" | tee core-cases.log
+          for case_name in "${cases[@]}"; do
+            if [[ "$case_name" == *:: ]]; then
+              grep -F "test ${case_name}" core-cases.log
+            else
+              grep -Fx "test $case_name ... ok" core-cases.log
+            fi
+          done
+          grep -Fx 'test notifications::tests::language::every_named_recovery_end_reason_has_words_in_both_languages ... ok' core-cases.log
+      - name: Run the recovery letter fixture
+        run: |
+          case_name=role_tabs::role_recovery::a_crash_gives_up_after_three_attempts_with_one_pm_notice_and_one_owner_notice
+          cargo test --locked -p ade-core --features test-loopback,sandbox --test claude_adapter -- --exact "$case_name" | tee recovery-letter.log
+          grep -Fx "test $case_name ... ok" recovery-letter.log
