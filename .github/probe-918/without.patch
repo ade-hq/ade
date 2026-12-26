@@ -1,0 +1,790 @@
+diff --git a/crates/ade-core/src/control/approvals.rs b/crates/ade-core/src/control/approvals.rs
+index aea5b0e4a..ab4839788 100644
+--- a/crates/ade-core/src/control/approvals.rs
++++ b/crates/ade-core/src/control/approvals.rs
+@@ -575,15 +575,6 @@ impl Approvals {
+         self.post(service, &store, false);
+     }
+ 
+-    /// The role whose command asked for this approval. Takes no store lock.
+-    pub(crate) fn asker(&self, id: &str) -> Option<String> {
+-        let entries = self.entries.lock().expect("approvals poisoned");
+-        match &entries.get(id)?.key.caller {
+-            ControlReceiptRequester::Role { role_id } => Some(role_id.clone()),
+-            _ => None,
+-        }
+-    }
+-
+     fn quoted(&self, id: &str, command: &str) {
+         if let Some(entry) = self.entries.lock().expect("approvals poisoned").get_mut(id) {
+             entry.command = Some(command.to_owned());
+diff --git a/crates/ade-core/src/ipc/dispatch.rs b/crates/ade-core/src/ipc/dispatch.rs
+index af57bbc8d..f554ff6da 100644
+--- a/crates/ade-core/src/ipc/dispatch.rs
++++ b/crates/ade-core/src/ipc/dispatch.rs
+@@ -12,7 +12,7 @@ mod task_calls;
+ 
+ use std::{
+     sync::{Arc, Mutex},
+-    time::{Duration, Instant},
++    time::Instant,
+ };
+ 
+ use ade_platform::{Autostart, IfCoreRunning, PlatformError};
+@@ -24,7 +24,6 @@ use super::{
+     Fault, Features,
+     control::{callers::Binding, grants},
+     error, internal, not_found, object, receipts,
+-    turns::Turn,
+ };
+ use crate::{
+     accounts::gate::Gates,
+@@ -32,7 +31,7 @@ use crate::{
+     events::{ConnectionId, Written, response_failure},
+     git,
+     pty::{AnswerWait, InputCompletion, TerminalWait},
+-    store::{OperationLookup, Store, met_held},
++    store::Store,
+     supervisor::{Service, now, snapshot},
+     wire::{
+         DecodeError, JsonObject,
+@@ -55,32 +54,6 @@ use crate::{
+     },
+ };
+ 
+-/// How long after its first refusal by another program's lock on the store a request may still be
+-/// tried again. With the wait of the first try and of the last one, a person hears "no" about two
+-/// seconds after the press.
+-const HELD_STORE_TRIES: Duration = Duration::from_millis(1_250);
+-
+-/// The requests without an `op_id` that the core tries again beside a held store. Each writes at
+-/// most once, in one transaction, and shows nothing before it. A request joins this list only when
+-/// all it does has been read, and
+-/// `each_switch_beside_a_held_store_is_set_once_it_is_free_and_untouched_after_a_no` has it.
+-fn writes_once(request: &Request) -> bool {
+-    matches!(
+-        request,
+-        Request::AccountSetDefault(_)
+-            | Request::ControlOverageSet(_)
+-            | Request::ProjectSetAgentMode(_)
+-            | Request::RoleApplyPermissionDefault(_)
+-            | Request::RoleKeep(_)
+-            | Request::RoleRecoverySet(_)
+-            | Request::RoleSetControl(_)
+-            | Request::RoleSetProfile(_)
+-            | Request::RoleSetSandbox(_)
+-            | Request::TaskPolicySet(_)
+-            | Request::WorktreePin(_)
+-    )
+-}
+-
+ struct DialogueTarget {
+     terminal_generation: u64,
+     role: Option<(crate::claude::Generation, bool)>,
+@@ -124,8 +97,6 @@ pub(super) struct Call {
+     tasks: bool,
+     decoded: Result<Request, DecodeError>,
+     features: Features,
+-    /// Since when the store, held by another program, has refused this request.
+-    refused_since: Option<Instant>,
+ }
+ 
+ struct CallTrace {
+@@ -167,117 +138,7 @@ impl Call {
+         }
+     }
+ 
+-    /// Whether the request goes ahead of a press on the same object that is being tried again: what
+-    /// a person types or answers to an agent, and the operations of class `read`.
+-    pub(super) fn passes_a_held_press(&self) -> bool {
+-        let op = self.trace.op.as_str();
+-        matches!(
+-            op.rsplit('.').next(),
+-            Some("get" | "history" | "list" | "read" | "show" | "status")
+-        ) || matches!(
+-            op,
+-            "account.client_icons"
+-                | "account.detect"
+-                | "account.model_options"
+-                | "account.own_skills.preview"
+-                | "account.probe_home"
+-                | "account.resolve"
+-                | "agent.answer"
+-                | "agent.client_prompts"
+-                | "agent.handover_pack"
+-                | "agent.question"
+-                | "agent.usage"
+-                | "control.approval.decide"
+-                | "control.approval.wait"
+-                | "control.context"
+-                | "core.autostart"
+-                | "events.subscribe"
+-                | "events.unsubscribe"
+-                | "merge.check"
+-                | "project.branches"
+-                | "project.ci"
+-                | "project.plan"
+-                | "search.query"
+-                | "sprint.preview"
+-                | "task.diff"
+-                | "task.events"
+-                | "task.report"
+-                | "terminal.attach"
+-                | "terminal.detach"
+-                | "terminal.file"
+-                | "terminal.input"
+-                | "terminal.resize"
+-                | "terminal.signal"
+-                | "terminal.wait"
+-                | "usage.limits"
+-                | "usage.models"
+-                | "usage.spend"
+-                | "worktree.changes"
+-                | "worktree.cleanup.log"
+-                | "worktree.cleanup.plan"
+-                | "worktree.commits"
+-        )
+-    }
+-
+-    /// Whether the request tells an agent something: the person's answer to its question, or their
+-    /// yes or no to what it asked for.
+-    pub(super) fn is_a_word_to_an_agent(&self) -> bool {
+-        matches!(
+-            self.decoded,
+-            Ok(Request::AgentAnswer(_) | Request::ControlApprovalDecide(_))
+-        )
+-    }
+-
+-    /// What the request changes, as far as its arguments name it: a role before its project. A
+-    /// request that names nothing stands for its operation.
+-    pub(super) fn object(&self) -> String {
+-        self.named_object().unwrap_or_else(|| self.trace.op.clone())
+-    }
+-
+-    fn named_object(&self) -> Option<String> {
+-        let named = |name: &str| self.args.get(name).and_then(Value::as_str);
+-        let role = |name: &str| self.args.get("role")?.get(name)?.as_str();
+-        if let Some(id) = named("role_id").or_else(|| role("id")) {
+-            return Some(id.into());
+-        }
+-        if let (Some(project), Some(key)) = (named("project_id"), role("key")) {
+-            return Some(format!("{project} {key}"));
+-        }
+-        [
+-            "terminal_id",
+-            "worktree_id",
+-            "task_id",
+-            "account_id",
+-            "project_id",
+-        ]
+-        .into_iter()
+-        .find_map(named)
+-        .map(str::to_owned)
+-    }
+-
+-    /// The request stood behind a press that the store refused, so it has been waiting for the same
+-    /// program since it came.
+-    pub(super) fn behind_a_held_press(mut self) -> Self {
+-        self.refused_since.get_or_insert(self.trace.received_at);
+-        self
+-    }
+-
+-    pub(super) fn received_at(&self) -> Instant {
+-        self.trace.received_at
+-    }
+-
+-    pub(super) fn turn(&self) -> Turn {
+-        if !self.may_wait_on_platform() {
+-            Turn::InOrder
+-        } else if self.decoded.as_ref().is_ok_and(writes_once) {
+-            Turn::Switch
+-        } else {
+-            // Independent repository turns share the connection's in-flight limit.
+-            Turn::Beside
+-        }
+-    }
+-
+-    fn may_wait_on_platform(&self) -> bool {
++    pub(super) fn may_wait_on_platform(&self) -> bool {
+         if let Ok(Request::ProposalSubmit(call)) = &self.decoded {
+             return !call.args.media.is_empty();
+         }
+@@ -566,83 +427,16 @@ impl Service {
+             tasks,
+             decoded,
+             features,
+-            refused_since: None,
+         })
+     }
+ 
+-    /// How requests name what this one is about: an agent by its role and by its terminal, and a yes
+-    /// or no is about the agent that asked. Waits for the store.
+-    pub(super) fn names_of(&self, call: &Call) -> Vec<String> {
+-        let named = |name: &str| call.args.get(name).and_then(Value::as_str);
+-        let asker = named("approval_id").and_then(|id| self.approvals.asker(id));
+-        // The operation's name would make one agent of all whose approvals are decided.
+-        let object = if call.is_a_word_to_an_agent() {
+-            call.named_object()
+-        } else {
+-            Some(call.object())
+-        };
+-        let mut names = Vec::from_iter(object);
+-        let Some(store) = self.store_handle() else {
+-            return names;
+-        };
+-        let store = store.lock().expect("store poisoned");
+-        if let Some(role) = asker.or_else(|| named("role_id").map(str::to_owned)) {
+-            if let Ok(Some(role)) = store.role(&role) {
+-                names.extend(role.terminal_id);
+-            }
+-            names.push(role);
+-        } else if let Some(Ok(Some(role))) = named("terminal_id").map(|id| store.role_id(id)) {
+-            names.push(role);
+-        }
+-        names
+-    }
+-
+-    /// Whether the request was refused before anything of it took place, so that the core may run
+-    /// it again from its start. With an `op_id`, nothing has: no side effect stands before the
+-    /// admission (core-ipc 2.8), and the store has none.
+-    fn took_nothing(
+-        &self,
+-        call: &Call,
+-        request: &Request,
+-        executed: &Result<Execution, Error<ErrorCode>>,
+-    ) -> bool {
+-        let Err(refusal) = executed else {
+-            return false;
+-        };
+-        if refusal.admitted
+-            || !matches!(
+-                refusal.code,
+-                ErrorCode::Internal | ErrorCode::StoreUnavailable
+-            )
+-        {
+-            return false;
+-        }
+-        let Some(op_id) = &call.trace.op_id else {
+-            return writes_once(request);
+-        };
+-        // Closing the window has a turn and waits of its own.
+-        if matches!(request, Request::CorePrepareWindowClose(_)) {
+-            return false;
+-        }
+-        let (Ok(op_id), Some(store)) = (Uuid::parse_str(op_id), self.store_handle()) else {
+-            return false;
+-        };
+-        let found = store
+-            .lock()
+-            .expect("store poisoned")
+-            .operation(op_id, now());
+-        matches!(found, Ok(OperationLookup::Missing))
+-    }
+-
+-    /// Answers the request, or gives it back when another program's lock on the store refused it
+-    /// and it is to be tried again (`turns`). Between two tries it holds nothing.
+     pub(super) fn dispatch(
+         self: &Arc<Self>,
+         connection: ConnectionId,
+         principal: &Principal,
+         binding: &Binding,
+         mut call: Call,
+-    ) -> Option<Call> {
++    ) {
+         let id = call.id;
+         call.trace.caller = log_caller(principal);
+         if principal.kind == PrincipalKind::Role
+@@ -685,7 +479,7 @@ impl Service {
+                     if let Some(delivery) = delivery {
+                         let written = Some(delivery.after_write(self));
+                         self.finish_answer(connection, id, call.trace, result, written);
+-                        return None;
++                        return;
+                     }
+                     Ok(result)
+                 }
+@@ -703,7 +497,7 @@ impl Service {
+                             let result = object(crate::wire::agents::StopContextResult { text });
+                             service.finish_call(connection, id, trace, Ok(Some(result)));
+                         });
+-                        return None;
++                        return;
+                     }
+                     let text = binding
+                         .admits_generation(&args.terminal_id, args.generation)
+@@ -724,7 +518,7 @@ impl Service {
+                 }
+             };
+             self.finish_call(connection, id, call.trace, result.map(Some));
+-            return None;
++            return;
+         }
+         if matches!(
+             call.trace.op.as_str(),
+@@ -734,7 +528,7 @@ impl Service {
+         ) {
+             let refusal = grants::denied(principal.set, &call.trace.op, "capability_required");
+             self.finish_call(connection, id, call.trace, Err(refusal));
+-            return None;
++            return;
+         }
+         let request = match &call.decoded {
+             Ok(request) => request,
+@@ -748,14 +542,14 @@ impl Service {
+                 } else {
+                     self.hub.close(connection, Fault::BadFrame("syntax"));
+                 }
+-                return None;
++                return;
+             }
+         };
+         let caller = match binding.caller(self, principal) {
+             Ok(caller) => caller,
+             Err(fault) => {
+                 self.hub.close(connection, fault);
+-                return None;
++                return;
+             }
+         };
+         let mut principal = principal.clone();
+@@ -778,34 +572,19 @@ impl Service {
+                     call.trace,
+                     Err(Fault::ShuttingDown.into_error()),
+                 );
+-                return None;
++                return;
+             };
+             (None, Some(guard))
+         };
+         let mut effects = ReplyEffects::default();
+-        let (mut executed, held) = met_held(|| {
+-            self.execute(
+-                connection,
+-                &principal,
+-                &caller,
+-                &call,
+-                request,
+-                &mut effects,
+-            )
+-        });
+-        if held && self.took_nothing(&call, request, &executed) {
+-            let since = *call.refused_since.get_or_insert_with(Instant::now);
+-            if since.elapsed() < HELD_STORE_TRIES {
+-                self.trace("request.store_held");
+-                return Some(call);
+-            }
+-            executed = Err(error(
+-                ErrorCode::StoreUnavailable,
+-                "Another program holds the store",
+-                true,
+-                json!({"state": crate::wire::common::StoreState::Locked}),
+-            ));
+-        }
++        let executed = self.execute(
++            connection,
++            &principal,
++            &caller,
++            &call,
++            request,
++            &mut effects,
++        );
+         // A close's turn ends here, before its answer goes out: the owner's next request runs
+         // beside this one and has to find the turn over.
+         let active = active.or_else(|| turn.and_then(|turn| turn.done()));
+@@ -841,7 +620,7 @@ impl Service {
+                         result.map(|written| Some(object(InputResult { written }))),
+                     );
+                 });
+-                return None;
++                return;
+             }
+             Ok(Execution::Answer(wait)) => {
+                 let service = self.clone();
+@@ -856,7 +635,7 @@ impl Service {
+                         result.map(|result| Some(object(result))),
+                     );
+                 });
+-                return None;
++                return;
+             }
+             Ok(Execution::TerminalWait(wait)) => {
+                 let service = self.clone();
+@@ -872,7 +651,7 @@ impl Service {
+                         result.map(|result| Some(object(result))),
+                     );
+                 });
+-                return None;
++                return;
+             }
+             Ok(Execution::ApprovalWait(wait)) => {
+                 let service = self.clone();
+@@ -887,13 +666,13 @@ impl Service {
+                         result.map(|result| Some(object(result))),
+                     );
+                 });
+-                return None;
++                return;
+             }
+             Ok(Execution::EventWait(wait)) => {
+                 self.await_event(connection, id, call.trace, wait, call.features.owner_pages);
+                 // A wait holds no request guard (tasks.md 4.2): the ordered
+                 // stop answers it itself and never drains it.
+-                return None;
++                return;
+             }
+             Ok(Execution::Reply(mut result)) => {
+                 if !call.features.owner_pages && call.trace.op.starts_with("mail.") {
+@@ -962,7 +741,6 @@ impl Service {
+             (result, _) => self.finish_call(connection, id, call.trace, result),
+         }
+         self.spawn_closed_task_reap(&caller, effects.closed_tasks);
+-        None
+     }
+ 
+     /// Owe the answer of an open wait to whoever comes first: the wait, or the
+diff --git a/crates/ade-core/src/ipc/mod.rs b/crates/ade-core/src/ipc/mod.rs
+index 6cbd1753a..2ba54c7a8 100644
+--- a/crates/ade-core/src/ipc/mod.rs
++++ b/crates/ade-core/src/ipc/mod.rs
+@@ -8,14 +8,13 @@ pub(crate) mod dispatch;
+ pub(crate) use dispatch::recover_policy;
+ mod local;
+ pub(crate) mod receipts;
+-mod turns;
+ pub(crate) mod websocket;
+ 
+ use std::{sync::Arc, time::Duration};
+ 
+ use boon::{Compiler, SchemaIndex, Schemas, SchemeUrlLoader};
+ use serde_json::{Value, json};
+-use tokio::{sync::mpsc, time::timeout};
++use tokio::{sync::mpsc, task::JoinSet, time::timeout};
+ use uuid::Uuid;
+ 
+ use self::control::callers::{self, Binding};
+@@ -1039,14 +1038,27 @@ pub(crate) async fn connection(
+         });
+     }
+ 
+-    let (requests, pending) = mpsc::channel(service.limits.max_inflight as usize);
+-    let dispatcher = tokio::spawn(turns::take(
+-        service.clone(),
+-        id,
+-        principal.clone(),
+-        binding.clone(),
+-        pending,
+-    ));
++    let (requests, mut pending) = mpsc::channel(service.limits.max_inflight as usize);
++    let worker_service = service.clone();
++    let worker_principal = principal.clone();
++    let worker_binding = binding.clone();
++    let dispatcher = tokio::spawn(async move {
++        while let Some(message) = pending.recv().await {
++            let service = worker_service.clone();
++            let principal = worker_principal.clone();
++            let binding = worker_binding.clone();
++            if tokio::task::spawn_blocking(move || {
++                service.dispatch(id, &principal, &binding, message)
++            })
++            .await
++            .is_err()
++            {
++                service_failure(&worker_service, id);
++                return;
++            }
++        }
++    });
++    let mut blocking_requests = JoinSet::new();
+     let mut session_tick = tokio::time::interval_at(
+         tokio::time::Instant::now() + Duration::from_secs(1),
+         Duration::from_secs(1),
+@@ -1102,6 +1114,12 @@ pub(crate) async fn connection(
+                 }
+                 continue;
+             }
++            result = blocking_requests.join_next(), if !blocking_requests.is_empty() => {
++                if result.is_some_and(|result| result.is_err()) {
++                    service_failure(&service, id);
++                }
++                continue;
++            }
+             value = carrier.receive(service.limits.max_frame_bytes) => value,
+         };
+         let (message, raw) = match received {
+@@ -1154,6 +1172,15 @@ pub(crate) async fn connection(
+                 };
+                 call.validate_raw_pick_policy(&raw);
+                 match service.hub.begin_request(id, call.id) {
++                    RequestSlot::Tracked if call.may_wait_on_platform() => {
++                        // Independent repository turns share the connection's in-flight limit.
++                        let service = service.clone();
++                        let principal = principal.clone();
++                        let binding = binding.clone();
++                        blocking_requests.spawn_blocking(move || {
++                            service.dispatch(id, &principal, &binding, call)
++                        });
++                    }
+                     RequestSlot::Tracked => {
+                         if requests.try_send(call).is_err() {
+                             service.hub.close(id, Fault::SlowConsumer);
+diff --git a/crates/ade-core/src/ipc/turns.rs b/crates/ade-core/src/ipc/turns.rs
+deleted file mode 100644
+index 6805400ef..000000000
+--- a/crates/ade-core/src/ipc/turns.rs
++++ /dev/null
+@@ -1,255 +0,0 @@
+-//! The turns of one connection's requests.
+-
+-use std::{collections::VecDeque, sync::Arc, time::Duration};
+-
+-use tokio::{sync::mpsc, task::JoinSet, time::Instant};
+-
+-use super::{control::callers::Binding, dispatch::Call, service_failure};
+-use crate::{events::ConnectionId, supervisor::Service, wire::common::Principal};
+-
+-/// The pause between two tries of a request that another program's lock on the store refused.
+-const HELD_STORE_PAUSE: Duration = Duration::from_millis(150);
+-/// How long a press waits for the end of the try before it. The store refuses well within this
+-/// time, so a try that takes longer has got past it.
+-const HEAD_START: Duration = Duration::from_secs(1);
+-
+-/// Whom a request waits for before it begins.
+-#[derive(Clone, Copy, PartialEq, Eq)]
+-pub(super) enum Turn {
+-    /// The requests of this kind that the connection sent before it.
+-    InOrder,
+-    /// The switches of the same object that were sent before it.
+-    Switch,
+-    /// Nobody: it can wait for a repository or a program.
+-    Beside,
+-}
+-
+-/// A press that has not ended.
+-struct Open {
+-    request: u32,
+-    object: String,
+-    received_at: Instant,
+-}
+-
+-/// The presses on one object that keep their order: its switches always, a word to an agent behind
+-/// a press on it, and all of them behind one that a held store refused.
+-struct Row {
+-    /// How requests name the object: an agent by its role or by its terminal.
+-    names: Vec<String>,
+-    refused: bool,
+-    /// The request that runs now.
+-    first: Option<u32>,
+-    behind: VecDeque<Call>,
+-    /// When the next one begins, unless `first` ends before.
+-    next: Option<Instant>,
+-}
+-
+-/// What a thread of the connection brings back.
+-enum Ended {
+-    /// The request ran. The store refused it, if it is here, and `names` are its object's.
+-    Ran {
+-        turn: Turn,
+-        request: u32,
+-        left: Option<(Call, Vec<String>)>,
+-    },
+-    /// The agent that the word is for.
+-    Named(Call, Vec<String>),
+-}
+-
+-/// Runs the requests of one connection, each in its turn. The core runs a request again that the
+-/// store, held by another program, refused before anything of it took place. A later press on the
+-/// same object stays behind that one, so a switch pressed on and off ends off. What a person types
+-/// and reads, and every press on another object, goes ahead. A word to an agent does too, unless a
+-/// press on this agent was made before it: who stops an agent and then answers it has it stopped.
+-pub(super) async fn take(
+-    service: Arc<Service>,
+-    id: ConnectionId,
+-    principal: Principal,
+-    binding: Binding,
+-    mut pending: mpsc::Receiver<Call>,
+-) {
+-    let mut in_order = VecDeque::<Call>::new();
+-    let mut in_order_busy = false;
+-    let mut running = JoinSet::new();
+-    let mut rows = Vec::<Row>::new();
+-    let mut open = Vec::<Open>::new();
+-    loop {
+-        let start = |running: &mut JoinSet<_>, call: Call| {
+-            let (service, principal, binding) =
+-                (service.clone(), principal.clone(), binding.clone());
+-            running.spawn_blocking(move || {
+-                let (turn, request) = (call.turn(), call.id);
+-                let left = service.dispatch(id, &principal, &binding, call);
+-                let left = left.map(|call| {
+-                    let names = service.names_of(&call);
+-                    (call, names)
+-                });
+-                Ended::Ran {
+-                    turn,
+-                    request,
+-                    left,
+-                }
+-            });
+-        };
+-        if !in_order_busy && let Some(call) = in_order.pop_front() {
+-            in_order_busy = true;
+-            start(&mut running, call);
+-        }
+-        let next = rows.iter().filter_map(|row| row.next).min();
+-        let begins = tokio::select! {
+-            biased;
+-            Some(ended) = running.join_next() => {
+-                match ended {
+-                    Err(_) => {
+-                        service_failure(&service, id);
+-                        return;
+-                    }
+-                    Ok(Ended::Named(word, names)) => speak(&mut rows, &open, word, names),
+-                    Ok(Ended::Ran { turn, request, left }) => {
+-                        in_order_busy &= turn != Turn::InOrder;
+-                        open.retain(|press| press.request != request);
+-                        if let Some(row) = rows.iter_mut().find(|row| row.first == Some(request)) {
+-                            row.first = None;
+-                            row.next = Some(Instant::now());
+-                        }
+-                        if let Some((call, names)) = left {
+-                            stand_back(&mut rows, &mut in_order, call, names);
+-                        }
+-                        None
+-                    }
+-                }
+-            }
+-            () = tokio::time::sleep_until(next.unwrap_or_else(Instant::now)), if next.is_some() => {
+-                step_up(&mut rows)
+-            }
+-            call = pending.recv() => {
+-                let Some(call) = call else {
+-                    return;
+-                };
+-                if call.is_a_word_to_an_agent() && !(rows.is_empty() && open.is_empty()) {
+-                    let service = service.clone();
+-                    running.spawn_blocking(move || {
+-                        let names = service.names_of(&call);
+-                        Ended::Named(call, names)
+-                    });
+-                    None
+-                } else {
+-                    line_up(&mut rows, call)
+-                }
+-            }
+-        };
+-        if let Some(press) = begins.as_ref().filter(|call| !call.passes_a_held_press()) {
+-            open.push(Open {
+-                request: press.id,
+-                object: press.object(),
+-                received_at: press.received_at().into(),
+-            });
+-        }
+-        match begins {
+-            Some(call) if call.turn() == Turn::InOrder => in_order.push_back(call),
+-            Some(call) => start(&mut running, call),
+-            None => {}
+-        }
+-    }
+-}
+-
+-/// The request again, if it may begin at once.
+-fn line_up(rows: &mut Vec<Row>, call: Call) -> Option<Call> {
+-    if call.passes_a_held_press() {
+-        return Some(call);
+-    }
+-    let switch = call.turn() == Turn::Switch;
+-    let object = call.object();
+-    let row = rows
+-        .iter_mut()
+-        .find(|row| row.names.contains(&object) && (row.refused || switch));
+-    if let Some(row) = row {
+-        row.behind.push_back(call);
+-        return None;
+-    }
+-    if switch {
+-        rows.push(Row {
+-            names: vec![object],
+-            refused: false,
+-            first: Some(call.id),
+-            behind: VecDeque::new(),
+-            next: None,
+-        });
+-    }
+-    Some(call)
+-}
+-
+-/// The word to an agent again, if no earlier press on this agent is open or waits.
+-fn speak(rows: &mut Vec<Row>, open: &[Open], word: Call, names: Vec<String>) -> Option<Call> {
+-    if let Some(row) = row_of(rows, &names) {
+-        row.behind.push_back(word);
+-        return None;
+-    }
+-    let said_at = Instant::from(word.received_at());
+-    let Some(press) = open
+-        .iter()
+-        .rfind(|press| press.received_at < said_at && names.contains(&press.object))
+-    else {
+-        return Some(word);
+-    };
+-    rows.push(Row {
+-        names,
+-        refused: false,
+-        first: Some(press.request),
+-        behind: VecDeque::from([word]),
+-        next: Some(press.received_at + HEAD_START),
+-    });
+-    None
+-}
+-
+-fn row_of<'a>(rows: &'a mut [Row], names: &[String]) -> Option<&'a mut Row> {
+-    rows.iter_mut()
+-        .find(|row| row.names.iter().any(|name| names.contains(name)))
+-}
+-
+-/// A held store refused `call`: it goes before the presses on the same object that came after it.
+-fn stand_back(rows: &mut Vec<Row>, in_order: &mut VecDeque<Call>, call: Call, names: Vec<String>) {
+-    if row_of(rows, &names).is_none() {
+-        rows.push(Row {
+-            names: names.clone(),
+-            refused: true,
+-            first: None,
+-            behind: VecDeque::new(),
+-            next: None,
+-        });
+-    }
+-    let row = row_of(rows, &names).expect("the row was just made");
+-    row.refused = true;
+-    row.names = names;
+-    let (behind, ahead): (VecDeque<_>, VecDeque<_>) = std::mem::take(in_order)
+-        .into_iter()
+-        .partition(|later| !later.passes_a_held_press() && row.names.contains(&later.object()));
+-    *in_order = ahead;
+-    row.behind.push_back(call);
+-    row.behind.extend(behind);
+-    row.behind.make_contiguous().sort_by_key(Call::received_at);
+-    if row.first.is_none() {
+-        row.next = Some(Instant::now() + HELD_STORE_PAUSE);
+-    }
+-}
+-
+-/// The next press of a row whose time has come. A row with nobody left is over.
+-fn step_up(rows: &mut Vec<Row>) -> Option<Call> {
+-    let now = Instant::now();
+-    let at = rows
+-        .iter()
+-        .position(|row| row.next.is_some_and(|next| next <= now))?;
+-    let row = &mut rows[at];
+-    let Some(call) = row.behind.pop_front() else {
+-        rows.swap_remove(at);
+-        return None;
+-    };
+-    row.first = Some(call.id);
+-    // The last switch counts, so the ones behind a switch wait for its end.
+-    row.next = (call.turn() != Turn::Switch).then(|| now + HEAD_START);
+-    Some(if row.refused {
+-        call.behind_a_held_press()
+-    } else {
+-        call
+-    })
+-}

@@ -1,0 +1,49 @@
+diff --git a/crates/ade-core/src/ipc/dispatch.rs b/crates/ade-core/src/ipc/dispatch.rs
+index af57bbc8d..a66f4e33f 100644
+--- a/crates/ade-core/src/ipc/dispatch.rs
++++ b/crates/ade-core/src/ipc/dispatch.rs
+@@ -231,17 +231,13 @@ impl Call {
+     /// What the request changes, as far as its arguments name it: a role before its project. A
+     /// request that names nothing stands for its operation.
+     pub(super) fn object(&self) -> String {
+-        self.named_object().unwrap_or_else(|| self.trace.op.clone())
+-    }
+-
+-    fn named_object(&self) -> Option<String> {
+         let named = |name: &str| self.args.get(name).and_then(Value::as_str);
+         let role = |name: &str| self.args.get("role")?.get(name)?.as_str();
+         if let Some(id) = named("role_id").or_else(|| role("id")) {
+-            return Some(id.into());
++            return id.into();
+         }
+         if let (Some(project), Some(key)) = (named("project_id"), role("key")) {
+-            return Some(format!("{project} {key}"));
++            return format!("{project} {key}");
+         }
+         [
+             "terminal_id",
+@@ -252,7 +248,8 @@ impl Call {
+         ]
+         .into_iter()
+         .find_map(named)
+-        .map(str::to_owned)
++        .unwrap_or(&self.trace.op)
++        .into()
+     }
+ 
+     /// The request stood behind a press that the store refused, so it has been waiting for the same
+@@ -575,13 +572,7 @@ impl Service {
+     pub(super) fn names_of(&self, call: &Call) -> Vec<String> {
+         let named = |name: &str| call.args.get(name).and_then(Value::as_str);
+         let asker = named("approval_id").and_then(|id| self.approvals.asker(id));
+-        // The operation's name would make one agent of all whose approvals are decided.
+-        let object = if call.is_a_word_to_an_agent() {
+-            call.named_object()
+-        } else {
+-            Some(call.object())
+-        };
+-        let mut names = Vec::from_iter(object);
++        let mut names = vec![call.object()];
+         let Some(store) = self.store_handle() else {
+             return names;
+         };
