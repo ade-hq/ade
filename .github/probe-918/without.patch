@@ -12,7 +12,7 @@ index 3b9529ab3..8fe73d087 100644
          self.platform.trace.emit(
              terminal.unwrap_or("ade-core"),
 diff --git a/crates/ade-core/src/pty/lifecycle.rs b/crates/ade-core/src/pty/lifecycle.rs
-index b1bd963fb..c8dd4b249 100644
+index 1604b977e..c8dd4b249 100644
 --- a/crates/ade-core/src/pty/lifecycle.rs
 +++ b/crates/ade-core/src/pty/lifecycle.rs
 @@ -29,7 +29,7 @@ use std::{
@@ -49,6 +49,24 @@ index b1bd963fb..c8dd4b249 100644
              sign_in_account,
          });
          row.state = State::Running;
+@@ -1226,7 +1223,7 @@ impl Manager {
+                         row.updated_at = at;
+                         apply_end(
+                             &mut generation,
+-                            &end,
++                            end,
+                             EndReason::SpawnFailed,
+                             session.ring.head(),
+                             at,
+@@ -1445,7 +1442,7 @@ impl Manager {
+             } else {
+                 EndReason::Closed
+             };
+-            apply_end(current, &end, reason, final_seq, at);
++            apply_end(current, end, reason, final_seq, at);
+             let process = process.expect("the stopped generation is still retained");
+             self.remember(&session, current, process);
+             changed_generation = Some(current.clone());
 @@ -1564,33 +1561,6 @@ impl Manager {
          exit: (EndReason, Option<ExitStatus>, Duration),
          stop_receipt: Option<(&Receipt, &OperationProgress)>,

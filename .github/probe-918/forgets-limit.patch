@@ -1,5 +1,5 @@
 diff --git a/crates/ade-core/src/pty/lifecycle.rs b/crates/ade-core/src/pty/lifecycle.rs
-index b1bd963fb..81110c15a 100644
+index 1604b977e..ffe549c6a 100644
 --- a/crates/ade-core/src/pty/lifecycle.rs
 +++ b/crates/ade-core/src/pty/lifecycle.rs
 @@ -1723,9 +1723,7 @@ impl Manager {

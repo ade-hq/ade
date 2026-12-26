@@ -19,6 +19,7 @@ all=(
   "$limit"
   $plan::refused_writes::reports_beside_a_held_store_are_taken_once_each_and_in_order
   $plan::standing::refused_look::a_limit_told_beside_a_held_store_is_stored_with_its_reset
+  $plan::answer_letters::a_tab_that_a_held_store_refused_pauses_and_loses_nothing
   ipc::control::tests::open_wait::a_stop_report_waits_no_longer_than_the_bound_for_a_held_store
 )
 # The cases wait for one another's clocks nowhere, so the cases of a round run side by side.
