@@ -311,11 +311,20 @@ async fn in_a_folder_without_the_clients_notes_a_start_waits_for_the_client_to_l
     let status = client.status.load(Ordering::SeqCst);
     let change = |db: &Connection| old_figures(db, &pair.first, reset);
     let _owner = restarts_after(&mut core, change).await;
+    // The fake counts a question before it answers, so the core's own note of the answer counts.
+    let service = core.service();
     wait("the answer about the limits", || {
-        (client.asked.load(Ordering::SeqCst) == 1).then_some(())
+        let row = service
+            .store_handle()?
+            .lock()
+            .unwrap()
+            .account(&pair.first.id);
+        service.undated_room(&row.unwrap()?).then_some(())
     })
     .await;
-    two_looks(&core).await;
+    assert_eq!(client.asked.load(Ordering::SeqCst), 1);
+    // Time for a question that must not come.
+    tokio::time::sleep(Duration::from_secs(2)).await;
     let beside = client.status.load(Ordering::SeqCst) - status;
     let started = core.launches.try_recv().is_ok();
     // Before anything can fail: the core cannot stop while its client is in the folder.
