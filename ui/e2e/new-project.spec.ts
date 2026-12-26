@@ -1509,7 +1509,8 @@ function coreBridge(setup: Setup) {
                 } else answer(frame.id, refusal("unsupported"));
                 break;
               case "account.resolve": {
-                if (!scenario.noAccounts) {
+                const named = scenario.fullUntil && frame.args.account_id;
+                if (!scenario.noAccounts && !named) {
                   answer(frame.id, refusal("unsupported"));
                   break;
                 }
@@ -2037,6 +2038,7 @@ test("@chromium a project made while its accounts are full says so and starts it
   await choice.click();
   await row.getByRole("option", { name: "Запасной", exact: true }).click();
   await expect(press).toBeEnabled();
+  await expect(row).not.toContainText("Выберем при запуске");
   await choice.click();
   await row
     .getByRole("option", { name: "По порядку запуска", exact: true })
