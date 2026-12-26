@@ -61,7 +61,7 @@ With `limit_reset` two rules join these. A limit in a managed dialogue does not 
 | Single agent | «Лимит сброшен, напишите агенту» | "Limit reset, write to the agent" |
 | Notice | «Лимит сброшен, но агент не продолжил: напишите ему» | "The limit has reset, but the agent did not go on: write to it" |
 
-With `by_room` the Overview row reads «{role}: снова есть место, напишите агенту» / "{role}: room again, write to the agent", and the agent's state «Снова есть место» / "Room again". The other places keep the words above.
+With `by_room` the places say room, not a reset: the Overview row «{role}: снова есть место, напишите агенту» / "{role}: room again, write to the agent", the project card and «Сейчас в проектах» «снова есть место, нужно сообщение» / "room again, needs a message", the single agent «Снова есть место, напишите агенту» / "Room again, write to the agent", and the agent's state «Снова есть место» / "Room again". The notice keeps the words above.
 
 `try_failed` is the one wait of a tab that does not run. A single agent, and a lead with nobody above it, have no one to get the letter, so the person reads it here without opening the agent. It is in the list and the number of what waits like any other wait of a tab, raises no notice, and comes only to a connection with the feature `try_failed_wait` (core-ipc.md 2.7).
 

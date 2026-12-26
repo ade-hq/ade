@@ -804,6 +804,8 @@ function waitText(terminal: Common_Terminal, wait: Common_Waits): string {
     // The core gives it to a team's role alone, so this page has no words for it.
     case "unread":
       return waitTitle(terminal, wait);
+    case "limit_reset":
+      return wait.by_room ? text.waiting.limit_room : text.waiting.limit_reset;
     default:
       return text.waiting[wait.reason];
   }

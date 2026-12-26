@@ -74,6 +74,7 @@ export interface ProjectAgent {
     | "account_held"
     | "model_overloaded"
     | "plan_stop"
+    | "limit_room"
     | "hold_ended";
 }
 
@@ -166,6 +167,8 @@ export const runsByHand = (terminal: Common_Terminal): boolean =>
 /** The short word for what a tab waits with; a refused move may be a hold or an overloaded model. */
 export function waitWord(terminal: Common_Terminal): ProjectAgent["waits"] {
   const reason = terminal.waits?.reason;
+  // Room ended the limit: nothing was reset there.
+  if (reason === "limit_reset" && terminal.waits?.by_room) return "limit_room";
   if (reason !== "move_blocked") return reason;
   if (holdEnded(terminal) || overloadEnded(terminal)) return "hold_ended";
   if (blockedByOverload(terminal)) return "model_overloaded";
