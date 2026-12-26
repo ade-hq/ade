@@ -1077,6 +1077,40 @@ async fn a_reset_writes_no_line_to_a_dialogue_where_a_key_pays() {
     }
 }
 
+/// Event: the account is signed in with a token of the person's own subscription. That pays for the
+/// agent that is on it already, so the reset sends that agent on (docs/contracts/accounts.md 1.4).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reset_sends_an_agent_on_where_a_token_is_stored() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, vendor, mut owner, pair) =
+        with_pair(looks_often("reading_min_interval_ms = 1000\n")).await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    signed_in_with(&core, &pair.first, "oauth_token");
+    let reset = now() - 30 * MINUTE;
+    has_room(&core, &pair, &role, reset).await;
+    vendor.says(2, now() + 300 * MINUTE);
+    room(&core, &pair, 0);
+    restarted(&core, role, reset).await;
+}
+
+/// The same in adehq's dialogue: the line is written and arrives.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reset_writes_the_line_to_a_dialogue_where_a_token_is_stored() {
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let role = dialogue.limited(&core, &mut owner, &pair).await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    signed_in_with(&core, &pair.first, "oauth_token");
+    has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+    decided(&core, &role, &["sent", "delivered"]).await;
+    assert_eq!(dialogue.told(), 1);
+}
+
 /// The same for Codex, whose key is a sign-in of its own name.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reset_sends_no_codex_agent_on_where_a_key_pays() {
