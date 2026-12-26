@@ -224,8 +224,8 @@ The offer stands in the role tab's header, in place of the line about the used-u
 | Place | Russian | English |
 | --- | --- | --- |
 | Header | «Лимит аккаунта {account} сброшен, но агент ещё не продолжил. Напишите ему или нажмите «Перезапустить и продолжить».» | "The limit of account {account} has reset, but the agent has not gone on yet. Write to it or press “Restart and go on”." |
-| Header, room with no awaited reset over | «На аккаунте {account} снова есть место. Напишите ему или нажмите «Перезапустить и продолжить».» | "Account {account} has room again. Write to it or press “Restart and go on”." |
-| Header, `limit_refused_again` | «Лимит отказал снова, хотя на аккаунте показано место. Напишите ему или нажмите «Перезапустить и продолжить».» | "The limit refused again although the account shows room. Write to it or press “Restart and go on”." |
+| Header, room with no awaited reset over | «На аккаунте {account} снова есть место, но агент ещё не продолжил. Напишите ему или нажмите «Перезапустить и продолжить».» | "Account {account} has room again, but the agent has not gone on yet. Write to it or press “Restart and go on”." |
+| Header, `limit_refused_again` | «Лимит отказал снова, хотя на аккаунте показано место. Напишите агенту или нажмите «Перезапустить и продолжить».» | "The limit refused again although the account shows room. Write to the agent or press “Restart and go on”." |
 | Button | «Перезапустить и продолжить» | "Restart and go on" |
 | Price, to confirm | «Сессия останется той же. Неотправленный черновик, сообщения в очереди и фоновые команды агента пропадут.» | "The session stays the same. An unsent draft, queued messages and the agent's background commands will be lost." |
 

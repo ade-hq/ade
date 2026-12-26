@@ -20,7 +20,11 @@ const words = {
   ru: {
     title: "Разработчик 2: снова есть место, напишите агенту",
     reason: "лимит отказал снова, хотя на аккаунте показано место",
-    line: "Лимит отказал снова, хотя на аккаунте показано место. Напишите ему или нажмите «Перезапустить и продолжить».",
+    line: "Лимит отказал снова, хотя на аккаунте показано место. Напишите агенту или нажмите «Перезапустить и продолжить».",
+    typedLine:
+      "Лимит отказал снова, хотя на аккаунте показано место. Напишите агенту.",
+    room: "снова есть место, но агент ещё не продолжил. Напишите ему или нажмите «Перезапустить и продолжить».",
+    typedRoom: "снова есть место, но агент ещё не продолжил. Напишите ему.",
     card: "main · Claude Code снова есть место, нужно сообщение",
     now: "снова есть место, нужно сообщение",
     single: "Снова есть место, напишите агенту",
@@ -28,7 +32,12 @@ const words = {
   en: {
     title: "Разработчик 2: room again, write to the agent",
     reason: "the limit refused again although the account shows room",
-    line: "The limit refused again although the account shows room. Write to it or press “Restart and go on”.",
+    line: "The limit refused again although the account shows room. Write to the agent or press “Restart and go on”.",
+    typedLine:
+      "The limit refused again although the account shows room. Write to the agent.",
+    room: "has room again, but the agent has not gone on yet. Write to it or press “Restart and go on”.",
+    typedRoom:
+      "has room again, but the agent has not gone on yet. Write to it.",
     card: "main · Claude Code room again, needs a message",
     now: "room again, needs a message",
     single: "Room again, write to the agent",
@@ -39,6 +48,7 @@ const words = {
 function stands(
   id = workerTerminal,
   obstacle?: "limit_refused_again",
+  resumable = true,
 ): Common_Terminal {
   const source = terminals.find((item) => item.id === id)!;
   return {
@@ -57,7 +67,7 @@ function stands(
       session: {
         ...source.agent!.session,
         verification: "verified",
-        resumable: true,
+        resumable,
       },
     },
   };
@@ -126,6 +136,28 @@ for (const language of ["ru", "en"] as const) {
       await expect(
         page.locator(".project-panel-overview .ov-agent-waiting .ov-row-main"),
       ).toHaveText(text.single);
+    },
+  );
+
+  // A client that cannot be restarted has no button, and its line names none.
+  test(
+    `the tab's bar names the agent and offers only what can be done, ${language}`,
+    { tag: "@chromium", annotation: why },
+    async ({ page }) => {
+      const bar = page.locator(".role-tab-header .role-tab-limit p");
+      const tab = async (waiting: Common_Terminal) => {
+        await open(page, "/?section=overview", waiting);
+        await page
+          .locator(`[data-waiting="${workerTerminal}"]`)
+          .getByRole("button")
+          .click();
+      };
+      await tab(stands());
+      await expect(bar).toContainText(text.room);
+      await tab(stands(workerTerminal, undefined, false));
+      await expect(bar).toContainText(text.typedRoom);
+      await tab(stands(workerTerminal, "limit_refused_again", false));
+      await expect(bar).toHaveText(text.typedLine);
     },
   );
 }

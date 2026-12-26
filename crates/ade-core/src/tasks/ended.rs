@@ -302,13 +302,16 @@ impl Look<'_> {
                 .recovery_policy(&binding.role_id)?
                 .is_some_and(|policy| policy.writes_after(RecoveryCause::Reset));
         let until = match self.asked.reset {
-            Some(reset) => Some(reset.at),
-            None => binding
+            // Where room ended the limit, the time in hand is that of the answer, which is no
+            // reset: the record keeps the one that the stop names, and none where it names none.
+            Some(reset) if !self.asked.by_room => Some(reset.at),
+            _ => binding
                 .limit
                 .as_ref()
                 .and_then(|limit| limit.resets_at.as_deref())
                 .map(millis)
-                .transpose()?,
+                .transpose()?
+                .or_else(|| self.adapter.carried().map(|carried| carried.resets_at)),
         };
         // Once the reset has passed, the core first finds out whether the agent stands after it.
         let decides = until
