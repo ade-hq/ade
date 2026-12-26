@@ -190,26 +190,34 @@ impl RoleLaunch {
         }
     }
 
-    /// Ask the launch checks while an idle-dispatch source is still alive.
-    pub(super) fn check_idle_dispatch(
-        &mut self,
+    fn approve_replacement(
+        &self,
         service: &Arc<Service>,
         store: &Store,
-        principal: &Principal,
-    ) -> Result<()> {
-        let approval = self.approval.as_ref().ok_or_else(internal)?;
-        self.check_model(service, store, principal)?;
+        approval: &LaunchApproval,
+    ) -> Result<Checked> {
         let terms = approval.terms(store, &self.role, &self.row)?;
+        let checked = service
+            .approvals
+            .check(service, store, &approval.request, terms.clone())?;
         LaunchApproval::require_planned_account(&terms, self.account.as_ref())?;
         self.preflight_replacement(
             service,
             store,
             terms.subject.terms.sandbox.unwrap_or_default(),
         )?;
-        // An owner dispatch has no approval requester. A project overage consent can also
-        // leave the launch without a question. Neither silently starts a metered idle role.
-        self.non_metered =
-            crate::ipc::receipts::requester(principal).is_none() || terms.reasons.is_empty();
+        Ok(checked)
+    }
+
+    /// Ask the launch checks while an idle-dispatch source is still alive.
+    pub(super) fn check_idle_dispatch(
+        &self,
+        service: &Arc<Service>,
+        store: &Store,
+        principal: &Principal,
+    ) -> Result<()> {
+        let approval = self.approval.as_ref().ok_or_else(internal)?;
+        self.check_model(service, store, principal)?;
         if let Some(binding) = &self.account {
             let account = store
                 .account(&binding.account_id)
@@ -217,11 +225,6 @@ impl RoleLaunch {
                 .ok_or_else(|| not_found("account", &binding.account_id))?;
             service.require_account_home(&account)?;
             gate::refuse_held(store, &binding.account_id)?;
-            if self.non_metered
-                && let Some(refusal) = crate::accounts::moves::metered_refusal(&account)
-            {
-                return Err(refusal);
-            }
             let limits = &service.accounts.limits;
             if let Some(refusal) = gate::asked_refusal(
                 limits,
@@ -236,9 +239,7 @@ impl RoleLaunch {
                 return Err(refusal);
             }
         }
-        service
-            .approvals
-            .check(service, store, &approval.request, terms)?;
+        self.approve_replacement(service, store, approval)?;
         Ok(())
     }
 }
@@ -2230,17 +2231,7 @@ impl Manager {
                 args.recovery_revision,
                 args.session == AdapterSessionMode::Resume,
             )?;
-            let terms = approval.terms(&store, &launch.role, &launch.row)?;
-            let checked =
-                service
-                    .approvals
-                    .check(service, &store, &approval.request, terms.clone())?;
-            LaunchApproval::require_planned_account(&terms, launch.account.as_ref())?;
-            launch.preflight_replacement(
-                service,
-                &store,
-                terms.subject.terms.sandbox.unwrap_or_default(),
-            )?;
+            let checked = launch.approve_replacement(service, &store, &approval)?;
             let decision = (launch.account_pick.as_ref())
                 .and_then(|pick| pick.admitted(None, launch.row.generation));
             let changes = history::changes(decision.as_ref());

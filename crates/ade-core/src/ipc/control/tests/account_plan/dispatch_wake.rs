@@ -191,7 +191,7 @@ async fn codex_resumed_without_a_brief_starts_the_task_in_the_same_thread() {
     codex_turn(&core, &account, &latest, &next, "task_started").await;
 }
 
-async fn billing_refusal_keeps_the_source_running(kind: &str, overage: &str) {
+async fn billing_approval_keeps_the_source_running(kind: &str, reason: &str) {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let launches = fake_codex(&core);
     let mut team = Team::start(&core).await;
@@ -201,13 +201,14 @@ async fn billing_refusal_keeps_the_source_running(kind: &str, overage: &str) {
         .owner
         .req(
             "account.update",
-            json!({"account_id":account.id,"kind":kind,"overage":overage}),
+            json!({"account_id":account.id,"kind":kind,"overage":"unknown"}),
         )
         .await;
     ok(&updated);
     let args = team.assignment(&idle, "Billing blocks idle dispatch").await;
     let task = args["task_id"].clone();
-    let response = dispatch(&mut team.owner, args).await;
+    let (mut lead, _) = core.capability(&team.lead_launch).await;
+    let response = dispatch(&mut lead, args).await;
     let op = ok(&response)["queued_dispatch"]["op_id"]
         .as_str()
         .unwrap_or_else(|| panic!("billing must be checked through the queue: {response}"));
@@ -216,20 +217,33 @@ async fn billing_refusal_keeps_the_source_running(kind: &str, overage: &str) {
             let detail = task_detail(&mut team.owner, &task).await;
             let queue = &detail["queued_dispatches"][0];
             assert_eq!(queue["op_id"], op);
-            if queue["state"] != "queued" {
+            if queue["state"] != "queued" || queue["reason"] == "approval_pending" {
                 return detail;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
-    .expect("the dispatcher did not receive a billing decision");
+    .expect("the dispatcher did not receive a billing approval request");
     let entry = &summary["queued_dispatches"][0];
-    assert_eq!(entry["state"], "refused", "{entry}");
-    assert_eq!(entry["error"]["code"], "metered_target", "{entry}");
-    assert_eq!(
-        entry["error"]["details"]["account_id"], account.id,
-        "{entry}"
+    assert_eq!(entry["state"], "queued", "{entry}");
+    assert_eq!(entry["reason"], "approval_pending", "{entry}");
+    let approvals = team
+        .owner
+        .req("control.approval.list", json!({"project_id":team.project}))
+        .await;
+    let approval = ok(&approvals)["approvals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|card| card["state"] == "pending" && card["op"] == "task.dispatch")
+        .unwrap_or_else(|| panic!("no pending dispatch approval: {approvals}"));
+    assert_eq!(approval["subject"]["terms"]["account_id"], account.id);
+    assert!(
+        approval["reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(reason))
     );
     assert_eq!(
         summary["holder"]["holder"]["role_id"],
@@ -241,13 +255,13 @@ async fn billing_refusal_keeps_the_source_running(kind: &str, overage: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn idle_dispatch_refuses_a_stored_key_before_stopping() {
-    billing_refusal_keeps_the_source_running("api_key", "unknown").await;
+async fn idle_dispatch_asks_for_a_stored_key_before_stopping() {
+    billing_approval_keeps_the_source_running("api_key", "api_account").await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn idle_dispatch_refuses_unknown_stored_billing_before_stopping() {
-    billing_refusal_keeps_the_source_running("subscription", "unknown").await;
+async fn idle_dispatch_asks_for_unknown_overage_before_stopping() {
+    billing_approval_keeps_the_source_running("subscription", "overage_account").await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -278,13 +292,10 @@ async fn idle_dispatch_spawn_failure_returns_the_task_and_tells_its_dispatcher()
         }
         let stopped = store.generation(terminal, 2).unwrap().unwrap();
         assert_eq!(stopped.state, crate::store::GenerationState::Ended);
-        assert_eq!(
-            stopped.end_reason,
-            Some(crate::wire::terminals::EndReason::Closed)
-        );
+        assert_eq!(stopped.end_reason, Some(crate::store::EndReason::Closed));
         assert_eq!(
             failed.end_reason,
-            Some(crate::wire::terminals::EndReason::SpawnFailed)
+            Some(crate::store::EndReason::SpawnFailed)
         );
         assert_eq!(
             store.terminal(terminal).unwrap().unwrap().state,
