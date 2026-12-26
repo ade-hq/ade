@@ -32,7 +32,21 @@ jobs:
             ~/.cargo/git/db
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - run: bun install --frozen-lockfile
-      - run: bun run build
-      - name: Run all five named cases
+      - id: web
+        run: bun run build
+      - name: Run Windows registry and model cases
         shell: pwsh
         run: ./scripts/ci/windows/ade-863-probe.ps1
+      - name: Check the organization label in the picker
+        if: ${{ !cancelled() && steps.web.outcome == 'success' }}
+        run: |
+          bun x playwright install chromium
+          bun x playwright test -c ui/playwright.config.ts --project chromium ui/e2e/role-tab.spec.ts --grep 'says where the names come from, organization' --reporter list
+      - name: Keep the picker screenshots
+        if: ${{ !cancelled() && steps.web.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-863-windows-picker
+          path: artifacts/browser/
+          if-no-files-found: error
+          retention-days: 7

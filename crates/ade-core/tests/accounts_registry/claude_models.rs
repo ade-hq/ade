@@ -699,7 +699,11 @@ fn a_model_call_after_the_first_answer_still_stops_the_questions() {
 fn windows_registry_policy(state: &str) {
     ade_platform::with_claude_policy_probe(state, || {
         let mut fixture = Fixture::start("", true);
-        let home = fixture.dir("claude");
+        let program_files = fixture.dir("ProgramFiles");
+        fixture.environment.set("ProgramFiles", program_files.as_os_str());
+        fixture.restart();
+        // The fake auth status trusts only the default Claude home before login.
+        let home = fixture.dir(".claude");
         fs::write(home.join("settings.json"), r#"{"model":"haiku"}"#).unwrap();
         let account = fixture.register("claude_code", &home);
         assert_eq!(account["sign_in"]["state"], "signed_in");
@@ -707,8 +711,8 @@ fn windows_registry_policy(state: &str) {
         let result = options(&fixture, id);
         assert_eq!(result["catalog"]["refreshable"], false, "{result}");
         if state == "absent" {
-            assert_eq!(result["catalog"]["source"], "documented", "{result}");
             assert_eq!(result["default_model"], "haiku", "{result}");
+            assert_eq!(result["catalog"]["source"], "documented", "{result}");
             assert_eq!(ids(&result), ["opus", "sonnet", "haiku", "fable"], "{result}");
 
             let folder = fixture.dir("work");
