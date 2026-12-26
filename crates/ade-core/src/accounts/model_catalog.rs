@@ -18,7 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ade_platform::{CanonicalPath, FileId, HostOs, Paths, host_os, same_file_revision};
+use ade_platform::{CanonicalPath, FileId, Paths, same_file_revision};
 use serde_json::Value;
 
 use self::claude_list::Named;
@@ -774,7 +774,10 @@ impl Service {
             AccountClient::QwenCode => self.qwen_model_catalog(args, &row, cwd, None)?,
             _ => self.model_catalog_local(&row),
         };
-        if args.client == AccountClient::ClaudeCode && catalogue.error != Some(Why::AuthRequired) {
+        if args.client == AccountClient::ClaudeCode
+            && !catalogue.set_by_organization
+            && catalogue.error != Some(Why::AuthRequired)
+        {
             default = self.claude_default(args, &row, cwd)?;
         }
         // It can wait for a version check, so the selection is checked after it.
@@ -982,7 +985,7 @@ impl Service {
         row: &AccountRecord,
         cwd: Option<&Path>,
     ) -> Result<Option<String>> {
-        if claude_usage::managed(row.canonical.as_path()) {
+        if claude_usage::managed(row.canonical.as_path(), &self.platform) {
             return Ok(None);
         }
         let project = self.catalogue_launch_directory(args, cwd)?;
@@ -993,7 +996,7 @@ impl Service {
     /// The same for a start in the folder `project`, which stands.
     fn claude_default_in(&self, row: &AccountRecord, project: Option<&Path>) -> Option<String> {
         let home = row.canonical.as_path();
-        if claude_usage::managed(home) {
+        if claude_usage::managed(home, &self.platform) {
             return None;
         }
         let launch = self
@@ -1292,7 +1295,7 @@ impl Service {
     /// The list that Claude Code gave for the account, or the names of its documentation.
     fn claude_listed(&self, row: &AccountRecord) -> Catalogue {
         // A policy may forbid a model, so nothing is offered where one is seen.
-        if self.claude_policy_seen(row) {
+        if claude_usage::managed(row.canonical.as_path(), &self.platform) {
             return Catalogue {
                 set_by_organization: true,
                 ..Catalogue::local(Err(Why::Unsupported), false)
@@ -1326,19 +1329,6 @@ impl Service {
             fresh_ms: Some(claude_list::FRESH_MS),
             ..Catalogue::local(Ok(snapshot), askable)
         }
-    }
-
-    fn claude_policy_seen(&self, row: &AccountRecord) -> bool {
-        // Only Windows needs the variable, and elsewhere reading the environment costs a shell.
-        let program_files = (host_os() == HostOs::Windows)
-            .then(|| {
-                let base = self.platform.shells.base_environment(false).ok()?;
-                base.env
-                    .get(OsStr::new("ProgramFiles"))
-                    .map(ToOwned::to_owned)
-            })
-            .flatten();
-        claude_usage::policy_seen(row.canonical.as_path(), program_files.as_deref())
     }
 
     fn model_catalog_result(

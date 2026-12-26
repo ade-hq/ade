@@ -210,6 +210,11 @@ pub fn policy_value_exists(key: &str, value: &str) -> bool {
     }
 }
 
+/// Whether Windows holds managed settings for Claude Code in the registry.
+pub fn claude_registry_policy_seen() -> bool {
+    policy_value_exists(r"SOFTWARE\Policies\ClaudeCode", "Settings")
+}
+
 /// Exchanges two entries of one directory in one step (`renameat2` with `RENAME_EXCHANGE` on
 /// Linux): after it, each name holds what the other held. Both must exist. Unsupported on an OS
 /// without such a call; nothing weaker is tried.

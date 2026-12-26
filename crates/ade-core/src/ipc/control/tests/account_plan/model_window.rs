@@ -120,7 +120,11 @@ async fn a_start_by_hand_is_refused_for_the_used_up_model_alone() {
 /// and where they do not, nobody can say that it is the used-up one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_start_without_a_model_goes_by_the_settings_and_else_is_not_held() {
-    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let core = if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        Core::start(FakeContainment::Cgroup)
+    } else {
+        Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS)
+    };
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     fable_week(&core, &pair.first, (100, now() + 48 * HOUR), None);
@@ -140,20 +144,13 @@ async fn a_start_without_a_model_goes_by_the_settings_and_else_is_not_held() {
     }
     fs::write(&settings, r#"{"model":"fable"}"#).unwrap();
     let answer = start_on(&mut owner, &pair.project, "fable", None, account).await;
-    if ade_platform::host_os() == ade_platform::HostOs::Windows {
-        // The settings are not read there, so nobody knows that it is the used-up one.
-        assert_account(ok(&answer), &pair.first);
-        assert_home(&last_launch(&core), &pair.first);
-        return;
-    }
     let details = &answer["error"]["details"];
     assert_eq!(details["model"], "Fable", "{answer}");
     assert_no_launch(&core);
 }
 
-/// Event: a role names no model, and adehq does not read the settings that do: on Windows, and
-/// elsewhere where an organisation manages them. A person starts it although Fable's week is used
-/// up. After a restart of the computer the core does not bring it back there before the reset.
+/// Event: a role names no model and an organisation manages its settings. A person starts it
+/// although Fable's week is used up. After a restart of the computer the core waits for the reset.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn where_the_settings_are_not_read_only_the_core_holds_a_start_without_a_model() {
     let mut core = Core::start_fixture(
@@ -164,9 +161,7 @@ async fn where_the_settings_are_not_read_only_the_core_holds_a_start_without_a_m
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     plan(&core, &pair.project, &[(&pair.first, None)], &[], false);
-    if ade_platform::host_os() != ade_platform::HostOs::Windows {
-        nobody_can_ask(&pair.first);
-    }
+    nobody_can_ask(&pair.first);
     let reset = now() + 48 * HOUR;
     fable_week(&core, &pair.first, (100, reset), None);
     let settings = pair.first.home.join("settings.json");

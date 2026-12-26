@@ -812,7 +812,7 @@ pub(crate) fn settings_layers(home: &Path, cwd: &Path, env: &Environment) -> Opt
                 .map(|dir: PathBuf| dir.join("com.anthropic.claudecode.plist")),
         );
     }
-    if ade_platform::policy_value_exists(r"SOFTWARE\Policies\ClaudeCode", "Settings")
+    if ade_platform::claude_registry_policy_seen()
         || !elsewhere
             .iter()
             .all(|path| matches!(path.try_exists(), Ok(false)))
