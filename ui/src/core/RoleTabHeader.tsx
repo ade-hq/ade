@@ -141,6 +141,7 @@ import {
   languageName,
   savedLanguageNote,
   shownLanguage,
+  speaksWithOwner,
 } from "./answer-language";
 import {
   permissionName,
@@ -1411,6 +1412,14 @@ export function RoleTabHeader(props: {
   const [replacementSandbox, setReplacementSandbox] =
     replaceDraft.profile.sandbox;
   const saved = () => props.controls.savedProfile(agent().role_id);
+  const showLanguage = () => {
+    const key = props.controls
+      .projectRoles()
+      ?.find(({ id }) => id === agent().role_id)?.key;
+    const set =
+      control()?.set ?? (key === "pm" || key === "agent" ? key : undefined);
+    return speaksWithOwner(set, agent().notes.includes("managed_dialogue"));
+  };
   const languageNote = () => savedLanguageNote(agent(), saved().language);
   const permissionNote = () => savedPermissionNote(agent(), saved());
   const clientDecides = () =>
@@ -1523,7 +1532,7 @@ export function RoleTabHeader(props: {
         args: {
           ...request.args,
           ...profilePatch(request.args.client ?? agent().client, saved(), {
-            language: replacementLanguage(),
+            language: showLanguage() ? replacementLanguage() : undefined,
             permission: replacementPermission(),
           }),
         },
@@ -2680,14 +2689,16 @@ export function RoleTabHeader(props: {
                   />
                 </Show>
                 <Show when={!props.sandbox}>
-                  <RoleAction
-                    label={strings.answerLanguage.label}
-                    icon={<ChatIcon />}
-                    hint={[languageName(saved().language), languageNote()]
-                      .filter(Boolean)
-                      .join(". ")}
-                    run={closeThen(() => toggleOptions("language"))}
-                  />
+                  <Show when={showLanguage()}>
+                    <RoleAction
+                      label={strings.answerLanguage.label}
+                      icon={<ChatIcon />}
+                      hint={[languageName(saved().language), languageNote()]
+                        .filter(Boolean)
+                        .join(". ")}
+                      run={closeThen(() => toggleOptions("language"))}
+                    />
+                  </Show>
                   <RoleAction
                     label={strings.rolePermission.label}
                     icon={<ShieldIcon />}
@@ -2900,10 +2911,9 @@ export function RoleTabHeader(props: {
                 }
               />
             </Match>
-            <Match when={panel() === "language"}>
+            <Match when={panel() === "language" && showLanguage()}>
               <AnswerLanguageField
                 anchored
-                client={agent().client}
                 value={saved().language}
                 busy={props.controls.busy()}
                 note={languageNote()}
@@ -2973,6 +2983,7 @@ export function RoleTabHeader(props: {
                   <RoleProfileFields
                     anchored
                     client={client()}
+                    showLanguage={showLanguage()}
                     language={shownLanguage(
                       client(),
                       saved().language,
@@ -3226,6 +3237,7 @@ export function RoleTabHeader(props: {
             handover={current()}
             terminal={props.terminal}
             controls={props.controls}
+            showLanguage={showLanguage()}
             resumeReason={resumeReason}
             onResume={relaunches(
               text.resume,

@@ -47,10 +47,10 @@ struct Seat {
 const SEATS: [Seat; 5] = [
     Seat {
         key: "pm",
-        title: "ПМ",
+        title: "PM",
         task: None,
         steps: [
-            "Собираю план для демо-приложения.",
+            "I am putting together a plan for the demo app.",
             "Обновляю приоритеты задач.",
             "Передаю план лиду.",
             "Сверяю статус задач.",
@@ -59,10 +59,10 @@ const SEATS: [Seat; 5] = [
     },
     Seat {
         key: "lead",
-        title: "Лид",
+        title: "Lead",
         task: None,
         steps: [
-            "Разбираю план проекта.",
+            "I am reviewing the project plan.",
             "Распределяю задачи по двум рабочим копиям.",
             "Проверяю границы изменений.",
             "Сверяю ход выполнения.",
@@ -71,10 +71,10 @@ const SEATS: [Seat; 5] = [
     },
     Seat {
         key: "worker-1",
-        title: "Разработчик 1",
+        title: "Worker 1",
         task: Some(0),
         steps: [
-            "Читаю задачу про счётчик.",
+            "I am reading the counter task.",
             "Проверяю текущее поведение кнопки.",
             "Готовлю изменение счётчика.",
             "Проверяю сценарий сброса.",
@@ -83,10 +83,10 @@ const SEATS: [Seat; 5] = [
     },
     Seat {
         key: "worker-2",
-        title: "Разработчик 2",
+        title: "Worker 2",
         task: Some(1),
         steps: [
-            "Читаю задачу про стили.",
+            "I am reading the styles task.",
             "Проверяю мобильную ширину.",
             "Готовлю адаптивные стили.",
             "Проверяю фокус кнопки.",
@@ -95,10 +95,10 @@ const SEATS: [Seat; 5] = [
     },
     Seat {
         key: "reviewer",
-        title: "Ревьюер",
+        title: "Reviewer",
         task: None,
         steps: [
-            "Читаю условия приёмки.",
+            "I am reading the acceptance criteria.",
             "Сверяю план с задачами.",
             "Составляю список проверок.",
             "Просматриваю демо-приложение.",
@@ -204,7 +204,7 @@ pub(crate) fn create(
                 project_id: project.id.clone(),
                 role: RoleName {
                     key: seat.key.into(),
-                    title: seat.title.into(),
+                    title: Some(seat.title.into()),
                 },
                 client: Some(AccountClient::ClaudeCode),
                 client_chosen: false,
@@ -387,10 +387,10 @@ fn seed(context: &GitContext<'_>, checkout: &Path, sibling: &Path) -> Result<(),
     fs::write(
         checkout.join("TASKS.md"),
         concat!(
-            "# Задачи песочницы ADE\n\n",
-            "- task-counter: добавить кнопку сброса счётчика.\n",
-            "- task-styles: оформить интерфейс на мобильной ширине.\n",
-            "- review: проверить обе задачи по условиям приёмки.\n",
+            "# ADE sandbox tasks\n\n",
+            "- task-counter: add a button to reset the counter.\n",
+            "- task-styles: style the interface for mobile widths.\n",
+            "- review: check both tasks against their acceptance criteria.\n",
         ),
     )
     .map_err(filesystem_error)?;

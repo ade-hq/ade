@@ -147,6 +147,12 @@ impl<'a> Client<'a> {
         super::approval::call(self, op, args, None, None).await
     }
 
+    pub(super) fn write_id(&self, op_id: Option<Uuid>) -> Uuid {
+        op_id
+            .or(self.ahead.and_then(|ahead| ahead.op_id))
+            .unwrap_or_else(Uuid::now_v7)
+    }
+
     pub async fn write(
         &mut self,
         op: &str,
@@ -154,9 +160,7 @@ impl<'a> Client<'a> {
         op_id: Option<Uuid>,
         bound: Option<Duration>,
     ) -> Result<Value, Failure> {
-        let op_id = op_id
-            .or(self.ahead.and_then(|ahead| ahead.op_id))
-            .unwrap_or_else(Uuid::now_v7);
+        let op_id = self.write_id(op_id);
         super::approval::call(self, op, args, Some(op_id), bound).await
     }
 
@@ -619,6 +623,56 @@ mod tests {
             "reconnect_after_ms":250,"details":{"retry_after_ms":100}
         })
         .to_string()
+    }
+
+    #[tokio::test]
+    async fn a_core_that_still_requires_the_role_title_gets_one_retry_with_the_same_id() {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, mut listener, _guard) = endpoint_gone_for(root.path(), 0..0);
+        let server = tokio::spawn(async move {
+            let mut wire = Local::new(listener.accept().await.unwrap().stream);
+            receive(&mut wire, HELLO_BYTES).await.unwrap();
+            let welcome = json!({
+                "t":"welcome","protocol":1,
+                "core":{"version":"1","instance_id":Uuid::now_v7(),
+                    "boot":"fixture","state":"ready","started_at":"2026-01-01T00:00:00Z"},
+                "features":["control"],"limits":crate::ipc::default_limits(),
+                "principal":{"kind":"cli","via":"cli-approval","session":"desk"},"grants":[]
+            });
+            wire.send(&welcome.to_string()).await.unwrap();
+            let omitted = receive(&mut wire, HELLO_BYTES).await.unwrap();
+            assert_eq!(omitted["op"], "agent.start");
+            assert_eq!(omitted["args"]["role"], json!({"key":"dev"}));
+            let refusal = json!({
+                "t":"res","id":omitted["id"],"ev":0,"ok":false,
+                "error":{"code":"invalid_argument","message":"Invalid request argument",
+                    "retryable":false,"admitted":false,"details":{"pointer":"/args/role/title"}}
+            });
+            wire.send(&refusal.to_string()).await.unwrap();
+            let named = receive(&mut wire, HELLO_BYTES).await.unwrap();
+            assert_eq!(named["op"], "agent.start");
+            assert_eq!(named["op_id"], omitted["op_id"]);
+            assert_eq!(named["args"]["role"], json!({"key":"dev","title":"dev"}));
+            let reply = json!({
+                "t":"res","id":named["id"],"ev":0,"ok":true,"result":{"role":{"title":"dev"}}
+            });
+            wire.send(&reply.to_string()).await.unwrap();
+        });
+        let mut client = Client::open(&platform, session())
+            .await
+            .unwrap_or_else(|failure| panic!("{}", failure.error.message));
+        let op_id = Uuid::now_v7();
+        client.expect_write(Some(op_id));
+        let result = super::super::roles::start_with_title_fallback(
+            &mut client,
+            json!({"role":{"key":"dev"}}),
+            "dev",
+            None,
+        )
+        .await
+        .unwrap_or_else(|failure| panic!("{}", failure.error.message));
+        assert_eq!(result["role"]["title"], "dev");
+        server.await.unwrap();
     }
 
     /// Event: a start takes longer than a command waits, as with a long migration, or the core

@@ -2319,7 +2319,7 @@ export type Common_adapter_start_args = {
   project_id: Common_Uuid7;
   role: {
     key: Common_Slug;
-    title: string;
+    title?: string;
   };
   cwd?: Common_AdapterCwd;
   client?: Common_AccountClient;

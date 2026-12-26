@@ -35,7 +35,7 @@ const labels = {
   ru: {
     locale: "ru-RU",
     label: "Доступ к компьютеру",
-    language: "Язык ответов",
+    language: "Язык общения с вами",
     client: "Как у агента",
     full: "Полный доступ",
     russian: "Русский",
@@ -63,7 +63,7 @@ const labels = {
   en: {
     locale: "en-US",
     label: "Access to this computer",
-    language: "Answer language",
+    language: "Language used with you",
     client: "As the agent has it",
     full: "Full access",
     russian: "Russian",
@@ -93,6 +93,7 @@ function worker(
   client: Common_AccountClient,
   saved: Common_RoleProfile | null,
   handover?: Common_AdapterHandover,
+  set: "pm" | "worker" = "worker",
 ): Pick<ControlSetup, "roles" | "terminals"> {
   const source = terminals.find((item) => item.id === workerTerminal);
   if (!source?.agent) throw new Error("Missing the worker's tab");
@@ -130,7 +131,7 @@ function worker(
               ...item,
               client,
               state: "ended",
-              control: { ...item.control!, launch: null },
+              control: { ...item.control!, set, launch: null },
               ...profile,
               ...(handover ? { handover } : {}),
             }
@@ -462,6 +463,23 @@ for (const language of ["ru", "en"] as const) {
             await expect(row).toHaveAccessibleDescription(text.full);
           });
 
+      if (language === "ru" && width === 390)
+        test(
+          "@chromium the PM on OpenCode can read the language used with the owner",
+          { tag: "@nightly-webkit" },
+          async ({ page }) => {
+            await open(
+              page,
+              workerTab,
+              worker("open_code2", both, undefined, "pm"),
+            );
+            const { menu } = await openMenu(page);
+            await expect(
+              menu.getByRole("button", { name: text.language, exact: true }),
+            ).toHaveAccessibleDescription(text.russian);
+          },
+        );
+
       test("a role on OpenCode has full access and gives it up", async ({
         page,
       }, info) => {
@@ -475,7 +493,7 @@ for (const language of ["ru", "en"] as const) {
         await expect(row).toHaveAccessibleDescription(text.full);
         await expect(
           menu.getByRole("button", { name: text.language, exact: true }),
-        ).toHaveAccessibleDescription(text.russian);
+        ).toHaveCount(0);
         await row.click();
         const field = header.locator(".role-permission-field");
         const choice = field.getByRole("combobox", {

@@ -53,7 +53,12 @@ import {
 } from "../team/FirstMessage";
 import type { AddedKind, Introduced } from "../team/first-message";
 import { maxRoleName } from "../team/roles";
-import { roleAreas, standingReasons } from "../team/team-source";
+import {
+  availableRoleName,
+  roleAreaNames,
+  roleAreas,
+  standingReasons,
+} from "../team/team-source";
 import { ClientSetup } from "./ClientSetup";
 import {
   addedTitle,
@@ -118,7 +123,7 @@ interface Member {
 function members(mode: AgentMode): Member[] {
   const agents = strings.wizard.agents;
   return mode === "single"
-    ? [{ key: "agent", name: text.agent, hint: text.agentHint, now: true }]
+    ? [{ key: "agent", name: "Agent", hint: text.agentHint, now: true }]
     : [
         { key: "pm", name: agents.pm, hint: agents.pmHint, now: true },
         {
@@ -475,7 +480,7 @@ const newRole: RoleDraft = {
 
 /**
  * A standing role for a team on the real core (projects.md 1): its area,
- * its name for «Другая», why it stands and its first message. Its
+ * its editable name, why it stands and its first message. Its
  * client, account and model are set on its row, as the fixed roles' are.
  */
 function AddRoleForm(props: {
@@ -499,37 +504,34 @@ function AddRoleForm(props: {
   const change = (patch: Partial<RoleDraft>) =>
     changeDraft({ adding: { ...role(), ...patch } });
   const area = () => role().area;
-  const name = () => role().name;
+  const name = () =>
+    role().nameEdited || role().name
+      ? role().name
+      : availableRoleName(roleAreaNames[area()], props.taken);
   const reason = () => role().reason;
   const kind = () => role().introduction;
   const prompt = () => role().prompt;
   const [checked, setChecked] = createSignal(false);
-  const title = () => addedTitle({ area: area(), name: name() });
+  const title = () => name().trim();
   const nameError = () => {
-    if (area() !== "other") return null;
-    const typed = name().trim();
-    if (!typed) return form.errors.empty;
-    if (typed.length > maxRoleName) return form.errors.long;
+    if (!title()) return form.errors.empty;
+    if (title().length > maxRoleName) return form.errors.long;
+    if (props.taken.includes(title())) return form.errors.taken(title());
     return null;
   };
-  const error = () =>
-    nameError() ??
-    (props.taken.includes(title()) ? form.errors.taken(title()) : null) ??
-    (reason() ? null : form.errors.reason);
+  const error = () => nameError() ?? (reason() ? null : form.errors.reason);
   const submit = () => {
     setChecked(true);
     const chosen = reason();
     if (error() || !chosen) {
       onSettled(() =>
-        document
-          .getElementById(nameError() || !chosen ? ids.name : ids.reason)
-          ?.focus(),
+        document.getElementById(nameError() ? ids.name : ids.reason)?.focus(),
       );
       return;
     }
     props.onAdd({
       area: area(),
-      name: area() === "other" ? name().trim() : "",
+      name: title(),
       reason: chosen,
       introduction: kind(),
       pick: { ...newPick(), prompt: prompt() },
@@ -555,24 +557,24 @@ function AddRoleForm(props: {
             onChange={(area) => change({ area })}
           />
         </div>
-        <Show when={area() === "other"}>
-          <div class="single-agent-field">
-            <label for={ids.name}>{form.name}</label>
-            <input
-              id={ids.name}
-              class="role-input"
-              maxlength={maxRoleName}
-              autocomplete="off"
-              aria-describedby={ids.nameHint}
-              aria-invalid={checked() && nameError() ? "true" : undefined}
-              value={name()}
-              onInput={(event) => change({ name: event.currentTarget.value })}
-            />
-            <p id={ids.nameHint} class="role-hint">
-              {form.nameHint}
-            </p>
-          </div>
-        </Show>
+        <div class="single-agent-field">
+          <label for={ids.name}>{form.name}</label>
+          <input
+            id={ids.name}
+            class="role-input"
+            maxlength={maxRoleName}
+            autocomplete="off"
+            aria-describedby={ids.nameHint}
+            aria-invalid={checked() && nameError() ? "true" : undefined}
+            value={name()}
+            onInput={(event) =>
+              change({ name: event.currentTarget.value, nameEdited: true })
+            }
+          />
+          <p id={ids.nameHint} class="role-hint">
+            {form.nameHint}
+          </p>
+        </div>
         <div class="single-agent-field">
           <label for={ids.reason}>{form.reason}</label>
           <Dropdown

@@ -92,6 +92,27 @@ export function reapNames(
   return listed.split(", ").map(roleTitle);
 }
 
+/** A promotion carries a core-written notice instead of a quoted first task. */
+export function standingRolePromotion(approval: Common_ControlApproval): {
+  role: string;
+  task?: string;
+} | null {
+  const { subject } = approval;
+  if (
+    approval.op !== "agent.start" ||
+    !approval.reasons.includes("standing_role") ||
+    subject.terms.set !== "lead" ||
+    subject.text_truncated !== undefined
+  )
+    return null;
+  const [notice, task] = subject.text?.split("\n") ?? [];
+  if (notice !== "Promote this role to lead.") return null;
+  return {
+    role: subject.role_title ?? subject.role_key ?? text.agent,
+    task: task?.startsWith("Task: ") ? task.slice("Task: ".length) : undefined,
+  };
+}
+
 /**
  * What for, in the owner's words; an operation without words keeps its name.
  * `roleTitle` names the agents of a `role.reap`, which the core lists by key
@@ -102,6 +123,8 @@ export function approvalWhat(
   roleTitle: (key: string) => string = (key) => key,
 ): string {
   const { subject } = approval;
+  const promotion = standingRolePromotion(approval);
+  if (promotion) return text.promotion.what(promotion.role);
   const proposed = proposedStep(approval);
   if (proposed) return text.strictness.what(proposed.branch, proposed.next);
   // A start keeps its own words: the press starts an agent too.
@@ -126,7 +149,9 @@ export function approvalWhy(approval: Common_ControlApproval): string {
     approval.reasons.map((reason) =>
       reason === "strictness" && approval.subject.same_maker
         ? text.sameMaker.why
-        : text.reasons[reason],
+        : reason === "standing_role" && standingRolePromotion(approval)
+          ? text.tags.standing_role
+          : text.reasons[reason],
     ),
   );
 }

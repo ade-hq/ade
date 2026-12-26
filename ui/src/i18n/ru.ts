@@ -50,7 +50,7 @@ import type { Dimension, Period, ResourcePart } from "../usage/address";
 import type { UsageProblem } from "../usage/usage-source";
 
 import { createFormatters } from "./formatters";
-import { introductions } from "./introductions/ru";
+import { introductions } from "./introductions/en";
 import type { RestoreCounts } from "../core/RestoreSummary";
 import type { en } from "./en";
 
@@ -281,16 +281,16 @@ export const ru: typeof en = {
 
   /** The desktop window's real source: the core's connection, actions and errors. */
   answerLanguage: {
-    fromProgram: (program: string) =>
-      `adehq язык не задаёт, решают настройки самого ${program}.`,
-    fromAgent: "adehq язык не задаёт, решают настройки программы агента.",
-    label: "Язык ответов",
-    asClient: "Как у агента",
+    label: "Язык общения с вами",
+    inInterface: {
+      ru: "Русский, как в интерфейсе",
+      en: "Английский, как в интерфейсе",
+    },
     names: { ru: "Русский", en: "Английский" },
     nextStart: "Применится при следующем запуске",
     notApplied: (program: string) =>
       `При этом запуске язык ответов не задан. Агент отвечает на языке из настроек ${program}.`,
-    willBe: (language: string) => `Язык ответов: ${language}`,
+    willBe: (language: string) => `Язык общения с вами: ${language}`,
   },
   rolePermission: {
     fullNoteGeneric:
@@ -3888,7 +3888,7 @@ export const ru: typeof en = {
         } as Record<string, string>,
         startNew: "Запустить новую роль",
         firstTaskNow:
-          "Агент прочитает этот текст сразу после запуска и ответит. Это расходует лимит аккаунта. Текст можно изменить или очистить.",
+          "Агент прочитает первое задание при запуске и потратит лимит аккаунта на ответ. Текст можно изменить или очистить.",
         firstTaskNone:
           "Агент запустится без сообщения и будет ждать, пока вы напишете.",
         launchUnavailable: (client: string) =>
@@ -4322,17 +4322,17 @@ export const ru: typeof en = {
       question: "Кто будет в команде?",
       team: "Команда",
       always: "всегда в команде",
-      pm: "ПМ",
+      pm: "PM",
       pmHint: "ведёт проект и говорит с вами",
-      development: "Разработка",
-      developmentHint: "лид раздаёт задачи воркерам",
+      development: "Development",
+      developmentHint: "раздаёт работу исполнителям и проверяет её",
       added: "запустится после «Да»",
       remove: (name: string) => `Убрать «${name}» из команды`,
       removeShort: "Убрать",
       removed: (name: string) => `Роль «${name}» убрана из команды.`,
       joined: (name: string) => `Роль «${name}» добавлена в команду.`,
       workers:
-        "Воркеров для задач запускает лид, когда задачи появятся: их здесь нет.",
+        "Исполнителей для задач запускает лид, когда задачи появятся: их здесь нет.",
       cost: (usd: number) => `около ${dollars.format(usd)} за 7 дней`,
       total: (roles: number, usd: number) =>
         `${counted(roles, {
@@ -4379,7 +4379,7 @@ export const ru: typeof en = {
         "Клонируйте репозиторий во вкладке терминала, затем выберите его папку.",
       mode: "Как работать",
       team: "Команда",
-      teamHint: "ПМ начнёт сразу, Разработка подождёт вашего запуска",
+      teamHint: "PM начнёт сразу, Development подождёт вашего запуска",
       single: "Один агент",
       singleHint: "Один агент без команды",
       nobody: "Пока никого не запускать",
@@ -4520,7 +4520,7 @@ export const ru: typeof en = {
       introduction: "Вводная",
       introductionHint: "Выбирает только текст ниже. Права роли не меняются.",
       firstTaskHint:
-        "Роль получит этот текст первым сообщением. Его можно изменить, дополнить заданием или очистить, тогда сообщения не будет.",
+        "Агент получит этот текст первым заданием. Его можно изменить или очистить.",
       firstTaskNow: (name: string) =>
         `${name} прочитает этот текст сразу после создания проекта и ответит. Это расходует лимит аккаунта. Текст можно изменить или очистить.`,
       firstTaskNone: (name: string) =>
@@ -7713,7 +7713,7 @@ export const ru: typeof en = {
     } satisfies Record<Common_ControlSet, string>,
     setHints: {
       pm: "Ведёт проект: запускает, останавливает и убирает любые роли",
-      lead: "Запускает исполнителей и ревьюеров своей команды",
+      lead: "Раздаёт работу исполнителям и проверяет её",
       duty: "Возвращает роли после лимита или сбоя, ничего не запускает",
       worker: "Читает свою вкладку и делает свою задачу",
       reviewer: "Читает свою вкладку и проверяет чужую работу",
@@ -7724,6 +7724,12 @@ export const ru: typeof en = {
       cli: "Командная строка",
       session: (name: string) => `Сессия «${name}»`,
       agent: "агента",
+      promotion: {
+        what: (role: string) => `Сделать ${role} лидом?`,
+        explanation: (task?: string) =>
+          "Лид раздаёт задачи исполнителям и проверяет их работу. Разговор продолжится в той же вкладке." +
+          (task ? ` Задача ${task} перейдёт этой роли.` : ""),
+      },
       what: {
         "agent.start": (role: string) => `Запустить «${role}»`,
         "agent.relaunch": (role: string) => `Перезапустить «${role}»`,

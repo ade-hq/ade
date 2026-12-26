@@ -30,12 +30,14 @@ import { Dropdown } from "../shell/Dropdown";
 import { createPress } from "../shell/press";
 import { strings } from "../strings";
 import { FirstTaskField, TeamRoleField } from "../team/FirstMessage";
+import { availableRoleName } from "../team/team-source";
 import { firstMessage, type Introduced } from "../team/first-message";
 import { RoleForm } from "../team/RoleForm";
 import { clientNames } from "../terminal/agents";
 import { ClientSetup } from "../wizard/ClientSetup";
 import {
   problemText,
+  roleTitle,
   setupLabel,
   setupNeed,
   signedIn,
@@ -46,7 +48,7 @@ import {
   WorktreeSandboxField,
   ClientStays,
 } from "./RoleControl";
-import { shownLanguage } from "./answer-language";
+import { shownLanguage, speaksWithOwner } from "./answer-language";
 import {
   profilePatch,
   shownPermission,
@@ -217,10 +219,21 @@ export function CoreRoleForm(props: {
   const teamChoice = createMemo(() =>
     roles() ? roleChoice(team(), draft.area[0](), draft.kind[0]()) : undefined,
   );
+  const showLanguage = () =>
+    props.single ||
+    speaksWithOwner(
+      teamChoice()?.kind,
+      managed() && writesInDialogue(startClient()),
+    );
   const choose = (kind: Introduced) => {
     draft.kind[1](kind);
     if (kind === "pm" && !draft.name[0]().trim())
-      draft.name[1](strings.control.sets.pm);
+      draft.name[1](
+        availableRoleName(
+          "PM",
+          team().map(({ title }) => title),
+        ),
+      );
   };
   const [prompt, setPrompt] = draft.task;
   const [confirmed, setConfirmed] = createSignal(false);
@@ -528,7 +541,7 @@ export function CoreRoleForm(props: {
         labelledBy={title}
         team={teamAround(sentKey(), roles() ?? [], props.controls.terminals())}
         busy={busy()}
-        fixedName={props.single ? strings.terminal.role.title : undefined}
+        fixedName={props.single ? roleTitle("agent") : undefined}
         submitLabel={submitLabel()}
         submitDisabled={
           sandboxBlocked() ||
@@ -590,7 +603,7 @@ export function CoreRoleForm(props: {
                 : {}),
               ...(sandbox() ? { sandbox: mode() } : {}),
               ...profilePatch(startClient(), saved(), {
-                language: language(),
+                language: showLanguage() ? language() : undefined,
                 permission: permission(),
               }),
               ...(source
@@ -818,6 +831,7 @@ export function CoreRoleForm(props: {
             />
             <RoleProfileFields
               client={startClient()}
+              showLanguage={showLanguage()}
               language={shownLanguage(
                 startClient(),
                 saved().language,

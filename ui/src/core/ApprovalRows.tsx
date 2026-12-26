@@ -28,6 +28,7 @@ import {
   type ControlActions,
   type ControlState,
 } from "../data/projects-source";
+import { en } from "../i18n/en";
 import { CoreError } from "../ipc/client";
 import type {
   Common_ControlApproval,
@@ -42,6 +43,7 @@ import { NoticeMark } from "../waiting/NoticeMark";
 import {
   approvalTags,
   approvalWhat,
+  standingRolePromotion,
   approvalWho,
   approvalWhy,
   changedAccount,
@@ -364,7 +366,7 @@ function ApprovalFacts(props: {
         </Fact>
       </Show>
       <Show when={terms().set}>
-        {(set) => <Fact label={facts.set}>{strings.control.sets[set()]}</Fact>}
+        {(set) => <Fact label={facts.set}>{en.control.sets[set()]}</Fact>}
       </Show>
       <Show when={terms().sandbox}>
         {(mode) => (
@@ -612,6 +614,7 @@ function ApprovalRow(props: {
       ?.liveRoles?.(props.approval.project_id ?? "")
       ?.find((role) => role.key === key)?.title ?? key;
   const what = () => approvalWhat(props.approval, roleTitle);
+  const promotion = () => standingRolePromotion(props.approval);
   // control.md 5.2: the window has heard that the account's billing or its
   // spending past the plan changed since the request.
   const changed = () => {
@@ -775,7 +778,10 @@ function ApprovalRow(props: {
             />
           )}
         </Show>
-        <Show when={props.approval.subject.text}>
+        <Show when={promotion()}>
+          {(asked) => <p>{text.promotion.explanation(asked().task)}</p>}
+        </Show>
+        <Show when={!promotion() && props.approval.subject.text}>
           {(said) => (
             <ApprovalText
               title={
