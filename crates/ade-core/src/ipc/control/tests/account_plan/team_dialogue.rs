@@ -798,3 +798,45 @@ async fn a_handover_whose_package_cannot_be_downloaded_leaves_the_dialogue_worki
     let session = &terminal["agent"]["session"]["id"];
     assert_eq!(&tab["agent"]["session"]["id"], session, "{tab}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn managed_dialogue_takes_a_dispatch_without_an_unread_warning() {
+    let Some(core) = with_dialogue(Core::start_with_claude_managed_settings(
+        SAFE_CLAUDE_MANAGED_SETTINGS,
+    ))
+    .await
+    else {
+        return;
+    };
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let mut args = dialogue_start(&pair.project, "claude_code", "dev", "worker");
+    args["account_id"] = json!(pair.first.id);
+    let start = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    let worker = ok(&start);
+    assert!(writes_in_dialogue(worker));
+    let terminal = &worker["terminal"];
+    claude_reports(&core, terminal, "SessionStart", json!({"source":"startup"}));
+    assert_eq!(
+        shown(&mut owner, &pair.project, terminal).await.0,
+        "waiting_input"
+    );
+    let created = owner
+        .mutation(
+            "task.create",
+            json!({"project_id":pair.project,"title":"A task in Dialogue","kind":"research"}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let assigned = owner
+        .mutation(
+            "task.dispatch",
+            json!({"task_id":ok(&created)["task"]["id"],
+                "to":{"kind":"role","role_id":worker["role"]["id"]},"purpose":"work"}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let result = ok(&assigned);
+    assert!(result["assignment_id"].is_string());
+    assert!(result["unread_dispatch"].is_null(), "{assigned}");
+}

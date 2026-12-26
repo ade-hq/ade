@@ -339,6 +339,9 @@ impl Manager {
         }
         let position = process.writer.owner_input().position;
         let binding = &adapter.binding.session;
+        if !self.idle_dispatch_account_allowed(store, row, role, binding)? {
+            return Ok(unread(false, false));
+        }
         if binding.client == AccountClient::ClaudeCode
             && binding.verification == AdapterVerification::Verified
         {

@@ -2408,3 +2408,175 @@ fn a_return_without_an_answer_prints_commands_that_pass_as_printed() {
         assert!(shown.contains(said), "{shown}");
     }
 }
+
+fn printed_resume_delivers_the_existing_assignment(client: &str, planned: bool) {
+    let root = Root::new();
+    let core = start_core(&root, None);
+    let mut owner = core.owner();
+    let (_, project, claude, _) = prepare(&root, &mut owner);
+    start_owner(&mut owner, &project, &claude, "pm", "pm");
+    let (key, worker) = if client == "claude_code" {
+        let key = "dispatch-claude";
+        (
+            key,
+            start_owner(&mut owner, &project, &claude, key, "worker"),
+        )
+    } else {
+        let key = "dispatch-codex";
+        let home = root.temp.path().join("codex-dispatch-home");
+        fs::create_dir_all(&home).unwrap();
+        fs::write(
+            root.temp.path().join("dispatch-codex-session"),
+            Uuid::now_v7().to_string(),
+        )
+        .unwrap();
+        let account = owner.call(
+            "account.register",
+            json!({"client":"codex","kind":"subscription","path":home,"label":"Codex fixture"}),
+            Some(Uuid::now_v7()),
+        );
+        let id = &account["account"]["id"];
+        owner.call(
+            "control.overage.set",
+            json!({"project_id":project,"account_id":id,"allowed":true}),
+            None,
+        );
+        let worker = owner.call(
+            "agent.start",
+            json!({"project_id":project,"role":{"key":key,"title":key},"client":"codex",
+                "account_id":id,"cwd":{"kind":"project"},"control":{"set":"worker"}}),
+            Some(Uuid::now_v7()),
+        );
+        (key, worker)
+    };
+    let terminal = &worker["terminal"]["id"];
+    let observed = |owner: &mut Owner| {
+        let list = owner.call("terminal.list", json!({"project_id":project}), None);
+        list["terminals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tab| &tab["id"] == terminal)
+            .unwrap()
+            .clone()
+    };
+    let first = poll(|| {
+        let tab = observed(&mut owner);
+        (tab["agent"]["state"] == "waiting_input"
+            && tab["agent"]["session"]["verification"] == "verified"
+            && tab["agent"]["session"]["resumable"] == true)
+            .then_some(tab)
+    });
+    if planned {
+        owner.call(
+            "account.update",
+            json!({"account_id":claude,"overage":"none"}),
+            None,
+        );
+        let runtime = runtime();
+        let stream = runtime
+            .block_on(root.platform.ipc.connect(BOUND))
+            .unwrap()
+            .stream;
+        let mut planner = Owner {
+            stream,
+            runtime,
+            id: 0,
+        };
+        planner.send(&json!({"t":"hello","protocol":{"versions":[1]},
+            "client":{"name":"ade-test","version":"1"},
+            "features":["agents","accounts","usage","control","tasks","account_plan","pick"],
+            "auth":{"scheme":"peer"}}));
+        assert_eq!(planner.receive()["t"], "welcome");
+        let saved = planner.call("account.plan.get", json!({"project_id":project}), None);
+        planner.call(
+            "account.plan.set",
+            json!({"project_id":project,"revision":saved["revision"],"plan":{"auto_move":false,
+                "allowed":[{"account_id":claude,"client":"claude_code","spend_cap":null,
+                    "limit_share_percent":null,"five_hour_share_percent":null}],"overflow":[]}}),
+            None,
+        );
+    }
+    tab(
+        &root,
+        "pm",
+        &[
+            "task",
+            "create",
+            "--title",
+            "Check the example",
+            "--kind",
+            "research",
+            "--key",
+            "ALPHA-1",
+        ],
+        0,
+    );
+    let reply = tab(
+        &root,
+        "pm",
+        &["task", "dispatch", "ALPHA-1", "--to", key, "--for", "work"],
+        0,
+    );
+    let output = reply["stdout"].as_str().unwrap();
+    assert!(
+        output.contains(&format!(
+            "Task assigned, but {key} will not read it on its own."
+        )),
+        "dispatch must warn when the assigned agent will not read its task: {reply}"
+    );
+    let printed = output
+        .lines()
+        .find_map(|line| line.strip_prefix("  ade "))
+        .expect("dispatch must print the restart command");
+    let parsed = result(
+        Command::new("sh").args(["-c", &format!("printf '%s\\n' {printed}")]),
+        0,
+    );
+    let text = String::from_utf8(parsed.stdout).unwrap();
+    let words: Vec<_> = text.lines().collect();
+    assert_eq!(words, ["role", "relaunch", key, "--resume"]);
+    let before = tab_json(&root, "pm", &["task", "show", "ALPHA-1"], 0);
+    let assignment = before["task"]["assignments"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap();
+    tab(&root, "pm", &words, 0);
+
+    let brief = root.temp.path().join(format!("{key}.brief"));
+    let prompt = poll(|| fs::read_to_string(&brief).ok());
+    assert!(prompt.contains("ade mail inbox"), "{prompt}");
+    let next = poll(|| {
+        let next = observed(&mut owner);
+        (next["generation"] == 2 && next["agent"]["session"]["verification"] == "verified")
+            .then_some(next)
+    });
+    assert_eq!(
+        next["agent"]["session"]["id"],
+        first["agent"]["session"]["id"]
+    );
+    let after = tab_json(&root, "pm", &["task", "show", "ALPHA-1"], 0);
+    let assignments = after["task"]["assignments"].as_array().unwrap();
+    assert_eq!(
+        assignments.len(),
+        before["task"]["assignments"].as_array().unwrap().len()
+    );
+    assert_eq!(assignments.last().unwrap()["id"], assignment["id"]);
+}
+
+#[test]
+fn the_printed_claude_resume_starts_the_assignment_in_a_planned_project() {
+    if delegated(
+        "task_commands::the_printed_claude_resume_starts_the_assignment_in_a_planned_project",
+    ) {
+        printed_resume_delivers_the_existing_assignment("claude_code", true);
+    }
+}
+
+#[test]
+fn the_printed_codex_resume_starts_the_assignment() {
+    if delegated("task_commands::the_printed_codex_resume_starts_the_assignment") {
+        printed_resume_delivers_the_existing_assignment("codex", false);
+    }
+}

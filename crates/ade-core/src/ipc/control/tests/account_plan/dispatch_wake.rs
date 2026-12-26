@@ -863,3 +863,72 @@ async fn dispatch_for_lead_starts_an_idle_lead_with_the_task() {
     );
     assert_no_letter(&core, &idle);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unchosen_paid_account_in_a_plan_keeps_the_assignment_as_mail() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut team = Team::start(&core).await;
+    let (account, worker, _) = team.codex(&core, &launches).await;
+    let (idle, _) = team.resume(&worker, &launches).await;
+    plan(&core, &team.project, &[(&account, None)], &[], false);
+    core.db()
+        .execute(
+            "DELETE FROM role_accounts WHERE role_id = ?1",
+            [worker["role"]["id"].as_str().unwrap()],
+        )
+        .unwrap();
+    let updated = team
+        .owner
+        .req(
+            "account.update",
+            json!({"account_id":account.id,"kind":"api_key","overage":"unknown"}),
+        )
+        .await;
+    ok(&updated);
+    let args = team
+        .assignment(&idle, "An idle source the plan did not choose")
+        .await;
+    let (mut lead, _) = core.capability(&team.lead_launch).await;
+    let response = dispatch(&mut lead, args).await;
+    let result = ok(&response);
+    assert!(
+        result["assignment_id"].is_string() && result["unread_dispatch"].is_object(),
+        "dispatch must assign the task as unread mail on an unchosen paid source: {response}"
+    );
+    assert_eq!(result["unread_dispatch"]["resume"], false);
+    assert!(result["queued_dispatch"].is_null());
+    assert_one_letter(&core, &idle);
+    assert!(terminal_generation(&core, &idle["terminal"], 2).is_some());
+    assert!(launches.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_open_wait_takes_the_dispatch_without_an_unread_warning() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut team = Team::start(&core).await;
+    let (account, worker, first) = team.codex(&core, &launches).await;
+    codex_turn(&core, &account, &worker, &first, "task_started").await;
+    codex_turn(&core, &account, &worker, &first, "task_complete").await;
+    let service = core.service();
+    let caller = crate::ipc::Caller::Role {
+        role_id: worker["role"]["id"].as_str().unwrap().into(),
+        terminal_id: worker["terminal"]["id"].as_str().unwrap().into(),
+        generation: 1,
+        seat: crate::wire::control::ControlSet::Worker,
+    };
+    let waits = serde_json::from_value(json!({"for":[{"kind":"mail"}],"wait_ms":20_000})).unwrap();
+    let open = crate::tasks::wait::prepare(&service, &caller, &waits).unwrap();
+    let args = team
+        .assignment(&worker, "The open wait takes this task")
+        .await;
+    let response = dispatch(&mut team.owner, args).await;
+    let result = ok(&response);
+    assert!(result["assignment_id"].is_string());
+    assert!(result["unread_dispatch"].is_null(), "{response}");
+    let (connection, _abort) = service.hub.attach();
+    let (answer, _) = open.finish(connection).await.unwrap();
+    assert_eq!(answer.messages.len(), 1);
+    assert!(answer.messages[0].text.contains(BRIEF));
+}
