@@ -13,7 +13,7 @@ import type {
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import { MergeItems } from "./TaskParts";
-import { taskActionCopy as copy } from "./task-actions-copy";
+import { dispatchError, errorText, taskActionCopy as copy } from "./task-actions-copy";
 import {
   approvalArgs,
   displayedComparison,
@@ -34,15 +34,6 @@ import "./task-actions.css";
 interface Props {
   actions: TaskJournalActions;
   task: Task;
-}
-
-function errorText(error: Common_Error): string {
-  const reason = error.details.reason;
-  const code =
-    typeof reason === "string" && reason !== error.code
-      ? `${error.code}, ${reason}`
-      : error.code;
-  return `${copy().refused} (${code}). ${error.message}`;
 }
 
 function mergeLabel(catalog: object, key: string): string {
@@ -150,6 +141,7 @@ function Outcome<T>(props: {
   retry: string;
   lookup: () => void;
   looking: boolean;
+  describe?: (error: Common_Error) => string;
 }) {
   const message = () => {
     const value = props.value;
@@ -161,7 +153,7 @@ function Outcome<T>(props: {
       case "notAdmitted":
         return copy().notAdmitted;
       case "refused":
-        return `${errorText(value.error)} ${props.retry}`;
+        return props.describe?.(value.error) ?? `${errorText(value.error)} ${props.retry}`;
       default:
         return undefined;
     }
@@ -351,6 +343,7 @@ export function TaskDispatch(props: Props) {
             <Outcome
               value={outcome()}
               retry={copy().retryDispatch}
+              describe={dispatchError}
               looking={busy()}
               lookup={() =>
                 void act(() => props.actions.reconcile(id(), action))
@@ -394,7 +387,7 @@ export function TaskDispatch(props: Props) {
                   <Show when={item.error} keyed>
                     {(error) => (
                       <p>
-                        {errorText(error)} {copy().retryDispatch}
+                        {dispatchError(error)}
                       </p>
                     )}
                   </Show>

@@ -1,3 +1,4 @@
+import type { Common_Error } from "../ipc/wire.generated";
 import { language } from "../strings";
 
 const en = {
@@ -124,3 +125,16 @@ const ru: typeof en = {
 };
 
 export const taskActionCopy = () => (language() === "ru" ? ru : en);
+
+export function errorText(error: Common_Error): string {
+  const reason = error.details.reason;
+  const code =
+    typeof reason === "string" && reason !== error.code
+      ? `${error.code}, ${reason}`
+      : error.code;
+  return `${taskActionCopy().refused} (${code}). ${error.message}`;
+}
+
+export function dispatchError(error: Common_Error): string {
+  return `${errorText(error)} ${taskActionCopy().retryDispatch}`;
+}

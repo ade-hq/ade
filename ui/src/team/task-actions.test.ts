@@ -1,6 +1,4 @@
 import { expect, test } from "vitest";
-import { createComponent } from "solid-js";
-import { renderToString } from "solid-js/web";
 import { CoreHarness } from "../ipc/fake/harness";
 import { fixtureWelcome } from "../ipc/fake/core";
 import type { Args } from "../ipc/wire";
@@ -19,7 +17,7 @@ import {
   permitsTaskAction,
 } from "./task-actions";
 import { createTaskJournalActions } from "./task-actions-core";
-import { TaskDispatch } from "./TaskActions";
+import { dispatchError } from "./task-actions-copy";
 
 const at = "2026-01-01T00:00:00.000Z";
 const projectId = "project";
@@ -148,45 +146,16 @@ const denied: Wire["error"] = {
   details: {},
 };
 
-test("dispatch shows the general refusal for an unfamiliar idle reason", async () => {
-  const { actions } = await setup();
-  const html = renderToString(() =>
-    createComponent(TaskDispatch, {
-      task: {
-        id: task.key,
-        recordId: task.id,
-        title: task.title,
-        step: "lead",
-        status: "working",
-        holder: "lead",
-        branch: task.branch,
-        updatedMinutes: 0,
-        handoffs: [],
-        messages: [],
-        review: null,
-        checks: null,
-        merge: { status: "not_ready", note: null, commit: null },
-      },
-      actions: {
-        ...actions,
-        availability: () => "ready",
-        dispatchOutcome: () => ({
-          kind: "refused",
-          opId: "dispatch",
-          error: {
-            ...denied,
-            code: "not_idle",
-            message: "The agent did not confirm idle",
-            details: { reason: "a_future_idle_reason" },
-          },
-        }),
-      },
-    }),
-  );
-  expect(html, "dispatch did not show the general idle refusal").toContain(
+test("dispatch shows the general refusal for an unfamiliar idle reason", () => {
+  const message = dispatchError({
+    ...denied,
+    code: "not_idle",
+    message: "The agent did not confirm idle",
+    details: { reason: "a_future_idle_reason" },
+  });
+  expect(message, "dispatch did not show the general idle refusal").toBe(
     "The agent could not take the task. Check its tab and dispatch the task again.",
   );
-  expect(html).not.toContain("a_future_idle_reason");
 });
 
 async function setup(
