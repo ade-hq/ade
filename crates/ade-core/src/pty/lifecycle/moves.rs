@@ -277,6 +277,35 @@ pub(super) fn billing_environment(service: &Service, client: AccountClient) -> R
     Ok(env)
 }
 
+/// Whether the plan pays for the session on the account it is on, before a start that nobody pressed
+/// (accounts.md 5.3): the settings of the account and of the project and the environment name no key,
+/// and neither does the client, which is asked now. Called with no store lock held.
+pub(in crate::pty) fn check_own_account_pays(
+    service: &Service,
+    row: &crate::store::AccountRecord,
+    session: &str,
+    cwd: &Path,
+) -> Result<()> {
+    let client = row.account.client;
+    // These have no report of who pays, and go by the kind that the person gave them.
+    if matches!(
+        client,
+        AccountClient::Antigravity | AccountClient::OpenCode2
+    ) {
+        return Ok(());
+    }
+    let env = billing_environment(service, client)?;
+    let billing = BillingCheck {
+        env: &env,
+        // The sessions of a folder that adehq did not create are not in its store, so the provider
+        // that such a session was begun with is not looked up.
+        codex_openai_thread: client == AccountClient::Codex
+            && (crate::accounts::plain_home(&row.account)
+                || billing_route::codex_saved_openai(service, session)),
+    };
+    service.check_payer(row, cwd, billing)
+}
+
 /// Whether a move by hand to `target` is known to be paid by its subscription: what the form
 /// shows before the press, and what the admission compares with it.
 fn billing_by_hand(

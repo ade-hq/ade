@@ -1,0 +1,270 @@
+//! Starts that nobody pressed: the client is asked right before each of them who pays (accounts.md
+//! 5.3). The stored reading shows room and is a minute old, and the person has signed the account in
+//! with a key outside adehq since. Only the client knows it.
+use super::*;
+
+const MINUTE: i64 = 60_000;
+
+/// What stands against a start by the plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Now {
+    Plan,
+    /// The client names a key.
+    Key,
+    /// The project's own settings carry one, of which the client says nothing.
+    ProjectKey,
+    /// The client gives no answer.
+    Silent,
+}
+
+fn events(client: AccountClient) -> &'static [Now] {
+    match client {
+        AccountClient::ClaudeCode => &[Now::Key, Now::ProjectKey, Now::Silent, Now::Plan],
+        _ => &[Now::Key, Now::Silent, Now::Plan],
+    }
+}
+
+impl Case {
+    /// The reading of a minute ago, and what holds since.
+    fn since_the_reading(&self, account: &Account, now_stands: Now) {
+        let (by_plan, keys) = methods(account.client);
+        self.core.service().accounts.proofs.age(MINUTE);
+        account.reading_at(&self.core, 20, now() + HOUR, now() - MINUTE);
+        *self.answer.lock().unwrap() = match now_stands {
+            Now::Silent => None,
+            Now::Key => Some(keys[0]),
+            Now::Plan | Now::ProjectKey => Some(by_plan),
+        };
+        if now_stands == Now::Key && account.client == AccountClient::Codex {
+            fs::write(account.home.join(SIGNED_IN_WITH), keys[0]).unwrap();
+        }
+        if now_stands == Now::ProjectKey {
+            let folder = self.core.root.path().join("team/.claude");
+            fs::create_dir_all(&folder).unwrap();
+            let settings = json!({"env": {"ANTHROPIC_API_KEY": "fixture"}});
+            fs::write(folder.join("settings.json"), settings.to_string()).unwrap();
+        }
+        let stored = ("subscription", "none", Some(by_plan));
+        assert_said(&self.core, account, stored);
+    }
+
+    /// The start was refused, and the client that is silent is named as the reason.
+    #[track_caller]
+    fn refused(&self, answer: &Value, now_stands: Now) {
+        assert!(answer["error"].is_object(), "{now_stands:?}: {answer}");
+        if now_stands == Now::Silent && self.own.client == AccountClient::ClaudeCode {
+            let reason = &answer["error"]["details"]["reason"];
+            assert_eq!(reason, "sign_in_unanswered", "{answer}");
+        }
+        self.nobody_launched();
+    }
+
+    /// Another agent, and one that works on the only account of the plan.
+    async fn asks(client: AccountClient) -> (Self, Client, Working) {
+        let mut case = Self::new(client).await;
+        let lead = case.lead().await;
+        let role = case.working().await;
+        plan(&case.core, &case.project, &[(&case.own, None)], &[], false);
+        (case, lead, role)
+    }
+}
+
+/// Event: a lead sends its worker on in the session that it has.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reading_with_room_resumes_no_session_for_an_agent_where_a_key_pays_by_now() {
+    for client in CLIENTS {
+        for &now_stands in events(client) {
+            let (case, mut lead, role) = Case::asks(client).await;
+            case.since_the_reading(&case.own, now_stands);
+            let press = json!({"session": "resume"});
+            let answer = role.relaunch(&mut lead, 1, press).await;
+            println!("{client:?}, {now_stands:?}: {answer}");
+            if now_stands == Now::Plan {
+                assert_account(ok(&answer), &case.own);
+                assert_eq!(case.launched().session, role.launch.session);
+            } else {
+                case.refused(&answer, now_stands);
+                assert!(terminal_generation(&case.core, role.terminal(), 1).is_some());
+            }
+        }
+    }
+}
+
+/// Event: a lead starts a new worker, or a new session of the one that it has.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reading_with_room_begins_no_session_for_an_agent_where_a_key_pays_by_now() {
+    for client in CLIENTS {
+        for &now_stands in events(client) {
+            let (case, mut lead, role) = Case::asks(client).await;
+            case.since_the_reading(&case.own, now_stands);
+            let mut args = json!({"project_id": case.project, "client": client,
+                "role": {"key": "another", "title": "another"}, "cwd": {"kind": "project"},
+                "control": {"set": "worker"}});
+            if client == AccountClient::Codex {
+                args["model"] = json!(SOL);
+                args["effort"] = json!("high");
+            }
+            let answer = lead.mutation("agent.start", args, Uuid::now_v7()).await;
+            println!("{client:?}, {now_stands:?}, another agent: {answer}");
+            if now_stands == Now::Plan {
+                assert_account(ok(&answer), &case.own);
+                case.launched();
+            } else {
+                case.refused(&answer, now_stands);
+            }
+            if client == AccountClient::Codex {
+                continue;
+            }
+            let answer = role.relaunch(&mut lead, 1, json!({"session": "new"})).await;
+            println!("{client:?}, {now_stands:?}, a new session: {answer}");
+            if now_stands == Now::Plan {
+                assert_account(ok(&answer), &case.own);
+                assert_ne!(case.launched().session, role.launch.session);
+            } else {
+                case.refused(&answer, now_stands);
+                assert!(terminal_generation(&case.core, role.terminal(), 1).is_some());
+            }
+        }
+    }
+}
+
+/// Event: an agent comes to the limit of its account, and its session cannot go to the other one,
+/// so the plan begins a new session there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reading_with_room_begins_no_session_after_a_stop_where_a_key_pays_by_now() {
+    for &now_stands in events(AccountClient::ClaudeCode) {
+        let mut case = Case::new(AccountClient::ClaudeCode).await;
+        pack_git(&case.core, true);
+        let role = case.working().await;
+        let both = [(&case.own, None), (&case.other, None)];
+        plan(&case.core, &case.project, &both, &[], true);
+        let folder = case.other.home.join("projects/team-fixture");
+        fs::create_dir_all(&folder).unwrap();
+        let history = folder.join(format!("{}.jsonl", role.launch.session));
+        fs::write(history, b"another history\n").unwrap();
+        case.since_the_reading(&case.other, now_stands);
+        case.own.reading(&case.core, 100, now() + HOUR);
+        check_gates(&case.core, &case.project);
+        if now_stands == Now::Plan {
+            let next = case.launched();
+            assert_home(&next, &case.other);
+            assert_ne!(next.session, role.launch.session);
+            continue;
+        }
+        wait("the stop at the limit", || {
+            let ended = "SELECT end_reason FROM generations WHERE terminal_id = ?1 AND n = 1";
+            let terminal = [role.terminal()["id"].as_str()];
+            (case.core.db())
+                .query_row(ended, terminal, |row| row.get::<_, Option<String>>(0))
+                .unwrap()
+        })
+        .await;
+        // Time for the start that would follow the stop.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        println!("{now_stands:?}: nobody may run");
+        case.nobody_launched();
+    }
+}
+
+/// Qwen Code has no report of who pays, so its settings are read: the project's own can choose a
+/// provider with a key over the account's subscription.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_qwen_session_goes_on_for_an_agent_where_the_projects_settings_choose_a_key() {
+    let mut case = Case::new(AccountClient::ClaudeCode).await;
+    let mut lead = case.lead().await;
+    let program = case
+        .core
+        .root
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("bin/qwen");
+    fs::write(&program, "").unwrap();
+    let (send, launches) = mpsc::channel();
+    case.core.machine.register_program(
+        program,
+        Arc::new(move |ctx: ProcCtx, args: Vec<String>| {
+            if args == ["--version"] {
+                ctx.write_out(b"0.31.1\n").unwrap();
+                return;
+            }
+            let session = (args.windows(2))
+                .find(|pair| matches!(pair[0].as_str(), "--session-id" | "--resume"));
+            let launch = Launch {
+                pid: ctx.pid(),
+                env: ctx.environment().clone(),
+                session: session.unwrap()[1].clone(),
+                args,
+                input_bytes: Default::default(),
+            };
+            send.send(launch).unwrap();
+            while let Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) =
+                ctx.next_event(true, BOUND)
+            {}
+        }),
+    );
+    let client = AccountClient::QwenCode;
+    let own = Account::register(&case.core, &mut case.owner, "qwen", client, false).await;
+    plan(&case.core, &case.project, &[(&own, None)], &[], false);
+    let args = json!({"project_id": case.project, "role": {"key": "qwen", "title": "qwen"},
+        "client": client, "account_id": own.id, "cwd": {"kind": "project"},
+        "control": {"set": "worker"}});
+    let started = (case.owner)
+        .mutation("agent.start", args, Uuid::now_v7())
+        .await;
+    let started = ok(&started).clone();
+    let terminal = started["terminal"].clone();
+    let launch = launches.recv_timeout(BOUND).unwrap();
+
+    let folder = own.home.join("projects/-fixture/chats");
+    fs::create_dir_all(&folder).unwrap();
+    let record = folder.join(format!("{}.jsonl", launch.session));
+    let line = json!({"uuid": Uuid::now_v7(), "sessionId": launch.session, "type": "user",
+        "timestamp": timestamp(now()), "message": {"role": "user", "parts": [{"text": "Fix it"}]}});
+    fs::write(&record, format!("{line}\n")).unwrap();
+    let payload = json!({"hook_event_name": "SessionStart", "session_id": launch.session,
+        "source": "startup", "transcript_path": record});
+    let report = serde_json::from_value(json!({
+        "terminal_id": terminal["id"], "generation": terminal["generation"],
+        "source": "qwen_hook", "event": "SessionStart", "payload_bytes": payload.to_string().len(),
+        "payload": payload, "truncated": false,
+    }))
+    .unwrap();
+    let service = case.core.service();
+    service.pty.adapter_report(&service, &report, None);
+    wait("the session that can be resumed", || {
+        (adapter(&case.core, &terminal)?["binding"]["session"]["resumable"] == true).then_some(())
+    })
+    .await;
+    // The account was named for the first start. From here on the plan decides.
+    {
+        let handle = store(&case.core);
+        let _held = handle.lock().unwrap();
+        let forget = "DELETE FROM role_accounts WHERE role_id = ?1";
+        let role = started["role"]["id"].as_str();
+        assert_eq!(case.core.db().execute(forget, [role]).unwrap(), 1);
+    }
+    let folder = case.core.root.path().join("team/.qwen");
+    fs::create_dir_all(&folder).unwrap();
+    let settings = folder.join("settings.json");
+    let chooses = json!({"security": {"auth": {"selectedType": "openai"}}});
+    fs::write(&settings, chooses.to_string()).unwrap();
+    let args = json!({"role_id": started["role"]["id"], "expect_generation": 1, "grace_ms": 0,
+        "session": "resume"});
+    let answer = lead
+        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+        .await;
+    println!("the project chooses a key: {answer}");
+    assert!(answer["error"].is_object(), "{answer}");
+    assert!(launches.try_recv().is_err());
+    assert!(terminal_generation(&case.core, &terminal, 1).is_some());
+
+    fs::remove_file(settings).unwrap();
+    let answer = lead.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    println!("the subscription: {answer}");
+    assert_account(ok(&answer), &own);
+    assert_eq!(
+        launches.recv_timeout(BOUND).unwrap().session,
+        launch.session
+    );
+}

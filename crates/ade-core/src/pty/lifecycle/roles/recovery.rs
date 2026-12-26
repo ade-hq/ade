@@ -292,11 +292,12 @@ struct RouteAnswer {
 /// What Claude Code answered to one question, and when.
 type TimedAnswer = (i64, std::result::Result<(), (bool, &'static str)>);
 
-/// What Claude Code said in this attempt, asked for a start by an announced time: the choice of
-/// another account is made again after every question, and one try asks each account once.
+/// What Claude Code said in this attempt of an account, and whether it was asked for a start by an
+/// announced time: the choice of another account is made again after every question, and one try asks
+/// each account once.
 #[derive(Default)]
 struct Timed {
-    answers: std::collections::BTreeMap<String, TimedAnswer>,
+    answers: std::collections::BTreeMap<(String, bool), TimedAnswer>,
     /// The account that was left gave no answer, so it is left out of this look.
     left_silent: bool,
 }
@@ -1380,7 +1381,7 @@ impl Manager {
                         .filter_map(|skip| parse_limit_timestamp(skip.until.as_deref()?))
                         .min();
                     self.recovery_waits_for_hold(service, store, episode, skipped)?;
-                    // An account was left out only because its Codex said nothing this time.
+                    // An account was left out only because its client said nothing this time.
                     if unanswered {
                         return Ok(Some(Attempt::busy(&exact.source)));
                     }
@@ -1422,13 +1423,12 @@ impl Manager {
             }
             let proven = by_time.as_deref() == Some(account.account.id.as_str());
             // Asked under no lock, right before the start. The choice itself has just asked Codex.
+            // A reading that shows room says nothing of who pays by now.
+            let on_time =
+                proven || spare.is_some() && by_time.is_some() || duty::cannot_be_asked(&account);
             let mut asked_at = None;
-            if client == AccountClient::ClaudeCode
-                && (proven
-                    || spare.is_some() && by_time.is_some()
-                    || duty::cannot_be_asked(&account))
-            {
-                let key = route_key(&account);
+            if client == AccountClient::ClaudeCode {
+                let key = (route_key(&account), on_time);
                 let kept = timed
                     .answers
                     .get(&key)
@@ -1443,7 +1443,11 @@ impl Manager {
                             codex_openai_thread: false,
                         };
                         let cwd = exact.location.cwd.as_path();
-                        let told = service.time_route(&account, cwd, billing);
+                        let told = if on_time {
+                            service.time_route(&account, cwd, billing)
+                        } else {
+                            service.unpressed_route(&account, cwd, billing)
+                        };
                         let at = now();
                         timed.answers.insert(key, (at, told));
                         // A person can read why the account that was left was passed over.
@@ -1473,13 +1477,19 @@ impl Manager {
                         excluded.insert(account.account.id);
                         continue;
                     }
-                    Err((true, reason)) => {
+                    Err((true, reason)) if on_time => {
                         return Ok(Some(Attempt::Wait {
                             reason,
                             until: None,
                             evidence: false,
                             account: None,
                         }));
+                    }
+                    // Another account can take the agent now. With none, all are asked again.
+                    Err((true, _)) => {
+                        unanswered = true;
+                        excluded.insert(account.account.id);
+                        continue;
                     }
                     Err((false, _)) => {
                         excluded.insert(account.account.id);
