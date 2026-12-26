@@ -347,7 +347,7 @@ export function writeLine(
       return text.write.commit(
         plan.identity
           ? `${plan.identity.name} <${plan.identity.email}>`
-          : "adehq",
+          : undefined,
       );
     case "clone":
       return text.write.clone(plan.clone_url, path);
@@ -373,6 +373,15 @@ function detailString(
   return typeof value === "string" ? value : null;
 }
 
+export function isGitConfigProblem(
+  problem: Common_ProjectCreateProblem,
+): boolean {
+  return (
+    problem.code === "git_failed" &&
+    problem.details.reason === "git_config_unreadable"
+  );
+}
+
 /** A problem of the plan in words (projects.md 2.2 check 3). */
 export function problemText(
   problem: Common_ProjectCreateProblem,
@@ -386,7 +395,7 @@ export function problemText(
     return text.problem.key(reason ?? strings.wizard.name.errors.folder);
   if (code === "invalid_argument" && problem.pointer === "/code/url")
     return text.problem.cloneUrl;
-  if (code === "git_failed" && reason === "git_config_unreadable") {
+  if (isGitConfigProblem(problem)) {
     const file = detailString(details, "file");
     const line = typeof details.line === "number" ? details.line : undefined;
     return text.problem.gitConfig(file, line);

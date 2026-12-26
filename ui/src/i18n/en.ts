@@ -4363,7 +4363,8 @@ export const en = {
           url
             ? `Clone ${url} into ${path}`
             : `Clone the repository into ${path}`,
-        commit: (who: string) => `Make an empty first commit as ${who}`,
+        commit: (who?: string) =>
+          who ? `Make an empty first commit as ${who}` : "Make an empty first commit",
         register: "Add the project to the list",
         registerFolder: (path: string) =>
           `Add the folder ${path} to the list without changing it`,

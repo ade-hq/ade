@@ -64,6 +64,7 @@ import {
   failureActions,
   failureText,
   failedStart,
+  isGitConfigProblem,
   planChanges,
   isSetUp,
   repositoryChanges,
@@ -935,6 +936,7 @@ function Problems(props: {
   plan: Common_ProjectCreatePlan;
   accounts: readonly Common_Account[];
   firstId: string;
+  gitConfigId: string;
   /**
    * The answers can still change: false for a creation's continue, which
    * plans from its stored arguments, so «Изменить» on a step is left out.
@@ -964,7 +966,10 @@ function Problems(props: {
       <ul>
         <For each={props.plan.problems}>
           {(problem, index) => (
-            <li>
+            <li
+              id={isGitConfigProblem(problem) ? props.gitConfigId : undefined}
+              tabindex={isGitConfigProblem(problem) ? -1 : undefined}
+            >
               <p id={index() === 0 ? props.firstId : undefined}>
                 {problemText(problem, props.accounts)}
               </p>
@@ -1081,6 +1086,7 @@ export function CorePlanStep(props: {
     plan: createUniqueId(),
     progress: createUniqueId(),
     problem: createUniqueId(),
+    gitConfig: createUniqueId(),
     blocked: createUniqueId(),
     account: createUniqueId(),
     setup: createUniqueId(),
@@ -1214,8 +1220,12 @@ export function CorePlanStep(props: {
   }
 
   createEffect(planned, (shown) => {
-    if (!shown || !focusAfterPlan) return;
-    focusOn(focusAfterPlan);
+    if (!shown) return;
+    if (shown.plan.problems.some(isGitConfigProblem)) {
+      focusOn(ids.gitConfig);
+    } else if (focusAfterPlan) {
+      focusOn(focusAfterPlan);
+    }
     focusAfterPlan = null;
   });
 
@@ -1721,6 +1731,7 @@ export function CorePlanStep(props: {
                   plan={shown().plan}
                   accounts={accounts()}
                   firstId={ids.problem}
+                  gitConfigId={ids.gitConfig}
                   editable={!bound()}
                   defer={
                     !bound() && canDeferStarts(shown().plan)

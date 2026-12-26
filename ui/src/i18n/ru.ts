@@ -4403,7 +4403,8 @@ export const ru: typeof en = {
           url
             ? `Клонирует ${url} в ${path}`
             : `Клонирует репозиторий в ${path}`,
-        commit: (who: string) => `Сделает пустой первый коммит от ${who}`,
+        commit: (who?: string) =>
+          who ? `Сделает пустой первый коммит от ${who}` : "Сделает пустой первый коммит",
         register: "Добавит проект в список",
         registerFolder: (path: string) =>
           `Добавит папку ${path} в список, ничего в ней не меняя`,

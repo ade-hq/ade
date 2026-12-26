@@ -4720,13 +4720,17 @@ for (const language of ["en", "ru"] as const) {
         await expect(button(words.create)).toBeDisabled();
         expect(await sent(page, "project.create")).toHaveLength(0);
         const commit =
-          language === "en" ? "Make an empty first commit" : "Сделает пустой первый коммит";
+          language === "en"
+            ? "Make an empty first commit"
+            : "Сделает пустой первый коммит";
         await expect(box.getByText(commit, { exact: true })).toBeVisible();
         if (shape !== "fileOnly") {
           await page.evaluate(() => document.fonts.ready.then(() => undefined));
           expect(await horizontalOverflow(page)).toEqual([]);
           await shot(page, {
-            path: info.outputPath(`chromium-${width}-git-config-${language}-${shape}.png`),
+            path: info.outputPath(
+              `chromium-${width}-git-config-${language}-${shape}.png`,
+            ),
             animations: "disabled",
           });
         }
