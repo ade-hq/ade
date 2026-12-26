@@ -34,8 +34,11 @@ try {
     }
     Write-Output 'ADE-473 egress_before_block=connected'
 
-    # These paths belong to the runner. The two IPv4 ranges leave 127/8 available.
-    $outsideLoopback = @('0.0.0.0-126.255.255.255', '128.0.0.0-255.255.255.255', '::/0')
+    # Cover IPv4 outside 127/8 and all IPv6 using nonzero prefix lengths.
+    $outsideLoopback = @(
+        '0.0.0.0/2', '64.0.0.0/3', '96.0.0.0/4', '112.0.0.0/5',
+        '120.0.0.0/6', '124.0.0.0/7', '126.0.0.0/8', '128.0.0.0/1', '::/1', '8000::/1'
+    )
     foreach ($exe in ($programs + $cmd)) {
         $name = 'ade-473-' + [Guid]::NewGuid()
         New-NetFirewallRule -Name $name -DisplayName $name -Direction Outbound -Action Block `
