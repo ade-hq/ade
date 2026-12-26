@@ -1,0 +1,52 @@
+name: ADE-926 and ADE-927 WebKit proof
+on:
+  push:
+    branches: ["DXVSI/probe-ade-926-927-webkit"]
+permissions:
+  contents: read
+jobs:
+  webkit-proof:
+    name: WebKit red and green
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273587a90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install tools
+        run: |
+          bash scripts/ci/hosted-setup.sh bun
+          bash scripts/browser-e2e.sh --pull-image
+      - name: ADE-926 before the role form changes
+        run: bash scripts/ci/probe-ade-926-927.sh layout-before
+      - name: ADE-926 on the exact fixed revision
+        if: ${{ !cancelled() }}
+        run: bash scripts/ci/probe-ade-926-927.sh layout-after
+      - name: ADE-927 before the refresh repair
+        if: ${{ !cancelled() }}
+        run: bash scripts/ci/probe-ade-926-927.sh refresh-before
+      - name: ADE-927 on the exact fixed revision
+        if: ${{ !cancelled() }}
+        run: bash scripts/ci/probe-ade-926-927.sh refresh-after
+      - name: ADE-927 before frames at 390 px
+        if: ${{ !cancelled() }}
+        run: bash scripts/ci/probe-ade-926-927.sh frames-before
+      - name: Upload WebKit proof and frames
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-926-927-webkit-proof
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 7
