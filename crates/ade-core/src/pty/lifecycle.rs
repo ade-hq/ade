@@ -50,7 +50,7 @@ use crate::{
     store::{
         Change, Completion, EndReason, GenerationRecord, GenerationState, OperationLookup,
         OperationProgress, OperationScope, OperationTarget, Store, TerminalRecord, UnitKind,
-        saved_session,
+        met_held, saved_session,
     },
     supervisor::{Service, now, project_view},
     wire::{
@@ -86,6 +86,10 @@ const RECORD_INTERVAL: Duration = Duration::from_secs(10);
 /// it under the core's store lock, and one that tried again at once would keep that lock from
 /// everybody else.
 pub(crate) const REFUSED_PAUSE: Duration = Duration::from_secs(1);
+/// The pause between two tries for the end of a tab doubles up to this one where no other program is
+/// to blame. The tries go on, since a full disk passes too, and a tab whose end is not in the store
+/// stands as running.
+const LONGEST_END_PAUSE: Duration = Duration::from_secs(60);
 const EXIT_DRAIN: Duration = Duration::from_secs(2);
 pub(super) type SharedStore = Arc<Mutex<Store>>;
 
@@ -1568,16 +1572,24 @@ impl Manager {
         let kept = process.ending.lock().expect("PTY end poisoned").take();
         let mut ending =
             kept.unwrap_or_else(|| self.end_processes(service, store, session, &process, exit));
-        let result = self.write_end(
-            service,
-            store,
-            session,
-            process.clone(),
-            &mut ending,
-            stop_receipt,
-        );
+        let (result, held) = met_held(|| {
+            ending.at.get_or_insert_with(now);
+            if !self.hear_out(service, store, session, &process) {
+                return Err(internal());
+            }
+            self.write_end(
+                service,
+                store,
+                session,
+                process.clone(),
+                &mut ending,
+                stop_receipt,
+            )
+        });
         if result.is_err() {
-            ending.again = Instant::now() + REFUSED_PAUSE;
+            if ending.refused(held) {
+                service.trace("terminal.end_refused");
+            }
             *process.ending.lock().expect("PTY end poisoned") = Some(ending);
         }
         result
@@ -1627,14 +1639,15 @@ impl Manager {
                 .is_ok_and(|state| state.is_some_and(|state| state.profile.current()))
         };
         // Check before taking the monitor lock. Its writers run under the store lock.
-        if opencode_current()
-            && let Some(monitor) = process
-                .opencode
-                .lock()
-                .expect("OpenCode monitor poisoned")
-                .as_ref()
-        {
-            monitor.reconcile_at_exit();
+        if opencode_current() {
+            let mut monitor = process.opencode.lock().expect("OpenCode monitor poisoned");
+            let last_look = monitor
+                .as_mut()
+                .and_then(crate::agents::opencode::monitor::Monitor::reconcile_at_exit);
+            drop(monitor);
+            if let Some(look) = last_look {
+                look.wait();
+            }
         }
         end_server(process, &mut end);
         service.control_roles.end(
@@ -1651,6 +1664,7 @@ impl Manager {
             limited: None,
             captured: None,
             again: Instant::now(),
+            pause: None,
         }
     }
 
@@ -1877,21 +1891,21 @@ impl Manager {
                 let store = &store;
                 scope.spawn(move || {
                     let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+                    // The drain below asks whether the agent stands at a limit.
+                    if let Some(process) = session.running() {
+                        self.hear_out(service, store, &session, &process);
+                    }
+                    #[cfg(test)]
+                    super::tests_hook::passes("before the intent of a stop", &session.id);
                     // recovery.md: the orderly drain's intent, saved before
                     // the process ends, for the next start to consume once. A
                     // window close is the owner's stop: its restore plan decides.
                     if !service.window_close_pending()
                         && let Some(process) = session.running()
                     {
+                        let owed = process.owed_reports.lock().expect("PTY reports poisoned");
                         let store = store.lock().expect("store poisoned");
-                        let at_limit = store
-                            .claude_generation(&session.id, process.generation)
-                            .ok()
-                            .flatten()
-                            .is_some_and(|adapter| {
-                                adapter.binding.state == crate::wire::agents::AdapterState::AtLimit
-                                    || adapter.binding.limit.is_some()
-                            });
+                        let at_limit = stands_at_limit(&store, &session.id, &process, &owed);
                         if store.role_id(&session.id).ok().flatten().is_some()
                             && store
                                 .record_drain(&session.id, process.generation, now(), at_limit)
@@ -1900,6 +1914,8 @@ impl Manager {
                             service.trace("recovery.drain_failed");
                         }
                     }
+                    #[cfg(test)]
+                    super::tests_hook::passes("after the intent of a stop", &session.id);
                     if let Some(process) = session.running()
                         && self
                             .finalize(
@@ -1927,6 +1943,34 @@ impl Manager {
         // next start settles the move (accounts.md 5.4).
         self.join_moves();
     }
+}
+
+/// Whether the agent stands at a limit once the store has all that it said. A held store can still
+/// refuse some of it here, and take the intent of the stop a moment later.
+fn stands_at_limit(
+    store: &Store,
+    terminal: &str,
+    process: &Running,
+    owed: &super::OwedReports,
+) -> bool {
+    use crate::wire::agents::{AccountClient, AdapterVerification};
+    let Ok(Some(mut adapter)) = store.claude_generation(terminal, process.generation) else {
+        return false;
+    };
+    // The same reports count as in `take_report`.
+    let counts = matches!(
+        adapter.binding.client,
+        AccountClient::ClaudeCode | AccountClient::QwenCode | AccountClient::Antigravity
+    );
+    for (report, _, at) in owed.reports.iter().filter(|_| counts) {
+        if adapter.binding.session.verification == AdapterVerification::Unverified {
+            break;
+        }
+        adapter.report(report, *at);
+    }
+    let told = process.told.lock().expect("PTY signals poisoned");
+    told.tell(&mut adapter);
+    crate::store::held_limit(&adapter).is_some()
 }
 
 fn refuse_role_tab(store: &Store, terminal: &str, agents: bool, operation: &str) -> Result<()> {
@@ -2845,13 +2889,29 @@ pub(super) struct Ending {
     end: End,
     reason: EndReason,
     final_seq: u64,
-    /// Of the first try.
+    /// Of the first try, also when that one got no further than an owed report.
     at: Option<i64>,
     /// Read once: the adapter's own end, a write of its own, clears the limit.
     limited: Option<Option<i64>>,
     /// Read once: this takes the outgoing agent's note out of its folder.
     captured: Option<Option<crate::store::HandoverRecord>>,
     again: Instant,
+    /// The last pause, unless a held store was the reason for it.
+    pause: Option<Duration>,
+}
+
+impl Ending {
+    /// Sets the next try. True for the first one in a row that the store refused although nobody
+    /// holds it.
+    fn refused(&mut self, held: bool) -> bool {
+        let last = self.pause.take();
+        if !held {
+            let longer = last.map_or(REFUSED_PAUSE, |last| (last * 2).min(LONGEST_END_PAUSE));
+            self.pause = Some(longer);
+        }
+        self.again = Instant::now() + self.pause.unwrap_or(REFUSED_PAUSE);
+        !held && last.is_none()
+    }
 }
 
 fn stop_generation(process: &Running, grace: Duration) -> End {

@@ -1,0 +1,12 @@
+diff --git a/crates/ade-core/src/agents/opencode/monitor.rs b/crates/ade-core/src/agents/opencode/monitor.rs
+index fb3774e08..5efcc118a 100644
+--- a/crates/ade-core/src/agents/opencode/monitor.rs
++++ b/crates/ade-core/src/agents/opencode/monitor.rs
+@@ -455,7 +455,6 @@ impl Monitor {
+     /// now on is not sent, as after the end.
+     pub(crate) fn reconcile_at_exit(&mut self) -> Option<LastLook> {
+         self.stop.as_ref()?;
+-        self.answers = tokio::sync::mpsc::unbounded_channel().0;
+         Some(LastLook {
+             drain: self.drain.clone(),
+             snapshot: Arc::clone(&self.snapshot),

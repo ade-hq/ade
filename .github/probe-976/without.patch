@@ -1,0 +1,86 @@
+diff --git a/crates/ade-core/src/agents/opencode/monitor.rs b/crates/ade-core/src/agents/opencode/monitor.rs
+index fb3774e08..c0471f6f1 100644
+--- a/crates/ade-core/src/agents/opencode/monitor.rs
++++ b/crates/ade-core/src/agents/opencode/monitor.rs
+@@ -332,24 +332,6 @@ pub(crate) struct Monitor {
+ /// The person's answer from the page, and who hears what came of it.
+ type Answer = (Reply, tokio::sync::oneshot::Sender<Answered>);
+ 
+-/// A look that the end of a generation still waits for.
+-pub(crate) struct LastLook {
+-    drain: tokio::sync::mpsc::UnboundedSender<mpsc::SyncSender<()>>,
+-    snapshot: Arc<Mutex<Snapshot>>,
+-}
+-
+-impl LastLook {
+-    pub(crate) fn wait(self) {
+-        let (result, receive) = mpsc::sync_channel(1);
+-        if self.drain.send(result).is_err() || receive.recv_timeout(DRAIN_BOUND).is_err() {
+-            self.snapshot
+-                .lock()
+-                .expect("OpenCode reports poisoned")
+-                .incomplete = true;
+-        }
+-    }
+-}
+-
+ impl Drop for Monitor {
+     fn drop(&mut self) {
+         if let Some(stop) = self.stop.take() {
+@@ -449,17 +431,17 @@ impl Monitor {
+         snapshot.taken.take()
+     }
+ 
+-    /// The last look at the session once its tab has ended, for the caller to wait for without the
+-    /// monitor: a server that says nothing takes `DRAIN_BOUND`, and whoever holds the store can
+-    /// come here meanwhile. They find what was read last. An answer of the person that comes from
+-    /// now on is not sent, as after the end.
+-    pub(crate) fn reconcile_at_exit(&mut self) -> Option<LastLook> {
+-        self.stop.as_ref()?;
+-        self.answers = tokio::sync::mpsc::unbounded_channel().0;
+-        Some(LastLook {
+-            drain: self.drain.clone(),
+-            snapshot: Arc::clone(&self.snapshot),
+-        })
++    pub(crate) fn reconcile_at_exit(&self) {
++        if self.stop.is_none() {
++            return;
++        }
++        let (result, receive) = mpsc::sync_channel(1);
++        if self.drain.send(result).is_err() || receive.recv_timeout(DRAIN_BOUND).is_err() {
++            self.snapshot
++                .lock()
++                .expect("OpenCode reports poisoned")
++                .incomplete = true;
++        }
+     }
+ 
+     /// Stop reading before the server is told to end: what its end does to the stream says nothing
+diff --git a/crates/ade-core/src/pty/lifecycle.rs b/crates/ade-core/src/pty/lifecycle.rs
+index db9e696b1..8d8babf1e 100644
+--- a/crates/ade-core/src/pty/lifecycle.rs
++++ b/crates/ade-core/src/pty/lifecycle.rs
+@@ -1639,15 +1639,14 @@ impl Manager {
+                 .is_ok_and(|state| state.is_some_and(|state| state.profile.current()))
+         };
+         // Check before taking the monitor lock. Its writers run under the store lock.
+-        if opencode_current() {
+-            let mut monitor = process.opencode.lock().expect("OpenCode monitor poisoned");
+-            let last_look = monitor
+-                .as_mut()
+-                .and_then(crate::agents::opencode::monitor::Monitor::reconcile_at_exit);
+-            drop(monitor);
+-            if let Some(look) = last_look {
+-                look.wait();
+-            }
++        if opencode_current()
++            && let Some(monitor) = process
++                .opencode
++                .lock()
++                .expect("OpenCode monitor poisoned")
++                .as_ref()
++        {
++            monitor.reconcile_at_exit();
+         }
+         end_server(process, &mut end);
+         service.control_roles.end(

@@ -627,14 +627,6 @@ const FOUR_LOOKS: Duration = Duration::from_secs(1);
 /// 750 ms, for a machine that does not run the core's threads at once.
 const PRESS_BOUND: Duration = Duration::from_secs(3);
 
-/// Says how long a press took past the harness, which keeps back what the print macros write.
-fn say_press(took: Duration) {
-    let _ = std::io::Write::write_fmt(
-        &mut std::io::stderr(),
-        format_args!("a press beside a held store took {took:?}\n"),
-    );
-}
-
 /// When the core has traced this, oldest first.
 fn traces(core: &Core, marker: &str) -> Vec<Duration> {
     let trace = core.trace.0.lock().unwrap();
@@ -739,7 +731,6 @@ async fn a_held_store_gathers_no_mail_passes_before_a_press() {
     has_it.await.unwrap();
     let decided = team.decides(&two, "approve").await;
     let took = Instant::now().saturating_duration_since(pass.await.unwrap());
-    say_press(took);
     assert!(took < PRESS_BOUND, "the press took {took:?}");
     assert!(decided.get("letter").is_none(), "{decided}");
     team.silent().await;
@@ -767,7 +758,6 @@ async fn a_press_is_answered_in_time_while_another_program_holds_the_store() {
     let pressed = Instant::now();
     let decided = team.decides(&two, "approve").await;
     let took = pressed.elapsed();
-    say_press(took);
     assert!(took < PRESS_BOUND, "the press took {took:?}");
     assert!(decided.get("letter").is_none(), "{decided}");
     team.silent().await;

@@ -126,6 +126,10 @@ pub(super) struct Call {
     features: Features,
     /// Since when the store, held by another program, has refused this request.
     refused_since: Option<Instant>,
+    /// The store has refused this very request, not only a press before it.
+    tried: bool,
+    /// A word to an agent stood behind an earlier press on it.
+    stood_behind: bool,
 }
 
 struct CallTrace {
@@ -236,8 +240,12 @@ impl Call {
     }
 
     /// What the request changes, as far as its arguments name it: a role before its project. A
-    /// request that names nothing stands for its operation.
+    /// request that names nothing stands for its operation, and so does the choice of a default
+    /// account: it names the account chosen, and changes which one is the default.
     pub(super) fn object(&self) -> String {
+        if matches!(self.decoded, Ok(Request::AccountSetDefault(_))) {
+            return self.trace.op.clone();
+        }
         self.named_object().unwrap_or_else(|| self.trace.op.clone())
     }
 
@@ -271,6 +279,32 @@ impl Call {
 
     pub(super) fn received_at(&self) -> Instant {
         self.trace.received_at
+    }
+
+    #[cfg(test)]
+    pub(super) fn came(mut self, ago: Duration) -> Self {
+        self.trace.received_at -= ago;
+        self
+    }
+
+    /// The held store refused this request itself.
+    pub(super) fn refused(mut self) -> Self {
+        self.tried = true;
+        self
+    }
+
+    pub(super) fn was_tried(&self) -> bool {
+        self.tried
+    }
+
+    /// The word stands behind an earlier press on its agent, so its time counts until it is sent on.
+    pub(super) fn behind_a_press(mut self) -> Self {
+        self.stood_behind = true;
+        self
+    }
+
+    pub(super) fn stood_behind(&self) -> bool {
+        self.stood_behind
     }
 
     pub(super) fn turn(&self) -> Turn {
@@ -574,6 +608,8 @@ impl Service {
             decoded,
             features,
             refused_since: None,
+            tried: false,
+            stood_behind: false,
         })
     }
 
@@ -581,6 +617,10 @@ impl Service {
     /// or no is about the agent that asked. Waits for the store.
     pub(super) fn names_of(&self, call: &Call) -> Vec<String> {
         let named = |name: &str| call.args.get(name).and_then(Value::as_str);
+        #[cfg(test)]
+        if let Some(approval) = named("approval_id") {
+            crate::pty::tests_hook::passes("the look for the agent of an approval", approval);
+        }
         let asker = named("approval_id").and_then(|id| self.approvals.asker(id));
         // The operation's name would make one agent of all whose approvals are decided.
         let object = if call.is_a_word_to_an_agent() {
@@ -804,7 +844,7 @@ impl Service {
             let since = *call.refused_since.get_or_insert_with(Instant::now);
             if since.elapsed() < HELD_STORE_TRIES {
                 self.trace("request.store_held");
-                return Some(call);
+                return Some(call.refused());
             }
             executed = Err(error(
                 ErrorCode::StoreUnavailable,
