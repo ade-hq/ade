@@ -804,6 +804,12 @@ jobs:
         if: runner.os == 'Windows'
         timeout-minutes: 8
         run: cargo test --locked -p ade-platform --no-fail-fast
+      - name: Put the files of the Windows tests on drive D
+        if: runner.os == 'Windows'
+        run: &windows-test-temp |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
       - name: Make the folder for the Windows unit test logs
         id: windows-log-folder
         if: runner.os == 'Windows'
@@ -920,6 +926,8 @@ jobs:
       - *restore-cargo
       - name: Build web assets
         run: bun run build
+      - name: Put the files of the Windows tests on drive D
+        run: *windows-test-temp
       - name: Make the folder for the Windows unit test logs
         id: windows-log-folder
         run: mkdir -p out

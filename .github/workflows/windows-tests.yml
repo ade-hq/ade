@@ -56,33 +56,39 @@ jobs:
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - name: Build web assets
         run: bun run build
+      - name: Put the files of the Windows tests on drive D
+        id: windows-test-temp
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
       # The parts of `bun run test`, each to its end whatever failed before.
       # Known failures leave a step green: it only keeps the log and the exit
       # code, and the comparison judges them. A step over its time is red, and
       # its part counts as cut off.
       - name: Vitest
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.windows-test-temp.outcome == 'success' }}
         timeout-minutes: 10
         run: |
           set +e
           bun run test:ui --reporter=default --reporter=json --outputFile.json=../out/1-ui.json 2>&1 | tee out/1-ui.log
           echo "${PIPESTATUS[0]}" > out/1-ui.exit
       - name: Rust workspace
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.windows-test-temp.outcome == 'success' }}
         timeout-minutes: 60
         run: |
           set +e
           bun run test:rust --no-fail-fast 2>&1 | tee out/2-rust.log
           echo "${PIPESTATUS[0]}" > out/2-rust.exit
       - name: Rust loopback
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.windows-test-temp.outcome == 'success' }}
         timeout-minutes: 50
         run: |
           set +e
           bun run test:rust:loopback --no-fail-fast 2>&1 | tee out/3-loopback.log
           echo "${PIPESTATUS[0]}" > out/3-loopback.exit
       - name: Rust desktop
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.windows-test-temp.outcome == 'success' }}
         timeout-minutes: 20
         run: |
           set +e
