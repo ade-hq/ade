@@ -337,7 +337,8 @@ async fn on_a_plan_of_an_organisation_the_persons_word_on_extra_charges_decides(
         // No question about the limits is put there.
         return;
     }
-    for (overage, starts) in [("none", true), ("possible", false), ("unknown", false)] {
+    let mut came = Vec::new();
+    for overage in ["none", "possible", "unknown"] {
         let (case, mut lead, role) = Case::with_an_agent(AccountClient::ClaudeCode).await;
         // Numbers of a minute ago would prove the sign-in, and nobody would ask for new ones.
         case.core.service().accounts.proofs.age(2 * MINUTE);
@@ -353,20 +354,30 @@ async fn on_a_plan_of_an_organisation_the_persons_word_on_extra_charges_decides(
         }
         let answer = case.asks_who_pays().await;
         println!("{overage}: {answer:?}");
-        assert_eq!(answer.is_ok(), starts, "{overage}: {answer:?}");
-        assert!(case.own.home.join(GAVE_AN_ORGANISATION).exists() || !starts);
+        let may_start = answer.is_ok();
+        if may_start {
+            assert!(case.own.home.join(GAVE_AN_ORGANISATION).exists());
+        }
 
         let press = json!({"session": "resume"});
         let answer = role.relaunch(&mut lead, 1, press).await;
         println!("{overage}: {answer}");
-        if starts {
+        let started = answer["error"].is_null();
+        if started {
             assert_account(ok(&answer), &case.own);
             assert_eq!(case.launched().session, role.launch.session);
         } else {
-            assert!(answer["error"].is_object(), "{overage}: {answer}");
             case.nobody_launched();
         }
+        came.push((overage, may_start, started));
     }
+    // Every row is told, so that none hides another.
+    let expected = [
+        ("none", true, true),
+        ("possible", false, false),
+        ("unknown", false, false),
+    ];
+    assert_eq!(came, expected, "the word, the question, an agent's press");
 }
 
 /// Qwen Code has no report of who pays, so its settings are read: the project's own can choose a
