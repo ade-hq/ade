@@ -904,6 +904,59 @@ mod tests {
         names
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn mail_resolves_saved_and_displayed_titles_to_one_recipient() {
+        const ID: &str = "01a254bc-f780-7003-8003-5eed00000001";
+        fn saved_title() -> String {
+            let titles: Value =
+                serde_json::from_str(include_str!("../../../../ui/src/team/role-titles.json"))
+                    .unwrap();
+            titles
+                .as_object()
+                .unwrap()
+                .iter()
+                .find(|(_, name)| name.as_str() == Some("Development"))
+                .unwrap()
+                .0
+                .clone()
+        }
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), "Read the plan.").unwrap();
+        let path = file.path().to_str().unwrap();
+        let title = saved_title();
+        for to in [title.as_str(), "Development"] {
+            let words = [
+                "mail",
+                "send",
+                "--project",
+                "alpha",
+                "--to",
+                to,
+                "--text-file",
+                path,
+            ];
+            let (ended, _, asked) = outside(&words, |op| match op {
+                "project.list" => Some((0, json!({"projects":[{"id":"project","key":"alpha"}]}))),
+                "role.list" => Some((
+                    0,
+                    json!({"roles":[{"id":ID,"key":"old-dev","title":saved_title()}]}),
+                )),
+                "mail.send" => Some((0, json!({"message":{"id":"letter"}}))),
+                _ => None,
+            })
+            .await;
+            assert!(ended.is_ok());
+            assert_eq!(
+                operations(&asked),
+                ["project.list", "role.list", "mail.send"]
+            );
+            assert_eq!(
+                asked.last().unwrap()["args"]["to"],
+                json!({"kind":"role","role_id":ID})
+            );
+        }
+    }
+
     const THIRTY_SECONDS: Range<Duration> = Duration::from_secs(30)..Duration::from_millis(30_100);
 
     /// Event: a script writes right after adehq was started, and the start takes longer than a

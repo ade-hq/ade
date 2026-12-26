@@ -571,3 +571,57 @@ async fn a_saved_default_reserves_its_english_role_title_in_the_core() {
         .await;
     assert_eq!(ok(&generated)["role"]["title"], "Worker 2");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_promotion_request_reads_the_displayed_role_title() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (_, pm) = start_role(&core, &mut owner, &pair, "pm", None).await;
+    let (mut pm, _) = core.capability(&pm).await;
+    let worker = owner
+        .mutation(
+            "agent.start",
+            json!({
+                "project_id":pair.project, "role":{"key":"development","title":"Разработка"},
+                "client":"claude_code", "account_id":pair.first.id, "cwd":{"kind":"project"},
+                "control":{"set":"worker"},
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    let terminal = &ok(&worker)["terminal"];
+    let source = last_launch(&core);
+    let mut peer = verified_claude(&core, terminal, &source, false).await;
+    idle(&core, &mut peer, terminal, &source).await;
+    let request = pm
+        .mutation(
+            "agent.start",
+            json!({
+                "project_id":pair.project, "role":{"key":"development"}, "control":{"set":"lead"},
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(request["error"]["code"], "approval_required", "{request}");
+    let approval = &request["error"]["details"]["approval_id"];
+    let listed = owner.req("control.approval.list", json!({})).await;
+    let card = ok(&listed)["approvals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|card| card["id"] == *approval)
+        .unwrap();
+    assert_eq!(card["subject"]["role_title"], "Development");
+    let roles = owner
+        .req("role.list", json!({"project_id":pair.project}))
+        .await;
+    let development = ok(&roles)["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|role| role["key"] == "development")
+        .unwrap();
+    assert_eq!(development["title"], "Разработка");
+    assert_eq!(development["control"]["set"], "worker");
+}

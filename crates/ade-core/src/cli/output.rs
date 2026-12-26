@@ -51,15 +51,19 @@ pub(super) fn text(command: &Command, result: &Value, tab: Option<&str>) {
                     "{}\t{}\t{state}\t{}\trights: {}\tmodel: {}",
                     field(role, "key"),
                     field(role, "id"),
-                    field(role, "title"),
+                    crate::role_titles::shown(field(role, "title")),
                     field(&role["control"], "set"),
                     field(role, "model"),
                 );
             }
         }
         Command::RoleShow(_) => {
+            let mut role = result["role"].clone();
+            if let Some(title) = role["title"].as_str() {
+                role["title"] = crate::role_titles::shown(title).into();
+            }
             row(
-                &result["role"],
+                &role,
                 &["key", "id", "state", "title", "client", "model", "effort"],
             );
             if !result["terminal"].is_null() {

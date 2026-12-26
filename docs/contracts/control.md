@@ -112,7 +112,7 @@ Exit 5 names its case on the first line, and with `--json` in `outcome`: `unknow
 
 ### 2.6 Commands
 
-`<role>` is a role key or id, `<tab>` a role key or terminal id, `<worktree>` a worktree's id or, for one inside ADE's layout, its task slug. `ade worktree list` prints both; a worktree that Git knows elsewhere has only an id. Every command takes `--json` and, outside a role tab, `--session <name>`. Keys and the `project_id` of a request come from one project:
+`<role>` is a role key, id, saved title or displayed title. Resolve an exact key or id first, then an exact saved title, then a displayed title. An ambiguous title is refused with the matching keys and titles and a command that uses a key. `<tab>` is a role key or terminal id. `<worktree>` is a worktree's id or, for one inside ADE's layout, its task slug. `ade worktree list` prints both; a worktree that Git knows elsewhere has only an id. Every command takes `--json` and, outside a role tab, `--session <name>`. Keys and the `project_id` of a request come from one project:
 
 | Caller | The project |
 | --- | --- |
@@ -129,7 +129,7 @@ In the first two cases `--project` is not needed, and one that names another pro
 | `ade project list`, `ade project ci` | `project.list`, `project.ci` |
 | `ade role list`, `ade role show <role>` | `role.list`, for `show` also `terminal.list` |
 | `ade role start <key> [--as <set>] [--title <text>] (--worktree <worktree> \| --main) [--client <client>] [--account <label\|id>] [--model <m>] [--effort <e>] [--sandbox off\|worktree] [--dialogue] --brief <file\|->` | `worktree.list`, `usage.limits` (label to id), `agent.start`, then `terminal.wait` for `launch_settled` and `terminal.read` (6.4). `--client` is a choice (`client_chosen`): the start runs on that client or is refused, and a refusal that knows when there is room again prints `retry_at`. Beside `--account` the account fixes the client, and `client_chosen` is not sent. Without `--client` the project's account plan gives the client, but an agent's start of a role whose client a person chose stays on that client ([pick.md](pick.md#the-client-a-person-chose)). Without `--title` the core gives a newly created role an English title for its set. A new lead started by the PM is Development Lead. If the title is already taken, the core adds a number. Explicit or already saved titles are kept. `--client` is required without a plan and beside `--account` or `--model` ([pick.md](pick.md#a-start-on-a-chosen-client)) |
-| `ade role start <key> --as lead [--task <key> --for lead]` | The project PM asks the owner to make an idle or stopped worker its lead (4.1). The role keeps its checkout, tab, account and conversation. |
+| `ade role start <role> --as lead [--task <key> --for lead]` | The project PM asks the owner to make an idle or stopped worker its lead (4.1). The role keeps its checkout, tab, account and conversation. |
 | `ade role relaunch <role> (--resume \| --new) [--account …] [--model …] [--effort …] [--sandbox off\|worktree] [--brief <file\|->] [--wait-rest <seconds>]` | `agent.relaunch`, then as for `start` |
 | `ade role set-sandbox <role> <off\|worktree>` | `role.set_sandbox` (4.1, 6.2) |
 | `ade role stop <role> [--generation <n>]`, `ade role remove <role>` | `agent.stop` with `expect_generation`, `role.remove` |

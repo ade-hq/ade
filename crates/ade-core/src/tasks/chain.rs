@@ -353,7 +353,7 @@ pub(crate) fn dispatch(
             TaskHolder::Cli { session } => session.as_str(),
             TaskHolder::Role { role_id } => role_id.as_str(),
         },
-        |role| role.title.as_str(),
+        |role| crate::role_titles::shown(&role.title),
     );
     let prior_title = if let Some(old) = continued
         && let TaskHolder::Role { role_id } = &old.holder
@@ -361,7 +361,7 @@ pub(crate) fn dispatch(
         store
             .role(role_id)
             .map_err(|_| internal())?
-            .map(|role| role.title)
+            .map(|role| crate::role_titles::shown(&role.title).to_owned())
     } else {
         None
     };

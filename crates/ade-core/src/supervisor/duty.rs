@@ -2359,7 +2359,9 @@ fn outcome_text(
     to: &TaskHolder,
 ) -> Result<String> {
     let role = store.role(&episode.role_id)?;
-    let title = role.as_ref().map_or("A role", |role| role.title.as_str());
+    let title = role
+        .as_ref()
+        .map_or("A role", |role| crate::role_titles::shown(&role.title));
     let cause = match episode.cause {
         RecoveryCause::Reboot => "a reboot or core restart",
         RecoveryCause::Reset => "a limit reset",
@@ -2438,7 +2440,7 @@ fn deliver_owner_notices(service: &Arc<Service>, store: &Arc<Mutex<Store>>) {
                 .role_record(&episode.role_id, true)
                 .ok()
                 .flatten()
-                .map(|role| role.title);
+                .map(|role| crate::role_titles::shown(&role.title).into());
             (project, role)
         };
         let link = service

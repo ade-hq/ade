@@ -866,7 +866,10 @@ pub(super) fn asker(store: &Store, from: &TaskActor) -> Option<(String, Option<S
             ..
         } => {
             let (_, title, _) = store.mail_role(role_id).ok()??;
-            Some((title, terminal_id.clone()))
+            Some((
+                crate::role_titles::shown(&title).into(),
+                terminal_id.clone(),
+            ))
         }
         TaskActor::Cli { session } => Some((session.clone(), None)),
         TaskActor::Owner | TaskActor::Core => None,
@@ -996,10 +999,12 @@ impl RoleMessages for Service {
                     TaskActor::Owner => "the owner".into(),
                     TaskActor::Core => "adehq".into(),
                     TaskActor::Cli { session } => format!("command line session {session}"),
-                    TaskActor::Role { role_id, .. } => store
-                        .mail_role(role_id)
-                        .map_err(unreadable)?
-                        .map_or_else(|| "a removed role".into(), |(key, ..)| key),
+                    TaskActor::Role { role_id, .. } => {
+                        store.mail_role(role_id).map_err(unreadable)?.map_or_else(
+                            || "a removed role".into(),
+                            |(_, title, _)| crate::role_titles::shown(&title).into(),
+                        )
+                    }
                 };
                 Ok(format!(
                     "Message {} from {from}, sent {}:\n{}",

@@ -414,12 +414,18 @@ fn generated_title(set: ControlSet, started_in_role: bool, roles: &[AdapterRole]
     let mut number = 2;
     while roles
         .iter()
-        .any(|role| role.title.eq_ignore_ascii_case(&title))
+        .any(|role| same_shown_title(&role.title, &title))
     {
         title = format!("{base} {number}");
         number += 1;
     }
     title
+}
+
+fn same_shown_title(one: &str, other: &str) -> bool {
+    crate::role_titles::shown(one)
+        .trim()
+        .eq_ignore_ascii_case(crate::role_titles::shown(other).trim())
 }
 
 pub(crate) fn worktree_sandbox_availability(
@@ -1271,6 +1277,20 @@ impl Manager {
             );
             if existing.is_none() && mode == AdapterAgentMode::Single && set != ControlSet::Agent {
                 return Err(control_invalid("/args/control/set", "single_agent_project"));
+            }
+            if existing.is_none()
+                && let Some(title) = &args.role.title
+                && let Some(taken) = roles
+                    .iter()
+                    .find(|role| same_shown_title(&role.title, title))
+            {
+                return Err(error(
+                    ErrorCode::Conflict,
+                    "A role already uses this displayed title",
+                    false,
+                    json!({"reason": "role_title_taken", "key": taken.key,
+                        "title": crate::role_titles::shown(title)}),
+                ));
             }
             if let Some(role) = &existing {
                 crate::ipc::control::grants::sandbox_preference(

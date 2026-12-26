@@ -289,7 +289,7 @@ fn tell_owner(service: &Arc<Service>, store: &Store, first: &Stuck) -> Result<()
         TaskHolder::Role { role_id } => {
             let role = store.mail_role(role_id).map_err(|_| internal())?;
             let (_, title, _) = role.ok_or_else(internal)?;
-            (title, role_id.clone())
+            (crate::role_titles::shown(&title).into(), role_id.clone())
         }
         // Two projects can have a session of one name.
         TaskHolder::Cli { session } => (session.clone(), format!("{}:{session}", project.id)),

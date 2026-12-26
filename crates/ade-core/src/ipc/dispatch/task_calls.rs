@@ -1541,7 +1541,7 @@ impl Service {
             project: task.summary.project_id.clone(),
             subject: ControlApprovalSubject {
                 role_key: reviewer.map(|role| role.key.clone()),
-                role_title: reviewer.map(|role| role.title.clone()),
+                role_title: reviewer.map(|role| crate::role_titles::shown(&role.title).into()),
                 same_maker: Some(asked),
                 ..ControlApprovalSubject::default()
             },

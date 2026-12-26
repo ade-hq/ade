@@ -138,11 +138,12 @@ impl Agent {
             role_tab || matches!(client, AccountClient::ClaudeCode | AccountClient::Codex)
         })?;
         let project_id = row.project_id.clone()?;
-        let name = row
-            .title_user
-            .as_deref()
-            .unwrap_or(client_name(client))
-            .into();
+        let title = row.title_user.as_deref().unwrap_or(client_name(client));
+        let name = if role_tab {
+            crate::role_titles::shown(title)
+        } else {
+            title
+        };
         let terminal = row.id.clone();
         let hook = (!role_tab)
             .then(|| install_hook(service, spec, client))
@@ -153,7 +154,7 @@ impl Agent {
         Some(Self {
             project_id,
             project_name,
-            name,
+            name: name.into(),
             terminal,
             generation: row.generation,
             client,

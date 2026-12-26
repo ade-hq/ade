@@ -23,7 +23,7 @@ use crate::{
 use super::{
     Args, Client, Failure,
     args::Options,
-    commands::{closed_tab_scope, find, is_uuid, role, role_terminal},
+    commands::{closed_tab_scope, find, is_uuid, match_role, role, role_not_found, role_terminal},
     output::{field, items},
     tasks, worktrees,
 };
@@ -388,6 +388,14 @@ pub(super) async fn execute(
             dialogue,
             task,
         } => {
+            let saved_role = if *saved_checkout {
+                Some(role(client, &scope, key).await?)
+            } else {
+                None
+            };
+            let key = saved_role
+                .as_ref()
+                .map_or(key.as_str(), |role| field(role, "key"));
             let mut input = json!({"project_id":project,"role":{"key":key}});
             if let Some(title) = title {
                 input["role"]["title"] = json!(title);
@@ -552,19 +560,20 @@ pub(super) async fn execute(
                     .iter()
                     .map(|name| {
                         if is_uuid(name) {
-                            Ok(json!(name))
-                        } else {
-                            items(&roles, "roles")
-                                .filter(|target| target["key"] == name.as_str())
-                                .max_by_key(|&target| {
-                                    let removed = target["removed_at"].as_str();
-                                    (removed.is_none(), removed)
-                                })
-                                .map(|target| target["id"].clone())
-                                .ok_or_else(|| {
-                                    Failure::not_found("Role was not found in this project")
-                                })
+                            return Ok(json!(name));
                         }
+                        let latest_with_key = items(&roles, "roles")
+                            .filter(|target| target["key"] == name.as_str())
+                            .max_by_key(|&target| {
+                                let removed = target["removed_at"].as_str();
+                                (removed.is_none(), removed)
+                            });
+                        if let Some(target) = latest_with_key {
+                            return Ok(target["id"].clone());
+                        }
+                        match_role(&roles, name, |key| format!("ade role reap {key}"))?
+                            .map(|target| target["id"].clone())
+                            .ok_or_else(role_not_found)
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 input["role_ids"] = json!(ids);
