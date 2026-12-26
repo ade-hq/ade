@@ -326,7 +326,14 @@ async fn numbers_of_the_account_do_not_say_who_pays() {
             fs::write(pair.first.home.join("auth-method"), "api_key").unwrap();
         })
         .await;
-        let ended = "SELECT reason FROM recovery_episodes WHERE role_id = ?1 AND state = 'failed'";
+        // Where nobody reads the limits, old numbers are waited for, and nobody is asked who pays.
+        let unread = !has_a_probe() && !matches!(read, Read::JustNow);
+        let ended = if unread {
+            "SELECT wait_reason FROM recovery_episodes
+             WHERE role_id = ?1 AND state = 'waiting' AND wait_reason = 'reading'"
+        } else {
+            "SELECT reason FROM recovery_episodes WHERE role_id = ?1 AND state = 'failed'"
+        };
         let started = wait("the start or the end of the recovery", || {
             if core.launches.try_recv().is_ok() {
                 return Some((1, String::new()));
@@ -339,11 +346,20 @@ async fn numbers_of_the_account_do_not_say_who_pays() {
         .await;
         let asked = asked_since(&pair.first.home, since);
         eprintln!("ran: numbers {read:?}: {started:?}, who is signed in was asked {asked:?}");
-        all.push((format!("{read:?}"), started));
+        let expected = if unread { "reading" } else { "metered" };
+        all.push((
+            read,
+            started,
+            (0, expected.to_owned()),
+            asked.is_empty() == unread,
+        ));
     }
-    let none = |read: &str| (read.to_owned(), (0, "metered".to_owned()));
-    let expected = ["JustNow", "ForTheStart", "WithoutATime"].map(none);
-    assert_eq!(all, expected);
+    for (read, started, expected, _) in &all {
+        assert_eq!(started, expected, "{read:?}");
+    }
+    for (read, _, _, asked) in all {
+        assert!(asked, "{read:?}");
+    }
 }
 
 /// Event: one agent came to its limit and another one was stopped at the ceiling of its account

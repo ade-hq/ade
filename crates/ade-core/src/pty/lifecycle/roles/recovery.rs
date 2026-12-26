@@ -831,6 +831,10 @@ impl Manager {
             account: Some(exact.source.clone()),
         };
         let (role, row) = (&exact.role, &exact.row);
+        // Its turn comes in a later pass, and the question belongs to that one.
+        if !duty && service.recovery.taken(&exact.source) {
+            return Ok(Some(Attempt::Later));
+        }
         if repository_turn(service, store, &exact.project.id).is_err() {
             return Ok(Some(wait("repository")));
         }
@@ -1133,6 +1137,13 @@ impl Manager {
         let told = match heard.told(&route, on_time) {
             // The person can have changed the settings since the question.
             Some(told) => told.and_then(|()| service.recovery_route_stands(&account, cwd, billing)),
+            // No client is there, neither to be asked nor to be started: the launch says so. One
+            // that comes meanwhile is held at the spawn, where its word about the plan is missing.
+            None if binding.client == AccountClient::ClaudeCode
+                && !service.claude_can_be_asked() =>
+            {
+                Ok(())
+            }
             None if heard.routes < 2 => {
                 if let Some(attempt) =
                     self.in_the_way(service, store, episode, &exact, duty.is_some())?

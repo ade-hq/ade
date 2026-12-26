@@ -85,7 +85,12 @@ impl Fetch {
 
 /// Whether a launch finds its package without `prepare`.
 pub(crate) fn is_there(service: &Service) -> bool {
-    pin().is_some_and(|pin| Store::new(&service.platform).cached_npm(&pin).is_ok())
+    cached(service).is_some()
+}
+
+/// The program of the package, if it has been downloaded.
+pub(crate) fn cached(service: &Service) -> Option<PathBuf> {
+    Store::new(&service.platform).cached_npm(&pin()?).ok()
 }
 
 /// A launch was refused only because its package is not there, and `prepare` can fetch it.

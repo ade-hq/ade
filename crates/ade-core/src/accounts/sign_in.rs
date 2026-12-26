@@ -613,11 +613,24 @@ impl Service {
         Some(told.unwrap_or_else(|| unknown(at)))
     }
 
+    /// The installed Claude Code, or the package that agents with a dialogue run on where the
+    /// person has installed none.
+    fn claude_to_ask(&self, env: &Environment) -> Option<PathBuf> {
+        detection::program(&self.platform, AccountClient::ClaudeCode, env)
+            .or_else(|| crate::claude::managed_package::cached(self))
+    }
+
+    /// Whether there is a Claude Code that can say who is signed in.
+    pub(crate) fn claude_can_be_asked(&self) -> bool {
+        let env = self.platform.shells.base_environment(false);
+        env.is_ok_and(|base| self.claude_to_ask(&base.env).is_some())
+    }
+
     fn claude_status_command(&self, row: &AccountRecord, cwd: Option<&Path>) -> Option<LaunchSpec> {
         let home = row.canonical.as_path();
         self.check_account_home(row).ok()?;
         let mut env = self.platform.shells.base_environment(false).ok()?.env;
-        let program = detection::program(&self.platform, AccountClient::ClaudeCode, &env)?;
+        let program = self.claude_to_ask(&env)?;
         super::launch::apply_environment(&mut env, row);
         self.check_account_home(row).ok()?;
         Some(LaunchSpec {
