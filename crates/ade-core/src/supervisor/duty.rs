@@ -1343,7 +1343,13 @@ fn failure_mails(
         .and_then(|(_, dispatcher)| dispatcher)
         .filter(|to| mail.as_ref().is_none_or(|mail| &mail.to != to))
         .map(|to| -> Result<_> {
-            let text = outcome_text(store, episode, TaskNoticeEvent::RecoveryFailed, &to, language)?;
+            let text = outcome_text(
+                store,
+                episode,
+                TaskNoticeEvent::RecoveryFailed,
+                &to,
+                language,
+            )?;
             Ok(RecoveryMail {
                 id: Uuid::now_v7().to_string(),
                 project_id: episode.project_id.clone(),
@@ -2445,13 +2451,9 @@ fn outcome_text(
 ) -> Result<String> {
     let role = store.role(&episode.role_id)?;
     let title = role.as_ref().map_or("A role", |role| role.title.as_str());
-    let cause = match episode.cause {
-        RecoveryCause::Reboot => "a reboot or core restart",
-        RecoveryCause::Reset => "a limit reset",
-        RecoveryCause::Crash => "a crash",
-    };
     Ok(match event {
         TaskNoticeEvent::Recovered => {
+            let cause = english_recovery_cause(episode.cause);
             format!("{title} was recovered after {cause} and resumed its session.")
         }
         // A recovery that still waits has failed only its one try by time.
@@ -2459,29 +2461,46 @@ fn outcome_text(
             "{title} was not started again after the limit reset: the one try failed. {}",
             after_one_try(store, episode, to, role.as_ref())?
         ),
-        _ => {
-            let code = episode.reason.as_deref().unwrap_or("unknown");
-            if matches!(code, "client_not_installed" | "lease_held") {
-                let client = recovery_client(episode, role.as_ref());
-                if let Some(why) = recovery_words(code, language, client) {
-                    return Ok(match language {
-                        Language::English => {
-                            format!("{title} was not recovered after {cause}: {why}.")
-                        }
-                        Language::Russian => {
-                            let cause = match episode.cause {
-                                RecoveryCause::Reboot => "после перезагрузки",
-                                RecoveryCause::Reset => "после сброса лимита",
-                                RecoveryCause::Crash => "после сбоя",
-                            };
-                            format!("{title}: восстановление {cause} не удалось. Причина: {why}.")
-                        }
-                    });
-                }
-            }
-            format!("{title} was not recovered after {cause}: {code}.")
-        }
+        _ => failed_recovery_letter(
+            title,
+            episode.cause,
+            episode.reason.as_deref().unwrap_or("unknown"),
+            recovery_client(episode, role.as_ref()),
+            language,
+        ),
     })
+}
+
+fn english_recovery_cause(cause: RecoveryCause) -> &'static str {
+    match cause {
+        RecoveryCause::Reboot => "a reboot or core restart",
+        RecoveryCause::Reset => "a limit reset",
+        RecoveryCause::Crash => "a crash",
+    }
+}
+
+/// Both the PM and the dispatcher receive these words for a final failure.
+pub(crate) fn failed_recovery_letter(
+    title: &str,
+    cause: RecoveryCause,
+    code: &str,
+    client: Option<AccountClient>,
+    language: Language,
+) -> String {
+    let why = matches!(code, "client_not_installed" | "lease_held")
+        .then(|| recovery_words(code, language, client))
+        .flatten();
+    if let (Language::Russian, Some(why)) = (language, why.as_deref()) {
+        let cause = match cause {
+            RecoveryCause::Reboot => "после перезагрузки",
+            RecoveryCause::Reset => "после сброса лимита",
+            RecoveryCause::Crash => "после сбоя",
+        };
+        return format!("{title}: восстановление {cause} не удалось. Причина: {why}.");
+    }
+    let cause = english_recovery_cause(cause);
+    let why = why.as_deref().unwrap_or(code);
+    format!("{title} was not recovered after {cause}: {why}.")
 }
 
 /// The stopped session supplies the program name even if the role was edited later.

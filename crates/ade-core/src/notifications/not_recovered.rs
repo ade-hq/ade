@@ -2,7 +2,7 @@
 
 use std::{borrow::Cow, sync::Arc};
 
-use super::{Language, Notifications, client_name};
+use super::{Language, Notifications};
 use crate::{supervisor::Service, wire::agents::AccountClient};
 
 impl Notifications {
@@ -55,15 +55,8 @@ impl Notifications {
 pub(crate) fn words(
     code: &str,
     language: Language,
-    client: Option<AccountClient>,
+    _client: Option<AccountClient>,
 ) -> Option<Cow<'static, str>> {
-    if code == "client_not_installed" {
-        let name = client_name(client?);
-        return Some(Cow::Owned(match language {
-            Language::English => format!("{name} was not found on the computer"),
-            Language::Russian => format!("{name} не найден на компьютере"),
-        }));
-    }
     let (english, russian) = match code {
         "attempts" => ("three attempts failed", "три попытки не удались"),
         "deadline" => ("eight days passed", "прошло восемь дней"),
@@ -102,10 +95,6 @@ pub(crate) fn words(
             "разговор открыт в терминале",
         ),
         "unverified" => ("the session is not confirmed", "сессия не подтверждена"),
-        "lease_held" => (
-            "the session is still in use by another run",
-            "сессия ещё занята другим запуском",
-        ),
         "binding_changed" => ("the session changed", "сессия сменилась"),
         "not_resumable" => ("the session cannot be resumed", "сессию нельзя возобновить"),
         "unsupported_resume" => (
