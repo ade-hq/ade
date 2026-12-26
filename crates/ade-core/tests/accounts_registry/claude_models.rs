@@ -572,6 +572,47 @@ fn a_refresh_has_the_numbers_that_come_shortly_before_its_deadline() {
 }
 
 #[test]
+fn a_list_that_comes_after_an_early_answer_is_kept() {
+    // A slow line, and a client that does answer about its models: the check of the account
+    // that is being added has had its numbers by then.
+    let slow = Script {
+        delay: LATE,
+        ..answers()
+    };
+    let Some((mut fx, claude, id)) = account_waiting(slow, SHORT) else {
+        return;
+    };
+    until_listed(&fx, &claude, &id, 1);
+    // A check by hand of an account that is signed in, with no list yet.
+    claude.change(|script| {
+        script.silent = true;
+        script.delay = Duration::ZERO;
+        script.models = vec!["haiku", "fable"];
+    });
+    ok(fx.write("account.sign_in", json!({"account_id": id})));
+    until_left(&claude, 2);
+    claude.change(|script| {
+        script.silent = false;
+        script.delay = LATE;
+    });
+    wait_for_clients(&mut fx, SHORT);
+    let checked = ok(fx.read("account.check_sign_in", json!({"account_id": id})));
+    assert_eq!(checked["account"]["sign_in"]["state"], "signed_in");
+    until_listed(&fx, &claude, &id, 3);
+}
+
+/// The program's own list stands, and it is the one of the `asked`th question about models.
+fn until_listed(fx: &Fixture, claude: &Claude, id: &str, asked: usize) {
+    until_left(claude, asked);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while options(fx, id)["catalog"]["source"] != "vendor_client" {
+        assert!(Instant::now() < deadline, "{}", options(fx, id));
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(claude.count("asked for models"), asked);
+}
+
+#[test]
 fn a_sign_in_in_the_same_folder_drops_the_list_and_the_miss_of_before() {
     let Some((mut fx, claude, id)) = account(answers()) else {
         return;
