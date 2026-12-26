@@ -825,6 +825,8 @@ pub struct GeneratorLayerResult {
     pub state: String,
     pub paths: Vec<String>,
     pub items: Vec<GeneratorLayerItem>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub node_download_failed: bool,
 }
 
 #[derive(Serialize, Deserialize)]

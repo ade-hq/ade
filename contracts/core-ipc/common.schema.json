@@ -4632,7 +4632,8 @@
       "properties": {
         "state": { "enum": ["written", "shown", "other_source", "remove_line", "off", "checked"] },
         "paths": { "type": "array", "items": { "$ref": "#/$defs/DisplayPath" } },
-        "items": { "type": "array", "items": { "$ref": "#/$defs/GeneratorLayerItem" } }
+        "items": { "type": "array", "items": { "$ref": "#/$defs/GeneratorLayerItem" } },
+        "node_download_failed": { "type": "boolean" }
       },
       "additionalProperties": false
     },
