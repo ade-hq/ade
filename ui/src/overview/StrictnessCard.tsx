@@ -18,7 +18,13 @@ import {
   ErrorMessage,
   createAnswerView,
   useAway,
+  useCore,
 } from "../core/parts";
+import {
+  BranchPicker,
+  offersProjectBranches,
+  type BranchChoice,
+} from "../core/BranchPicker";
 import type {
   Common_AdapterRole,
   Common_StrictnessPlace,
@@ -109,6 +115,7 @@ interface BranchRow {
 }
 
 export function StrictnessCard(props: {
+  projectId: string;
   strictness: Strictness;
   roles: readonly Common_AdapterRole[];
   /** The project has one agent. */
@@ -117,6 +124,8 @@ export function StrictnessCard(props: {
 }) {
   const notice = useNotice();
   const away = useAway();
+  const core = useCore();
+  const client = () => core?.terminalClient();
   const branchesId = createUniqueId();
   const fieldId = createUniqueId();
   const hintId = createUniqueId();
@@ -124,6 +133,7 @@ export function StrictnessCard(props: {
   const [expanded, setExpanded] = createSignal(false);
   /** A branch that was named and has no step yet. */
   const [added, setAdded] = createSignal<string>();
+  const [picked, setPicked] = createSignal<BranchChoice>();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
   const answer = createAnswerView(error, busy);
@@ -219,13 +229,16 @@ export function StrictnessCard(props: {
       onSettled(() => field?.focus());
     } else void save(branchControl(branch), null, branch);
   };
+  const addBranch = (name: string) => {
+    setError(null);
+    if (!branches().some(({ branch }) => branch === name)) setAdded(name);
+    onSettled(() => document.getElementById(dropdownId(name))?.focus());
+  };
   const add = () => {
     const name = field?.value.trim();
     if (!name || !field) return;
-    setError(null);
-    if (!branches().some(({ branch }) => branch === name)) setAdded(name);
     field.value = "";
-    onSettled(() => document.getElementById(dropdownId(name))?.focus());
+    addBranch(name);
   };
 
   const branchControl = (branch: string) => `branch ${branch}`;
@@ -425,38 +438,67 @@ export function StrictnessCard(props: {
               )}
             </For>
           </Show>
-          <form
-            class="settings-row settings-field"
-            onSubmit={(event) => {
-              event.preventDefault();
-              add();
-            }}
-          >
-            <span class="settings-row-text">
-              <label for={fieldId}>{text.addLabel}</label>
-              <span id={hintId} class="muted">
-                {text.addHint}
-              </span>
-            </span>
-            <span class="settings-field-control">
-              <input
-                id={fieldId}
-                ref={(element) => (field = element)}
-                translate="no"
-                autocomplete="off"
-                autocapitalize="none"
-                spellcheck={false}
-                aria-describedby={hintId}
-              />
-              <button
-                type="submit"
-                class="ov-button"
-                disabled={busy() || away()}
+          <Show
+            when={offersProjectBranches(client())}
+            fallback={
+              <form
+                class="settings-row settings-field"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  add();
+                }}
               >
-                {text.add}
-              </button>
-            </span>
-          </form>
+                <span class="settings-row-text">
+                  <label for={fieldId}>{text.addLabel}</label>
+                  <span id={hintId} class="muted">
+                    {text.addHint}
+                  </span>
+                </span>
+                <span class="settings-field-control">
+                  <input
+                    id={fieldId}
+                    ref={(element) => (field = element)}
+                    translate="no"
+                    autocomplete="off"
+                    autocapitalize="none"
+                    spellcheck={false}
+                    aria-describedby={hintId}
+                  />
+                  <button
+                    type="submit"
+                    class="ov-button"
+                    disabled={busy() || away()}
+                  >
+                    {text.add}
+                  </button>
+                </span>
+              </form>
+            }
+          >
+            <div class="settings-row settings-field">
+              <span class="settings-row-text">
+                <label for={fieldId}>{text.addLabel}</label>
+                <span id={hintId} class="muted">
+                  {text.addHint}
+                </span>
+              </span>
+              <span class="settings-field-control">
+                <BranchPicker
+                  id={fieldId}
+                  label={text.addLabel}
+                  describedBy={hintId}
+                  client={client()}
+                  projectId={props.projectId}
+                  value={picked()}
+                  disabled={busy() || away()}
+                  onPick={(branch) => {
+                    setPicked(branch);
+                    addBranch(branch.name);
+                  }}
+                />
+              </span>
+            </div>
+          </Show>
         </section>
       </Show>
     </RowBlock>

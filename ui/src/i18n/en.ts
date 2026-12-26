@@ -337,6 +337,33 @@ export const en = {
       "The sandbox did not start: usually this computer's system does not allow it. Look in the system's documentation for how to allow “user namespaces” for bwrap, or ask the administrator. You can also turn the sandbox off.",
   },
   core: {
+    branches: {
+      search: "Search branches",
+      notFound: "Branch not found",
+      fetchOnPick: "Fetched when selected",
+      fetching: (branch: string, remote: string) =>
+        `Fetching ${branch} from ${remote}…`,
+      listAt: (remote: string, time: string) => `${remote}: list as of ${time}`,
+      remoteRefused: (remote: string) =>
+        `${remote} did not answer. Showing branches on this computer.`,
+      gone: (remote: string) => `This branch is no longer on ${remote}`,
+      fetchFailed: (branch: string, reason: string) =>
+        `Could not fetch ${branch}: ${reason}`,
+      fetchReason: (reason: string, remote: string) => {
+        switch (reason) {
+          case "timeout":
+            return `${remote} did not answer in time`;
+          case "offline":
+            return `${remote} could not be reached`;
+          case "sign_in_required":
+            return `${remote} requires sign-in`;
+          case "gone":
+            return `it is no longer on ${remote}`;
+          default:
+            return "Git could not fetch it";
+        }
+      },
+    },
     connecting: "Connecting to the adehq core…",
     /** One browser holds one connection: another window has it (ADE-748). */
     elsewhere: {

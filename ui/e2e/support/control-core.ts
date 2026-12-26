@@ -624,6 +624,11 @@ type ClientsProbe = (clients: Common_AccountClientInfo[]) => void;
 type AccountProbe = (account: Common_Account) => void;
 
 export type ControlSetup = {
+  branchPicker?: {
+    offered?: boolean;
+    reading: Result<"project.branches">;
+    policy: Result<"task.policy.get">["policy"];
+  };
   waiting?: WaitingFixture;
   /** control.md 3.3: false for a core without a cgroup per role tab. */
   available: boolean;
@@ -1080,6 +1085,9 @@ function controlBridge(setup: BridgeSetup) {
     ...(setup.planPreviews ? ["account_plan"] : []),
     // Without it the page does not ask for an account's model options.
     ...(setup.hooksQuestion ? ["account_model_catalog"] : []),
+    ...(setup.branchPicker && setup.branchPicker.offered !== false
+      ? ["project_branches", "strictness"]
+      : []),
   ];
 
   /** The owner's verdict or answer, recorded and published. */
@@ -1405,6 +1413,63 @@ function controlBridge(setup: BridgeSetup) {
   Object.assign(window, { ADE_CONTROL_ACCOUNT: publishAccount });
 
   function answer(id: number, op: string, args: Record<string, unknown>) {
+    if (setup.branchPicker) {
+      const fixture = setup.branchPicker;
+      switch (op) {
+        case "project.branches": {
+          const query =
+            typeof args.search === "string" ? args.search.toLowerCase() : "";
+          const branches = fixture.reading.branches.filter(({ name, remote }) =>
+            `${name} ${remote ?? ""}`.toLowerCase().includes(query),
+          );
+          return reply(id, {
+            ...fixture.reading,
+            branches: branches.slice(0, 200),
+            cut: branches.length > 200,
+          });
+        }
+        case "project.branch.prepare": {
+          requests.push({ op, args });
+          const choice = fixture.reading.branches.find(
+            ({ name, remote }) => name === args.name && remote === args.remote,
+          );
+          if (!choice) return reply(id, { reason: "gone" });
+          const result =
+            choice.name === "refused"
+              ? { reason: "sign_in_required" }
+              : {
+                  ref: choice.remote
+                    ? `refs/remotes/${choice.remote}/${choice.name}`
+                    : `refs/heads/${choice.name}`,
+                };
+          if (choice.on_disk) return reply(id, result);
+          setTimeout(() => reply(id, result), 1_500);
+          return;
+        }
+        case "task.policy.get":
+          return reply(id, { policy: fixture.policy });
+        case "task.policy.set": {
+          requests.push({ op, args });
+          fixture.policy = args.policy as Result<"task.policy.get">["policy"];
+          return reply(id, { policy: fixture.policy });
+        }
+        case "strictness.get":
+          return reply(id, {
+            places: [
+              {
+                branch: null,
+                strictness: {
+                  step: "usual",
+                  by: { kind: "core" },
+                  at: setup.at,
+                },
+                one_maker: false,
+              },
+            ],
+            makers: ["anthropic", "openai"],
+          });
+      }
+    }
     if (
       op.startsWith("control.") ||
       op.endsWith(".set_control") ||
