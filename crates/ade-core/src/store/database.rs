@@ -115,6 +115,38 @@ impl Store {
             .expect("the busy timeout")
     }
 
+    /// Probe: waits as `busy_timeout` does, with SQLite's own steps, and notes each wait: when it
+    /// began and ended, the sleep it asked for, and who waited.
+    #[cfg(test)]
+    pub(crate) fn note_waits(&mut self) -> NotedWaits {
+        let noted = NotedWaits::default();
+        let notes = noted.clone();
+        self.connection
+            .busy_handler(Some(move |count: i32| {
+                let mut asked = [1_u64, 2, 5, 10, 15, 20, 25, 25, 25, 50, 50]
+                    .into_iter()
+                    .chain(std::iter::repeat(100));
+                let count = usize::try_from(count).unwrap();
+                let prior: u64 = asked.clone().take(count).sum();
+                let step = asked.nth(count).unwrap().min(250_u64.saturating_sub(prior));
+                if count == 0 {
+                    let from = std::time::Instant::now();
+                    let by = std::backtrace::Backtrace::force_capture();
+                    notes.lock().unwrap().push((from, from, 0, by));
+                }
+                if step > 0 {
+                    std::thread::sleep(Duration::from_millis(step));
+                }
+                let mut notes = notes.lock().unwrap();
+                let last = notes.last_mut().unwrap();
+                last.1 = std::time::Instant::now();
+                last.2 = prior + step;
+                step > 0
+            }))
+            .expect("a busy handler");
+        noted
+    }
+
     /// For cases, in the place of the timeout: when SQLite asks whether a statement of the calling
     /// thread waits for a lock, `held` is closed, which ends its write, and the statement is tried
     /// again. The channel says that SQLite asked.
@@ -135,6 +167,19 @@ impl Store {
         told
     }
 }
+
+/// Probe: from, to, the milliseconds asked for, and who waited.
+#[cfg(test)]
+pub(crate) type NotedWaits = std::sync::Arc<
+    std::sync::Mutex<
+        Vec<(
+            std::time::Instant,
+            std::time::Instant,
+            u64,
+            std::backtrace::Backtrace,
+        )>,
+    >,
+>;
 
 fn open(
     paths: &dyn Paths,

@@ -47,6 +47,8 @@ pub use creations::{CreationRecord, Journal, Substep};
 pub(crate) use handovers::HandoverAccount;
 pub use handovers::{DEFAULT_NOTE_TIMEOUT_MS, HandoverRecord, HandoverRequestRecord, HandoverSide};
 pub use moves::{CarriedFile, Departure, MoveRecord};
+#[cfg(test)]
+pub(crate) use database::NotedWaits;
 pub(crate) use operations::{DAY, TERMINAL_LIFETIME, USAGE_LIFETIME};
 pub(crate) use pick::AccountStay;
 pub(crate) use recovery::{

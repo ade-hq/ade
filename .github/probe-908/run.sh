@@ -19,7 +19,7 @@ end=$((SECONDS + 900)); n=0
 while [ $SECONDS -lt $end ]; do n=$((n + 1)); round "beside-$n"; done
 rm -f "$OUT/go"; wait "$load"
 echo "rounds"; awk '{print $1, ($2 ~ /^alone/ ? "alone" : "beside"), $3}' "$OUT/rounds.txt" | sort | uniq -c
-grep -h "PROBE" "$OUT"/alone-*.log; echo "--- beside"; grep -h "PROBE" "$OUT"/beside-*.log | sort -t' ' -k4 -n -r
-echo "--- in the load itself"; grep -h "PROBE" "$OUT/load.log"; grep -E "^test result|FAILED$" "$OUT/load.log" | sort | uniq -c
+grep -h "PROBE" "$OUT"/alone-*.log; echo "--- beside, presses"; grep -h "^PROBE [a-z]* press" "$OUT"/beside-*.log | sort -k4 -n -r
+echo "--- beside, by holder"; grep -h "^PROBE-WAIT" "$OUT"/beside-*.log | sed "s/.*asked: //" | sort | uniq -c | sort -rn | head -30; echo "--- in the load itself"; grep -h "PROBE" "$OUT/load.log"; grep -E "^test result|FAILED$" "$OUT/load.log" | sort | uniq -c
 grep -hE -A2 "panicked at" "$OUT"/alone-*.log "$OUT"/beside-*.log | head -40
 ! grep -qv '^0 ' "$OUT/rounds.txt"
