@@ -27,7 +27,15 @@ jobs:
       - name: Check public content
         run: node scripts/check-public.mjs
       - name: Set up the runner
-        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Build the web assets embedded in the core
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Keep Rust test files in memory
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Compile the selected test targets
+        run: cargo test --locked -p ade-core --features test-loopback --lib --test ade_cli --no-run
       - name: Prove each named case fails at its own assertion
         shell: bash
         run: |
@@ -56,4 +64,5 @@ jobs:
           case_red --lib "$path::codex_after_a_turn_refuses_then_resume_and_the_same_dispatch_start_it" 'dispatch did not refuse Codex after its turn'
           case_red --lib "$path::two_dispatches_to_a_pristine_resume_launch_only_once" 'one concurrent dispatch must reserve the idle generation'
           case_red '--test=ade_cli' task_commands::dispatch_during_a_turn_prints_that_the_task_is_waiting 'dispatch did not say that the task is waiting'
+          case_red --lib "$path::an_explicit_resume_reads_the_unread_dispatch_of_its_open_assignment" 'resume did not tell Codex to read the dispatch of its open assignment'
           exit "$failed"
