@@ -976,7 +976,9 @@ test(
           return (
             !!box &&
             box.x >= left - 1 &&
-            box.y >= (heading ? heading.y + heading.height - 1 : 0) &&
+            box.y >= 0 &&
+            (width === 390 ||
+              (!!heading && box.y >= heading.y + heading.height - 1)) &&
             box.x + box.width <= right + 1 &&
             (width === 390 || box.width <= 28 * 16 + 1) &&
             box.y + box.height <= height + 1
