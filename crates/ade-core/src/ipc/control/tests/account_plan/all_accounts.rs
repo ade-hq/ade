@@ -433,6 +433,16 @@ async fn an_answer_about_extra_charges_leaves_the_working_agent_where_it_is() {
         assert_eq!(refused["error"]["code"], "no_account", "{refused}");
         role.assert_untouched(&core, 1);
     }
+
+    // The form names the account, so the person can start there or check the charges.
+    let args = json!({"project_id":project, "role_id":role.started["role"]["id"],
+        "session":"new"});
+    let mut window = directory_test_picker(&core).await;
+    let shown = ok(&window.req("account.plan.preview", args).await).clone();
+    assert!(shown["next"].is_null(), "{shown}");
+    assert_eq!(shown["reason"], "metered", "{shown}");
+    let skipped = json!([{"account_id":only.id, "reason":"metered"}]);
+    assert_eq!(shown["skipped"], skipped, "{shown}");
 }
 
 /// Event: Claude Code is signed in with a key where a subscription was connected. Every use of the
