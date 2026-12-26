@@ -198,11 +198,13 @@ function RoleRow(props: {
       ? controls.roleRefusal("agent.relaunch", agent().role_id)
       : undefined,
   );
-  const answer = createAnswerView(refusal, running, {
-    error: controls.action.error,
-  });
   const managed = () =>
-    requestedHere() && controls.managedLaunchFor(props.terminal);
+    requestedHere() && controls.managedLaunchFor(props.terminal, true);
+  const answer = createAnswerView(
+    () => refusal() ?? (managed() && controls.action.error()),
+    running,
+    { error: controls.action.error },
+  );
   const local = () => Boolean(props.controls.savedModel(agent().role_id).local);
   /** The account, or that the role runs on a person's own server. */
   const runsOn = () =>
@@ -217,7 +219,7 @@ function RoleRow(props: {
       data-opener={`roster:${props.terminal.id}`}
       data-state={agent().state}
       tabindex={showStart() && removes("keyboard-arrow") ? -1 : undefined}
-      data-roster-start={showStart() || requestedHere() ? "" : undefined}
+      data-roster-start={showStart() || running() ? "" : undefined}
       aria-labelledby={showStart() ? undefined : nameId}
       aria-label={
         showStart() ? strings.control.role.openTabLabel(title()) : undefined
@@ -312,11 +314,17 @@ function RoleRow(props: {
         </div>
       </Show>
       <Show when={managed() || running() || refusal()}>
-        <div class="press-answer" ref={answer.place}>
+        <div
+          class="press-answer"
+          onClick={(event) => {
+            if (!managed()) answer.again(event);
+          }}
+        >
           <ManagedLaunchNotice
             controls={controls}
             terminal={props.terminal}
             roster
+            answer={answer}
           />
           <Show when={running() && !managed()}>
             <Progress
@@ -330,6 +338,10 @@ function RoleRow(props: {
                 controls={controls}
                 error={error()}
                 texts={moveErrorText}
+                attempted={
+                  removes("retry-by-plan") ? undefined : rosterLaunch(controls)
+                }
+                place={answer.place}
                 byPlan={(plan) => {
                   const attempted = rosterLaunch(controls);
                   if (attempted && requestedHere())

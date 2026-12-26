@@ -689,6 +689,8 @@ export type ControlSetup = {
     | "no_account"
     | { held: string; account: string }
   )[];
+  /** Hold relaunch requests until the case lets the core answer. */
+  holdRelaunch?: true;
   /** The files of the role's pack: the core answers `agent.handover_pack`. */
   handoverFiles?: Common_AdapterHandoverFile[];
   /** The turn a tab in «Писать в диалоге» shows; `null` for none. */
@@ -904,6 +906,15 @@ function controlBridge(setup: BridgeSetup) {
   // While true the window's reconnects fail.
   let offline = false;
   const requests: { op: string; args: unknown }[] = [];
+  const heldRelaunches: (() => void)[] = [];
+  if (setup.holdRelaunch)
+    Object.assign(window, {
+      ADE_RELEASE_RELAUNCH: (release: boolean) => {
+        const count = heldRelaunches.length;
+        if (release) heldRelaunches.shift()?.();
+        return count;
+      },
+    });
   // Apart from `requests`: a page asks it on its own, and cases count those.
   const planQuestions: Record<string, unknown>[] = [];
   let detections = 0;
@@ -2207,6 +2218,14 @@ function controlBridge(setup: BridgeSetup) {
                   },
                 ],
               });
+            if (
+              setup.holdRelaunch &&
+              frame.t === "req" &&
+              frame.op === "agent.relaunch"
+            ) {
+              heldRelaunches.push(() => answer(frame.id, frame.op, frame.args));
+              return null;
+            }
             if (frame.t === "req") answer(frame.id, frame.op, frame.args);
             return null;
           }
@@ -2246,6 +2265,18 @@ export function controlPaletteSearch(page: Page, release = false) {
       (
         window as unknown as { ADE_CONTROL_PALETTE_SEARCH: PaletteSearchProbe }
       ).ADE_CONTROL_PALETTE_SEARCH(release),
+    release,
+  );
+}
+
+export function heldRelaunches(page: Page, release = false) {
+  return page.evaluate(
+    (shouldRelease) =>
+      (
+        window as unknown as {
+          ADE_RELEASE_RELAUNCH: (release: boolean) => number;
+        }
+      ).ADE_RELEASE_RELAUNCH(shouldRelease),
     release,
   );
 }

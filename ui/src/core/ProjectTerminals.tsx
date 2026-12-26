@@ -1,3 +1,4 @@
+import { removes } from "./ade-887-probe";
 import {
   For,
   Show,
@@ -319,7 +320,14 @@ export function createProjectTerminals(
     if (!typing) setChosen(started.id);
     setStartedAgent(moved ? undefined : started);
   }
-  const action = createAction(core);
+  const pageAction = createAction(core);
+  const action = {
+    ...pageAction,
+    clear() {
+      pageAction.clear();
+      clearRosterAttempt();
+    },
+  };
   const client = () => core.terminalClient();
   // Read at once from what the core published: the checkout choice never
   // waits on a request, and the terminal view does not wait on it.
@@ -418,13 +426,7 @@ export function createProjectTerminals(
               if (launch.op === "agent.start") {
                 mutateRole(launch.op, launch.args, launch.onSuccess);
               } else {
-                const attempted = attemptedLaunch();
-                relaunch(
-                  launch.args,
-                  attempted?.op === "agent.relaunch"
-                    ? attempted.roster
-                    : undefined,
-                );
+                relaunch(launch.args, roster);
               }
             }
           : undefined,
@@ -476,20 +478,31 @@ export function createProjectTerminals(
           ? { ...attempted, roster: undefined }
           : attempted,
       );
+    const attempted = attemptedLaunch();
+    const clear = () => {
+      if (roster && attemptedLaunch() === attempted)
+        clearRosterAttempt(args.role_id);
+    };
     const from = startPlace();
     void action.run(async (track) => {
       const operation = prepareOperation("agent.relaunch", args);
       track(operation.opId);
       try {
         const result = await operation.attempt(connected);
+        clear();
         if ("terminal" in result) {
           const { id, generation } = result.terminal;
           showStarted({ id, generation, from });
         }
         setRoleView("terminal");
       } catch (cause) {
-        if (cause instanceof CoreError && cause.code === "generation_mismatch")
+        if (
+          cause instanceof CoreError &&
+          cause.code === "generation_mismatch"
+        ) {
+          clear();
           return;
+        }
         if (roster)
           setRoleRefused({
             op: "agent.relaunch",
@@ -567,7 +580,7 @@ export function createProjectTerminals(
     roster?: true,
   ) {
     const connected = client();
-    if (!connected || busy()) return;
+    if (!connected || (busy() && !(roster && removes("second-press")))) return;
     setAttemptedAgent(undefined);
     setManagedLaunch(undefined);
     if (op === "agent.start" && "role" in args)
@@ -575,6 +588,7 @@ export function createProjectTerminals(
     else if (op === "agent.relaunch" && "session" in args)
       setAttemptedLaunch({ op, args, replaces, roster });
     else setAttemptedLaunch(undefined);
+    const attempted = attemptedLaunch();
     if (op === "agent.start" && "role" in args && args.managed) {
       setManagedLaunch({ op, args, onSuccess });
     } else if (
@@ -623,6 +637,7 @@ export function createProjectTerminals(
               setRoleRefused({ op, roleId: args.role_id, error });
             throw error;
           });
+          if (roster && attemptedLaunch() === attempted) clearRosterAttempt();
           if (!result) return;
           if ("terminal" in result) {
             const { id, generation } = result.terminal;

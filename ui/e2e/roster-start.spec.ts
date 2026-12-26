@@ -13,6 +13,7 @@ import {
   ahead,
   ago,
   controlRequests,
+  heldRelaunches,
   mainAccount,
   nightAccount,
   planQuestions,
@@ -119,14 +120,15 @@ async function open(
     | "recovery"
     | "accountMove"
     | "handoverFiles"
-  > & { localRole?: string } = {},
+    | "holdRelaunch"
+  > & { localRole?: string; standalone?: Common_Terminal } = {},
   tab = "agents",
 ) {
   await page.addInitScript((activeRemoval) => {
     localStorage.setItem("ade.ui.language.v1", "ru");
     sessionStorage.setItem("ade.887.removal", activeRemoval);
   }, removal);
-  const { localRole, ...coreSetup } = setup;
+  const { localRole, standalone, ...coreSetup } = setup;
   const listed = [pm, ...agents].map((terminal) => {
     const agent = terminal.agent!;
     return {
@@ -153,12 +155,29 @@ async function open(
     sessions: [],
     consents: [],
     roles: listed,
-    terminals: [pm, ...agents],
+    terminals: [pm, ...agents, ...(standalone ? [standalone] : [])],
     ...coreSetup,
   });
   await page.goto(
     tab === "agents" ? rosterUrl : `/?project=${teamId}&tab=${tab}`,
   );
+  if (removal === "mixed-grid")
+    await page.addStyleTag({
+      content: `
+        .roster-table[data-live][data-standalone] .roster-item:has(> .roster-start) {
+          grid-template-columns: minmax(0, 1fr) max-content;
+        }
+        .roster-table[data-live][data-standalone] :is(.roster-start, .roster-start > .role-tab-action) {
+          display: contents;
+        }
+        .roster-table[data-live][data-standalone] .roster-start button {
+          grid-column: 2;
+          grid-row: 1;
+          justify-self: end;
+          margin-inline-end: var(--space-3);
+        }
+      `,
+    });
   if (removal === "button-column" || removal === "wide-stack") {
     const narrow = removal === "button-column";
     await page.addStyleTag({
@@ -332,6 +351,10 @@ test(
     await expect(start(page, tab)).toBeVisible();
     await page.getByRole("heading", { name: "Агенты", exact: true }).click();
     await projectTab(page, "Терминалы").click();
+    // Open the same terminal on a fresh page so the form has to recover the saved draft.
+    const address = new URL(page.url());
+    address.searchParams.set("terminal", tab.id);
+    await page.goto(address.href);
     await expect(
       note,
       "the replacement draft survives a press in Agents",
@@ -340,6 +363,29 @@ test(
       .getByRole("heading", { name: "Платёжный шлюз", exact: true })
       .click();
     await expect(form).toBeHidden();
+  },
+);
+
+test(
+  "leaving Terminals closes the permission panel",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    const tab = stopped(1, "Разработчик", true);
+    await open(page, [tab]);
+    await opener(page, tab).click();
+    const header = page.locator(".role-tab-header");
+    await header.getByRole("button", { name: ru.terminal.role.more }).click();
+    const name = ru.rolePermission.label;
+    await header.getByRole("button", { name, exact: true }).click();
+    const panel = header.getByRole("dialog", { name });
+    await expect(panel).toBeVisible();
+
+    await projectTab(page, "Агенты").click();
+    await projectTab(page, "Терминалы").click();
+    await expect(
+      panel,
+      "leaving Terminals closes the permission panel",
+    ).toBeHidden();
   },
 );
 
@@ -420,6 +466,57 @@ test(
     await expect(
       page.getByRole("dialog", { name: ru.handover.title }),
     ).toBeVisible();
+  },
+);
+
+test(
+  "a refused chosen account can retry by the plan and answers again at the row",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    const tab = stopped(1, "Разработчик");
+    const next = accounts.find((account) => account.id === nightAccount)!;
+    await open(page, [tab], {
+      accounts: signedOutAccounts(mainAccount),
+      launches: ["no_account"],
+      planPreviews: {
+        [tab.agent.role_id]: {
+          ...planned,
+          next: { ...planned.next!, account_id: next.id },
+          choice: {
+            account_id: mainAccount,
+            client: "claude_code",
+            applies: true,
+            reason: "signed_out",
+            retry_at: null,
+          },
+        },
+      },
+    });
+    await start(page, tab).click();
+    const refusal = row(page, tab).getByRole("alert");
+    await expect(refusal).toContainText(
+      ru.core.launchAccount.reasons.signedOut,
+    );
+    const byPlan = refusal.getByRole("button", {
+      name: ru.core.launchAccount.startByPlan(next.label),
+    });
+    await expect(byPlan, "the row offers to retry by the plan").toBeEnabled();
+    await byPlan.click();
+    await expect
+      .poll(() => starts(page))
+      .toMatchObject([
+        {
+          role_id: tab.agent.role_id,
+          expect_generation: tab.generation,
+          by_plan: true,
+          expect_account_id: next.id,
+        },
+      ]);
+    await expect(
+      refusal,
+      "the second refusal stays in the same row",
+    ).toContainText(ru.core.errors.no_account!);
+    await expect(page).toHaveURL(/[?&]tab=agents(?:&|$)/);
   },
 );
 
@@ -537,11 +634,28 @@ test(
   async ({ page }) => {
     const tab = stopped(1, "Разработчик");
     const other = stopped(2, "Автор документации");
-    await open(page, [tab, other], { launches: ["started"] });
+    await open(page, [tab, other], {
+      launches: ["started", "started"],
+      holdRelaunch: true,
+    });
     await opener(page, tab).focus();
     await page.keyboard.press("Tab");
     await expect(start(page, tab)).toBeFocused();
     await page.keyboard.press("Enter");
+    await expect(start(page, tab)).toBeDisabled();
+    await expect(start(page, tab)).toHaveAccessibleDescription(
+      ru.terminal.role.busy,
+    );
+    await expect(
+      start(page, tab),
+      "a pending Start keeps its keyboard focus",
+    ).toBeFocused();
+    await page.keyboard.press("Enter");
+    await start(page, tab).dispatchEvent("click");
+    expect(
+      await heldRelaunches(page, true),
+      "a pending roster start sends exactly one request",
+    ).toBe(1);
     await expect(start(page, tab)).toHaveCount(0);
     await expect(
       opener(page, tab),
@@ -549,14 +663,13 @@ test(
     ).toBeFocused();
 
     await start(page, other).focus();
+    await page.keyboard.press("Enter");
+    await expect(start(page, other)).toBeDisabled();
     await opener(page, tab).focus();
-    await publishTerminal(page, {
-      ...other,
-      state: "running",
-      agent: { ...other.agent, state: "waiting_input" },
-    });
+    expect(await heldRelaunches(page, true)).toBe(1);
     await expect(start(page, other)).toHaveCount(0);
     await expect(opener(page, tab)).toBeFocused();
+    expect(await starts(page)).toHaveLength(2);
   },
 );
 
@@ -741,6 +854,7 @@ for (const [requestedWidth, requestedHeight] of [
       await open(page, [long, refused, failed, signedOut, automatic], {
         accounts: signedOutAccounts(nightAccount),
         launches: ["started"],
+        holdRelaunch: true,
         planPreviews: {
           [long.agent.role_id]: planned,
           [refused.agent.role_id]: {
@@ -826,11 +940,14 @@ for (const [requestedWidth, requestedHeight] of [
         return;
       }
       await start(page, long).click();
+      await expect(start(page, long)).toBeDisabled();
+      await expect(row(page, long).getByRole("status")).toBeVisible();
+      await frame("after-press", row(page, long));
+      expect(await heldRelaunches(page, true)).toBe(1);
       await expect(opener(page, long)).toHaveAttribute(
         "data-state",
         "waiting_input",
       );
-      await frame("after-press", row(page, long));
 
       await start(page, failed).scrollIntoViewIfNeeded();
       await expectWholeRowWords(
@@ -850,3 +967,106 @@ for (const [requestedWidth, requestedHeight] of [
       await frame("refusal", row(page, refused));
     },
   );
+
+for (const width of [1024, 1200, 1440]) {
+  test(
+    `a hand-started agent leaves room for the stopped row and Start at ${width}px`,
+    {
+      tag: "@webkit",
+      annotation: {
+        type: "why-widths",
+        description:
+          "desktop cards with one and two rails, and the wide table with an adoption column",
+      },
+    },
+    async ({ page }, info) => {
+      await page.setViewportSize({ width, height: 900 });
+      const long = {
+        ...stopped(1, longName),
+        waits: { id: "limit_reset:1", reason: "limit_reset", since: ago(5) },
+      } satisfies Common_Terminal;
+      const standalone = {
+        ...pm,
+        id: id(98),
+        position: 2,
+        agent: undefined,
+        title: "Терминал",
+        title_user: null,
+        hand_session: {
+          client: "claude_code",
+          account_id: mainAccount,
+          session_id: id(99),
+        },
+      } satisfies Common_Terminal;
+      await open(page, [long], {
+        standalone,
+        planPreviews: { [long.agent.role_id]: planned },
+      });
+      const item = row(page, long);
+      const hand = page.locator(".agent-row-standalone");
+      await expect(hand).toBeVisible();
+      await expect(start(page, long)).toBeEnabled();
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+
+      const layout = await item.evaluate((item) => {
+        const opener = item.querySelector(".agent-row")!;
+        const start = item.querySelector(".roster-start button")!;
+        const table = item.closest(".roster-table")!;
+        const hand = table.querySelector(".agent-row-standalone")!;
+        const adopt = hand.querySelector(".agent-row-adopt")!;
+        const columns = getComputedStyle(item).gridTemplateColumns.split(" ");
+        const mode = getComputedStyle(opener).gridTemplateColumns;
+        const handMode = getComputedStyle(hand).gridTemplateColumns;
+        const startColumn = getComputedStyle(start).gridColumnStart;
+        const adoptColumn = getComputedStyle(adopt).gridColumnStart;
+        const row = opener.getBoundingClientRect();
+        const button = start.getBoundingClientRect();
+        const standalone = hand.getBoundingClientRect();
+        const adoption = adopt.getBoundingClientRect();
+        return {
+          below: columns.length === 1 && button.top >= row.bottom - 0.5,
+          beside:
+            columns.length > 1 &&
+            startColumn === "2" &&
+            button.left >= row.right - 0.5 &&
+            button.top < row.bottom,
+          aligned:
+            Math.abs(row.right - standalone.right) < 0.5 && mode === handMode,
+          adoptionFits:
+            adoptColumn !== "" &&
+            adoption.left >= standalone.left - 0.5 &&
+            adoption.right <= standalone.right + 0.5,
+        };
+      });
+      if (width === 1440)
+        expect(
+          layout,
+          "the mixed table keeps its columns aligned above Start",
+        ).toMatchObject({
+          below: true,
+          aligned: true,
+          adoptionFits: true,
+        });
+      else
+        expect(
+          layout,
+          "the mixed card keeps Start beside the opener",
+        ).toMatchObject({
+          beside: true,
+          adoptionFits: true,
+        });
+      await expectWholeRowWords(item.locator(".agent-row-name-text"));
+      await expectWholeRowWords(
+        state(page, long).locator(":scope > span:last-child"),
+      );
+      await expectWholeRowWords(
+        start(page, long).locator(".role-action-label"),
+      );
+      await item.scrollIntoViewIfNeeded();
+      await shot(page, {
+        path: info.outputPath(`ade-887-ru-mixed-${width}.png`),
+        animations: "disabled",
+      });
+    },
+  );
+}

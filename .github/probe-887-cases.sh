@@ -51,6 +51,10 @@ bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=1 --retries=0 \
 echo "::endgroup::"
 case "$PLAYWRIGHT_PROJECT" in
   chromium)
+    red permission-close 'leaving Terminals closes the permission panel' 1 \
+      'leaving Terminals closes the permission panel' || status=1
+    red retry-by-plan 'a refused chosen account can retry by the plan' 1 \
+      'the row offers to retry by the plan' || status=1
     red draft-isolation 'using the roster leaves a typed replacement draft' 1 \
       'the replacement draft survives a press in Agents' || status=1
     red account-reads 'open stopped rows read only one project plan' 1 \
@@ -75,6 +79,12 @@ case "$PLAYWRIGHT_PROJECT" in
       'the tab still previews both launch sessions and the role' || status=1
     ;;
   webkit)
+    red focus-during-start 'keyboard Start returns focus to its row opener' 1 \
+      'a pending Start keeps its keyboard focus' || status=1
+    red second-press 'keyboard Start returns focus to its row opener' 1 \
+      'a pending roster start sends exactly one request' || status=1
+    red mixed-grid 'a hand-started agent leaves room.*1440px' 1 \
+      'the mixed table keeps its columns aligned above Start' || status=1
     printf '%s\n' capture-widths > "$marker"
     browser --grep 'the stopped row keeps its long name.*(390|800)px' \
       2>&1 | tee artifacts/review/extra-widths.log || status=1
