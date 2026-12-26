@@ -24,6 +24,7 @@ async function open(page: Page, url: string, launch: Common_ControlLaunch) {
   const codex = launch.reason === "no_source";
   await addControlCore(page, {
     available: true,
+    approvals: [],
     sessions: [],
     consents: [],
     roles: roles.map((role) =>
@@ -37,7 +38,20 @@ async function open(page: Page, url: string, launch: Common_ControlLaunch) {
     ),
     terminals: terminals.map((terminal) =>
       codex && terminal.agent
-        ? { ...terminal, agent: { ...terminal.agent, client: "codex" } }
+        ? {
+            ...terminal,
+            agent: {
+              ...terminal.agent,
+              client: "codex",
+              model: "gpt-5.6",
+              state: "running",
+              session: {
+                ...terminal.agent.session,
+                client: "codex",
+                verification: "verified",
+              },
+            },
+          }
         : terminal,
     ),
   });
