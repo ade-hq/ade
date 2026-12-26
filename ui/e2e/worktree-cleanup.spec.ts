@@ -1157,6 +1157,8 @@ for (const width of [390, 1024, 1200, 1440])
         await expect(
           named(page, "cut-off").filter({ hasText: branch }),
         ).toBeVisible();
+        await page.evaluate(() => document.fonts.ready);
+        await block(page).screenshot({ path: `artifacts/browser/block-${language}-${String(width)}-${test.info().project.name}.png` });
         await insideWindow(page, block(page));
         await journal(page).getByText(words[language].history).click();
         const line = journal(page).getByText(lastCheck[language]);
