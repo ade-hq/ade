@@ -1513,7 +1513,7 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
             };
             if closed {
                 closing.trace("store.closed");
-                if prepared {
+                if prepared && false {
                     let held_client = closing.accounts.folders.still_running().and_then(|client| {
                         match serde_json::to_value(client).ok()? {
                             Value::String(id) => Some(id),

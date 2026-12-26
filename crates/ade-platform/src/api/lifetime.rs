@@ -113,7 +113,7 @@ pub(crate) fn wait_to_start(
             return Ok((Some(record), start_deadline));
         }
         if let Some(announce) = waiting.take() {
-            stop_deadline = Some(Instant::now() + PREVIOUS_CORE_BOUND);
+            stop_deadline = Some(Instant::now() + START_BOUND);
             announce();
         }
         let left = stop_deadline
@@ -160,6 +160,7 @@ fn phase_slot(phase: InstancePhase) -> u8 {
         InstancePhase::Starting => 0,
         InstancePhase::Serving => 1,
         InstancePhase::Stopping => 2,
+        InstancePhase::ShutdownComplete => 3,
     }
 }
 
@@ -191,7 +192,7 @@ impl InstanceGuard {
 
     /// The core has completed the ordered stop of its terminals and closed the store.
     pub fn set_shutdown_ready(&self, status: ShutdownReady) -> Result<(), PlatformError> {
-        self.publish(InstancePhase::Stopping, Some(status), 3)
+        self.publish(InstancePhase::ShutdownComplete, Some(status), 3)
     }
 
     fn publish(
@@ -262,6 +263,7 @@ pub enum InstancePhase {
     Starting,
     Serving,
     Stopping,
+    ShutdownComplete,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

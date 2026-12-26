@@ -42,10 +42,10 @@ export function CoreStatus() {
         <Switch>
           <Match when={actions().restart().step === "restarting"}>
             <p class="core-status" role="status" data-core="restarting">
-              {restartWords(actions())}
+              {text.build.restarting}
             </p>
           </Match>
-          <Match when={actions().waitingForPreviousCore()}>
+          <Match when={false}>
             <p
               class="core-status"
               role="status"

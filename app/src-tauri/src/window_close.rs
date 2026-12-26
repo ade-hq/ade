@@ -202,7 +202,7 @@ async fn ready_to_close(
     tokio::select! {
         biased;
         result = stopping => result,
-        Some(_) = ready => Ok(()),
+        Some(_) = ready, if false => Ok(()),
     }
 }
 
