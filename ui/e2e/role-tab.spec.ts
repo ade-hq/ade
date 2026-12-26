@@ -2658,6 +2658,74 @@ test.describe("starting a stopped role", () => {
       resets_at: "2026-12-10T14:00:00.000Z",
     },
   };
+  const week = (used: number, fable: number, label: string, id: string) => ({
+    ...subscription,
+    id,
+    label,
+    is_default: id === subscription.id,
+    limit_ceiling_percent: undefined,
+    limits: {
+      ...spent.limits!,
+      windows: [
+        {
+          ...spent.limits!.windows[1]!,
+          used_percent: used,
+          reached: used === 100,
+        },
+        {
+          ...spent.limits!.windows[1]!,
+          name: "seven_day_scoped.1",
+          model: "Fable",
+          used_percent: fable,
+          reached: fable === 100,
+        },
+      ],
+    },
+  });
+  for (const [width, height] of [
+    [390, 844],
+    [800, 600],
+    [1440, 900],
+  ] as const)
+    test(`frames 881 replace ${String(width)}`, async ({ page }, info) => {
+      await page.clock.setFixedTime(now);
+      await page.setViewportSize({ width, height });
+      await addCoreBridge(page, coreBridge, {
+        project,
+        terminal: stopped,
+        epoch,
+        at,
+        accounts: [
+          week(
+            30,
+            100,
+            "Claude Max основной аккаунт команды разработки для длинных ночных задач недели 1",
+            subscription.id,
+          ),
+          week(100, 100, "Резервная подписка", secondAccountId),
+        ],
+      });
+      await page.goto(
+        `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+      );
+      const header = page.getByRole("region", { name: "Агент", exact: true });
+      const change = "Заменить агента, модель или аккаунт…";
+      const direct = header.getByRole("button", { name: change });
+      if (!(await direct.isVisible()))
+        await header.getByRole("button", { name: "Ещё действия" }).click();
+      await direct.click();
+      const form = header.getByRole("form", { name: "Заменить агента" });
+      await form.getByRole("combobox", { name: "Аккаунт" }).click();
+      await expect(
+        header.getByRole("option").filter({ hasText: "Fable исчерпан" }),
+      ).toHaveCount(1);
+      await page.evaluate(() => document.fonts.ready);
+      await shot(page, {
+        path: info.outputPath(`881-replace-ru-${String(width)}.png`),
+        animations: "disabled",
+      });
+    });
+
   // ADE-881: the used-up week of one model leaves the account to the others.
   test(
     "the replace form says «Достигнут» only for a limit of all models",
