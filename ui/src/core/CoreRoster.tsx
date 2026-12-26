@@ -389,6 +389,7 @@ function WaitingRow(props: {
   controls: ProjectTerminalActions;
   role: Common_AdapterRole;
   launch: WaitingLaunch;
+  hold: Hold;
   onlyPm: boolean;
   /** It asks for an account before the first start. */
   asks: boolean;
@@ -520,6 +521,7 @@ function WaitingRow(props: {
             role={props.role}
             open={props.open}
             launch={launch}
+            hold={props.hold}
             onInUse={props.onInUse}
           />
         </Show>
@@ -952,6 +954,7 @@ export function CoreRoster(props: {
                       }
                       role={item()}
                       launch={launch}
+                      hold={press.hold}
                       asks={asks()}
                       onInUse={setInUse}
                       open={props.open}

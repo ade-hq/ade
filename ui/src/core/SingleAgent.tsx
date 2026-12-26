@@ -513,6 +513,7 @@ export function SavedSingleAgent(props: {
         role={props.role}
         open={props.open}
         launch={launch}
+        hold={press.hold}
       />
     </div>
   );
