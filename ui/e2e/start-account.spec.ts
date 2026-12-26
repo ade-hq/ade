@@ -689,6 +689,80 @@ async function expectOwnHeight(refusal: Locator) {
 
 const texts = ru.core.launchAccount;
 
+test(
+  "both session menu actions name the cost of their own preview account",
+  {
+    tag: "@webkit",
+    annotation: {
+      type: "why-widths",
+      description:
+        "both actions must remain reachable on a phone and in the minimum desktop window",
+    },
+  },
+  async ({ context }, info) => {
+    const paid = {
+      ...planned,
+      label: "Codex, оплаченный аккаунт команды международных переводов",
+      kind: "api_key" as const,
+    };
+    const included = { ...own, overage: "none" as const };
+    for (const [width, height, next, same] of [
+      [390, 844, paid, included],
+      [800, 600, included, paid],
+    ] as const) {
+      const page = await context.newPage();
+      try {
+        const view = await open(page, "ru", width, {
+          accounts: [included, paid, chosen],
+          naming: "hold",
+          previews: {
+            new: preview(next, "start"),
+            resume: preview(same, "resume"),
+          },
+        });
+        await page.setViewportSize({ width, height });
+        await view.openMenu();
+        const cost = view.menu.getByText(texts.paidStart, { exact: true });
+        await expect(
+          view.menu.getByText(ru.accounts.plan.checking),
+        ).toHaveCount(2);
+        await expect(cost).toHaveCount(0);
+        await view.nameAccounts();
+        for (const [session, name, account] of [
+          ["New session", view.role.newSession, next],
+          ["Restart session", view.role.restartSession, same],
+        ] as const) {
+          const button = view.menu.getByRole("button", { name, exact: true });
+          const action = view.menu.locator(".role-tab-action").filter({
+            has: page.getByRole("button", { name, exact: true }),
+          });
+          await expect(button).toBeEnabled();
+          await expect(button).toHaveAccessibleDescription(
+            new RegExp(account.label),
+          );
+          await expect(
+            action.getByText(texts.paidStart, { exact: true }),
+            `${session} names the cost of its own preview account`,
+          ).toHaveCount(account === paid ? 1 : 0);
+        }
+        await expect(view.menu).toHaveCSS("overflow-y", "auto");
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        await cost.scrollIntoViewIfNeeded();
+        for (const name of [view.role.newSession, view.role.restartSession])
+          await expect(
+            view.menu.getByRole("button", { name, exact: true }),
+          ).toBeInViewport({ ratio: 1 });
+        await shot(page, {
+          path: info.outputPath(`ade-906-ru-${width}-paid-start-menu.png`),
+          animations: "disabled",
+        });
+      } finally {
+        await page.close();
+      }
+    }
+  },
+);
+
 const refusedChoice: Refusal = {
   code: "account_unusable",
   details: {

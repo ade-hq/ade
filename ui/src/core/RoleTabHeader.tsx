@@ -1654,15 +1654,26 @@ export function RoleTabHeader(props: {
   };
   const startHint = () =>
     props.startRefused || startProgress() ? undefined : startAccount();
-  const startCost = () => {
-    if (!startHint()) return undefined;
+  const sessionCost = (session: LaunchSession) => {
     const role = props.controls.savedModel(agent().role_id);
     return launchCostHint(
-      launchPreviews[startSession()].preview(),
+      launchPreviews[session].preview(),
       { client: role.client ?? agent().client, model: role.model },
       props.controls.accounts()?.list(),
     );
   };
+  const startCost = () =>
+    startHint() ? sessionCost(startSession()) : undefined;
+  const menuCost = (session: LaunchSession) =>
+    !props.startRefused &&
+    !naming(session) &&
+    !(
+      props.controls.pageError() &&
+      props.controls.roleRefusal("agent.relaunch", agent().role_id)
+    ) &&
+    launchAccount(session)
+      ? sessionCost(session)
+      : undefined;
   const startAccountId = createUniqueId();
   const startCostId = createUniqueId();
   const startAction = () => (
@@ -1677,7 +1688,7 @@ export function RoleTabHeader(props: {
       accessibleName={props.rosterStart}
       icon={<PlayIcon />}
       hint={props.startOnly ? startHint() : undefined}
-      hintNote={props.rosterStart ? startCost() : undefined}
+      hintNote={props.startOnly ? startCost() : undefined}
       reason={managedFallback() ? undefined : startReason()}
       hideReason={Boolean(startProgress() && startReason() === text.busy)}
       keepFocus={Boolean(props.rosterStart) && busyWith() === "busy"}
@@ -2475,6 +2486,7 @@ export function RoleTabHeader(props: {
                         ? undefined
                         : (naming("resume") ?? launchAccount("resume")))
                     }
+                    hintNote={resumeOwn() ? undefined : menuCost("resume")}
                     describedBy={menuLine() ? menuLineId : undefined}
                     run={relaunches(text.restartSession, "resume", (run) =>
                       closeThen(run)(),
@@ -2488,6 +2500,7 @@ export function RoleTabHeader(props: {
                     unavailable={Boolean(busyReason() ?? naming("new"))}
                     describedBy={busyLineId()}
                     hint={naming("new") ?? launchAccount("new")}
+                    hintNote={menuCost("new")}
                     run={relaunches(text.newSession, "new", (run) =>
                       closeThen(run)(),
                     )}

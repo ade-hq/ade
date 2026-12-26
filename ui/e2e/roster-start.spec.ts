@@ -29,7 +29,6 @@ import {
   publishEvent,
 } from "./support/late-answer";
 
-const rosterUrl = `/?project=${teamId}&tab=agents`;
 const longName =
   "Разработчик платёжного шлюза и сопровождения международных переводов";
 const accountName = accounts.find(
@@ -171,7 +170,9 @@ async function open(
     ...coreSetup,
   });
   await page.goto(
-    tab === "agents" ? rosterUrl : `/?project=${teamId}&tab=${tab}`,
+    tab === "common list"
+      ? "/?section=agents"
+      : `/?project=${teamId}&tab=${tab}`,
   );
 }
 
@@ -308,6 +309,10 @@ for (const language of ["en", "ru"] as const) {
         await expect(startInRow(tab)).toHaveAccessibleDescription(
           new RegExp(account.label),
         );
+        if (warning)
+          await expect(startInRow(tab)).toHaveAccessibleDescription(
+            new RegExp(warning),
+          );
         for (const words of [paid, extra])
           await expect(
             row(page, tab).getByText(words, { exact: true }),
@@ -503,6 +508,12 @@ test(
   },
 );
 
+const paidAccount = {
+  ...accounts[0]!,
+  kind: "prepaid" as const,
+  label: "Claude, оплаченный аккаунт команды международных переводов",
+};
+
 for (const [width, height] of [
   [390, 844],
   [800, 600],
@@ -521,11 +532,6 @@ for (const [width, height] of [
     async ({ page }, info) => {
       await page.setViewportSize({ width, height });
       const tab = stopped(1, longName);
-      const paidAccount = {
-        ...accounts[0]!,
-        kind: "prepaid" as const,
-        label: "Claude, оплаченный аккаунт команды международных переводов",
-      };
       await open(page, [tab], {
         accounts: [paidAccount, ...accounts.slice(1)],
         planPreviews: { [tab.agent.role_id]: planned },
@@ -551,8 +557,11 @@ for (const [width, height] of [
         const heading = page.locator(".role-tab-header");
         const cost = heading.getByText(paid, { exact: true });
         await expect(cost).toBeVisible();
-        await expectWholeRowWords(heading.locator("[data-launch-account]"));
-        await expectWholeRowWords(cost);
+        await expectWholeRowWords(
+          heading.locator("[data-launch-account]"),
+          ".role-tab-header",
+        );
+        await expectWholeRowWords(cost, ".role-tab-header");
         await cost.scrollIntoViewIfNeeded();
         await shot(page, {
           path: info.outputPath("ade-906-ru-390-paid-start-tab.png"),
@@ -562,6 +571,50 @@ for (const [width, height] of [
     },
   );
 }
+
+test(
+  "the all-agents list names the cost of starting the lost agent",
+  { tag: "@webkit" },
+  async ({ page }, info) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const tab = {
+      ...stopped(1, "Разработчик интеграций"),
+      state: "lost" as const,
+    };
+    await open(
+      page,
+      [tab],
+      {
+        accounts: [paidAccount, ...accounts.slice(1)],
+        planPreviews: { [tab.agent.role_id]: planned },
+      },
+      "common list",
+    );
+    const item = page.locator(".global-roster .roster-item").filter({
+      has: page.getByText(tab.title, { exact: true }),
+    });
+    const action = item.locator(".global-roster-relaunch");
+    const button = action.getByRole("button", {
+      name: ru.terminal.role.newSession,
+      exact: true,
+    });
+    const paid = ru.core.launchAccount.paidStart;
+    const cost = action.getByText(paid, { exact: true });
+    await expect(button).toBeEnabled();
+    await expect(cost, "the all-agents Start shows the cost").toBeVisible();
+    await expect(button).toHaveAccessibleDescription(new RegExp(paid));
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    await expectWholeRowWords(
+      action.getByText(paidAccount.label, { exact: false }),
+    );
+    await expectWholeRowWords(cost);
+    await item.scrollIntoViewIfNeeded();
+    await shot(page, {
+      path: info.outputPath("ade-906-ru-390-paid-start-global.png"),
+      animations: "disabled",
+    });
+  },
+);
 
 test(
   "a refused start stays under its own row when another agent's row changes",
@@ -1091,16 +1144,16 @@ test(
   },
 );
 
-async function expectWholeRowWords(shown: Locator) {
+async function expectWholeRowWords(shown: Locator, container = ".roster-item") {
   await expect(shown).toBeVisible();
-  const faults = await shown.evaluate((element) => {
+  const faults = await shown.evaluate((element, container) => {
     const clipping = new Map<Element, boolean>();
     for (let box: Element | null = element; box; box = box.parentElement) {
       const { overflowX, overflowY } = getComputedStyle(box);
       clipping.set(box, overflowX !== "visible" || overflowY !== "visible");
-      if (box.matches(".roster-item")) break;
+      if (box.matches(container)) break;
     }
-    const row = element.closest(".roster-item")!.getBoundingClientRect();
+    const row = element.closest(container)!.getBoundingClientRect();
     const width = document.documentElement.clientWidth;
     const problems: string[] = [];
     const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
@@ -1129,7 +1182,7 @@ async function expectWholeRowWords(shown: Locator) {
       }
     }
     return problems;
-  });
+  }, container);
   expect(faults, "the name, state and Start remain whole in the row").toEqual(
     [],
   );
