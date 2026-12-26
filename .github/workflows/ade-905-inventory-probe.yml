@@ -1,0 +1,36 @@
+name: ADE-905 inventory fixture probe
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-905-inventory]
+
+permissions:
+  contents: read
+
+jobs:
+  inventory-fixture:
+    name: Check the Node inventory fixture with and without the diagnostic
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Run the named fixture with the normal checker
+        run: node --test --test-name-pattern="each Node platform's archive and binary hashes are compared with node_pin" scripts/check-inventory.fixture.mjs
+      - name: Remove only the missing platform diagnostic and run the same case
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          const file = 'scripts/check-inventory.mjs';
+          const text = readFileSync(file, 'utf8');
+          const diagnostic = 'if (!row) fail(file, `pins ${platform} and the inventory has no entry`);';
+          if (text.split(diagnostic).length !== 2) throw new Error('Expected the one diagnostic');
+          writeFileSync(file, text.replace(diagnostic, 'if (!row) continue;'));
+          JS
+          node --test --test-name-pattern="each Node platform's archive and binary hashes are compared with node_pin" scripts/check-inventory.fixture.mjs

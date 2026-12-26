@@ -459,11 +459,11 @@ test("each Node platform's archive and binary hashes are compared with node_pin"
     edit(root, pins, (text) =>
       text.replace(
         '"darwin-arm64",',
-        `"win32-x64",\n            "${"a".repeat(64)}",\n            "${"b".repeat(64)}",\n        ),\n        (HostOs::Macos, "aarch64") => (\n            "darwin-arm64",`,
+        `"win32-fixture",\n            "${"a".repeat(64)}",\n            "${"b".repeat(64)}",\n        ),\n        (HostOs::Macos, "aarch64") => (\n            "darwin-arm64",`,
       ),
     ),
   );
-  expectFinding(added, "pins win32-x64 and the inventory has no entry");
+  expectFinding(added, "pins win32-fixture and the inventory has no entry");
   const removed = plant((root) =>
     editInventory(root, (inventory) => {
       delete inventory.components.find((component) => component.id === "node")
