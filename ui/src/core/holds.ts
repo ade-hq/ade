@@ -167,6 +167,9 @@ export const isLimitReason = (reason: string) =>
 const otherPassing = new Set(["account_held", "capacity_block", "burst_cap"]);
 const signInReasons = new Set(["signed_out", "expired"]);
 
+/** An account is out only until its limit has room again. */
+export const isFullReason = (reason: string) => limitReasons.has(reason);
+
 /** The plan names no account for a limit, and says when that ends. */
 export const endsWithReset = ({
   reason,

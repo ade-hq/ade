@@ -23,7 +23,8 @@ import {
   signedIn,
 } from "../wizard/creation";
 import { onReturn } from "../wizard/plan-check";
-import { accountName } from "./launch-account";
+import { isFullReason } from "./holds";
+import { accountName, isPaused, isSlowed } from "./launch-account";
 import {
   describeResolution,
   hasBinding,
@@ -256,6 +257,19 @@ export function SavedRoleStart(props: {
     );
   };
   const stopped = props.hold(needsSetup);
+  /** The project's accounts are only full: nothing to set up, and a press asks them again. */
+  const full = props.hold(() => {
+    const preview = launch.preview();
+    if (accountChoice() || !launch.planned() || launch.naming()) return;
+    if (!preview || launch.account() || isPaused(preview)) return;
+    if (preview.choice?.applies || !isFullReason(preview.reason ?? "")) return;
+    return isSlowed(preview)
+      ? launch.line()
+      : strings.team.roster.live.full(
+          props.role.title,
+          preview.retry_at ?? undefined,
+        );
+  });
   const panelActions = () => {
     const accounts = controls.accounts();
     return accounts && watchPanel(accounts);
@@ -263,6 +277,7 @@ export function SavedRoleStart(props: {
   // ADE-817: a role without a model gets one here, once there is an account to start it on.
   const [model, setModel] = createSignal("");
   const whyId = createUniqueId();
+  const fullId = createUniqueId();
   /** The account found last: a new check keeps the field, with what is typed in it. */
   const foundAccount = createMemo<string | undefined>((last) => {
     const checked = result();
@@ -383,6 +398,26 @@ export function SavedRoleStart(props: {
                 class="ov-button"
                 disabled={controls.busy()}
                 aria-label={strings.team.roster.live.start(props.role.title)}
+                onClick={() => launch.start()}
+              >
+                {strings.team.roster.live.startShort}
+              </button>
+            </>
+          )}
+        </Match>
+        <Match when={full()}>
+          {(line) => (
+            <>
+              <p class="muted" id={fullId}>
+                {line()}
+              </p>
+              <button
+                ref={actionRef}
+                type="button"
+                class="ov-button"
+                disabled={controls.busy()}
+                aria-label={strings.team.roster.live.start(props.role.title)}
+                aria-describedby={fullId}
                 onClick={() => launch.start()}
               >
                 {strings.team.roster.live.startShort}

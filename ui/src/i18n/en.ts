@@ -3858,6 +3858,9 @@ export const en = {
         enableTeamAdoption: "Switch to team mode and make a role",
         enableTeamHint: "Team mode lets this project keep more than one role.",
         waiting: "Waiting to start",
+        /** The project's accounts are only full, so the role waits for a person. */
+        full: (title: string, until?: string) =>
+          `${title} is not started: the project's accounts have run out of limit.${until ? ` You can start it after ${moment(until)}.` : ""}`,
         accountAtLaunch: "Chosen at launch",
         start: (title: string) => `Start “${title}”`,
         startShort: "Start",
@@ -4326,6 +4329,8 @@ export const en = {
       deferStart: {
         button: "Create without starting the agent",
         hint: "Start the agent later, once you have added an account.",
+        hintFull: (title: string, until?: string) =>
+          `Start ${title} on the project's page${until ? ` after ${moment(until)}` : " once the limit resets"}.`,
       },
       clone: "Clone from a URL",
       cloneHint: "Git repository over HTTPS or SSH",
@@ -4396,6 +4401,11 @@ export const en = {
           "Use an HTTPS or SSH URL without a password, query, or fragment. Only SSH URLs can include a username.",
         key: (reason: string) => `The folder name does not fit: ${reason}`,
         noAccount: (client: string) => `${client} has no account`,
+        /** The accounts that the new project will work on have none for the role. */
+        listNone: (title: string, client: string) =>
+          `${title} will not start: none of the accounts for new projects is available for ${client}. Choose an account for it, or start it later.`,
+        listFull: (title: string) =>
+          `${title} will not start now: the accounts for new projects have run out of limit.`,
       },
       blocked: "Resolve what stops it first.",
       changed: "The plan changed. Check the new plan and approve it again.",

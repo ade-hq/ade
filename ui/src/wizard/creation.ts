@@ -19,6 +19,8 @@ import type {
 } from "../ipc/wire.generated";
 import { refusedCeiling } from "../accounts/unmeasured";
 import { describeError, reasonText } from "../core/errors";
+import { planRefusal } from "../core/holds";
+import { choiceReason } from "../core/launch-account";
 import { modelName } from "../clients/model-name";
 import { introductions } from "../i18n/introductions/en";
 import { strings } from "../strings";
@@ -372,13 +374,29 @@ function detailString(
   return typeof value === "string" ? value : null;
 }
 
-/** A problem of the plan in words (projects.md 2.2 check 3). */
+/** Why the accounts that the new project will work on start nobody (projects.md 2.1). */
+const listRefusal = ({
+  code,
+  details,
+}: Pick<Common_ProjectCreateProblem, "code" | "details">) =>
+  Array.isArray(details.candidates) ? planRefusal(code, details) : undefined;
+
+/** A problem of the plan in words (projects.md 2.2 check 3). `role`: the one it is about. */
 export function problemText(
   problem: Common_ProjectCreateProblem,
   accounts: readonly Common_Account[] = [],
+  role?: Pick<Common_ProjectCreatePlanRole, "title" | "client">,
 ): string {
   const { code, details } = problem;
   const reason = detailString(details, "reason");
+  const refusal = role && listRefusal(problem);
+  if (refusal)
+    return refusal.cause === "limits"
+      ? text.problem.listFull(role.title)
+      : text.problem.listNone(
+          role.title,
+          strings.accounts.clients[role.client],
+        );
   if (details.what === "local_role")
     return reasonText(code, details) ?? strings.terminal.single.local.server;
   if (code === "invalid_argument" && problem.pointer === "/key")
@@ -454,7 +472,7 @@ export function setupNeed(
 }
 
 /** The role a problem is about: the plan names it by its place in the list. */
-function problemRole<Role extends PlannedRole>(
+export function problemRole<Role extends PlannedRole>(
   problem: Common_ProjectCreateProblem,
   roles: readonly Role[],
 ): Role | undefined {
@@ -475,6 +493,66 @@ export function canDeferStarts(
         problemRole(problem, plan.roles)?.start === "now",
     )
   );
+}
+
+/** A role that waits only because the accounts are full, and when one has room again. */
+export interface FullList {
+  title: string;
+  until?: string;
+}
+
+export function fullList(
+  plan: Pick<Common_ProjectCreatePlan, "problems" | "roles">,
+): FullList | null {
+  for (const problem of plan.problems) {
+    const role = problemRole(problem, plan.roles);
+    const refusal = listRefusal(problem);
+    if (role && refusal?.cause === "limits")
+      return {
+        title: role.title,
+        ...(refusal.until ? { until: refusal.until } : {}),
+      };
+  }
+  return null;
+}
+
+/** What to do about a start that was put off. */
+export const deferHint = (full: FullList | null) =>
+  full
+    ? text.deferStart.hintFull(full.title, full.until)
+    : text.deferStart.hint;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
+
+/**
+ * The accounts a person can name for a role that the project's own list does
+ * not start. One of the list says why it cannot now, a paid one that it is.
+ */
+export function accountsToName(
+  problem: Common_ProjectCreateProblem,
+  client: Common_AccountClient,
+  accounts: readonly Common_Account[],
+): { value: string; label: string; hint?: string }[] {
+  if (!listRefusal(problem)) return [];
+  const rows = (problem.details.candidates as unknown[]).filter(isRecord);
+  return accounts
+    .filter((account) => account.client === client)
+    .map((account) => {
+      const row = rows.find((each) => each.account_id === account.id);
+      const [reason] = Array.isArray(row?.reasons) ? row.reasons : [];
+      const hint = [
+        ...(account.kind === "subscription"
+          ? []
+          : [strings.accounts.kind[account.kind]]),
+        ...(reason ? [choiceReason(reason, row?.until, client)] : []),
+      ].join(", ");
+      return {
+        value: account.id,
+        label: account.label,
+        ...(hint ? { hint } : {}),
+      };
+    });
 }
 
 /** The clients whose accounts or program stop the plan (ADE-664). */

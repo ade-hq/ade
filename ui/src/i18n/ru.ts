@@ -3895,6 +3895,9 @@ export const ru: typeof en = {
         enableTeamHint:
           "В командном режиме в проекте может быть несколько ролей.",
         waiting: "Ждёт запуска",
+        /** The project's accounts are only full, so the role waits for a person. */
+        full: (title: string, until?: string) =>
+          `${title} не запущен: лимит аккаунтов проекта закончился.${until ? ` Запустить можно после ${moment(until)}.` : ""}`,
         accountAtLaunch: "Выберем при запуске",
         start: (title: string) => `Запустить «${title}»`,
         startShort: "Запустить",
@@ -4367,6 +4370,8 @@ export const ru: typeof en = {
       deferStart: {
         button: "Создать без запуска агента",
         hint: "Агента запустите потом, когда добавите аккаунт.",
+        hintFull: (title: string, until?: string) =>
+          `Запустите ${title} на странице проекта${until ? ` после ${moment(until)}` : ", когда лимит обновится"}.`,
       },
       clone: "Клонировать по ссылке",
       cloneHint: "Git-репозиторий по HTTPS или SSH",
@@ -4439,6 +4444,11 @@ export const ru: typeof en = {
           "Укажите HTTPS- или SSH-ссылку без пароля, параметров и фрагмента. Имя пользователя допускается только для SSH.",
         key: (reason: string) => `Имя папки не подходит: ${reason}`,
         noAccount: (client: string) => `Для ${client} нет аккаунта`,
+        /** The accounts that the new project will work on have none for the role. */
+        listNone: (title: string, client: string) =>
+          `${title} не запустится: среди аккаунтов для новых проектов нет доступного для ${client}. Выберите аккаунт для него или запустите его позже.`,
+        listFull: (title: string) =>
+          `${title} сейчас не запустится: лимит аккаунтов для новых проектов закончился.`,
       },
       blocked: "Сначала решите то, что мешает.",
       changed: "План изменился. Проверьте новый план и подтвердите снова.",

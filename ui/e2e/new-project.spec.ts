@@ -104,6 +104,8 @@ interface Scenario {
   waitingSingle?: boolean;
   waitingPlan?: boolean;
   waitingPlanChoice?: "signed_out";
+  /** The accounts of a new project are only full until then (projects.md 2.1). */
+  fullUntil?: string;
   /** The core's plan previews wait until the test answers them. */
   holdPreviews?: boolean;
   desktopFolder?: string;
@@ -434,7 +436,7 @@ function coreBridge(setup: Setup) {
       ...(role.model ? { model: role.model } : {}),
       account_id:
         role.account_id ??
-        (role.start === "now"
+        (role.start === "now" && !scenario.fullUntil
           ? (accounts.find(
               (item) => item.client === role.client && item.is_default,
             )?.id ?? null)
@@ -506,7 +508,24 @@ function coreBridge(setup: Setup) {
         problems.push({
           code: "no_account",
           pointer: `/roles/${position}/account_id`,
-          details: { client: role.client },
+          details: {
+            client: role.client,
+            ...(scenario.fullUntil
+              ? {
+                  reason: "no_eligible_option",
+                  retry_at: scenario.fullUntil,
+                  candidates: [
+                    {
+                      account_id: accounts[0]?.id ?? null,
+                      client: role.client,
+                      model: "sonnet",
+                      effort: null,
+                      reasons: ["vendor_limit_reached"],
+                    },
+                  ],
+                }
+              : {}),
+          },
         });
     return checkedOut({
       root: { display: root, canonical: root },
@@ -1509,10 +1528,11 @@ function coreBridge(setup: Setup) {
                 break;
               case "account.plan.preview": {
                 const respond = () => {
+                  const full = scenario.fullUntil && !planNext.account_id;
                   const planned = accounts.find((item) =>
                     planNext.account_id
                       ? item.id === planNext.account_id
-                      : !item.is_default,
+                      : !full && !item.is_default,
                   );
                   const choice =
                     planned && scenario.waitingPlanChoice
@@ -1537,8 +1557,12 @@ function coreBridge(setup: Setup) {
                             transition: "start",
                           }
                         : null,
-                    reason: planned ? null : "no_account_in_plan",
-                    retry_at: null,
+                    reason: planned
+                      ? null
+                      : full
+                        ? "vendor_limit_reached"
+                        : "no_account_in_plan",
+                    retry_at: full ? scenario.fullUntil : null,
                     limits: [],
                     auto_move: true,
                     skipped: [],
@@ -1903,6 +1927,87 @@ async function addFixtureAccount(page: Page, addedAccount = account) {
     ).ADE_ADD_ACCOUNT(added);
   }, addedAccount);
 }
+
+/** The accounts of new projects are only full, and one outside of them is a paid key. */
+const fullAccounts: Scenario = {
+  waitingPlan: true,
+  fullUntil: "2027-01-04T02:00:00.000Z",
+};
+
+test("@chromium a full list offers another account in the wizard and chooses none", async ({
+  page,
+}) => {
+  await openCore(page, 1440, fullAccounts);
+  await addFixtureAccount(page, {
+    ...account,
+    id: "01a254c3-1000-7005-8005-5eed00000a09",
+    label: "Ключ",
+    kind: "api_key",
+    is_default: false,
+  });
+  await start(page);
+  await answer(page, { title: "Склад" });
+  const problems = wizard(page).locator(".wizard-problems");
+  await expect(problems).toContainText(
+    "PM сейчас не запустится: лимит аккаунтов для новых проектов закончился.",
+  );
+  const choice = problems.getByRole("combobox");
+  await expect(choice).toContainText("Выберите аккаунт");
+  await choice.click();
+  await expect(problems.getByRole("option", { name: /Ключ/ })).toContainText(
+    "Ключ API, оплата по использованию",
+  );
+  await problems.getByRole("option", { name: /Запасной/ }).click();
+  await expect(problems).toHaveCount(0);
+  await wizard(page)
+    .getByRole("button", { name: "Да, создать", exact: true })
+    .click();
+  await expect(page.locator("#project-title")).toHaveText("Склад");
+  expect((await createdRoles(page))[0]).toMatchObject({
+    key: "pm",
+    start: "now",
+    account_id: spare,
+  });
+});
+
+test("@chromium a project made while its accounts are full says so and starts its PM later", async ({
+  page,
+}) => {
+  await openCore(page, 1440, fullAccounts);
+  await start(page);
+  await answer(page, { title: "Склад" });
+  await expect(wizard(page).locator(".wizard-defer")).toContainText(
+    /Запустите PM на странице проекта после .+\./,
+  );
+  await deferCreation(wizard(page));
+  await expect(page.locator("#project-title")).toHaveText("Склад");
+  const row = agentsPanel(page).getByRole("group", { name: "PM", exact: true });
+  await expect(row).toContainText(
+    /PM не запущен: лимит аккаунтов проекта закончился\. Запустить можно после .+\./,
+  );
+  const press = row.getByRole("button", { name: "Запустить «PM»" });
+  const asked = (await sent(page, "account.plan.preview")).length;
+  await press.click();
+  await expect
+    .poll(async () => (await sent(page, "account.plan.preview")).length)
+    .toBeGreaterThan(asked);
+  expect(await sent(page, "agent.start")).toHaveLength(0);
+
+  // The limit has reset: the same press asks again and then names the account.
+  await page.evaluate((id) => {
+    (
+      window as unknown as {
+        ADE_PLAN_NEXT: (next: { account_id: string }) => void;
+      }
+    ).ADE_PLAN_NEXT({ account_id: id });
+  }, spare);
+  await press.click();
+  await expect(row).not.toContainText("лимит аккаунтов проекта закончился");
+  await press.click();
+  await expect
+    .poll(async () => (await sent(page, "agent.start"))[0]?.args)
+    .toMatchObject({ role: { key: "pm" }, expect_account_id: spare });
+});
 
 test("@chromium a saved single agent starts from its project after adding an account", async ({
   page,

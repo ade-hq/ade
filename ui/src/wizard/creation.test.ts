@@ -10,7 +10,16 @@ import {
   setLanguage,
   type Language,
 } from "../strings";
-import { canDeferStarts, draftArgs, problemText, roleDetail } from "./creation";
+import {
+  accountsToName,
+  canDeferStarts,
+  deferHint,
+  draftArgs,
+  fullList,
+  problemText,
+  roleDetail,
+} from "./creation";
+import type { Common_Account } from "../ipc/wire.generated";
 import { emptyDraft, newPick, type AddedRole, type Draft } from "./draft";
 
 /** Solid applies a write at its next flush; the window reaches it by itself. */
@@ -256,4 +265,78 @@ test("a client without a default account is not said to have no account", () => 
     expect(problem("no_default")).toBe(words.core.noDefaultAccount);
     expect(problem()).toBe(words.wizard.core.problem.noAccount("Codex"));
   }
+});
+
+/** The refusal of the accounts that a new project will work on (projects.md 2.1). */
+const refusedByList = (reason: string, retry_at: string | null) => ({
+  code: "no_account" as const,
+  pointer: "/roles/0/account_id",
+  details: {
+    client: "claude_code",
+    reason: "no_eligible_option",
+    retry_at,
+    candidates: [
+      { account_id: "listed", client: "claude_code", reasons: [reason] },
+    ],
+  },
+});
+const pm = {
+  key: "pm",
+  title: "PM",
+  client: "claude_code" as const,
+  account_id: null,
+  start: "now" as const,
+};
+
+test("a list that is only full says when, and one without an account does not", () => {
+  const until = "2027-01-04T02:00:00.000Z";
+  for (const chosen of languages) {
+    use(chosen);
+    const words = catalogs[chosen].wizard.core;
+    const full = refusedByList("vendor_limit_reached", until);
+    expect(problemText(full, [], pm)).toBe(words.problem.listFull("PM"));
+    expect(deferHint(fullList({ problems: [full], roles: [pm] }))).toBe(
+      words.deferStart.hintFull("PM", until),
+    );
+    const none = refusedByList("no_account_in_plan", null);
+    expect(problemText(none, [], pm)).toBe(
+      words.problem.listNone("PM", "Claude Code"),
+    );
+    expect(deferHint(fullList({ problems: [none], roles: [pm] }))).toBe(
+      words.deferStart.hint,
+    );
+  }
+});
+
+test("an account to name says that it is paid or full, and only the role's program is offered", () => {
+  const account = (
+    id: string,
+    kind: Common_Account["kind"],
+    client = "claude_code",
+  ) => ({ id, label: id, kind, client }) as Common_Account;
+  use("en");
+  const problem = refusedByList("vendor_limit_reached", null);
+  const offered = accountsToName(problem, "claude_code", [
+    account("listed", "subscription"),
+    account("spare", "subscription"),
+    account("key", "api_key"),
+    account("other", "subscription", "codex"),
+  ]);
+  expect(offered).toEqual([
+    {
+      value: "listed",
+      label: "listed",
+      hint: catalogs.en.core.launchAccount.reasons.limit,
+    },
+    { value: "spare", label: "spare" },
+    { value: "key", label: "key", hint: catalogs.en.accounts.kind.api_key },
+  ]);
+  // Without a list the client itself has no account, and there is none to name.
+  expect(
+    accountsToName(
+      { ...problem, details: { client: "claude_code" } },
+      "claude_code",
+      [account("spare", "subscription")],
+    ),
+  ).toEqual([]);
 });

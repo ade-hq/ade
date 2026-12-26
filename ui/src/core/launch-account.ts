@@ -197,7 +197,7 @@ function noAccount(
 }
 
 /** ADE-519: slowing down near a limit is why the plan names no account. A pause comes before it. */
-const isSlowed = (preview: LaunchPreview) =>
+export const isSlowed = (preview: LaunchPreview) =>
   !!preview.slowed_from && !isPaused(preview);
 
 /**
