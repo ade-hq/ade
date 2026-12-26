@@ -1,0 +1,32 @@
+diff --git a/src/Runner.Worker/JobExtension.cs b/src/Runner.Worker/JobExtension.cs
+--- a/src/Runner.Worker/JobExtension.cs
++++ b/src/Runner.Worker/JobExtension.cs
+@@ -80,4 +80,28 @@ namespace GitHub.Runner.Worker
+                 {
+                     context.Start();
++                    // A failing Actions step leaves always() steps eligible. Abort
++                    // initialization before job environment or steps are loaded.
++                    context.WriteWebhookPayload();
++                    var admission = new ProcessStartInfo("/usr/bin/timeout")
++                    {
++                        UseShellExecute = false
++                    };
++                    admission.Environment.Clear();
++                    admission.ArgumentList.Add("5s");
++                    admission.ArgumentList.Add("/usr/local/lib/ci-guest/admit-push.sh");
++                    admission.ArgumentList.Add(context.GetGitHubContext("event_name") ?? "");
++                    admission.ArgumentList.Add(context.GetGitHubContext("repository") ?? "");
++                    admission.ArgumentList.Add(context.GetGitHubContext("ref") ?? "");
++                    admission.ArgumentList.Add(context.GetGitHubContext("sha") ?? "");
++                    admission.ArgumentList.Add(context.GetGitHubContext("event_path") ?? "");
++                    using (var check = Process.Start(admission))
++                    {
++                        await check.WaitForExitAsync();
++                        if (check.ExitCode != 0)
++                        {
++                            throw new InvalidOperationException("Runner refused this job.");
++                        }
++                    }
++
+                     context.Debug($"Starting: Set up job");
+                     context.Output($"Current runner version: '{BuildConstants.RunnerPackage.Version}'");

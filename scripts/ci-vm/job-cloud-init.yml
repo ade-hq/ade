@@ -1,0 +1,45 @@
+#cloud-config
+hostname: ci-job
+manage_etc_hosts: true
+ssh_pwauth: false
+ssh_publish_hostkeys:
+  enabled: false
+ssh:
+  emit_keys_to_console: false
+disable_root: true
+users:
+  - name: runner
+    shell: /bin/bash
+    lock_passwd: true
+    sudo: ["ALL=(ALL) NOPASSWD:ALL"]
+    groups: [docker]
+groups: [docker]
+apt:
+  preserve_sources_list: true
+package_update: true
+packages:
+  - qemu-guest-agent
+  - sudo
+  - git
+  - ca-certificates
+  - curl
+  - jq
+  - unzip
+  - xz-utils
+  - libicu74
+  - build-essential
+  - dbus-user-session
+  - bubblewrap
+  - fuse3
+  - fuse-overlayfs
+  - weston
+  - xvfb
+  - xauth
+  - gnome-keyring
+  - xdg-dbus-proxy
+  - docker.io
+bootcmd:
+  - [sed, -i, "s|http://|https://|g", /etc/apt/sources.list.d/ubuntu.sources]
+runcmd:
+  - [loginctl, enable-linger, runner]
+  - [systemctl, start, qemu-guest-agent]
