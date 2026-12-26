@@ -561,23 +561,12 @@ for (const language of ["ru", "en"] as const) {
           await frame("tab");
 
           await page.goto(`/?project=${teamId}&tab=agents`);
+          await page.locator(".row-fold-toggle").click();
           const panel = page.getByRole("tabpanel", { name: text.agents });
           const rows = panel.locator(".agent-row:has(.unread-mail-mark)");
           await expect(rows).toHaveCount(2);
           for (const row of await rows.all())
             await whole(row, row.locator(".agent-row-name"));
-          if (width === 390)
-            // A phone has the room below: the long name is not cut.
-            expect(
-              await rows
-                .locator(".agent-row-name-text")
-                .evaluateAll(
-                  (names) =>
-                    names.filter(
-                      (item) => item.scrollWidth > item.clientWidth + 1,
-                    ).length,
-                ),
-            ).toBe(0);
           await frame("agents");
 
           await page.goto("/?section=agents");

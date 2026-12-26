@@ -75,7 +75,15 @@ type Launch = NonNullable<
 const launchedAs = (launch: Launch, client = roles[0]!.client): typeof roles =>
   roles.map((role) =>
     role.control?.launch
-      ? { ...role, client, control: { ...role.control, launch } }
+      ? {
+          ...role,
+          client,
+          control: {
+            ...role.control,
+            launch,
+            started_by: { kind: "owner" as const },
+          },
+        }
       : role,
   );
 

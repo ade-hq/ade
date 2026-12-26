@@ -5,6 +5,7 @@ import { expect, test, type Page } from "@playwright/test";
 import type {
   Common_AdapterRole,
   Common_ControlRole,
+  Common_TaskDetail,
   Common_Terminal,
 } from "../src/ipc/wire.generated";
 import { ru } from "../src/i18n/ru";
@@ -18,6 +19,7 @@ import {
   terminals,
   unverified,
 } from "./support/control-core";
+import { everythingWaits, nothingWaits } from "./support/waiting-core";
 
 const words = ru.team.roster.live.branch;
 const id = (kind: number, n: number) =>
@@ -94,7 +96,13 @@ const ended = (
   agent: { ...terminal.agent!, state: "ended", state_since: ago(0) },
 });
 
-async function open(page: Page, team: Member[], height = 1400, width = 1200) {
+async function open(
+  page: Page,
+  team: Member[],
+  height = 1400,
+  width = 1200,
+  tasks: Common_TaskDetail[] = [],
+) {
   await page.setViewportSize({ width, height });
   await page.addInitScript(() =>
     localStorage.setItem("ade.ui.language.v1", "ru"),
@@ -106,6 +114,11 @@ async function open(page: Page, team: Member[], height = 1400, width = 1200) {
     consents: [],
     terminals: team.map(({ terminal }) => terminal),
     roles: team.map(({ role }) => role),
+    waiting: {
+      ...nothingWaits().waiting,
+      terminals: team.map(({ terminal }) => terminal),
+      tasks,
+    },
   });
   await page.goto(`/?project=${teamId}&tab=agents`);
   await expect(row(page, pm)).toBeVisible();
@@ -435,6 +448,116 @@ test(
     await page.setViewportSize({ width: 1440, height: 900 });
     await expect(page.locator(".roster-columns")).toBeVisible();
     await expect.poll(() => apart("left")).toBeLessThanOrEqual(1);
+  },
+);
+
+test(
+  "a nested row leaves the folder out on a phone and has it under its column in the table",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const long = "Исполнитель переноса расчёта комиссий платёжного шлюза";
+    const nested = member(3, long, "worker", byLead, "running");
+    nested.terminal.worktree_id = id(935, 1);
+    nested.terminal.cwd = "/projects/.worktrees/payments/pay-8";
+    await open(page, [pm, lead, nested], 844, 390);
+    await fold(page).click();
+    const shown = row(page, nested);
+    const place = shown.locator(".agent-row-more > .agent-row-task");
+    await expect(place).toBeHidden();
+    for (const cell of [".agent-row-model", ".agent-row-account"])
+      expect(
+        await shown
+          .locator(cell)
+          .evaluate((each) => each.scrollWidth - each.clientWidth),
+        cell,
+      ).toBeLessThanOrEqual(0);
+    const middle = (each: Element) => {
+      const { top, height } = each.getBoundingClientRect();
+      return top + height / 2;
+    };
+    const arrow = await shown.locator(".agent-row-open svg").evaluate(middle);
+    expect(Math.abs(arrow - (await shown.evaluate(middle)))).toBeLessThan(2);
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await expect(place).toHaveText("pay-8");
+    await expect(shown.locator(".agent-row-name")).toHaveAttribute(
+      "title",
+      long,
+    );
+    const left = (each: Element) => each.getBoundingClientRect().left;
+    const heading = page.locator(".roster-columns > *").getByText("Папка");
+    expect(
+      Math.abs((await place.evaluate(left)) - (await heading.evaluate(left))),
+    ).toBeLessThanOrEqual(1);
+    await shown.click();
+    await expect(page.locator(".role-tab-title")).toContainText(long);
+  },
+);
+
+test(
+  "a nested row says why its agent stopped in place of the task's title",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const over = maker(3);
+    const stopped: Member = { ...over, terminal: ended(over, "exited") };
+    const holder = { kind: "role", role_id: over.role.id } as const;
+    const task: Common_TaskDetail = {
+      ...everythingWaits().waiting.tasks[0]!,
+      step: "worker",
+      status: "waiting",
+      holder: { holder, purpose: "work", assignment_id: id(938, 1) },
+      assignments: [
+        {
+          id: id(938, 1),
+          task_id: everythingWaits().waiting.tasks[0]!.id,
+          parent_id: null,
+          holder,
+          purpose: "work",
+          attempt: 1,
+          by: byLead,
+          note: null,
+          subject: null,
+          continues: null,
+          same_maker_id: null,
+          state: "open",
+          end: null,
+          worker_ended: {
+            reason: "exited",
+            evidence: "process_exit",
+            at: ago(1),
+          },
+          generations: [],
+          started_at: ago(60),
+        },
+      ],
+    };
+    await open(page, [pm, lead, stopped], 900, 1200, [task]);
+    await expect(line(page)).toContainText(words.attention(1));
+    await fold(page).click();
+    const shown = row(page, stopped);
+    const reason = shown.locator(".roster-task-ended");
+    for (const [width, most] of [
+      [1200, 56],
+      [390, 84],
+    ] as const) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect(shown.locator(".roster-task-key")).toHaveText(task.key);
+      await expect(shown.locator(".roster-task-title")).toBeHidden();
+      await expect(reason).toBeVisible();
+      // Whole in the hint, and cut only where the row has no more room.
+      const { title, text, cut, free } = await reason.evaluate((each) => {
+        const note = each.closest(".agent-row-note")!.getBoundingClientRect();
+        return {
+          title: each.getAttribute("title"),
+          text: each.textContent,
+          cut: each.scrollWidth > each.clientWidth + 1,
+          free: note.right - each.getBoundingClientRect().right,
+        };
+      });
+      expect(title).toBe(text);
+      if (cut) expect(free).toBeLessThanOrEqual(1);
+      expect((await shown.boundingBox())!.height).toBeLessThanOrEqual(most);
+    }
   },
 );
 

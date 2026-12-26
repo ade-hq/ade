@@ -301,6 +301,7 @@ for (const language of ["ru", "en"] as const)
     }, info) => {
       await page.setViewportSize({ width, height });
       await open(page, language, theme, `/?project=${teamId}&tab=agents`);
+      await page.locator(".row-fold-toggle").click();
       const list = page.locator(".project-body .roster-table[data-live]");
       const row = (role: Common_AdapterRole) =>
         list.locator(`[data-role-key="${role.key}"]`);

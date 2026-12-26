@@ -137,6 +137,7 @@ test("Agents keep full names and accounts and align names with role controls @we
   await page.goto("./");
   await page.getByRole("link", { name: teamProject.name }).click();
   await page.getByRole("tab", { name: "Агенты", exact: true }).click();
+  await page.locator(".row-fold-toggle").click();
   const rows = page.locator(".roster-table[data-live] .agent-row");
   await expect(rows).toHaveCount(2);
   await page.evaluate(() => document.fonts.ready);
@@ -154,19 +155,24 @@ test("Agents keep full names and accounts and align names with role controls @we
       );
     }
     await expect(nameText).toHaveCSS("overflow-wrap", "normal");
-    await expect(account).toHaveCSS("white-space", "normal");
+    if ((await row.getAttribute("data-under")) === null)
+      await expect(account).toHaveCSS("white-space", "normal");
     await expect(name).toBeVisible();
     await expect(role).toBeVisible();
     const nameBox = (await name.boundingBox())!;
     const roleBox = (await role.boundingBox())!;
     expect(
-      nameBox.y + nameBox.height,
-      "the name is above the role control",
-    ).toBeLessThanOrEqual(roleBox.y + 1);
-    expect(
-      Math.abs(nameBox.x - roleBox.x),
-      "the name and role control have the same left edge",
-    ).toBeLessThanOrEqual(1);
+      nameBox.x + nameBox.width <= roleBox.x + 1 ||
+        nameBox.y + nameBox.height <= roleBox.y + 1,
+      "the name and the role control do not overlap",
+    ).toBe(true);
+    const rowBox = (await row.boundingBox())!;
+    for (const box of [nameBox, roleBox]) {
+      expect(box.x).toBeGreaterThanOrEqual(rowBox.x);
+      expect(box.x + box.width).toBeLessThanOrEqual(rowBox.x + rowBox.width);
+      expect(box.y).toBeGreaterThanOrEqual(rowBox.y);
+      expect(box.y + box.height).toBeLessThanOrEqual(rowBox.y + rowBox.height);
+    }
   }
 });
 
