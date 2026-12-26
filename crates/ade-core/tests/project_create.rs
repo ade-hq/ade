@@ -2620,3 +2620,33 @@ fn the_wizards_first_agent_starts_on_the_only_unchecked_subscription() {
         Some(account.as_str())
     );
 }
+
+/// Event: the same with a paid key as the program's default. No launch goes to the key.
+#[test]
+fn the_wizards_first_agent_never_starts_on_a_paid_default_beside_a_subscription() {
+    let Some(mut core) = Core::start() else {
+        return;
+    };
+    let account = core.account("Main");
+    let home = core.home.join("paid-home");
+    fs::create_dir_all(&home).unwrap();
+    let key = core.mutate(
+        "account.register",
+        json!({"client": "claude_code", "kind": "api_key", "path": home, "label": "Paid"}),
+    );
+    assert_eq!(key["ok"], true, "{key}");
+    let key = key["result"]["account"]["id"].as_str().unwrap().to_owned();
+    let default = core.call("account.set_default", json!({"account_id": key}));
+    assert_eq!(default["ok"], true, "{default}");
+
+    let response = core.create(&team("paid", None));
+    assert_eq!(response["ok"], true, "{response}");
+    until_launches(&mut core, 1);
+    let project = response["result"]["project"]["id"].as_str().unwrap();
+    let roles = core.roles(project);
+    let pm = roles.iter().find(|role| role["key"] == "pm").unwrap();
+    assert_eq!(
+        core.role_account(pm["id"].as_str().unwrap()).as_deref(),
+        Some(account.as_str())
+    );
+}
