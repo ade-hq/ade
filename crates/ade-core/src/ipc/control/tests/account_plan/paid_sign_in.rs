@@ -618,55 +618,116 @@ fn assert_no_numbers(response: &Value) {
     assert_eq!(reason, "vendor_limit_unknown", "{response}");
 }
 
-/// Event: the computer restarts, and nobody presses anything. The agent comes back by the plan. On
-/// the accounts of the case above the core starts nothing by itself, and asks nobody for money.
+/// What becomes of an agent that ran when the computer restarted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum After {
+    ComesBack,
+    /// The recovery ends at once, and the start is the person's.
+    Ends,
+    Waits,
+}
+
+/// Event: the computer restarts, and nobody presses anything. The core starts the agent only where
+/// the plan pays: it does not wait for numbers that a key never brings, and where nobody said who
+/// pays it asks the client first.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restart_of_the_computer_starts_nobody_where_a_key_can_pay() {
     let (by_plan, keys) = methods(AccountClient::ClaudeCode);
-    for row in [
-        ("subscription", "none", Some(by_plan)),
-        ("api_key", "none", Some(by_plan)),
-        ("subscription", "none", Some(keys[0])),
-        ("subscription", "none", None),
+    let key = keys[0];
+    let untold = ("subscription", "none", None);
+    // How the account stands, what its client answers after the restart, and what comes of it.
+    for (row, answer, after) in [
+        (
+            ("subscription", "none", Some(by_plan)),
+            Some(by_plan),
+            After::ComesBack,
+        ),
+        (("api_key", "none", Some(by_plan)), None, After::Ends),
+        (("subscription", "none", Some(key)), None, After::Ends),
+        (untold, None, After::Waits),
+        (untold, Some(by_plan), After::ComesBack),
+        (untold, Some(key), After::Ends),
     ] {
-        let mut case = Case::new(AccountClient::ClaudeCode).await;
-        let Working {
-            started,
-            launch,
-            peer,
-        } = case.working().await;
-        reboot_policy(&mut case.owner, &started).await;
-        let plan_pays = row == ("subscription", "none", Some(by_plan));
-        stands(&case.core, &case.own, row);
-        if !plan_pays {
-            forget_numbers(&case.core, &case.own);
-            *case.answer.lock().unwrap() = None;
-        }
-        drop(peer);
-        case.core.restart();
-        if plan_pays {
-            assert_eq!(case.launched().session, launch.session);
-            assert_said(&case.core, &case.own, row);
+        if row == untold
+            && after == After::ComesBack
+            && ade_platform::host_os() == ade_platform::HostOs::Windows
+        {
+            // Claude Code gives no numbers there, so the agent waits for the time.
             continue;
         }
-        let role = started["role"]["id"].as_str().unwrap();
-        let held = wait("what holds the recovery", || {
-            let row = "SELECT state, wait_reason FROM recovery_episodes
-                       WHERE role_id = ?1 AND (state = 'failed' OR wait_reason IS NOT NULL)";
-            (case.core.db())
-                .query_row(row, [role], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
-                })
-                .ok()
-        })
-        .await;
-        println!("the recovery: {held:?}");
-        assert_said(&case.core, &case.own, row);
-        let mut owner = case.core.owner().await;
-        let args = json!({"project_id": case.project});
-        let approvals = owner.req("control.approval.list", args).await;
-        assert_eq!(ok(&approvals)["approvals"], json!([]), "{approvals}");
-        case.nobody_launched();
+        for moves in [false, true] {
+            let mut case = Case::new(AccountClient::ClaudeCode).await;
+            let role = case.working().await;
+            reboot_policy(&mut case.owner, &role.started).await;
+            plan(&case.core, &case.project, &[(&case.own, None)], &[], moves);
+            stands(&case.core, &case.own, row);
+            if row != ("subscription", "none", Some(by_plan)) {
+                forget_numbers(&case.core, &case.own);
+            }
+            *case.answer.lock().unwrap() = answer;
+            let press = role.args(1, json!({"session": "resume"}));
+            let Working {
+                started,
+                launch,
+                peer,
+            } = role;
+            drop(peer);
+            case.core.restart();
+            println!("{row:?}, the client says {answer:?}, automatic moves {moves}: {after:?}");
+            let told = (row.0, row.1, row.2.or(answer));
+            if after == After::ComesBack {
+                assert_eq!(case.launched().session, launch.session);
+                assert_said(&case.core, &case.own, told);
+                case.nobody_launched();
+                continue;
+            }
+            let mut owner = case.core.owner().await;
+            if after == After::Ends {
+                let last = wait_recovery(&mut owner, &case.project, &started, "failed").await;
+                assert_eq!(last["reason"], "metered", "{last}");
+            } else {
+                waits_for_numbers(&case.core, &started).await;
+            }
+            assert_said(&case.core, &case.own, told);
+            let args = json!({"project_id": case.project});
+            let approvals = owner.req("control.approval.list", args).await;
+            assert_eq!(ok(&approvals)["approvals"], json!([]), "{approvals}");
+            case.nobody_launched();
+            if after != After::Ends || row != ("subscription", "none", Some(key)) {
+                continue;
+            }
+            // The person signs in with the plan again: the ended recovery stays ended, and the
+            // agent comes back by the person's own press.
+            let again = ("subscription", "none", Some(by_plan));
+            *case.answer.lock().unwrap() = Some(by_plan);
+            stands(&case.core, &case.own, again);
+            case.own.reading(&case.core, 20, now() + HOUR);
+            tokio::time::sleep(Duration::from_millis(2500)).await;
+            case.nobody_launched();
+            let pressed = owner
+                .mutation("agent.relaunch", press, Uuid::now_v7())
+                .await;
+            println!("a person, by the plan again: {pressed}");
+            assert_account(ok(&pressed), &case.own);
+            assert_eq!(case.launched().session, launch.session);
+            assert_said(&case.core, &case.own, again);
+        }
+    }
+}
+
+async fn waits_for_numbers(core: &Core, started: &Value) {
+    let role = started["role"]["id"].as_str().unwrap();
+    let until = Instant::now() + BOUND;
+    loop {
+        let row = "SELECT state, wait_reason FROM recovery_episodes WHERE role_id = ?1";
+        let seen: Option<(String, Option<String>)> = (core.db())
+            .query_row(row, [role], |row| Ok((row.get(0)?, row.get(1)?)))
+            .ok();
+        if seen == Some(("waiting".into(), Some("reading".into()))) {
+            return;
+        }
+        assert!(Instant::now() < until, "the recovery: {seen:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 

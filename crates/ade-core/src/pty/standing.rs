@@ -431,6 +431,19 @@ impl Manager {
             .is_some_and(|one| one.restarting)
     }
 
+    /// Asks the client of the account who pays there, where it never said so. All agents of the
+    /// account share the question (`Standings::asks_who_pays`).
+    pub(super) fn ask_who_pays(&self, service: &Service, account: &str, begins: bool) {
+        let untold = service.store_handle().is_some_and(|store| {
+            let row = store.lock().expect("store poisoned").account(account);
+            row.is_ok_and(|row| row.is_some_and(|row| row.account.payer() == Payer::Untold))
+        });
+        if untold && self.standing.asks_who_pays(account, begins, now()) {
+            service.trace("recovery.who_pays_asked");
+            service.ask_who_pays(account);
+        }
+    }
+
     /// Why the core does not restart this generation by itself: the first thing that holds. What
     /// cannot be told holds too.
     fn find_obstacle(
