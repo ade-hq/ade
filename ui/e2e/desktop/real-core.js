@@ -159,13 +159,7 @@
         const tabs = all("button", found ?? document)
           .filter(shown)
           .map(text);
-        const expected = [
-          "ПМ",
-          "Лид",
-          "Разработчик 1",
-          "Разработчик 2",
-          "Ревьюер",
-        ];
+        const expected = ["PM", "Lead", "Worker 1", "Worker 2", "Reviewer"];
         return found &&
           tabs.length === expected.length &&
           expected.every((role) => tabs.includes(`${role} · Работает`))
@@ -3593,7 +3587,7 @@
   };
   const pmRow = () =>
     all("button.agent-row", agentsPanel() ?? document).find(
-      (row) => text(row.querySelector(".agent-row-name")) === "ПМ",
+      (row) => text(row.querySelector(".agent-row-name")) === "PM",
     );
   const leadWaits = () =>
     text(
@@ -3641,7 +3635,7 @@
         const member = await until("the PM's row", () =>
           wizardBox()?.querySelector('li.wizard-member[data-agent="pm"]'),
         );
-        await press("Настроить: ПМ", member);
+        await press("Настроить: PM", member);
         const label = await until("the PM's account field", () =>
           all("label", member).find((item) => text(item) === "Аккаунт"),
         );
@@ -3692,7 +3686,7 @@
   async function cleanPlan() {
     const lines = await until("the plan's writes", () => {
       const found = planWrites();
-      return found.some((line) => line.startsWith("Запустит «ПМ»"))
+      return found.some((line) => line.startsWith("Запустит «PM»"))
         ? found
         : null;
     });
@@ -3754,7 +3748,7 @@
         role &&
         !lines.some(
           (line) =>
-            line.startsWith("Дизайн:") &&
+            line.startsWith("Design:") &&
             line.includes("постоянная: согласования с вами; с первым заданием"),
         )
       )
@@ -3882,7 +3876,7 @@
         // The reason the core gives is logged; the stand-in spec pins it.
         await log(`${round}: the failed step says «${text(failure)}»`);
         if (
-          !text(failure).includes("«ПМ» не запущен") ||
+          !text(failure).includes("«PM» не запущен") ||
           !button("Выбрать аккаунт", failure)
         )
           throw new Error(`the failure: ${text(failure)}`);
@@ -3898,7 +3892,7 @@
           await press("Выбрать аккаунт", wizardBox());
           const label = await until("the account picker", () =>
             all("label", wizardBox() ?? document).find(
-              (item) => text(item) === "Аккаунт для «ПМ»",
+              (item) => text(item) === "Аккаунт для «PM»",
             ),
           );
           chooseOption(label.parentElement, (value) => value === spare);

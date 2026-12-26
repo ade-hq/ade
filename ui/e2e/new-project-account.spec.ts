@@ -1206,7 +1206,7 @@ test(
     ).toBeVisible();
 
     const row = box.locator('[data-agent="pm"]');
-    await row.getByRole("button", { name: "Настроить: ПМ" }).click();
+    await row.getByRole("button", { name: "Настроить: PM" }).click();
     await row
       .getByRole("button", { name: "Добавить аккаунт", exact: true })
       .click();

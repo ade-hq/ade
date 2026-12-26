@@ -54,7 +54,7 @@ async function openAgent(
 
 /** The role tab's header inside the agent's region. */
 const roleHeader = (agent: Locator) =>
-  agent.getByRole("region", { name: "Агент", exact: true });
+  agent.getByRole("region", { name: "Agent", exact: true });
 
 const roleState = (agent: Locator) =>
   roleHeader(agent).locator(".role-tab-state");

@@ -29,6 +29,7 @@ import type {
 } from "../ipc/wire.generated";
 import {
   buildRemedy,
+  singleAgentMode,
   type AccountActions,
   type ControlActions,
   type ControlState,
@@ -43,7 +44,11 @@ import {
   type Worktree,
 } from "./projects-source";
 import { CoreNotReady, startReason } from "./start-reason";
-import { ownerStandingMail, ownerTerminalMail } from "../waiting/unread";
+import {
+  ownerStandingMail,
+  ownerTerminalMail,
+  usesUnreadWait,
+} from "../waiting/unread";
 
 export { CoreNotReady };
 
@@ -1045,22 +1050,42 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
   }
 
   const features = () => shown()?.welcome.features ?? [];
-  const terminalViews = createMemo(() => {
-    const offered = features();
+  const unreadSets = createMemo(() => {
     const sets = new Map(
       store.roles().map((role) => [role.id, role.control?.set]),
     );
+    const singleProjects = new Set(
+      store
+        .projects()
+        .filter((project) => singleAgentMode(project, true))
+        .map((project) => project.id),
+    );
+    // Single-agent projects can run without a role control snapshot.
+    for (const terminal of store.terminals()) {
+      const roleId = terminal.agent?.role_id;
+      if (
+        roleId &&
+        terminal.project_id &&
+        singleProjects.has(terminal.project_id) &&
+        !sets.get(roleId)
+      )
+        sets.set(roleId, "agent");
+    }
+    return sets;
+  });
+  const terminalViews = createMemo(() => {
+    const offered = features();
+    const sets = unreadSets();
     const rolesPending = offered.includes("control") && !store.rolesReady();
-    return store
-      .terminals()
-      .map((terminal) =>
-        ownerTerminalMail(
-          terminal,
-          offered,
-          sets.get(terminal.agent?.role_id ?? ""),
-          rolesPending && !!terminal.agent,
-        ),
+    return store.terminals().map((terminal) => {
+      const set = sets.get(terminal.agent?.role_id ?? "");
+      return ownerTerminalMail(
+        terminal,
+        offered,
+        set,
+        rolesPending && !!terminal.agent && set !== "agent",
       );
+    });
   });
   const liveRoles = (projectId: string) => {
     const connected = shown();
@@ -1072,6 +1097,8 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       : null;
   };
   const core: CoreActions = {
+    unreadMailUsesWait: (roleId, state) =>
+      usesUnreadWait(features(), unreadSets().get(roleId ?? ""), state),
     localModels: () => ask("local_models.get", {}),
     localModelsAction: (args) => ask("local_models.action", args),
     search: (args) => ask("search.query", args),
