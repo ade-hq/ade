@@ -71,6 +71,7 @@ for (const [language, width, stored, shown] of [
   test(`the PM has one name in every list and in its tab, ${language}-${String(width)}`, async ({
     page,
   }, info) => {
+    const hidden = stored === shown ? "ПМ" : stored;
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
     await page.addInitScript(
       (value) => localStorage.setItem("ade.ui.language.v1", value),
@@ -105,7 +106,7 @@ for (const [language, width, stored, shown] of [
         page.locator(row).locator(".agent-row-name").filter({ visible: true }),
       ).toHaveText([shown, own]);
       // The name that is stored stands nowhere beside the one that is shown.
-      await expect(page.locator(row).first()).not.toContainText(stored);
+      await expect(page.locator(row).first()).not.toContainText(hidden);
       await frame(name);
     }
 
@@ -119,9 +120,9 @@ for (const [language, width, stored, shown] of [
       const label = panel.locator(`.terminal-tab[data-terminal="${id}"]`);
       await expect(label).toContainText(name);
       if (id === workerTerminal) {
-        await expect(label).not.toContainText(stored);
+        await expect(label).not.toContainText(hidden);
         await expect(panel.locator(".role-tab-title")).not.toContainText(
-          stored,
+          hidden,
         );
         await frame("tab");
       }
