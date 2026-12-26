@@ -262,6 +262,9 @@ impl Case {
 
 const UNREAD: &str = "unread ";
 
+/// In the account's folder: this Claude was asked for its limits and gave an answer nobody can read.
+const GAVE_UNREAD: &str = "claude-gave-unread-limits";
+
 /// A Claude whose sign-in is `answer`.
 fn fake_claude(core: &mut Core, answer: Answer) {
     let (send, launches) = mpsc::channel();
@@ -295,7 +298,11 @@ fn fake_claude(core: &mut Core, answer: Answer) {
                             seven_day: None,
                         },
                     ),
-                    _ => ctx.write_out(b"unreadable\n").unwrap(),
+                    _ => {
+                        let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+                        fs::write(Path::new(home.unwrap()).join(GAVE_UNREAD), "").unwrap();
+                        ctx.write_out(b"unreadable\n").unwrap();
+                    }
                 },
                 _ => {
                     let session = args

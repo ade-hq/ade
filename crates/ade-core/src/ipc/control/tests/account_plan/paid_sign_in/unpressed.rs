@@ -252,30 +252,46 @@ async fn a_key_that_the_client_named_on_one_road_starts_nobody_on_the_others() {
 }
 
 /// Event: the client ends the question about the limits without a word that adehq knows. It has run
-/// in the folder then, so it is asked who is signed in, and only without that the stored word counts.
+/// in the folder then, so it is asked who is signed in. A client that does not say it starts nobody:
+/// the stored word does not speak for it, and the start can be tried again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unreadable_limits_leave_the_word_to_the_question_who_is_signed_in() {
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
         // No question about the limits is put there.
         return;
     }
-    for (told, starts) in [
-        (Some("unread api_key"), false),
-        (Some("unread claude.ai"), true),
-        (None, true),
-    ] {
-        let (case, mut lead, role) = Case::asks(AccountClient::ClaudeCode).await;
-        case.since_the_reading(&case.own, Now::Plan);
-        *case.answer.lock().unwrap() = told;
-        let answer = role
-            .relaunch(&mut lead, 1, json!({"session": "resume"}))
-            .await;
-        println!("{told:?}: {answer}");
-        if starts {
+    // A version whose answer stopped the question once is not asked for the limits again.
+    for blocked in [false, true] {
+        for (told, now_stands) in [
+            ("unread api_key", Now::Key),
+            ("unread silent", Now::Silent),
+            ("unread claude.ai", Now::Plan),
+        ] {
+            let (case, mut lead, role) = Case::asks(AccountClient::ClaudeCode).await;
+            if blocked {
+                let handle = store(&case.core);
+                let mut store = handle.lock().unwrap();
+                (store.block_claude_usage_probe(&case.own.id, "2.1.341")).unwrap();
+            }
+            // Numbers of a minute ago would prove the sign-in, and nobody would ask for new ones.
+            case.core.service().accounts.proofs.age(2 * MINUTE);
+            let ago = now() - 2 * MINUTE;
+            case.own.reading_at(&case.core, 20, now() + HOUR, ago);
+            let press = || json!({"session": "resume"});
+            if now_stands != Now::Plan {
+                *case.answer.lock().unwrap() = Some(told);
+                let answer = role.relaunch(&mut lead, 1, press()).await;
+                println!("blocked {blocked}, {told}: {answer}");
+                case.refused(&answer, now_stands);
+                assert!(terminal_generation(&case.core, role.terminal(), 1).is_some());
+            }
+            // The same press goes on as soon as the client names the plan.
+            *case.answer.lock().unwrap() = Some("unread claude.ai");
+            let answer = role.relaunch(&mut lead, 1, press()).await;
+            println!("blocked {blocked}, the plan after {told}: {answer}");
             assert_account(ok(&answer), &case.own);
             assert_eq!(case.launched().session, role.launch.session);
-        } else {
-            case.refused(&answer, Now::Key);
+            assert_eq!(case.own.home.join(GAVE_UNREAD).exists(), !blocked);
         }
     }
 }
