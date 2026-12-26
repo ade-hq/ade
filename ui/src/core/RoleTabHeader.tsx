@@ -1049,6 +1049,27 @@ export function RoleTabHeader(props: {
         limit: false,
         describes: false,
       };
+    // An announced time that no reading can prove: the line says that adehq tries only while it
+    // does, and otherwise that the agent did not go on, with what keeps the try back.
+    if (props.terminal.limit_try)
+      return {
+        line: text.limitTry,
+        restore: false,
+        limit: false,
+        describes: false,
+      };
+    const held = heldTry();
+    if (held) {
+      const due = strings.team.stop.limitDue(strings.team.at(held.at));
+      const why = restartObstacle(held.waits, agent().client);
+      const line = `${due.charAt(0).toLocaleUpperCase()}${due.slice(1)}.`;
+      return {
+        line: why ? `${line} ${text.notRestarted(why)}` : line,
+        restore: false,
+        limit: false,
+        describes: false,
+      };
+    }
     const reset = resetWait();
     if (reset) {
       const line = text.limitReset(currentAccountLabel(), canGoOn());
@@ -1195,6 +1216,14 @@ export function RoleTabHeader(props: {
         ),
       );
     };
+  /** Its announced time has passed, and something keeps the one try back (ADE-858). */
+  const heldTry = () => {
+    const { waits } = props.terminal;
+    const at = agent().limit?.resets_at;
+    return waits?.reason === "limit" && waits.obstacle && at
+      ? { waits, at }
+      : undefined;
+  };
   /** The limit has reset and the agent stands (recovery.md, ADE-484). */
   const resetWait = () => {
     const { waits } = props.terminal;
@@ -1702,6 +1731,15 @@ export function RoleTabHeader(props: {
     holderMark(ownTask()?.ended, ownTask()?.warning, stopClock());
   const deafAdvice = () =>
     deaf() && agent().state !== "at_limit" ? text.deafAdvice : undefined;
+  /** Why the agent is down, unless the task's line says the same: the three tries failed. */
+  const downNote = () => {
+    const current = back();
+    const said =
+      current?.kind === "failed" &&
+      current.reason === "attempts" &&
+      ownTask()?.ended?.why?.gave_up;
+    return said ? undefined : backNote();
+  };
   // Follow roleNotes order within a tone. The launch already has its own chip.
   const warnings = createMemo(() => {
     const lines: { words: string; tone: "danger" | "warn" | "notice" }[] = [];
@@ -1717,9 +1755,13 @@ export function RoleTabHeader(props: {
         tone: "warn",
       });
     const mark = taskMark();
-    if (mark)
-      lines.push({ ...mark, words: `${props.task?.key} ${mark.words}` });
-    const recovery = backNote();
+    if (mark) {
+      // A limit said after the stop is a line of its own here, so the arrow counts it.
+      const [stop, ...more] = mark.words.split("\n");
+      lines.push({ ...mark, words: `${props.task?.key} ${stop}` });
+      lines.push(...more.map((words) => ({ ...mark, words })));
+    }
+    const recovery = downNote();
     if (recovery)
       lines.push({
         words: recovery,
@@ -1769,7 +1811,7 @@ export function RoleTabHeader(props: {
           </p>
         )}
       </Show>
-      <Show when={backNote()}>
+      <Show when={downNote()}>
         {(note) => (
           <p class="role-tab-notice" data-comes-back-note role="status">
             {note()}
