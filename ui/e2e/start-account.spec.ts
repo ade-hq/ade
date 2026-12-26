@@ -35,7 +35,10 @@ import {
   holdAnswers,
   pressThroughAnswer,
   publishEvent,
+  refuseFromLoad,
+  refuseNoMore,
   releaseAnswers,
+  sentTimes,
 } from "./support/late-answer";
 import { overMidnight, today } from "./support/next-try";
 
@@ -6425,5 +6428,468 @@ test(
     const sent = (await view.relaunches())[0]!;
     expect(sent.session).toBe("resume");
     expect(sent).not.toHaveProperty("expect_account_id");
+  },
+);
+
+test(
+  "ADE-913 a held account refresh explains the refusal and keeps the shown account on retry",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await addLateAnswers(page, "account.resolve");
+    const terminal = legacyStopped(false);
+    const view = await open(
+      page,
+      "en",
+      800,
+      {
+        previews: byPlan,
+        unplanned: true,
+        terminal,
+        accounts: [legacyIncluded, legacyKey],
+        roles: [savedLegacyRole(terminal)],
+        refusals: [
+          accountChanged(legacyIncluded, legacyKey),
+          accountChanged(legacyIncluded, legacyKey),
+        ],
+      },
+      "terminals",
+      false,
+    );
+    await answerIsLate(page);
+    await answerWith(
+      page,
+      "account.resolve",
+      resolvedLaunch(legacyIncluded, "client_default"),
+    );
+    await releaseAnswers(page);
+    const start = page.getByRole("button", {
+      name: view.role.start,
+      exact: true,
+    });
+    await expect(start).toHaveAccessibleDescription(/the default account/);
+    await holdAnswers(page, "account.resolve");
+    await start.click();
+    await answerIsLate(page);
+    await expect(page.locator(".launch-refusal")).toContainText(
+      view.words.changed(legacyIncluded.label, legacyKey.label),
+    );
+    await expect(start).toBeEnabled();
+    await expect(start).toHaveAccessibleDescription(/the default account/);
+    await expect(start).not.toHaveAccessibleDescription(/This account is paid/);
+    await answerIsLate(page);
+    await start.click();
+    await expect
+      .poll(view.relaunches)
+      .toMatchObject([
+        { expect_account_id: legacyIncluded.id },
+        { expect_account_id: legacyIncluded.id },
+      ]);
+  },
+);
+
+test(
+  "ADE-913 the waiting row keeps its account line and button position during refresh",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    await addLateAnswers(page, "account.resolve");
+    const terminal = legacyStopped(false);
+    const role = {
+      ...savedLegacyRole(terminal),
+      id: "01a254bc-f780-7913-8913-000000000002",
+      key: "saved-during-refresh",
+      terminal_id: null,
+      session: null,
+      state: "never_started",
+    } satisfies Common_AdapterRole;
+    const view = await open(
+      page,
+      "en",
+      800,
+      {
+        previews: byPlan,
+        unplanned: true,
+        accounts: [legacyIncluded, legacyKey],
+        roles: [role],
+      },
+      "agents",
+      false,
+    );
+    await answerIsLate(page);
+    await answerWith(
+      page,
+      "account.resolve",
+      resolvedLaunch(legacyKey, "project"),
+    );
+    await releaseAnswers(page);
+    const row = page
+      .locator(".agent-row-waiting")
+      .filter({ hasText: role.title });
+    const start = row.getByRole("button", {
+      name: en.team.roster.live.start(role.title),
+    });
+    const line = row.locator("[data-launch-account]");
+    await expect(line).toContainText(
+      view.words.startsOn(legacyKey.label, view.words.projectAccount),
+    );
+    const measure = () =>
+      start.evaluate((button) => {
+        // The waiting row wraps the text and uses its own actions area at this width.
+        const row = button.closest(".agent-row-waiting")!;
+        const account = row.querySelector("[data-launch-account]")!;
+        const style = getComputedStyle(row);
+        const words = getComputedStyle(account);
+        const action = getComputedStyle(button);
+        const accountBox = account.getBoundingClientRect();
+        const { top, left, width, height } = button.getBoundingClientRect();
+        return {
+          columns: style.gridTemplateColumns,
+          whiteSpace: words.whiteSpace,
+          button: action.display,
+          accountTop: accountBox.top,
+          accountHeight: accountBox.height,
+          top,
+          left,
+          width,
+          height,
+        };
+      });
+    const before = await measure();
+    await holdAnswers(page, "account.resolve");
+    await publishEvent(page, "account.project.updated", 800, {
+      settings: { project_id: teamProject.id, auto_move: false, allowed: [] },
+    });
+    await answerIsLate(page);
+    await expect(line).toContainText(
+      view.words.startsOn(legacyKey.label, view.words.projectAccount),
+    );
+    expect(await measure()).toEqual(before);
+    await answerWith(
+      page,
+      "account.resolve",
+      resolvedLaunch(legacyIncluded, "client_default"),
+    );
+    await releaseAnswers(page);
+    await expect(line).toContainText(
+      view.words.startsOn(legacyIncluded.label, view.words.defaultAccount),
+    );
+  },
+);
+
+const legacySavedPm = {
+  ...upperRole,
+  client: "codex",
+  key: "pm",
+  model: "gpt-5.6",
+  title: "Saved lead",
+  state: "never_started",
+  terminal_id: null,
+  session: null,
+} satisfies Common_AdapterRole;
+const legacySavedWithoutModel = {
+  ...lowerRole,
+  client: "open_code2",
+  model: null,
+  title: "Saved OpenCode role",
+  state: "never_started",
+  terminal_id: null,
+  session: null,
+} satisfies Common_AdapterRole;
+const legacyOpenCode = {
+  ...legacyIncluded,
+  id: "01a254bc-f780-7913-8913-000000000003",
+  client: "open_code2",
+} satisfies Common_Account;
+
+const legacySavedCard = (page: Page, title: string) =>
+  page
+    .getByRole("group", { name: title, exact: true })
+    .locator(".saved-role-start");
+
+test(
+  "ADE-913 a saved card with or without a model can retry an unanswered account check",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await addLateAnswers(page, "account.resolve");
+    await open(
+      page,
+      "en",
+      800,
+      {
+        previews: byPlan,
+        unplanned: true,
+        accounts: [legacyIncluded, legacyOpenCode],
+        roles: [legacySavedPm, legacySavedWithoutModel],
+      },
+      "agents",
+      false,
+    );
+    for (const role of [legacySavedPm, legacySavedWithoutModel]) {
+      const card = legacySavedCard(page, role.title);
+      await expect(card.getByRole("status")).toHaveText(
+        en.accounts.plan.checking,
+      );
+      await expect(
+        card.getByRole("button", {
+          name: en.team.roster.live.start(role.title),
+        }),
+      ).toHaveCount(0);
+      const retry = card.getByRole("button", {
+        name: en.wizard.agents.retry,
+        exact: true,
+      });
+      const before = await sentTimes(page, "account.resolve");
+      await retry.click();
+      await expect
+        .poll(() => sentTimes(page, "account.resolve"))
+        .toBeGreaterThan(before);
+      await expect(retry).toBeEnabled();
+    }
+  },
+);
+
+test(
+  "ADE-913 a failed account check offers Retry with or without a saved model",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await addLateAnswers(page);
+    await refuseFromLoad(page, ["account.resolve"]);
+    await open(
+      page,
+      "en",
+      800,
+      {
+        previews: byPlan,
+        unplanned: true,
+        accounts: [legacyIncluded, legacyOpenCode],
+        roles: [legacySavedPm, legacySavedWithoutModel],
+        resolves: true,
+      },
+      "agents",
+      false,
+    );
+    for (const role of [legacySavedPm, legacySavedWithoutModel]) {
+      const card = legacySavedCard(page, role.title);
+      const retry = card.getByRole("button", {
+        name: en.wizard.agents.retry,
+        exact: true,
+      });
+      await expect(card.getByRole("alert")).toBeVisible();
+      await expect(
+        card.getByRole("button", {
+          name: en.team.roster.live.start(role.title),
+        }),
+      ).toHaveCount(0);
+      const before = await sentTimes(page, "account.resolve");
+      await retry.click();
+      await expect
+        .poll(() => sentTimes(page, "account.resolve"))
+        .toBeGreaterThan(before);
+      await expect(card.getByRole("alert")).toBeVisible();
+    }
+    await refuseNoMore(page, "account.resolve");
+    const pm = legacySavedCard(page, legacySavedPm.title);
+    await pm
+      .getByRole("button", { name: en.wizard.agents.retry, exact: true })
+      .click();
+    await expect(
+      pm.getByRole("button", {
+        name: en.team.roster.live.start(legacySavedPm.title),
+      }),
+    ).toBeEnabled();
+  },
+);
+
+test(
+  "ADE-913 a saved card carries the shown account while a new paid default is being read",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await addLateAnswers(page, "account.resolve");
+    const free = { ...legacyIncluded, is_default: true };
+    const paid = { ...legacyKey, is_default: false };
+    const view = await open(
+      page,
+      "en",
+      800,
+      {
+        previews: byPlan,
+        unplanned: true,
+        accounts: [free, paid],
+        roles: [legacySavedPm],
+        refusals: [accountChanged(free, paid)],
+      },
+      "agents",
+      false,
+    );
+    await answerIsLate(page);
+    await answerWith(
+      page,
+      "account.resolve",
+      resolvedLaunch(free, "client_default"),
+    );
+    await releaseAnswers(page);
+    const start = legacySavedCard(page, legacySavedPm.title).getByRole(
+      "button",
+      {
+        name: en.team.roster.live.start(legacySavedPm.title),
+      },
+    );
+    const expected = view.words.startsOn(free.label, view.words.defaultAccount);
+    await expect(start).toHaveAccessibleDescription(expected);
+    await holdAnswers(page, "account.resolve");
+    await answerWith(
+      page,
+      "account.resolve",
+      resolvedLaunch(paid, "client_default"),
+    );
+    await publishEvent(page, "account.updated", 800, {
+      account: { ...free, is_default: false },
+    });
+    await publishEvent(page, "account.updated", 801, {
+      account: { ...paid, is_default: true },
+    });
+    await answerIsLate(page);
+    await expect(start).toHaveAccessibleDescription(expected);
+    await start.click();
+    await expect
+      .poll(view.changes)
+      .toMatchObject([
+        { op: "agent.start", args: { expect_account_id: free.id } },
+      ]);
+  },
+);
+
+test(
+  "ADE-913 a live account update refreshes the shown name and cost for the same ID",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await addLateAnswers(page, "account.resolve");
+    const terminal = legacyStopped(false);
+    const view = await open(
+      page,
+      "en",
+      800,
+      {
+        previews: byPlan,
+        unplanned: true,
+        terminal,
+        accounts: [legacyIncluded],
+        roles: [savedLegacyRole(terminal)],
+      },
+      "terminals",
+      false,
+    );
+    await answerIsLate(page);
+    await answerWith(
+      page,
+      "account.resolve",
+      resolvedLaunch(legacyIncluded, "client_default"),
+    );
+    await releaseAnswers(page);
+    const start = page.getByRole("button", {
+      name: view.role.start,
+      exact: true,
+    });
+    await expect(start).toHaveAccessibleDescription(
+      view.words.startsOn(legacyIncluded.label, view.words.defaultAccount),
+    );
+    const renamed = {
+      ...legacyIncluded,
+      label: "Updated Codex subscription",
+      overage: "possible",
+    } satisfies Common_Account;
+    await publishEvent(page, "account.updated", 800, { account: renamed });
+    await expect(start).toHaveAccessibleDescription(
+      `${view.words.startsOn(renamed.label, view.words.defaultAccount)} ${view.words.overageStart}`,
+    );
+    await start.click();
+    await expect
+      .poll(view.relaunches)
+      .toMatchObject([{ expect_account_id: renamed.id }]);
+  },
+);
+
+test(
+  "ADE-913 starting through the palette carries the account shown on the stopped tab",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await addLateAnswers(page, "account.resolve");
+    const terminal = legacyStopped(false);
+    const view = await open(
+      page,
+      "en",
+      1024,
+      {
+        previews: byPlan,
+        unplanned: true,
+        terminal,
+        accounts: [legacyIncluded],
+        roles: [savedLegacyRole(terminal)],
+      },
+      "terminals",
+      false,
+    );
+    await answerIsLate(page);
+    await answerWith(
+      page,
+      "account.resolve",
+      resolvedLaunch(legacyIncluded, "client_default"),
+    );
+    await releaseAnswers(page);
+    await expect(
+      page.getByRole("button", { name: view.role.start, exact: true }),
+    ).toHaveAccessibleDescription(/the default account/);
+    await page.keyboard.press("Control+K");
+    const palette = page.getByRole("dialog", { name: en.shell.palette.title });
+    const label = en.actions.labels.roleStart;
+    await palette.getByRole("combobox").fill(label);
+    const choice = palette.getByRole("option", { name: label, exact: true });
+    await choice.click();
+    await choice.filter({ hasText: terminal.title }).click();
+    await expect
+      .poll(view.relaunches)
+      .toMatchObject([{ expect_account_id: legacyIncluded.id }]);
+  },
+);
+
+test(
+  "ADE-913 Resume names and carries the account recorded on the session",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await addLateAnswers(page, "account.resolve");
+    const terminal = legacyStopped(true);
+    const view = await open(
+      page,
+      "en",
+      800,
+      {
+        previews: byPlan,
+        unplanned: true,
+        terminal,
+        accounts: [legacyIncluded],
+        roles: [savedLegacyRole(terminal)],
+      },
+      "terminals",
+      false,
+    );
+    await answerIsLate(page);
+    await answerWith(
+      page,
+      "account.resolve",
+      resolvedLaunch(legacyIncluded, "client_default"),
+    );
+    await releaseAnswers(page);
+    const start = page.getByRole("button", {
+      name: view.role.start,
+      exact: true,
+    });
+    await expect(start).toHaveAccessibleDescription(
+      view.words.continuesOn(legacyIncluded.label, view.words.defaultAccount),
+    );
+    await start.click();
+    await expect
+      .poll(view.relaunches)
+      .toMatchObject([
+        { session: "resume", expect_account_id: legacyIncluded.id },
+      ]);
   },
 );

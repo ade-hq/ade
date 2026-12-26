@@ -272,10 +272,8 @@ export function StartError(props: {
     const launch = attempted();
     return launch?.op === "agent.relaunch" && launch.replaces === true;
   };
-  const resolutionRetry = () => {
-    const retry = props.controls.launchResolutionRetry();
-    return retry?.error === props.error ? retry : undefined;
-  };
+  const resolutionRetry = () =>
+    props.controls.launchResolutionRetry(props.error);
   const line = () => {
     const retry = resolutionRetry();
     if (retry?.next)
@@ -330,7 +328,7 @@ export function StartError(props: {
         launch.replaces,
       );
   };
-  const answer = () => (
+  return (
     <Show
       when={line()}
       fallback={
@@ -362,5 +360,4 @@ export function StartError(props: {
       )}
     </Show>
   );
-  return <Show when={!resolutionRetry()?.pending}>{answer()}</Show>;
 }

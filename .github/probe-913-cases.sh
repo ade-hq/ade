@@ -2,8 +2,9 @@
 set -euo pipefail
 
 report=artifacts/review
-candidate=accbe082c4a34b2817253697c509040f1ba92000
+candidate=7a0bbe1dd6a8540865597cb635993d1d801ec077
 case_file=ui/e2e/start-account.spec.ts
+unit_file=ui/src/core/legacy-launch.test.ts
 mkdir -p "$report/frames"
 git diff --quiet "$candidate" HEAD -- ui/src ui/e2e crates docs/contracts
 git rev-parse "$candidate" | tee "$report/candidate.txt"
@@ -11,17 +12,20 @@ node scripts/check-browser-cases.mjs 9ac19758f42000a42abf783b59ed8a2f7930ab1b HE
   tee "$report/browser-cases.md"
 
 browser() {
-  local engine=$1 selection=$2
-  bun run e2e:browser --project="$engine" --workers=1 --retries=0     --reporter=list --grep "$selection" "$case_file"
+  local engine=$1 selection=$2 file=${3:-$case_file}
+  bun run e2e:browser --project="$engine" --workers=1 --retries=0 \
+    --reporter=list --grep "$selection" "$file"
 }
 
 bun run build
-browser chromium ADE-913 2>&1 | tee "$report/chromium.log"
-grep -Eq '^[[:space:]]+[1-9][0-9]* passed' "$report/chromium.log"
-browser webkit 'position during refresh' 2>&1 | tee "$report/webkit-refresh.log"
-grep -Eq '^[[:space:]]+1 passed' "$report/webkit-refresh.log"
+checks=0
+bun run test:ui "$unit_file" 2>&1 | tee "$report/unit.log" || checks=1
+browser chromium ADE-913 2>&1 | tee "$report/chromium.log" || checks=1
+browser chromium 'ADE-913 a saved role offers one action' ui/e2e/new-project.spec.ts \
+  2>&1 | tee "$report/sign-in.log" || checks=1
+browser webkit 'position during refresh' 2>&1 | tee "$report/webkit-refresh.log" || checks=1
 
-trap 'git restore --source=HEAD -- "$case_file"' EXIT
+trap 'git restore --source=HEAD -- ui/src "$case_file"' EXIT
 cat .github/probe-913-frames.ts >> "$case_file"
 status=0
 browser webkit 'Legacy account frames' 2>&1 | tee "$report/webkit.log" || status=$?
@@ -29,8 +33,20 @@ if [[ -d artifacts/browser ]]; then
   find artifacts/browser -type f -name 'ade-913-ru-*.png' -exec cp {} "$report/frames/" \;
   if (( status != 0 )); then cp -a artifacts/browser "$report/webkit-failure"; fi
 fi
-if (( status != 0 )); then exit "$status"; fi
-grep -Eq '^[[:space:]]+9 passed' "$report/webkit.log"
-for frame in 390-waiting 800-waiting 1440-waiting 390-tab 1440-tab 800-menu 1440-menu 390-replace 800-replace 390-refusal; do
-  test -s "$report/frames/ade-913-ru-$frame.png"
+if (( status != 0 )); then checks=1; fi
+grep -Eq '^[[:space:]]+10 passed' "$report/webkit.log" || checks=1
+for frame in 390-waiting 800-waiting 1440-waiting 390-checking 1440-tab 800-menu 1440-menu 390-replace 800-replace 390-refusal; do
+  test -s "$report/frames/ade-913-ru-$frame.png" || checks=1
 done
+
+cp "$unit_file" "$RUNNER_TEMP/ade-913-legacy-launch.test.ts"
+git restore --source=HEAD -- "$case_file"
+git restore --source=accbe082c4a34b2817253697c509040f1ba92000 -- ui/src
+cp "$RUNNER_TEMP/ade-913-legacy-launch.test.ts" "$unit_file"
+bun run build
+if bun run test:ui "$unit_file" -t 'refreshing a second role' 2>&1 | tee "$report/red-unit.log"; then checks=1; fi
+grep -F 'refreshing a second role keeps the first role' "$report/red-unit.log" >/dev/null || checks=1
+red_cases='account refresh explains|new paid default is being read|with or without a model can retry|failed account check offers Retry|live account update refreshes|through the palette carries'
+if browser chromium "$red_cases" 2>&1 | tee "$report/red-chromium.log"; then checks=1; fi
+grep -Eq '^[[:space:]]+6 failed' "$report/red-chromium.log" || checks=1
+exit "$checks"

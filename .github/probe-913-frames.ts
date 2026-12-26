@@ -92,12 +92,10 @@ for (const frame of frameCases) {
           : surface === "menu"
             ? view.menu.getByRole("button", { name: view.role.newSession })
             : surface === "replace"
-              ? page
-                  .locator(".handover-panel")
-                  .getByRole("button", {
-                    name: view.handover.submit,
-                    exact: true,
-                  })
+              ? page.locator(".handover-panel").getByRole("button", {
+                  name: view.handover.submit,
+                  exact: true,
+                })
               : page.getByRole("button", {
                   name: view.role.start,
                   exact: true,
@@ -116,9 +114,10 @@ for (const frame of frameCases) {
           /Аккаунт платный|Сверх подписки|Аккаунт может/,
         );
       await action.scrollIntoViewIfNeeded();
-      await shot(page, {
-        path: info.outputPath(`ade-913-ru-${width}-${surface}.png`),
-      });
+      if (!refuses)
+        await shot(page, {
+          path: info.outputPath(`ade-913-ru-${width}-${surface}.png`),
+        });
 
       if (refuses) {
         await holdAnswers(page, "account.resolve");
@@ -145,3 +144,40 @@ for (const frame of frameCases) {
     },
   );
 }
+
+test(
+  "Legacy account frames: saved card checking at 390",
+  { tag: "@webkit" },
+  async ({ page }, info) => {
+    await addLateAnswers(page, "account.resolve");
+    const role = {
+      ...legacySavedPm,
+      title: "Руководитель международных переводов",
+    };
+    await open(
+      page,
+      "ru",
+      390,
+      {
+        previews: byPlan,
+        unplanned: true,
+        accounts: [legacyIncluded],
+        roles: [role],
+      },
+      "agents",
+      false,
+    );
+    await answerIsLate(page);
+    const card = legacySavedCard(page, role.title);
+    await expect(card.getByRole("status")).toHaveText(
+      ru.accounts.plan.checking,
+    );
+    const retry = card.getByRole("button", {
+      name: ru.wizard.agents.retry,
+      exact: true,
+    });
+    await expect(retry).toBeEnabled();
+    await retry.scrollIntoViewIfNeeded();
+    await shot(page, { path: info.outputPath("ade-913-ru-390-checking.png") });
+  },
+);

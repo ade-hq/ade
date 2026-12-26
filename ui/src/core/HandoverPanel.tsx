@@ -1337,7 +1337,7 @@ export function HandoverPanel(props: {
           disabled={Boolean(submitWhy())}
           aria-describedby={
             [
-              legacyWords() ? accountHintId : undefined,
+              !submitWhy() && legacyWords() ? accountHintId : undefined,
               submitLine() ? ids.submitWhy : undefined,
             ]
               .filter(Boolean)

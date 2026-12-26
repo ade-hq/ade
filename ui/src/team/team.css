@@ -2880,5 +2880,6 @@ textarea.role-input {
 .roster-table[data-live]
   .agent-row-waiting
   .agent-row-account[data-launch-account] {
+  overflow-wrap: break-word;
   white-space: normal;
 }

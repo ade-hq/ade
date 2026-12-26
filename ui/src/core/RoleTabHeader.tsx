@@ -107,6 +107,7 @@ import {
 } from "./handover";
 import {
   accountName,
+  changedAccount,
   createLaunchPreview,
   launchCostHint,
   launchLine,
@@ -1048,7 +1049,9 @@ export function RoleTabHeader(props: {
   /** «Запустить» resumes the session when it can, else starts a new one. */
   const startsResume = () =>
     Boolean(restoreLimit()) || (!props.sandbox && !resumeReason());
-  const startSession = (): LaunchSession => (startsResume() ? "resume" : "new");
+  const startSession = press.hold((): LaunchSession =>
+    startsResume() ? "resume" : "new",
+  );
   /**
    * ADE-620: the client that the person chose, while the plan of the project would choose one. It
    * holds on a core without role control too, so it is read of the role itself.
@@ -1192,9 +1195,16 @@ export function RoleTabHeader(props: {
       version: () =>
         props.controls.accounts()?.projectRevision(props.controls.projectId()),
     });
+  const heldResolutionOf = (session: LaunchSession) => {
+    const resolution = resolutionOf(session);
+    return {
+      shown: press.hold(resolution.shown),
+      retrying: press.hold(resolution.retrying),
+    };
+  };
   const resolutions = {
-    new: resolutionOf("new"),
-    resume: resolutionOf("resume"),
+    new: heldResolutionOf("new"),
+    resume: heldResolutionOf("resume"),
   };
   const legacyAccount = (session: LaunchSession) =>
     describeResolution(
@@ -1473,8 +1483,30 @@ export function RoleTabHeader(props: {
   };
   const pressedForm = () =>
     replacing() && props.controls.pressedForm() === agent().role_id;
+  const [pressedPack, setPressedPack] = createSignal<{ previous?: string }>();
   createEffect(replacing, (open) =>
-    open ? () => props.controls.setPressedForm(undefined) : undefined,
+    open
+      ? () => {
+          setPressedPack(undefined);
+          props.controls.setPressedForm(undefined);
+        }
+      : undefined,
+  );
+  createEffect(
+    () => ({
+      pack: pressedPack(),
+      current: roleHandover()?.id,
+      error: props.controls.handoverError(agent().role_id),
+    }),
+    ({ pack, current, error }) => {
+      if (!pack || !replacing()) return;
+      // The handover can be admitted minutes before the request finishes.
+      if (current && current !== pack.previous) closeOptions();
+      else if (error) {
+        setPressedPack(undefined);
+        if (!changedAccount(error)) closeOptions();
+      }
+    },
   );
   const replace = (request: HandoverSubmit) => {
     const sandbox = replacementSandbox();
@@ -1495,20 +1527,24 @@ export function RoleTabHeader(props: {
     const send = (at: RoleTarget) => {
       if (request.pack) {
         setReplaced(at.expect_generation);
-        const close = () => {
-          if (replacing()) closeOptions();
-        };
-        if (request.resolution) props.controls.setPressedForm(agent().role_id);
+        const pack = request.resolution
+          ? { previous: roleHandover()?.id }
+          : undefined;
         props.controls.runHandover(
           agent().role_id,
           "agent.relaunch",
           { ...request.args, ...at },
           {
             resolution: request.resolution,
-            onDone: request.resolution ? close : undefined,
+            onDone: () => {
+              if (pack && pressedPack() === pack && replacing()) closeOptions();
+            },
           },
         );
-        if (!request.resolution) close();
+        if (pack) {
+          props.controls.setPressedForm(agent().role_id);
+          setPressedPack(pack);
+        } else if (replacing()) closeOptions();
         return;
       }
       goOnInForm({ ...request.args, ...at }, request.resolution);
@@ -1781,6 +1817,7 @@ export function RoleTabHeader(props: {
               .join(" ") || undefined
       }
       showReason={props.startOnly}
+      onPointerDown={press.begin}
       run={closeThen(() => {
         const fallback = managedFallback();
         if (fallback) {
@@ -2192,10 +2229,12 @@ export function RoleTabHeader(props: {
             fallback();
             return false;
           }
-          const session = startsResume() ? "resume" : "new";
+          const session = startSession();
           relaunches(
             session === "resume" ? text.resume : text.newSession,
             session,
+            undefined,
+            () => Boolean(startHint()),
           )();
           return asks;
         }
@@ -3272,6 +3311,7 @@ export function RoleAction(props: {
   danger?: boolean;
   buttonRef?: (element: HTMLButtonElement) => void;
   run?: (event: MouseEvent & { currentTarget: HTMLButtonElement }) => void;
+  onPointerDown?: (event: PointerEvent) => void;
   primary?: boolean;
   expanded?: boolean;
   /** Shown as a button: the reason is its tooltip, read as its description. */
@@ -3346,6 +3386,7 @@ export function RoleAction(props: {
               ? "true"
               : "false"
         }
+        onPointerDown={props.onPointerDown}
         onClick={(event) => {
           if (!disabled()) props.run?.(event);
         }}

@@ -1,7 +1,13 @@
 import { describe, expect, test } from "vitest";
+import { CoreError } from "../ipc/client";
 import type { Common_Account } from "../ipc/wire.generated";
 import { strings } from "../strings";
-import { describeResolution, type AccountResolution } from "./legacy-launch";
+import {
+  createResolutionRetry,
+  describeResolution,
+  type AccountResolution,
+  type ShownResolution,
+} from "./legacy-launch";
 
 const words = strings.core.launchAccount;
 const account: Common_Account = {
@@ -38,6 +44,39 @@ const resolution = (
 ): AccountResolution => ({
   account: { ...account, ...fields },
   binding: { client: account.client, account_id: account.id, resolved_by },
+});
+
+test("ADE-913 refreshing a second role keeps the first role's refusal and account", async () => {
+  const first = resolution("client_default", { label: "First account" });
+  const newAccount = resolution("client_default", {
+    id: "new-account",
+    label: "New account",
+  });
+  newAccount.binding.account_id = newAccount.account.id;
+  const conflict = () =>
+    new CoreError({
+      code: "conflict",
+      message: "account changed",
+      retryable: false,
+      admitted: false,
+      details: { reason: "account_changed", account_id: newAccount.account.id },
+    });
+  const previous = (role_id: string): ShownResolution => ({
+    request: { role_id, client: first.account.client },
+    session: "new",
+    resolution: first,
+  });
+  const accounts = { resolve: async () => newAccount };
+  const { refresh, retry } = createResolutionRetry(() => accounts);
+  const firstError = conflict();
+  const secondError = conflict();
+  refresh(firstError, previous("first-role"));
+  refresh(secondError, previous("second-role"));
+  expect(retry(firstError)?.previous.request.role_id).toBe("first-role");
+  expect(retry(secondError)?.previous.request.role_id).toBe("second-role");
+  await Promise.resolve();
+  expect(retry(firstError)?.next).toEqual(newAccount);
+  expect(retry(secondError)?.next).toEqual(newAccount);
 });
 
 describe("ADE-913 a launch outside the plan describes the resolved binding", () => {
