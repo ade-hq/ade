@@ -623,6 +623,12 @@ type ProjectProbe = (project: Common_Project) => void;
 type ClientsProbe = (clients: Common_AccountClientInfo[]) => void;
 type AccountProbe = (account: Common_Account) => void;
 
+/**
+ * What the core does with a held `role.set_profile`: it saves, or refuses it because another program
+ * holds its store, or tells the page of the role as it is and goes on holding.
+ */
+type HeldEnd = "save" | "locked" | "read";
+
 export type ControlSetup = {
   branchPicker?: {
     offered?: boolean;
@@ -955,6 +961,7 @@ function controlBridge(setup: BridgeSetup) {
     code: string,
     details: object = {},
     admitted = false,
+    retryable = false,
   ) =>
     send({
       t: "res",
@@ -964,7 +971,7 @@ function controlBridge(setup: BridgeSetup) {
       error: {
         code,
         message: `fixture: ${code}`,
-        retryable: false,
+        retryable,
         admitted,
         details,
       },
@@ -983,14 +990,14 @@ function controlBridge(setup: BridgeSetup) {
     else delete role.profile;
     publish("role.updated", { role });
   };
-  let heldLanguage: (() => void) | undefined;
+  let heldLanguage: ((end: HeldEnd) => void) | undefined;
   if (setup.holdLanguage)
     Object.assign(window, {
-      ADE_CONTROL_RELEASE_LANGUAGE: () => {
-        const save = heldLanguage;
-        heldLanguage = undefined;
-        save?.();
-        return save !== undefined;
+      ADE_CONTROL_RELEASE_LANGUAGE: (end: HeldEnd) => {
+        const held = heldLanguage;
+        if (end !== "read") heldLanguage = undefined;
+        held?.(end);
+        return held !== undefined;
       },
     });
   const searchTexts = setup.paletteSearchTexts;
@@ -1994,12 +2001,21 @@ function controlBridge(setup: BridgeSetup) {
       case "role.set_profile": {
         const found = roles.find((item) => item.id === args.role_id);
         if (!found) return refuse(id, "not_found");
-        const save = () => {
+        const end = (how: HeldEnd) => {
+          if (how === "read") return publish("role.updated", { role: found });
+          if (how === "locked")
+            return refuse(
+              id,
+              "store_unavailable",
+              { state: "locked" },
+              false,
+              true,
+            );
           saveProfile(found, args as Common_RoleProfileInput);
           reply(id, { role: found });
         };
-        if (setup.holdLanguage) heldLanguage = save;
-        else save();
+        if (setup.holdLanguage) heldLanguage = end;
+        else end("save");
         return;
       }
       case "role.apply_permission_default": {
@@ -2228,12 +2244,16 @@ export function controlPaletteSearch(page: Page, release = false) {
   );
 }
 
-/** Lets the held `role.set_profile` save and answer; false when none is held. */
-export function releaseLanguage(page: Page) {
-  return page.evaluate(() =>
-    (
-      window as unknown as { ADE_CONTROL_RELEASE_LANGUAGE: () => boolean }
-    ).ADE_CONTROL_RELEASE_LANGUAGE(),
+/** Lets the held `role.set_profile` go on, or shows the role meanwhile; false when none is held. */
+export function releaseLanguage(page: Page, end: HeldEnd = "save") {
+  return page.evaluate(
+    (end) =>
+      (
+        window as unknown as {
+          ADE_CONTROL_RELEASE_LANGUAGE: (end: HeldEnd) => boolean;
+        }
+      ).ADE_CONTROL_RELEASE_LANGUAGE(end),
+    end,
   );
 }
 

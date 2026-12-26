@@ -1128,6 +1128,9 @@ export const ru: typeof en = {
     },
     /** The refusal of a restart after a limit whose wait is over (ADE-484). */
     waitOver: "Агент уже не ждёт, перезапуск не нужен.",
+    /** Другая программа держит базу, и ядро больше не повторяет нажатие (core-ipc.md 2.9). */
+    storeHeld:
+      "База данных adehq сейчас занята. Ничего не изменилось. Нажмите ещё раз.",
     unusableFix: {
       install: "Как установить программу",
       missing: (path: string) => `Папки нет по пути ${path}`,

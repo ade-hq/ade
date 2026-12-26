@@ -1121,6 +1121,9 @@ export const en = {
     },
     /** The refusal of a restart after a limit whose wait is over (ADE-484). */
     waitOver: "The agent is no longer waiting, no restart is needed.",
+    /** Another program holds the store, and the core has given the press up (core-ipc.md 2.9). */
+    storeHeld:
+      "The adehq database is busy right now. Nothing has changed. Press again.",
     unusableFix: {
       install: "How to install the program",
       missing: (path: string) => `There is no folder at ${path}`,

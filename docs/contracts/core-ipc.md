@@ -264,6 +264,10 @@ Every failed `res` carries `error: {code, message, retryable, admitted, details}
 - `retryable` with `admitted: false`: sending the same request again, unchanged, may succeed later. With `admitted: true`: the same `op_id` returns this failure again, and a new operation with a new `op_id` may succeed later.
 - `details` is required, `{}` when the code defines no fields. Every field a code may carry, required or optional, is declared once in `DetailsByCode` (`common.schema.json`), which both `ErrorV1` and `bye` use, so the strict copy (2.10) closes them.
 
+**A store that another program holds.** A backup, a virus scanner or another tool can hold the store for a moment, and the write of a request is then refused. The core tries the request again by itself where nothing of it has taken place: a request with an `op_id` that is not admitted, and a request without one whose whole effect is one transaction. These are the switches `account.set_default`, `control.overage.set`, `project.set_agent_mode`, `role.apply_permission_default`, `role.keep`, `role.recovery.set`, `role.set_control`, `role.set_profile`, `role.set_sandbox`, `task.policy.set` and `worktree.pin`. The client gets one answer: the result, or after about two seconds `store_unavailable` with `state` `locked`, `retryable: true` and `admitted: false`. Nothing has changed then, and the same request, with the same `op_id`, can be sent again. A request that the store refuses after its admission is not tried again.
+
+Meanwhile the connection goes on. Reads, `terminal.input` and requests about another object do not wait. A later request that changes the same role, task, terminal, worktree, account or project stays behind the refused one, and the switches of one object always take effect in the order they were sent. `agent.answer` and `control.approval.decide` go ahead too, but not past an earlier request that changes the same agent.
+
 Unless the table says otherwise, `admitted` is false.
 
 | Code | Retryable | Meaning; required `details` |
@@ -276,7 +280,7 @@ Unless the table says otherwise, `admitted` is false.
 | `too_many_requests` | yes | `limit`. |
 | `not_ready` | yes | Core `starting`. `retry_after_ms`. |
 | `shutting_down` | yes | Core `stopping`; reconnect. |
-| `store_unavailable` | no | Core `degraded`. `state` (`store_too_new`, `migration_failed`, `foreign`, `locked`, `unavailable`). Also in the `bye` of a `ready` core whose read of the caller's role or session failed (control.md 3): `state` is then `locked` or `unavailable`. |
+| `store_unavailable` | no | Core `degraded`. `state` (`store_too_new`, `migration_failed`, `foreign`, `locked`, `unavailable`). A `ready` core answers it too, with `state` `locked` and retryable, when another program held the store through all its tries (below). Also in the `bye` of a `ready` core whose read of the caller's role or session failed (control.md 3): `state` is then `locked` or `unavailable`. |
 | `slow_consumer` | yes | Only in `bye`: the connection's outbound queue passed `max_outbound_bytes`. |
 | `response_too_large` | no | A read's response would exceed `max_frame_bytes`; narrow it (7.3). `limit`. |
 | `unauthenticated` | no | `hello.auth` not accepted. |
