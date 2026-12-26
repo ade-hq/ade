@@ -1363,45 +1363,72 @@ async fn a_new_core_starts_no_key_signed_in_outside_adehq() {
 /// Event: the three tries on the second account have failed, and something wakes the recovery before
 /// the announced reset of the first one. The second account has room, and its stored sign-in still
 /// names the plan, but its client says that a key pays, or gives no answer. That try rests on no
-/// time, and it starts nothing either. By the plan that the client names it is made.
+/// time, and it starts nothing either: without an answer the recovery waits and no try is used. By
+/// the plan that the client names it is made, on that account, after one question.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_try_woken_before_the_announced_reset_starts_no_key_that_only_the_client_knows() {
-    let mut all = Vec::new();
-    let mut expected = Vec::new();
+    let (mut all, mut expected) = (Vec::new(), Vec::new());
     for &way in unasked_ways() {
         for method in ["api_key", "silent", "claude.ai"] {
             let (core, pair, _worker, reset, _) = tries_spent_on_the_second_account().await;
             never_asked_by(&core, &pair.second, way);
             works_after_the_failed_tries(&core).await;
+            let tries = waiting(&core).0;
             client_says(&pair.second, method);
-            under_lock(&core, || looks_again(&core));
-            let mut started = wait("the question of this try, or its start", || {
-                if let Ok(launch) = core.launches.try_recv() {
-                    return Some(Some(launch));
-                }
-                (questions(&pair.second) > 0).then_some(None)
+            let looked = under_lock(&core, || {
+                looks_again(&core);
+                now()
+            });
+            // The look has written what came of it: a start, a later time to look, or the end.
+            let judged = format!(
+                "recovery_episodes WHERE (state = 'waiting' AND due_at > {looked})
+                 OR closed_at IS NOT NULL"
+            );
+            let mut started = None;
+            wait("what came of this try", || {
+                started = started.take().or_else(|| core.launches.try_recv().ok());
+                let answered = questions(&pair.second) > 0 && counted_rows(&core, &judged) > 0;
+                (started.is_some() || answered).then_some(())
             })
             .await;
-            if started.is_none() {
-                two_looks(&core).await;
-                tokio::time::sleep(Duration::from_secs(2)).await;
-                started = core.launches.try_recv().ok();
-            }
+            two_looks(&core).await;
+            let started = started.or_else(|| core.launches.try_recv().ok());
             assert!(now() < reset, "the reset has not come");
-            let asked = questions(&pair.second);
+            tells(&core, method);
             let home = (started.as_ref())
                 .and_then(|launch| launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR")));
-            eprintln!(
-                "ran: a try woken early, {way:?}, {method}: a start on {home:?}, asked {asked}"
-            );
-            all.push((format!("{way:?} {method}"), usize::from(started.is_some())));
-            expected.push((
-                format!("{way:?} {method}"),
-                usize::from(method == "claude.ai"),
+            let on = match home {
+                None => "no start",
+                Some(home) if home == pair.second.home.as_os_str() => "a start on the second",
+                Some(_) => "a start on another",
+            };
+            let said = "SELECT kind || ' ' || reason FROM recovery_history
+                        WHERE at >= ?1 AND kind IN ('waiting', 'failed') ORDER BY seq DESC LIMIT 1";
+            let word: Option<String> = core
+                .db()
+                .query_row(said, [looked], |row| row.get(0))
+                .optional()
+                .unwrap();
+            let waits = waiting_now(&core).map(|(attempts, ..)| attempts - tries);
+            let came = match method {
+                "api_key" => format!("{on}, {word:?}"),
+                "silent" => format!("{on}, {word:?}, waits with tries added {waits:?}"),
+                _ => format!("{on}, asked {}", questions(&pair.second)),
+            };
+            all.push(format!("{way:?} {method}: {came}"));
+            expected.push(format!(
+                "{way:?} {method}: {}",
+                match method {
+                    "api_key" => r#"no start, Some("failed billing_route")"#,
+                    "silent" => {
+                        r#"no start, Some("waiting sign_in_check"), waits with tries added Some(0)"#
+                    }
+                    _ => "a start on the second, asked 1",
+                }
             ));
         }
     }
-    assert_eq!(all, expected);
+    assert_eq!(all, expected, "{all:#?}");
 }
 
 /// The same setting with the plan's own sign-in: it is asked once and started.
