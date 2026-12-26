@@ -299,18 +299,11 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
       ? items
       : null;
   });
-  await until("the PM title and role chip agree", () => {
-    const chip = fullTeam.querySelector(
-      '.role-control[data-set="pm"] .role-set',
-    );
-    if (!chip) return false;
-    const visibleLabel = [...chip.childNodes]
-      .filter((node) => node.nodeType === Node.TEXT_NODE)
-      .map((node) => node.textContent)
-      .join("")
-      .trim();
-    const title = chip.closest(".agent-row").querySelector(".agent-row-name");
-    return visibleLabel === labels.pm && text(title) === labels.pm;
+  await until("the PM's row says PM once", () => {
+    const line = fullTeam.querySelector('.role-control[data-set="pm"]');
+    if (!line) return false;
+    const title = line.closest(".agent-row").querySelector(".agent-row-name");
+    return text(title) === labels.pm && !line.querySelector(".role-set");
   });
   const tableLayout = shown(fullTeam.querySelector(".roster-columns"));
   for (const row of rows) {
