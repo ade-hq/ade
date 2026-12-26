@@ -42,9 +42,14 @@ jobs:
         run: cargo test --locked -p ade-core --features test-loopback --lib --test ade_cli --no-run
       - name: Run only the dispatch regression cases
         run: |
+          path=ipc::control::tests::account_plan
           result=0
-          cargo test --locked -p ade-core --features test-loopback --lib ipc::control::tests::account_plan::dispatch_wake -- --nocapture || result=1
-          cargo test --locked -p ade-core --features test-loopback --test ade_cli task_commands::dispatch_during_a_turn_prints_that_the_task_is_waiting -- --exact --nocapture || result=1
-          echo "The CLI case's delegated-scope guard returns before assertions outside Linux."
-          bun run test:ui task-actions.test.ts -t '^dispatch shows the general refusal for an unfamiliar idle reason$' || result=1
+          for case in codex_resumed_without_a_brief_starts_the_task_in_the_same_thread dispatch_starts_verified_claude_that_has_never_had_a_turn dispatch_checks_the_verified_claude_transcript_before_the_usage_pass codex_after_a_turn_warns_and_resume_starts_the_existing_assignment a_possible_draft_keeps_the_assignment_unread_without_restarting an_unchosen_paid_account_in_a_plan_keeps_the_assignment_as_mail a_question_on_a_closed_task_does_not_block_the_next_dispatch an_open_wait_takes_the_dispatch_without_an_unread_warning; do
+            cargo test --locked -p ade-core --features test-loopback --lib "$path::dispatch_wake::$case" -- --exact --nocapture || result=1
+          done
+          for case in the_printed_claude_resume_starts_the_assignment_in_a_planned_project the_printed_codex_resume_starts_the_assignment dispatch_during_a_turn_prints_that_the_task_is_waiting; do
+            cargo test --locked -p ade-core --features test-loopback --test ade_cli "task_commands::$case" -- --exact --nocapture || result=1
+          done
+          echo "The three CLI cases' delegated-scope guards return before assertions outside Linux."
+          bun run test:ui task-actions.test.ts -t '^an accepted unread dispatch names the agent and points to its existing restart action$' || result=1
           exit "$result"
