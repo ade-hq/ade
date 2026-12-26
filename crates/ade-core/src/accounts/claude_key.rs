@@ -14,6 +14,9 @@ use serde_json::Value;
 
 use super::billing_route::project_ancestors;
 
+/// The method of a sign-in by a command that prints the key.
+pub(super) const COMMAND: &str = "api_key_helper";
+
 const LIMIT: u64 = 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,7 +76,7 @@ fn judge(files: Vec<Result<PathBuf, PathBuf>>) -> Settings {
 fn key(settings: &Value) -> Option<&'static str> {
     let named = |value: &Value| value.as_str().is_some_and(|value| !value.trim().is_empty());
     if named(&settings["apiKeyHelper"]) {
-        return Some("api_key_helper");
+        return Some(COMMAND);
     }
     let mut variables = settings["env"].as_object()?.iter();
     variables

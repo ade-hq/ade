@@ -7016,7 +7016,9 @@ export const en = {
       unreadable: (path: string) =>
         `Not checked: adehq cannot read the settings file ${path}. Mend or remove it and check again.`,
       names_key: (path: string) =>
-        `Not checked: the settings file ${path} sets an API key, and that key pays for the work on this account.`,
+        `The settings file ${path} sets an API key, and that key pays for the work on this account. To have the subscription pay, remove the key and check the sign-in again.`,
+      names_key_command: (path: string) =>
+        `The settings file ${path} names a command that gives an API key, and that key pays for the work on this account. To have the subscription pay, remove the command and check the sign-in again.`,
     },
     checkClientMissing: (client: string) =>
       `${client} was not found on this computer.`,

@@ -59,7 +59,12 @@ impl Service {
         let env = self.platform.shells.base_environment(false).ok()?.env;
         let (file, reason) = match claude_key::settings(row.canonical.as_path(), None, &env) {
             Settings::Key(method, file) if checked.method.as_deref() == Some(method) => {
-                (file, SettingsReason::NamesKey)
+                let reason = if method == claude_key::COMMAND {
+                    SettingsReason::NamesKeyCommand
+                } else {
+                    SettingsReason::NamesKey
+                };
+                (file, reason)
             }
             Settings::Unreadable(file) if checked.checked_at == row.account.sign_in.checked_at => {
                 (file, SettingsReason::Unreadable)
@@ -70,6 +75,26 @@ impl Service {
             path: file.to_string_lossy().into_owned(),
             reason,
         })
+    }
+
+    /// What the settings alone say of the sign-in, without any client: a key, or that nobody knows.
+    /// `None`: they are all readable and name no key, so a client can be asked.
+    pub(super) fn told_by_settings(
+        &self,
+        row: &AccountRecord,
+        cwd: Option<&Path>,
+    ) -> Option<Option<AccountSignIn>> {
+        let Ok(base) = self.platform.shells.base_environment(false) else {
+            return Some(None);
+        };
+        match claude_key::settings(row.canonical.as_path(), cwd, &base.env) {
+            Settings::Key(method, _) => Some(Some(by_key(method))),
+            Settings::Unreadable(_) => {
+                self.trace("account.claude_settings_unreadable");
+                Some(None)
+            }
+            Settings::NoKey => None,
+        }
     }
 
     /// The sign-in that `claude auth status` reports for the home of `row`, in `cwd` or in the home
@@ -86,14 +111,8 @@ impl Service {
         cwd: Option<&Path>,
         turn: Turn,
     ) -> Option<AccountSignIn> {
-        let env = self.platform.shells.base_environment(false).ok()?.env;
-        match claude_key::settings(row.canonical.as_path(), cwd, &env) {
-            Settings::Key(method, _) => return Some(by_key(method)),
-            Settings::Unreadable(_) => {
-                self.trace("account.claude_settings_unreadable");
-                return None;
-            }
-            Settings::NoKey => {}
+        if let Some(told) = self.told_by_settings(row, cwd) {
+            return told;
         }
         let turn = if turn.beside() {
             turn

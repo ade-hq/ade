@@ -998,6 +998,8 @@ pub struct CheckedSettings {
 pub enum SettingsReason {
     Unreadable,
     NamesKey,
+    /// It names a command that prints the key.
+    NamesKeyCommand,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

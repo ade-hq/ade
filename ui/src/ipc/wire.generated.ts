@@ -3017,7 +3017,7 @@ export type Common_account_check_sign_in_result = {
   account: Common_Account;
   settings?: {
     path: string;
-    reason: "unreadable" | "names_key";
+    reason: "unreadable" | "names_key" | "names_key_command";
   };
 };
 
