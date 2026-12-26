@@ -48,7 +48,7 @@ async fn start_as(caller: &mut Client, project: &str, key: &str) -> Value {
     caller.mutation("agent.start", args, Uuid::now_v7()).await
 }
 
-fn person_choice(core: &Core, started: &Value) -> Option<String> {
+pub(super) fn person_choice(core: &Core, started: &Value) -> Option<String> {
     let handle = core.service().store_handle().unwrap();
     let store = handle.lock().unwrap();
     let choice = store.role_choice(started["role"]["id"].as_str().unwrap());
@@ -70,7 +70,7 @@ async fn can_charge(owner: &mut Client, account: &Account) {
 }
 
 /// What the page shows before a person presses Start for a new agent.
-async fn shown(core: &Core, project: &str) -> Value {
+pub(super) async fn shown(core: &Core, project: &str) -> Value {
     let mut window = directory_test_picker(core).await;
     let args = json!({"project_id":project, "target":"new_agent", "client":"claude_code"});
     ok(&window.req("account.plan.preview", args).await).clone()

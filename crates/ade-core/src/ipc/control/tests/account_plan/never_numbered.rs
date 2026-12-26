@@ -1,0 +1,476 @@
+//! Accounts that have given no number of their limits yet, in a project on all accounts
+//! (accounts.md 3.4).
+use super::{
+    all_accounts::{person_choice, shown, works_on_all},
+    choice::Working,
+    *,
+};
+use crate::wire::usage::UsageNoneWhy;
+
+const HOUR: i64 = 60 * 60 * 1000;
+
+/// What Claude Code says when it is asked for the limits.
+#[derive(Clone, Copy)]
+enum Says {
+    NoNumbers,
+    Used(u64),
+    /// Numbers without the time at which the service gave them.
+    Undated(u64),
+}
+
+struct Case {
+    core: Core,
+    owner: Client,
+    project: String,
+    says: Arc<Mutex<Says>>,
+}
+
+impl Case {
+    /// The core asks at every look. `None` on Windows, where it never asks Claude Code without a
+    /// session and so has a rule of its own (accounts.md 4.4).
+    async fn new() -> Option<Self> {
+        if ade_platform::host_os() == ade_platform::HostOs::Windows {
+            return None;
+        }
+        let mut core =
+            Core::start_with_config(FakeContainment::Cgroup, "reading_min_interval_ms = 1\n");
+        let says = Arc::new(Mutex::new(Says::NoNumbers));
+        core.launches = claude_that(&core, says.clone());
+        let owner = core.owner().await;
+        let project = core.project("team");
+        Some(Self {
+            core,
+            owner,
+            project,
+            says,
+        })
+    }
+
+    /// A subscription without extra charges by the person's word, after its first check.
+    async fn account(&mut self, name: &str) -> Account {
+        let claude = AccountClient::ClaudeCode;
+        let account = Account::register(&self.core, &mut self.owner, name, claude, false).await;
+        self.checked(&account).await;
+        account
+    }
+
+    /// The same of Codex, whose program says who is signed in and nothing of the limits.
+    async fn codex(&mut self, name: &str) -> Account {
+        let account = Account::create_codex(&mut self.owner, name).await;
+        fs::write(account.home.join(TELLS_NO_LIMITS), "").unwrap();
+        account.catalogue(&["gpt-6.2-sol"]);
+        // The check of its registration can have had numbers before the line above.
+        self.checked(&account).await;
+        let forget = "DELETE FROM account_readings WHERE account_id = ?1";
+        let store = self.core.service().store_handle().unwrap();
+        let _held = store.lock().unwrap();
+        self.core.db().execute(forget, [&account.id]).unwrap();
+        account
+    }
+
+    async fn checked(&mut self, account: &Account) {
+        let check = json!({"account_id": account.id});
+        ok(&self.owner.req("account.check_sign_in", check).await);
+    }
+
+    fn numbered(&self, account: &Account) -> bool {
+        let store = self.core.service().store_handle().unwrap();
+        let store = store.lock().unwrap();
+        store.has_given_numbers(&account.id).unwrap()
+    }
+
+    /// The client names this way of signing in from here on, and the account is stored with it.
+    fn signed_in_with(&self, account: &Account, method: Option<&str>) {
+        fs::write(account.home.join("auth-method"), method.unwrap_or("untold")).unwrap();
+        let store = self.core.service().store_handle().unwrap();
+        let _held = store.lock().unwrap();
+        let told = "UPDATE accounts SET sign_in = json_patch(sign_in,
+                    json_object('state', 'signed_in', 'method', ?2)) WHERE id = ?1";
+        let changed = (self.core.db()).execute(told, params![account.id, method]);
+        assert_eq!(changed.unwrap(), 1);
+    }
+
+    /// An agent on the account that may start others.
+    async fn pm(&mut self, account: &Account) -> Client {
+        let (_, process) = (self.core)
+            .launch(&mut self.owner, &self.project, &account.id, "pm", "pm")
+            .await;
+        self.core.capability(&process).await.0
+    }
+
+    #[track_caller]
+    fn nobody_started(&self, response: &Value, reason: &str) {
+        let error = &response["error"];
+        assert_eq!(error["code"], "account_unusable", "{response}");
+        assert_eq!(error["details"]["reason"], reason, "{response}");
+        assert_no_launch(&self.core);
+    }
+
+    #[track_caller]
+    fn started_on(&self, response: &Value, account: &Account) -> Value {
+        let started = ok(response).clone();
+        assert_account(&started, account);
+        assert_home(&last_launch(&self.core), account);
+        started
+    }
+}
+
+fn claude_that(core: &Core, says: Arc<Mutex<Says>>) -> mpsc::Receiver<Launch> {
+    let (send, launches) = mpsc::channel();
+    core.machine.register_program(
+        core.root.path().canonicalize().unwrap().join("bin/claude"),
+        Arc::new(move |ctx: ProcCtx, args| {
+            let words: Vec<_> = args.iter().map(String::as_str).collect();
+            match words.as_slice() {
+                ["--version"] => ctx.write_out(b"2.1.358 (Claude Code)\n").unwrap(),
+                ["auth", "status"] | ["--safe-mode", "auth", "status"] => {
+                    let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+                    let home = PathBuf::from(home.unwrap());
+                    let method = fs::read_to_string(home.join("auth-method"));
+                    let status = match method.as_deref().unwrap_or("claude.ai") {
+                        "untold" => json!({"configDirectory": home}),
+                        method => json!({"authMethod": method, "configDirectory": home}),
+                    };
+                    ctx.write_out(status.to_string().as_bytes()).unwrap();
+                }
+                _ if claude_answers::asked(&args) => {
+                    let limits = |used| claude_answers::Limits {
+                        given: now(),
+                        five_hour: (used, now() + HOUR),
+                        seven_day: None,
+                    };
+                    let says = *says.lock().unwrap();
+                    match says {
+                        Says::NoNumbers => claude_answers::without_numbers(&ctx),
+                        Says::Used(used) => claude_answers::answer_with(&ctx, limits(used)),
+                        Says::Undated(used) => {
+                            if let Some(request) = claude_answers::request(&ctx) {
+                                claude_answers::reply(&ctx, &request, limits(used).told().0);
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    let session = args
+                        .windows(2)
+                        .find(|arg| matches!(arg[0].as_str(), "--session-id" | "--resume"))
+                        .unwrap()[1]
+                        .clone();
+                    let launch = Launch {
+                        pid: ctx.pid(),
+                        env: ctx.environment().clone(),
+                        session,
+                        args,
+                        input_bytes: Arc::default(),
+                    };
+                    send.send(launch).unwrap();
+                    while let Ok(event) = ctx.next_event(true, BOUND) {
+                        if matches!(event, Event::Eof | Event::Signal(_)) {
+                            break;
+                        }
+                    }
+                }
+            }
+        }),
+    );
+    launches
+}
+
+/// A new agent on the account that the press names.
+async fn names(caller: &mut Client, project: &str, key: &str, account: &Account) -> Value {
+    let mut args = json!({"project_id":project, "role":{"key":key,"title":key},
+        "client":account.client, "account_id":account.id, "cwd":{"kind":"project"},
+        "control":{"set":"worker"}});
+    if account.client == AccountClient::Codex {
+        args["model"] = json!("gpt-6.2-sol");
+        args["effort"] = json!("high");
+    }
+    caller.mutation("agent.start", args, Uuid::now_v7()).await
+}
+
+/// The same without an account.
+async fn unnamed(caller: &mut Client, project: &str, key: &str) -> Value {
+    let args = json!({"project_id":project, "role":{"key":key,"title":key},
+        "client":"claude_code", "cwd":{"kind":"project"}, "control":{"set":"worker"}});
+    caller.mutation("agent.start", args, Uuid::now_v7()).await
+}
+
+const UNKNOWN: &str = "vendor_limit_unknown";
+
+/// Event: a person connects a subscription to which the vendor's service gives no numbers yet, says
+/// that it has no extra charges, and names it for their first agent. That agent names it for another.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_named_account_that_never_gave_a_number_starts_for_a_person_and_an_agent() {
+    let Some(mut case) = Case::new().await else {
+        return;
+    };
+    let (first, other) = (case.account("first").await, case.account("other").await);
+    assert!(!case.numbered(&first) && !case.numbered(&other));
+
+    // A project with a list of its own keeps its strict check.
+    plan(&case.core, &case.project, &[(&first, None)], &[], true);
+    let refused = names(&mut case.owner, &case.project, "listed", &first).await;
+    case.nobody_started(&refused, UNKNOWN);
+
+    works_on_all(&case.core, &case.project);
+    let started = names(&mut case.owner, &case.project, "by-person", &first).await;
+    case.started_on(&started, &first);
+    let mut pm = case.pm(&first).await;
+    let started = names(&mut pm, &case.project, "by-agent", &other).await;
+    case.started_on(&started, &other);
+
+    // A maximum that the person has set cannot be checked, and holds.
+    let ceiling = json!({"account_id":other.id, "limit_ceiling_percent":80});
+    ok(&case.owner.req("account.update", ceiling).await);
+    let refused = names(&mut case.owner, &case.project, "ceiling", &other).await;
+    case.nobody_started(&refused, "ceiling_unknown");
+}
+
+/// Event: the account gave numbers some time ago, and the service refuses them now. They say
+/// nothing of today, and the account is not a new one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_account_with_an_old_number_is_refused_as_before() {
+    let Some(mut case) = Case::new().await else {
+        return;
+    };
+    let only = case.account("only").await;
+    works_on_all(&case.core, &case.project);
+    only.reading_at(&case.core, 20, now() + HOUR, now() - 10 * 60_000);
+    let refused = names(&mut case.owner, &case.project, "named", &only).await;
+    case.nobody_started(&refused, UNKNOWN);
+    let refused = unnamed(&mut case.owner, &case.project, "worker").await;
+    assert_eq!(refused["error"]["code"], "no_account", "{refused}");
+    assert_no_launch(&case.core);
+}
+
+/// Event: Claude Code is found too old for the question, or answered it with a call of a model. The
+/// core drops the numbers it had, and the account must not look like one that never gave any.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn numbers_that_a_later_failure_takes_away_were_given_all_the_same() {
+    let Some(mut case) = Case::new().await else {
+        return;
+    };
+    let only = case.account("only").await;
+    works_on_all(&case.core, &case.project);
+    for why in [
+        UsageNoneWhy::ClaudeVersionUnsupported,
+        UsageNoneWhy::ProbeBlocked,
+    ] {
+        *case.says.lock().unwrap() = Says::Used(20);
+        case.checked(&only).await;
+        *case.says.lock().unwrap() = Says::NoNumbers;
+        {
+            let store = case.core.service().store_handle().unwrap();
+            let mut db = store.lock().unwrap();
+            let mut row = db.account(&only.id).unwrap().unwrap();
+            assert!(row.account.limits.is_some(), "the client gave numbers");
+            db.save_claude_limit_failure(&mut row, why, now()).unwrap();
+            // A day later the samples of the forecast are gone too.
+            let forget = "UPDATE account_readings SET reading = json_remove(reading, '$.history')
+                          WHERE account_id = ?1";
+            assert_eq!(case.core.db().execute(forget, [&only.id]).unwrap(), 1);
+            let row = db.account(&only.id).unwrap().unwrap();
+            let left = row.account.limits.map(|reading| reading.windows.len());
+            assert_eq!(left.unwrap_or_default(), 0, "{why:?} left numbers");
+        }
+        assert!(case.numbered(&only), "{why:?}");
+        let refused = names(&mut case.owner, &case.project, "named", &only).await;
+        case.nobody_started(&refused, UNKNOWN);
+    }
+}
+
+/// Event: an agent on the account comes to its limit before any number of it was read. While that
+/// limit stands nobody else starts there, also after the agent has ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_account_on_which_an_agent_stands_at_its_limit_is_refused() {
+    let Some(mut case) = Case::new().await else {
+        return;
+    };
+    let only = case.account("only").await;
+    works_on_all(&case.core, &case.project);
+    let mut role = {
+        let named = Some(&only);
+        Working::start(&case.core, &mut case.owner, &case.project, named, &only).await
+    };
+    let terminal = role.terminal().clone();
+    let failure = json!({"hook_event_name":"StopFailure", "error":"rate_limit",
+        "session_id":role.launch.session});
+    hook(&mut role.peer, &terminal, "StopFailure", failure).await;
+    wait("the rate-limit failure", || {
+        (adapter(&case.core, &terminal)?["binding"]["state"] == "at_limit").then_some(())
+    })
+    .await;
+    assert!(!case.numbered(&only));
+    let refused = names(&mut case.owner, &case.project, "beside", &only).await;
+    case.nobody_started(&refused, UNKNOWN);
+
+    let stopped = (case.owner)
+        .mutation("agent.stop", stop(&role.started), Uuid::now_v7())
+        .await;
+    ok(&stopped);
+    wait("the agent to end", || {
+        terminal_generation(&case.core, &terminal, 1)
+            .is_none()
+            .then_some(())
+    })
+    .await;
+    let refused = names(&mut case.owner, &case.project, "after", &only).await;
+    case.nobody_started(&refused, UNKNOWN);
+}
+
+/// Event: the client gives numbers and not their time. They cannot be stored, but they say that the
+/// window is full.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_account_whose_client_calls_the_window_full_is_refused() {
+    let Some(mut case) = Case::new().await else {
+        return;
+    };
+    let only = case.account("only").await;
+    works_on_all(&case.core, &case.project);
+    *case.says.lock().unwrap() = Says::Undated(100);
+    let refused = names(&mut case.owner, &case.project, "named", &only).await;
+    let error = &refused["error"];
+    assert_eq!(error["code"], "account_unusable", "{refused}");
+    assert_no_launch(&case.core);
+    assert!(!case.numbered(&only));
+}
+
+/// Event: the subscription is signed in with a token of `claude setup-token`. adehq cannot tell whose
+/// subscription it is, so only a person who names it starts there. Where a key pays, or nobody said
+/// who does, not having a number starts nobody.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_subscription_starts_without_a_number_and_a_token_only_by_its_name() {
+    let Some(mut case) = Case::new().await else {
+        return;
+    };
+    let (seat, only) = (case.account("seat").await, case.account("only").await);
+    works_on_all(&case.core, &case.project);
+    let mut pm = case.pm(&seat).await;
+    // The account of the agent itself has no room, so nothing but the other one is left.
+    seat.reading(&case.core, 100, now() + HOUR);
+
+    for method in [Some("oauth_token"), Some("api_key"), None] {
+        case.signed_in_with(&only, method);
+        let next = shown(&case.core, &case.project).await;
+        assert!(next["next"].is_null(), "{method:?}: {next}");
+        for caller in [&mut case.owner, &mut pm] {
+            let refused = unnamed(caller, &case.project, "worker").await;
+            println!("{method:?}, without a name: {refused}");
+            assert_eq!(refused["error"]["code"], "no_account", "{refused}");
+        }
+        let refused = names(&mut pm, &case.project, "by-agent", &only).await;
+        println!("{method:?}, an agent names it: {refused}");
+        assert_eq!(refused["ok"], false, "{method:?}: {refused}");
+        assert_no_launch(&case.core);
+    }
+
+    case.signed_in_with(&only, Some("oauth_token"));
+    let refused = unnamed(&mut case.owner, &case.project, "worker").await;
+    let details = &refused["error"]["details"];
+    assert_eq!(details["by_hand"], json!(only.id), "{refused}");
+    let started = names(&mut case.owner, &case.project, "by-person", &only).await;
+    let started = case.started_on(&started, &only);
+    assert_eq!(person_choice(&case.core, &started), Some(only.id.clone()));
+
+    case.signed_in_with(&only, Some("api_key"));
+    let refused = unnamed(&mut case.owner, &case.project, "worker").await;
+    let details = &refused["error"]["details"];
+    assert!(details["by_hand"].is_null(), "a key is named: {refused}");
+    assert_no_launch(&case.core);
+}
+
+/// Event: a new person has Claude and Codex, the vendors gave no numbers of either yet, and the
+/// person presses Start. The agent goes where the form said, and the person can name the other one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_press_without_a_name_goes_to_the_account_that_the_preview_named() {
+    let Some(mut case) = Case::new().await else {
+        return;
+    };
+    let launches = fake_codex(&case.core);
+    let claude = case.account("claude").await;
+    let codex = case.codex("codex").await;
+    works_on_all(&case.core, &case.project);
+    assert!(!case.numbered(&claude) && !case.numbered(&codex));
+
+    let next = shown(&case.core, &case.project).await;
+    assert_eq!(next["next"]["account_id"], claude.id, "{next}");
+    let started = unnamed(&mut case.owner, &case.project, "worker").await;
+    let started = case.started_on(&started, &claude);
+    assert_eq!(person_choice(&case.core, &started), None);
+    assert!(launches.try_recv().is_err());
+
+    let started = names(&mut case.owner, &case.project, "named", &codex).await;
+    assert_account(ok(&started), &codex);
+    launches.recv_timeout(BOUND).expect("Codex started");
+    assert_no_launch(&case.core);
+}
+
+/// Event: one subscription has shown room and an older one has given no number yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_account_with_known_room_comes_before_one_without_a_number() {
+    let Some(mut case) = Case::new().await else {
+        return;
+    };
+    let (silent, roomy) = (case.account("silent").await, case.account("roomy").await);
+    works_on_all(&case.core, &case.project);
+    let next = shown(&case.core, &case.project).await;
+    assert_eq!(next["next"]["account_id"], silent.id, "{next}");
+
+    roomy.reading(&case.core, 20, now() + HOUR);
+    let next = shown(&case.core, &case.project).await;
+    assert_eq!(next["next"]["account_id"], roomy.id, "{next}");
+    let started = unnamed(&mut case.owner, &case.project, "worker").await;
+    case.started_on(&started, &roomy);
+}
+
+/// Event: an agent starts another without naming an account. It may take the account that it works
+/// on itself, and no other one without a known room. The person's press takes that one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_without_a_name_starts_only_on_its_own_account_without_a_number() {
+    let Some(mut case) = Case::new().await else {
+        return;
+    };
+    let (other, own) = (case.account("other").await, case.account("own").await);
+    works_on_all(&case.core, &case.project);
+    let mut pm = case.pm(&own).await;
+    let started = unnamed(&mut pm, &case.project, "worker").await;
+    case.started_on(&started, &own);
+
+    own.reading(&case.core, 100, now() + HOUR);
+    let refused = unnamed(&mut pm, &case.project, "second").await;
+    assert_eq!(refused["error"]["code"], "no_account", "{refused}");
+    assert!(
+        refused["error"]["details"]["by_hand"].is_null(),
+        "{refused}"
+    );
+    assert_no_launch(&case.core);
+    let started = unnamed(&mut case.owner, &case.project, "second").await;
+    case.started_on(&started, &other);
+}
+
+/// Event: the account of a working agent is used up, and the only other one has given no number.
+/// Nobody pressed anything, so the agent stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_automatic_move_goes_to_no_account_without_a_number() {
+    let Some(mut case) = Case::new().await else {
+        return;
+    };
+    let (own, _other) = (case.account("own").await, case.account("other").await);
+    works_on_all(&case.core, &case.project);
+    let role = {
+        let named = Some(&own);
+        Working::start(&case.core, &mut case.owner, &case.project, named, &own).await
+    };
+    own.reading(&case.core, 100, now() + HOUR);
+    check_gates(&case.core, &case.project);
+    wait("the refused move", || {
+        let blocks = "SELECT count(*) FROM account_move_blocks WHERE terminal_id = ?1";
+        let blocks: i64 = (case.core.db())
+            .query_row(blocks, [role.terminal()["id"].as_str()], |row| row.get(0))
+            .unwrap();
+        (blocks > 0).then_some(())
+    })
+    .await;
+    assert_no_launch(&case.core);
+    assert!(terminal_generation(&case.core, role.terminal(), 2).is_none());
+}

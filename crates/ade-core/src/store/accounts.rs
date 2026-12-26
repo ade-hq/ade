@@ -19,6 +19,7 @@ use crate::{
             AccountProjectSettings, AccountSignIn, HomeState, LimitSource, LimitVerdict,
             OwnSkillsAgent, parse_limit_timestamp,
         },
+        agents::{AdapterLimit, AdapterLimitKind},
         usage::UsageNoneWhy,
     },
 };
@@ -64,8 +65,18 @@ struct StoredLimits {
     /// The build of adehq that stored the failure.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     build: Option<String>,
+    /// This sign-in has given a number. It stays when a later failure takes the reading away, and
+    /// goes with the record when the sign-in changes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    numbered: bool,
     #[serde(default, skip_deserializing, skip_serializing_if = "Vec::is_empty")]
     history: Vec<AccountLimitReading>,
+}
+
+/// Whether the reading says of a window how full it is. The service names windows of a new
+/// subscription without a number.
+fn has_number(reading: &AccountLimitReading) -> bool {
+    (reading.windows.iter()).any(|window| window.reached || window.used_percent.is_some())
 }
 
 impl StoredLimits {
@@ -92,12 +103,35 @@ fn limit_history(
     .unwrap_or_default())
 }
 
+fn gave_numbers(connection: &Connection, id: &str) -> Result<bool, StoreError> {
+    let stored = read_one(
+        connection,
+        "SELECT json_remove(reading, '$.history') AS reading FROM account_readings
+         WHERE account_id = ?1",
+        [id],
+        |row| from_json::<StoredLimits>(row, "reading"),
+    )?;
+    let Some(stored) = stored else {
+        return Ok(false);
+    };
+    Ok(stored.numbered
+        || has_number(&stored.reading)
+        || limit_history(connection, id)?.iter().any(has_number))
+}
+
 impl Store {
     pub(crate) fn account_limit_history(
         &self,
         id: &str,
     ) -> Result<Vec<AccountLimitReading>, StoreError> {
         limit_history(&self.connection, id)
+    }
+
+    /// Whether a number of the account's limits was ever read for the sign-in it has now, at any
+    /// age (accounts.md 3.4). A record of an older build has no mark: its numbers and its history
+    /// say it.
+    pub(crate) fn has_given_numbers(&self, id: &str) -> Result<bool, StoreError> {
+        gave_numbers(&self.connection, id)
     }
 
     pub(crate) fn accounts(&self) -> Result<Vec<AccountRecord>, StoreError> {
@@ -219,6 +253,46 @@ impl Store {
         )
     }
 
+    /// Whether an agent on the account came to its usage limit and that limit still stands. An ended
+    /// agent keeps no more than the reset, and one without a reset counts for the longest window of
+    /// a subscription.
+    pub(crate) fn limit_told_by_an_agent(&self, id: &str, at: Millis) -> Result<bool, StoreError> {
+        const WEEK_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+        let stands = read_many(
+            &self.connection,
+            "SELECT g.ended_at, m.resets_at,
+                    json_extract(g.launch, '$.adapter.binding.limit') AS told,
+                    json_extract(g.launch, '$.adapter.binding.state') AS state,
+                    json_extract(g.launch, '$.adapter.ended_in') AS ended_in
+             FROM generations g
+             LEFT JOIN recovery_marks m ON m.terminal_id = g.terminal_id AND m.generation = g.n
+             WHERE json_extract(g.launch, '$.account_id') = ?1
+               AND (g.ended_at IS NULL OR g.ended_at > ?2)",
+            params![id, at.saturating_sub(WEEK_MS)],
+            |row| {
+                let ended: Option<Millis> = row.get("ended_at")?;
+                let reset = if ended.is_some() {
+                    if row.get::<_, Option<String>>("ended_in")?.as_deref() != Some("at_limit") {
+                        return Ok(false);
+                    }
+                    row.get("resets_at")?
+                } else {
+                    let told: Option<AdapterLimit> = optional_json(row, "told")?;
+                    let stands =
+                        row.get::<_, Option<String>>("state")?.as_deref() == Some("at_limit");
+                    let usage =
+                        (told.as_ref()).is_some_and(|one| one.kind == AdapterLimitKind::UsageLimit);
+                    if !stands && !usage {
+                        return Ok(false);
+                    }
+                    told.and_then(|told| told.resets_at.as_deref().and_then(parse_limit_timestamp))
+                };
+                Ok(reset.is_none_or(|reset| reset > at))
+            },
+        )?;
+        Ok(stands.contains(&true))
+    }
+
     fn save_limit_state(
         &mut self,
         row: &mut AccountRecord,
@@ -252,6 +326,7 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let id = &row.account.id;
         if let Some(reading) = stored {
+            let numbered = has_number(&reading) || gave_numbers(&tx, id)?;
             let mut history = limit_history(&tx, id)?;
             forecast::sample(&mut history, row.account.limits.as_ref(), &reading);
             let build = failure.map(|_| ade_platform::build_id().to_owned());
@@ -259,6 +334,7 @@ impl Store {
                 reading,
                 failure,
                 build,
+                numbered,
                 history,
             };
             tx.execute(

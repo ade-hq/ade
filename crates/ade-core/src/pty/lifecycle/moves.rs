@@ -19,6 +19,7 @@ use uuid::Uuid;
 use crate::{
     accounts::{
         billing_route,
+        gate::Gates,
         moves::{BillingCheck, TargetRequest, skipped},
     },
     agents::{
@@ -2643,7 +2644,7 @@ impl Run {
                 // agent has been stopped, so only the look right before the spawn is left.
                 gated: false,
                 gates_judged: false,
-                asked: false,
+                gates: Gates::Strict,
                 codex_rights: if rollback {
                     self.codex_rights.source.as_ref()
                 } else {
