@@ -85,7 +85,8 @@ struct Moves {
     automatic: bool,
 }
 
-/// Whether the role's recovery waits for a person, or gave up on that at this generation.
+/// Whether the role's recovery waits for a person or a hold, or gave up on a person at this
+/// generation.
 fn left_to_a_person(store: &Store, role: &str, generation: u64) -> Result<bool, StoreError> {
     let episode = match store.open_episode(role)? {
         Some(open) => Some(open),
@@ -93,7 +94,7 @@ fn left_to_a_person(store: &Store, role: &str, generation: u64) -> Result<bool, 
             .last_episode(role)?
             .filter(|last| last.current_generation == generation),
     };
-    Ok(episode.is_some_and(|episode| episode.waits_for_a_person()))
+    Ok(episode.is_some_and(|episode| episode.says_its_own_wait()))
 }
 
 pub(crate) fn read(store: &Store, tab: &Tab, now: i64) -> Result<Option<Waits>, StoreError> {
