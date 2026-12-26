@@ -308,12 +308,20 @@ async fn idle_dispatch_spawn_failure_returns_the_task_and_tells_its_dispatcher()
         .unwrap();
     assert_eq!(assignment["end"]["reason"], "start_failed", "{assignment}");
     let mail = lead
-        .req("mail.list", json!({"project_id":team.project}))
+        .req(
+            "mail.list",
+            json!({
+                "project_id":team.project,
+                "task_id":task,
+                "holder":{"kind":"role","role_id":team.lead["role"]["id"]},
+            }),
+        )
         .await;
     let notice = ok(&mail)["messages"]
         .as_array()
         .unwrap()
         .iter()
+        .filter(|message| message["to"]["role_id"] == team.lead["role"]["id"])
         .filter_map(|message| message.get("notice"))
         .find(|notice| {
             notice["event"] == "withdrawn" && notice["assignment_id"] == assignment["id"]
