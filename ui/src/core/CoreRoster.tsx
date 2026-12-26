@@ -1217,12 +1217,14 @@ export function CoreRoster(props: {
       </li>
     );
   };
+  // Untracked, as in a list: what a row reads while it is made does not make it
+  // anew, and its focus and answers stay.
   const treeRow = (row: () => TreeRow, under?: string) => (
     <Show
       when={row().terminal !== undefined}
-      fallback={waitingItem(createMemo(() => row().waiting!))}
+      fallback={untrack(() => waitingItem(createMemo(() => row().waiting!)))}
     >
-      {roleItem(row, under)}
+      {untrack(() => roleItem(row, under))}
     </Show>
   );
   /** The agents a role started, folded until the person opens them. */
