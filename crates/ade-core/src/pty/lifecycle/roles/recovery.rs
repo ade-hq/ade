@@ -351,11 +351,7 @@ impl Heard {
                     codex_openai_thread: question.codex_openai_thread,
                 };
                 let (account, cwd) = (&question.account, &question.cwd);
-                let told = if question.on_time {
-                    service.time_route(account, cwd, billing)
-                } else {
-                    service.recovery_route(account, cwd, billing)
-                };
+                let told = service.own_recovery_route(account, cwd, billing, question.on_time);
                 self.route = Some(RouteAnswer {
                     route: route_key(&question.account),
                     on_time: question.on_time,
@@ -1245,7 +1241,7 @@ impl Manager {
         // The route the check proved is the one this spawn gets: the billing
         // preparation edits the launch's own environment, as R3 does for its
         // target, before the admission commits.
-        if !super::super::moves::pin_billing_route(
+        if !super::super::moves::pin_own_billing_route(
             service,
             &account,
             &mut launch.plan,
