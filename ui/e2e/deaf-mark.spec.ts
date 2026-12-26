@@ -124,9 +124,17 @@ const attention = (page: Page) => page.locator(".row-fold-attention");
 
 test.use({ viewport: { width: 1200, height: 900 } });
 
+const readToo = {
+  tag: "@nightly-webkit",
+  annotation: {
+    type: "why-engines",
+    description: "a person reads it: WebKit only in the night run",
+  },
+};
+
 test(
   "a worker with a task that does not listen asks nothing of the person until its letter is theirs",
-  { tag: "@chromium" },
+  readToo,
   async ({ page }) => {
     await stand(page, "worker", [task], queued);
     await page.goto(tabUrl);
@@ -157,7 +165,7 @@ test(
 
 test(
   "a worker without a task that does not listen asks the person to write to it",
-  { tag: "@chromium" },
+  readToo,
   async ({ page }) => {
     await stand(page, "worker", []);
     await page.goto(tabUrl);
@@ -169,7 +177,7 @@ test(
 
 test(
   "a lead that does not listen asks the person to write to it, whatever it holds",
-  { tag: "@chromium" },
+  readToo,
   async ({ page }) => {
     await stand(page, "lead", [task]);
     await page.goto(tabUrl);
