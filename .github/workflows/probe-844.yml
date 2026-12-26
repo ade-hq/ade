@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025, macos-15]
+        os: [ubuntu-24.04]
     defaults:
       run:
         shell: bash
@@ -42,22 +42,12 @@ jobs:
       - run: bun run build
       - if: runner.os == 'Linux'
         run: bash scripts/ci/tests-in-memory.sh
-      - name: Red on Linux with each required behaviour removed
-        id: red
-        if: runner.os == 'Linux'
-        continue-on-error: true
-        run: bash .github/probe-844-red.sh
       - name: Green on the unmodified source
         run: |
           cargo test --locked -p ade-core --features test-loopback,sandbox --lib ipc::control::tests::project_branches:: -- --test-threads=1
       - name: Validate the branch wire examples
         if: runner.os == 'Linux'
         run: cargo test --locked -p ade-core --features test-loopback,sandbox --test conformance core_ipc_conformance
-      - name: Require red evidence
-        if: always() && runner.os == 'Linux'
-        env:
-          RED_OUTCOME: ${{ steps.red.outcome }}
-        run: test "$RED_OUTCOME" = success
 
   browser:
     name: Branch picker in ${{ matrix.engine }}

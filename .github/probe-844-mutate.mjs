@@ -58,6 +58,16 @@ switch (process.argv[2]) {
       "touch-action: none;",
     );
     break;
+  case "position-threshold":
+    replace(picker, "        minRoomBelow={roomForRows()}\n", "");
+    break;
+  case "position-centering":
+    replace(
+      picker,
+      '        onOpen={() => {\n          setQuery("");',
+      '        onOpen={() => {\n          document.getElementById(props.id)?.scrollIntoView({ block: "center" });\n          setQuery("");',
+    );
+    break;
   case "core": {
     const guard = (name) =>
       `std::env::var("ADE_844_MUTATION").as_deref() == Ok("${name}")`;

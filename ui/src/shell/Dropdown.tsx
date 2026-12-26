@@ -82,6 +82,8 @@ export function Dropdown<T extends string>(props: {
   anchored?: boolean;
   /** While rows lie below, the open list ends in the middle of one. */
   cutRow?: boolean;
+  /** The room below which this popup may choose the upper side. */
+  minRoomBelow?: number;
 }) {
   const ownId = createUniqueId();
   const buttonId = () => props.id ?? ownId;
@@ -151,7 +153,10 @@ export function Dropdown<T extends string>(props: {
     const box = button.getBoundingClientRect();
     const below = window.innerHeight - box.bottom;
     const up =
-      !props.anchored && !props.footer && below < roomBelow && box.top > below;
+      !props.anchored &&
+      !props.footer &&
+      below < (props.minRoomBelow ?? roomBelow) &&
+      box.top > below;
     setPlace({
       "--dropdown-left": `${String(box.left)}px`,
       "--dropdown-width": `${String(box.width)}px`,

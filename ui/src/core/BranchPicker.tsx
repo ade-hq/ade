@@ -61,11 +61,52 @@ export function BranchPicker(props: {
   const [failure, setFailure] = createSignal<string>();
   const [readFailure, setReadFailure] = createSignal(false);
   let searchField: HTMLInputElement | undefined;
+  const roomForRows = () => {
+    const note = searchField?.closest(".branch-picker-note");
+    const popup = note?.parentElement;
+    const rows = popup?.querySelectorAll(
+      '.dropdown-list > [role="option"]:nth-child(-n + 4)',
+    );
+    if (!note || !popup || !rows?.length || !popup.getClientRects().length)
+      return;
+    const first = rows[0]!.getBoundingClientRect();
+    const last = rows[rows.length - 1]!.getBoundingClientRect();
+    const style = getComputedStyle(popup);
+    const frame = [
+      style.paddingTop,
+      style.paddingBottom,
+      style.borderTopWidth,
+      style.borderBottomWidth,
+    ].reduce((sum, value) => sum + parseFloat(value), 0);
+    const rowsHeight =
+      last.bottom - first.top - (rows.length === 4 ? last.height / 2 : 0);
+    // Dropdown reserves 12 px outside the popup. Round past the row midpoint.
+    return (
+      Math.floor(
+        note.getBoundingClientRect().height + rowsHeight + frame + 12,
+      ) + 1
+    );
+  };
   const positionTrigger = () => {
-    if (window.matchMedia("(min-width: 44rem)").matches) {
-      document
-        .getElementById(props.id)
-        ?.scrollIntoView({ block: "center", inline: "nearest" });
+    if (!window.matchMedia("(min-width: 44rem)").matches) return;
+    const trigger = document.getElementById(props.id);
+    const room = roomForRows();
+    if (!trigger || room === undefined) return;
+    const box = trigger.getBoundingClientRect();
+    const missing = room - (window.innerHeight - box.bottom);
+    if (missing <= 0 || box.top >= room) return;
+
+    for (let pane = trigger.parentElement; pane; pane = pane.parentElement) {
+      const documentScroll = pane === document.scrollingElement;
+      const style = getComputedStyle(pane);
+      if (!documentScroll && !/auto|scroll/.test(style.overflowY)) continue;
+      if (pane.scrollHeight <= pane.clientHeight) continue;
+      const top =
+        (documentScroll ? 0 : pane.getBoundingClientRect().top) +
+        (parseFloat(style.scrollPaddingTop) || 0);
+      const shift = Math.min(missing, box.top - top);
+      if (shift > 0) pane.scrollBy({ top: shift, behavior: "instant" });
+      break;
     }
   };
   createEffect(open, (shown) => {
@@ -78,11 +119,7 @@ export function BranchPicker(props: {
       searchField.focus();
     };
     trigger?.addEventListener("keydown", tabToSearch, true);
-    window.addEventListener("resize", positionTrigger);
-    return () => {
-      trigger?.removeEventListener("keydown", tabToSearch, true);
-      window.removeEventListener("resize", positionTrigger);
-    };
+    return () => trigger?.removeEventListener("keydown", tabToSearch, true);
   });
   createEffect(
     () => props.projectId,
@@ -113,6 +150,7 @@ export function BranchPicker(props: {
       let seq = 0;
       let sub: number | undefined;
       let searchTimer: ReturnType<typeof setTimeout> | undefined;
+      let positionFrame: number | undefined;
       let revision = 0;
       const receive = async (refresh: Refresh = "none") => {
         const requested = ++seq;
@@ -130,6 +168,8 @@ export function BranchPicker(props: {
           }
           setReading(result);
           setReadFailure(false);
+          if (positionFrame === undefined && !search)
+            positionFrame = requestAnimationFrame(positionTrigger);
         } catch {
           if (active && requested === seq) setReadFailure(true);
         }
@@ -184,6 +224,7 @@ export function BranchPicker(props: {
       return () => {
         active = false;
         clearTimeout(searchTimer);
+        if (positionFrame !== undefined) cancelAnimationFrame(positionFrame);
         load = undefined;
         stop();
         if (sub !== undefined) unsubscribe(sub);
@@ -280,8 +321,8 @@ export function BranchPicker(props: {
         disabled={props.disabled}
         busy={!!working()}
         cutRow
+        minRoomBelow={roomForRows()}
         onOpen={() => {
-          positionTrigger();
           setQuery("");
           setInvalid(false);
           setOpen(true);

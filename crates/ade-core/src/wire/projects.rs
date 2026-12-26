@@ -15,9 +15,9 @@ pub(crate) const BRANCH_PREPARE: &str = "project.branch.prepare";
 #[serde(deny_unknown_fields)]
 pub struct BranchesArgs {
     pub project_id: Uuid7,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BranchRefresh::is_none")]
     pub refresh: BranchRefresh,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub search: String,
 }
 
@@ -28,6 +28,12 @@ pub enum BranchRefresh {
     None,
     Open,
     Force,
+}
+
+impl BranchRefresh {
+    fn is_none(&self) -> bool {
+        *self == Self::None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
