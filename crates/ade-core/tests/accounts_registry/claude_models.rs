@@ -157,8 +157,8 @@ impl Claude {
     }
 }
 
-/// A core with one Claude Code account. `None` on Windows, where the core never asks.
-fn account(script: Script) -> Option<(Fixture, Arc<Claude>, String)> {
+/// A core with one Claude Code account.
+fn account(script: Script) -> (Fixture, Arc<Claude>, String) {
     account_waiting(script, WAIT)
 }
 
@@ -175,11 +175,9 @@ fn wait_for_clients(fx: &mut Fixture, wait: Duration) {
     fx.restart();
 }
 
-fn account_waiting(script: Script, wait: Duration) -> Option<(Fixture, Arc<Claude>, String)> {
-    if ade_platform::host_os() == ade_platform::HostOs::Windows {
-        return None;
-    }
+fn account_waiting(script: Script, wait: Duration) -> (Fixture, Arc<Claude>, String) {
     let mut fx = Fixture::start("", true);
+    fx.with_claude_usage_profile();
     wait_for_clients(&mut fx, wait);
     let claude = Arc::new(Claude {
         script: Mutex::new(script),
@@ -192,7 +190,7 @@ fn account_waiting(script: Script, wait: Duration) -> Option<(Fixture, Arc<Claud
     );
     let home = fx.dir("listed");
     let id = account_id(&fx.register("claude_code", &home)).to_owned();
-    Some((fx, claude, id))
+    (fx, claude, id)
 }
 
 /// Models in an order that no sorting gives.
@@ -248,9 +246,7 @@ fn ids(options: &Value) -> Vec<&str> {
 
 #[test]
 fn the_list_of_an_account_is_the_programs_own_in_its_order_and_outlives_the_core() {
-    let Some((mut fx, claude, id)) = account(answers()) else {
-        return;
-    };
+    let (mut fx, claude, id) = account(answers());
     assert_eq!(claude.count("asked for models"), 1);
     let listed = options(&fx, &id);
     assert_eq!(
@@ -271,13 +267,14 @@ fn the_list_of_an_account_is_the_programs_own_in_its_order_and_outlives_the_core
     assert_eq!(old["default_model"], "claude-opus-5-6");
     fx.restart();
     assert_eq!(options(&fx, &id), listed);
+    println!(
+        "ADE-473 finished assertions: the_list_of_an_account_is_the_programs_own_in_its_order_and_outlives_the_core"
+    );
 }
 
 #[test]
 fn an_answer_without_a_proved_sign_in_leaves_the_kept_list_as_it_was() {
-    let Some((fx, claude, id)) = account(answers()) else {
-        return;
-    };
+    let (fx, claude, id) = account(answers());
     let kept = options(&fx, &id);
     claude.change(|script| {
         script.service = Service::Away;
@@ -292,6 +289,9 @@ fn an_answer_without_a_proved_sign_in_leaves_the_kept_list_as_it_was() {
     assert_eq!(after["catalog"]["status"], "stale", "{after}");
     assert_eq!(after["catalog"]["error"], "source_failed");
     assert_eq!(ids(&options(&fx, &id)), ids(&kept));
+    println!(
+        "ADE-473 finished assertions: an_answer_without_a_proved_sign_in_leaves_the_kept_list_as_it_was"
+    );
 }
 
 #[test]
@@ -300,9 +300,7 @@ fn until_a_list_is_proved_the_documented_names_stand() {
         service: Service::Away,
         ..answers()
     };
-    let Some((fx, claude, id)) = account(away) else {
-        return;
-    };
+    let (fx, claude, id) = account(away);
     let named = options(&fx, &id);
     assert_eq!(ids(&named), ["opus", "sonnet", "haiku", "fable"], "{named}");
     assert_eq!(named["catalog"]["source"], "documented");
@@ -318,6 +316,7 @@ fn until_a_list_is_proved_the_documented_names_stand() {
         "{listed}"
     );
     assert_eq!(listed["catalog"]["status"], "ready");
+    println!("ADE-473 finished assertions: until_a_list_is_proved_the_documented_names_stand");
 }
 
 #[test]
@@ -328,9 +327,7 @@ fn a_sign_in_confirmed_later_trades_the_documented_names_for_the_list() {
         elsewhere: true,
         ..answers()
     };
-    let Some((mut fx, claude, id)) = account(unconfirmed) else {
-        return;
-    };
+    let (mut fx, claude, id) = account(unconfirmed);
     let named = options(&fx, &id);
     assert_eq!(ids(&named), ["opus", "sonnet", "haiku", "fable"], "{named}");
     assert_eq!(named["catalog"]["refreshable"], false, "{named}");
@@ -351,13 +348,14 @@ fn a_sign_in_confirmed_later_trades_the_documented_names_for_the_list() {
         ["sonnet", "opus", "extra", "haiku"],
         "{listed}"
     );
+    println!(
+        "ADE-473 finished assertions: a_sign_in_confirmed_later_trades_the_documented_names_for_the_list"
+    );
 }
 
 #[test]
 fn a_sign_out_takes_the_list_with_it() {
-    let Some((mut fx, claude, id)) = account(answers()) else {
-        return;
-    };
+    let (mut fx, claude, id) = account(answers());
     claude.change(|script| script.service = Service::Nobody);
     ok(fx.read("account.read_limits", json!({"account_id": id})));
     let gone = options(&fx, &id);
@@ -370,6 +368,7 @@ fn a_sign_out_takes_the_list_with_it() {
     assert_eq!(checked["account"]["sign_in"]["state"], "signed_in");
     let named = options(&fx, &id);
     assert_eq!(named["catalog"]["source"], "documented", "{named}");
+    println!("ADE-473 finished assertions: a_sign_out_takes_the_list_with_it");
 }
 
 /// Waits until the client has been asked for its models `asked` times and every client has left.
@@ -389,15 +388,15 @@ fn until_left(claude: &Claude, asked: usize) {
 
 /// A core whose account has no list yet: its registration proved no sign-in. From now on the
 /// client answers about the limits, and never about its models.
-fn without_a_list() -> Option<(Fixture, Arc<Claude>, String)> {
+fn without_a_list() -> (Fixture, Arc<Claude>, String) {
     let away = Script {
         service: Service::Away,
         silent: true,
         ..answers()
     };
-    let (fx, claude, id) = account(away)?;
+    let (fx, claude, id) = account(away);
     claude.change(|script| script.service = Service::Answers);
-    Some((fx, claude, id))
+    (fx, claude, id)
 }
 
 fn read_at_once(fx: &mut Fixture, id: &str) {
@@ -408,9 +407,7 @@ fn read_at_once(fx: &mut Fixture, id: &str) {
 
 #[test]
 fn a_reading_and_a_check_do_not_wait_for_the_list() {
-    let Some((mut fx, claude, id)) = without_a_list() else {
-        return;
-    };
+    let (mut fx, claude, id) = without_a_list();
     let answered = claude.count("answered");
     // The client is left to be asked, and a second reading takes what is stored.
     read_at_once(&mut fx, &id);
@@ -423,13 +420,12 @@ fn a_reading_and_a_check_do_not_wait_for_the_list() {
     assert!(asked.elapsed() < AT_ONCE, "{:?}", asked.elapsed());
     assert_eq!(checked["account"]["sign_in"]["state"], "signed_in");
     assert_eq!(claude.count("asked for models"), 0);
+    println!("ADE-473 finished assertions: a_reading_and_a_check_do_not_wait_for_the_list");
 }
 
 #[test]
 fn a_client_that_brought_no_list_is_asked_again_only_by_a_refresh() {
-    let Some((mut fx, claude, id)) = without_a_list() else {
-        return;
-    };
+    let (mut fx, claude, id) = without_a_list();
     read_at_once(&mut fx, &id);
     until_left(&claude, 1);
     let answered = claude.count("answered");
@@ -459,13 +455,14 @@ fn a_client_that_brought_no_list_is_asked_again_only_by_a_refresh() {
         "{listed}"
     );
     assert_eq!(claude.count("asked for models"), 3);
+    println!(
+        "ADE-473 finished assertions: a_client_that_brought_no_list_is_asked_again_only_by_a_refresh"
+    );
 }
 
 #[test]
 fn a_kept_list_is_asked_for_again_only_when_it_is_a_day_old() {
-    let Some((mut fx, claude, id)) = account(answers()) else {
-        return;
-    };
+    let (mut fx, claude, id) = account(answers());
     let kept = fx.core.client.paths.dirs().cache.join("model-lists");
     let kept = kept.join(format!("{id}.json"));
     claude.change(|script| script.models = vec!["sonnet", "fable"]);
@@ -494,13 +491,14 @@ fn a_kept_list_is_asked_for_again_only_when_it_is_a_day_old() {
         assert!(Instant::now() < deadline, "the new list was not kept");
         thread::sleep(Duration::from_millis(20));
     }
+    println!(
+        "ADE-473 finished assertions: a_kept_list_is_asked_for_again_only_when_it_is_a_day_old"
+    );
 }
 
 #[test]
 fn the_default_row_reads_the_settings_of_the_account_and_of_the_project() {
-    let Some((fx, _, id)) = account(answers()) else {
-        return;
-    };
+    let (fx, _, id) = account(answers());
     let home = fx.home.join("listed");
     fs::write(home.join("settings.json"), r#"{"model":"haiku"}"#).unwrap();
     assert_eq!(options(&fx, &id)["default_model"], "haiku");
@@ -533,6 +531,9 @@ fn the_default_row_reads_the_settings_of_the_account_and_of_the_project() {
     let broken = request(&fx, "account.model_options", args);
     assert_eq!(broken["default_model"], Value::Null, "{broken}");
     assert_eq!(options(&fx, &id)["default_model"], "haiku");
+    println!(
+        "ADE-473 finished assertions: the_default_row_reads_the_settings_of_the_account_and_of_the_project"
+    );
 }
 
 #[test]
@@ -544,21 +545,20 @@ fn a_check_has_the_numbers_that_come_shortly_before_its_deadline() {
         delay: LATE,
         ..answers()
     };
-    let Some((mut fx, _, id)) = account_waiting(slow, SHORT) else {
-        return;
-    };
+    let (mut fx, _, id) = account_waiting(slow, SHORT);
     let deadline = Instant::now() + Duration::from_secs(10);
     while stored(&mut fx, &id)["sign_in"]["state"] != "signed_in" {
         assert!(Instant::now() < deadline, "{}", stored(&mut fx, &id));
         thread::sleep(Duration::from_millis(20));
     }
+    println!(
+        "ADE-473 finished assertions: a_check_has_the_numbers_that_come_shortly_before_its_deadline"
+    );
 }
 
 #[test]
 fn a_refresh_has_the_numbers_that_come_shortly_before_its_deadline() {
-    let Some((mut fx, claude, id)) = account(answers()) else {
-        return;
-    };
+    let (mut fx, claude, id) = account(answers());
     wait_for_clients(&mut fx, SHORT);
     claude.change(|script| {
         script.silent = true;
@@ -569,6 +569,9 @@ fn a_refresh_has_the_numbers_that_come_shortly_before_its_deadline() {
     let after = stored(&mut fx, &id);
     assert!(after["limits"]["read_at"].is_string(), "{after}");
     assert_ne!(after["limits"]["read_at"], before, "{after}");
+    println!(
+        "ADE-473 finished assertions: a_refresh_has_the_numbers_that_come_shortly_before_its_deadline"
+    );
 }
 
 #[test]
@@ -579,9 +582,7 @@ fn a_list_that_comes_after_an_early_answer_is_kept() {
         delay: LATE,
         ..answers()
     };
-    let Some((mut fx, claude, id)) = account_waiting(slow, SHORT) else {
-        return;
-    };
+    let (mut fx, claude, id) = account_waiting(slow, SHORT);
     until_listed(&fx, &claude, &id, 1);
     // A check by hand of an account that is signed in, with no list yet.
     claude.change(|script| {
@@ -599,6 +600,7 @@ fn a_list_that_comes_after_an_early_answer_is_kept() {
     let checked = ok(fx.read("account.check_sign_in", json!({"account_id": id})));
     assert_eq!(checked["account"]["sign_in"]["state"], "signed_in");
     until_listed(&fx, &claude, &id, 3);
+    println!("ADE-473 finished assertions: a_list_that_comes_after_an_early_answer_is_kept");
 }
 
 /// The program's own list stands, and it is the one of the `asked`th question about models.
@@ -614,9 +616,7 @@ fn until_listed(fx: &Fixture, claude: &Claude, id: &str, asked: usize) {
 
 #[test]
 fn a_sign_in_in_the_same_folder_drops_the_list_and_the_miss_of_before() {
-    let Some((mut fx, claude, id)) = account(answers()) else {
-        return;
-    };
+    let (mut fx, claude, id) = account(answers());
     assert_eq!(ids(&options(&fx, &id)), answers().models);
     let sign_in = |fx: &mut Fixture| {
         ok(fx.write("account.sign_in", json!({"account_id": id})));
@@ -648,6 +648,9 @@ fn a_sign_in_in_the_same_folder_drops_the_list_and_the_miss_of_before() {
         assert!(Instant::now() < deadline, "{}", options(&fx, &id));
         thread::sleep(Duration::from_millis(20));
     }
+    println!(
+        "ADE-473 finished assertions: a_sign_in_in_the_same_folder_drops_the_list_and_the_miss_of_before"
+    );
 }
 
 #[test]
@@ -656,9 +659,7 @@ fn what_the_first_answer_proved_counts_when_the_client_then_fails() {
         fails: true,
         ..answers()
     };
-    let Some((mut fx, claude, id)) = account(failing) else {
-        return;
-    };
+    let (mut fx, claude, id) = account(failing);
     // The check of an account that is being added.
     assert_eq!(claude.count("asked for models"), 1);
     let added = stored(&mut fx, &id);
@@ -676,6 +677,9 @@ fn what_the_first_answer_proved_counts_when_the_client_then_fails() {
     assert_eq!(after["sign_in"]["state"], "signed_in", "{after}");
     assert_eq!(refreshed["catalog"]["source"], "documented", "{refreshed}");
     assert_eq!(refreshed["catalog"]["error"], "source_failed");
+    println!(
+        "ADE-473 finished assertions: what_the_first_answer_proved_counts_when_the_client_then_fails"
+    );
 }
 
 #[test]
@@ -684,14 +688,15 @@ fn a_model_call_after_the_first_answer_still_stops_the_questions() {
         calls: true,
         ..answers()
     };
-    let Some((fx, claude, id)) = account(calling) else {
-        return;
-    };
+    let (fx, claude, id) = account(calling);
     assert_eq!(claude.count("asked for models"), 1);
     refresh(&fx, &id);
     assert_eq!(
         claude.count("answered"),
         1,
         "asked again after a model call"
+    );
+    println!(
+        "ADE-473 finished assertions: a_model_call_after_the_first_answer_still_stops_the_questions"
     );
 }
