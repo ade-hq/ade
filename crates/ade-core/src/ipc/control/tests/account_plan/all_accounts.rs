@@ -6,7 +6,7 @@ use crate::store::{
 };
 
 /// An account as a person connects it: nobody has said yet whether it can charge extra.
-async fn unchecked(core: &Core, owner: &mut Client, name: &str) -> Account {
+pub(super) async fn unchecked(core: &Core, owner: &mut Client, name: &str) -> Account {
     let path = core.root.path().join(name);
     fs::create_dir_all(&path).unwrap();
     let args = json!({"client":"claude_code", "kind":"subscription", "path":path, "label":name});

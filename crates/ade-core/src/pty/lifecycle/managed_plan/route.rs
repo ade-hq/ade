@@ -708,6 +708,7 @@ impl Press {
                         own: own.clone(),
                         proven: None,
                         unasked: self.gates == Gates::Asked,
+                        new_project: false,
                     },
                     self.asked.clone(),
                 ),
@@ -855,6 +856,7 @@ pub(in crate::pty::lifecycle) fn again(
         own: None,
         proven: None,
         unasked: asked,
+        new_project: false,
     };
     // It goes on with the decision the replacement was admitted with.
     choose_with(service, db, plan, request, review, cwd, (scan, None)).map(Some)

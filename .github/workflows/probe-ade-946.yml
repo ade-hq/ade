@@ -25,6 +25,7 @@ jobs:
           - {part: library, runner: ubuntu-24.04}
           - {part: files, runner: ubuntu-24.04}
           - {part: halves, runner: ubuntu-24.04}
+          - {part: wizard_red, runner: ubuntu-24.04}
     defaults:
       run:
         shell: bash

@@ -7,7 +7,7 @@ run() {
   cargo test --locked -p ade-core "$@" > run.log 2>&1
   local status=$?
   echo "exit $status"
-  grep -aE "^test result|^test .*(FAILED|all_accounts|wizards_first)" run.log
+  grep -aE "^test result|^test .*(FAILED|all_accounts|wizards_first|new_project)" run.log
   if ((status)); then
     if grep -q '^error' run.log; then grep -aA14 '^error' run.log | head -200; fi
     sed -n '/^failures:/,$p' run.log | grep -aE "^---- |panicked at|assertion |left|right|waiting for|error|^    |code" | cut -c1-600 | head -160
@@ -20,7 +20,7 @@ red() {
 }
 store=crates/ade-core/src/store/account_plan.rs
 case $PART in
-library) run --features sandbox --lib -- account_plan:: store:: usage:: pick:: accounts:: wire:: ipc::tests ;;
+library) run --features sandbox --lib -- account_plan:: store:: usage:: pick:: accounts:: wire:: ipc::tests introduction:: ;;
 files)
   run --features test-loopback,sandbox --no-fail-fast --test project_create --test project_plan \
     --test store_control --test store_creations --test store_database --test store_handovers \
@@ -38,6 +38,15 @@ halves)
   perl -0pi -e 's/None if subscriptions\(connection\)\?\.is_empty\(\) =>/None if true =>/' "$store"
   git diff --quiet -- "$store" && { echo "the half did not apply"; exit 1; }
   run --features test-loopback,sandbox --test project_create the_wizards_first_agent
+  red
+  failed=0
+  ;;
+wizard_red)
+  # The cases of the wizard's account check on the code before it.
+  git checkout -q e84a5d026269596baa107caa7c5e2cb5f837ecf8 -- crates/ade-core || exit 1
+  run --features sandbox --lib -- account_plan::new_project
+  red
+  run --features test-loopback,sandbox --test project_create never_starts_on_a_paid_default
   red
   failed=0
   ;;

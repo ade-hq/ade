@@ -1117,8 +1117,9 @@ fn plan_roles(
     Ok(roles)
 }
 
-/// The account a start will use: the given one, else the one `account.resolve` names now. A
-/// refusal the start itself would make is a problem (projects.md 2.2 check 3).
+/// The account a start will use: the given one, else one by the list that the new project will get,
+/// else the one `account.resolve` names now. A refusal the start itself would make is a problem
+/// (projects.md 2.2 check 3).
 fn resolve(
     service: &Service,
     role: &CreateRole,
@@ -1128,17 +1129,24 @@ fn resolve(
 ) -> Option<String> {
     // Read-only (projects.md 2.1): the gates are read as the store holds them and never refreshed
     // here; an unknown ceiling is read by the launch.
-    let resolved = service
-        .resolve_account_gated(
-            &ResolveArgs {
-                client: role.client,
-                account_id: role.account_id.clone(),
-                role_id: None,
-                project_id: project_id.map(str::to_owned),
-            },
-            crate::accounts::gate::Gates::Skipped,
-            false,
-        )
+    let account_id = if role.account_id.is_none() && project_id.is_none() {
+        listed_account(service, role)
+    } else {
+        Ok(role.account_id.clone())
+    };
+    let resolved = account_id
+        .and_then(|account_id| {
+            service.resolve_account_gated(
+                &ResolveArgs {
+                    client: role.client,
+                    account_id,
+                    role_id: None,
+                    project_id: project_id.map(str::to_owned),
+                },
+                crate::accounts::gate::Gates::Skipped,
+                false,
+            )
+        })
         .and_then(|resolved| {
             service
                 .plan_start_gates(&resolved.binding.account_id, project_id)
@@ -1166,6 +1174,21 @@ fn resolve(
             role.account_id.clone()
         }
     }
+}
+
+/// The account by the list that the new project will get. `None`: it will get none, and the
+/// program's default account serves it.
+fn listed_account(
+    service: &Service,
+    role: &CreateRole,
+) -> Result<Option<String>, crate::wire::common::Error<ErrorCode>> {
+    let db = service.store_handle().ok_or_else(crate::ipc::internal)?;
+    let plan = db.lock().expect("store poisoned").new_project_plan();
+    let Some(plan) = plan.map_err(|_| crate::ipc::internal())? else {
+        return Ok(None);
+    };
+    let home = service.platform.paths.home();
+    crate::pty::lifecycle::managed_plan::first_account(service, &db, plan, role, home).map(Some)
 }
 
 fn client_details(client: AccountClient) -> JsonObject {
