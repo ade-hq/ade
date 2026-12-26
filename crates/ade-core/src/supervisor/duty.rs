@@ -79,6 +79,9 @@ pub(crate) struct Duty {
     running: Mutex<()>,
     #[cfg(test)]
     watch_pause: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// How many passes have begun.
+    #[cfg(test)]
+    passes: std::sync::atomic::AtomicU64,
     /// The proved generations whose line is still on its way (recovery.md, going on with the
     /// work). They end with this instance, so nothing of this is saved.
     pub(super) going_on: Mutex<Vec<GoingOn>>,
@@ -98,6 +101,8 @@ impl Default for Duty {
             running: Mutex::new(()),
             #[cfg(test)]
             watch_pause: Mutex::default(),
+            #[cfg(test)]
+            passes: std::sync::atomic::AtomicU64::default(),
             going_on: Mutex::default(),
         }
     }
@@ -112,6 +117,12 @@ impl Duty {
     #[cfg(test)]
     pub(crate) fn try_writer(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
         self.running.try_lock().ok()
+    }
+
+    /// One pass runs at a time, so all but the last of them are over.
+    #[cfg(test)]
+    pub(crate) fn passes_begun(&self) -> u64 {
+        self.passes.load(Ordering::Acquire)
     }
 
     #[cfg(test)]
@@ -183,6 +194,8 @@ pub(crate) fn tick(service: &Arc<Service>) {
     let Some(store) = service.store_handle() else {
         return;
     };
+    #[cfg(test)]
+    service.recovery.passes.fetch_add(1, Ordering::AcqRel);
     service
         .recovery
         .taken
