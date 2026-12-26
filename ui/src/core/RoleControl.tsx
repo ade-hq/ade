@@ -71,6 +71,7 @@ export function WorktreeSandboxField(props: {
         anchored={props.anchored}
         value={props.value}
         busy={props.busy}
+        saving={props.busy}
         describedBy={hint() ? `${id}-hint` : undefined}
         options={[
           { value: "off", label: words.off },
@@ -120,6 +121,7 @@ export function AnswerLanguageField(props: {
         anchored={props.anchored}
         value={props.value ?? "client"}
         busy={props.busy}
+        saving={props.busy}
         describedBy={hint() ? `${id}-note` : undefined}
         options={[
           { value: "client", label: languageName(null) },
@@ -287,6 +289,7 @@ export function PermissionField(props: {
         anchored={props.anchored}
         value={props.value}
         busy={props.busy}
+        saving={props.busy}
         describedBy={
           [
             ...(warned() ? [warningId()] : []),

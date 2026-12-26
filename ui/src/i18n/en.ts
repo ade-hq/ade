@@ -1127,6 +1127,8 @@ export const en = {
     /** An answer to an agent whose stop has not ended in time (core-ipc.md 2.9). */
     answerUnheard:
       "The agent is still being stopped, so it did not get your answer. Press again later.",
+    /** A switch while the core saves what was just chosen. */
+    saving: "Saving…",
     unusableFix: {
       install: "How to install the program",
       missing: (path: string) => `There is no folder at ${path}`,
@@ -2427,6 +2429,9 @@ export const en = {
       others: (count: number) => `Deny also refuses other requests: ${count}`,
       inTerminal: "Answer this question in the terminal.",
       silent: "OpenCode did not answer. Try again.",
+      /** Its stop has not ended in time, and the question ends with this run (core-ipc.md 2.9). */
+      stopping:
+        "The agent is being stopped and did not get your answer. Answer when it runs again.",
       sent: "Answer sent",
       late: "This question is already answered",
       /** The client can go on showing one of several closed requests. */

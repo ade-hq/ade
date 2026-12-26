@@ -119,11 +119,16 @@ label.wt-cleanup-name,
 }
 
 .wt-pin {
+  position: relative;
   grid-column: 1 / -1;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0 var(--space-3);
+}
+
+.wt-pin > label:has(> [aria-disabled="true"]) {
+  opacity: 0.6;
 }
 
 .wt-pin > label {

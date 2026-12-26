@@ -295,6 +295,7 @@ export function ProjectMode(props: {
             describedBy={hintId}
             value={mode()}
             disabled={busy()}
+            saving={busy()}
             options={(["single", "team"] as const).map((value) => ({
               value,
               label: text.mode[value],

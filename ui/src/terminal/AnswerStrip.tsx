@@ -12,6 +12,7 @@ import {
   onSettled,
 } from "solid-js";
 import { revealQuietly } from "../actions/arrival";
+import { isStillStopping } from "../core/errors";
 import { notConnected } from "../data/start-reason";
 import { CoreError, type CoreClient } from "../ipc/client";
 import type {
@@ -42,6 +43,17 @@ const isAnswered = (error: unknown) =>
   error.code === "conflict" &&
   error.payload.details.reason === "question_answered";
 
+/** Why an answer did not reach the agent, as the card says it. */
+type Unsent = "silent" | "stopping";
+const unsent = (error: unknown): Unsent =>
+  error instanceof CoreError &&
+  isStillStopping(error.code, error.payload.details)
+    ? "stopping"
+    : "silent";
+
+const noteText = (note: "openFirst" | Unsent) =>
+  note === "openFirst" ? words.openFirst : text[note];
+
 function heading({ kind, tool = "" }: Common_AgentQuestion): string {
   if (kind === "question") return words.asksQuestion;
   return Object.hasOwn(text.asks, tool)
@@ -63,11 +75,11 @@ function QuestionCard(props: {
   id: string;
   question: Common_AgentQuestion;
   taps: Taps;
-  /** Sends the answer; `silent` when nothing came back, so it can be repeated. */
+  /** Sends the answer, and says why it did not reach the agent. */
   onAnswer: (
     question: Common_AgentQuestion,
     choice: string,
-  ) => Promise<"silent" | undefined>;
+  ) => Promise<Unsent | undefined>;
 }) {
   const headingId = createUniqueId();
   /** The text the person has opened: another one of this question is folded. */
@@ -75,7 +87,7 @@ function QuestionCard(props: {
   const opened = () => openedText() === props.question.text;
   const [cut, setCut] = createSignal(false);
   const [sending, setSending] = createSignal(false);
-  const [note, setNote] = createSignal<"openFirst" | "silent">();
+  const [note, setNote] = createSignal<"openFirst" | Unsent>();
   let card!: HTMLDivElement;
   let asked!: HTMLPreElement;
   /** As in the dialogue: Deny, then Allow. */
@@ -177,11 +189,7 @@ function QuestionCard(props: {
         </div>
       </Show>
       <Show when={note()}>
-        {(kind) => (
-          <p role="alert">
-            {kind() === "silent" ? text.silent : words.openFirst}
-          </p>
-        )}
+        {(kind) => <p role="alert">{noteText(kind())}</p>}
       </Show>
     </div>
   );
@@ -261,7 +269,7 @@ export function AnswerStrip(props: {
   async function answer(
     asked: Common_AgentQuestion,
     choice: string,
-  ): Promise<"silent" | undefined> {
+  ): Promise<Unsent | undefined> {
     const { client, terminalId: terminal_id } = props;
     const close = () =>
       setQuestion((now) => (now?.id === asked.id ? null : now));
@@ -272,7 +280,8 @@ export function AnswerStrip(props: {
         choice,
       });
     } catch (error) {
-      if (!isAnswered(error)) return notConnected(error) ? undefined : "silent";
+      if (!isAnswered(error))
+        return notConnected(error) ? undefined : unsent(error);
       if (!shownNow) return undefined;
       tell("late");
       close();

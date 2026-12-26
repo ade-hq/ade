@@ -1,6 +1,6 @@
 // ADE-918 (core-ipc.md 2.9): another program holds the core's database while the person changes a
-// switch. The core tries the press again, and the switch shows what is saved all the time: the old
-// value until the core has saved the new one, and the old one still after a final no.
+// switch. The core tries the press again. The switch shows the choice from the press on, greyed until
+// it is saved, and goes back once, with the reason, after a final no. Nothing moves meanwhile.
 import { expect, test } from "@playwright/test";
 import { shot } from "./support/core-build";
 import {
@@ -15,14 +15,20 @@ const text = {
   label: "Язык ответов",
   before: "Как у агента",
   after: "Русский",
+  saving: "Сохраняем…",
   busy: "База данных adehq сейчас занята. Ничего не изменилось. Нажмите ещё раз.",
 } as const;
 
-for (const width of [390, 1440]) {
+for (const [width, height] of [
+  [390, 844],
+  // The smallest window of the app.
+  [800, 600],
+  [1440, 950],
+] as const) {
   test.describe(`a held database at ${String(width)}px`, () => {
     test.use({
       locale: "ru-RU",
-      viewport: { width, height: width === 390 ? 844 : 950 },
+      viewport: { width, height },
     });
 
     test(
@@ -32,7 +38,7 @@ for (const width of [390, 1440]) {
         annotation: {
           type: "why-widths",
           description:
-            "the refusal and the open field share one narrow column at 390",
+            "the refusal and the open field share one narrow column at 390 and a low window at 800",
         },
       },
       async ({ page }, info) => {
@@ -84,12 +90,15 @@ for (const width of [390, 1440]) {
             () =>
               (window as unknown as { ADE_918_SHOWN: string[] }).ADE_918_SHOWN,
           );
+        const top = async () => (await field.boundingBox())!.y;
+        const saving = field.getByRole("status");
         const press = async () => {
           await choice.click();
           await field
             .getByRole("option", { name: text.after, exact: true })
             .click();
           await expect(choice).toBeDisabled();
+          await expect(choice).toHaveText(text.after);
         };
 
         await expect(choice).toHaveText(text.before);
@@ -97,17 +106,23 @@ for (const width of [390, 1440]) {
 
         // A read goes ahead of the press and brings the value that is saved.
         await press();
+        const before = await field.boundingBox();
         expect(await releaseLanguage(page, "read")).toBe(true);
+        await expect(saving).toHaveText(text.saving);
         await expect(choice).toBeDisabled();
-        await expect(choice).toHaveText(text.before);
+        await expect(choice).toHaveText(text.after);
         await frame("2-tried-again");
+        expect(await field.boundingBox()).toEqual(before);
 
         expect(await releaseLanguage(page, "locked")).toBe(true);
-        await expect(page.getByRole("alert")).toContainText(text.busy);
+        const alert = page.getByRole("alert").filter({ hasText: text.busy });
+        await expect(alert).toBeInViewport({ ratio: 1 });
+        await expect(saving).toHaveCount(0);
         await expect(choice).toBeEnabled();
         await expect(choice).toHaveText(text.before);
         await frame("3-final-no");
-        expect(await shown()).toEqual([text.before]);
+        expect(await shown()).toEqual([text.before, text.after, text.before]);
+        const after = await top();
 
         await press();
         expect(await releaseLanguage(page, "read")).toBe(true);
@@ -116,7 +131,13 @@ for (const width of [390, 1440]) {
         await expect(choice).toBeEnabled();
         await expect(page.getByRole("alert")).toHaveCount(0);
         await frame("4-saved");
-        expect(await shown()).toEqual([text.before, text.after]);
+        expect(await top()).toBe(after);
+        expect(await shown()).toEqual([
+          text.before,
+          text.after,
+          text.before,
+          text.after,
+        ]);
       },
     );
   });

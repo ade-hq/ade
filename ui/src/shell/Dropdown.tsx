@@ -18,6 +18,7 @@ import type { JSX } from "@solidjs/web";
 import { strings } from "../strings";
 import { ChevronDown } from "./icons";
 import { pointerMoved } from "./pointer-moved";
+import { Saving } from "./Saving";
 import "./dropdown.css";
 
 export interface DropdownOption<T extends string> {
@@ -68,6 +69,11 @@ export function Dropdown<T extends string>(props: {
    * the focus, which a disabled one loses together with its panel's keys.
    */
   busy?: boolean;
+  /**
+   * What was just chosen here is on its way to the core. The field shows it, and goes back to
+   * `value` when this ends; `value` alone would look as if the choice had not been taken.
+   */
+  saving?: boolean;
   describedBy?: string;
   class?: string;
   onOpen?: () => void;
@@ -110,10 +116,20 @@ export function Dropdown<T extends string>(props: {
   let typed = "";
   let typedAt = 0;
 
+  const [chosen, setChosen] = createSignal<{ value: T }>();
+  const value = () => {
+    const made = props.saving ? chosen() : undefined;
+    return made ? made.value : props.value;
+  };
+  createEffect(
+    () => chosen() !== undefined && !props.saving,
+    (over) => {
+      if (over) setChosen(undefined);
+    },
+  );
+
   const selectedIndex = createMemo(() => {
-    const index = props.options.findIndex(
-      (option) => option.value === props.value,
-    );
+    const index = props.options.findIndex((option) => option.value === value());
     return props.allowEmpty ? index : Math.max(0, index);
   });
   const active = () => {
@@ -447,7 +463,9 @@ export function Dropdown<T extends string>(props: {
     const option = props.options[index];
     if (!option || option.disabled || props.busy) return;
     close();
-    if (option.value !== props.value) props.onChange(option.value);
+    if (option.value === props.value) return;
+    setChosen({ value: option.value });
+    props.onChange(option.value);
   };
 
   /** Typing a label's start moves to it, as in a native select. */
@@ -653,6 +671,7 @@ export function Dropdown<T extends string>(props: {
         </span>
         <ChevronDown />
       </button>
+      <Saving now={!!props.saving && chosen() !== undefined} />
       <Show when={description()}>
         {(value) => (
           <span id={descriptionId} hidden>

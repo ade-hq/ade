@@ -155,6 +155,7 @@ export function MergePolicySettings(props: {
                   labelledBy={reviewId}
                   value={current().independence}
                   disabled={locked()}
+                  saving={busy()}
                   options={independences.map((value) => ({
                     value,
                     label: text.independence[value],
@@ -176,6 +177,7 @@ export function MergePolicySettings(props: {
                   labelledBy={roundsId}
                   value={String(current().maxRounds)}
                   disabled={locked()}
+                  saving={busy()}
                   options={[
                     ...new Set([...roundChoices, String(current().maxRounds)]),
                   ].map((value) => ({
@@ -198,6 +200,7 @@ export function MergePolicySettings(props: {
                   labelledBy={ciId}
                   value={current().ci.mode}
                   disabled={locked()}
+                  saving={busy()}
                   options={ciModes.map((value) => ({
                     value,
                     label: text.ci[value],
