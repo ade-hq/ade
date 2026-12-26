@@ -325,9 +325,47 @@ async fn fails_beside_a_date(
     (pair, agent, far, task)
 }
 
+fn diag(core: &Core, label: &str) {
+    let db = core.db();
+    for (name, sql) in [
+        (
+            "history",
+            "SELECT json_array(seq, kind, reason, due_at, from_generation, to_generation, account_id) FROM recovery_history ORDER BY seq",
+        ),
+        (
+            "episode",
+            "SELECT json_array(state, wait_reason, account_id, wait_due_at, next_reset, attempts, generation, current_generation, due_at, closed_at, terminal_id) FROM recovery_episodes",
+        ),
+        (
+            "generation",
+            "SELECT json_array(terminal_id, n, state, end_reason, json_extract(launch, '$.account_id'), json_extract(launch, '$.gate_stop')) FROM generations ORDER BY terminal_id, n",
+        ),
+        (
+            "assignment",
+            "SELECT json_array(id, state, ended_at, worker_ended) FROM task_assignments",
+        ),
+    ] {
+        let mut rows = db.prepare(sql).unwrap();
+        let found: Vec<String> = rows
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        for row in found {
+            eprintln!("DIAG {label} {name} {row}");
+        }
+    }
+}
+
 /// The start on the agent's own account ends before its session shows. Returns once the wait is
 /// back.
 async fn the_try_fails(core: &Core, pair: &Pair, agent: &Agent) {
+    eprintln!(
+        "DIAG accounts first={} second={} now={}",
+        pair.first.id,
+        pair.second.id,
+        now()
+    );
     assert_resume(&last_launch(core), &pair.first, &agent.launch);
     let tab = agent.started["terminal"]["id"].as_str().unwrap();
     wait("the try in its tab", || {
@@ -339,7 +377,10 @@ async fn the_try_fails(core: &Core, pair: &Pair, agent: &Agent) {
         })
     })
     .await;
+    eprintln!("DIAG the try was made and runs now={}", now());
     ends(core, tab).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    diag(core, "after-try");
     wait("the wait after the try that failed", || {
         wait_of(core, agent).filter(|row| row.2 >= 1)
     })
@@ -375,7 +416,10 @@ async fn a_failed_try_still_waits_for_the_dated_reset_of_another_account() {
                 goes_on(&core, &agent, &pair.second);
                 continue;
             }
+            eprintln!("DIAG date goes now={}", now());
             date_goes(&core, &pair.second, far);
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            diag(&core, "date-gone");
             let until = Instant::now() + BOUND;
             while said_of_tab(&mut owner, &pair.project, &agent).await != "try_failed" {
                 assert!(
@@ -412,6 +456,8 @@ async fn the_pm_is_told_once_when_the_agent_starts_again_and_on_which_account() 
         } else {
             local.format("%Y-%m-%d %H:%M").to_string()
         };
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        diag(&core, "pm-letter");
         let dated = format!(
             "pm: worker was not started again after the limit reset: the one try failed. adehq \
              will start it again {when} on the account “second”."
@@ -503,6 +549,20 @@ async fn a_task_reads_the_rows_reset_for_an_agent_that_stopped_at_its_own_limit(
     ends(&core, terminal["id"].as_str().unwrap()).await;
     names(&mut owner, &pair.project, &agent, &pair.second, sooner).await;
 
+    eprintln!(
+        "DIAG at-limit accounts first={} second={}",
+        pair.first.id, pair.second.id
+    );
+    diag(&core, "at-limit");
+    let read = owner
+        .req("task.get", json!({"task": {"task_id": task}}))
+        .await;
+    eprintln!(
+        "DIAG at-limit task.get {}",
+        ok(&read)["task"]["assignments"]
+    );
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    diag(&core, "at-limit-later");
     let ended = read_end(&mut owner, &task).await;
     assert_eq!(ended["reason"], "at_limit", "{ended}");
     assert_eq!(ended["until"], json!(timestamp(sooner)), "{ended}");
