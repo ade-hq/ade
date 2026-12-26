@@ -8,8 +8,9 @@ use crate::{
     store::Store,
     supervisor::{Service, now},
     wire::{
-        accounts::AccountKind,
-        common::{Error, ErrorCode, Principal},
+        accounts::{AccountKind, Payer, ResolveArgs},
+        agents::AccountClient,
+        common::{Error, ErrorCode, Principal, PrincipalKind},
         control::{ControlOverage, OverageListArgs, OverageResult, OverageSetArgs},
     },
 };
@@ -56,7 +57,7 @@ pub(crate) fn set(
         .account(&args.account_id)
         .map_err(|_| internal())?
         .ok_or_else(|| not_found("account", &args.account_id))?;
-    if account.account.kind != AccountKind::Subscription {
+    if account.account.kind != AccountKind::Subscription || account.account.payer() == Payer::Key {
         return Err(invalid_account("not_a_subscription"));
     }
     let overage = args
@@ -85,9 +86,48 @@ fn invalid_account(reason: &str) -> Error<ErrorCode> {
     )
 }
 
-/// The current account kind and policy decide whether the owner must be asked. ADE does not
-/// know the cost of a client that the plan may not choose by itself or what is left, whatever kind
-/// its account was stored with.
+/// Before an agent's own press, outside the store lock: a client that never said who pays for the
+/// account is asked once. Without an answer the press is asked of the person (`launch_reasons`).
+pub(crate) fn ask_who_pays(
+    service: &Service,
+    store: &Mutex<Store>,
+    principal: &Principal,
+    selection: &ResolveArgs,
+) {
+    if matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone) {
+        return;
+    }
+    // A selection that fails is the launch's to refuse.
+    let selected = crate::accounts::select(&store.lock().expect("store poisoned"), selection);
+    if let Ok((id, _)) = selected {
+        service.ask_who_pays(&id);
+    }
+}
+
+/// The same for the account of a role that exists.
+pub(crate) fn ask_who_pays_for(
+    service: &Service,
+    store: &Mutex<Store>,
+    principal: &Principal,
+    role: &str,
+    (client, account): (Option<AccountClient>, Option<&str>),
+) {
+    let found = store.lock().expect("store poisoned").role(role);
+    if let Ok(Some(role)) = found {
+        let selection = ResolveArgs {
+            client: client.unwrap_or(role.client),
+            account_id: account.map(str::to_owned),
+            role_id: Some(role.id),
+            project_id: Some(role.project_id),
+        };
+        ask_who_pays(service, store, principal, &selection);
+    }
+}
+
+/// The current account kind, its client's last answer and policy decide whether the owner must be
+/// asked. ADE does not know the cost of a client that the plan may not choose by itself or what is
+/// left, whatever kind its account was stored with. An account whose client never said who pays
+/// counts as unknown and not as free.
 pub(crate) fn launch_reasons(
     store: &Store,
     project: &str,
@@ -95,7 +135,10 @@ pub(crate) fn launch_reasons(
 ) -> Result<Vec<crate::wire::control::ControlApprovalReason>, Error<ErrorCode>> {
     use crate::wire::{accounts::AccountOverage, control::ControlApprovalReason};
     let client = account.account.client.definition();
-    if account.account.kind != AccountKind::Subscription || !client.capabilities.plan_may_choose {
+    if account.account.kind != AccountKind::Subscription
+        || matches!(account.account.payer(), Payer::Key | Payer::Untold)
+        || !client.capabilities.plan_may_choose
+    {
         return Ok(vec![ControlApprovalReason::ApiAccount]);
     }
     let mut reasons = Vec::new();
