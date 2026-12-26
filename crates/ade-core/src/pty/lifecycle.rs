@@ -1207,13 +1207,13 @@ impl Manager {
                         if !tab_left && let Some(tree) = &server_tree {
                             generation.unit_kind = unit_kind(tree.containment());
                         }
-                        let trees = tab_left
+                        let trees: Vec<_> = tab_left
                             .then(|| process.tree.clone())
                             .into_iter()
                             .chain(server_tree)
                             .collect();
                         drop(server);
-                        self.keep(&row.id, row.generation, trees);
+                        drop(trees);
                         let at = now();
                         row.state = State::Exited;
                         row.updated_at = at;

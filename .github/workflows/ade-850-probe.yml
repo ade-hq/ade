@@ -42,32 +42,10 @@ jobs:
           # The case binary embeds web assets, but these tests never serve a page.
           mkdir -p ui/dist
           printf '<!doctype html>\n<title>Core probe</title>\n' > ui/dist/index.html
-          prefix=ipc::control::tests
-          cases=(
-            "$prefix::hook_status_is_quiet_but_other_refusals_name_the_reason_and_caller"
-            "$prefix::account_plan::private_server::a_failed_start_record_revokes_before_waiting_and_rechecks_the_held_server"
-            "$prefix::a_pm_starting_a_lead_sees_the_granted_rights"
-            "$prefix::account_plan::the_missing_account_folder_is_the_first_reason_in_the_plan"
-            "$prefix::account_plan::unknown_codex_sign_in_explains_the_unread_catalogue_even_when_billing_is_unverified"
-          )
-          expected=ok
-          if [[ "$RUNNER_OS" == Linux ]]; then
-            expected=FAILED
-            cases+=("$prefix::account_plan::managed_claude_start_keeps_policy_models_and_checks_each_account")
-          fi
+          case=ipc::control::tests::account_plan::private_server::a_failed_start_record_revokes_before_waiting_and_rechecks_the_held_server
           output="$(mktemp)"
-          failed=0
-          for case in "${cases[@]}"; do
-            status=0
-            cargo test --locked -p ade-core --lib "$case" -- --exact --nocapture 2>&1 | tee "$output" || status=$?
-            if ! grep -F "test $case ... $expected" "$output" ||
-               [[ "$expected" == ok && "$status" != 0 ]] ||
-               [[ "$expected" == FAILED && "$status" == 0 ]]; then
-              printf 'Unexpected result for %s (exit %d)\n' "$case" "$status"
-              if ! grep -q '^running 1 test$' "$output"; then
-                exit 1
-              fi
-              failed=1
-            fi
-          done
-          exit "$failed"
+          status=0
+          cargo test --locked -p ade-core --lib "$case" -- --exact --nocapture 2>&1 | tee "$output" || status=$?
+          test "$status" -ne 0
+          grep -F "test $case ... FAILED" "$output"
+          grep -F 'the held server to be cleared' "$output"
