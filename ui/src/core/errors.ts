@@ -253,6 +253,13 @@ export function describeError(
   const own = (code: string, of: Record<string, unknown>) =>
     texts?.(code, of) ??
     reasonText(code, of) ??
+    // A core that has not opened its store says `locked` too, and there a press does not help.
+    (code === "store_unavailable" &&
+    of.state === "locked" &&
+    error instanceof CoreError &&
+    error.payload.retryable
+      ? text.storeHeld
+      : undefined) ??
     (code === "unsupported" &&
     of.what === "managed_dialogue" &&
     of.reason === undefined
