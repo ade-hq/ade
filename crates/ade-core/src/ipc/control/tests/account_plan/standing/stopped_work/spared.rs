@@ -1,0 +1,224 @@
+//! The vendor's own full window alone does not stop an agent that nothing would bring back or
+//! move (docs/contracts/accounts.md 5.1). A share and a ceiling that a person set, and an account
+//! that could spend unasked, stop it as ever.
+use super::*;
+
+/// A worker on the first account of a plan with a second one, with a task in hand, that has ended
+/// its turn and been quiet since. The lead sits on the second account.
+struct Rested {
+    core: Core,
+    owner: Client,
+    pair: Pair,
+    started: Value,
+    launch: Launch,
+    work: Work,
+    _lead: Lead,
+    _peer: Client,
+}
+
+async fn rested(moves: bool) -> Rested {
+    let core = looks_often(RECOVERY);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    plan(&core, &pair.project, &accounts, &[], moves);
+    let mut lead = lead(&core, &mut owner, &pair, "lead").await;
+    let (started, launch) = core
+        .launch(
+            &mut owner,
+            &pair.project,
+            &pair.first.id,
+            "worker",
+            "worker",
+        )
+        .await;
+    let work = lead.gives(&started).await;
+    let terminal = &started["terminal"];
+    let mut peer = verified_claude(&core, terminal, &launch, false).await;
+    idle(&core, &mut peer, terminal, &launch).await;
+    // Past the quiet time that a stop waits for.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    Rested {
+        core,
+        owner,
+        pair,
+        started,
+        launch,
+        work,
+        _lead: lead,
+        _peer: peer,
+    }
+}
+
+impl Rested {
+    /// Another agent used up the window of the account.
+    fn full(&self) {
+        self.pair
+            .first
+            .reading(&self.core, 100, now() + 60 * MINUTE);
+    }
+
+    async fn recovers(&mut self) {
+        let recovery = json!({"role_id": self.started["role"]["id"], "on_reboot": false,
+            "on_reset": true, "on_crash": false, "authority": "ade", "expect_revision": 0});
+        ok(&self.owner.req("role.recovery.set", recovery).await);
+    }
+
+    fn set(&self, sql: &str, account: &Account) {
+        under_lock(&self.core, || {
+            assert_eq!(self.core.db().execute(sql, [&account.id]).unwrap(), 1);
+        });
+    }
+
+    /// The gates of the project are looked at, and the agent runs on.
+    async fn runs_on(&self) {
+        let service = self.core.service();
+        let scope = GateScope::Project(self.pair.project.clone());
+        let look = move || service.pty.test_enforce_gate_scope(&service, scope);
+        tokio::task::spawn_blocking(look).await.unwrap();
+        let ended = "SELECT end_reason FROM generations WHERE terminal_id = ?1 AND n = 1";
+        let terminal = [self.started["terminal"]["id"].as_str()];
+        let reason: Option<String> = self
+            .core
+            .db()
+            .query_row(ended, terminal, |row| row.get(0))
+            .unwrap();
+        assert_eq!(reason, None);
+        assert_no_launch(&self.core);
+    }
+
+    async fn stops(&self) {
+        check_gates(&self.core, &self.pair.project);
+        stopped(&self.core, &self.started["terminal"]).await;
+    }
+}
+
+const PAID: &str = "UPDATE accounts SET overage = 'possible' WHERE id = ?1";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_nothing_would_bring_back_is_not_stopped_at_the_vendors_window() {
+    let rest = rested(false).await;
+    rest.full();
+    rest.runs_on().await;
+}
+
+/// Event: the agent comes back after a reset by its switch, and then the person holds the account
+/// or pauses the project.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_account_or_a_paused_project_brings_nobody_back() {
+    for held in [true, false] {
+        let mut rest = rested(false).await;
+        rest.recovers().await;
+        if held {
+            hold(&rest.core, &rest.pair.project, &rest.pair.first).await;
+        } else {
+            rest.core.pause_project(&rest.pair.project);
+        }
+        rest.full();
+        rest.runs_on().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_the_recovery_on_the_agent_is_stopped_and_raised_after_the_reset() {
+    let mut rest = rested(false).await;
+    rest.recovers().await;
+    let reset = now() + 8_000;
+    rest.pair.first.reading(&rest.core, 100, reset);
+    rest.stops().await;
+    wait("the reset", || (now() > reset + 1_000).then_some(())).await;
+    rest.pair.first.reading(&rest.core, 5, now() + 60 * MINUTE);
+    let next = last_launch(&rest.core);
+    assert_resume(&next, &rest.pair.first, &rest.launch);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bound_and_unasked_spending_stop_the_agent_as_ever() {
+    for (bound, gate) in [
+        ("share", "five_hour_share"),
+        ("ceiling", "ceiling"),
+        ("money", "vendor_limit"),
+    ] {
+        let rest = rested(false).await;
+        let first = &rest.pair.first;
+        match bound {
+            "share" => {
+                let accounts = [(first, Some(0)), (&rest.pair.second, None)];
+                plan(&rest.core, &rest.pair.project, &accounts, &[], false);
+            }
+            "ceiling" => rest.set(
+                "UPDATE accounts SET limit_ceiling_percent = 50 WHERE id = ?1",
+                first,
+            ),
+            _ => rest.set(PAID, first),
+        }
+        rest.full();
+        rest.stops().await;
+        let stopped = adapter(&rest.core, &rest.started["terminal"]).unwrap();
+        assert_eq!(
+            stopped["binding"]["gate_stop"]["gate"], gate,
+            "{bound}: {stopped}"
+        );
+    }
+}
+
+/// The move of today stays where an account stands ready: no turn is refused first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_an_account_ready_the_agent_is_moved_before_its_next_turn() {
+    let rest = rested(true).await;
+    rest.pair
+        .second
+        .reading(&rest.core, 20, now() + 60 * MINUTE);
+    rest.full();
+    check_gates(&rest.core, &rest.pair.project);
+    let next = last_launch(&rest.core);
+    assert_resume(&next, &rest.pair.second, &rest.launch);
+    assert_eq!(first_message(&next), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_no_account_ready_the_agent_is_not_stopped() {
+    for why in ["full", "unknown", "held", "signed_out", "paid"] {
+        let rest = rested(true).await;
+        let second = &rest.pair.second;
+        let used = if why == "full" { 100 } else { 20 };
+        second.reading(&rest.core, used, now() + 60 * MINUTE);
+        match why {
+            "unknown" => rest.set("DELETE FROM account_readings WHERE account_id = ?1", second),
+            "held" => {
+                hold(&rest.core, &rest.pair.project, second).await;
+            }
+            "signed_out" => rest.set(
+                "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', 'signed_out')
+                 WHERE id = ?1",
+                second,
+            ),
+            "paid" => rest.set(PAID, second),
+            _ => {}
+        }
+        rest.full();
+        rest.runs_on().await;
+    }
+}
+
+/// Event: the account that looked ready cannot take the agent when the plan chooses. The stored
+/// look does not see its folder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_account_gone_at_the_choice_leaves_the_agent_stopped_with_no_time_promised() {
+    let rest = rested(true).await;
+    rest.pair
+        .second
+        .reading(&rest.core, 20, now() + 60 * MINUTE);
+    fs::remove_dir_all(&rest.pair.second.home).unwrap();
+    rest.full();
+    rest.stops().await;
+    wait("the notice", || {
+        (!rest.work.told(&rest.core).is_empty()).then_some(())
+    })
+    .await;
+    let (ended, _) = recorded(&rest.core, &rest.work);
+    assert_eq!(ended["reason"], "no_account", "{ended}");
+    assert_eq!(ended["until"], Value::Null, "{ended}");
+    assert_eq!(ended["goes_on"], Value::Null, "{ended}");
+    assert_no_launch(&rest.core);
+}
