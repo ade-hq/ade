@@ -2528,7 +2528,7 @@ fn update_adapter(
                 &mut store,
                 &session.id,
                 process.generation,
-                adapter.limit_reset(now()),
+                adapter.stands_until(now()),
             )
             .map_err(store_failure)?,
         false => None,

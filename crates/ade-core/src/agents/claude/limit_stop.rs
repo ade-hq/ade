@@ -7,7 +7,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::Generation;
-use crate::wire::JsonObject;
+use crate::wire::{
+    JsonObject,
+    agents::{AdapterState, ReportArgs},
+};
 
 /// A person who has just seen the stop can still press a key.
 const QUIET_MS: i64 = if cfg!(test) { 1_000 } else { 10_000 };
@@ -77,6 +80,37 @@ impl LimitStop {
 }
 
 impl Generation {
+    /// The limit of the session is over once the model has answered a turn that began after it. The
+    /// prompt alone proves nothing, since it can meet the same limit again. A tool or a request
+    /// counts only after such a prompt: work in the background of the turn that the limit cut can
+    /// still report one. A long report comes as its name alone, which is enough here.
+    pub(super) fn answered_after_limit(&mut self, report: &ReportArgs, at: i64) {
+        use AdapterState::{Running, WaitingApproval};
+        let answered = match report.event.as_deref() {
+            Some("UserPromptSubmit") => {
+                // A notice that joins a running turn begins none.
+                let joins = crate::agents::client_began(report)
+                    && matches!(self.binding.state, Running | WaitingApproval);
+                self.prompted_at_limit |= self.binding.limit.is_some() && !joins;
+                false
+            }
+            Some("StopFailure" | "Interrupt") => {
+                self.prompted_at_limit = false;
+                false
+            }
+            Some("PostToolUse" | "PermissionRequest") => self.prompted_at_limit,
+            Some("Stop") => true,
+            _ => false,
+        };
+        if answered {
+            self.prompted_at_limit = false;
+            if self.binding.limit.is_some() {
+                self.over_before = self.stands_until(at);
+                self.binding.limit = None;
+            }
+        }
+    }
+
     /// The dialogue's stream and the hooks come by two ways, so either can be here first.
     pub(crate) fn refused_at_limit(&mut self, refusal: LimitRefusal, at: i64) {
         // A turn that has begun since says for itself how it ends.
