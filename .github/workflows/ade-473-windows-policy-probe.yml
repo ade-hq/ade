@@ -10,7 +10,7 @@ env:
 jobs:
   windows:
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -35,3 +35,29 @@ jobs:
       - run: bun run build
       - name: Check Windows policy and preparation with the release switch closed
         run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib accounts::claude_usage::windows_tests -- --nocapture
+      - name: Check fresh admission with the Windows switch open in the probe
+        run: |
+          source=crates/ade-core/src/accounts/claude_usage.rs
+          sed -i 's/const WINDOWS_PROBE_ENABLED: bool = false;/const WINDOWS_PROBE_ENABLED: bool = true;/' "$source"
+          grep -F 'const WINDOWS_PROBE_ENABLED: bool = true;' "$source"
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib model_window::windows_policy -- --nocapture --test-threads=1
+      - name: Check the model and environment regressions with their fixes removed
+        run: |
+          source=crates/ade-core/src/accounts/claude_usage.rs
+          models=crates/ade-core/src/accounts/model_catalog.rs
+          sed -i '/        let home = platform.paths.home();/,/        env.set("TMP", temp.as_os_str());/d' "$source"
+          sed -i '/    fn start_model(/,/        if row.account.client/ s/        if row.account.client/        let policy = None::<\&ClaudeModelPolicy>;\n        if row.account.client/' "$models"
+          git diff --check
+          for check in \
+            windows_usage_uses_the_ade_profile_for_the_clients_default_home \
+            a_windows_core_move_counts_the_full_week_after_policy_appears \
+            a_windows_recovery_counts_the_full_week_after_policy_appears
+          do
+            set +e
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$check" -- --nocapture 2>&1 | tee "$check.log"
+            result=${PIPESTATUS[0]}
+            set -e
+            test "$result" -eq 101
+            grep -E "test .*::$check \.\.\. FAILED" "$check.log"
+            grep -F '0 passed; 1 failed;' "$check.log"
+          done

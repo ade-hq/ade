@@ -567,3 +567,5 @@ async fn the_preview_of_a_press_names_the_model_too() {
     assert!(choice["reason"].is_null(), "{shown}");
     assert!(choice.get("model").is_none(), "{shown}");
 }
+
+mod windows_policy;
