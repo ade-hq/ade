@@ -1,0 +1,51 @@
+name: ADE-945 empty plan proof
+
+on:
+  push:
+    branches: ["DXVSI/probe-ade-945-*"]
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: >
+          bun run e2e:browser --project=chromium --retries=0
+          --reporter=list --grep=ADE-945 ui/e2e/account-plan-retry.spec.ts
+      - if: always() && !cancelled()
+        run: cargo test --locked -p ade-core --lib ade_945_ -- --nocapture
+      - if: always() && !cancelled()
+        run: cargo test --locked -p ade-core --test account_plan_editor -- --nocapture
+      - if: always() && !cancelled()
+        run: cargo test --locked -p ade-core --test router_import requires_explicit_choices_for_pauses_and_reserved_seats -- --exact
+      - if: always() && !cancelled()
+        run: >
+          bun run e2e:browser --project=webkit --retries=0 --reporter=list
+          ui/e2e/account-plan-retry.spec.ts --grep="ADE-945 empty and last-account frames"
+      - if: always() && !cancelled()
+        run: node scripts/check-browser-cases.mjs bbc552b4f69b7b1eeb821f4db5ce0d6794855822 HEAD
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-945-browser
+          path: artifacts/browser/
+          if-no-files-found: ignore
+          retention-days: 7
