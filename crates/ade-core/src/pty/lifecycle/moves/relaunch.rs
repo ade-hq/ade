@@ -313,6 +313,7 @@ impl Manager {
             plan_pick: to.pick,
             billing_shown: false,
             due,
+            back_by_word: None,
             codex_rights: CodexRights::default(),
         }
         .drive_with_hold(hold);
