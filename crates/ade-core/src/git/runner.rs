@@ -882,12 +882,14 @@ fn shorten_home(text: &mut String, home: &str, physical: Option<&str>) {
             .filter_map(|(start, matched)| {
                 let end = start + matched.len();
                 let at_start = text[..start].chars().next_back().is_none_or(|before| {
-                    before.is_whitespace() || matches!(before, '\'' | '"' | '(' | '[')
+                    before.is_whitespace()
+                        || matches!(before, '\'' | '"' | '(' | '[' | '=' | ':' | ',' | ';')
                 });
+                // A space after the home can continue a longer directory name.
                 let at_end = text[end..].chars().next().is_none_or(|after| {
                     matches!(
                         after,
-                        '/' | '\\' | '\'' | '"' | ')' | ']' | ':' | '\r' | '\n'
+                        '/' | '\\' | '\'' | '"' | ')' | ']' | '=' | ':' | ',' | ';' | '\r' | '\n'
                     )
                 });
                 (at_start && at_end).then_some(start..end)
@@ -982,6 +984,16 @@ mod tests {
         assert_eq!(
             diagnostic,
             "fatal: bad config line 1 in file ~/.gitconfig\nerror: unable to access '~/other': Permission denied"
+        );
+    }
+
+    #[test]
+    fn home_redaction_handles_git_argument_and_diagnostic_separators() {
+        let mut diagnostic = r"--git-dir=Q:\fixtures\scratch;safe.directory:Q:\fixtures\scratch,Q:\fixtures\scratch2;Q:\fixtures\scratch:Q:\fixtures\scratch\config;Q:\fixtures\scratch space".to_owned();
+        shorten_home(&mut diagnostic, r"Q:\fixtures\scratch", None);
+        assert_eq!(
+            diagnostic,
+            r"--git-dir=~;safe.directory:~,Q:\fixtures\scratch2;~:~\config;Q:\fixtures\scratch space"
         );
     }
 }
