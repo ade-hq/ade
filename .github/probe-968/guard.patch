@@ -1,0 +1,13 @@
+diff --git a/crates/ade-core/src/agents/claude.rs b/crates/ade-core/src/agents/claude.rs
+index 27b14ab5e..28ec39d90 100644
+--- a/crates/ade-core/src/agents/claude.rs
++++ b/crates/ade-core/src/agents/claude.rs
+@@ -882,7 +882,7 @@ impl Generation {
+     /// once the agent has gone on before it: the account's reading can rest on what it told.
+     pub(crate) fn limit_reset(&self, at: i64) -> Option<i64> {
+         let over = self.over_before.filter(|reset| *reset > at);
+-        self.stands_until(at).max(over)
++        self.stands_until(at).max(over.filter(|_| false))
+     }
+ 
+     fn at_usage_limit(&mut self, resets_at: i64, at: i64) {

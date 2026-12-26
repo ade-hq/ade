@@ -1,0 +1,153 @@
+diff --git a/crates/ade-core/src/agents/claude.rs b/crates/ade-core/src/agents/claude.rs
+index ac84e8e1f..27b14ab5e 100644
+--- a/crates/ade-core/src/agents/claude.rs
++++ b/crates/ade-core/src/agents/claude.rs
+@@ -338,6 +338,14 @@ pub struct Generation {
+     /// `StopFailure` of the same turn.
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     limit_refusal: Option<LimitRefusal>,
++    /// Claude Code: a turn has begun since the limit in the binding, and nothing shows yet that the
++    /// model has answered it.
++    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
++    prompted_at_limit: bool,
++    /// Claude Code: the reset of a limit that the model has answered after, when it answered before
++    /// that reset.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    over_before: Option<i64>,
+     /// What the core cut when it ended this generation for another account.
+     #[serde(default, skip_serializing_if = "Cut::nothing")]
+     pub(crate) cut: Cut,
+@@ -430,6 +438,8 @@ impl Generation {
+             quota_mark: None,
+             limit_stop: None,
+             limit_refusal: None,
++            prompted_at_limit: false,
++            over_before: None,
+             cut: Cut::default(),
+             carried_limit: None,
+             ended_in: None,
+@@ -596,6 +606,9 @@ impl Generation {
+                 self.limit_refusal = None;
+             }
+         }
++        if hook && self.binding.client == AccountClient::ClaudeCode {
++            self.answered_after_limit(report, at);
++        }
+         // Before the truncated reports are dropped: a long last message cuts
+         // a `Stop` down to its name, and the turn is over all the same.
+         if hook && event == Some("Stop") {
+@@ -858,13 +871,20 @@ impl Generation {
+ 
+     /// The reset of the usage limit that this generation stands at, while it lies ahead. A limit
+     /// told without one, and the limit of one model, name none.
+-    pub(crate) fn limit_reset(&self, at: i64) -> Option<i64> {
++    pub(crate) fn stands_until(&self, at: i64) -> Option<i64> {
+         let limit = self.binding.limit.as_ref();
+         let limit = limit.filter(|limit| limit.kind == AdapterLimitKind::UsageLimit)?;
+         let reset = crate::wire::accounts::parse_limit_timestamp(limit.resets_at.as_deref()?)?;
+         Some(reset).filter(|reset| *reset > at)
+     }
+ 
++    /// The reset that this generation has told of its account's limit, while it lies ahead, also
++    /// once the agent has gone on before it: the account's reading can rest on what it told.
++    pub(crate) fn limit_reset(&self, at: i64) -> Option<i64> {
++        let over = self.over_before.filter(|reset| *reset > at);
++        self.stands_until(at).max(over)
++    }
++
+     fn at_usage_limit(&mut self, resets_at: i64, at: i64) {
+         let resets_at = Some(timestamp(resets_at));
+         // Only now is it known whether a turn of the client's own failed at another limit.
+diff --git a/crates/ade-core/src/agents/claude/launch.rs b/crates/ade-core/src/agents/claude/launch.rs
+index 5e2973c5f..510a6388c 100644
+--- a/crates/ade-core/src/agents/claude/launch.rs
++++ b/crates/ade-core/src/agents/claude/launch.rs
+@@ -577,6 +577,8 @@ impl LaunchPlan {
+                 quota_mark: None,
+                 limit_stop: None,
+                 limit_refusal: None,
++                prompted_at_limit: false,
++                over_before: None,
+                 cut: Default::default(),
+                 carried_limit: None,
+                 ended_in: None,
+diff --git a/crates/ade-core/src/agents/claude/limit_stop.rs b/crates/ade-core/src/agents/claude/limit_stop.rs
+index 405bf30a6..eeb53c0b7 100644
+--- a/crates/ade-core/src/agents/claude/limit_stop.rs
++++ b/crates/ade-core/src/agents/claude/limit_stop.rs
+@@ -7,7 +7,10 @@ use serde::{Deserialize, Serialize};
+ use serde_json::Value;
+ 
+ use super::Generation;
+-use crate::wire::JsonObject;
++use crate::wire::{
++    JsonObject,
++    agents::{AdapterState, ReportArgs},
++};
+ 
+ /// A person who has just seen the stop can still press a key.
+ const QUIET_MS: i64 = if cfg!(test) { 1_000 } else { 10_000 };
+@@ -77,6 +80,37 @@ impl LimitStop {
+ }
+ 
+ impl Generation {
++    /// The limit of the session is over once the model has answered a turn that began after it. The
++    /// prompt alone proves nothing, since it can meet the same limit again. A tool or a request
++    /// counts only after such a prompt: work in the background of the turn that the limit cut can
++    /// still report one. A long report comes as its name alone, which is enough here.
++    pub(super) fn answered_after_limit(&mut self, report: &ReportArgs, at: i64) {
++        use AdapterState::{Running, WaitingApproval};
++        let answered = match report.event.as_deref() {
++            Some("UserPromptSubmit") => {
++                // A notice that joins a running turn begins none.
++                let joins = crate::agents::client_began(report)
++                    && matches!(self.binding.state, Running | WaitingApproval);
++                self.prompted_at_limit |= self.binding.limit.is_some() && !joins;
++                false
++            }
++            Some("StopFailure" | "Interrupt") => {
++                self.prompted_at_limit = false;
++                false
++            }
++            Some("PostToolUse" | "PermissionRequest") => self.prompted_at_limit,
++            Some("Stop") => true,
++            _ => false,
++        };
++        if answered {
++            self.prompted_at_limit = false;
++            if self.binding.limit.is_some() {
++                self.over_before = self.stands_until(at);
++                self.binding.limit = None;
++            }
++        }
++    }
++
+     /// The dialogue's stream and the hooks come by two ways, so either can be here first.
+     pub(crate) fn refused_at_limit(&mut self, refusal: LimitRefusal, at: i64) {
+         // A turn that has begun since says for itself how it ends.
+diff --git a/crates/ade-core/src/pty/lifecycle.rs b/crates/ade-core/src/pty/lifecycle.rs
+index 02fefa0f0..e5e678dd6 100644
+--- a/crates/ade-core/src/pty/lifecycle.rs
++++ b/crates/ade-core/src/pty/lifecycle.rs
+@@ -2528,7 +2528,7 @@ fn update_adapter(
+                 &mut store,
+                 &session.id,
+                 process.generation,
+-                adapter.limit_reset(now()),
++                adapter.stands_until(now()),
+             )
+             .map_err(store_failure)?,
+         false => None,
+diff --git a/crates/ade-core/src/pty/mod.rs b/crates/ade-core/src/pty/mod.rs
+index 726f05e0d..672099ce6 100644
+--- a/crates/ade-core/src/pty/mod.rs
++++ b/crates/ade-core/src/pty/mod.rs
+@@ -791,7 +791,7 @@ impl Manager {
+                 store,
+                 &report.terminal_id,
+                 report.generation,
+-                state.limit_reset(now()),
++                state.stands_until(now()),
+             )?
+         {
+             *gates = Some(GateScope::Account(account));
