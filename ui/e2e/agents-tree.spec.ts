@@ -454,6 +454,11 @@ test(
       { ...lost, terminal: ended(lost, "lost") },
     ]);
     await expect(fold(page)).toHaveAttribute("aria-expanded", "false");
+    for (const [width, height] of [[390, 844], [800, 600], [1440, 900]] as const) {
+      await page.setViewportSize({ width, height });
+      await drawn(page);
+      await page.screenshot({ path: `artifacts/browser/needs-one-${String(width)}.png` });
+    }
     await line(page)
       .getByRole("button", { name: words.attention(1) })
       .click();
@@ -562,6 +567,7 @@ test(
           row(page, each),
           `${each.role.title} at ${String(width)}`,
         ).toHaveCount(0);
+      await page.screenshot({ path: `artifacts/browser/needs-many-${String(width)}.png` });
     }
     await expect(row(page, silent)).toContainText(ru.control.role.unverified);
   },
