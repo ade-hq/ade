@@ -73,6 +73,9 @@ for (const [width, height] of [[390, 844], [800, 600], [1024, 900], [1200, 900],
     const leader = await context.newPage();
     const worker = await context.newPage();
     const frame = async (page: Page, state: string) => {
+      const screen = page.locator(".terminal-screen").filter({ visible: true });
+      await expect(screen).toHaveAttribute("data-attachment", "attached");
+      await expect(screen.locator(".terminal-empty")).toHaveCount(0);
       await page.evaluate(() => document.fonts.ready.then(() => undefined));
       await expect(page.getByText("Не удалось подключить терминал.", { exact: true })).toHaveCount(0);
       await expect(page.getByText("Не удалось прочитать диалог.", { exact: true })).toHaveCount(0);
@@ -86,7 +89,6 @@ for (const [width, height] of [[390, 844], [800, 600], [1024, 900], [1200, 900],
       const leadTab = await openMailFrame(leader, queued, "lead");
       const leadHeader = headerFor(leader);
       await expect(leadHeader).toBeVisible();
-      await expect(leader.locator(".xterm-rows")).toContainText("$ claude");
       await expect(leadHeader.locator(".unread-mail-mark")).toHaveCount(0);
       await frame(leader, "lead-working");
 
@@ -102,7 +104,6 @@ for (const [width, height] of [[390, 844], [800, 600], [1024, 900], [1200, 900],
       await openMailFrame(worker, { ...routed, deaf: true }, "worker");
       const workerHeader = headerFor(worker);
       await expect(workerHeader).toBeVisible();
-      await expect(worker.locator(".xterm-rows")).toContainText("$ claude");
       await expect(workerHeader.locator(".unread-mail-mark")).toHaveCount(0);
       await expect(workerHeader.getByText(/Напишите ей в терминале/)).toHaveCount(0);
       await frame(worker, "worker-routed");
