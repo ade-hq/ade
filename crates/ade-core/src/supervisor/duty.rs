@@ -1539,6 +1539,8 @@ pub(crate) fn reset_proof(
 #[cfg(test)]
 pub(crate) static ASKABLE: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// Whether nobody can ask Claude Code for the limits of the account. What stands in its way, as the
+/// settings of an organisation or Windows, says nothing of another client's account.
 pub(crate) fn cannot_be_asked(row: &AccountRecord) -> bool {
     #[cfg(test)]
     if ASKABLE
@@ -1548,7 +1550,7 @@ pub(crate) fn cannot_be_asked(row: &AccountRecord) -> bool {
     {
         return false;
     }
-    claude_usage::unaskable(row).is_some()
+    row.account.client == AccountClient::ClaudeCode && claude_usage::unaskable(row).is_some()
 }
 
 /// Whether a start of this agent on the account has begun since `since`.
