@@ -10,7 +10,16 @@ import {
 import { addCoreBridge, type FixtureBuild } from "./support/core-build";
 
 type PlanScenario =
-  "empty" | "removed" | "one" | "several" | "none" | "failed" | "silent";
+  | "empty"
+  | "removed"
+  | "inherited"
+  | "mixed"
+  | "one"
+  | "several"
+  | "none"
+  | "failed"
+  | "silent"
+  | "preview";
 
 type Setup = FixtureBuild & {
   project: typeof teamProject;
@@ -26,7 +35,14 @@ type Probe = {
     kind: "account" | "role" | "terminal" | "usage",
     turn: number,
   ) => void;
-  answer: (code?: Wire["error"]["code"], revision?: number) => void;
+  answer: (
+    code?: Wire["error"]["code"],
+    revision?: number,
+    retryable?: boolean,
+  ) => void;
+  answerRemovalChecks: () => void;
+  refuseNextPreview: () => void;
+  previewDrafts: (boolean | null)[];
   counts: () => { asks: number; open: number; peak: number };
   log: unknown[];
 };
@@ -79,8 +95,11 @@ function bridge(setup: Setup) {
           })),
         ]
       : [setup.project];
-  let registered =
-    setup.scenario === "removed" ? setup.accounts.slice(1) : setup.accounts;
+  const hasRemoved =
+    setup.scenario === "removed" ||
+    setup.scenario === "inherited" ||
+    setup.scenario === "mixed";
+  let registered = hasRemoved ? setup.accounts.slice(1) : setup.accounts;
   const allowed = (account: (typeof accounts)[number]) => ({
     account_id: account.id,
     client: account.client,
@@ -97,40 +116,42 @@ function bridge(setup: Setup) {
         !setup.scenario || setup.scenario === "empty"
           ? []
           : setup.accounts
-              .slice(0, setup.scenario === "none" ? 2 : 1)
+              .slice(
+                0,
+                setup.scenario === "none" || setup.scenario === "mixed" ? 2 : 1,
+              )
               .map(allowed),
       overflow: [],
     },
     roles: setup.roles.map(({ id, title }) => ({ id, title })),
-    limits:
-      setup.scenario === "removed"
+    limits: hasRemoved
+      ? [
+          {
+            account_id: setup.accounts[0]!.id,
+            gates: [],
+            unavailable: "removed",
+          },
+        ]
+      : setup.scenario === "none"
         ? [
             {
-              account_id: setup.accounts[0]!.id,
-              gates: [],
-              unavailable: "removed",
+              account_id: setup.accounts[1]!.id,
+              gates: [
+                {
+                  kind: "ceiling",
+                  limit_percent: 0,
+                  vendor_percent: null,
+                  gate: {
+                    state: "at",
+                    percent: null,
+                    window: null,
+                    resets_at: null,
+                  },
+                },
+              ],
             },
           ]
-        : setup.scenario === "none"
-          ? [
-              {
-                account_id: setup.accounts[1]!.id,
-                gates: [
-                  {
-                    kind: "ceiling",
-                    limit_percent: 0,
-                    vendor_percent: null,
-                    gate: {
-                      state: "at",
-                      percent: null,
-                      window: null,
-                      resets_at: null,
-                    },
-                  },
-                ],
-              },
-            ]
-          : [],
+        : [],
   };
   const callbacks = new Map<number, (message: unknown) => void>();
   const encoder = new TextEncoder();
@@ -138,6 +159,8 @@ function bridge(setup: Setup) {
   const pending: number[] = [];
   const log: unknown[] = [];
   let hold = false;
+  let holdRemovalCheck = setup.scenario === "silent";
+  let refusePreview = false;
   let asks = 0;
   let peak = 0;
   let ev = 1;
@@ -154,7 +177,7 @@ function bridge(setup: Setup) {
 
   const reply = (id: number, result: object) =>
     send({ t: "res", id, ev, ok: true, result });
-  const refuse = (id: number, code: Wire["error"]["code"]) =>
+  const refuse = (id: number, code: Wire["error"]["code"], retryable = true) =>
     send({
       t: "res",
       id,
@@ -163,7 +186,7 @@ function bridge(setup: Setup) {
       error: {
         code,
         message: "private fixture /tmp/private-fixture",
-        retryable: true,
+        retryable,
         admitted: false,
         details: {},
       },
@@ -172,11 +195,18 @@ function bridge(setup: Setup) {
     send({ t: "evt", sub: 1, ev: ++ev, name, data });
   const probe: Probe = {
     log,
+    previewDrafts: [],
+    refuseNextPreview() {
+      refusePreview = true;
+    },
+    answerRemovalChecks() {
+      holdRemovalCheck = false;
+    },
     arm() {
       hold = true;
     },
     counts: () => ({ asks, open: pending.length, peak }),
-    answer(code, revision) {
+    answer(code, revision, retryable) {
       const id = pending.shift();
       if (id === undefined) throw new Error("No pending plan read");
       if (revision !== undefined) {
@@ -201,7 +231,7 @@ function bridge(setup: Setup) {
         });
       }
       if (code === undefined) return reply(id, plan);
-      refuse(id, code);
+      refuse(id, code, retryable);
     },
     event(kind, turn) {
       const account = setup.accounts[0]!;
@@ -264,11 +294,11 @@ function bridge(setup: Setup) {
         if (!projects.some(({ id: key }) => key === project))
           return reply(id, {
             ...plan,
-            plan: null,
+            plan: setup.scenario === "inherited" ? plan.plan : null,
             mode: "template",
             roles: [],
           });
-        if (setup.scenario === "silent") return;
+        if (holdRemovalCheck) return;
         if (setup.scenario === "failed") return refuse(id, "store_unavailable");
         if (!hold) return reply(id, plan);
         asks++;
@@ -302,9 +332,21 @@ function bridge(setup: Setup) {
             allowed: [],
           },
         });
-      case "account.plan.preview":
+      case "account.plan.preview": {
+        const draft = (args as { plan?: { auto_move: boolean } }).plan;
+        if (setup.scenario === "preview") {
+          probe.previewDrafts.push(draft?.auto_move ?? null);
+          if (refusePreview) {
+            refusePreview = false;
+            return refuse(id, "response_too_large", false);
+          }
+        }
+        const account = setup.accounts[0]!;
         return reply(id, {
-          active: null,
+          active:
+            setup.scenario === "preview"
+              ? { account_id: account.id, client: account.client }
+              : null,
           next: null,
           reason: null,
           retry_at: null,
@@ -312,6 +354,7 @@ function bridge(setup: Setup) {
           skipped: [],
           limits: [],
         });
+      }
       case "role.list":
         return reply(id, { roles: setup.roles });
       case "terminal.list":
@@ -522,6 +565,99 @@ test("@chromium @nightly-webkit ADE-944 a core refusal without localized words l
   );
 });
 
+test("@chromium @nightly-webkit ADE-944 a refused changed draft clears the previous preview", async ({
+  page,
+}) => {
+  const plan = await open(page, "preview");
+  await answer(page);
+  await plan.getByRole("button", { name: "Edit plan" }).click();
+  const switchAccounts = plan.getByRole("checkbox", {
+    name: "Switch when the project limit or account limit is reached",
+  });
+  await switchAccounts.check();
+  const drafts = () =>
+    page.evaluate(() => window.ADE_PLAN_READ_PROBE.previewDrafts);
+  await expect.poll(drafts).toContain(true);
+  await plan.locator(".account-plan-preview summary").click();
+  const preview = plan.locator(".account-plan-status");
+  const previous = preview.getByText("Current", { exact: true });
+  await expect(previous).toBeVisible();
+  await page.evaluate(() => window.ADE_PLAN_READ_PROBE.refuseNextPreview());
+  await switchAccounts.uncheck();
+  await expect.poll(drafts).toContain(false);
+  await expect(
+    previous,
+    "a refused edit must clear the earlier draft's preview",
+  ).toHaveCount(0);
+  await expect(preview.getByRole("alert")).toHaveText(
+    "The account plan is too large for the core to send.",
+  );
+});
+
+test("@chromium @nightly-webkit ADE-944 a first preview window error keeps checking and retries", async ({
+  page,
+}) => {
+  const plan = await open(page, "preview");
+  await page.evaluate(() => {
+    const stringify = JSON.stringify;
+    JSON.stringify = new Proxy(stringify, {
+      apply(target, receiver, args) {
+        const [value] = args;
+        if (value?.t === "req" && value.op === "account.plan.preview") {
+          JSON.stringify = stringify;
+          throw new Error("IPC request exceeds the negotiated limit");
+        }
+        return Reflect.apply(target, receiver, args);
+      },
+    });
+  });
+  await answer(page);
+  await plan.getByRole("button", { name: "Edit plan" }).click();
+  await plan.locator(".account-plan-preview summary").click();
+  const preview = plan.locator(".account-plan-status");
+  await expect
+    .poll(() => page.evaluate(() => window.ADE_PLAN_READ_PROBE.log))
+    .toContainEqual(
+      expect.objectContaining({
+        operation: "account.plan.preview",
+        kind: "request_frame",
+      }),
+    );
+  await expect(
+    preview.getByRole("status"),
+    "an unanswered preview still shows progress",
+  ).toHaveText("Checking account eligibility…");
+  await expect(preview.getByText("Current", { exact: true })).toBeVisible();
+  await expect(preview.getByRole("alert")).toHaveCount(0);
+});
+
+test("@chromium @nightly-webkit ADE-944 a permanent plan refusal waits for manual reload", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const plan = await open(page);
+  await page.evaluate(() =>
+    window.ADE_PLAN_READ_PROBE.answer("response_too_large", undefined, false),
+  );
+  await expect(plan.getByRole("alert")).toHaveText(
+    "The account plan is too large for the core to send.",
+  );
+  await page.clock.runFor(2_000);
+  expect(
+    await counts(page),
+    "a permanent refusal must not retry on its timer",
+  ).toMatchObject({
+    asks: 1,
+    open: 0,
+  });
+  await plan.getByRole("button", { name: "Reload plan" }).click();
+  await expect.poll(() => counts(page)).toMatchObject({ asks: 2, open: 1 });
+  await answer(page);
+  await expect(
+    plan.getByRole("button", { name: "Set up account plan" }),
+  ).toBeVisible();
+});
+
 test("@chromium @nightly-webkit ADE-945 a running team's empty plan cannot be saved", async ({
   page,
 }) => {
@@ -549,6 +685,16 @@ test("@chromium @nightly-webkit ADE-945 a previously empty plan can be filled an
   const plan = await open(page, "empty");
   await answer(page);
   await expect(plan.getByText(noAccount)).toBeVisible();
+  await plan
+    .getByRole("button", { name: "Add an account", exact: true })
+    .click();
+  await expect(
+    plan
+      .getByRole("region", { name: "Primary accounts" })
+      .getByRole("combobox", { name: "Account", exact: true }),
+  ).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Escape");
+  await plan.getByRole("button", { name: "Cancel", exact: true }).click();
   await plan.getByRole("button", { name: "Edit plan" }).click();
   const primary = plan.getByRole("region", { name: "Primary accounts" });
   await primary.getByRole("combobox", { name: "Account", exact: true }).click();
@@ -599,6 +745,18 @@ test("@chromium @nightly-webkit ADE-945 removing one project's last account name
       `Agents of ${teamProject.name} will have no account.`,
     ),
   ).toBeVisible();
+  await expect(
+    confirmation.getByText(/You can add the account again\./),
+  ).toBeVisible();
+  const warning = await confirmation
+    .getByText(/will have no account/)
+    .boundingBox();
+  const remove = await confirmation
+    .getByRole("button", { name: "Yes, remove" })
+    .boundingBox();
+  expect(warning && remove && warning.y + warning.height <= remove.y).toBe(
+    true,
+  );
   await confirmation.getByRole("button", { name: "Yes, remove" }).click();
   await expect(
     page.getByRole("button", { name: `Actions: ${accounts[0]!.label}` }),
@@ -650,8 +808,12 @@ test("@chromium @nightly-webkit ADE-945 a silent impact read gives up and enable
   page,
 }) => {
   const confirmation = await openRemoval(page, "silent");
-  const submit = confirmation.getByRole("button", { name: "Yes, remove" });
+  const submit = confirmation.getByRole("button", {
+    name: "Yes, remove",
+    includeHidden: true,
+  });
   await expect(submit).toBeDisabled();
+  await expect(submit).toBeHidden();
   await expect(
     confirmation.getByText("Checking which projects use this account…"),
   ).toBeVisible();
@@ -661,4 +823,63 @@ test("@chromium @nightly-webkit ADE-945 a silent impact read gives up and enable
     ),
   ).toBeVisible({ timeout: 6_000 });
   await expect(submit).toBeEnabled();
+  await expect(submit).toBeVisible();
+});
+
+test("@chromium @nightly-webkit ADE-945 a draft with only a removed account cannot be saved", async ({
+  page,
+}) => {
+  const plan = await open(page, "mixed");
+  // The desktop actions fit next to each row at this width.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await answer(page);
+  await plan.getByRole("button", { name: "Edit plan", exact: true }).click();
+  const live = plan
+    .getByRole("region", { name: "Primary accounts" })
+    .getByRole("listitem")
+    .filter({ hasText: accounts[1]!.label });
+  await live.getByRole("button", { name: "Remove", exact: true }).click();
+  await expect(
+    plan.getByRole("button", { name: "Save", exact: true }),
+  ).toBeDisabled();
+  await expect(
+    plan.getByText("Add an account to save the plan."),
+  ).toBeVisible();
+});
+
+test("@chromium @nightly-webkit ADE-945 a project that inherited removed accounts offers a way to add one", async ({
+  page,
+}) => {
+  const plan = await open(page, "inherited");
+  await answer(page);
+  await expect(plan.getByText(noAccount)).toBeVisible();
+  await expect(plan.locator(".accounts-warning")).toContainText(noAccount);
+  await plan
+    .getByRole("button", { name: "Add an account", exact: true })
+    .click();
+  await expect(
+    plan
+      .getByRole("region", { name: "Primary accounts" })
+      .getByRole("combobox", { name: "Account", exact: true }),
+  ).toHaveAttribute("aria-expanded", "true");
+});
+
+test("@chromium @nightly-webkit ADE-945 a reopened removal check can answer while the old one is silent", async ({
+  page,
+}) => {
+  const question = await openRemoval(page, "silent");
+  await expect(
+    question.getByText("Could not check all projects that use this account."),
+  ).toBeVisible({ timeout: 6_000 });
+  await question.getByRole("button", { name: "Cancel", exact: true }).click();
+  await page.evaluate(() => window.ADE_PLAN_READ_PROBE.answerRemovalChecks());
+  await page
+    .getByRole("button", { name: `Actions: ${accounts[0]!.label}` })
+    .click();
+  await page
+    .getByRole("button", { name: `Remove from adehq: ${accounts[0]!.label}` })
+    .click();
+  await expect(
+    question.getByText(`Agents of ${teamProject.name} will have no account.`),
+  ).toBeVisible({ timeout: 3_000 });
 });

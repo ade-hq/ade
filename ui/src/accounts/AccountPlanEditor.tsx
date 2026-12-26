@@ -25,11 +25,13 @@ import { MoreMenu } from "../shell/MoreMenu";
 import { strings } from "../strings";
 import {
   emptyProjectPlanText,
+  planHasNoAccounts,
   projectPlanHasNoAccounts,
 } from "./empty-project-plan";
 import { createPacer, LIMITS_MS } from "../usage/refresh";
 import {
   AccountPlanStatus,
+  PLAN_RETRY_MS,
   planReadRefusal,
   PlanGate,
   planReason,
@@ -48,7 +50,6 @@ import {
 
 const text = strings.accounts.plan;
 const empty: Plan = { auto_move: false, allowed: [], overflow: [] };
-const READ_RETRY_MS = 1_500;
 type Pool = "allowed" | "overflow";
 
 export function PercentField(props: {
@@ -103,6 +104,7 @@ export function AccountPlanEditor(props: {
 }) {
   const title = createUniqueId();
   const emptySaveHint = createUniqueId();
+  const primaryAccountChoice = createUniqueId();
   onSettled(() => {
     if (props.projectId && location.hash === "#project-account-plan")
       document.getElementById("project-account-plan")?.scrollIntoView();
@@ -123,8 +125,10 @@ export function AccountPlanEditor(props: {
     props.actions.list().find((row) => row.id === id);
   const accountName = (id: string) => account(id)?.label ?? text.removed;
   const plan = () => (draft() ? draft()?.plan : saved()?.plan) ?? empty;
-  const emptyPlan = () => !plan().allowed.length && !plan().overflow.length;
-  const emptyDraft = () => draft()?.plan != null && emptyPlan();
+  const emptyDraft = () => {
+    const edited = draft()?.plan;
+    return edited != null && planHasNoAccounts(edited, props.actions.list());
+  };
   const clients = () =>
     new Set(
       [...plan().allowed, ...plan().overflow]
@@ -155,7 +159,9 @@ export function AccountPlanEditor(props: {
       props.core.terminalClient(),
     ],
   });
-  const limits = () => preview.result()?.limits ?? saved()?.limits ?? [];
+  const limits = () =>
+    preview.result()?.limits ??
+    (draft() && preview.error() ? [] : (saved()?.limits ?? []));
   const status = (id: string) => limits().find((row) => row.account_id === id);
   const conflict = () =>
     (draft() && saved()?.revision !== draft()?.revision) ||
@@ -195,14 +201,16 @@ export function AccountPlanEditor(props: {
       setReadAfterConflict(false);
     } catch (error) {
       if (!wanted()) return;
-      setRetrying(true);
-      setLoadError(
-        !untrack(saved) && error instanceof CoreError ? error : undefined,
-      );
-      retry = setTimeout(() => {
-        retry = undefined;
-        pacer.poke();
-      }, READ_RETRY_MS);
+      const refusal = error instanceof CoreError ? error : undefined;
+      const retryable = refusal?.payload.retryable !== false;
+      setRetrying(retryable);
+      setLoadError(retryable && untrack(saved) ? undefined : refusal);
+      if (retryable) {
+        retry = setTimeout(() => {
+          retry = undefined;
+          pacer.poke();
+        }, PLAN_RETRY_MS);
+      }
     }
   });
   function reload() {
@@ -221,6 +229,7 @@ export function AccountPlanEditor(props: {
         setReadAfterConflict(false);
       }
       setLoadError(undefined);
+      setRetrying(false);
       reload();
     } else {
       pacer.poke();
@@ -342,6 +351,18 @@ export function AccountPlanEditor(props: {
     if (!value || readAfterConflict()) return;
     action.clear();
     setDraft({ revision: value.revision, plan: value.plan ?? empty });
+  }
+
+  function startAddingAccount() {
+    startEdit();
+    queueMicrotask(() => {
+      const choice = document.getElementById(primaryAccountChoice);
+      if (!choice) return;
+      // Explicit scrolling follows the shell's measured sticky-header padding.
+      choice.scrollIntoView({ block: "nearest", inline: "nearest" });
+      choice.focus({ preventScroll: true });
+      choice.click();
+    });
   }
 
   function cancel() {
@@ -752,6 +773,7 @@ export function AccountPlanEditor(props: {
         <Show when={draft() && ids().length < 64 && available().length > 0}>
           <div class="account-plan-add">
             <Dropdown
+              id={list.pool === "allowed" ? primaryAccountChoice : undefined}
               label={text.account}
               value={candidate()}
               disabled={action.running()}
@@ -836,7 +858,17 @@ export function AccountPlanEditor(props: {
                   projectPlanHasNoAccounts(value(), props.actions.list())
                 }
               >
-                <p class="muted">{emptyProjectPlanText()}</p>
+                <div class="accounts-warning">
+                  <p>{emptyProjectPlanText()}</p>
+                  <button
+                    type="button"
+                    class="quiet"
+                    disabled={readAfterConflict()}
+                    onClick={startAddingAccount}
+                  >
+                    {text.addFromEmpty}
+                  </button>
+                </div>
               </Show>
               <Show
                 when={

@@ -37,6 +37,7 @@ import { notCounted } from "./unmeasured";
 import "./account-plan.css";
 
 const text = strings.accounts.plan;
+export const PLAN_RETRY_MS = 1_500;
 
 export function planReadRefusal(
   code: string,
@@ -155,10 +156,18 @@ export function usePlanPreview(input: {
   );
   let active = true;
   let skippedDirtyReply = false;
+  let shownPlan: Plan | undefined;
+  let retry: ReturnType<typeof setTimeout> | undefined;
   const pacer = createPacer(200, async () => {
+    if (retry !== undefined) return;
     const asked = untrack(inputs);
     const [[actions, project_id, role_id], plan] = asked;
     if (!actions || !project_id || !role_id) return;
+    const stillWanted = () => {
+      const latest = untrack(inputs);
+      return active && latest[0] === asked[0] && latest[1] === plan;
+    };
+    setLoading(true);
     try {
       const reply = await actions.previewPlan({
         project_id,
@@ -166,7 +175,7 @@ export function usePlanPreview(input: {
         ...(plan ? { plan } : {}),
       });
       const latest = untrack(inputs);
-      if (!active || latest[0] !== asked[0] || latest[1] !== plan) return;
+      if (!stillWanted()) return;
       // A single change can wait for its own reply. During a stream of changes,
       // let a completed preview through after at most one superseded reply.
       if (latest !== asked && untrack(result) && !skippedDirtyReply) {
@@ -174,28 +183,47 @@ export function usePlanPreview(input: {
         return;
       }
       skippedDirtyReply = false;
+      shownPlan = plan;
       setResult(reply);
       setError(undefined);
       setLoading(false);
     } catch (problem) {
-      if (!active || untrack(inputs) !== asked) return;
-      setError(
-        !untrack(result) && problem instanceof CoreError ? problem : undefined,
-      );
-      setLoading(false);
+      if (!stillWanted() || notConnected(problem)) return;
+      const refusal = problem instanceof CoreError ? problem : undefined;
+      const retryable = refusal?.payload.retryable !== false;
+      if (!untrack(result) || shownPlan !== plan || !retryable) {
+        setResult(undefined);
+        setError(refusal);
+      }
+      setLoading(!refusal);
+      if (retryable) {
+        retry = setTimeout(() => {
+          retry = undefined;
+          pacer.poke();
+        }, PLAN_RETRY_MS);
+      }
     }
   });
-  createEffect(inputs, ([[actions, project, role]], previous) => {
-    if (!previous || previous[0] !== untrack(scope)) {
-      skippedDirtyReply = false;
+  createEffect(inputs, ([current, plan], previous) => {
+    const [actions, project, role] = current;
+    if (previous?.[0] !== current) {
       setResult(undefined);
-      setError(undefined);
+      shownPlan = undefined;
     }
-    setLoading(!!actions && !!project && !!role);
-    pacer.poke();
+    if (previous?.[0] !== current || previous[1] !== plan) {
+      skippedDirtyReply = false;
+      setError(undefined);
+      clearTimeout(retry);
+      retry = undefined;
+    }
+    if (retry === undefined) {
+      setLoading(!!actions && !!project && !!role);
+      pacer.poke();
+    }
   });
   onCleanup(() => {
     active = false;
+    clearTimeout(retry);
     pacer.stop();
   });
   const accounts = () => input.actions()?.list() ?? [];

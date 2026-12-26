@@ -550,6 +550,7 @@ function AccountItem(props: {
     confirming,
     () => account().id,
   );
+  const checkingRemoval = () => removalImpact().phase !== "done";
   const [editing, setEditing] = createSignal(false);
   // The folder, billing and the vendor's steps open under the line.
   const [details, setDetails] = createSignal(false);
@@ -1286,28 +1287,11 @@ function AccountItem(props: {
       </div>
       <Show when={confirming()}>
         <div
-          class="core-confirm"
+          class="core-confirm account-remove-confirm"
           role="group"
           aria-label={text.removeLabel(account().label)}
         >
           <p>{text.confirmRemove(account().label, account().home.path)}</p>
-          <button
-            type="button"
-            onClick={() => void remove()}
-            disabled={
-              removalImpact().phase === "waiting" ||
-              removalImpact().phase === "checking"
-            }
-          >
-            {text.confirmRemoveButton}
-          </button>
-          <button
-            type="button"
-            class="quiet"
-            onClick={() => setConfirming(false)}
-          >
-            {text.cancel}
-          </button>
           <Show when={removalImpact().phase === "checking"}>
             <p role="status">{text.removeImpact.checking}</p>
           </Show>
@@ -1334,6 +1318,22 @@ function AccountItem(props: {
           <Show when={removalImpact().incomplete}>
             <p role="status">{text.removeImpact.incomplete}</p>
           </Show>
+          <button
+            type="button"
+            onClick={() => void remove()}
+            hidden={checkingRemoval()}
+            disabled={checkingRemoval()}
+          >
+            {text.confirmRemoveButton}
+          </button>
+          <button
+            type="button"
+            class="quiet"
+            hidden={checkingRemoval()}
+            onClick={() => setConfirming(false)}
+          >
+            {text.cancel}
+          </button>
         </div>
       </Show>
       <Progress action={action} what={text[activity()]} />
