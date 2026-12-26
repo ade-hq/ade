@@ -787,7 +787,6 @@ fn install_v38(connection: &Connection) -> Result<(), StoreError> {
 
 fn install_v39(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(include_str!("schema-v39.sql"))?;
-    crate::role_titles::assign_legacy_titles(connection)?;
     Ok(())
 }
 
