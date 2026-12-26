@@ -168,8 +168,12 @@ export function Dropdown<T extends string>(props: {
         node = node.parentElement;
       // What stands around the field itself is no heading over it. A heading
       // still is one when the field has scrolled behind it.
-      if (node && !node.contains(button ?? null))
-        edge = Math.max(edge, node.getBoundingClientRect().bottom);
+      if (node && !node.contains(button ?? null)) {
+        const bar = node.getBoundingClientRect();
+        // A heading hangs on what is already over the field: a thing fixed in
+        // the middle of the way is none.
+        if (bar.top <= edge + 1) edge = Math.max(edge, bar.bottom);
+      }
     }
     return edge;
   };
@@ -193,8 +197,8 @@ export function Dropdown<T extends string>(props: {
     return needed > below - 12 && box.top - ceiling(box) - 8 > below - 12;
   };
 
-  /** What a list stands high with no row in it. */
-  const frameHigh = () => {
+  /** What a list stands high with its frame and the marked row, whole. */
+  const leastHigh = () => {
     if (!list) return 0;
     const style = getComputedStyle(list);
     return [
@@ -202,7 +206,10 @@ export function Dropdown<T extends string>(props: {
       style.paddingBottom,
       style.borderTopWidth,
       style.borderBottomWidth,
-    ].reduce((sum, side) => sum + parseFloat(side), 0);
+    ].reduce(
+      (sum, side) => sum + parseFloat(side),
+      rowAt(active())?.offsetHeight ?? 0,
+    );
   };
 
   const position = () => {
@@ -225,9 +232,9 @@ export function Dropdown<T extends string>(props: {
         ? `${String(window.innerHeight - box.top + 4)}px`
         : "auto",
       "--dropdown-room": `${String(room)}px`,
-      // A list with no room would still draw its frame, over the heading.
+      // With less room than one row, a list would show a strip of it.
       "--dropdown-shown":
-        up && props.footer && room <= frameHigh() ? "hidden" : "visible",
+        up && props.footer && room < leastHigh() ? "hidden" : "visible",
     });
   };
 
@@ -255,7 +262,11 @@ export function Dropdown<T extends string>(props: {
     );
     // A list that shows half of its last row or more is left whole.
     if ((rows.at(-1) ?? 0) > box.height) {
-      const end = rows.filter((row) => row < box.height).at(-1);
+      // The first row is never the one cut: a list shows at least one whole.
+      const end = rows
+        .slice(1)
+        .filter((row) => row < box.height)
+        .at(-1);
       if (end !== undefined) list.style.maxBlockSize = `${String(end)}px`;
     }
     list.scrollTop = scrolled;
@@ -467,6 +478,21 @@ export function Dropdown<T extends string>(props: {
           event.preventDefault();
           show(found);
         }
+      }
+      return;
+    }
+    // A row nobody sees is not marked or chosen: the keys bring the field and
+    // its list back, and Tab leaves without a choice.
+    if (
+      place()["--dropdown-shown"] === "hidden" &&
+      // A shortcut of the browser or the app is not the list's.
+      !(key.length === 1 && (event.ctrlKey || event.metaKey || event.altKey)) &&
+      /^(Arrow(Up|Down)|Page(Up|Down)|Home|End|Enter|Tab|.)$/.test(key)
+    ) {
+      if (key === "Tab") close(false);
+      else {
+        event.preventDefault();
+        button?.scrollIntoView({ block: "center", inline: "nearest" });
       }
       return;
     }
