@@ -2,16 +2,19 @@ import {
   For,
   Show,
   createEffect,
+  createMemo,
   createSignal,
   createUniqueId,
+  onCleanup,
   onSettled,
+  untrack,
 } from "solid-js";
 import { ClientName } from "../clients/ClientMark";
 import { Dropdown } from "../shell/Dropdown";
 import { useNotice } from "../shell/notice";
 import { createPress } from "../shell/press";
 import { ErrorMessage, createAction } from "../core/parts";
-import { createKept } from "../data/kept";
+import { createKept, sameStamp } from "../data/kept";
 import type { AccountActions, CoreActions } from "../data/projects-source";
 import { notConnected } from "../data/start-reason";
 import type {
@@ -24,6 +27,7 @@ import type {
 } from "../ipc/wire.generated";
 import { language, strings } from "../strings";
 import { settingText } from "../core/settings-registry";
+import { createPacer, LIMITS_MS } from "../usage/refresh";
 import { accountErrorText } from "./errors";
 import { shareText } from "./gates";
 import { leftOutNote, zeroLimitNote } from "./unmeasured";
@@ -171,42 +175,56 @@ export function ProjectAccounts(props: {
   const [editedAmount, setEditedAmount] = createSignal<string>();
   const addId = createUniqueId();
 
-  createEffect(
+  const scope = createMemo(
+    () =>
+      [props.actions, props.projectId, props.core.terminalClient()] as const,
+    { equals: sameStamp },
+  );
+  const inputs = createMemo(
     () =>
       [
-        props.actions,
-        props.projectId,
+        scope(),
         props.actions.projectRevision(props.projectId),
         // Shares follow the accounts' readings (accounts.md 4.4).
         props.actions.list(),
         retry(),
-        // Each connection reads the settings anew.
-        props.core.terminalClient(),
       ] as const,
-    ([actions, id, revision, list]) => {
-      let current = true;
-      setLoadError(undefined);
-      setVerified(false);
-      void actions.getProject(id).then(
-        (result) => {
-          if (!current) return;
-          setSaved(result.settings);
-          setShares(result.shares ?? []);
-          setVerified(true);
-          keptProject.write(actions, id, [list, revision], {
-            settings: result.settings,
-            shares: result.shares ?? [],
-          });
-        },
-        (error: unknown) => {
-          if (current && !notConnected(error)) setLoadError(error);
-        },
-      );
-      return () => {
-        current = false;
-      };
-    },
+    { equals: sameStamp },
   );
+  let active = true;
+  const pacer = createPacer(LIMITS_MS, async () => {
+    const asked = untrack(inputs);
+    const [from, revision, list] = asked;
+    const [actions, id, client] = from;
+    if (!client) return;
+    try {
+      const result = await actions.getProject(id);
+      if (!active || untrack(scope) !== from) return;
+      const current = untrack(inputs) === asked;
+      if (current || !untrack(saved)) {
+        setSaved(result.settings);
+        setShares(result.shares ?? []);
+      }
+      if (!current) return;
+      setVerified(true);
+      keptProject.write(actions, id, [list, revision], {
+        settings: result.settings,
+        shares: result.shares ?? [],
+      });
+    } catch (error) {
+      if (active && untrack(inputs) === asked && !notConnected(error))
+        setLoadError(error);
+    }
+  });
+  createEffect(inputs, () => {
+    setLoadError(undefined);
+    setVerified(false);
+    pacer.poke();
+  });
+  onCleanup(() => {
+    active = false;
+    pacer.stop();
+  });
 
   const stale = () => {
     const base = draft()?.base;

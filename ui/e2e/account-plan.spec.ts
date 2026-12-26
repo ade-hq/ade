@@ -201,7 +201,10 @@ function bridge(setup: Setup) {
           args.plan?.allowed.some((row) => row.limit_share_percent === 35) &&
           setup.preview.next
         ) {
-          const next = { ...setup.preview.next, model: "gpt-5.6-updated" };
+          const next = {
+            ...setup.preview.next,
+            model: eventSequence === 1 ? "gpt-5.6-outdated" : "gpt-5.6-updated",
+          };
           document.addEventListener(
             "release-edited-preview",
             () => result({ ...setup.preview, next }),
@@ -653,14 +656,17 @@ test("An edited share keeps the previous preview rows in place until the reply",
   );
   expect(await readRows()).toEqual(previous);
 
-  await page.evaluate(() => {
+  await page.evaluate(async () => {
     document.dispatchEvent(new Event("update-preview-account"));
+    await new Promise(requestAnimationFrame);
+    document.dispatchEvent(new Event("release-edited-preview"));
   });
   await expect(page.locator("html")).toHaveAttribute(
     "data-edited-preview",
     "held-after-account-update",
   );
   expect(await readRows()).toEqual(previous);
+  await expect(preview.getByText("gpt-5.6-outdated")).toHaveCount(0);
 
   await page.evaluate(() => {
     document.dispatchEvent(new Event("release-edited-preview"));

@@ -931,6 +931,7 @@ export function CoreRoster(props: {
                   item,
                   press.hold,
                   () => place,
+                  () => props.open,
                 );
                 const refusal = press.hold(() =>
                   controls.startRefusal(item().key),

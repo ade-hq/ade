@@ -1,15 +1,26 @@
-import { For, Show, createEffect, createSignal } from "solid-js";
+import {
+  For,
+  Show,
+  createEffect,
+  createMemo,
+  createSignal,
+  onCleanup,
+  untrack,
+} from "solid-js";
 import { ClientName } from "../clients/ClientMark";
 import { modelIdAttributes, modelName } from "../clients/model-name";
 import { holdsHref } from "../core/holds";
+import { describeError } from "../core/errors";
 import {
   blockedByHold,
   blockedByOverload,
   blockedByReserve,
 } from "../core/moves";
 import { ErrorMessage } from "../core/parts";
+import { sameStamp } from "../data/kept";
 import type { AccountActions } from "../data/projects-source";
 import { notConnected } from "../data/start-reason";
+import { CoreError } from "../ipc/client";
 import type { Result } from "../ipc/wire";
 import type {
   Common_Account,
@@ -20,11 +31,28 @@ import type {
 } from "../ipc/wire.generated";
 import { followInApp, settingsHref } from "../shell/section-list";
 import { strings } from "../strings";
+import { createPacer, LIMITS_MS } from "../usage/refresh";
 import { modelLine, switchLine } from "./switch-line";
 import { notCounted } from "./unmeasured";
 import "./account-plan.css";
 
 const text = strings.accounts.plan;
+
+export function planReadRefusal(
+  code: string,
+  details: Record<string, unknown>,
+) {
+  if (code === "response_too_large") return text.readTooLarge;
+  const error = new CoreError({
+    code,
+    details,
+    message: "",
+    retryable: false,
+    admitted: false,
+  });
+  const words = describeError(error, true).text;
+  return words === strings.core.unexpected ? text.readRefused(code) : words;
+}
 
 export function accountSettingsId(accountId: string) {
   return `account-${accountId}`;
@@ -112,61 +140,64 @@ export function usePlanPreview(input: {
   projectId: () => string | undefined;
   roleId: () => string | undefined;
   plan?: () => Plan | undefined;
-  version: () => unknown;
+  version: () => readonly unknown[];
 }) {
   const [result, setResult] = createSignal<Result<"account.plan.preview">>();
-  const [error, setError] = createSignal<unknown>();
+  const [error, setError] = createSignal<CoreError>();
   const [loading, setLoading] = createSignal(false);
-  const scope = () => ({
-    actions: input.actions(),
-    project_id: input.projectId(),
-    role_id: input.roleId(),
-  });
-  let previousScope: ReturnType<typeof scope> | undefined;
-  createEffect(
-    () => ({
-      request: scope(),
-      plan: input.plan?.(),
-      version: input.version(),
-    }),
-    ({ request, plan }) => {
-      const { actions, project_id, role_id } = request;
-      if (
-        actions !== previousScope?.actions ||
-        project_id !== previousScope?.project_id ||
-        role_id !== previousScope?.role_id
-      ) {
-        setResult(undefined);
-      }
-      previousScope = request;
-      setError(undefined);
-      setLoading(!!actions && !!project_id && !!role_id);
-      if (!actions || !project_id || !role_id) return;
-      let active = true;
-      const timer = setTimeout(() => {
-        void actions
-          .previewPlan({ project_id, role_id, ...(plan ? { plan } : {}) })
-          .then(
-            (reply) => {
-              if (!active) return;
-              setResult(reply);
-              setLoading(false);
-            },
-            (problem: unknown) => {
-              // Without a core there is no answer; the next connection asks again.
-              if (!active || notConnected(problem)) return;
-              setResult(undefined);
-              setError(() => problem);
-              setLoading(false);
-            },
-          );
-      }, 200);
-      return () => {
-        active = false;
-        clearTimeout(timer);
-      };
-    },
+  const scope = createMemo(
+    () => [input.actions(), input.projectId(), input.roleId()] as const,
+    { equals: sameStamp },
   );
+  const inputs = createMemo(
+    () => [scope(), input.plan?.(), ...input.version()] as const,
+    { equals: sameStamp },
+  );
+  let active = true;
+  let skippedDirtyReply = false;
+  const pacer = createPacer(200, async () => {
+    const asked = untrack(inputs);
+    const [[actions, project_id, role_id], plan] = asked;
+    if (!actions || !project_id || !role_id) return;
+    try {
+      const reply = await actions.previewPlan({
+        project_id,
+        role_id,
+        ...(plan ? { plan } : {}),
+      });
+      const latest = untrack(inputs);
+      if (!active || latest[0] !== asked[0] || latest[1] !== plan) return;
+      // A single change can wait for its own reply. During a stream of changes,
+      // let a completed preview through after at most one superseded reply.
+      if (latest !== asked && untrack(result) && !skippedDirtyReply) {
+        skippedDirtyReply = true;
+        return;
+      }
+      skippedDirtyReply = false;
+      setResult(reply);
+      setError(undefined);
+      setLoading(false);
+    } catch (problem) {
+      if (!active || untrack(inputs) !== asked) return;
+      setError(
+        !untrack(result) && problem instanceof CoreError ? problem : undefined,
+      );
+      setLoading(false);
+    }
+  });
+  createEffect(inputs, ([[actions, project, role]], previous) => {
+    if (!previous || previous[0] !== untrack(scope)) {
+      skippedDirtyReply = false;
+      setResult(undefined);
+      setError(undefined);
+    }
+    setLoading(!!actions && !!project && !!role);
+    pacer.poke();
+  });
+  onCleanup(() => {
+    active = false;
+    pacer.stop();
+  });
   const accounts = () => input.actions()?.list() ?? [];
   return { result, error, loading, accounts };
 }
@@ -189,7 +220,9 @@ export function AccountPlanStatus(props: {
         </p>
       </Show>
       <Show when={props.preview.error()}>
-        {(error) => <ErrorMessage error={error()} plain />}
+        {(error) => (
+          <ErrorMessage error={error()} plain texts={planReadRefusal} />
+        )}
       </Show>
       <Show when={props.preview.result()}>
         {(value) => {
@@ -371,6 +404,8 @@ type PlanInput = {
   projectId: () => string | undefined;
   /** A new value asks once more; the last answer stands until then. */
   asked?: () => unknown;
+  /** The live connection, when the surrounding view follows reconnects. */
+  version?: () => unknown;
 };
 
 export function usePlanMode(input: PlanInput): () => PlanMode {
@@ -392,61 +427,82 @@ const atLimitOf = (plan: Plan): PlanAtLimit => {
 };
 
 export function usePlanRead(input: PlanInput) {
-  const [read, setRead] = createSignal<{
-    project: string;
-    mode: PlanMode;
-    atLimit?: PlanAtLimit;
-  }>();
   const { projectId } = input;
-  createEffect(
-    () => {
-      const actions = input.actions();
-      const project = projectId();
-      return {
-        actions: actions?.planAvailable() ? actions : null,
-        project,
-        revision: project && actions?.projectRevision(project),
-        asked: input.asked?.(),
-      };
-    },
-    ({ actions, project }) => {
-      if (!project || !actions) {
-        setRead(undefined);
-        return;
-      }
-      let active = true;
-      const answer = (mode: PlanMode, plan?: Plan | null) => {
-        if (active)
-          setRead({
-            project,
-            mode,
-            atLimit: plan ? atLimitOf(plan) : undefined,
-          });
-      };
-      void actions.getPlan(project).then(
-        (saved) =>
-          saved.mode === "managed"
-            ? answer("managed", saved.plan)
-            : answer("none"),
-        (error: unknown) => {
-          if (!notConnected(error)) answer("unknown");
-        },
-      );
-      return () => {
-        active = false;
-      };
-    },
-  );
-  const mode = (): PlanMode => {
-    const project = projectId();
-    if (!project || !input.actions()?.planAvailable()) return "none";
+  const scope = createMemo(() => [input.actions(), projectId()] as const, {
+    equals: sameStamp,
+  });
+  const [read, setRead] = createSignal<{
+    scope: ReturnType<typeof scope>;
+    mode: PlanMode;
+    result?: Result<"account.plan.get">;
+    error?: CoreError;
+  }>();
+  const current = () => {
     const last = read();
-    return last?.project === project ? last.mode : "loading";
+    return last?.scope === scope() ? last : undefined;
+  };
+  let active = true;
+  const pacer = createPacer(LIMITS_MS, async () => {
+    const asked = untrack(scope);
+    const [actions, project] = asked;
+    if (!project || !actions?.planAvailable()) return;
+    const connection = untrack(() => input.version?.());
+    const wanted = () =>
+      active &&
+      untrack(scope) === asked &&
+      untrack(() => input.version?.()) === connection;
+    try {
+      const saved = await actions.getPlan(project);
+      if (!wanted()) return;
+      setRead({
+        scope: asked,
+        mode: saved.mode === "managed" ? "managed" : "none",
+        result: saved,
+      });
+    } catch (error) {
+      if (wanted() && !notConnected(error))
+        setRead({
+          scope: asked,
+          mode: "unknown",
+          result: untrack(current)?.result,
+          error: error instanceof CoreError ? error : undefined,
+        });
+    }
+  });
+  const inputs = createMemo(
+    () => {
+      const current = scope();
+      const [actions, project] = current;
+      return [
+        current,
+        project && actions?.projectRevision(project),
+        input.asked?.(),
+        input.version?.(),
+      ] as const;
+    },
+    { equals: sameStamp },
+  );
+  createEffect(inputs, ([[actions, project]]) => {
+    if (!project || !actions) setRead(undefined);
+    pacer.poke();
+  });
+  onCleanup(() => {
+    active = false;
+    pacer.stop();
+  });
+  const mode = (): PlanMode => {
+    if (!projectId() || !input.actions()?.planAvailable()) return "none";
+    return current()?.mode ?? "loading";
   };
   return {
     mode,
+    result: () => current()?.result,
+    error: () => current()?.error,
     /** Unknown while the plan is not read. */
-    atLimit: () => (mode() === "managed" ? read()?.atLimit : undefined),
+    atLimit: () => {
+      const plan = current()?.result?.plan;
+      return mode() === "managed" && plan ? atLimitOf(plan) : undefined;
+    },
   };
 }
 
