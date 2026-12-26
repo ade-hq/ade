@@ -2,7 +2,7 @@ name: ADE-930 unread routing review proof
 
 on:
   push:
-    branches: ["DXVSI/probe-ade-930-review-core"]
+    branches: ["DXVSI/probe-ade-930-review-core-r2"]
 
 permissions:
   contents: read

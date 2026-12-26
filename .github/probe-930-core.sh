@@ -2,7 +2,7 @@
 set -euo pipefail
 
 report=artifacts/review
-candidate=$(git rev-parse HEAD^)
+candidate=61da09ab68bedcaafa145dd4b7de146b53eca645
 before=48e7f75d0f106d4871f504bf29780d5a8e9dab31
 mkdir -p "$report"
 git diff --quiet "$candidate" HEAD -- crates
