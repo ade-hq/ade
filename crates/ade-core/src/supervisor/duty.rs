@@ -1149,9 +1149,13 @@ fn schedule_wait(
         // A known future reset: wait for it, looking again now and then.
         episode.wait_started_at = None;
         episode.probe = 0;
-        // The row of a kept try names its reset: nothing is made before it, so no look between
-        // is named in its place.
-        if only_the_kept_try_is_left(store, &episode)? {
+        // The row of a kept try names the reset of the account that was left: nothing is made
+        // before it, so no look between is named in its place. Any other wait is looked at again.
+        let kept = reason == "limit"
+            && only_the_kept_try_is_left(store, &episode)?
+            && left_bound(store, &episode)?
+                .is_some_and(|left| account.as_deref() == Some(left.account.as_str()));
+        if kept {
             until
         } else {
             until.min(at.saturating_add(DATED_RECHECK_MS))

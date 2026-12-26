@@ -97,3 +97,25 @@ async fn room_on_the_left_account_before_its_reset_brings_the_kept_try_there() {
     let left = Some(pair.first.home.clone());
     assert_eq!(made, left, "{}", whole_record(&core));
 }
+
+/// Event: the three tries are spent, the account where the agent stands is put on hold for an hour
+/// and the left one signs out. That wait is for the hold, and it is looked at again before the end
+/// of the hold, as any dated wait is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wait_for_anything_else_is_still_looked_at_again_before_its_end() {
+    let (core, pair, _worker, _reset, _) = tries_spent_on_the_second_account().await;
+    crate::ipc::control::tests::account_plan::holds::hold(&core, &pair.project, &pair.second).await;
+    under_lock(&core, || {
+        let out = "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', 'signed_out'),
+                   updated_at = ?1 WHERE id = ?2";
+        let out = core.db().execute(out, params![now(), pair.first.id]);
+        assert_eq!(out.unwrap(), 1);
+    });
+    wait("the wait for the hold", || {
+        (waiting_now(&core)?.1.as_deref() == Some("account_held")).then_some(())
+    })
+    .await;
+    let due = "SELECT due_at FROM recovery_episodes WHERE closed_at IS NULL";
+    let due: i64 = core.db().query_row(due, [], |row| row.get(0)).unwrap();
+    assert!(due <= now() + 15 * MINUTE, "{}", whole_record(&core));
+}
