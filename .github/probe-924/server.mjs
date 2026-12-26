@@ -80,7 +80,8 @@ function anthropic(request, asked, response, note) {
 function openai(request, asked, response, note) {
   const given = asked.input ?? [];
   // Some models get their tools as an item of the talk, not in the field.
-  const tools = [...(asked.tools ?? []), ...given.filter((item) => item.type === "additional_tools").flatMap((item) => item.tools ?? [])];
+  // There the ordinary tools sit inside a namespace called "functions" and are called by plain name.
+  const tools = [...(asked.tools ?? []), ...given.filter((item) => item.type === "additional_tools").flatMap((item) => item.tools ?? [])].flatMap((tool) => (tool.type === "namespace" && tool.name === "functions" ? tool.tools : [tool]));
   const all = JSON.stringify(given);
   const { spoken, done, text } = after(given, (item) => /_output$/.test(item.type ?? ""));
   const turn = JSON.parse(asked.client_metadata?.["x-codex-turn-metadata"] ?? "{}");

@@ -190,7 +190,7 @@ const runs = (command) => (tools) => {
     if (tool.type === "function" && properties.command && /shell|exec/.test(tool.name)) return [{ type: "function_call", name: tool.name, arguments: JSON.stringify({ command: properties.command.type === "array" ? [node, command.match(/"([^"]+)"$/)[1]] : windows ? `& ${command}` : command }) }];
   }
   const code = tools.find((tool) => tool.type === "custom" && tool.name === "exec");
-  return code ? [{ type: "custom_tool_call", name: "exec", input: `const r = await tools.exec_command({cmd: ${JSON.stringify(windows ? `& ${command}` : command)}}); text(JSON.stringify(r));` }] : [];
+  return code ? [{ type: "custom_tool_call", name: "exec", input: `const cmd = ${JSON.stringify(windows ? `& ${command}` : command)}; const r = tools.exec_command ? await tools.exec_command({ cmd }) : await tools.shell_command({ command: cmd }); text(JSON.stringify(r));` }] : [];
 };
 codexVersion = (await run(process.execPath, [codexScript, "--version"], codexEnv)).text.trim();
 const flags = ["--skip-git-repo-check", "--json"];
@@ -198,6 +198,9 @@ const x1 = await one("codex exec, tool", { tool: runs(script("look.mjs")), look:
 await one("codex exec, resume with tool", { tool: runs(script("look.mjs")) }, async () => codexTold(await codexRun(["resume", ...flags, x1.result.thread, "PARENT run the look command again"])));
 await one("codex exec, first answer 401", { refuse: 1 }, async () => codexTold(await codexRun([...flags, "PARENT say something"])));
 await one("codex exec, other keys in the environment", {}, async () => codexTold(await codexRun([...flags, "PARENT say something"], { OPENAI_API_KEY: OTHER, CODEX_API_KEY: OTHER })));
+const withOther = { OPENAI_API_KEY: OTHER, PROBE_PLAIN_NAME: OTHER };
+await one("codex exec, another key in the environment of a tool", { tool: runs(script("look.mjs")) }, async () => codexTold(await codexRun([...flags, "PARENT run the look command"], withOther)));
+await one("codex exec, the same with the default excludes on", { tool: runs(script("look.mjs")) }, async () => codexTold(await codexRun(["-c", "shell_environment_policy.ignore_default_excludes=false", ...flags, "PARENT run the look command"], withOther)));
 const spawnAgent = (tools, done) => {
   const flat = tools.flatMap((tool) => (tool.type === "namespace" ? (tool.tools ?? []).map((inner) => ({ ...inner, namespace: tool.name })) : [tool]));
   const tool = flat.find((one) => (done ? /wait_agent$/ : /spawn_agent$/).test(one.name ?? ""));
