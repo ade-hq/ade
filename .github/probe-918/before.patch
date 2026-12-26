@@ -1,0 +1,166 @@
+diff --git a/ui/src/core/RoleControl.tsx b/ui/src/core/RoleControl.tsx
+index cf949ab18..963ab2855 100644
+--- a/ui/src/core/RoleControl.tsx
++++ b/ui/src/core/RoleControl.tsx
+@@ -182,7 +182,6 @@ export function RoleClientField(props: {
+         anchored
+         value={props.chosen ? "own" : "plan"}
+         busy={props.busy}
+-        saving={props.busy}
+         describedBy={line() ? `${id}-stays` : undefined}
+         options={[
+           { value: "plan", label: words.clientByPlan },
+diff --git a/ui/src/core/RoleTabHeader.tsx b/ui/src/core/RoleTabHeader.tsx
+index 45c077283..efaaa65e0 100644
+--- a/ui/src/core/RoleTabHeader.tsx
++++ b/ui/src/core/RoleTabHeader.tsx
+@@ -479,9 +479,6 @@ export function RoleTabHeader(props: {
+   const optionsOpen = () => panel() !== undefined;
+   const replacing = () => panel() === "replace";
+   const moving = () => panel() === "move";
+-  /** A panel of one switch, which saves at once and stands over the page like the large form. */
+-  const oneSwitch = () =>
+-    ["sandbox", "language", "permission", "client"].includes(panel() ?? "");
+   const optionsTitle = () => {
+     switch (panel()) {
+       case "replace":
+@@ -1375,23 +1372,9 @@ export function RoleTabHeader(props: {
+   };
+   const pressedForm = () =>
+     replacing() && props.controls.pressedForm() === agent().role_id;
+-  createEffect(
+-    () => (replacing() || oneSwitch() ? panel() : undefined),
+-    (open) =>
+-      open ? () => props.controls.setPressedForm(undefined) : undefined,
+-  );
+-  /** ADE-918: the refusal of a switch stands under it: the open panel would cover it on the page. */
+-  const switchRefusal = () =>
+-    oneSwitch() && props.controls.pressedForm() === agent().role_id
+-      ? props.controls.operationError()
+-      : null;
+-  const switchAnswer = createAnswerView(switchRefusal, () =>
+-    props.controls.action.running(),
++  createEffect(replacing, (open) =>
++    open ? () => props.controls.setPressedForm(undefined) : undefined,
+   );
+-  const pressSwitch = (save: () => void) => {
+-    props.controls.setPressedForm(agent().role_id);
+-    save();
+-  };
+   const replace = (request: HandoverSubmit) => {
+     const sandbox = replacementSandbox();
+     if (replaceSandboxBlock()) return;
+@@ -1510,11 +1493,7 @@ export function RoleTabHeader(props: {
+     },
+   );
+   placeUnder(
+-    () => {
+-      // Read here so that the panel is placed again: the refusal makes it taller.
+-      switchRefusal();
+-      return optionsOpen();
+-    },
++    optionsOpen,
+     // A form that comes back with the header has no button that opened it.
+     () => optionsAnchor ?? menuButton,
+     () => optionsPanel,
+@@ -2692,9 +2671,7 @@ export function RoleTabHeader(props: {
+                 busy={props.controls.busy()}
+                 capability={props.controls.worktreeSandbox()}
+                 change={(mode) =>
+-                  pressSwitch(() =>
+-                    props.controls.setSandbox(agent().role_id, mode),
+-                  )
++                  props.controls.setSandbox(agent().role_id, mode)
+                 }
+               />
+             </Match>
+@@ -2706,11 +2683,9 @@ export function RoleTabHeader(props: {
+                 busy={props.controls.busy()}
+                 note={languageNote()}
+                 change={(language) =>
+-                  pressSwitch(() =>
+-                    props.controls.setProfile(agent().role_id, {
+-                      answer_language: language,
+-                    }),
+-                  )
++                  props.controls.setProfile(agent().role_id, {
++                    answer_language: language,
++                  })
+                 }
+               />
+             </Match>
+@@ -2724,9 +2699,7 @@ export function RoleTabHeader(props: {
+                 folderTrustOff={props.controls.folderTrustOff()}
+                 clientPrompts={clientPrompts()}
+                 change={(permission) =>
+-                  pressSwitch(() =>
+-                    props.controls.setProfile(agent().role_id, { permission }),
+-                  )
++                  props.controls.setProfile(agent().role_id, { permission })
+                 }
+               />
+             </Match>
+@@ -2737,11 +2710,9 @@ export function RoleTabHeader(props: {
+                 planAtLimit={accountPlan.atLimit()}
+                 busy={props.controls.busy()}
+                 change={(chosen) =>
+-                  pressSwitch(() =>
+-                    props.controls.setProfile(agent().role_id, {
+-                      client_chosen: chosen,
+-                    }),
+-                  )
++                  props.controls.setProfile(agent().role_id, {
++                    client_chosen: chosen,
++                  })
+                 }
+               />
+             </Match>
+@@ -2955,16 +2926,6 @@ export function RoleTabHeader(props: {
+               </form>
+             </Match>
+           </Switch>
+-          <Show when={switchRefusal()}>
+-            {(error) => (
+-              <StartError
+-                controls={props.controls}
+-                error={error()}
+-                texts={moveErrorText}
+-                place={switchAnswer.place}
+-              />
+-            )}
+-          </Show>
+           {confirmation()}
+         </div>
+       </Show>
+diff --git a/ui/src/core/core.css b/ui/src/core/core.css
+index d04ba1ab6..1302cdfe3 100644
+--- a/ui/src/core/core.css
++++ b/ui/src/core/core.css
+@@ -1421,11 +1421,6 @@
+   box-shadow: var(--shadow-menu);
+ }
+ 
+-/* Why the switch above it was not saved. */
+-.role-options-popover > .core-error {
+-  margin-block-start: var(--space-2);
+-}
+-
+ .role-options-popover[data-wide] {
+   inline-size: min(52rem, calc(100vw - 1rem));
+ }
+diff --git a/ui/src/shell/dropdown.css b/ui/src/shell/dropdown.css
+index 895764f2a..8c72fc97b 100644
+--- a/ui/src/shell/dropdown.css
++++ b/ui/src/shell/dropdown.css
+@@ -51,11 +51,6 @@
+   border-color: color-mix(in srgb, var(--accent) 65%, var(--border));
+ }
+ 
+-/* Before the arrow: under the value it would cover the tails of its letters. */
+-.dropdown > .saving-mark {
+-  inset-inline: auto calc(2 * var(--space-2) + 1.125rem);
+-}
+-
+ .dropdown-value {
+   flex: 0 1 auto;
+   min-inline-size: 0;
