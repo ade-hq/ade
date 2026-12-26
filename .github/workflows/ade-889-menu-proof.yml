@@ -1,0 +1,59 @@
+name: ADE-889 menu baseline
+on:
+  push:
+    branches: [DXVSI/probe-ade-889-menu-red]
+
+permissions:
+  contents: read
+
+jobs:
+  menu-proof:
+    name: Role menu baseline in WebKit
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build the delivery version
+        run: bun run build
+
+      - name: Pull pinned Playwright image
+        run: bash scripts/browser-e2e.sh --pull-image
+
+      - name: Measure the role menu before the change
+        run: bun run e2e:browser --project=webkit --workers=3 role-menu-transitions.spec.ts --grep "role menu has its full width|short role menu clips"
+
+      - name: Keep baseline error context
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-889-menu-baseline-context
+          path: artifacts/browser/**/error-context.md
+          if-no-files-found: ignore
