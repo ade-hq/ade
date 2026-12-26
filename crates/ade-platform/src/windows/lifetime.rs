@@ -48,8 +48,8 @@ use crate::portable::win_cmdline;
 use crate::{
     Autostart, BoxFuture, CORE_LOG_LIMIT, CoreLifetime, CoreStatus, Environment, IfCoreRunning,
     Installed, InstanceGuard, InstancePhase, InstanceRecord, LaunchSpec, NativeContext,
-    PathRefusal, Paths, PlatformError, ProcessSupervisor, Rendezvous, START_BOUND, STOP_EXTRA,
-    Stage, StartWait, Started, StopCause, Stopped, Supervisor, Trace,
+    PathRefusal, Paths, PlatformError, ProcessIdentity, ProcessSupervisor, Rendezvous, START_BOUND,
+    STOP_EXTRA, Stage, StartWait, Started, StopCause, Stopped, Supervisor, Trace,
 };
 
 const SERVICE: &str = "Windows core";
