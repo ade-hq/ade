@@ -1,0 +1,56 @@
+name: probe ADE-933 frames and new cases
+on:
+  push:
+    branches: ["DXVSI/probe-ade-933-frames6"]
+permissions:
+  contents: read
+jobs:
+  tree:
+    name: Agents as a tree
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - if: ${{ !cancelled() }}
+        run: bun run build && bash scripts/browser-e2e.sh --pull-image
+      - name: Unit cases
+        if: ${{ !cancelled() }}
+        run: bun run test:ui ui/src/core/roster-tree.test.ts
+      - name: Frames
+        if: ${{ !cancelled() }}
+        run: |
+          bun run e2e:browser --reporter=list --workers=4 --project=webkit frames-933.spec.ts || code=$?
+          mkdir -p kept && cp -r artifacts/browser kept/frames || true
+          exit ${code:-0}
+      - name: New cases
+        if: ${{ !cancelled() }}
+        run: |
+          bun run e2e:browser --reporter=list --workers=4 agents-tree.spec.ts || code=$?
+          cp -r artifacts/browser kept/new || true
+          exit ${code:-0}
+      - name: Each case without its part of the change
+        if: ${{ !cancelled() }}
+        run: python3 reds.py
+      - if: always()
+        run: mkdir -p kept && cp ./*.log kept/ || true
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: frames
+          path: kept/
+          if-no-files-found: ignore
+          retention-days: 7

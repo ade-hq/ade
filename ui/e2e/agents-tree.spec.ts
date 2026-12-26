@@ -423,6 +423,7 @@ test(
     const { bottom } = await line(page).evaluate((each) =>
       each.getBoundingClientRect().toJSON(),
     );
+    console.log(`FOLD BOTTOM ${bottom}`, await layout(page));
     // Two rows of 72 px and the line of 44 under a head of 371.
     expect(bottom).toBeLessThanOrEqual(590);
   },
