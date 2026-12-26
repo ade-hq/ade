@@ -14,7 +14,12 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { stripVTControlCharacters } from "node:util";
+import {
+  countsOf,
+  linesOf,
+  outcomesOf,
+  programsOf,
+} from "./windows-report.mjs";
 
 export const LIST = fileURLToPath(
   new URL("windows/known-failures.txt", import.meta.url),
@@ -27,6 +32,17 @@ export const parts = [
   { id: "4-desktop", script: "test:rust:desktop-e2e", read: readCargo },
 ];
 const FLAKY = "[comes and goes]";
+
+function describesProgram(name, header) {
+  const [pkg, kind, target] = name.split(" ");
+  const source = header.replaceAll("\\", "/");
+  if (kind === "--test") return source.includes(`tests/${target}.rs (`);
+  return (
+    kind === "--lib" &&
+    source.includes("unittests ") &&
+    source.includes(`/${pkg.replaceAll("-", "_")}-`)
+  );
+}
 
 // One failure per line, `<target>: <test>`, the target as `cargo test -p` takes it.
 export function readList(text) {
@@ -46,36 +62,6 @@ export function readList(text) {
   return { known, flaky };
 }
 
-export const linesOf = (log) =>
-  stripVTControlCharacters(log).replaceAll("\r", "").split("\n");
-
-// The test programs in what `cargo test` printed, each as its lines from `Running` on.
-export function programsOf(lines) {
-  const starts = lines.flatMap((line, at) =>
-    /^ {5}Running .+ \(.+\)$|^ {3}Doc-tests \S+$/.test(line) ? [at] : [],
-  );
-  return starts.map((start, at) => lines.slice(start, starts[at + 1]));
-}
-
-// The number of tests a program announced, and the passed, failed, ignored and measured ones of
-// its result in the line `end`. A test may start the program again and print that run's lines
-// too, so the result is the program's own only when `complete`: the two numbers agree.
-export function countsOf(lines) {
-  const announced = lines
-    .map((line) => line.match(/^running (\d+) tests?$/))
-    .find(Boolean)?.[1];
-  const end = lines.findLastIndex((line) => line.startsWith("test result: "));
-  const counts = lines[end]
-    ?.match(
-      /^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored; (\d+) measured;/,
-    )
-    ?.slice(1)
-    .map(Number);
-  const complete =
-    counts?.reduce((sum, count) => sum + count) === Number(announced);
-  return { announced, end, counts, complete };
-}
-
 function readProgram(lines) {
   const rerun = lines
     .map((line) =>
@@ -91,16 +77,36 @@ function readProgram(lines) {
       failures: rerun ? [`${rerun}: the whole program`] : [],
     };
   const where = rerun ?? lines[0].trim().replace(/ \(.*\)$/, "");
-  if (!complete) return { rerun, problem: `${where} ended without its result` };
-  const [passed, failed] = counts;
+  const { ran, left, results, failed, ignored } = outcomesOf(lines);
+  const observed = {
+    rerun,
+    ran,
+    ignored,
+    left: [...left].map(([name, reason]) => ({
+      name,
+      reason,
+      header: lines[0],
+      rerun,
+    })),
+    skipped: [...results]
+      .filter(([, result]) => result === "ignored")
+      .map(([name]) => ({ name, header: lines[0], rerun })),
+  };
+  if (!complete)
+    return { ...observed, problem: `${where} ended without its result` };
+  const measured = counts[3];
   const failures = lines
     .slice(lines.lastIndexOf("failures:", end) + 1, end)
     .flatMap((line) => line.match(/^ {4}(\S.*)$/)?.[1] ?? []);
   if (failed && (!rerun || failures.length !== failed))
-    return { rerun, problem: `${where} does not name its failed tests` };
+    return { ...observed, problem: `${where} does not name its failed tests` };
   // Every test passed and Cargo still names the program: it crashed on its way out.
   const red = failed ? failures : rerun ? ["the whole program"] : [];
-  return { rerun, passed, failures: red.map((name) => `${rerun}: ${name}`) };
+  return {
+    ...observed,
+    passed: ran - failed - measured,
+    failures: red.map((name) => `${rerun}: ${name}`),
+  };
 }
 
 function readCargo({ log, exit }) {
@@ -124,6 +130,10 @@ function readCargo({ log, exit }) {
   }
   return {
     passed: programs.reduce((sum, { passed = 0 }) => sum + passed, 0),
+    ran: programs.reduce((sum, { ran = 0 }) => sum + ran, 0),
+    ignored: programs.reduce((sum, { ignored = 0 }) => sum + ignored, 0),
+    left: programs.flatMap(({ left = [] }) => left),
+    skipped: programs.flatMap(({ skipped = [] }) => skipped),
     failures: programs.flatMap(({ failures = [] }) => failures),
     problems,
   };
@@ -193,10 +203,22 @@ export function windowsTests(folder, listText) {
   ].sort();
   const failed = new Set(failures);
   const fresh = failures.filter((name) => !known.has(name) && !flaky.has(name));
+  const left = results.flatMap(({ left = [] }) => left);
+  const skipped = [...left, ...results.flatMap(({ skipped = [] }) => skipped)];
+  const wasSkipped = (key) => {
+    const [target, name] = key.split(": ");
+    return skipped.some(
+      (record) =>
+        record.name === name &&
+        (record.rerun
+          ? record.rerun === target
+          : describesProgram(target, record.header)),
+    );
+  };
   // A name of a part that has no end may only be unseen.
   const gone = problems.length
     ? []
-    : [...known].filter((name) => !failed.has(name));
+    : [...known].filter((name) => !failed.has(name) && !wasSkipped(name));
   const unsteady = failures.filter((name) => flaky.has(name));
 
   const total = `${count(failures.length, "test fails", "tests fail")} on Windows${
@@ -215,6 +237,8 @@ export function windowsTests(folder, listText) {
     "",
     `${total}.`,
     "",
+    `Rust cases: ${results.reduce((sum, { ran = 0 }) => sum + ran, 0)} ran, ${left.length} did nothing here.`,
+    "",
     "| Part of `bun run test` | Passed | Failed | Complete |",
     "| --- | --- | --- | --- |",
     ...results.map(
@@ -225,6 +249,19 @@ export function windowsTests(folder, listText) {
       ? ["", "## Not complete", "", ...problems.map((line) => `- ${line}`)]
       : []),
     ...(fresh.length ? ["", "## New", "", ...block(fresh)] : []),
+    ...(left.length
+      ? [
+          "",
+          "## Did nothing here",
+          "",
+          ...block(
+            left.map(
+              ({ name, reason, header, rerun }) =>
+                `${rerun ?? header.trim()}: ${name}: ${reason}`,
+            ),
+          ),
+        ]
+      : []),
     ...(gone.length
       ? [
           "",

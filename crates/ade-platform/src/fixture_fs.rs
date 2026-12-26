@@ -3,6 +3,24 @@
 
 use std::{io, path::Path, process::Command};
 
+/// Record that the test body cannot run on this host. Call from the libtest thread, including
+/// the outer future of an async test. The raw stderr write bypasses libtest's output capture.
+pub fn left_out(why: &str) {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    let thread = std::thread::current();
+    let case = thread.name().expect("the libtest thread has a test name");
+    assert_ne!(
+        case, "tokio-runtime-worker",
+        "record skips from the test itself"
+    );
+    let count = COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+    let line = format!("\nleft out, {count} so far: {case}: {why}\n");
+    io::stderr().write_all(line.as_bytes()).unwrap();
+}
+
 /// Write executable test scripts outside the test process, so concurrent forks cannot inherit a writer.
 pub fn write_script(path: &Path, text: &str, mode: u32) -> io::Result<()> {
     #[cfg(unix)]
