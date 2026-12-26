@@ -51,15 +51,18 @@ jobs:
             cargo test --locked -p ade-core --features test-loopback,sandbox --test ade_cli "$case" -- --exact --nocapture 2>&1 | tee "$log"
             local status=${PIPESTATUS[0]}
             set -e
-            test "$status" -eq 101
-            grep -F "test $case ... FAILED" "$log"
-            grep -F "$2" "$log"
+            test "$status" -eq 101 &&
+              grep -F "test $case ... FAILED" "$log" &&
+              grep -F "$2" "$log"
           }
-          check_red a_kept_numbered_branch_advances_to_the_next_folder_and_branch 'ade: branch_exists: Branch already exists'
-          check_red a_free_folder_with_a_kept_branch_explains_how_to_resume 'Branch already exists'
-          check_red a_free_folder_with_an_explicit_branch_explains_how_to_resume 'Branch already exists'
-          check_red a_folder_taken_during_approval_does_not_request_another_card 'approval card count:'
+          failed=0
+          check_red a_kept_numbered_branch_advances_to_the_next_folder_and_branch '"code":"branch_exists"' || failed=1
+          check_red a_free_folder_with_a_kept_branch_explains_how_to_resume 'Branch already exists' || failed=1
+          check_red a_free_folder_with_an_explicit_branch_explains_how_to_resume 'Branch already exists' || failed=1
+          check_red a_folder_taken_during_approval_does_not_request_another_card 'approval card count:' || failed=1
+          test "$failed" -eq 0
       - name: Verify denial already ends the command
+        if: success() || failure()
         shell: bash
         run: |
           case=worktree_create::a_denied_request_stays_denied_if_the_folder_is_taken
