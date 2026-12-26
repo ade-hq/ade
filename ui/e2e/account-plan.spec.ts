@@ -454,7 +454,7 @@ const projectSettings = `/?project=${teamProject.id}&tab=settings`;
 
 test("@webkit the account plan names the program that can resume the session", async ({
   page,
-}) => {
+}, info) => {
   await page.setViewportSize({ width: 1440, height: 960 });
   await open(page, "en", projectSettings);
   const preview = page.locator(".account-plan-preview");
@@ -465,6 +465,11 @@ test("@webkit the account plan names the program that can resume the session", a
   await expect(
     preview.getByText(/The session continues if Codex verifies the move/),
   ).toBeVisible();
+  await preview.scrollIntoViewIfNeeded();
+  await shot(page, {
+    path: info.outputPath("account-plan-resume-en-1440.png"),
+    animations: "disabled",
+  });
 });
 
 for (const language of ["ru", "en"] as const) {

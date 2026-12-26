@@ -64,16 +64,16 @@ export function placeUnder(
         const roomAbove = above - margin;
         const whole = window.innerHeight - 2 * margin;
         // A form that fits above can grow into its inner scroll region.
-        const [top, cap] =
+        const [edge, cap, alignBottom]: [number, number, boolean?] =
           height <= roomBelow
             ? [below, roomBelow]
             : height <= roomAbove
-              ? [above - height, inner ? height : roomAbove]
+              ? [above, inner ? height : roomAbove, true]
               : state.expanded || Math.max(roomBelow, roomAbove) < 120
                 ? [margin, whole]
                 : roomBelow >= roomAbove
                   ? [below, roomBelow]
-                  : [margin, roomAbove];
+                  : [above, roomAbove, true];
         let limit = Math.min(cap, whole);
         if (cutRow && !state.expanded && height > limit) {
           const boxTop = box.getBoundingClientRect().top;
@@ -82,11 +82,17 @@ export function placeUnder(
           let middle = 0;
           for (const row of box.querySelectorAll(cutRow)) {
             const rect = row.getBoundingClientRect();
-            const edge = rect.top - boxTop + rect.height / 2 + borderBottom;
-            if (edge > middle && edge <= limit) middle = edge;
+            const midpoint =
+              rect.top -
+              boxTop +
+              box.scrollTop +
+              rect.height / 2 +
+              borderBottom;
+            if (midpoint > middle && midpoint <= limit) middle = midpoint;
           }
           if (middle > 0) limit = middle;
         }
+        const top = alignBottom ? edge - Math.min(height, limit) : edge;
         box.style.left = `${Math.max(margin, left)}px`;
         box.style.top = `${top}px`;
         box.style.maxBlockSize = `${limit}px`;

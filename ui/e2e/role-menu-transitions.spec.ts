@@ -206,7 +206,7 @@ test("@webkit role menu has its full width away from a limit", async ({
 
 test("@webkit closing permissions keeps the height of the scrolled role menu", async ({
   page,
-}) => {
+}, info) => {
   await page.setViewportSize({ width: 800, height: 600 });
   const { menu } = await openRoleMenu(page, "working");
   const permissions = menu.getByRole("button", {
@@ -238,6 +238,10 @@ test("@webkit closing permissions keeps the height of the scrolled role menu", a
     return panel.clientHeight;
   });
   expect(afterPlacement).toBe(before);
+  await shot(page, {
+    path: info.outputPath("role-menu-scrolled-ru-800.png"),
+    animations: "disabled",
+  });
 });
 
 for (const state of ["working", "file-unavailable"] as const) {

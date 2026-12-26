@@ -48,7 +48,7 @@ jobs:
         run: bash scripts/browser-e2e.sh --pull-image
 
       - name: Measure menus and capture the Russian screens
-        run: bun run e2e:browser --project=webkit --workers=3 known-at-once.spec.ts role-menu-transitions.spec.ts account-plan.spec.ts --grep "launch options and palette show distinct account hints|closing permissions keeps the height|account plan names the program"
+        run: bun run e2e:browser --project=webkit --workers=3 known-at-once.spec.ts role-menu-transitions.spec.ts account-plan.spec.ts --grep "launch options and palette show distinct account hints|closing permissions keeps the height|account plan names the program|Account plan editor and template, (ru|en) 1440|short role menu clips"
 
       - name: Keep menu and copy frames
         if: always()

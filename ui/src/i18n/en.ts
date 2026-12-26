@@ -1657,12 +1657,13 @@ export const en = {
     outputRate: (usd: number) =>
       `${usd.toLocaleString("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 0, maximumFractionDigits: 6 })} per 1M output tokens`,
     listAsOf: (time: string) => `List as of ${time}`,
-    configured: (program?: string) =>
+    configured: (program: string | undefined) =>
       `From ${program ?? "the agent program’s"} settings`,
-    cached: (program?: string) =>
+    cached: (program: string | undefined) =>
       `From the ${program ?? "agent program"} cache`,
     provider: "From the model provider",
-    client: (program?: string) => `From ${program ?? "the agent program"}`,
+    client: (program: string | undefined) =>
+      `From ${program ?? "the agent program"}`,
     documented:
       "Names from Claude Code's documentation: each stands for the newest model",
     organization: "The organization sets the models for this account",
@@ -1947,7 +1948,7 @@ export const en = {
       submit: "Continue session",
       untitled: "Untitled session",
       live: "Already running",
-      defaultHome: (program?: string) =>
+      defaultHome: (program: string | undefined) =>
         `Default ${program ?? "agent program"} profile`,
       loading: "Looking for recent sessions…",
       failed: "Couldn’t load recent sessions. You can still start a new one.",
@@ -2638,7 +2639,7 @@ export const en = {
     restartObstacle: {
       off: "restart after a limit reset is off in the role's settings",
       other_authority: "adehq is not the one who brings this role back",
-      unsupported: (program?: string) =>
+      unsupported: (program: string | undefined) =>
         program
           ? `${program} cannot be restarted with a message`
           : "the agent program cannot be restarted with a message",
@@ -2661,7 +2662,7 @@ export const en = {
       Exclude<Common_RestartObstacle, "unsupported">,
       string
     > & {
-      unsupported: (program?: string) => string;
+      unsupported: (program: string | undefined) => string;
     },
     asksAboutHooks: (role: string) =>
       `${role}: Codex asks about ${appName}'s hooks`,
@@ -3759,12 +3760,12 @@ export const en = {
         makeRole: "Make a role",
         makeRoleReason:
           "We couldn’t find a conversation to continue from this plain terminal.",
-        makeRoleAlternative: (program?: string) =>
+        makeRoleAlternative: (program: string | undefined) =>
           `You can start a new role in ${program ?? "the same agent program"}.`,
         resumeAsRole: "Resume as a role",
         adoptionHint:
           "The terminal will stop, and the role will resume the conversation.",
-        adoptionFreshHint: (program?: string) =>
+        adoptionFreshHint: (program: string | undefined) =>
           `adehq found no conversation it can continue in this terminal. The terminal will stop and the role will start a new ${program ?? "agent program"} session with the same account and folder.`,
         confirmStop: "Stop the terminal even if the agent is still working",
         confirmStopHint:
@@ -3859,11 +3860,11 @@ export const en = {
       startNewAgent: "Start a new agent",
       makeAgentReason:
         "We couldn’t find a conversation to continue from this plain terminal.",
-      makeAgentAlternative: (program?: string) =>
+      makeAgentAlternative: (program: string | undefined) =>
         `You can start a new session in ${program ?? "the same agent program"}.`,
       adoptionHint:
         "The terminal will stop, and the project agent will resume the conversation.",
-      adoptionFreshHint: (program?: string) =>
+      adoptionFreshHint: (program: string | undefined) =>
         `The terminal will stop and the project agent will start a new ${program ?? "agent program"} session with the same account and folder.`,
       handSummary: (agents: number, single = false) =>
         `${counted(agents, { one: "agent", few: "agents", many: "agents", other: "agents" })} ${single ? "started by hand" : "outside roles"}`,
@@ -4309,7 +4310,7 @@ export const en = {
         /** On a device other than the computer running adehq. */
         remote:
           "The sign-in runs on the computer where adehq runs, and its browser opens there. If you are away from it, choose another agent or come back later; your answers are kept.",
-        byHand: (program?: string) =>
+        byHand: (program: string | undefined) =>
           `adehq cannot install ${program ?? "the agent program"} here. Open “How to install”, then return to this window.`,
         solved: "Done. The plan was checked again.",
       },
@@ -6140,7 +6141,7 @@ export const en = {
       paused: "The project is paused",
       noCandidate: "No eligible account",
       noRoles: "Add a role to preview account selection.",
-      resume: (program?: string) =>
+      resume: (program: string | undefined) =>
         program
           ? `The session continues if ${program} verifies the move`
           : "The session continues if the agent program verifies the move",
@@ -6199,9 +6200,9 @@ export const en = {
       },
       replacement: "Use an existing Qwen account",
       reviewPolicy: "I reviewed the deferred credit, quota or key settings.",
-      makeDefault: (program?: string) =>
+      makeDefault: (program: string | undefined) =>
         `Use as the first default account for ${program ?? "the agent program"}`,
-      default: (program?: string) =>
+      default: (program: string | undefined) =>
         `Default account for ${program ?? "the agent program"}`,
       ceiling: "Subscription ceiling (%)",
       ceilingHint: (cap: number) =>
@@ -6383,7 +6384,7 @@ export const en = {
           `Answer language: ${language}. The role already has it, and the import keeps it.`,
         unknown: (role: string) =>
           `compact.json, sessions[].language, role “${role}”: ${appName} does not know this language. The role's answer language stays as it is.`,
-        clientUnavailable: (program?: string) =>
+        clientUnavailable: (program: string | undefined) =>
           `Reply language selection is currently unavailable for ${program ?? "the agent program"}. The import will not save this language.`,
         saved: "Answer language saved for these roles:",
       },
@@ -6459,9 +6460,9 @@ export const en = {
         removed_account: `${appName} previously removed this account. Resolve it in Accounts or skip it.`,
         fixed_home: "Antigravity supports one account in its fixed home.",
         choose_kind_overage: "Confirm the kind and overage policy.",
-        choose_client_default: (program?: string) =>
+        choose_client_default: (program: string | undefined) =>
           `Choose one default account for ${program ?? "the agent program"}.`,
-        keep_existing_default: (program?: string) =>
+        keep_existing_default: (program: string | undefined) =>
           `The current default account for ${program ?? "the agent program"} is kept.`,
         replacement_required:
           "Choose an independently configured Qwen account.",
@@ -6626,7 +6627,7 @@ export const en = {
     generator: {
       title: "Who updates this folder?",
       signs: {
-        source: (folder: string, program?: string) =>
+        source: (folder: string, program: string | undefined) =>
           `Rulesync is set up to update ${program ?? "agent program"} files. Settings folder: ${folder}`,
         fence: (file: string) =>
           `${file} has a line that Rulesync leaves in its files`,
@@ -6679,7 +6680,7 @@ export const en = {
         missing: "Waiting for your Rulesync to run",
         unverified: "Could not verify",
         next_run: "Removed on your next Rulesync run",
-        remnant: (program?: string) =>
+        remnant: (program: string | undefined) =>
           `May remain in the ${program ?? "agent program"} folder`,
       },
       remnants:
@@ -6690,9 +6691,9 @@ export const en = {
       preview: "Review files",
       noTargets: "There are no matching files to hand over.",
       scope: {
-        adopted_home: (program?: string) =>
+        adopted_home: (program: string | undefined) =>
           `In this ${program ?? "agent program"} folder`,
-        plain_home_sidecar: (program?: string) =>
+        plain_home_sidecar: (program: string | undefined) =>
           `${program ?? "Agent program"} settings outside this folder`,
         user_shared: "Shared agent program settings in your home folder",
       },
@@ -6878,7 +6879,7 @@ export const en = {
     notInstalled: "Not installed",
     install: "How to install",
     none: "No accounts yet.",
-    noDefault: (program?: string) =>
+    noDefault: (program: string | undefined) =>
       `There is no default account. If the project has no account selected, new tabs open without an account for ${program ?? "the agent program"}. Make one of the accounts the default.`,
     isDefault: "Default",
     facts: {
@@ -6902,7 +6903,7 @@ export const en = {
         "In the terminal type /auth and choose Qwen OAuth, finish signing in in your browser, then leave Qwen Code with /quit: adehq then checks the folder.",
     },
     location: {
-      client_default: (program?: string) =>
+      client_default: (program: string | undefined) =>
         `the standard ${program ?? "agent program"} folder`,
       ade: "a folder adehq created",
       elsewhere: "your own folder",
@@ -6991,7 +6992,7 @@ export const en = {
         count === 1
           ? "1 folder found. Add it?"
           : `${count} folders found. Add them?`,
-      client_default: (program?: string) =>
+      client_default: (program: string | undefined) =>
         `the standard ${program ?? "agent program"} folder`,
       environment: (variable: string) => `from ${variable}`,
       scan: "found by searching your folders",
@@ -6999,7 +7000,7 @@ export const en = {
       check: "Check sign-in",
       checkLabel: (path: string) => `Check the sign-in in the folder ${path}`,
       checking: "Checking which account is signed in in this folder…",
-      checkFailed: (program?: string) =>
+      checkFailed: (program: string | undefined) =>
         `Could not verify sign-in: no response from ${program ?? "the agent program"}`,
       notChecked: "Sign-in not checked",
       asking: "Checking…",
@@ -7020,7 +7021,7 @@ export const en = {
     generators: { rulesync: "Rulesync", unknown: "another program" },
     addHome: "Add a folder",
     /** ADE-664: under it in the wizard. */
-    addHomeHint: (program?: string) =>
+    addHomeHint: (program: string | undefined) =>
       program
         ? `If ${program} is already set up in another folder.`
         : "If the agent program is already set up in another folder.",
@@ -7029,7 +7030,7 @@ export const en = {
       registerTitle: (client: string) => `Add ${withArticle(client)} folder`,
       createTitle: (client: string) => `New ${client} account`,
       editTitle: (label: string) => `Edit “${label}”`,
-      path: (program?: string) =>
+      path: (program: string | undefined) =>
         `Absolute path to the ${program ?? "agent program"} folder`,
       label: "Name",
       labelHint: "What the account is called in adehq, up to 80 characters.",
@@ -7050,10 +7051,11 @@ export const en = {
       /** A folder whose client says that it is signed in with a key. */
       keySetNote:
         "adehq keeps no keys. The key is already set up in this folder.",
-      pickTitle: (program?: string) => `${program ?? "Program"} folder`,
+      pickTitle: (program: string | undefined) =>
+        `${program ?? "Program"} folder`,
       alreadySignedIn:
         "A sign-in is already there in this folder: there is no need to sign in again.",
-      createNote: (program?: string) =>
+      createNote: (program: string | undefined) =>
         program
           ? `adehq creates an empty folder for the account in its data folder. ${program} writes its settings there on the first launch and sign-in.`
           : "adehq creates an empty folder for the account in its data folder. The program writes its settings there on the first launch and sign-in.",
@@ -7151,7 +7153,7 @@ export const en = {
       state: {
         downloading: "Downloading the installer…",
         running: "The installer is running…",
-        detecting: (program?: string) =>
+        detecting: (program: string | undefined) =>
           program
             ? `Checking whether ${program} is installed…`
             : "Checking whether the agent program is installed…",
@@ -7165,7 +7167,7 @@ export const en = {
         version
           ? `Installed: ${program}, version ${version}`
           : `Installed: ${program}`,
-      doneNote: (program?: string) =>
+      doneNote: (program: string | undefined) =>
         `adehq launches ${program ?? "the agent program"} by its full path. To run it in a regular terminal, open a new terminal. The installer may have changed your shell profile.`,
       failed: {
         download_failed: (detail: string | null) =>
@@ -7181,7 +7183,7 @@ export const en = {
             ? "The installer ended with an error."
             : `The installer ended with code ${code}.`,
         timed_out: "The installer ran longer than 10 minutes and was stopped.",
-        not_found_after: (program?: string) =>
+        not_found_after: (program: string | undefined) =>
           `The installer finished, but adehq could not find ${program ?? "the agent program"}. The installer’s output is below.`,
       },
       /** The core's own words for what failed, by the phrase it sends. */
@@ -7202,7 +7204,7 @@ export const en = {
         "the installer could not be started": "the process did not start",
       } as Partial<Record<string, string>>,
       close: "Close",
-      steps: (program?: string) =>
+      steps: (program: string | undefined) =>
         `Installing ${program ?? "the agent program"}`,
     },
     errors: {
@@ -7216,11 +7218,11 @@ export const en = {
       home_fixed:
         "Antigravity works only with its standard folder ~/.gemini/antigravity-cli",
       in_use: "Running terminals use this account. End them and try again.",
-      install_running: (program?: string) =>
+      install_running: (program: string | undefined) =>
         `${program ?? "The agent program"} is already being installed`,
       install_elevated:
         "adehq runs with administrator rights, so it will not run an installer. Start adehq as your own user.",
-      client_installed: (program?: string) =>
+      client_installed: (program: string | undefined) =>
         program
           ? `${program} is already installed`
           : "The agent program is already installed",
@@ -7451,7 +7453,7 @@ export const en = {
       external: "your Rulesync writes it",
       ok: "written",
       never: "never written",
-      waiting: (running: number, program?: string) =>
+      waiting: (running: number, program: string | undefined) =>
         `waiting for ${program ?? "the agent program"} to close (agents: ${String(running)})`,
       paused: (path: string) => `paused: ${path} changed outside adehq`,
       pausedNoPath: "paused: the folder changed outside adehq",
@@ -7699,7 +7701,7 @@ export const en = {
         loose:
           "In this branch agents do what you named without a question, with money and data too, and data can be lost. adehq does not know which database and which payment keys the work there uses.",
       },
-      byClient: (program?: string) =>
+      byClient: (program: string | undefined) =>
         `the default in ${program ?? "the agent program"}`,
       noProject: "No project",
       ignored: (count: number, groups: string) =>
@@ -7771,12 +7773,12 @@ export const en = {
         until ? `Kept until ${moment(until)}` : "Kept",
       unverified: "Launch not confirmed",
       unverifiedText: {
-        no_report: (program?: string) =>
+        no_report: (program: string | undefined) =>
           `${program ?? "The agent program"} did not report receiving the brief within 30 seconds. The tab may be waiting for an answer to the folder trust prompt.`,
-        no_source: (program?: string) =>
+        no_source: (program: string | undefined) =>
           program
-            ? `${program} reports activity after the first turn. The launch is still unconfirmed.`
-            : "The agent program reports activity after the first turn. The launch is still unconfirmed.",
+            ? `${program} reports activity only after the first turn. The launch is still unconfirmed.`
+            : "The agent program reports activity only after the first turn. The launch is still unconfirmed.",
       },
       openTab: "Open the tab",
       openTabLabel: (title: string) => `Open the tab “${title}”`,
@@ -8068,7 +8070,7 @@ export const en = {
       stillRunning: "The terminal is still running.",
       notReady: "The project's folder is not available.",
       noRecent: "Nothing recent yet.",
-      checkingClient: (program?: string) =>
+      checkingClient: (program: string | undefined) =>
         program
           ? `Checking whether ${program} is installed.`
           : "Checking whether the agent program is installed.",
