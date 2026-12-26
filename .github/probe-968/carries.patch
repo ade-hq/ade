@@ -1,0 +1,13 @@
+diff --git a/crates/ade-core/src/store/claude.rs b/crates/ade-core/src/store/claude.rs
+index 4853d648f..dbb4ccce4 100644
+--- a/crates/ade-core/src/store/claude.rs
++++ b/crates/ade-core/src/store/claude.rs
+@@ -421,7 +421,7 @@ impl Store {
+             if !past.began_turn() {
+                 continue;
+             }
+-            if !same || past.ended_in != Some(AdapterState::AtLimit) {
++            if !same {
+                 return Ok(None);
+             }
+             let since = past.turn.end.as_ref().map(|end| end.at).or(row.ended_at);

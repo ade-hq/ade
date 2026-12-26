@@ -1,7 +1,7 @@
 name: ADE-968 the limit that is over
 on:
   push:
-    branches: [DXVSI/probe-ade-968-mend-2]
+    branches: [DXVSI/probe-ade-968-mend-4]
 permissions:
   contents: read
 env:
@@ -15,12 +15,10 @@ jobs:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, windows-2025]
-        mode: [with, without, beside]
+        mode: [case, standing, rest]
         include:
           - runner: ubuntu-24.04
-            mode: unguarded
-          - runner: ubuntu-24.04
-            mode: anystop
+            mode: carries
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     defaults:
@@ -63,8 +61,8 @@ jobs:
         run: |
           mkdir -p /d/t
           printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
-      - name: The cases, three rounds
-        run: bash .github/probe-968/run.sh ${{ matrix.mode }}
+      - name: The case or the groups
+        run: bash .github/probe-968/groups.sh ${{ matrix.mode }}
       - name: Keep the logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
