@@ -28,7 +28,7 @@ The first that holds is the tab's wait.
 | `move_blocked` | an account move was refused, still stands, and no other move runs (accounts.md 5). Also a stopped agent that only a hold keeps from an account (pick.md) | the block's id |
 | `limit` | the client runs in `at_limit` and nothing goes on by itself, see below | the state's start |
 | `unread` | the agent has stood idle for 60 s with a letter that nobody has read, and nothing will wake it for it, see below | the state's start or the letter's, whichever is later |
-| `try_failed` | the tab does not run, the one try after an announced reset did not start (recovery.md, "Limits and resets"), no agent got the letter about it, no wait with a time has been stored since and no person has stopped the agent. It goes when the agent starts again | the generation |
+| `try_failed` | the tab does not run, the one try after an announced reset did not start (recovery.md, "Limits and resets"), no agent got the letter about it, no wait for a new reset has been stored since, the account is not on hold and no person has stopped the agent. It goes when the agent starts again | the generation |
 
 On a phone, a terminal whose tab waits with `hooks_question`, `permission` or `question` has a row of keys under it: 1 2 3 4 Esc ↑ ↓ Enter. They are keys and not answers. A press goes in as typing does (core-ipc.md 4.5.5) and names no `id`. So that a double tap does not answer the next question, the page keeps back a second tap of the same digit, Enter or Esc within half a second, and a tap that began at a wait with another `id`.
 
