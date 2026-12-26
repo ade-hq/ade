@@ -584,7 +584,7 @@ The settings file of 4.1 registers `SessionStart`, `UserPromptSubmit`, `Permissi
 | a managed dialogue's own permission request waits, or the last one was answered or withdrawn (13.6) | `waiting_approval`; `running` |
 | `Notification` `elicitation_dialog`, `elicitation_url_dialog` | `waiting_approval` |
 | `Stop` | `waiting_input` (display only) |
-| the first `PostToolUse`, `PermissionRequest` or `Stop` after a `UserPromptSubmit` that came after the limit and began a turn | the limit is cleared: the model has answered since. The prompt alone leaves it, since it can meet the same limit again. So do these reports without such a prompt, and a turn that ends before any of them with a `StopFailure` or an `Interrupt` |
+| the first `PostToolUse`, `PermissionRequest` or `Stop` of the turn that a `UserPromptSubmit` began after the limit | the limit is cleared: the model has answered since. The prompt alone leaves it, since it can meet the same limit again. So do these reports without such a prompt, with another `prompt_id` than its own, or with an `agent_id` (a subagent, which the turn before can have started), and a turn that ends before any of them with a `StopFailure` or an `Interrupt`. A report that was too long and comes as its name alone counts for the turn |
 | `StopFailure` with `error: "rate_limit"` | `at_limit`, `limit.kind: rate_limit` |
 | `claude_statusline` report with a `rate_limits` window at 100% whose `resets_at` is in the future, while `at_limit` | `limit.kind: usage_limit`, `resets_at` from that window; the payload also goes to ADE-14's limit readings (accounts.md 4.1, 5.2) |
 | `StopFailure`, any other `error` | `waiting_input`, with the error kept on the role (`last_error`) until the next turn begins |

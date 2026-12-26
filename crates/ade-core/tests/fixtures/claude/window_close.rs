@@ -110,8 +110,8 @@ fn deliberate_stop_reopens_same_tabs_without_sending_the_prompt_again() {
     let limited = start(&mut fixture, "limited", "Limited");
     let fresh = start(&mut fixture, "fresh", "Fresh");
     let removed = start(&mut fixture, "removed", "Removed");
-    // This agent worked normally after an earlier rate limit. The adapter
-    // retains the old limit data, but it is no longer at the limit.
+    // This agent worked normally after an earlier rate limit, which its next
+    // answer ended.
     hook(&mut fixture, &continued, "StopFailure");
     let mut typist = super::move_by_hand::Typist::attach(&fixture, &continued["terminal"]["id"]);
     ok(typist.type_text(&fixture, 1, "A second turn\r"));
@@ -124,7 +124,14 @@ fn deliberate_stop_reopens_same_tabs_without_sending_the_prompt_again() {
         .find(|tab| tab["id"] == terminal_id(&continued))
         .unwrap();
     assert_eq!(continued_tab["agent"]["state"], "waiting_input");
-    assert_eq!(continued_tab["agent"]["limit"]["kind"], "rate_limit");
+    assert!(continued_tab["agent"]["limit"].is_null());
+    // An older adehq kept the limit data although the agent had gone on.
+    set_binding(
+        &fixture,
+        &continued,
+        "limit",
+        json!({"kind":"rate_limit","resets_at":null,"source":"forwarder"}),
+    );
 
     // The interrupted fixture sends no Stop hook after Escape; its output
     // goes quiet, as a Claude turn can do after an interactive interrupt.

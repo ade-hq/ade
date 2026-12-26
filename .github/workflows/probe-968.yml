@@ -1,7 +1,7 @@
 name: ADE-968 the limit that is over
 on:
   push:
-    branches: [DXVSI/probe-ade-968-tests-1]
+    branches: [DXVSI/probe-ade-968-r1-1]
 permissions:
   contents: read
 env:
@@ -14,8 +14,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04]
-        mode: [plain, loopback]
+        runner: [ubuntu-24.04, windows-2025]
+        mode: [with, without, standing, rest, plain]
+        include:
+          - runner: ubuntu-24.04
+            mode: loopback
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     defaults:
@@ -58,8 +61,13 @@ jobs:
         run: |
           mkdir -p /d/t
           printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
-      - name: Every test program
-        run: bash .github/probe-968/tests.sh ${{ matrix.mode }}
+      - name: The case or the groups
+        run: |
+          case ${{ matrix.mode }} in
+            with | without) bash .github/probe-968/cases.sh ${{ matrix.mode }} ;;
+            plain | loopback) bash .github/probe-968/tests.sh ${{ matrix.mode }} ;;
+            *) bash .github/probe-968/groups.sh ${{ matrix.mode }} ;;
+          esac
       - name: Keep the logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -67,3 +75,20 @@ jobs:
           name: limit-${{ matrix.mode }}-${{ matrix.runner }}
           path: out/
           retention-days: 7
+  lint:
+    name: Clippy
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings

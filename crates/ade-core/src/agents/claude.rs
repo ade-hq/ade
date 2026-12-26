@@ -37,8 +37,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use self::limit_stop::LimitStop;
 pub(crate) use self::limit_stop::{LimitRefusal, used_up_until};
+use self::limit_stop::{LimitStop, TurnAfterLimit};
 use super::{
     continuation::Cut,
     managed::Permission,
@@ -338,12 +338,11 @@ pub struct Generation {
     /// `StopFailure` of the same turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     limit_refusal: Option<LimitRefusal>,
-    /// Claude Code: a turn has begun since the limit in the binding, and nothing shows yet that the
-    /// model has answered it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    prompted_at_limit: bool,
-    /// Claude Code: the reset of a limit that the model has answered after, when it answered before
-    /// that reset.
+    /// Claude Code: the turn that has begun since the limit in the binding, while nothing shows yet
+    /// that the model has answered it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn_after_limit: Option<TurnAfterLimit>,
+    /// Claude Code: the latest reset that this session has told and gone on before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     over_before: Option<i64>,
     /// What the core cut when it ended this generation for another account.
@@ -438,7 +437,7 @@ impl Generation {
             quota_mark: None,
             limit_stop: None,
             limit_refusal: None,
-            prompted_at_limit: false,
+            turn_after_limit: None,
             over_before: None,
             cut: Cut::default(),
             carried_limit: None,
@@ -878,8 +877,10 @@ impl Generation {
         Some(reset).filter(|reset| *reset > at)
     }
 
-    /// The reset that this generation has told of its account's limit, while it lies ahead, also
-    /// once the agent has gone on before it: the account's reading can rest on what it told.
+    /// The latest reset that this generation has told of its account's limits, while it lies ahead.
+    /// It does not say that the agent stands at a limit until then: the agent can have gone on, or
+    /// have met another limit since that ended sooner. The account's reading can rest on what the
+    /// session told, and the gates must not stop an agent by its own word.
     pub(crate) fn limit_reset(&self, at: i64) -> Option<i64> {
         let over = self.over_before.filter(|reset| *reset > at);
         self.stands_until(at).max(over)
