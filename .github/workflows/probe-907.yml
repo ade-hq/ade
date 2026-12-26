@@ -1,7 +1,7 @@
-name: ADE-907 the opening of the store
+name: ADE-907 the files of the cases on drive D
 on:
   push:
-    branches: [DXVSI/probe-ade-907-store-open]
+    branches: [DXVSI/probe-ade-907-drive-d]
 permissions:
   contents: read
 env:
@@ -16,17 +16,12 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          - { runner: windows-2025, scene: alone }
-          - { runner: windows-2025, scene: v27-v28 }
           - { runner: windows-2025, scene: account-plan, copy: 1 }
           - { runner: windows-2025, scene: account-plan, copy: 2 }
           - { runner: windows-2025, scene: account-plan, copy: 3 }
-          - { runner: windows-2025, scene: release }
-          - { runner: ubuntu-24.04, scene: alone }
-          - { runner: ubuntu-24.04, scene: v27-v28 }
-          - { runner: ubuntu-24.04, scene: account-plan }
-          - { runner: ubuntu-24.04, scene: account-plan, memory: true }
-          - { runner: ubuntu-24.04, scene: release }
+          - { runner: windows-2025, scene: claude-adapter, copy: 1 }
+          - { runner: windows-2025, scene: claude-adapter, copy: 2 }
+          - { runner: windows-2025, scene: claude-adapter, copy: 3 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 75
     defaults:
@@ -63,6 +58,10 @@ jobs:
         run: bun run build
       - name: Check the code first
         run: cargo check --locked -p ade-core --lib --profile test --features sandbox
+      - name: Put the files of the cases on drive D
+        run: |
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
       - name: Keep the files of the tests in memory
         if: matrix.memory
         run: bash scripts/ci/tests-in-memory.sh
@@ -74,6 +73,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: open-${{ matrix.scene }}-${{ matrix.runner }}${{ matrix.memory && '-memory' || '' }}${{ matrix.copy && format('-{0}', matrix.copy) || '' }}
+          name: drive-d-${{ matrix.scene }}-${{ matrix.runner }}${{ matrix.memory && '-memory' || '' }}${{ matrix.copy && format('-{0}', matrix.copy) || '' }}
           path: out/
           retention-days: 7
