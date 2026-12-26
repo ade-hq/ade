@@ -49,6 +49,30 @@ roads() {
   grep -aA8 "panicked at" run.log | cut -c1-700 | head -60
 }
 case $PART in
+mend)
+  new="a_reset_sends_an_agent_on_where_a_token_is_stored a_reset_writes_the_line_to_a_dialogue_where_a_token_is_stored an_automatic_move_takes_nobody_to_an_account_with_a_token the_page_of_the_plan_shows"
+  for round in 1 2 3; do run --features sandbox --lib -- $new paid_sign_in key_pays; done
+  cargo clippy --locked --workspace --all-targets -- -D warnings || failed=1
+  cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings || failed=1
+  head=$failed
+  echo "=== RED 1: the page, on the head before the review"
+  product_of 3c118277353b195deea042fa3228228e5de065dd
+  run --features sandbox --lib -- the_page_of_the_plan_shows
+  git checkout -q HEAD -- crates
+  echo "=== RED 2: a token taken for a key"
+  sed -i 's/=> Payer::Token,$/=> Payer::Key,/' crates/ade-core/src/wire/accounts.rs
+  git diff --stat
+  run --features sandbox --lib -- $new
+  git checkout -q HEAD -- crates
+  echo "=== RED 3: a move takes an account with a token"
+  sed -i 's/SignInState::SignedIn if live.method.as_deref() == Some(method) => {}/SignInState::SignedIn if [Some(method), Some("oauth_token")].contains(\&live.method.as_deref()) => {}/' \
+    crates/ade-core/src/accounts/moves.rs
+  git diff --stat
+  run --features sandbox --lib -- an_automatic_move_takes_nobody_to_an_account_with_a_token
+  git checkout -q HEAD -- crates
+  echo "the head by itself: $head"
+  failed=$head
+  ;;
 roads_head) roads ;;
 roads_main) product_of 7d3466f6343ac44b7504b7973346231c6ac5bb36; roads ;;
 review_head)

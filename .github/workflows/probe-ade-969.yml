@@ -22,15 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {part: roads_head, runner: ubuntu-24.04}
-          - {part: roads_main, runner: ubuntu-24.04}
-          - {part: review_head, runner: ubuntu-24.04}
-          - {part: review_red, runner: ubuntu-24.04}
-          - {part: library, runner: ubuntu-24.04}
-          - {part: stores, runner: ubuntu-24.04}
-          - {part: rest, runner: ubuntu-24.04}
-          - {part: files, runner: ubuntu-24.04}
-          - {part: clippy, runner: ubuntu-24.04}
+          - {part: mend, runner: ubuntu-24.04}
     defaults:
       run:
         shell: bash

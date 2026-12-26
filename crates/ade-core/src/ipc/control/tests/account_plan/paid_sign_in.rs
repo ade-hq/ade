@@ -619,7 +619,7 @@ async fn a_start_by_name_where_a_key_pays_keeps_the_persons_own_bounds() {
             (None, Some(0), Some(20), Some("share_reached")),
             (None, None, Some(100), None),
         ] {
-            let mut case = Case::new(client).await;
+            let case = Case::new(client).await;
             plan(&case.core, &case.project, &[(&case.own, share)], &[], false);
             if let Some(used) = used {
                 case.own.reading(&case.core, used, now() + HOUR);
@@ -658,7 +658,8 @@ async fn a_start_by_name_where_a_key_pays_keeps_the_persons_own_bounds() {
 /// nobody there, since adehq cannot tell whose subscription it is, and its page says so.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_page_of_the_plan_shows_that_it_takes_no_account_signed_in_with_a_token() {
-    let mut case = Case::new(AccountClient::ClaudeCode).await;
+    let case = Case::new(AccountClient::ClaudeCode).await;
+    let mut window = directory_test_picker(&case.core).await;
     for (method, unavailable) in [
         ("claude.ai", Value::Null),
         ("oauth_token", json!("metered")),
@@ -666,7 +667,7 @@ async fn the_page_of_the_plan_shows_that_it_takes_no_account_signed_in_with_a_to
         let row = ("subscription", "none", Some(method));
         stands(&case.core, &case.own, row);
         let args = json!({"project_id": case.project});
-        let page = case.owner.req("account.plan.get", args).await;
+        let page = window.req("account.plan.get", args).await;
         assert_said(&case.core, &case.own, row);
         let limits = ok(&page)["limits"].as_array().unwrap();
         let own = (limits.iter()).find(|one| one["account_id"] == json!(case.own.id));
