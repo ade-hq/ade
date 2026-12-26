@@ -514,3 +514,66 @@ fn network_failure(output: &GitOutput) -> BranchFailure {
         BranchFailure::Failed
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ade_platform::ExitStatus;
+
+    #[test]
+    fn branch_fetch_classifies_git_and_ssh_refusals() {
+        use BranchFailure::{Failed, Gone, Offline, SignInRequired, Timeout};
+        for (stderr, reason) in [
+            (
+                "ssh: connect to host fixture port 22: Connection timed out",
+                Timeout,
+            ),
+            ("fatal: unable to access URL: Operation timeout", Timeout),
+            ("fatal: unable to access URL: Connection timeout", Timeout),
+            (
+                "fatal: unable to access URL: Could not resolve host: fixture",
+                Offline,
+            ),
+            ("ssh: Could not resolve hostname fixture", Offline),
+            (
+                "ssh: connect to host fixture port 22: Network is unreachable",
+                Offline,
+            ),
+            (
+                "ssh: connect to host fixture port 22: No route to host",
+                Offline,
+            ),
+            (
+                "fatal: unable to access URL: Failed to connect to fixture",
+                Offline,
+            ),
+            (
+                "ssh: connect to host fixture port 22: Connection refused",
+                Offline,
+            ),
+            ("fatal: Authentication failed for URL", SignInRequired),
+            ("fatal: terminal prompts disabled", SignInRequired),
+            (
+                "git@fixture: Permission denied (publickey).",
+                SignInRequired,
+            ),
+            ("fatal: could not read Username for URL", SignInRequired),
+            ("fatal: could not read Password for URL", SignInRequired),
+            (
+                "fatal: The requested URL returned error: 401",
+                SignInRequired,
+            ),
+            ("fatal: couldn't find remote ref refs/heads/removed", Gone),
+            ("fatal: the remote end hung up unexpectedly", Failed),
+        ] {
+            let output = GitOutput {
+                status: ExitStatus::UnixCode { code: 128 },
+                stdout: Vec::new(),
+                stderr_tail: stderr.to_owned(),
+            };
+            assert_eq!(network_failure(&output), reason, "{stderr}");
+        }
+        let elapsed = super::super::error("timeout", "Git reached its deadline", json!({}));
+        assert_eq!(command_failure(elapsed), Timeout);
+    }
+}
