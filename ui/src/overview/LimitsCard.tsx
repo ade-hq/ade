@@ -143,11 +143,13 @@ export function LimitsCard(props: {
   const preferred = createMemo(() =>
     (watch.result()?.accounts ?? []).some(isPreferred),
   );
-  const defaultAccount = () =>
-    Boolean(watch.result()) &&
-    !watch.problem() &&
-    !preferred() &&
-    (projectPlan()?.mode === "legacy" || !actions()?.planAvailable());
+  const defaultAccount = () => {
+    if (!watch.result() || watch.problem() || preferred()) return false;
+    const current = projectPlan();
+    if (current) return current.mode === "legacy";
+    const accountActions = actions();
+    return Boolean(accountActions && !accountActions.planAvailable());
+  };
 
   const workingNames = createMemo(() => {
     const roles = new Map(

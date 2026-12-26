@@ -332,7 +332,7 @@ export function UsedPercent(props: { percent: number }) {
   return (
     <span class="usage-percent-pair">
       <span class="usage-percent">{strings.percentOf(props.percent)}</span>
-      <small class="usage-limit-text">{text.limits.usedLabel}</small>
+      <small class="usage-used-label">{text.limits.usedLabel}</small>
     </span>
   );
 }

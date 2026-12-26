@@ -285,6 +285,12 @@
   justify-items: end;
 }
 
+.usage-used-label {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
 .usage-limit-text {
   min-inline-size: 0;
   color: var(--text-muted);

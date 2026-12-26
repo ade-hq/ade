@@ -4328,6 +4328,30 @@ for (const preferred of [false, true]) {
           relations: ["used"],
         },
       ];
+      const signedOut = other[1]!;
+      if (signedOut.reading.state !== "fresh")
+        throw new Error("Missing previous reading for the signed-out account");
+      signedOut.reading = { ...signedOut.reading, state: "stale" };
+      signedOut.place = "used";
+      signedOut.projects = [
+        {
+          project_id: projectId,
+          name: fixture.project.name,
+          relations: ["used"],
+          share: {
+            limit_percent: null,
+            gate: {
+              state: "under",
+              window: "seven_day",
+              percent: 75,
+              resets_at: now,
+            },
+            basis: "observed",
+            inferred_end: false,
+            attributed_percent: 23,
+          },
+        },
+      ];
       fixture.accounts.push(
         ...other.map((row) => account(row.account_id, row.client, row.label)),
       );
@@ -4366,6 +4390,10 @@ for (const preferred of [false, true]) {
         "Аккаунт не вошёл: лимиты появятся после входа",
       );
       await expect(last.locator(".ov-limit-ring")).toHaveCount(0);
+      await expect(
+        last.getByText(/Проект потратил.*лимита/),
+        "a signed-out account never shows the share of its last known reading",
+      ).toHaveCount(0);
     },
   );
 }
@@ -4578,6 +4606,66 @@ test.describe("ADE-938 review plan and limits timing", () => {
         bridge[op]();
       }
     }, command);
+
+  for (const mode of ["managed", "unread"] as const) {
+    test(
+      `ADE-938 offline default notice and badge stay absent with a ${mode} plan`,
+      tags,
+      async ({ page }) => {
+        const fixture = overviewFixture();
+        const [working, idle] = fixture.limits.accounts;
+        if (!working || !idle) throw new Error("Missing limits fixture");
+        working.place = "bound";
+        working.projects = [
+          {
+            project_id: projectId,
+            name: fixture.project.name,
+            relations: ["bound"],
+          },
+        ];
+        idle.place = "other";
+        idle.projects = [];
+        fixture.features.push("account_plan");
+        await page.clock.install();
+        await addCoreBridge(page, coreBridge, {
+          ...fixture,
+          holdPlanReply: mode === "unread",
+          accountPlan: {
+            ...legacy,
+            mode: "managed",
+            plan: { auto_move: false, allowed: [], overflow: [] },
+          },
+        });
+        await page.goto(`/?project=${projectId}`);
+        const view = card(page);
+        const note = view.getByText("Новый агент берёт аккаунт по умолчанию.", {
+          exact: true,
+        });
+        const badge = view.getByText("По умолчанию", { exact: true });
+        await expect(
+          view.locator("[data-account]:visible .ov-limit-name"),
+        ).toHaveText([working.label]);
+        await expect(view).toContainText(
+          mode === "managed"
+            ? "У агентов проекта нет доступного аккаунта."
+            : "Читаем аккаунты проекта…",
+        );
+        await expect(note).toHaveCount(0);
+        await expect(badge).toHaveCount(0);
+        await bridgeCall(page, "disconnect");
+        await page.clock.runFor(4_250);
+        await expect(
+          page.getByText("Ядро: работает", { exact: true }),
+        ).toHaveCount(0);
+        await expect
+          .soft(note, "no default notice while disconnected")
+          .toHaveCount(0);
+        await expect
+          .soft(badge, "no default badge while disconnected")
+          .toHaveCount(0);
+      },
+    );
+  }
 
   test(
     "ADE-938 review order sorts newly revealed idle accounts",
