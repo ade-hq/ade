@@ -41,6 +41,6 @@ export function firstMessage(
   prompt: string | null,
   control: boolean,
 ): { prompt?: string } {
-  const message = shownMessage(kind, prompt, control);
-  return message.trim() ? { prompt: message } : {};
+  const message = shownMessage(kind, prompt, control).trim();
+  return message ? { prompt: message } : {};
 }

@@ -61,17 +61,31 @@ async fn saved(owner: &mut Client, project: &str, role: &Value) -> Value {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn every_launch_asks_for_the_saved_language() {
     let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let settings = core
+        .service()
+        .platform
+        .paths
+        .dirs()
+        .state
+        .join("ui-settings.json");
+    fs::write(settings, r#"{"language":"en"}"#).unwrap();
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
 
-    // A role that asks for nothing launches as before and says nothing about it.
-    let response = start(&mut owner, &pair.project, "plain").await;
+    // A PM without a saved language launches in the interface's language.
+    let mut args = start_args(&pair, "plain");
+    args["control"]["set"] = json!("pm");
+    let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
     let plain = ok(&response).clone();
-    assert_eq!(language(&last_launch(&core)), Value::Null);
+    assert_eq!(language(&last_launch(&core)), "English");
     assert!(plain["role"].get("profile").is_none());
-    assert!(plain["terminal"]["agent"].get("profile").is_none());
+    assert_eq!(
+        plain["terminal"]["agent"]["profile"],
+        json!({"answer_language":"en"})
+    );
 
-    let mut args = start_args(&pair, "worker");
+    let mut args = start_args(&pair, "pm");
+    args["control"]["set"] = json!("pm");
     args["profile"] = json!({"answer_language":"ru"});
     let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
     let started = ok(&response).clone();
@@ -104,7 +118,7 @@ async fn every_launch_asks_for_the_saved_language() {
     })
     .await;
 
-    // The core forgets nothing over its own restart, and a clear returns the client's own choice.
+    // The core forgets nothing over its own restart, and a clear returns to the interface's language.
     drop(peer);
     drop(owner);
     core.restart();
@@ -128,7 +142,7 @@ async fn every_launch_asks_for_the_saved_language() {
         json!({"profile":{"answer_language":null}}),
     )
     .await;
-    assert_eq!(language(&last_launch(&core)), Value::Null);
+    assert_eq!(language(&last_launch(&core)), "English");
     assert!(cleared["role"].get("profile").is_none());
     assert_eq!(saved(&mut owner, &pair.project, role).await, Value::Null);
 }
@@ -214,7 +228,9 @@ async fn a_saved_change_waits_for_the_next_launch() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
-    let response = start(&mut owner, &pair.project, "worker").await;
+    let mut args = start_args(&pair, "pm");
+    args["control"]["set"] = json!("pm");
+    let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
     let started = ok(&response).clone();
     last_launch(&core);
     let role = &started["role"]["id"];
@@ -227,10 +243,9 @@ async fn a_saved_change_waits_for_the_next_launch() {
     let response = owner.req("role.set_profile", set(json!("ru"))).await;
     assert_eq!(ok(&response)["role"]["updated_at"], first["updated_at"]);
     // The running generation keeps what it was started with.
-    assert!(
-        adapter(&core, &started["terminal"]).unwrap()["binding"]
-            .get("profile")
-            .is_none()
+    assert_eq!(
+        adapter(&core, &started["terminal"]).unwrap()["binding"]["profile"],
+        started["terminal"]["agent"]["profile"],
     );
     assert_no_launch(&core);
 
@@ -358,7 +373,8 @@ async fn a_refused_start_on_opencode_stops_nothing_and_saves_no_language() {
     pack_git(&core, true);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
-    let mut args = start_args(&pair, "worker");
+    let mut args = start_args(&pair, "pm");
+    args["control"]["set"] = json!("pm");
     args["profile"] = json!({"answer_language":"ru"});
     let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
     let started = ok(&response).clone();

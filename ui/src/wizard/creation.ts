@@ -115,8 +115,8 @@ export function agentIntroduction(control: boolean): string {
 
 /** The single agent's introduction; the core refuses a blank one. */
 function ownIntroduction(prompt: string | null, control: boolean) {
-  const own = prompt ?? agentIntroduction(control);
-  return own.trim() ? { introduction: own } : {};
+  const own = (prompt ?? agentIntroduction(control)).trim();
+  return own ? { introduction: own } : {};
 }
 
 /**

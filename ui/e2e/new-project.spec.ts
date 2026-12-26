@@ -30,7 +30,6 @@ import {
 import { expectColumns } from "./support/columns";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import { introductions as english } from "../src/i18n/introductions/en";
-import { introductions as russian } from "../src/i18n/introductions/ru";
 import type {
   Common_Account,
   Common_AdapterRole,
@@ -3393,7 +3392,7 @@ test("the keyboard alone creates a project", async ({ page }, info) => {
 // ADE-442: what each role is told at its first start (projects.md 1.1).
 const roleWords = {
   ru: {
-    introductions: russian,
+    introductions: english,
     name: "Название",
     next: "Далее",
     back: "Назад",

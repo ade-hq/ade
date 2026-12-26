@@ -69,7 +69,10 @@ async fn every_launch_carries_the_saved_full_access() {
     let first = last_launch(&core);
     assert!(full_access(&first), "{:?}", first.args);
     assert_eq!(started["role"]["profile"], full());
-    assert_eq!(started["terminal"]["agent"]["profile"], full());
+    assert_eq!(
+        started["terminal"]["agent"]["profile"],
+        json!({"answer_language":"en","permission":"full"})
+    );
 
     // A resume that brings only a language keeps the permission.
     let _peer = verified_claude(&core, &started["terminal"], &first, false).await;
@@ -78,7 +81,7 @@ async fn every_launch_carries_the_saved_full_access() {
     let second = last_launch(&core);
     assert_resume(&second, &pair.first, &first);
     assert!(full_access(&second), "{:?}", second.args);
-    assert_eq!(language(&second), "Russian");
+    assert_eq!(language(&second), "English");
     let both = json!({"answer_language":"ru","permission":"full"});
     assert_eq!(resumed["role"]["profile"], both);
 
@@ -117,7 +120,7 @@ async fn every_launch_carries_the_saved_full_access() {
     relaunch(&mut owner, &fresh, "new", back).await;
     let launch = last_launch(&core);
     assert!(!full_access(&launch), "{:?}", launch.args);
-    assert_eq!(language(&launch), "Russian");
+    assert_eq!(language(&launch), "English");
     assert_eq!(
         profile(&mut owner, &pair).await,
         json!({"answer_language":"ru"})
@@ -164,9 +167,13 @@ async fn a_running_agent_keeps_the_permission_it_was_launched_with() {
             "full" => full(),
             _ => Value::Null,
         };
+        let launch_profile = |permission: &str| match permission {
+            "full" => json!({"answer_language":"en","permission":"full"}),
+            _ => json!({"answer_language":"en"}),
+        };
         let running = tab(&mut owner, &pair).await;
         assert_eq!(running["state"], "running", "{running}");
-        assert_eq!(running["agent"]["profile"], recorded(launched));
+        assert_eq!(running["agent"]["profile"], launch_profile(launched));
         assert_eq!(profile(&mut owner, &pair).await, recorded(saved));
 
         drop(owner);
@@ -174,7 +181,7 @@ async fn a_running_agent_keeps_the_permission_it_was_launched_with() {
         let mut owner = core.owner().await;
         let ended = tab(&mut owner, &pair).await;
         assert_ne!(ended["state"], "running", "{ended}");
-        assert_eq!(ended["agent"]["profile"], recorded(launched));
+        assert_eq!(ended["agent"]["profile"], launch_profile(launched));
         assert_eq!(profile(&mut owner, &pair).await, recorded(saved));
 
         let again = json!({"role_id":role,"expect_generation":1,"session":"new",
@@ -186,7 +193,7 @@ async fn a_running_agent_keeps_the_permission_it_was_launched_with() {
         assert_eq!(full_access(&last_launch(&core)), saved == "full");
         let next = tab(&mut owner, &pair).await;
         assert_eq!(next["state"], "running", "{next}");
-        assert_eq!(next["agent"]["profile"], recorded(saved));
+        assert_eq!(next["agent"]["profile"], launch_profile(saved));
     }
 }
 

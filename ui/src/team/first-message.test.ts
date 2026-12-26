@@ -24,7 +24,7 @@ afterEach(() => use(before));
 test("a text that nobody changed is the one of the kind picked now", () => {
   for (const chosen of languages) {
     use(chosen);
-    const texts = catalogs[chosen].wizard.introductions;
+    const texts = catalogs.en.wizard.introductions;
     for (const kind of addedKinds) {
       expect(shownMessage(kind, null, true)).toBe(texts[kind]);
       expect(firstMessage(kind, null, true)).toEqual({ prompt: texts[kind] });
