@@ -745,7 +745,13 @@ function AccountItem(props: {
   createEffect(tabToFocus, (tab) => {
     const title = heading;
     if (!tab || !title) return;
-    title.focus();
+    // Finish moving to the heading before recording the page's scroll position.
+    title.focus({ preventScroll: true });
+    title.scrollIntoView({
+      block: "nearest",
+      inline: "nearest",
+      behavior: "instant",
+    });
     const ports = signInScrollports(title);
     const positions = ports.map((port) => port.scrollTop);
     const moved = () =>
@@ -1294,6 +1300,8 @@ function AccountItem(props: {
                 <h5
                   id={terminalHeading}
                   tabindex="-1"
+                  // Integer scroll offsets can clip a fractional top edge.
+                  style={{ "scroll-margin-block-start": "1px" }}
                   ref={(element) => (heading = element)}
                 >
                   {text.signInTerminal(account().label)}
