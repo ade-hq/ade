@@ -177,7 +177,7 @@ async fn a_line_that_went_to_the_other_account_leaves_the_kept_try() {
             _ => "no proof",
         }
     };
-    assert_eq!(proof(&db), "time");
+    let untouched = proof(&db);
     let line = |episode_id: Option<String>, account: &Account| {
         let mut row = HistoryRow::of(&episode, RecoveryHistoryKind::Continuation, now());
         row.episode_id = episode_id;
@@ -197,8 +197,11 @@ async fn a_line_that_went_to_the_other_account_leaves_the_kept_try() {
         db.apply(&[change]).unwrap();
         proof(&db)
     };
-    // The line of the try on the other account, and then one of a standing agent there.
-    assert_eq!(write(line(Some(episode.id.clone()), &pair.second)), "time");
-    assert_eq!(write(line(None, &pair.second)), "time");
-    assert_eq!(write(line(None, &pair.first)), "spent");
+    // The line of the try on the other account, then one of a standing agent there, then here.
+    let tried_there = write(line(Some(episode.id.clone()), &pair.second));
+    let stood_there = write(line(None, &pair.second));
+    let stood_here = write(line(None, &pair.first));
+    drop(db);
+    let found = [untouched, tried_there, stood_there, stood_here];
+    assert_eq!(found, ["time", "time", "time", "spent"]);
 }

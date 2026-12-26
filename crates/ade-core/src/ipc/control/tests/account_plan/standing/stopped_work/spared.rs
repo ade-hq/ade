@@ -144,15 +144,15 @@ fn gates_on_a_thread(rest: &Rested) -> impl FnOnce() {
     let (done, ended) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _inside = runtime.enter();
+        // Not `check_gates`, which hands the look to a thread of its own and returns at once.
         service
             .pty
-            .check_gates(&service, GateScope::Project(project));
+            .test_enforce_gate_scope(&service, GateScope::Project(project));
         let _ = done.send(());
     });
-    // A question to another account takes up to ten seconds of the look.
     move || {
         ended
-            .recv_timeout(2 * BOUND)
+            .recv_timeout(BOUND)
             .expect("the look at the gates ends")
     }
 }
@@ -437,6 +437,7 @@ async fn a_move_that_is_switched_off_while_the_account_is_asked_stops_nobody() {
     let second = &rest.pair.second;
     let reset = now() + 60 * MINUTE;
     five_hour(&rest.core, second, (20, reset), now() - 10 * MINUTE);
+    vendor.says(20, reset);
     vendor.silent.store(true, Ordering::SeqCst);
     // What the accounts answered at their registration would count for a minute.
     rest.core.service().accounts.proofs.age(2 * MINUTE);
@@ -448,8 +449,7 @@ async fn a_move_that_is_switched_off_while_the_account_is_asked_stops_nobody() {
     .await;
     let accounts = [(&rest.pair.first, None), (second, None)];
     plan(&rest.core, &rest.pair.project, &accounts, &[], false);
-    // The account answers with room: the store has it when the wait for the answer is over.
-    five_hour(&rest.core, second, (20, reset), now());
+    vendor.silent.store(false, Ordering::SeqCst);
     ends();
     rest.runs_on().await;
 }

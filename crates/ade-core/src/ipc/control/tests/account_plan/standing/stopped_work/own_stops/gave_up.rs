@@ -164,6 +164,12 @@ async fn the_task_is_sent_at_the_first_look_and_for_a_new_end_of_the_bound() {
     let before = served(&core, &worker.work).await;
     assert_eq!(before["bound_holds"], true, "{before}");
     assert_ne!(before["until"], Value::Null, "{before}");
+    // What the first looks still have on its way is read away: it would pass for the next send.
+    let quiet = Duration::from_secs(1);
+    while tokio::time::timeout(quiet, next_of(&mut events, &worker.work))
+        .await
+        .is_ok()
+    {}
     ends_at(now() + 90 * MINUTE);
     looks();
     sent_again(&mut events, &worker.work).await;

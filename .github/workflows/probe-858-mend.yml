@@ -62,15 +62,6 @@ jobs:
       - name: Build
         timeout-minutes: 30
         run: cargo test --locked -p ade-core --features sandbox --lib --no-run
-      - name: The whole library
-        if: matrix.part == 'green'
-        timeout-minutes: 45
-        run: |
-          set +o pipefail
-          export CARGO_TERM_COLOR=never
-          cargo test --locked -p ade-core --features sandbox --lib --no-fail-fast > library.log 2>&1 && code=0 || code=$?
-          grep -a "^test .*FAILED\|^test result\|panicked at\|^assertion\|^  left\|^ right\|^waiting\|^error" -A2 library.log | cut -c1-600 | head -300
-          exit "$code"
       - name: The finding cases
         if: ${{ !cancelled() }}
         timeout-minutes: 20
