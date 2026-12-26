@@ -1,0 +1,59 @@
+name: ADE-473 Windows launch probe
+on:
+  push:
+    branches: ["DXVSI/probe-ade-473-launch"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Check Windows preparation and npm expansion
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib accounts::claude_usage::windows_tests -- --nocapture
+      - name: Check the three regressions fail with their fixes removed
+        run: |
+          source=crates/ade-core/src/accounts/claude_usage.rs
+          sed -i '/fn probe_policy_seen/,/^}/ s/let base = platform.shells.base_environment(false).ok();/let base = None::<ade_platform::BaseEnvironment>;/' "$source"
+          sed -i '/fn prepare_with_system_root/,/let unavailable/ s/\.ok_or(UsageNoneWhy::ClaudePlatformUnsupported)?;/\.ok_or(UsageNoneWhy::ClaudeProbeFailed)?;/' "$source"
+          sed -i 's/env.set("SystemRoot", root);/drop(root);/' "$source"
+          git diff --exit-code -- "$source" && exit 1
+          set +e
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib accounts::claude_usage::windows_tests -- --nocapture 2>&1 | tee windows-launch-red.log
+          result=${PIPESTATUS[0]}
+          set -e
+          test "$result" -eq 101
+          for name in \
+            the_windows_usage_probe_supplies_system_root_to_version_and_question \
+            the_windows_usage_probe_refuses_to_ask_without_system_root \
+            windows_usage_eligibility_applies_policy_before_enabling_the_probe
+          do
+            grep -F "test accounts::claude_usage::windows_tests::$name ... FAILED" windows-launch-red.log
+          done
+          grep -F 'test accounts::claude_usage::windows_tests::the_windows_npm_usage_probe_keeps_inline_settings_after_expansion ... ok' windows-launch-red.log
+          grep -F '1 passed; 3 failed;' windows-launch-red.log
