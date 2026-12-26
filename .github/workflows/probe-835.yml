@@ -1,0 +1,255 @@
+name: ADE probe 835 delivery
+
+# On the probe branch only, never merged.
+on:
+  push:
+    branches: ["DXVSI/probe-ade-835-lin**"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  linux:
+    name: linux ubuntu-24.04
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      LINUX_PACKAGES: build keyring user-bus sandbox
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun and the build libraries
+        run: bash scripts/ci/hosted-setup.sh bun $LINUX_PACKAGES
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build web assets
+        run: bun run build
+      - name: Keep the files of the Rust tests in memory
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Compile first
+        id: build
+        timeout-minutes: 30
+        shell: bash
+        run: cargo test --locked -p ade-core --features sandbox --lib --no-run
+      - name: The announced reset cases
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 30
+        shell: bash
+        run: |
+          set +o pipefail
+          cargo test --locked -p ade-core --features sandbox --lib -- own_stops::announced_reset --nocapture --test-threads=1 > shown.log 2>&1 && code=0 || code=$?
+          grep -a "^test \|ran: \|^test result\|FAILED\|panicked at\|^  left\|^ right\|^waiting\|^no judgement\|^error\|^ *-->" shown.log | grep -a -v "history {\|ran: after episode\|ran: before episode" | cut -c1-500 | head -2500
+          exit "$code"
+      - name: The whole library
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 40
+        shell: bash
+        run: |
+          set +o pipefail
+          cargo test --locked -p ade-core --features sandbox --lib --   > shown.log 2>&1 && code=0 || code=$?
+          grep -a "^test .*FAILED\|^test result\|panicked at\|^  left\|^ right\|^waiting\|^error\|^ *-->" -A2 shown.log | cut -c1-500 | head -300
+          grep -a "^---- \|ran: .*start account\|ran: the reset came\|ran: two keys\|ran: body" shown.log | cut -c1-400 | head -400
+          exit "$code"
+      - name: The aged answer without its mend
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 30
+        shell: bash
+        run: |
+          set +o pipefail
+          file=crates/ade-core/src/pty/lifecycle/roles/recovery.rs
+          perl -pi -e 's/Err\(cause\) if answer_aged\(&cause\) =>/Err(cause) if false && answer_aged(&cause) =>/' "$file"
+          grep -q "if false && answer_aged" "$file" || exit 1
+          cargo test --locked -p ade-core --features sandbox --lib -- an_aged_answer_starts_nothing_on_the_way_back --nocapture > shown.log 2>&1 && code=0 || code=$?
+          grep -a "ran: body\|ran: no refusal\|^test result\|panicked at\|^waiting\|^error" shown.log | cut -c1-500 | head -80
+          echo "without the mend the case ended $code"
+          test "$code" != 0
+  windows:
+    name: windows windows-2025
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Restore the Bun download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build web assets
+        run: bun run build
+      - name: Compile first
+        id: build
+        timeout-minutes: 30
+        shell: bash
+        run: cargo test --locked -p ade-core --features sandbox --lib --no-run
+      - name: The announced reset cases
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 30
+        shell: bash
+        run: |
+          set +o pipefail
+          cargo test --locked -p ade-core --features sandbox --lib -- own_stops::announced_reset --nocapture --test-threads=1 > shown.log 2>&1 && code=0 || code=$?
+          grep -a "^test \|ran: \|^test result\|FAILED\|panicked at\|^  left\|^ right\|^waiting\|^no judgement\|^error\|^ *-->" shown.log | grep -a -v "history {\|ran: after episode\|ran: before episode" | cut -c1-500 | head -2500
+          exit "$code"
+      - name: The way back of the plan sign-in, twenty times
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 30
+        shell: bash
+        run: |
+          set +o pipefail
+          red=0
+          for n in $(seq 1 20); do
+            cargo test --locked -p ade-core --features sandbox --lib -- the_way_back_control --nocapture > shown.log 2>&1 && code=0 || code=$?
+            echo "== run $n ended $code"
+            grep -a "^test result\|: taken back\|^error" shown.log | cut -c1-200
+            if [ "$code" != 0 ]; then
+              red=1
+              grep -a "^PROBE\|ran: \|panicked at\|^  left\|^ right\|^waiting\|^ *-->" shown.log | cut -c1-900 | tail -150
+            fi
+          done
+          exit "$red"
+      - name: The try that runs into its limit, ten times
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 30
+        shell: bash
+        run: |
+          set +o pipefail
+          red=0
+          for n in $(seq 1 10); do
+            cargo test --locked -p ade-core --features sandbox --lib -- a_try_that_runs_into_its_limit_gets_no_other_try --nocapture > shown.log 2>&1 && code=0 || code=$?
+            echo "== run $n ended $code"
+            grep -a "^test result\|^error" shown.log | cut -c1-200
+            if [ "$code" != 0 ]; then
+              red=1
+              grep -a -A4 "^PROBE\|ran: \|panicked at\|^  left\|^ right\|^waiting" shown.log | cut -c1-900 | tail -150
+            fi
+          done
+          exit "$red"
+      - name: Standing and recovery
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 40
+        shell: bash
+        run: |
+          set +o pipefail
+          cargo test --locked -p ade-core --features sandbox --lib -- account_plan::standing supervisor::  > shown.log 2>&1 && code=0 || code=$?
+          grep -a "^test .*FAILED\|^test result\|panicked at\|^  left\|^ right\|^waiting\|^error\|^ *-->" -A2 shown.log | cut -c1-500 | head -300
+          grep -a "^---- \|ran: .*start account\|ran: the reset came\|ran: two keys\|ran: body" shown.log | cut -c1-400 | head -400
+          exit "$code"
+      - name: The aged answer without its mend
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 30
+        shell: bash
+        run: |
+          set +o pipefail
+          file=crates/ade-core/src/pty/lifecycle/roles/recovery.rs
+          perl -pi -e 's/Err\(cause\) if answer_aged\(&cause\) =>/Err(cause) if false && answer_aged(&cause) =>/' "$file"
+          grep -q "if false && answer_aged" "$file" || exit 1
+          cargo test --locked -p ade-core --features sandbox --lib -- an_aged_answer_starts_nothing_on_the_way_back --nocapture > shown.log 2>&1 && code=0 || code=$?
+          grep -a "ran: body\|ran: no refusal\|^test result\|panicked at\|^waiting\|^error" shown.log | cut -c1-500 | head -80
+          echo "without the mend the case ended $code"
+          test "$code" != 0
+  macos:
+    name: macos macos-15
+    if: github.repository == 'ade-hq/ade'
+    runs-on: macos-15
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Restore the Bun download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build web assets
+        run: bun run build
+      - name: Compile first
+        id: build
+        timeout-minutes: 30
+        shell: bash
+        run: cargo test --locked -p ade-core --features sandbox --lib --no-run
+      - name: The announced reset cases
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 30
+        shell: bash
+        run: |
+          set +o pipefail
+          cargo test --locked -p ade-core --features sandbox --lib -- own_stops::announced_reset --nocapture --test-threads=1 > shown.log 2>&1 && code=0 || code=$?
+          grep -a "^test \|ran: \|^test result\|FAILED\|panicked at\|^  left\|^ right\|^waiting\|^no judgement\|^error\|^ *-->" shown.log | grep -a -v "history {\|ran: after episode\|ran: before episode" | cut -c1-500 | head -2500
+          exit "$code"
+      - name: The aged answer without its mend
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 30
+        shell: bash
+        run: |
+          set +o pipefail
+          file=crates/ade-core/src/pty/lifecycle/roles/recovery.rs
+          perl -pi -e 's/Err\(cause\) if answer_aged\(&cause\) =>/Err(cause) if false && answer_aged(&cause) =>/' "$file"
+          grep -q "if false && answer_aged" "$file" || exit 1
+          cargo test --locked -p ade-core --features sandbox --lib -- an_aged_answer_starts_nothing_on_the_way_back --nocapture > shown.log 2>&1 && code=0 || code=$?
+          grep -a "ran: body\|ran: no refusal\|^test result\|panicked at\|^waiting\|^error" shown.log | cut -c1-500 | head -80
+          echo "without the mend the case ended $code"
+          test "$code" != 0
