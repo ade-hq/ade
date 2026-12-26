@@ -186,6 +186,18 @@ test(
         list.getByRole("option", { name: new RegExp(long) }),
       ).toBeInViewport({ ratio: 0.99 });
       await expectThreeWholeOptions(list);
+      if (width !== 390) {
+        const card = await page.locator(".merge-policy").boundingBox();
+        const popup = await list.locator("..").boundingBox();
+        expect(popup?.x).toBeGreaterThanOrEqual(card!.x);
+        expect((popup?.x ?? 0) + (popup?.width ?? 0)).toBeLessThanOrEqual(
+          card!.x + card!.width,
+        );
+        if (width === 800) {
+          const field = await picker.boundingBox();
+          expect(popup?.x).toBeCloseTo(field!.x, 0);
+        }
+      }
       await frame(`branches-open-${String(width)}x${String(height)}`);
 
       await list.hover();
