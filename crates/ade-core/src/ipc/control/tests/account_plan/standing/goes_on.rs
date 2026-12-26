@@ -348,6 +348,80 @@ async fn a_restart_brings_back_no_agent_that_waited_at_a_bound() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_watch_in_flight_during_an_orderly_stop_leaves_the_return_to_the_next_core() {
+    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    let reset = now() + 60 * MINUTE;
+    let client = Stays::install(&mut core, (30, reset), Told::Undated);
+    let role = idle_role(
+        &core,
+        &mut owner,
+        (&pair.project, &pair.first),
+        "worker",
+        &["reboot"],
+    )
+    .await;
+    pair.first.reading(&core, 20, reset);
+    core.restart();
+    let _owner = core.owner().await;
+    let (_, watched) = comes_back(&core, &[role]).await;
+    wait("the running attempt to be watched", || {
+        (recovery::<String>(&core, &watched, "state")? == "watching").then_some(())
+    })
+    .await;
+    client.leaves(&core);
+
+    // Hold one already-admitted watch before its store read. Let the actual core shutdown
+    // write the drain and finish generation 2 before that watch reads it.
+    let (parked, watching) = mpsc::sync_channel(1);
+    let (release, held) = mpsc::channel();
+    core.service().recovery.pause_next_watch(move || {
+        parked.send(()).unwrap();
+        let _ = held.recv();
+    });
+    watching.recv_timeout(BOUND).expect("the watch parked");
+    let db = core.db();
+    let terminal = watched.terminal["id"].as_str().unwrap().to_owned();
+    let released = tokio::spawn(async move {
+        wait("the orderly drain and the generation's end", move || {
+            db.query_row(
+                "SELECT 1 FROM generations g JOIN recovery_drains d
+                   ON d.terminal_id = g.terminal_id AND d.generation = g.n
+                 WHERE g.terminal_id = ?1 AND g.n = 2 AND g.end_reason = 'core_stop'",
+                [&terminal],
+                |_| Ok(()),
+            )
+            .ok()
+        })
+        .await;
+        release.send(()).expect("the old watch is still held");
+    });
+
+    let mut after_watch: Option<(String, Option<String>)> = None;
+    let owner = restarts_after(&mut core, |db| {
+        after_watch = Some(
+            db.query_row(
+                "SELECT state, reason FROM recovery_episodes WHERE role_id = ?1",
+                [watched.id.as_str().unwrap()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap(),
+        );
+        figures(db, &pair.first, reset, 0);
+    })
+    .await;
+    released.await.unwrap();
+    assert_eq!(
+        after_watch,
+        Some(("watching".into(), None)),
+        "the old core must leave the episode open for restart"
+    );
+    let (_, returned) = comes_back(&core, &[watched]).await;
+    assert_eq!(returned.terminal["generation"], 3);
+    drop(owner);
+    client.leaves(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_full_window_without_a_time_makes_an_agent_wait_for_its_reset() {
     if !has_a_probe() {
         return;

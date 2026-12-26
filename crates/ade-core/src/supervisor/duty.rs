@@ -77,6 +77,8 @@ pub(crate) struct Duty {
     taken: Mutex<HashSet<String>>,
     ready: AtomicBool,
     running: Mutex<()>,
+    #[cfg(test)]
+    watch_pause: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// The proved generations whose line is still on its way (recovery.md, going on with the
     /// work). They end with this instance, so nothing of this is saved.
     pub(super) going_on: Mutex<Vec<GoingOn>>,
@@ -94,6 +96,8 @@ impl Default for Duty {
             taken: Mutex::default(),
             ready: AtomicBool::new(false),
             running: Mutex::new(()),
+            #[cfg(test)]
+            watch_pause: Mutex::default(),
             going_on: Mutex::default(),
         }
     }
@@ -108,6 +112,11 @@ impl Duty {
     #[cfg(test)]
     pub(crate) fn try_writer(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
         self.running.try_lock().ok()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pause_next_watch(&self, pause: impl FnOnce() + Send + 'static) {
+        *self.watch_pause.lock().expect("watch pause poisoned") = Some(Box::new(pause));
     }
 
     /// A terminal ended: what its session held is free, and the waits that it concerns look
@@ -1901,6 +1910,18 @@ fn watch(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) ->
         return Ok(());
     };
     let at = now();
+    #[cfg(test)]
+    {
+        let pause = service
+            .recovery
+            .watch_pause
+            .lock()
+            .expect("watch pause poisoned")
+            .take();
+        if let Some(pause) = pause {
+            pause();
+        }
+    }
     let mut guard = store.lock().expect("store poisoned");
     let Some(mut current) = reread(&guard, &episode)? else {
         return Ok(());
