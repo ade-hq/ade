@@ -90,17 +90,19 @@ for (const language of ["ru", "en"] as const) {
             agent: {
               ...tab.agent,
               client: "antigravity" as const,
+              session: { ...tab.agent.session, client: "antigravity" as const },
               state: "waiting_input" as const,
             },
           };
         return tab;
       });
       await addSteps(page, read, ["main"], { [singleId]: soloRead });
+      const { waiting, approvals } = nothingWaits();
       await addControlCore(page, {
         available: true,
-        ...nothingWaits(),
+        waiting: { ...waiting, terminals: ofTerminals },
+        approvals,
         roles: ofRoles,
-        terminals: ofTerminals,
         sessions: [],
         consents: [],
         ci: { state: "connect_github" },
