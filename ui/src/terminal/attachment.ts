@@ -309,6 +309,7 @@ export class TerminalAttachment {
     const snapshot = segment.snapshot;
     if (!snapshot) throw new Error("Missing terminal snapshot");
     const { meta, buffer } = snapshot;
+    console.info("ADE847 probe view received snapshot", buffer.length);
     this.display.reset();
     this.display.resize(meta.cols, meta.rows);
     if (buffer.length) await this.write(buffer, false);

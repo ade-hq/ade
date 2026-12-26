@@ -280,6 +280,17 @@ export function TerminalView(props: {
     const fit = new FitAddon();
     terminal.loadAddon(fit);
     terminal.open(host);
+    const accessibility = new MutationObserver(() => {
+      const text = host.querySelector(".xterm-accessibility-tree")?.textContent;
+      if (!text?.includes("Sign-in output from the program")) return;
+      console.info("ADE847 probe accessibility tree updated");
+      accessibility.disconnect();
+    });
+    accessibility.observe(host, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+    });
     terminal.textarea?.setAttribute("aria-label", props.label);
     terminal.textarea?.setAttribute("aria-describedby", keyboardHelp);
     const platform = detectPlatform(navigator);
@@ -669,6 +680,7 @@ export function TerminalView(props: {
       clearTimeout(sizeTimer);
       cancelAnimationFrame(resizeFrame);
       cancelAnimationFrame(actionsFrame);
+      accessibility.disconnect();
       resizeObserver.disconnect();
       window.removeEventListener("resize", scheduleFit);
       input.dispose();
@@ -768,6 +780,13 @@ export function TerminalView(props: {
           // One write at a time: the next one waits for this one's `done`.
           liveOutput = live && next === attachment && next.ownsSize;
           terminal.write(bytes, () => {
+            const line = terminal.buffer.active
+              .getLine(0)
+              ?.translateToString(true);
+            console.info(
+              "ADE847 probe xterm write parsed",
+              line === "Sign-in output from the program",
+            );
             liveOutput = false;
             done();
           });
