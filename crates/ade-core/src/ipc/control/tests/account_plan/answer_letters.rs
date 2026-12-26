@@ -776,6 +776,16 @@ async fn a_press_is_answered_in_time_while_another_program_holds_the_store() {
     team.told_both_once().await;
 }
 
+/// The answers whose usage the store has counted, oldest first.
+fn counted(core: &Core) -> Vec<String> {
+    let db = core.db();
+    let mut records = db
+        .prepare("SELECT record_id FROM usage_records ORDER BY rowid")
+        .unwrap();
+    let ids = records.query_map([], |row| row.get(0)).unwrap();
+    ids.collect::<Result<_, _>>().unwrap()
+}
+
 /// Event: another program holds the database for seconds while an agent works, and a person
 /// presses a button.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -783,22 +793,33 @@ async fn a_tab_that_a_held_store_refused_pauses_and_loses_nothing() {
     let mut team = Team::new().await;
     let (command, approval) = team.asks("lead").await;
     cut_off(&team.core, command).await;
+    let record = transcript(&team.launch);
+    let answers = |ids: &[&str]| {
+        let mut lines = String::new();
+        for id in ids {
+            let answer = json!({"type":"assistant","timestamp":timestamp(now()),
+                "sessionId":team.launch.session,"uuid":Uuid::now_v7(),
+                "message":{"role":"assistant","id":id,"model":"claude-opus-5-6",
+                    "content":[{"type":"text","text":"Done."}],
+                    "usage":{"input_tokens":3,"output_tokens":4}}});
+            lines += &format!("{answer}\n");
+        }
+        lines
+    };
+    // The reader stops at the fixture's answer, which names no usage. One that does takes its place,
+    // so that the tab reads what comes after it.
+    let text = fs::read_to_string(&record).unwrap();
+    let request = text.lines().next().unwrap();
+    fs::write(&record, format!("{request}\n{}", answers(&["answer"]))).unwrap();
+    wait("the first answer to be counted", || {
+        (counted(&team.core) == ["answer"]).then_some(())
+    })
+    .await;
     team.tab_is_through().await;
     let held = holds(&team.core);
-    let mut answers = String::new();
-    for id in ["answer-one", "answer-two"] {
-        let answer = json!({"type":"assistant","timestamp":timestamp(now()),
-            "sessionId":team.launch.session,"uuid":Uuid::now_v7(),
-            "message":{"role":"assistant","id":id,"model":"claude-opus-5-6",
-                "content":[{"type":"text","text":"Done."}],
-                "usage":{"input_tokens":3,"output_tokens":4}}});
-        answers += &format!("{answer}\n");
-    }
-    let mut record = fs::OpenOptions::new()
-        .append(true)
-        .open(transcript(&team.launch))
-        .unwrap();
-    std::io::Write::write_all(&mut record, answers.as_bytes()).unwrap();
+    let mut record = fs::OpenOptions::new().append(true).open(record).unwrap();
+    let more = answers(&["answer-one", "answer-two"]);
+    std::io::Write::write_all(&mut record, more.as_bytes()).unwrap();
 
     let refused = wait("the tab to be refused three times", || {
         let refused = traces(&team.core, "adapter.update_failed");
@@ -809,6 +830,7 @@ async fn a_tab_that_a_held_store_refused_pauses_and_loses_nothing() {
         let pause = pair[1] - pair[0];
         assert!(pause >= Duration::from_secs(1), "tried after {pause:?}");
     }
+    assert_eq!(counted(&team.core), ["answer"]);
     let pressed = Instant::now();
     let decided = team.decides(&approval, "approve").await;
     let took = pressed.elapsed();
@@ -821,19 +843,12 @@ async fn a_tab_that_a_held_store_refused_pauses_and_loses_nothing() {
     team.tab_is_through().await;
     tokio::time::sleep(Duration::from_millis(1500)).await;
     team.told(1).await;
-    let db = team.core.db();
-    let mut counted = db
-        .prepare("SELECT record_id FROM usage_records ORDER BY rowid")
-        .unwrap();
-    let counted: Vec<String> = counted
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    assert_eq!(counted, ["answer-one", "answer-two"]);
+    assert_eq!(counted(&team.core), ["answer", "answer-one", "answer-two"]);
     let sum = "SELECT sum(input_tokens), sum(output_tokens) FROM usage_buckets";
-    let sum: (i64, i64) = db
+    let sum: (i64, i64) = team
+        .core
+        .db()
         .query_row(sum, [], |row| Ok((row.get(0)?, row.get(1)?)))
         .unwrap();
-    assert_eq!(sum, (6, 8));
+    assert_eq!(sum, (9, 12));
 }
