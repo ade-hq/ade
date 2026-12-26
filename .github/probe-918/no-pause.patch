@@ -1,0 +1,13 @@
+diff --git a/crates/ade-core/src/pty/lifecycle.rs b/crates/ade-core/src/pty/lifecycle.rs
+index 1604b977e..6abfc44be 100644
+--- a/crates/ade-core/src/pty/lifecycle.rs
++++ b/crates/ade-core/src/pty/lifecycle.rs
+@@ -2366,7 +2366,7 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
+                         service.trace("adapter.update_failed");
+                     }
+                     read_calls(&service, &session.id, &process);
+-                    next_adapter = if refused {
++                    next_adapter = if refused && time.elapsed() > RECORD_INTERVAL {
+                         Instant::now() + REFUSED_PAUSE
+                     } else {
+                         time + Duration::from_millis(250)
