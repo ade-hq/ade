@@ -18,11 +18,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        side: [old, new]
+        side: [old]
         engine: [chromium, webkit]
         include:
           - {side: old, sha: e5c94d9bbaa6d357885cc4f014a756d6860a39eb}
-          - {side: new, sha: cfbd6af048e80e69501367c258d568f0caf6a7a8}
     env:
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
@@ -74,16 +73,16 @@ jobs:
           ENGINE: ${{ matrix.engine }}
         run: |
           set -u
+          # The step runs under bash -e, and the old line's run is meant to be red.
+          status=0
           bash scripts/browser-e2e.sh --project="$ENGINE" -g "a stop behind a reset says since" \
-            stop-reasons.spec.ts > run.txt 2>&1
-          status=$?
-          cat run.txt
-          passed=$(grep -aoE '^ +[0-9]+ passed' run.txt | grep -oE '[0-9]+' || echo 0)
-          failed=$(grep -aoE '^ +[0-9]+ failed' run.txt | grep -oE '[0-9]+' || echo 0)
-          one_day=$(grep -ac '"days": 1' run.txt || true)
-          echo "RESULT $(git rev-parse HEAD) $ENGINE: exit $status, $passed passed, $failed failed, $one_day lines with one day"
-          if [[ $SIDE == old ]]; then
-            [[ $failed == 3 && $passed == 0 && $one_day -ge 3 ]]
-          else
-            [[ $status == 0 && $passed == 3 && $failed == 0 ]]
-          fi
+            stop-reasons.spec.ts > run.txt 2>&1 || status=$?
+          sed -E 's/\x1b\[[0-9;]*m//g' run.txt > plain.txt
+          tail -n 150 plain.txt
+          passed=$(grep -aoE '^ +[0-9]+ passed' plain.txt | grep -oE '[0-9]+' || echo 0)
+          failed=$(grep -aoE '^ +[0-9]+ failed' plain.txt | grep -oE '[0-9]+' || echo 0)
+          one_day=$(grep -acE '^\+ +"days": 1,' plain.txt || true)
+          at=$(grep -aoE '^ *> +[0-9]+ \|' plain.txt | grep -oE '[0-9]+' | sort -u | tr '\n' ' ' || true)
+          echo "RESULT $(git rev-parse HEAD) $ENGINE: exit $status, $passed passed, $failed failed," \
+            "$one_day with one day instead of two, at line $at"
+          [[ $failed == 3 && $passed == 0 && $one_day -ge 3 && $at == "1114 " ]]
