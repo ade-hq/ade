@@ -1228,7 +1228,7 @@ for (const width of projectAccountsWidths) {
     await expect(autoMove).toHaveAccessibleDescription(note);
     await expect(
       block.getByText(
-        "adehq при запуске из проекта выбирает первый аккаунт каждого клиента в списке.",
+        "При запуске из проекта adehq берёт первый аккаунт в списке для каждой программы.",
         { exact: true },
       ),
     ).toBeVisible();
@@ -1411,7 +1411,7 @@ test.describe("English project accounts copy", () => {
       await expect(autoMove).toHaveAccessibleDescription(note);
       await expect(
         block.getByText(
-          "adehq picks the first account listed for each client when you start from a project.",
+          "When you start from a project, adehq uses the first account listed for each program.",
           { exact: true },
         ),
       ).toBeVisible();
