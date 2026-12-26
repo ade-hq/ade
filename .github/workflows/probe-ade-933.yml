@@ -1,7 +1,7 @@
-name: probe ADE-933 tree
+name: probe ADE-933 frames
 on:
   push:
-    branches: ["DXVSI/probe-ade-933-tree*"]
+    branches: ["DXVSI/probe-ade-933-frames*"]
 permissions:
   contents: read
 jobs:
@@ -9,7 +9,7 @@ jobs:
     name: Agents as a tree
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 15
     env:
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
@@ -25,38 +25,14 @@ jobs:
           package-manager-cache: false
       - run: bash scripts/ci/hosted-setup.sh bun
       - run: bun install --frozen-lockfile
-      - name: Unit cases
-        if: ${{ !cancelled() }}
-        run: bun run test:ui ui/src/core/roster-tree.test.ts
       - if: ${{ !cancelled() }}
         run: bun run build && bash scripts/browser-e2e.sh --pull-image
-      - name: New cases
-        if: ${{ !cancelled() }}
-        run: |
-          set -o pipefail
-          bun run e2e:browser --reporter=list --workers=4 agents-tree.spec.ts 2>&1 | tee new.log || code=$?
-          mkdir -p kept && cp -r artifacts/browser kept/new || true
-          exit ${code:-0}
       - name: Frames
         if: ${{ !cancelled() }}
         run: |
           bun run e2e:browser --reporter=list --workers=4 --project=webkit frames-933.spec.ts || code=$?
-          cp -r artifacts/browser kept/frames || true
+          mkdir -p kept && cp -r artifacts/browser kept/frames || true
           exit ${code:-0}
-      - name: Each case without its part of the change
-        if: ${{ !cancelled() }}
-        run: python3 reds.py
-      - name: Old files that open the roster
-        if: ${{ !cancelled() }}
-        timeout-minutes: 22
-        run: |
-          bun run build >/dev/null
-          files=$(cat old-files.txt)
-          bun run e2e:browser --reporter=list --workers=4 --project=chromium $files > old-chromium.log 2>&1 || true
-          cp -r artifacts/browser kept/old-chromium || true
-          bun run e2e:browser --reporter=list --workers=4 --project=webkit --grep @webkit $files > old-webkit.log 2>&1 || true
-          cp -r artifacts/browser kept/old-webkit || true
-          tail -60 old-chromium.log; tail -40 old-webkit.log
       - if: always()
         run: mkdir -p kept && cp ./*.log kept/ || true
       - if: always()
