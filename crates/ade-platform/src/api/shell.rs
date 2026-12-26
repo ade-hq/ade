@@ -117,7 +117,7 @@ pub trait Shells: Send + Sync {
     fn available(&self) -> Result<Vec<ShellInfo>, PlatformError>;
     /// Whether the registry holds Claude Code managed settings or cannot be read.
     fn claude_registry_policy_seen(&self) -> bool {
-        false
+        crate::claude_registry_policy_seen()
     }
     /// The environment a new terminal or agent starts from (5.3). Linux and macOS: the probe's result,
     /// cached; `refresh` probes again. Windows: rebuilt from the registry on every call, `refresh` or
