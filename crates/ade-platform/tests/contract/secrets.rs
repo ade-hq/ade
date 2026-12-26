@@ -537,8 +537,12 @@ pub mod windows {
         let key = key(env, "label-bounds");
         let cleanup = Entry::ade(&key);
         let secret = value(b"fixture");
-        let maximum_label = "\u{10000}".repeat(128);
-        for label in [format!("{maximum_label}x"), "label\0suffix".to_owned()] {
+        let maximum_label = format!("{}x", "\u{10000}".repeat(127));
+        for label in [
+            format!("{maximum_label}x"),
+            format!("{maximum_label}xx"),
+            "label\0suffix".to_owned(),
+        ] {
             let error = store
                 .set(&key, &label, &secret, Interaction::NotAllowed)
                 .unwrap_err();
@@ -556,7 +560,7 @@ pub mod windows {
         }
         store
             .set(&key, &maximum_label, &secret, Interaction::NotAllowed)
-            .expect("256 UTF-16 code units fit");
+            .expect("255 UTF-16 code units fit");
         assert_eq!(
             native_read(&cleanup.0),
             Ok(Some((CRED_TYPE_GENERIC, CRED_PERSIST_LOCAL_MACHINE)))

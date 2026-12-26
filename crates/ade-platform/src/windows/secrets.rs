@@ -72,10 +72,11 @@ impl SecretStore for CredentialManager {
     ) -> Result<(), PlatformError> {
         let mut target = target(key)?;
         let mut comment = wide(label);
-        if label.contains('\0') || comment.len() > CRED_MAX_STRING_LENGTH as usize + 1 {
+        // Keep the NUL-terminated Comment within the native limit.
+        if label.contains('\0') || comment.len() > CRED_MAX_STRING_LENGTH as usize {
             return Err(PlatformError::InvalidInput {
                 what: "secret label",
-                reason: "expected at most 256 UTF-16 code units without NUL".into(),
+                reason: "expected at most 255 UTF-16 code units without NUL".into(),
             });
         }
         let credential = CREDENTIALW {
