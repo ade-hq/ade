@@ -275,7 +275,8 @@ async function open(page: Page) {
     roles: roles.filter((role) => role.project_id === teamProject.id),
     accounts,
   });
-  await page.goto(`/?project=${teamProject.id}&tab=settings`);
+  await page.goto(`/?project=${teamProject.id}&tab=overview`);
+  await page.getByRole("tab", { name: "Settings", exact: true }).click();
   const plan = page.locator("#project-account-plan");
   await expect(plan).toBeVisible();
   await expect.poll(() => counts(page)).toMatchObject({ open: 1 });
@@ -356,22 +357,22 @@ test("@chromium @nightly-webkit ADE-944 a core refusal without localized words l
   await expect(plan.getByRole("alert")).toHaveText(
     "The account plan is too large for the core to send.",
   );
+});
 
-  test("@chromium @nightly-webkit ADE-945 a running team's empty plan cannot be saved", async ({
-    page,
-  }) => {
-    const plan = await open(page);
-    await answer(page);
-    await plan.getByRole("button", { name: "Set up account plan" }).click();
-    await expect(
-      plan.getByRole("button", { name: "Save", exact: true }),
-      "saving an empty plan would remove the running agent's account",
-    ).toBeDisabled();
-    await expect(
-      plan.getByText("Add an account to save the plan."),
-    ).toBeVisible();
-    await expect(
-      plan.getByText("No eligible account", { exact: false }),
-    ).toHaveCount(0);
-  });
+test("@chromium @nightly-webkit ADE-945 a running team's empty plan cannot be saved", async ({
+  page,
+}) => {
+  const plan = await open(page);
+  await answer(page);
+  await plan.getByRole("button", { name: "Set up account plan" }).click();
+  await expect(
+    plan.getByRole("button", { name: "Save", exact: true }),
+    "saving an empty plan would remove the running agent's account",
+  ).toBeDisabled();
+  await expect(
+    plan.getByText("Add an account to save the plan."),
+  ).toBeVisible();
+  await expect(
+    plan.getByText("No eligible account", { exact: false }),
+  ).toHaveCount(0);
 });
