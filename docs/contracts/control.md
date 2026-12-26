@@ -305,7 +305,7 @@ On the ADE-228 `origin/main` baseline (`0463df079a85c8657d4d17114dab2af14ee1a95b
 
 | Value | Wire | Default | Labels |
 | --- | --- | --- | --- |
-| Language with the owner | `profile.answer_language`: `ru`, `en` or `null` | `null`. A PM, single agent or managed Dialogue uses the interface's language. Other team roles launch in English. | **Language with you** («Язык общения с вами»), shown for a PM, single agent or managed Dialogue. The default names the interface's language. |
+| Language with the owner | `profile.answer_language`: `ru`, `en` or `null` | `null`. A PM, single agent or managed Dialogue uses the interface's language. Other team roles launch in English. | **Language used with you** («Язык общения с вами»), shown for a PM, single agent or managed Dialogue. The default names the interface's language. |
 | Permissions | `profile.permission`: `default` or `full` | `default`. ADE passes no permission flag and the client starts in the mode its own settings choose, as it does today. Whether it asks then is `agent.client_prompts` (adapters 2.1.3). | **Permissions** («Права»): **As the client** («Как у клиента»), **Full access** («Полный доступ») |
 
 A saved language on another role stays saved and is unused while the role faces other agents.

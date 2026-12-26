@@ -42,7 +42,8 @@ function runClaude() {
   }
   if (!args.includes("--name") || !args.includes("--settings")) process.exit(1);
 
-  const name = option("--name");
+  const title = option("--name");
+  let name = title;
   const dir = process.env.ADE_CT5_FIXTURE;
   const settings = JSON.parse(fs.readFileSync(option("--settings"), "utf8"));
   const sessionId = option(args.includes("--resume") ? "--resume" : "--session-id");
@@ -64,8 +65,12 @@ function runClaude() {
   const transcript = join(home, "projects", "fixture", sessionId + ".jsonl");
   fs.mkdirSync(dirname(transcript), { recursive: true });
   fs.closeSync(fs.openSync(transcript, "a"));
-  if (name !== "silent") {
+  if (title !== "silent") {
     report("SessionStart", { source: args.includes("--resume") ? "resume" : "startup" });
+    const context = spawnSync(process.env.ADE_CLI, ["context", "--json"], { encoding: "utf8" });
+    if (context.error || context.status !== 0) throw new Error("Could not read the fixture role key");
+    name = JSON.parse(context.stdout).role.key;
+    if (typeof name !== "string" || !name) throw new Error("Fixture role key missing");
     if (args.includes("--")) {
       fs.writeFileSync(join(dir, name + ".brief"), option("--"));
       report("UserPromptSubmit", { prompt: option("--"), permission_mode: "default" });
@@ -73,7 +78,7 @@ function runClaude() {
       report("Notification", { notification_type: "idle_prompt" });
     }
   }
-  console.log("Fixture " + name);
+  console.log("Fixture " + title);
   const request = join(dir, name + ".request");
   const answer = join(dir, name + ".answer");
   setInterval(() => {
