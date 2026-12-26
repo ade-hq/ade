@@ -2,6 +2,7 @@
 //! 2.4): at a bound that the person set, at a full account that nothing moves it off, after its
 //! account left the plan, and after a move of adehq's own that failed.
 use super::*;
+use rusqlite::OptionalExtension as _;
 
 mod after_a_try;
 mod after_reset;
@@ -761,8 +762,8 @@ async fn an_agent_that_waits_for_a_reading_of_the_left_account_is_looked_at_when
     let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
     can_be_asked(&pair.first);
     reset_comes(&core, reset);
-    wait("the wait for that reading", || {
-        (waiting(&core).1.as_deref() == Some("reading")).then_some(())
+    waits_as(&core, "the wait for that reading", |found| {
+        found.1.as_deref() == Some("reading")
     })
     .await;
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -844,11 +845,51 @@ fn looks_again(core: &Core) {
 
 /// The tries that the open episode has used up, why it waits and until when.
 fn waiting(core: &Core) -> (u32, Option<String>, Option<i64>) {
+    waiting_now(core).unwrap_or_else(|| panic!("no episode waits: {}", whole_record(core)))
+}
+
+/// The attempts, the reason of the wait and its due time of the episode that waits, if one does.
+fn waiting_now(core: &Core) -> Option<(u32, Option<String>, Option<i64>)> {
     let open = "SELECT attempts, wait_reason, wait_due_at FROM recovery_episodes
                 WHERE closed_at IS NULL AND state = 'waiting'";
     core.db()
         .query_row(open, [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .optional()
         .unwrap()
+}
+
+/// Waits until the episode that waits is as `seen` says. A moment with none that waits is passed
+/// over, and the whole record is printed if the wait gives up.
+async fn waits_as(
+    core: &Core,
+    message: &str,
+    seen: impl Fn((u32, Option<String>, Option<i64>)) -> bool,
+) {
+    let until = Instant::now() + BOUND;
+    while !waiting_now(core).is_some_and(&seen) {
+        assert!(
+            Instant::now() < until,
+            "waiting for {message}: {}",
+            whole_record(core)
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Every episode and every history row, for a case that falls.
+fn whole_record(core: &Core) -> String {
+    let episodes = "SELECT ifnull(group_concat(json_object('state', state, 'reason', reason,
+                      'wait', wait_reason, 'attempts', attempts, 'cause', cause,
+                      'opened', opened_at, 'closed', closed_at, 'due', due_at), ' '), 'none')
+                    FROM recovery_episodes";
+    let history = "SELECT ifnull(group_concat(kind || ':' || ifnull(reason, '-') || '@' || at,
+                     ' '), 'none') FROM recovery_history";
+    let [episodes, history] = [episodes, history].map(|sql| {
+        core.db()
+            .query_row(sql, [], |row| row.get::<_, String>(0))
+            .unwrap()
+    });
+    format!("at {}, episodes {episodes}, history {history}", now())
 }
 
 /// The starts that the recovery has written off.
@@ -980,8 +1021,8 @@ async fn an_agent_whose_left_account_is_not_read_yet_waits_for_that_reading() {
     can_be_asked(&pair.first);
     works_again(&core);
     past_reset(&core, reset, || {}).await;
-    wait("the wait for a reading", || {
-        (waiting(&core).1.as_deref() == Some("reading")).then_some(())
+    waits_as(&core, "the wait for a reading", |found| {
+        found.1.as_deref() == Some("reading")
     })
     .await;
     two_looks(&core).await;
