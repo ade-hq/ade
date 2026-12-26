@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import { CoreHarness } from "../ipc/fake/harness";
 import { fixtureWelcome } from "../ipc/fake/core";
+import { language, setLanguage } from "../strings";
 import type { Args } from "../ipc/wire";
 import type {
   Common_AdapterRole,
@@ -17,7 +18,7 @@ import {
   permitsTaskAction,
 } from "./task-actions";
 import { createTaskJournalActions } from "./task-actions-core";
-import { dispatchError } from "./task-actions-copy";
+import { dispatchError, dispatchUnread } from "./task-actions-copy";
 
 const at = "2026-01-01T00:00:00.000Z";
 const projectId = "project";
@@ -501,4 +502,32 @@ test("all exact members need proof, and approval returns the core receipt withou
     kind: "accepted",
     result: { receipt },
   });
+});
+
+test("an accepted unread dispatch names the agent and points to its existing restart action", () => {
+  const previous = language();
+  const unread = {
+    role: "worker",
+    title: "Worker",
+    resume: true,
+    resume_by_owner: false,
+  };
+  try {
+    setLanguage("en");
+    expect(dispatchUnread(unread)).toBe(
+      "Task assigned, but Worker will not read it on its own. In the agent’s tab, press ‘Restart the same session’ to start the task.",
+    );
+    expect(
+      dispatchUnread({ ...unread, resume: false, resume_by_owner: true }),
+    ).toContain("Ask the owner to restart the agent in the same session.");
+    expect(dispatchUnread({ ...unread, resume: false })).toContain(
+      "Check the agent’s tab before restarting.",
+    );
+    setLanguage("ru");
+    expect(dispatchUnread(unread)).toBe(
+      "Задача назначена, но агент Worker сам её не прочитает. Во вкладке агента нажмите „Перезапустить ту же сессию“, чтобы он начал задачу.",
+    );
+  } finally {
+    setLanguage(previous);
+  }
 });

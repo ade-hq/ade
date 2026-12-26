@@ -3486,6 +3486,7 @@ export type Common_task_create_args = {
 
 export type Common_task_result = {
   queued_dispatch?: Common_TaskQueuedDispatch;
+  unread_dispatch?: Common_TaskUnreadDispatch;
   task: Common_TaskSummary;
   assignment_id?: Common_Uuid7;
   receipt_id?: Common_Uuid7;
@@ -6238,6 +6239,13 @@ export type Common_TaskQueuedDispatch = {
   reason?: "author_running" | "approval_pending";
   assignment_id?: Common_Uuid7;
   error?: Common_ErrorV1;
+};
+
+export type Common_TaskUnreadDispatch = {
+  role: Common_Slug;
+  title: string;
+  resume: boolean;
+  resume_by_owner: boolean;
 };
 
 export type Common_TaskCommentBody = string;

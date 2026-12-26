@@ -12,7 +12,7 @@ use crate::{
         waits::{oldest_unread, told_letters},
     },
     claude::Generation,
-    ipc::{control::grants, error},
+    ipc::control::grants,
     store::{Store, TerminalRecord},
     supervisor::Service,
     wire::{
@@ -21,13 +21,12 @@ use crate::{
             AccountClient, AdapterRole, AdapterSession, AdapterSessionMode, AdapterState,
             AdapterVerification,
         },
-        common::{ErrorCode, Principal},
+        common::Principal,
         control::ControlApprovalLetter,
-        tasks::{TaskMail, TaskRaisedTo},
+        tasks::{TaskMail, TaskRaisedTo, TaskUnreadDispatch},
         terminals::Waits,
     },
 };
-use serde_json::json;
 
 /// How long the turn is over, and how long a wake of the core has to begin the next one.
 const BOUND_MS: i64 = 60_000;
@@ -126,16 +125,37 @@ fn reads_now(
 pub(crate) struct DispatchIdle {
     pub(crate) position: u64,
     pub(crate) binding: AdapterSession,
+    pub(crate) last_write: Option<i64>,
+}
+
+pub(crate) enum DispatchReadiness {
+    Mail,
+    Unread(TaskUnreadDispatch),
+    Resume(DispatchIdle),
+}
+
+impl DispatchReadiness {
+    pub(crate) fn idle(self) -> Option<DispatchIdle> {
+        match self {
+            Self::Resume(idle) => Some(idle),
+            _ => None,
+        }
+    }
+}
+
+fn before_first_turn(process: &Running, adapter: &Generation) -> bool {
+    !adapter.prompt_passed()
+        && adapter.last_input().is_none()
+        && !adapter.began_turn()
+        && adapter.turn.end.is_none()
+        && process.writer.owner_input().position == 0
+        && process.writer.resting_since(None)
 }
 
 fn pristine(process: &Running, adapter: &Generation) -> Option<DispatchIdle> {
-    let input = process.writer.owner_input();
     if adapter.binding.session.verification != AdapterVerification::Pending
         || idle_since(process, adapter).is_none()
-        || input.position != 0
-        || adapter.last_input().is_some()
-        || adapter.began_turn()
-        || adapter.turn.end.is_some()
+        || !before_first_turn(process, adapter)
     {
         return None;
     }
@@ -145,8 +165,9 @@ fn pristine(process: &Running, adapter: &Generation) -> Option<DispatchIdle> {
         && prior.id.is_some()
         && prior.id == adapter.binding.session.id)
         .then(|| DispatchIdle {
-            position: input.position,
+            position: 0,
             binding: prior.clone(),
+            last_write: None,
         })
 }
 
@@ -246,6 +267,7 @@ impl Manager {
             || process.writer.message_queued()
             || process.writer.handover_held()
             || service.mail.waits.open_for_role(&role.id)
+            || adapter.turn.has_wake_up()
             || store
                 .role_waits_for_answer(&role.id)
                 .map_err(store_failure)?
@@ -265,111 +287,92 @@ impl Manager {
         row: &TerminalRecord,
         role: &AdapterRole,
         task: &str,
-    ) -> Result<Option<DispatchIdle>> {
+    ) -> Result<DispatchReadiness> {
         let Some(session) = self.get(&row.id) else {
-            return Ok(None);
+            return Ok(DispatchReadiness::Mail);
         };
         let Some(process) = session
             .running()
             .filter(|process| process.generation == row.generation)
         else {
-            return Ok(None);
+            return Ok(DispatchReadiness::Mail);
         };
         let Some(adapter) = store
             .claude_generation(&row.id, row.generation)
             .map_err(store_failure)?
         else {
-            return Ok(None);
+            return Ok(DispatchReadiness::Mail);
         };
         let state = adapter.binding.state;
-        if state == AdapterState::AtLimit {
-            return Err(error(
-                ErrorCode::AccountUnusable,
-                "The agent is at its account limit",
-                true,
-                json!({"reason":"at_limit", "retry_at":adapter.binding.limit.as_ref().and_then(|limit| limit.resets_at.as_deref())}),
-            ));
-        }
-        let refusal = |reason, message, resume| {
-            let mut details = json!({"reason":reason});
-            if resume {
-                details["resume_role"] = json!(role.key);
-            }
-            error(ErrorCode::NotIdle, message, true, details)
-        };
-        if state == AdapterState::WaitingApproval {
-            return Err(refusal(
-                "needs_owner",
-                "The agent is waiting for a response",
-                false,
-            ));
-        }
         if state == AdapterState::Running
             || reads_now(service, &row.id, &process, &adapter, Some(task))
-            || idle_since(&process, &adapter).is_none()
         {
-            return Ok(None);
+            return Ok(DispatchReadiness::Mail);
         }
-        if process.writer.line_stands() || process.writer.message_queued() {
-            return Err(rest::refused(true));
+        let unread = |resume, resume_by_owner| {
+            DispatchReadiness::Unread(TaskUnreadDispatch {
+                role: role.key.clone(),
+                title: role.title.clone(),
+                resume,
+                resume_by_owner,
+            })
+        };
+        if matches!(state, AdapterState::AtLimit | AdapterState::WaitingApproval) {
+            return Ok(unread(false, false));
         }
-        if store
-            .role_waits_for_answer(&role.id)
-            .map_err(store_failure)?
-        {
-            return Err(refusal(
-                "needs_owner",
-                "The agent is waiting for an answer",
-                false,
-            ));
+        if idle_since(&process, &adapter).is_none() {
+            return Ok(DispatchReadiness::Mail);
         }
-        if process.work_since(service, &adapter, &row.id).is_some() {
-            return Err(refusal(
-                "background_work",
-                "The agent is still running background work",
-                false,
-            ));
-        }
-        if self.about_to_end(service, &session, &process)
+        if process.writer.line_stands()
+            || process.writer.message_queued()
+            || self.about_to_end(service, &session, &process)
             || process.keeps_stop()
             || process.writer.handover_held()
             || service.mail.waits.open_for_role(&role.id)
-            || adapter.turn.wakes_at().is_some()
+            || adapter.turn.has_wake_up()
+            || store
+                .role_waits_for_answer(&role.id)
+                .map_err(store_failure)?
+            || process.work_since(service, &adapter, &row.id).is_some()
         {
-            return Err(refusal(
-                "working",
-                "The agent cannot be stopped for this dispatch yet",
-                false,
-            ));
+            return Ok(unread(false, false));
         }
         let position = process.writer.owner_input().position;
         let binding = &adapter.binding.session;
+        if !self.idle_dispatch_account_allowed(store, row, role, binding)? {
+            return Ok(unread(false, false));
+        }
         if binding.client == AccountClient::ClaudeCode
-            && binding.resumable
-            && matches!(self.role_rest(&row.id, &adapter), rest::Rest::Ready { .. })
+            && binding.verification == AdapterVerification::Verified
         {
-            return Ok(Some(DispatchIdle {
-                position,
-                binding: binding.clone(),
-            }));
+            let rest = match self.role_rest(&row.id, &adapter) {
+                rest::Rest::Ready { last_write, .. } => Some(last_write),
+                _ if before_first_turn(&process, &adapter) => Some(None),
+                _ => None,
+            };
+            // The adapter can confirm idle before the usage pass marks its transcript resumable.
+            if let Some(last_write) = rest
+                && (binding.resumable
+                    || adapter
+                        .transcript()
+                        .is_ok_and(|found| found.is_some_and(|main| adapter.resumes_from(&main))))
+            {
+                return Ok(DispatchReadiness::Resume(DispatchIdle {
+                    position,
+                    binding: binding.clone(),
+                    last_write,
+                }));
+            }
         }
         if let Some(idle) = pristine(&process, &adapter) {
-            return Ok(Some(idle));
+            return Ok(DispatchReadiness::Resume(idle));
         }
         let resumable = binding.verification == AdapterVerification::Verified
             && binding.resumable
             && binding.client != AccountClient::OpenCode2;
         let can_resume = resumable
             && grants::check_role_mutation(store, principal, "agent.relaunch", &role.id).is_ok();
-        let mut error = refusal(
-            "dispatch_unwoken",
-            "The idle agent will not wake for this dispatch",
-            can_resume,
-        );
-        if resumable && !can_resume {
-            error.details.insert("resume_by_owner".into(), true.into());
-        }
-        Err(error)
+        Ok(unread(can_resume, resumable && !can_resume))
     }
 
     /// How a letter written now reaches this role's agent (control.md 5.2). Asked before the

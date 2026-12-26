@@ -551,7 +551,7 @@ No new code. The reserved codes of core-ipc 2.9 come into use, and `DetailsByCod
 | `approval_required` | `approval_id`, `reasons`, `expires_at` |
 | `approval_invalid` | `approval_id`, `reason`: `pending`, `denied`, `expired`, `used`, `mismatch` (another caller, operation or arguments), `terms_changed` (with `changed`, the field names), `unknown` |
 | `session_expired` (`bye`) | `name` |
-| `not_idle` | optional `reason`: `working`, `draft_possible`, `needs_owner`, `no_source` (7.1). Dispatch uses `dispatch_unwoken` when an idle role has no wake and the core cannot stop it safely. It uses `background_work` when the agent still has known background work. With a resumable session, `resume_role` names the role for a caller allowed to relaunch it, or `resume_by_owner` is true for a caller who needs the owner. |
+| `not_idle` | optional `reason`: `working`, `draft_possible`, `needs_owner`, `no_source` (7.1) |
 
 ### 6.4 The result of a launch
 

@@ -1,4 +1,7 @@
-import type { Common_Error } from "../ipc/wire.generated";
+import type {
+  Common_Error,
+  Common_TaskUnreadDispatch,
+} from "../ipc/wire.generated";
 import { language, strings } from "../strings";
 
 const en = {
@@ -40,18 +43,15 @@ const en = {
   refused: "Refused by the core",
   retryDispatch:
     "Check the task and refresh eligible agents before trying again.",
-  dispatchUnknown:
-    "The agent could not take the task. Check its tab and dispatch the task again.",
-  dispatchDraft:
-    "There may be unsent text in the agent’s terminal. Send or clear it, then dispatch the task again.",
-  dispatchQuestion:
-    "The agent is waiting for a response. Respond in its tab, then dispatch the task again.",
-  dispatchBackground:
-    "The agent is still running background work. Wait for it to finish, then dispatch the task again.",
-  dispatchUnwoken: (restart: string) =>
-    `The agent has finished its turn and will not wake up by itself. Press ‘${restart}’ in its tab, then dispatch the task again.`,
-  dispatchOther:
-    "The agent has finished its turn and will not wake up by itself. Choose another agent for this task.",
+  dispatchUnread: (name: string) =>
+    `Task assigned, but ${name} will not read it on its own.`,
+  dispatchRestart: (restart: string) =>
+    `In the agent’s tab, press ‘${restart}’ to start the task.`,
+  dispatchInspect: "Check the agent’s tab before restarting.",
+  openAgentTab: "Open agent’s tab",
+  dispatchExisting: (restart: string) =>
+    `The agent already has a task it has not read. Press ‘${restart}’ in its tab to start that task.`,
+  dispatchOwner: "Ask the owner to restart the agent in the same session.",
   dispatchLimit:
     "The account has reached its limit. Wait for the limit to reset or choose another agent.",
   dispatchReset: (time: string) => `Reset at ${time}.`,
@@ -115,18 +115,15 @@ const ru: typeof en = {
   notAdmitted: "Ядро не приняло запрос. Перед повтором обновите данные задачи.",
   refused: "Ядро отклонило запрос",
   retryDispatch: "Проверьте задачу и обновите список подходящих агентов.",
-  dispatchUnknown:
-    "Агент не смог принять задачу. Проверьте его вкладку и передайте задачу снова.",
-  dispatchDraft:
-    "В терминале агента может быть неотправленный текст. Отправьте или сотрите его, затем передайте задачу снова.",
-  dispatchQuestion:
-    "Агент ждёт ответа. Ответьте в его вкладке, затем передайте задачу снова.",
-  dispatchBackground:
-    "Агент ещё выполняет фоновую работу. Дождитесь её завершения, затем передайте задачу снова.",
-  dispatchUnwoken: (restart) =>
-    `Агент закончил ход и сам не проснётся. Нажмите «${restart}» в его вкладке, затем передайте задачу снова.`,
-  dispatchOther:
-    "Агент закончил ход и сам не проснётся. Выберите для этой задачи другого агента.",
+  dispatchUnread: (name) =>
+    `Задача назначена, но агент ${name} сам её не прочитает.`,
+  dispatchRestart: (restart) =>
+    `Во вкладке агента нажмите „${restart}“, чтобы он начал задачу.`,
+  dispatchInspect: "Проверьте вкладку агента перед перезапуском.",
+  openAgentTab: "Открыть вкладку агента",
+  dispatchExisting: (restart) =>
+    `У агента уже есть непрочитанная задача. Нажмите «${restart}» в его вкладке, чтобы он начал её выполнять.`,
+  dispatchOwner: "Попросите владельца перезапустить агента в той же сессии.",
   dispatchLimit:
     "Аккаунт достиг лимита. Дождитесь его сброса или выберите другого агента.",
   dispatchReset: (time) => `Сброс в ${time}.`,
@@ -183,20 +180,20 @@ export function dispatchError(error: Common_Error): string {
       ? `${words.dispatchLimit} ${words.dispatchReset(reset.toLocaleString())}`
       : words.dispatchLimit;
   }
-  if (error.code !== "not_idle")
-    return `${errorText(error)} ${words.retryDispatch}`;
-  switch (reason) {
-    case "draft_possible":
-      return words.dispatchDraft;
-    case "needs_owner":
-      return words.dispatchQuestion;
-    case "background_work":
-      return words.dispatchBackground;
-    case "dispatch_unwoken":
-      return typeof error.details.resume_role === "string"
-        ? words.dispatchUnwoken(strings.terminal.role.restartSession)
-        : words.dispatchOther;
-    default:
-      return words.dispatchUnknown;
+  if (error.code === "role_busy" && error.details.resume_only === true) {
+    if (typeof error.details.resume_role === "string")
+      return words.dispatchExisting(strings.terminal.role.restartSession);
+    if (error.details.resume_by_owner === true) return words.dispatchOwner;
   }
+  return `${errorText(error)} ${words.retryDispatch}`;
+}
+
+export function dispatchUnread(unread: Common_TaskUnreadDispatch): string {
+  const words = taskActionCopy();
+  const next = unread.resume
+    ? words.dispatchRestart(strings.terminal.role.restartSession)
+    : unread.resume_by_owner
+      ? words.dispatchOwner
+      : words.dispatchInspect;
+  return `${words.dispatchUnread(unread.title)} ${next}`;
 }
