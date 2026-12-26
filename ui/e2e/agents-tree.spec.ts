@@ -492,6 +492,51 @@ test(
     // adehq starts both again by itself, and only of one it is known when.
     const someday = agent("Вернётся когда-то", (each) => ended(each, "exited"));
     const atTime = agent("Вернётся через час", (each) => ended(each, "exited"));
+    // The same with a task of theirs that the stop left open.
+    const heldNoTime = agent("Вернётся к задаче когда-то", (each) =>
+      ended(each, "exited"),
+    );
+    const heldAtTime = agent("Вернётся к задаче через час", (each) =>
+      ended(each, "exited"),
+    );
+    const goesOn = (each: Member, serial: number): Common_TaskDetail => {
+      const holder = { kind: "role", role_id: each.role.id } as const;
+      const task = everythingWaits().waiting.tasks[0]!;
+      const own = id(939, serial);
+      return {
+        ...task,
+        id: own,
+        key: `${task.key}${String(serial)}`,
+        step: "worker",
+        status: "waiting",
+        holder: { holder, purpose: "work", assignment_id: id(938, serial) },
+        assignments: [
+          {
+            id: id(938, serial),
+            task_id: own,
+            parent_id: null,
+            holder,
+            purpose: "work",
+            attempt: 1,
+            by: byLead,
+            note: null,
+            subject: null,
+            continues: null,
+            same_maker_id: null,
+            state: "open",
+            end: null,
+            worker_ended: {
+              reason: "exited",
+              evidence: "process_exit",
+              at: ago(1),
+              goes_on: true,
+            },
+            generations: [],
+            started_at: ago(60),
+          },
+        ],
+      };
+    };
     const comesBackWhen = (
       own: Partial<Common_RoleRecovery>,
     ): Common_RoleRecovery => ({
@@ -518,6 +563,7 @@ test(
     const needs = [
       signIn,
       someday,
+      heldNoTime,
       silent,
       agent("Просит разрешения", inState("waiting_approval")),
       agent("У лимита", inState("at_limit")),
@@ -543,6 +589,7 @@ test(
       })),
       agent("Закончил", (each) => ended(each, "exited")),
       atTime,
+      heldAtTime,
       agent("Не слышит", () => ({ deaf: true })),
     ];
     await open(
@@ -551,9 +598,11 @@ test(
       [pm, lead, ...rest.slice(0, 2), ...needs, ...rest.slice(2)],
       1400,
       390,
-      [],
+      [goesOn(heldNoTime, 1), goesOn(heldAtTime, 2)],
       undefined,
       {
+        [heldNoTime.role.id]: comesBackWhen({}),
+        [heldAtTime.role.id]: comesBackWhen({ next_check_at: ago(-60) }),
         [signIn.role.id]: comesBackWhen({ waiting: "sign_in" }),
         [someday.role.id]: comesBackWhen({ waiting: "limit" }),
         [atTime.role.id]: comesBackWhen({

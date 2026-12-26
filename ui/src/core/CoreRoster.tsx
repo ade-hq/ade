@@ -990,6 +990,8 @@ export function CoreRoster(props: {
     const recovery = control()?.recovery(roleId);
     const back = comesBack(terminal, recovery);
     const task = props.taskOf?.(roleId);
+    const why = task?.ended?.why;
+    const returnsAt = recovery?.next_check_at ?? why?.until;
     return (
       rosterTone(terminal, recovery) === "danger" ||
       back?.kind === "held" ||
@@ -1006,7 +1008,10 @@ export function CoreRoster(props: {
         launchNoticeShown: unverifiedLaunch(own, terminal) !== null,
       }).place === "problem" ||
       terminal.exit?.reason === "spawn_failed" ||
-      Boolean(task?.ended ?? task?.warning)
+      // A stop asks for nothing while adehq goes on by itself at a known time.
+      (Boolean(task?.ended) &&
+        !(why?.goes_on && !why.try_failed && returnsAt)) ||
+      Boolean(task?.warning)
     );
   };
   const left = createMemo<ReturnType<typeof inSight>>((last) =>
