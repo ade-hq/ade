@@ -47,6 +47,13 @@
     align-self: stretch;
   }
 
+  /* End the columns level beside a short, folded limits preview. The last
+     card keeps its content height beside a taller preview or an open list. */
+  .ov-grid:has(> .ov-cell[data-block="limits"] > [data-short-preview])
+    > .ov-cell[data-fill-track] {
+    align-self: stretch;
+  }
+
   .ov-cell[data-block="limits"][data-tall] > .ov-limits {
     --ov-limit-row-spacing: 0.25rem;
     gap: 0.25rem;
