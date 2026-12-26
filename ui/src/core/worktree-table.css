@@ -67,8 +67,22 @@
   display: contents;
 }
 
-.wt-row-title {
+.wt-row-head {
+  display: flex;
   grid-area: title;
+  gap: 0 var(--space-2);
+}
+
+.wt-row-marks {
+  display: flex;
+  flex: none;
+  gap: var(--space-1);
+  align-items: center;
+  block-size: 1lh;
+}
+
+.wt-row-marks:empty {
+  display: none;
 }
 
 .wt-row-why {
@@ -95,7 +109,8 @@
 }
 
 /* A smaller font on the title's baseline would make its line taller. */
-.wt-row-title > :is(.task-id, .ov-tag, .badge) {
+.wt-row-title > :is(.task-id, .ov-tag),
+.wt-row-marks > .badge {
   line-height: 1;
 }
 
@@ -159,9 +174,19 @@
   gap: var(--space-3);
 }
 
-/* What is pressed keeps its height for a finger, and the text its step. */
+/* The text keeps its step, and what is pressed its height for a finger. */
 .wt-panel :is(.team-link, .wt-more, .wt-pin > label) {
-  margin-block: calc((1lh - var(--touch-target)) / 2);
+  position: relative;
+  min-block-size: 0;
+  padding-block: 0;
+}
+
+.wt-panel :is(.team-link, .wt-more, .wt-pin > label)::after {
+  position: absolute;
+  inset: 50% 0 auto;
+  block-size: max(100%, var(--touch-target));
+  content: "";
+  transform: translateY(-50%);
 }
 
 .wt-panel {
@@ -206,25 +231,44 @@
   }
 }
 
-/* A phone has the branch in the opened row. */
+/* A phone has the branch in the opened row, and in a closed one only the
+   changes that are there: the reason has the width. */
 @container (width < 28rem) {
   .wt-row {
     grid-template-areas:
-      "chevron title title"
+      "chevron title unsaved"
       "chevron who who"
-      "chevron why unsaved";
+      "chevron why why";
     line-height: 1.375rem;
   }
 
-  /* The main copy never says why it stays. */
-  .wt-row:not(:has(.wt-row-why)) {
-    grid-template-areas:
-      "chevron title title"
-      "chevron who unsaved";
+  .wt-row-head {
+    flex-wrap: wrap;
   }
 
-  .wt-row-branch {
+  .wt-row-branch,
+  .wt-row[aria-expanded="false"] > .wt-row-unsaved[data-clean] {
     display: none;
+  }
+
+  .wt-row[aria-expanded="false"] .wt-row-why {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    white-space: normal;
+  }
+
+  .wt-row[aria-expanded="true"] {
+    grid-template-areas:
+      "chevron title title"
+      "chevron who who"
+      "chevron why why"
+      "chevron unsaved unsaved";
+  }
+
+  .wt-row[aria-expanded="true"] > .wt-row-unsaved {
+    text-align: start;
   }
 }
 
@@ -287,7 +331,7 @@
     grid-area: task;
   }
 
-  .wt-row-title,
+  .wt-row-head,
   .wt-row-why {
     grid-area: auto;
   }

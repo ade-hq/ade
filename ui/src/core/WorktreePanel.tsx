@@ -53,6 +53,7 @@ import {
   type FolderPeople,
   type FolderTaskRead,
 } from "./WorktreePeople";
+import { firstLine } from "./worktree-cleanup";
 import {
   byMade,
   createUnsaved,
@@ -106,6 +107,8 @@ function ignoredFiles(error: unknown): IgnoredFiles | undefined {
 
 interface RemovalConfirmation {
   deleteBranch: boolean;
+  /** The person's own programs in the folder, when some are running there. */
+  programs?: readonly string[];
   ignored?: IgnoredFiles;
 }
 
@@ -212,7 +215,9 @@ function WorktreeRow(
     const row = kept();
     if (!row) return [];
     const lines = props.cleanup.why(row);
-    return lines.length > 0 ? lines : [text.cleanup.readyNote];
+    return lines.length > 0
+      ? lines
+      : [text.cleanup.readyNote(row.folder.task_ids.length)];
   };
   const unsaved = () => props.unsaved(props.worktree.id);
   const unsavedWords = () => {
@@ -222,25 +227,49 @@ function WorktreeRow(
       ? table.unknown
       : strings.overview.worktree.changes(count);
   };
+  // Such a removal can only be finished.
+  const cutOff = () => kept()?.folder.partly_removed === true;
   const removable = () =>
+    !cutOff() &&
     props.worktree.location !== "main" &&
     (props.worktree.state === "ready" || props.worktree.state === "failed");
 
-  // The terminals that a press on the removal named; each goes as it ends.
-  const [asked, setAsked] = createSignal<readonly string[]>([]);
+  // What a press on the removal found in its way: the terminals, each until it
+  // ends, or the core's reason, until the core gives another one.
+  const [inTheWay, setInTheWay] = createSignal<
+    { terminals: readonly string[] } | { reason: string } | null
+  >(null);
   const here = () => {
     const now = props.people.now(props.worktree.id);
     return [...(now?.terminals ?? []), ...(now?.elsewhere ?? [])];
   };
-  const first = () => here().filter(({ id }) => asked().includes(id));
+  const first = () => {
+    const found = inTheWay();
+    if (!found) return null;
+    if ("terminals" in found) {
+      const open = here().filter(({ id }) => found.terminals.includes(id));
+      return open.length > 0
+        ? text.first.terminals(open.map(terminalName))
+        : null;
+    }
+    const folder = kept()?.folder;
+    return folder?.reason === found.reason
+      ? firstLine(folder, props.cleanup.names)
+      : null;
+  };
 
   const review = async () => {
-    const open = here().map(({ id }) => id);
-    setAsked(open);
-    if (open.length > 0) return;
+    const terminals = here().map(({ id }) => id);
+    setInTheWay(terminals.length > 0 ? { terminals } : null);
+    if (terminals.length > 0) return;
     setChecking(true);
     await action.run(async () => {
       const { id, project_id } = props.worktree;
+      const folder = await props.cleanup.judge(id);
+      if (folder?.reason && firstLine(folder, props.cleanup.names)) {
+        setInTheWay({ reason: folder.reason });
+        return;
+      }
       const listed = await props.core.reconcileWorktrees(project_id);
       const current = listed.find((worktree) => worktree.id === id);
       if (current)
@@ -249,6 +278,10 @@ function WorktreeRow(
             !!current.branch &&
             !!current.head &&
             current.head === current.base_commit,
+          programs:
+            folder?.reason === "outside_program"
+              ? (folder.details.programs ?? [])
+              : undefined,
         });
     }, "shown");
     setChecking(false);
@@ -306,34 +339,38 @@ function WorktreeRow(
           <ChevronDown />
         </span>
         <span class="wt-row-task">
-          <span class="wt-row-title" title={title().words}>
-            <Show when={props.worktree.location === "main"}>
-              <span class="ov-tag">{table.main}</span>{" "}
-            </Show>
-            <Show when={title().key}>
-              {(key) => (
-                <>
-                  <span class="task-id" translate="no">
-                    {key()}
-                  </span>{" "}
-                </>
-              )}
-            </Show>
-            <span class="wt-row-words">{title().words}</span>
-            <Show when={title().more > 0}>
-              {" "}
-              <span class="muted">{table.more(title().more)}</span>
-            </Show>
-            <Show when={props.worktree.location === "external"}>
-              {" "}
-              <span class="badge">{strings.overview.worktreeTab.external}</span>
-            </Show>
-            <Show when={props.worktree.state !== "ready"}>
-              {" "}
-              <span class="badge" data-state={props.worktree.state}>
-                {states[props.worktree.state]}
-              </span>
-            </Show>
+          <span class="wt-row-head">
+            <span class="wt-row-title" title={title().words}>
+              <Show when={props.worktree.location === "main"}>
+                <span class="ov-tag">{table.main}</span>{" "}
+              </Show>
+              <Show when={title().key}>
+                {(key) => (
+                  <>
+                    <span class="task-id" translate="no">
+                      {key()}
+                    </span>{" "}
+                  </>
+                )}
+              </Show>
+              <span class="wt-row-words">{title().words}</span>
+              <Show when={title().more > 0}>
+                {" "}
+                <span class="muted">{table.more(title().more)}</span>
+              </Show>
+            </span>{" "}
+            <span class="wt-row-marks">
+              <Show when={props.worktree.location === "external"}>
+                <span class="badge">
+                  {strings.overview.worktreeTab.external}
+                </span>
+              </Show>
+              <Show when={props.worktree.state !== "ready"}>
+                <span class="badge" data-state={props.worktree.state}>
+                  {states[props.worktree.state]}
+                </span>
+              </Show>
+            </span>
           </span>
           {/* Its place is kept until the core has judged the folder. */}
           <Show when={cleans() && props.worktree.location !== "main"}>
@@ -357,7 +394,11 @@ function WorktreeRow(
           </Show>
         </span>
         <WhoCell worktree={props.worktree} people={props.people} />
-        <span class="wt-row-unsaved" data-unsaved={unsaved() ? "" : undefined}>
+        <span
+          class="wt-row-unsaved"
+          data-unsaved={unsaved() ? "" : undefined}
+          data-clean={unsaved() === 0 ? "" : undefined}
+        >
           {unsavedWords()}
         </span>
       </button>
@@ -384,12 +425,17 @@ function WorktreeRow(
             />
           )}
         </Show>
+        <Show when={kept()?.folder.reason === "changed_since_close"}>
+          <p>{text.checkChanges}</p>
+        </Show>
         <WorktreePeople
           worktree={props.worktree}
           people={props.people}
           links={props.links}
         />
-        <WorktreePin core={props.core} worktree={props.worktree} />
+        <Show when={!cutOff()}>
+          <WorktreePin core={props.core} worktree={props.worktree} />
+        </Show>
         <Show when={removable() && !confirmation()}>
           <button
             type="button"
@@ -404,9 +450,7 @@ function WorktreeRow(
             {text.remove}
           </button>
         </Show>
-        <Show when={first().length > 0}>
-          <p role="status">{text.finishFirst(first().map(terminalName))}</p>
-        </Show>
+        <Show when={first()}>{(line) => <p role="status">{line()}</p>}</Show>
         <Show when={confirmation()}>
           {(draft) => (
             <div class="core-confirm" role="group" aria-label={text.remove}>
@@ -415,7 +459,12 @@ function WorktreeRow(
                 aria-describedby={draft().ignored ? ignoredWarning : undefined}
                 ref={(prompt) => queueMicrotask(() => prompt.focus())}
               >
-                {text.confirm(props.worktree.path)}
+                <Show
+                  when={draft().programs}
+                  fallback={text.confirm(props.worktree.path)}
+                >
+                  {(names) => text.confirmPrograms(names())}
+                </Show>
               </p>
               <Show when={props.worktree.location === "external"}>
                 <p>{text.external}</p>
@@ -462,7 +511,7 @@ function WorktreeRow(
                 disabled={action.running() || !connected(props.core)}
                 onClick={() => void remove(draft())}
               >
-                {text.confirmRemove}
+                {draft().programs ? text.remove : text.confirmRemove}
               </button>
               <button
                 type="button"

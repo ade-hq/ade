@@ -731,9 +731,20 @@ export const ru: typeof en = {
       confirmRemove: "Да, удалить",
       cancel: "Отмена",
       removing: "Удаляем worktree",
-      /** ADE-935: «Удалить» у папки, где открыт терминал. */
-      finishFirst: (names: readonly string[]) =>
-        `Сначала завершите работу в ${names.length === 1 ? "терминале" : "терминалах"} ${quoted(names)}.`,
+      /** ADE-935: что сделать до удаления, после «Удалить» в строке папки. */
+      first: {
+        terminals: (names: readonly string[]) =>
+          names.length > 1
+            ? `Сначала завершите работу в терминалах ${quoted(names)}.`
+            : `Сначала завершите работу в терминале${names.length === 1 ? ` ${quoted(names)}` : ""}.`,
+        files: "Сначала сохраните файлы коммитом или удалите их.",
+      },
+      /** ADE-935: программы самого человека удалению не мешают. */
+      confirmPrograms: (names: readonly string[]) =>
+        names.length > 1
+          ? `В папке работают программы ${quoted(names)}, их несохранённая работа может пропасть. Всё равно удалить?`
+          : `В папке работает программа${names.length === 1 ? ` ${quoted(names)}` : ""}, её несохранённая работа может пропасть. Всё равно удалить?`,
+      checkChanges: "Проверьте, что изменилось, потом удалите папку.",
       /** ADE-685: the folder is gone, and the core kept its branch. */
       branchKept: {
         not_merged: (branch: string) =>
@@ -786,7 +797,7 @@ export const ru: typeof en = {
         offline: "неизвестно, нет связи",
         last: (title: string, at: string) => `последним был ${title}, ${at}`,
         more: (count: number) => `и ещё ${numbers.format(count)}`,
-        unknown: "неизвестно",
+        unknown: "изменения не прочитаны",
       },
       /** ADE-545: уборка папок завершённых задач (core-ipc.md 4.4.9). */
       cleanup: {
@@ -800,7 +811,8 @@ export const ru: typeof en = {
         checking: (done: number, total: number) =>
           `Проверяем папки: ${numbers.format(done)} из ${numbers.format(total)}`,
         ready: "Можно убрать",
-        readyNote: "Задачи закрыты, изменения уже в основной ветке.",
+        readyNote: (tasks: number) =>
+          `${tasks > 1 ? "Задачи закрыты" : "Задача закрыта"}, изменения уже в основной ветке.`,
         byHand: "Можно убрать вручную",
         stays: "Останутся",
         remove: (count: number) =>
@@ -811,7 +823,7 @@ export const ru: typeof en = {
         removed: (count: number, size: string | null) =>
           `Убрано: ${numbers.format(count)}.${size ? ` Освободилось ${size}.` : ""}`,
         kept: (count: number) =>
-          `Не убрано: ${numbers.format(count)}. Причина указана у каждой папки.`,
+          `Не убрано: ${numbers.format(count)}. ${count === 1 ? "Причина указана в её строке." : "Причина указана у каждой папки."}`,
         notRemoved: "Не удалось убрать.",
         finish: "Закончить удаление",
         off: "Уборка выключена в настройках",
@@ -837,6 +849,7 @@ export const ru: typeof en = {
         closed: (iso: string) => `Задача закрыта ${at(iso)}.`,
         cutOff:
           "Удаление прервалось на середине, часть файлов уже удалена. Ветка цела, удаление можно закончить.",
+        cutOffLine: "Удаление прервалось на середине:",
         cutOffNew: (count: number) =>
           `Удаление прервалось на середине, а в папке есть новые файлы: ${numbers.format(count)}. Перенесите их в другое место, потом закончите удаление.`,
         reasons: {
@@ -855,9 +868,9 @@ export const ru: typeof en = {
           may_be_in_use: () =>
             `Здесь могли остаться запущенные программы. После перезагрузки компьютера ${appName} проверит ещё раз.`,
           outside_program: (programs: readonly string[]) =>
-            programs.length === 1
-              ? `В папке работает программа: ${programs.join()}. Закройте её.`
-              : `В папке работают программы: ${programs.join(", ")}. Закройте их.`,
+            programs.length > 1
+              ? `Останется: в папке работают программы ${quoted(programs)}.`
+              : `Останется: в папке работает программа${programs.length === 1 ? ` ${quoted(programs)}` : ""}.`,
           will_resume: (name: string | undefined) =>
             `Агент ${name ? `${name} ` : ""}должен продолжить здесь работу. Дайте ему продолжить или остановите его.`,
           task_open: (keys: readonly string[]) =>
@@ -873,9 +886,9 @@ export const ru: typeof en = {
           submodules: () =>
             `В папке есть подмодули Git, такие папки ${appName} не удаляет. Удалите её в терминале.`,
           uncommitted: (count: number) =>
-            `Есть несохранённые в Git файлы: ${numbers.format(count)}. Сохраните их коммитом или удалите.`,
+            `Останется: есть файлы, не сохранённые в Git (${numbers.format(count)}).`,
           changed_since_close: () =>
-            "После закрытия задачи ветка или коммит в папке изменились. Проверьте, что добавилось.",
+            "Останется: папка изменилась после закрытия задачи.",
           not_in_main: (recorded: boolean) => notInMain(recorded),
           pushed_only: (recorded: boolean) => notInMain(recorded),
           ignored_files: (names: string) =>
