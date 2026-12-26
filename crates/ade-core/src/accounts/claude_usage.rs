@@ -1,7 +1,7 @@
 //! One question to Claude Code about the limits of an account, and what its answer tells.
 
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs::File,
     io::Read,
     path::{Path, PathBuf},
@@ -159,11 +159,15 @@ pub(super) fn managed(home: &Path, platform: &Platform, launch: Option<&Environm
 }
 
 /// Why Claude Code is never asked in this folder, whoever is signed in there.
-pub(crate) fn unaskable(row: &AccountRecord) -> Option<UsageNoneWhy> {
+pub(crate) fn unaskable(platform: &Platform, row: &AccountRecord) -> Option<UsageNoneWhy> {
     // Asking on Windows is still to be built and proven (ADE-473).
     if host_os() == HostOs::Windows {
         return Some(UsageNoneWhy::ClaudePlatformUnsupported);
     }
+    policy_unaskable(platform, row)
+}
+
+fn policy_unaskable(platform: &Platform, row: &AccountRecord) -> Option<UsageNoneWhy> {
     let home = row.canonical.as_path();
     if let Some((UsageNoneWhy::ClaudePlanUnsupported, _)) = row.limit_failure {
         return Some(UsageNoneWhy::ClaudePlanUnsupported);
@@ -171,14 +175,22 @@ pub(crate) fn unaskable(row: &AccountRecord) -> Option<UsageNoneWhy> {
     let askable = row.account.kind == AccountKind::Subscription
         && home_state(home) == HomeState::Ok
         // Safe mode and disableAllHooks can leave managed hooks active.
-        && !policy_seen(home, None, false);
+        && !probe_policy_seen(platform, home);
     (!askable).then_some(UsageNoneWhy::ProbeNotEligible)
+}
+
+fn probe_policy_seen(platform: &Platform, home: &Path) -> bool {
+    if host_os() != HostOs::Windows {
+        return policy_seen(home, None, false);
+    }
+    let base = platform.shells.base_environment(false).ok();
+    managed(home, platform, base.as_ref().map(|base| &base.env))
 }
 
 /// Whether Claude Code is not asked about the account, whatever its folder holds: on Windows, for a
 /// plan of an organisation, or with a version that is refused or blocked.
-pub(super) fn not_asked(row: &AccountRecord) -> bool {
-    unaskable(row).is_some()
+pub(super) fn not_asked(platform: &Platform, row: &AccountRecord) -> bool {
+    unaskable(platform, row).is_some()
         || row.limit_failure.is_some_and(|(why, _)| {
             matches!(
                 why,
@@ -197,8 +209,8 @@ pub(super) fn version_refused(row: &AccountRecord) -> bool {
 }
 
 /// Why the account gets no reading while no session runs on it.
-pub(super) fn unavailable(row: &AccountRecord) -> Option<UsageNoneWhy> {
-    unaskable(row).or_else(|| {
+pub(super) fn unavailable(platform: &Platform, row: &AccountRecord) -> Option<UsageNoneWhy> {
+    unaskable(platform, row).or_else(|| {
         let sign_in = &row.account.sign_in;
         (sign_in.state != SignInState::SignedIn || sign_in.method.as_deref() != Some("claude.ai"))
             .then_some(UsageNoneWhy::ProbeNotEligible)
@@ -215,6 +227,22 @@ pub(super) fn prepare(
     row: &AccountRecord,
     timeout: Duration,
 ) -> Result<Question, UsageNoneWhy> {
+    prepare_with_system_root(platform, row, timeout, || std::env::var_os("SystemRoot"))
+}
+
+fn prepare_with_system_root(
+    platform: &Platform,
+    row: &AccountRecord,
+    timeout: Duration,
+    system_root: impl FnOnce() -> Option<OsString>,
+) -> Result<Question, UsageNoneWhy> {
+    let mut env = Environment::new();
+    if host_os() == HostOs::Windows {
+        let root = system_root()
+            .filter(|root| !root.is_empty())
+            .ok_or(UsageNoneWhy::ClaudePlatformUnsupported)?;
+        env.set("SystemRoot", root);
+    }
     let unavailable = UsageNoneWhy::ClaudeProbeFailed;
     let base = platform
         .shells
@@ -227,7 +255,6 @@ pub(super) fn prepare(
         .paths
         .canonicalize(&program)
         .map_err(|_| unavailable)?;
-    let mut env = Environment::new();
     if let Some(path) = base.get(OsStr::new("PATH")) {
         env.set("PATH", path);
     }
@@ -939,3 +966,6 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod windows_tests;

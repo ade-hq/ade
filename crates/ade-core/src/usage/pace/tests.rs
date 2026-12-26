@@ -113,7 +113,8 @@ fn limits(fixture: &Fixture, policy: &ActivePolicy, room: Room) -> UsageLimitsRe
         at: AS_OF,
     };
     fixture.with(|store| {
-        let mut result = limits::compute(store, None, AS_OF, FRESH, None).unwrap();
+        let mut result =
+            limits::compute(&fixture.service.platform, store, None, AS_OF, FRESH, None).unwrap();
         add(store, &rules, &mut result).unwrap();
         result
     })

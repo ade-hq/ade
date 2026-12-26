@@ -940,7 +940,7 @@ impl Service {
         let before = read();
         let fresh = before.is_some_and(|at| now() - at < claude_list::FRESH_MS);
         if mode == ModelRefreshMode::IfStale && fresh
-            || claude_usage::unavailable(row).is_some()
+            || claude_usage::unavailable(&self.platform, row).is_some()
             || self.catalogue_access(row).is_err()
         {
             return self.read_model_catalog_passive(selection);
@@ -1021,7 +1021,7 @@ impl Service {
         let home = row.canonical.as_path();
         match claude_list::named(home, project, launch) {
             Named::Model(model) => Some(model),
-            Named::ListDefault if !claude_usage::not_asked(row) => {
+            Named::ListDefault if !claude_usage::not_asked(&self.platform, row) => {
                 let paths = self.platform.paths.as_ref();
                 let kept = self.accounts.model_catalogs.lists.kept(paths, row);
                 kept.and_then(|kept| kept.default)
@@ -1126,7 +1126,9 @@ impl Service {
 
     /// The models that Claude Code has listed for the account, with what each name stands for.
     pub(crate) fn claude_names(&self, row: &AccountRecord) -> Vec<AccountModelOption> {
-        if row.account.client != AccountClient::ClaudeCode || claude_usage::not_asked(row) {
+        if row.account.client != AccountClient::ClaudeCode
+            || claude_usage::not_asked(&self.platform, row)
+        {
             return Vec::new();
         }
         let paths = self.platform.paths.as_ref();
@@ -1335,7 +1337,7 @@ impl Service {
                 ..Catalogue::local(Err(Why::Unsupported), false)
             };
         }
-        let not_asked = claude_usage::not_asked(row);
+        let not_asked = claude_usage::not_asked(&self.platform, row);
         let paths = self.platform.paths.as_ref();
         let lists = &self.accounts.model_catalogs.lists;
         let kept = (!not_asked).then(|| lists.kept(paths, row)).flatten();
@@ -1358,7 +1360,7 @@ impl Service {
                 }
             }
         };
-        let askable = !not_asked && claude_usage::unavailable(row).is_none();
+        let askable = !not_asked && claude_usage::unavailable(&self.platform, row).is_none();
         Catalogue {
             fresh_ms: Some(claude_list::FRESH_MS),
             ..Catalogue::local(Ok(snapshot), askable)

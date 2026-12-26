@@ -3,6 +3,7 @@
 //! Gates are computed from the stored reading and the usage ledger whenever
 //! they are needed. Nothing here is stored.
 
+use ade_platform::Platform;
 use serde_json::{Number, json};
 
 pub(crate) mod managed;
@@ -616,6 +617,7 @@ pub(crate) fn is_waived(item: &AccountPlanGate) -> bool {
 /// as used up holds until its reset, and the record is judged as `judged` gives it. A share, a
 /// ceiling and a maximum hold as ever. Any other account is judged by `checks`.
 pub(crate) fn asked_checks(
+    platform: &Platform,
     limits: &super::limits::Policy,
     store: &Store,
     row: &AccountRecord,
@@ -623,7 +625,7 @@ pub(crate) fn asked_checks(
     at: i64,
     fresh_ms: i64,
 ) -> std::result::Result<Vec<Check>, StoreError> {
-    if !duty::cannot_be_asked(row) {
+    if !duty::cannot_be_asked(platform, row) {
         return checks(store, row, project, at, fresh_ms);
     }
     let judged = judged(limits, row, at);
@@ -677,6 +679,7 @@ pub(crate) fn used_up(row: &AccountRecord, at: i64) -> Option<AccountLimitGate> 
 
 /// `start_refusal` for a start that somebody asked for.
 pub(crate) fn asked_refusal(
+    platform: &Platform,
     limits: &super::limits::Policy,
     store: &Store,
     row: &AccountRecord,
@@ -684,17 +687,18 @@ pub(crate) fn asked_refusal(
     at: i64,
     fresh_ms: i64,
 ) -> std::result::Result<Option<Error<ErrorCode>>, StoreError> {
-    let refusal = asked_checks(limits, store, row, project, at, fresh_ms)?
+    let refusal = asked_checks(platform, limits, store, row, project, at, fresh_ms)?
         .into_iter()
         .find_map(|check| check.refusal_on(row))
-        .map(|refusal| says_unaskable(row, refusal));
+        .map(|refusal| says_unaskable(platform, row, refusal));
     refusal
-        .map(|refusal| says_others(limits, store, row, project, at, refusal))
+        .map(|refusal| says_others(platform, limits, store, row, project, at, refusal))
         .transpose()
 }
 
 /// A refusal by the window of one model says when the account's other models can start.
 fn says_others(
+    platform: &Platform,
     limits: &super::limits::Policy,
     store: &Store,
     row: &AccountRecord,
@@ -707,7 +711,7 @@ fn says_others(
         .get("model")
         .and_then(|model| model.as_str());
     if let Some(model) = model
-        && other_models(limits, store, row, model, project, at)?
+        && other_models(platform, limits, store, row, model, project, at)?
     {
         refusal.details.insert("other_models".into(), json!(true));
     }
@@ -718,6 +722,7 @@ fn says_others(
 /// and none is unknown. A window of another model that would hold counts against it. `row` is the
 /// record as the start sees it.
 pub(crate) fn other_models(
+    platform: &Platform,
     limits: &super::limits::Policy,
     store: &Store,
     row: &AccountRecord,
@@ -752,18 +757,32 @@ pub(crate) fn other_models(
         set_aside: Vec::new(),
         ..reading.clone()
     });
-    let checks = asked_checks(limits, store, &others, project, at, limits.fresh_ms)?;
+    let checks = asked_checks(
+        platform,
+        limits,
+        store,
+        &others,
+        project,
+        at,
+        limits.fresh_ms,
+    )?;
     Ok(checks.iter().all(|check| check.reason().is_none()))
 }
 
 /// A refusal for a share or a ceiling that cannot be checked says so where the account can never
 /// be asked: the window then says what the person can do (accounts.md 6.4).
-fn says_unaskable(row: &AccountRecord, mut refusal: Error<ErrorCode>) -> Error<ErrorCode> {
+fn says_unaskable(
+    platform: &Platform,
+    row: &AccountRecord,
+    mut refusal: Error<ErrorCode>,
+) -> Error<ErrorCode> {
     let reason = refusal
         .details
         .get("reason")
         .and_then(|reason| reason.as_str());
-    if matches!(reason, Some("share_unknown" | "ceiling_unknown")) && duty::cannot_be_asked(row) {
+    if matches!(reason, Some("share_unknown" | "ceiling_unknown"))
+        && duty::cannot_be_asked(platform, row)
+    {
         refusal.details.insert("unaskable".into(), json!(true));
     }
     refusal
@@ -877,7 +896,15 @@ impl Service {
                 let row = self.as_start_sees(&store, &get(&store, id)?, start.as_ref());
                 let (limits, at) = (&self.accounts.limits, now());
                 let checks = if gates == Gates::Asked {
-                    asked_checks(limits, &store, &row, project, at, limits.fresh_ms)
+                    asked_checks(
+                        &self.platform,
+                        limits,
+                        &store,
+                        &row,
+                        project,
+                        at,
+                        limits.fresh_ms,
+                    )
                 } else {
                     checks(&store, &row, project, at, limits.fresh_ms)
                 }
@@ -891,11 +918,13 @@ impl Service {
                     None
                 } else {
                     let refusal = check.refusal_on(&row).map(|refusal| match gates {
-                        Gates::Asked => says_unaskable(&row, refusal),
+                        Gates::Asked => says_unaskable(&self.platform, &row, refusal),
                         _ => refusal,
                     });
                     refusal
-                        .map(|refusal| says_others(limits, &store, &row, project, at, refusal))
+                        .map(|refusal| {
+                            says_others(&self.platform, limits, &store, &row, project, at, refusal)
+                        })
                         .transpose()
                         .map_err(store_error)?
                 }
@@ -931,7 +960,10 @@ impl Service {
         let Some(refusal) = refusal else {
             return Ok(());
         };
-        Err(says_others(limits, &store, &row, project, at, refusal).map_err(store_error)?)
+        Err(
+            says_others(&self.platform, limits, &store, &row, project, at, refusal)
+                .map_err(store_error)?,
+        )
     }
 
     /// The project's current share of every live subscription (accounts.md 4.4).

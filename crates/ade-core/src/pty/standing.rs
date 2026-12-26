@@ -958,7 +958,15 @@ impl Manager {
             let refused = if core {
                 gate::start_refusal(store, &record, project, now(), fresh_ms)
             } else {
-                gate::asked_refusal(limits, store, &record, project, now(), fresh_ms)
+                gate::asked_refusal(
+                    &service.platform,
+                    limits,
+                    store,
+                    &record,
+                    project,
+                    now(),
+                    fresh_ms,
+                )
             };
             if let Some(refusal) = refused.map_err(store_failure)? {
                 return Err(refusal);

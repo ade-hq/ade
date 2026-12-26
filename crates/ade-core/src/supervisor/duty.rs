@@ -12,7 +12,7 @@ use std::{
     },
 };
 
-use ade_platform::ExitStatus;
+use ade_platform::{ExitStatus, Platform};
 use uuid::Uuid;
 
 use super::{
@@ -1486,7 +1486,7 @@ pub(crate) fn reset_proof(
         || read_after
         || row.account.client != AccountClient::ClaudeCode
         || row.account.sign_in.state != SignInState::SignedIn
-        || !cannot_be_asked(&row)
+        || !cannot_be_asked(&service.platform, &row)
     {
         return Ok(ResetProof::Not);
     }
@@ -1509,7 +1509,7 @@ pub(crate) fn reset_proof(
 #[cfg(test)]
 pub(crate) static ASKABLE: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-pub(crate) fn cannot_be_asked(row: &AccountRecord) -> bool {
+pub(crate) fn cannot_be_asked(platform: &Platform, row: &AccountRecord) -> bool {
     #[cfg(test)]
     if ASKABLE
         .lock()
@@ -1518,7 +1518,7 @@ pub(crate) fn cannot_be_asked(row: &AccountRecord) -> bool {
     {
         return false;
     }
-    claude_usage::unaskable(row).is_some()
+    claude_usage::unaskable(platform, row).is_some()
 }
 
 /// Whether a start of this agent on the account has begun since `since`.

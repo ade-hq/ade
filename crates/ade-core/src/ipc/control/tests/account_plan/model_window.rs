@@ -474,7 +474,16 @@ async fn a_used_up_window_of_all_models_holds_the_others_without_a_plan() {
         let store = handle.lock().unwrap();
         let row = store.account(&pair.first.id).unwrap().unwrap();
         let limits = &service.accounts.limits;
-        crate::accounts::gate::other_models(limits, &store, &row, "Fable", None, now()).unwrap()
+        crate::accounts::gate::other_models(
+            &service.platform,
+            limits,
+            &store,
+            &row,
+            "Fable",
+            None,
+            now(),
+        )
+        .unwrap()
     };
     fable_week(&core, &pair.first, (100, now() + 48 * HOUR), None);
     assert!(others());

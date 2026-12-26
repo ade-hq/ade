@@ -315,7 +315,7 @@ impl Service {
             {
                 return Ok((self.limit_result(id, row.account.limits, at), false));
             }
-            let unavailable = claude_usage::unavailable(&row);
+            let unavailable = claude_usage::unavailable(&self.platform, &row);
             // From our own question on, since the numbers can be older than it.
             let asked = match (&row.limit_failure, &row.account.limits) {
                 (Some((_, asked)), _) => Some(*asked),
@@ -396,7 +396,7 @@ impl Service {
     ) -> Result<Asked> {
         let timeout = self.accounts.vendor_timeout;
         let until = Instant::now() + timeout;
-        if let Some(why) = claude_usage::unaskable(row) {
+        if let Some(why) = claude_usage::unaskable(&self.platform, row) {
             return Ok(Asked::Unable(why, turn));
         }
         let question = match claude_usage::prepare(&self.platform, row, timeout) {
@@ -683,7 +683,7 @@ impl Service {
     ) -> Result<Live> {
         let stored = || Live::SignIn(row.account.sign_in.clone());
         // Nobody waits here for a folder that is never asked and whose stored state counts.
-        if start != Start::ByHand && claude_usage::unaskable(row).is_some() {
+        if start != Start::ByHand && claude_usage::unaskable(&self.platform, row).is_some() {
             return Ok(stored());
         }
         // One answer serves every role that goes on: its client can still be held in the folder, and

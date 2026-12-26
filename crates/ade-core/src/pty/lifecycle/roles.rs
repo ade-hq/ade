@@ -2754,7 +2754,15 @@ impl Manager {
                             };
                             let record = service.for_start(&store, &record, &start);
                             if asked {
-                                gate::asked_refusal(limits, &store, &record, project, at, fresh_ms)
+                                gate::asked_refusal(
+                                    &service.platform,
+                                    limits,
+                                    &store,
+                                    &record,
+                                    project,
+                                    at,
+                                    fresh_ms,
+                                )
                             } else {
                                 gate::start_refusal(&store, &record, project, at, fresh_ms)
                             }

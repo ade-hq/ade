@@ -225,7 +225,7 @@ fn startable(
         let store = db.lock().expect("store poisoned");
         gate::refuse_held(&store, account)?;
         let row = store.account(account).map_err(store_failure)?;
-        row.is_some_and(|row| duty::cannot_be_asked(&row))
+        row.is_some_and(|row| duty::cannot_be_asked(&service.platform, &row))
     };
     // A preview drops what is unknown, which a press may learn by asking. Of an account that
     // nobody can ask there is nothing to learn: the form shows what the press will judge.
@@ -591,8 +591,16 @@ impl Press {
             refusal.details.insert("model".into(), json!(model));
             let (limits, project) = (&service.accounts.limits, self.role.project_id.as_str());
             let store = db.lock().expect("store poisoned");
-            if gate::other_models(limits, &store, &row, model, Some(project), now())
-                .map_err(store_failure)?
+            if gate::other_models(
+                &service.platform,
+                limits,
+                &store,
+                &row,
+                model,
+                Some(project),
+                now(),
+            )
+            .map_err(store_failure)?
             {
                 refusal.details.insert("other_models".into(), json!(true));
             }

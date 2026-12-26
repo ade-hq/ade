@@ -5,6 +5,7 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
+use ade_platform::Platform;
 use chrono::DateTime;
 use serde_json::{Number, Value};
 
@@ -35,8 +36,11 @@ pub(crate) const CLAUDE_USAGE_VERSION: &str = "2.1.341";
 
 /// What the probe tests before it runs anything: the platform, the sign-in method, the home
 /// and the managed settings files (usage.md 2.2).
-pub(crate) fn claude_probe_unavailable(row: &AccountRecord) -> Option<UsageNoneWhy> {
-    claude_usage::unavailable(row)
+pub(crate) fn claude_probe_unavailable(
+    platform: &Platform,
+    row: &AccountRecord,
+) -> Option<UsageNoneWhy> {
+    claude_usage::unavailable(platform, row)
 }
 
 pub(crate) struct Policy {
@@ -487,7 +491,8 @@ impl Service {
             return Ok(None);
         };
         let unaskable = |row: &AccountRecord| {
-            row.account.client == AccountClient::ClaudeCode && duty::cannot_be_asked(row)
+            row.account.client == AccountClient::ClaudeCode
+                && duty::cannot_be_asked(&self.platform, row)
         };
         let Some(mut row) = store.account(&binding.account_id)?.filter(unaskable) else {
             return Ok(None);
