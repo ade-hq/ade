@@ -1,0 +1,59 @@
+name: ADE-932 review red assertions
+
+on:
+  push:
+    branches: ["DXVSI/probe-ade-932-review-red"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  selected:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public content
+        run: node scripts/check-public.mjs
+      - name: Set up the runner
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Build the web assets embedded in the core
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Keep Rust test files in memory
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Check named red assertions and the old reader
+        run: |
+          path=ipc::control::tests::account_plan::dispatch_wake
+          failed=0
+          red() {
+            local case="$1" message="$2"
+            echo "::group::$case"
+            if cargo test --locked -p ade-core --features test-loopback --lib "$case" -- --exact --nocapture > case.log 2>&1; then
+              failed=1
+            elif ! grep -F "$message" case.log || ! grep -F "test $case ... FAILED" case.log; then
+              failed=1
+            fi
+            cat case.log
+            echo "::endgroup::"
+          }
+          red "$path::the_unread_dispatch_resume_uses_the_same_codex_account_in_a_planned_project" "the resume offered for the unread dispatch must succeed with an account plan"
+          red "$path::a_question_on_a_closed_task_does_not_block_the_next_dispatch" "the closed task's unanswered question must not block dispatch"
+          red "$path::dispatch_for_lead_starts_an_idle_lead_with_the_task" "a task for an idle lead must use the dispatch queue"
+          red "$path::dispatch_starts_verified_claude_that_has_never_had_a_turn" "dispatch did not accept the verified Claude startup"
+          red "$path::dispatch_checks_the_verified_claude_transcript_before_the_usage_pass" "the verified idle session's transcript must be enough to plan the dispatch"
+          red store::database::tests::a_v38_dispatch_queue_keeps_all_rows_and_can_hold_an_idle_lead "the existing v38 dispatch queue must migrate in a single step"
+          cargo test --locked -p ade-core --features test-loopback --lib store::database::tests::the_v38_core_rejects_a_populated_v39_store_before_writing -- --exact --nocapture || failed=1
+          exit "$failed"

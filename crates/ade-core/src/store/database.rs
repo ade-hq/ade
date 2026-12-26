@@ -1453,6 +1453,7 @@ mod tests {
             install_v35,
             install_v36,
             install_v37,
+            install_v38,
         ];
         let transaction = connection.unchecked_transaction().unwrap();
         for install in &later[..usize::try_from(version - 16).unwrap()] {
@@ -2072,6 +2073,106 @@ mod tests {
         );
         let backups = assert_migration_backups(&store, &[(37, 38)]);
         assert_stored_rows(&backups[0], 37, &old);
+    }
+
+    #[test]
+    fn a_v38_dispatch_queue_keeps_all_rows_and_can_hold_an_idle_lead() {
+        use rusqlite::types::Value;
+
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let paths = platform.paths.as_ref();
+        let before = populated_profile_store(paths, 38);
+        before.execute_batch(
+            "INSERT INTO tasks (id,project_id,key,title,kind,state,last_step,created_by,
+                                created_at,opened_at,updated_at)
+             VALUES ('task','p','P-1','Retain the task','routine','open','created','{\"kind\":\"owner\"}',1,1,1);
+             INSERT INTO task_assignments (id,task_id,role_id,purpose,attempt,by_actor,started_at)
+             VALUES ('assigned','task','r','work',1,'{\"kind\":\"owner\"}',1);",
+        ).unwrap();
+        for state in ["queued", "admitted", "refused", "withdrawn", "superseded"] {
+            before.execute(
+                "INSERT INTO task_dispatch_queue (op_id,task_id,dispatcher,principal,target_role_id,
+                         target_generation,purpose,attempt,args,created_at,superseded_at,state,
+                         reason,assignment_id,approval_revision,launch_op_id,error)
+                 VALUES (?1,'task','{\"kind\":\"owner\"}','{\"kind\":\"owner\"}','r',
+                         1,'work',2,'{\"task_id\":\"task\",\"to\":{\"kind\":\"role\",\"role_id\":\"r\"},\"purpose\":\"work\"}',3,?2,?1,
+                         ?3,?4,'revision',?5,?6)",
+                params![
+                    state,
+                    (state == "superseded").then_some(4),
+                    (state == "queued").then_some("approval_pending"),
+                    (state == "admitted").then_some("assigned"),
+                    (state == "admitted").then_some("launch"),
+                    (state == "refused").then_some(r#"{"code":"not_idle","message":"The agent is busy","retryable":true}"#)
+                ],
+            ).unwrap();
+        }
+        let saved = table_rows(&before);
+        drop(before);
+
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let store = Store::open(paths, &guard).unwrap();
+        assert_eq!(
+            store.status().unwrap().schema_version,
+            Some(39),
+            "the existing v38 dispatch queue must migrate in a single step"
+        );
+        assert_table_rows(&store.connection, 39, &saved);
+        assert_eq!(
+            profile_rows(
+                &store.connection,
+                "SELECT idle_input FROM task_dispatch_queue"
+            ),
+            vec![vec![Value::Null]; 5]
+        );
+        let backups = assert_migration_backups(&store, &[(38, 39)]);
+        assert_stored_rows(&backups[0], 38, &saved);
+        let lead = "INSERT INTO task_dispatch_queue
+            (op_id, task_id, dispatcher, principal, target_role_id, target_generation,
+             purpose, attempt, args, created_at, state, approval_revision, idle_input)
+            VALUES ('lead-dispatch','task','{\"kind\":\"owner\"}','{\"kind\":\"owner\"}','r',2,
+                     'lead',1,'{}',5,'queued','lead-revision',42)";
+        let error = store.connection.execute(lead, []).unwrap_err();
+        assert_eq!(
+            error.sqlite_error().unwrap().extended_code,
+            rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE,
+            "v39 must keep the unique active dispatch index"
+        );
+        store
+            .connection
+            .execute(
+                "UPDATE task_dispatch_queue SET state = 'superseded' WHERE state = 'queued'",
+                [],
+            )
+            .unwrap();
+        store.connection.execute(lead, []).unwrap();
+        assert_eq!(
+            profile_rows(
+                &store.connection,
+                "SELECT idle_input FROM task_dispatch_queue WHERE purpose = 'lead'"
+            ),
+            vec![vec![Value::Integer(42)]]
+        );
+    }
+
+    #[test]
+    fn the_v38_core_rejects_a_populated_v39_store_before_writing() {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let paths = platform.paths.as_ref();
+        let connection = populated_profile_store(paths, 38);
+        connection
+            .execute_batch(include_str!("schema-v39.sql"))
+            .unwrap();
+        connection.pragma_update(None, "user_version", 39).unwrap();
+        let snapshot = table_rows(&connection);
+        drop(connection);
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let status = refused_open(paths, &guard);
+        assert_eq!(status.state, StoreState::StoreTooNew);
+        assert_eq!(status.schema_version, Some(39));
+        assert_stored_rows(&paths.dirs().state.join(DATABASE), 39, &snapshot);
     }
 
     #[test]
