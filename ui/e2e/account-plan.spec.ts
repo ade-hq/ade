@@ -451,6 +451,22 @@ async function open(
 }
 
 const projectSettings = `/?project=${teamProject.id}&tab=settings`;
+
+test("@webkit the account plan names the program that can resume the session", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await open(page, "en", projectSettings);
+  const preview = page.locator(".account-plan-preview");
+  await expect(preview.locator(".account-plan-status")).toContainText(
+    "The session continues if Codex verifies the move",
+  );
+  await preview.locator("summary").click();
+  await expect(
+    preview.getByText(/The session continues if Codex verifies the move/),
+  ).toBeVisible();
+});
+
 for (const language of ["ru", "en"] as const) {
   const text = catalogs[language].accounts.plan;
   for (const width of [390, 1024, 1200, 1440]) {

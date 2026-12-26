@@ -204,6 +204,36 @@ test("@webkit role menu has its full width away from a limit", async ({
   expect(width).toBeCloseTo(23);
 });
 
+test("@webkit closing permissions keeps the height of the scrolled role menu", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 600 });
+  const { menu } = await openRoleMenu(page, "working");
+  const permissions = menu.getByRole("button", {
+    name: "Права в adehq",
+    exact: true,
+  });
+  const form = menu.getByRole("form", { name: "Права в adehq" });
+  const height = () => menu.evaluate((panel) => panel.clientHeight);
+  const scrollToBottom = () =>
+    menu.evaluate((panel) => {
+      panel.scrollTop = panel.scrollHeight;
+      return panel.scrollTop;
+    });
+
+  await expect(permissions).toBeVisible();
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  const before = await height();
+  expect(await scrollToBottom()).toBeGreaterThan(0);
+  await permissions.click();
+  await expect(form.getByRole("radio", { checked: true })).toBeFocused();
+  expect(await scrollToBottom()).toBeGreaterThan(0);
+  await page.keyboard.press("Escape");
+  await expect(form).toHaveCount(0);
+  await expect(permissions).toBeFocused();
+  await expect.poll(height).toBe(before);
+});
+
 for (const state of ["working", "file-unavailable"] as const) {
   test(`@webkit short role menu clips an action on each opening (${state})`, async ({
     page,

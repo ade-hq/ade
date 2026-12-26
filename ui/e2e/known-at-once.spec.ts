@@ -1307,9 +1307,15 @@ for (const [width, height] of [
             for (const [name, hint] of scenario.hints) {
               await palette.getByRole("combobox").fill(name);
               const option = palette.getByRole("option", { name, exact: true });
-              await expect(
-                option.locator(".palette-detail, .palette-reason"),
-              ).toHaveText(hint);
+              if (hint === "Программа не установлена.") {
+                await expect(option.locator(".palette-reason")).toHaveText(
+                  hint,
+                );
+              } else {
+                await expect(option.locator(".palette-detail")).toHaveText(
+                  `${hint} · на компьютере`,
+                );
+              }
             }
           } finally {
             await page.close();
