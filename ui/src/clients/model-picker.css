@@ -70,9 +70,16 @@
     position: relative;
     z-index: 40;
     inset: auto;
+    /* As wide as the list and no lower than its own lines. */
+    padding-inline: var(--space-2);
     border-radius: var(--radius);
     background: var(--surface-raised);
-    box-shadow: 0 var(--space-2) 0 var(--space-2) var(--surface-raised);
+  }
+
+  /* As under the closed field, so that opening moves nothing on the page: one
+     line until there is a sentence to say. */
+  .dropdown[data-has-footer][data-up] .model-catalog-status > :first-child {
+    flex-basis: auto;
   }
 }
 
