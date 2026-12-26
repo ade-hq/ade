@@ -275,7 +275,7 @@ async fn a_silent_server_of_a_stopped_agent_holds_nobody_else_up() {
 }
 
 /// Event: the agent's last answer is on its server when the person stops it, and the server is slow
-/// to tell.
+/// to tell. The control of the other two: the core waits for that answer as before.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_last_answer_of_a_stopped_agent_is_still_counted() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
@@ -291,8 +291,14 @@ async fn the_last_answer_of_a_stopped_agent_is_still_counted() {
         "model": {"providerID": "standin", "id": "one"},
         "tokens": {"input": 100, "output": 20, "reasoning": 3, "cache": {"read": 0, "write": 0}},
     }));
-    // The end is not written before that answer is.
-    assert_eq!(worker.state(&mut owner).await, "running");
+    // The end is not written before that answer is. The file is read, since the list of tabs asks
+    // the monitor.
+    let ended = "SELECT ended_at IS NOT NULL FROM generations WHERE terminal_id = ?1";
+    let ended: bool = core
+        .db()
+        .query_row(ended, [&worker.terminal], |row| row.get(0))
+        .unwrap();
+    assert!(!ended);
     worker.server.speaks_again();
     ok(&stopping.await.unwrap());
 
