@@ -1,0 +1,49 @@
+name: ADE-933 giver gone probe
+on:
+  push:
+    branches: ["DXVSI/probe-ade-933-giver-gone"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  probe:
+    name: ADE-933 giver gone
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: bash scripts/ci/tests-in-memory.sh
+      - name: The unread cases on the product as it is
+        run: |
+          set -o pipefail; mkdir -p artifacts
+          cargo test --locked -p ade-core --lib stop_reasons::unread 2>&1 | tee artifacts/green.log
+          [ "$(grep -cE '^test .*_role_to_the_person_without_a_pm \.\.\. ok$' artifacts/green.log)" = 2 ]
+      - name: Each case without the step it holds
+        run: python3 -I reds.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: frames
+          path: artifacts/
