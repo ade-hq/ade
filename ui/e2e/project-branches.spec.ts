@@ -248,7 +248,13 @@ for (const [width, height] of reviewSizes) {
       await frame(`branches-open-${String(width)}x${String(height)}`);
 
       await list.hover();
+      const scrollBeforeWheel = await list.evaluate(
+        (element) => element.scrollTop,
+      );
       await page.mouse.wheel(0, 2_000);
+      await expect
+        .poll(() => list.evaluate((element) => element.scrollTop))
+        .toBeGreaterThan(scrollBeforeWheel);
       await expect(offline).toBeInViewport();
       await expect(search).toBeInViewport();
       await expect(offline).toHaveText(
@@ -322,6 +328,10 @@ test(
       ),
     ).toHaveLength(0);
     await stateFrames(failure, "fetch-refused");
+    await expect(working, "refusal clears fetch progress").toHaveCount(0);
+    await expect(picker).not.toHaveAttribute("aria-disabled", "true");
+    await page.setViewportSize({ width: 800, height: 600 });
+    await openSettingsCatalogue(picker, search);
   },
 );
 
@@ -540,7 +550,9 @@ test(
         const popupRight = await list.evaluate(
           (element) => element.parentElement?.getBoundingClientRect().right,
         );
-        return (popupRight ?? 0) - ((field?.x ?? 0) + (field?.width ?? 0));
+        return popupRight !== undefined && field
+          ? popupRight - (field.x + field.width)
+          : Number.NaN;
       })
       .toBeCloseTo(0, 0);
     expect(await scrollTop()).toBe(before);
@@ -667,21 +679,35 @@ test(
       branches: [
         branch("main", "origin"),
         branch("release", null),
+        ...Array.from({ length: 200 }, (_, index) =>
+          branch(`topic-${String(index)}`, null),
+        ),
         branch("stable", null),
       ],
     });
     const list = targetList(page);
     const search = branchSearch(page);
-    await expect(list.getByRole("option", { name: "stable" })).toBeVisible();
+    const stable = list.getByRole("option", { name: "stable", exact: true });
+    await expect(
+      list.getByRole("option", { name: /main.*origin/ }),
+    ).toBeVisible();
+    await expect(stable).toHaveCount(0);
     await holdBranchRead(page, "release");
     await holdBranchRead(page, "stable");
     await search.fill("release");
     await waitForBranchRead(page, "release");
     await search.fill("stable");
-    await answerBranchRead(page, "release");
-    await expect(list.getByRole("option", { name: "stable" })).toBeVisible();
     await waitForBranchRead(page, "stable");
     await answerBranchRead(page, "stable");
+    await expect(stable).toBeVisible();
+    await answerBranchRead(page, "release");
+    await expect(
+      stable,
+      "late reply leaves the current result visible",
+    ).toBeVisible();
+    await expect(
+      list.getByRole("option", { name: "release", exact: true }),
+    ).toHaveCount(0);
   },
 );
 
@@ -884,9 +910,15 @@ test(
       { exact: true },
     );
     await expect(overflow).toBeVisible();
+    await list.evaluate((element) => {
+      element.scrollTop = 0;
+    });
+    await expect(overflow).toBeInViewport();
     expect((await overflow.boundingBox())!.y).toBeLessThan(
       (await list.getByRole("option").first().boundingBox())!.y,
     );
+    await expect(silent).toBeInViewport();
+    await expect(partial).toBeInViewport();
     await search.focus();
     await page.getByRole("button", { name: "Обновить", exact: true }).click();
     await expect(picker).toHaveAttribute("aria-expanded", "true");
@@ -901,8 +933,16 @@ test(
       )
       .toBe(1);
     await list.hover();
+    await expect(overflow).toBeInViewport();
     await page.mouse.wheel(0, 1_000);
-    await expect(silent).toBeInViewport();
+    await expect
+      .poll(() => list.evaluate((element) => element.scrollTop))
+      .toBeGreaterThan(0);
+    await expect(overflow).not.toBeInViewport();
+    await expect(
+      silent,
+      "silent warning remains pinned after scrolling",
+    ).toBeInViewport();
     await expect(partial).toBeInViewport();
     await search.fill("branch-that-does-not-exist");
     await search.press("Enter");
@@ -1062,12 +1102,11 @@ async function expectPopupInside(
         width === 390
           ? null
           : await page.locator(headingSelector).boundingBox();
-      geometry = { width, box, heading };
-      const left = width === 390 ? 0 : Math.max(0, row?.left ?? 0);
-      const right =
-        width === 390 ? width : Math.min(width, row?.right ?? width);
+      geometry = { width, box, heading, row };
+      if (!box || (width !== 390 && !row)) return false;
+      const left = width !== 390 && row ? Math.max(0, row.left) : 0;
+      const right = width !== 390 && row ? Math.min(width, row.right) : width;
       return (
-        !!box &&
         box.x >= left - 1 &&
         box.y >= 0 &&
         (width === 390 ||

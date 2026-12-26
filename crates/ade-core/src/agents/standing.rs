@@ -34,7 +34,6 @@ pub(crate) struct Standings {
     pub lines: Mutex<Vec<Line>>,
     /// The terminals whose one try by time is on its way, with the generation that carries it.
     pub trying: Mutex<HashMap<String, u64>>,
-    pub looking: Mutex<()>,
     /// By task whose recovery gave up: whether a limit refused a start when it was last judged.
     pub bounds: Mutex<HashMap<String, bool>>,
     /// No ended agent waits for the reset of its limit. Unknown at the start and after each end.

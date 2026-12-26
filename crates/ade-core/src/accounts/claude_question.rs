@@ -76,6 +76,10 @@ pub(super) enum Start {
     Automatic,
     /// A role goes on under the account it had.
     Again,
+    /// A start that rests on an announced time alone, with no reading that proves it (ADE-835).
+    /// Only what the client says now counts: not the stored sign-in, and not an answer that it gave
+    /// earlier, since a key can have been signed in since.
+    ByTime,
 }
 
 pub(super) enum Live {
@@ -670,6 +674,16 @@ impl Service {
         start: Start,
     ) -> Result<Live> {
         let stored = || Live::SignIn(row.account.sign_in.clone());
+        if start == Start::ByTime {
+            let turn = self.claude_turn(row).or_else(|| {
+                let gone = !self.holds_claude(row, HELD);
+                gone.then(|| self.claude_turn(row))?
+            });
+            return Ok(turn
+                .and_then(|turn| self.claude_status(row, false, Some(cwd), turn))
+                .filter(|answer| answer.state != SignInState::Unknown)
+                .map_or(Live::NoAnswer, Live::SignIn));
+        }
         // Nobody waits here for a folder that is never asked and whose stored state counts.
         if start != Start::ByHand && claude_usage::unaskable(row).is_some() {
             return Ok(stored());
