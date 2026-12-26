@@ -7239,6 +7239,14 @@ export const en = {
         `${client} is not installed. “${button}” cannot start it.`,
       unusable: (client: string, label: string, reason: string) =>
         `The tab will open without the “${label}” account for ${client}. Reason: ${reason}. The program will use the folder from your environment.`,
+      hint: {
+        account: (label: string, by: string) => `“${label}”, ${by}`,
+        none: "No account. The program will use the folder from your environment.",
+        notInstalled: "Not installed.",
+        unusable: (label: string, reason: string) =>
+          `The tab will open without the “${label}” account. Reason: ${reason}. The program will use the folder from your environment.`,
+        failed: "Could not find out the account.",
+      },
       resolvedBy: {
         explicit: "chosen for this start",
         role: "the role's account",
