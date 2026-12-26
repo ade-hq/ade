@@ -5,7 +5,7 @@ parts = [
     ('the badge crushes the name', 'whoever needs the person', "chromium", 'ui/src/team/team.css', '    .agent-row-line:has(.roster-launch)\n    .role-control,\n', '    .agent-row-line:has(.none)\n    .role-control,\n'),
     ('the badge stays beside the hooks', 'whoever needs the person', "chromium", 'ui/src/team/team.css', '.agent-row-line:has(:is(.unread-mail-mark, .hook-status-chip))', '.agent-row-line:has(.unread-mail-mark)'),
     ('the hooks have no room of their own', 'whoever needs the person', "chromium", 'ui/src/team/team.css', ':is(.unread-mail-mark, .deaf-mark, .hook-status-chip)\n    ) {', ':is(.unread-mail-mark, .deaf-mark)\n    ) {'),
-    ('the notice is as large as a line', 'whoever needs the person', "chromium", 'ui/src/team/team.css', '  .roster-table[data-live] .roster-branch .agent-row-note .roster-launch {\n    font-size: var(--text-xs);', '  .roster-table[data-live] .roster-branch .agent-row-note .roster-launch {\n    font-size: var(--text-md);'),
+    ('the notice is as large as a line', 'whoever needs the person', "chromium", 'ui/src/team/team.css', '  .roster-table[data-live] .roster-branch .agent-row-note .roster-launch {\n    font-size: var(--text-xs);', '  .roster-table[data-live] .roster-branch .agent-row-note .roster-launch {\n    font-size: var(--text-sm);'),
 ]
 parts = [part for part in parts if part[1] in (sys.argv[1:] or [part[1]])]
 assert parts
