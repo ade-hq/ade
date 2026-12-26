@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15, windows-2025]
+        runner: [windows-2025]
     runs-on: ${{ matrix.runner }}
     # The four parts may take 140; the rest is for the setup and the comparison.
     timeout-minutes: 65

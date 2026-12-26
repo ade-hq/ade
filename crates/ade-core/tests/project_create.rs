@@ -565,8 +565,13 @@ fn https_git() -> (TempDir, HttpsGit, String) {
 
 fn clone_setup(server: &HttpsGit, askpass: Option<&Path>) -> Setup {
     let mut gitconfig = format!(
-        "[http]\n\tsslCAInfo = {}\n\tproxy =\n[credential]\n\tuseHttpPath = true\n",
-        server.cert.display(),
+        "[http]\n{}\tsslCAInfo = {}\n\tproxy =\n[credential]\n\tuseHttpPath = true\n",
+        if ade_platform::host_os() == ade_platform::HostOs::Windows {
+            "\tschannelUseSSLCAInfo = true\n"
+        } else {
+            ""
+        },
+        json!(server.cert),
     );
     if let Some(askpass) = askpass {
         gitconfig.push_str(&format!("[core]\n\taskPass = {}\n", askpass.display()));
