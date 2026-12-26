@@ -181,6 +181,7 @@ struct Running {
     returns: Mutex<lifecycle::Returns>,
     /// The end that the store has not taken yet.
     ending: Mutex<Option<lifecycle::Ending>>,
+    told: Mutex<lifecycle::Told>,
 }
 
 struct CodexTurn {

@@ -1113,6 +1113,7 @@ impl Manager {
             gate_pending: false.into(),
             returns: Mutex::default(),
             ending: Mutex::default(),
+            told: Mutex::default(),
             sign_in_account,
         });
         row.state = State::Running;
@@ -1713,6 +1714,11 @@ impl Manager {
             if ending.captured.is_none() {
                 ending.captured = Some(handovers::capture(service, &store, &row, &adapter)?);
             }
+            process
+                .told
+                .lock()
+                .expect("PTY signals poisoned")
+                .tell(&mut adapter);
             if adapter.profile.current() {
                 // recovery.md: the generation's own verified limit decides reset
                 // recovery; the adapter's end below clears it.
@@ -2460,6 +2466,26 @@ fn finish(
     finalized
 }
 
+/// What the running program itself has said and the store has not taken yet. The program says each
+/// of it once.
+#[derive(Default)]
+pub(super) struct Told {
+    overloads: Vec<crate::agents::overload::Overload>,
+    limit: Option<crate::agents::claude::LimitRefusal>,
+    permission: Option<crate::agents::managed::Permission>,
+}
+
+impl Told {
+    fn tell(&self, adapter: &mut crate::claude::Generation) {
+        for overload in &self.overloads {
+            adapter.overloaded(overload.clone());
+        }
+        if let Some(refusal) = &self.limit {
+            adapter.refused_at_limit(refusal.clone(), now());
+        }
+    }
+}
+
 /// Refresh the generation's adapter state. Returns the account to check the
 /// gates of when the generation's usage grew, and whether the agent stands at a limit at which a
 /// person had stopped it: the plan leaves it there.
@@ -2483,6 +2509,11 @@ fn update_adapter(
             })
             .unwrap_or_default();
     let mut store = store.lock().expect("store poisoned");
+    let mut told = process.told.lock().expect("PTY signals poisoned");
+    told.overloads.extend(overloads);
+    told.limit = limit.or(told.limit.take());
+    told.permission = permission.or(told.permission);
+    let permission = told.permission;
     let Some(mut adapter) = store
         .claude_generation(&session.id, process.generation)
         .map_err(store_failure)?
@@ -2533,12 +2564,7 @@ fn update_adapter(
             .map_err(store_failure)?;
     }
     // These come from the running process too.
-    for overload in overloads {
-        adapter.overloaded(overload);
-    }
-    if let Some(refusal) = limit {
-        adapter.refused_at_limit(refusal, now());
-    }
+    told.tell(&mut adapter);
     adapter.binding.usage = store
         .generation_usage(&session.id, Some(process.generation))
         .map_err(store_failure)?;
@@ -2547,6 +2573,8 @@ fn update_adapter(
             .save_claude(&session.id, &adapter)
             .map_err(store_failure)?;
     }
+    *told = Told::default();
+    drop(told);
     let reread = (adapter.compaction_reread, adapter.compaction_observed_at);
     let reread_changed = reread != (before.compaction_reread, before.compaction_observed_at);
     if reread_changed {
