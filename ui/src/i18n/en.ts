@@ -6721,7 +6721,7 @@ export const en = {
         checked: "Layer check complete.",
       },
       checkLayer: "Check program folders",
-      layerNodeDownloadFailed: `${appName} couldn’t check the client folders because it couldn’t download Node.`,
+      layerNodeDownloadFailed: `${appName} couldn’t check the program folders because it couldn’t download Node.`,
       itemState: {
         present: "Present",
         owner: "Your item takes precedence",
