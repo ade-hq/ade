@@ -151,7 +151,7 @@ impl Entry {
         {
             return None;
         }
-        if self.lapsed {
+        if self.lapsed && self.written {
             return (!self.lapse_written).then_some(Letter::Lapsed);
         }
         if self.written || self.heard || self.asked.iter().any(|id| open(*id)) {
