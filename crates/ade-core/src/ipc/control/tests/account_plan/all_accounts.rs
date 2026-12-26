@@ -258,3 +258,25 @@ async fn a_new_project_works_on_all_accounts_once_a_subscription_is_connected() 
     assert!(saved.plan.auto_move);
     assert_eq!(saved.plan.allowed[0].account.account_id, only.id);
 }
+
+/// Event: the last subscription is removed from a project that works on all of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_no_subscription_left_a_start_is_refused_as_with_an_empty_plan() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let (empty, all) = (core.project("empty"), core.project("all"));
+    Account::register(&core, &mut owner, "key", AccountClient::ClaudeCode, true).await;
+    plan(&core, &empty, &[], &[], true);
+    works_on_all(&core, &all);
+    let expected = start_as(&mut owner, &empty, "worker").await["error"].clone();
+    let refused = start_as(&mut owner, &all, "worker").await["error"].clone();
+    assert_eq!(expected["code"], "no_account", "{expected}");
+    assert_eq!(refused["code"], expected["code"], "{refused}");
+    assert_eq!(refused["details"]["reason"], expected["details"]["reason"]);
+    assert_no_launch(&core);
+
+    let first = unchecked(&core, &mut owner, "first").await;
+    let started = start_as(&mut owner, &all, "worker").await;
+    assert_account(ok(&started), &first);
+    assert_home(&last_launch(&core), &first);
+}
