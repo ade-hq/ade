@@ -286,23 +286,21 @@ export function MergePolicySettings(props: {
                     <label for={targetId}>{text.target}</label>
                     <span class="muted">{text.targetHint}</span>
                   </span>
-                  <span class="settings-field-control">
-                    <BranchPicker
-                      id={targetId}
-                      label={text.target}
-                      client={client()}
-                      projectId={props.projectId}
-                      disabled={busy()}
-                      local={!current().requiresPushedHandin}
-                      value={{
-                        name: current().target,
-                        remote: current().targetRemote ?? null,
-                      }}
-                      onPick={({ name, remote }) =>
-                        save("target", { target: name, targetRemote: remote })
-                      }
-                    />
-                  </span>
+                  <BranchPicker
+                    id={targetId}
+                    label={text.target}
+                    client={client()}
+                    projectId={props.projectId}
+                    disabled={busy()}
+                    local={!current().requiresPushedHandin}
+                    value={{
+                      name: current().target,
+                      remote: current().targetRemote ?? null,
+                    }}
+                    onPick={({ name, remote }) =>
+                      save("target", { target: name, targetRemote: remote })
+                    }
+                  />
                 </div>
               </Show>
               {refusal("target")}

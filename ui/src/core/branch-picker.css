@@ -3,6 +3,14 @@
   min-inline-size: 0;
 }
 
+.merge-policy .branch-picker {
+  flex: 0 1 14rem;
+}
+
+.merge-policy .branch-picker > .dropdown {
+  inline-size: 100%;
+}
+
 .branch-picker-note {
   order: -1;
   flex: none;
@@ -40,9 +48,10 @@
 }
 
 .branch-picker-remote {
-  padding-inline: var(--space-2);
+  padding-inline: var(--space-3);
   overflow-wrap: anywhere;
   color: var(--text-muted);
+  font-size: var(--text-xs);
 }
 
 .branch-picker .dropdown-option-label {
@@ -52,6 +61,13 @@
 }
 
 @media (min-width: 44rem) {
+  .merge-policy .branch-picker .dropdown-popup {
+    inset-inline-start: auto;
+    inset-inline-end: calc(
+      100vw - var(--dropdown-left, 0px) - var(--dropdown-width, 12rem)
+    );
+  }
+
   .branch-picker .dropdown-option {
     min-block-size: 3rem;
   }
