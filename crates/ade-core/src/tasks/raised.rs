@@ -289,7 +289,7 @@ fn all_told(store: &Store, to: &TaskHolder, letters: &[Stuck]) -> Result<bool, T
         return Ok(false);
     };
     let sent = letters.iter().map(|letter| letter.sent_at).min();
-    let told = waits::told_letters(store, role, sent.unwrap_or_default());
+    let told = waits::told_letters(store, role, sent.unwrap_or_default(), false);
     let told = told.map_err(|_| internal())?;
     Ok(letters.iter().all(|letter| told.contains(&letter.id)))
 }
@@ -441,7 +441,7 @@ pub(super) fn answered(
     .text();
     Ok(Some(PlainNotice {
         project_id: asked.project_id.clone(),
-        task_id: asked.task_id.clone(),
+        task_id: Some(asked.task_id.clone()),
         at,
         notice: notice_to(TaskNoticeEvent::Answered, &asked, asked.to.clone(), text),
     }))

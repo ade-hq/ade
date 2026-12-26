@@ -1167,6 +1167,12 @@ impl Manager {
                 },
                 now(),
             )?;
+            if terminal.waits.as_ref().is_some_and(|wait| {
+                wait.reason == WaitReason::Unread
+                    && !crate::tasks::mail::unread_for_person(store, &adapter.binding.role_id)
+            }) {
+                terminal.waits = None;
+            }
             // Whatever waits for the person goes first. A letter does not: the tab's header keeps
             // the agent's state beside it (waiting.md 2).
             let waits = &terminal.waits;

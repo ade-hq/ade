@@ -7,11 +7,12 @@ use crate::{
     agents::{
         open_wait,
         turn_end::ToldUnread,
-        waits::{oldest_unread, told_letters},
+        waits::{told_letters, unread_letters},
     },
     claude::Generation,
     store::Store,
     supervisor::Service,
+    tasks::mail::{self, UnreadRecipient},
     wire::{
         accounts::parse_limit_timestamp,
         agents::{AccountClient, AdapterSessionMode, AdapterState, AdapterVerification},
@@ -119,13 +120,19 @@ impl Unwoken {
             else {
                 return known;
             };
-            let sent = letters
-                .iter()
-                .filter_map(|letter| parse_limit_timestamp(&letter.sent_at))
-                .min()?;
-            let Ok(Some(oldest)) = oldest_unread(store, &adapter.binding.role_id) else {
+            let Ok(queued) = unread_letters(store, &adapter.binding.role_id) else {
                 return known;
             };
+            let oldest = queued.first()?;
+            let sent = letters
+                .iter()
+                .filter(|letter| {
+                    queued
+                        .binary_search_by(|unread| unread.id.cmp(&letter.id))
+                        .is_ok()
+                })
+                .filter_map(|letter| parse_limit_timestamp(&letter.sent_at))
+                .min()?;
             // The row stays when another letter comes to carry it, and its five minutes begin anew.
             let known = known.map(|standing| {
                 if standing.letter == oldest.id {
@@ -154,7 +161,7 @@ impl Unwoken {
                 due().then_some(Standing {
                     idle,
                     row: at,
-                    letter: oldest.id,
+                    letter: oldest.id.clone(),
                 })
             })
         });
@@ -210,12 +217,11 @@ impl Manager {
         }
     }
 
-    /// Whether the person is to be told of this wait now: five minutes after its row, and once. It
-    /// is noted with the stored turn first, so nobody is told again after a restart. Not at all while
-    /// each unread letter has gone up to the person already or they were told of it this way: that
-    /// was the same matter.
+    /// Tell the dispatcher of a worker or reviewer, or return whether to tell the person. Both
+    /// share the five-minute wait and remember which letters they have told.
     pub(crate) fn tells_unread(
         &self,
+        service: &Service,
         store: &mut Store,
         terminal: &str,
         generation: u64,
@@ -237,40 +243,66 @@ impl Manager {
             return false;
         };
         let role = adapter.binding.role_id.clone();
-        let Ok(Some(letter)) = oldest_unread(store, &role) else {
+        let Ok(queued) = unread_letters(store, &role) else {
+            return false;
+        };
+        let Some(letter) = queued.first() else {
             return false;
         };
         let told = adapter.turn.told_unread.as_ref();
         if told.is_some_and(|told| told.letter == letter.id) {
             return false;
         }
-        let Ok(queued) = store.role_queued_mail(&role) else {
-            return false;
-        };
         let sent = queued
             .iter()
             .filter_map(|letter| parse_limit_timestamp(&letter.sent_at))
             .min()
             .unwrap_or_default();
-        let Ok(known) = told_letters(store, &role, sent) else {
+        let Ok(recipient) = mail::unread_recipient(store, &role) else {
+            return false;
+        };
+        let for_person = matches!(recipient, UnreadRecipient::Owner);
+        let Ok(known) = told_letters(store, &role, sent, true) else {
             return false;
         };
         let news = queued
             .iter()
-            .any(|letter| !went_up(letter) && !known.contains(&letter.id));
+            .any(|letter| !known.contains(&letter.id) && (!for_person || !went_up(letter)));
         if !news {
             return false;
         }
+        let notice = match recipient {
+            UnreadRecipient::Owner => None,
+            UnreadRecipient::RoleMail { to, work } => {
+                let Ok(Some(reader)) = store.role(&role) else {
+                    return false;
+                };
+                Some(mail::unread_notice(
+                    to,
+                    work,
+                    &reader.title,
+                    letter,
+                    queued.len(),
+                    at,
+                ))
+            }
+            UnreadRecipient::Nobody => return false,
+        };
         adapter.turn.told_unread = Some(ToldUnread {
-            letter: letter.id,
+            letter: letter.id.clone(),
             generation,
             since: parse_limit_timestamp(&wait.since).unwrap_or(at),
         });
-        // The notice says that the agent does not read, so it tells of all that lies there.
-        adapter
-            .turn
-            .told_letters
-            .extend(queued.into_iter().map(|letter| letter.id));
+        let letters = queued.into_iter().map(|letter| letter.id);
+        if let Some(notice) = notice {
+            adapter.turn.told_role_letters.extend(letters);
+            match store.save_claude_with_unread_notice(terminal, &adapter, &notice) {
+                Ok(()) => mail::flush(service, store),
+                Err(_) => service.trace("mail.unread_notice_failed"),
+            }
+            return false;
+        }
+        adapter.turn.told_letters.extend(letters);
         store.save_claude(terminal, &adapter).is_ok()
     }
 }

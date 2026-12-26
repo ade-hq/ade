@@ -270,7 +270,7 @@ impl Agent {
             return;
         };
         let asked = service.pty.asked(&self.terminal, self.generation);
-        let (adapter, wait, wait_looked, silent) = {
+        let (adapter, wait, wait_looked, shown, silent) = {
             let mut store = shared.lock().expect("store poisoned");
             let Some(adapter) = self.adapter(&store) else {
                 return;
@@ -295,6 +295,7 @@ impl Agent {
             let silent = wait.as_ref().is_some_and(|wait| {
                 wait.reason == WaitReason::Unread
                     && !service.pty.tells_unread(
+                        service,
                         &mut store,
                         &self.terminal,
                         self.generation,
@@ -302,11 +303,16 @@ impl Agent {
                         now(),
                     )
             });
-            (adapter, wait, looked, silent)
+            let shown = wait.as_ref().is_some_and(|wait| {
+                wait.reason != WaitReason::Unread
+                    || crate::tasks::mail::unread_for_person(&store, &adapter.binding.role_id)
+            });
+            (adapter, wait, looked, shown, silent)
         };
         let changed = {
             let id = wait
                 .as_ref()
+                .filter(|_| shown)
                 .map(|wait| (wait.id.clone(), wait.reason, wait.obstacle));
             let mut activity = self.activity.lock().expect("agent activity poisoned");
             activity.shown != id && {

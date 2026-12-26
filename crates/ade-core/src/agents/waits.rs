@@ -12,7 +12,8 @@ use crate::{
             AdapterBinding, AdapterNote, AdapterSessionMode, AdapterState, AdapterVerification,
             RecoveryCause,
         },
-        tasks::TaskMail,
+        control::ControlSet,
+        tasks::{TaskMail, TaskNoticeEvent},
         terminals::{RestartObstacle, State, WaitReason, Waits},
     },
 };
@@ -153,22 +154,46 @@ pub(crate) fn read(store: &Store, tab: &Tab, now: i64) -> Result<Option<Waits>, 
 
 /// The oldest letter to the role that nobody has read.
 pub(crate) fn oldest_unread(store: &Store, role: &str) -> Result<Option<TaskMail>, StoreError> {
-    let queued = store.role_queued_mail(role)?;
-    Ok(queued.into_iter().min_by(|a, b| a.id.cmp(&b.id)))
+    Ok(unread_letters(store, role)?.into_iter().next())
 }
 
-/// The letters to the role that the notice of the wait `unread` has told the person of (waiting.md
-/// 4). Each is kept with the generation that stood with it then, which can be an earlier one than the
-/// role has now, so every generation is asked that ran since `since`, the first of their times.
+/// Strictness mail alone never calls somebody to a worker or reviewer.
+pub(crate) fn unread_letters(store: &Store, role: &str) -> Result<Vec<TaskMail>, StoreError> {
+    let mut letters = store.role_queued_mail(role)?;
+    if letters.iter().any(strictness_letter)
+        && store
+            .role(role)?
+            .and_then(|role| role.control)
+            .is_some_and(|control| matches!(control.set, ControlSet::Worker | ControlSet::Reviewer))
+    {
+        letters.retain(|letter| !strictness_letter(letter));
+    }
+    letters.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+    Ok(letters)
+}
+
+fn strictness_letter(letter: &TaskMail) -> bool {
+    letter
+        .notice
+        .as_ref()
+        .is_some_and(|notice| notice.event == TaskNoticeEvent::StrictnessChanged)
+}
+
+/// The letters reported by an unread wait since the first letter arrived. Task-result escalation
+/// counts only notices to the person. The idle wait also counts notices sent as role mail.
 pub(crate) fn told_letters(
     store: &Store,
     role: &str,
     since: i64,
+    include_role_mail: bool,
 ) -> Result<BTreeSet<String>, StoreError> {
     let mut told = BTreeSet::new();
     for (terminal, generation, _) in store.generations_after(role, since)? {
         if let Some(state) = store.claude_generation(&terminal, generation)? {
             told.extend(state.turn.told_letters);
+            if include_role_mail {
+                told.extend(state.turn.told_role_letters);
+            }
         }
     }
     Ok(told)
