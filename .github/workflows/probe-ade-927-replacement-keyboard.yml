@@ -1,7 +1,7 @@
 name: ADE-927 replacement keyboard diagnosis
 on:
   push:
-    branches: ["DXVSI/probe-ade-927-replacement-main"]
+    branches: ["DXVSI/probe-ade-927-replacement-joined-base"]
 permissions:
   contents: read
 jobs:
@@ -25,10 +25,10 @@ jobs:
         run: |
           bash scripts/ci/hosted-setup.sh bun
           bash scripts/browser-e2e.sh --pull-image
-      - name: Hold the catalogue on current main
+      - name: Hold the catalogue on the joined base of both cards
         shell: bash
         env:
-          PRODUCT_SHA: 8fd0b0bb3471a4d2c62f48ae277442f0ccb96b71
+          PRODUCT_SHA: bbc552b4f69b7b1eeb821f4db5ce0d6794855822
         run: |
           git worktree add --detach "$RUNNER_TEMP/replacement-keyboard" "$PRODUCT_SHA"
           cd "$RUNNER_TEMP/replacement-keyboard"
@@ -45,7 +45,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ade-927-replacement-keyboard-main
+          name: ade-927-replacement-keyboard-joined-base
           path: ${{ runner.temp }}/replacement-keyboard/artifacts/
           if-no-files-found: error
           retention-days: 7
