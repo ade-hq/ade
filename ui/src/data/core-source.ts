@@ -108,6 +108,7 @@ export function toWorktree(worktree: Common_Worktree): Worktree {
     ...(worktree.head ? { head: worktree.head } : {}),
     state: worktree.state,
     ...(worktree.pinned_at ? { pinned: true } : {}),
+    created_at: worktree.created_at,
   };
 }
 

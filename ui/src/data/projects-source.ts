@@ -230,6 +230,8 @@ export interface Worktree {
   state: WorktreeState;
   /** The person asked to keep it (core-ipc 4.4.9). */
   pinned?: boolean;
+  /** When the core first knew the folder; the demo does not say. */
+  created_at?: string;
 }
 
 export interface ProjectsSource {

@@ -762,12 +762,29 @@ export const en = {
         noTask: "No task",
         tasksFailed: "Could not load the tasks",
       },
+      /** ADE-935: one row for a folder. */
+      table: {
+        columns: {
+          task: "Task",
+          branch: "Branch",
+          who: "Who is here",
+          unsaved: "Not saved in Git",
+        },
+        main: "Main",
+        nobody: "nobody",
+        offline: "unknown, no connection",
+        last: (title: string, at: string) => `last was ${title}, ${at}`,
+        more: (count: number) => `and ${numbers.format(count)} more`,
+        unknown: "unknown",
+      },
       /** ADE-545: the cleanup of finished tasks' folders (core-ipc.md 4.4.9). */
       cleanup: {
         title: "Cleanup",
         summary: (ready: number, stay: number) =>
           `Can be removed: ${numbers.format(ready)}. Will stay: ${numbers.format(stay)}.`,
         nothing: "Nothing to remove yet",
+        choose: "Remove…",
+        byItself: `${appName} checks the folders by itself once a day and after a task closes.`,
         lastCheck: (iso: string) => `Last check: ${moment(iso)}`,
         checking: (done: number, total: number) =>
           `Checking the folders: ${numbers.format(done)} of ${numbers.format(total)}`,

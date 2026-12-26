@@ -766,12 +766,29 @@ export const ru: typeof en = {
         noTask: "Без задачи",
         tasksFailed: "Не удалось загрузить задачи",
       },
+      /** ADE-935: одна строка на папку. */
+      table: {
+        columns: {
+          task: "Задача",
+          branch: "Ветка",
+          who: "Кто здесь",
+          unsaved: "Не сохранено в Git",
+        },
+        main: "Основная",
+        nobody: "никого",
+        offline: "неизвестно, нет связи",
+        last: (title: string, at: string) => `последним был ${title}, ${at}`,
+        more: (count: number) => `и ещё ${numbers.format(count)}`,
+        unknown: "неизвестно",
+      },
       /** ADE-545: уборка папок завершённых задач (core-ipc.md 4.4.9). */
       cleanup: {
         title: "Уборка",
         summary: (ready: number, stay: number) =>
           `Можно убрать: ${numbers.format(ready)}. Останутся: ${numbers.format(stay)}.`,
         nothing: "Убирать пока нечего",
+        choose: "Убрать…",
+        byItself: `${appName} сам проверяет папки раз в сутки и после закрытия задачи.`,
         lastCheck: (iso: string) => `Последняя проверка: ${moment(iso)}`,
         checking: (done: number, total: number) =>
           `Проверяем папки: ${numbers.format(done)} из ${numbers.format(total)}`,

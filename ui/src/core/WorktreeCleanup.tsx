@@ -1,6 +1,6 @@
-// ADE-545: above the folders of «Worktree», which finished tasks' folders can
-// go and why the others stay, with the removals of the last 30 days, and in a
-// folder's own row the person's pin (worktree-cleanup.ts).
+// ADE-545, ADE-935: above the folders of «Worktree» one line of what can go,
+// under them the removals of the last 30 days, and for a folder's own row why it
+// stays and the person's pin (worktree-cleanup.ts).
 import {
   For,
   Show,
@@ -10,11 +10,10 @@ import {
   createUniqueId,
 } from "solid-js";
 import type { CoreActions, Worktree } from "../data/projects-source";
-import { folderName, lastSegment } from "../format";
+import { lastSegment } from "../format";
 import { CoreError, type CoreClient } from "../ipc/client";
 import type { Worktrees_CleanupLogEntry } from "../ipc/wire.generated";
 import { createChangeEffect } from "../on-change";
-import { ChevronDown } from "../shell/icons";
 import { language, strings } from "../strings";
 import { terminalName } from "../terminal/agents";
 import { formatDecimalSize } from "../usage/local-model-size";
@@ -33,7 +32,6 @@ import {
   removedBy,
   type Choice,
   type CleanupFolder,
-  type CleanupGroup,
   type CleanupNames,
   type CleanupPlan,
 } from "./worktree-cleanup";
@@ -45,13 +43,10 @@ const text = words.cleanup;
 /** The most that `worktree.cleanup.log` answers at once. */
 const LOG_LIMIT = 100;
 
-/** ADE-610: with more folders than this the list of those that stay is folded. */
-const SHOWN_WHOLE = 10;
-
 const live = (core: CoreActions) => core.terminalClient() !== undefined;
 
 /** Whether the core has the cleanup; without a connection, whether it had. */
-const createOffer = (core: CoreActions) =>
+export const createOffer = (core: CoreActions) =>
   createMemo<boolean>((had) => {
     const client = core.terminalClient();
     return client
@@ -109,7 +104,7 @@ export function WorktreePin(props: { core: CoreActions; worktree: Worktree }) {
   );
 }
 
-interface Row {
+export interface Row {
   worktree: Worktree;
   folder: CleanupFolder;
 }
@@ -121,7 +116,7 @@ interface Outcome {
 }
 
 /** What the page has read of the project's folders, and the removals. */
-function createCleanup(props: CleanupProps) {
+export function createCleanup(props: CleanupProps) {
   const [plan, setPlan] = createSignal<CleanupPlan | null>(null);
   const [checked, setChecked] = createSignal<number | null>(null);
   const [failure, setFailure] = createSignal<{ cause: unknown } | null>(null);
@@ -350,6 +345,8 @@ function createCleanup(props: CleanupProps) {
     total: () => folders().length,
     failure,
     rows,
+    /** A folder's row, once the core has judged it. */
+    row: (id: string) => rows().find((row) => row.worktree.id === id),
     ticked,
     tick(row: Row, value: boolean) {
       setChoices((all) =>
@@ -378,6 +375,7 @@ function createCleanup(props: CleanupProps) {
      */
     unfinished: ({ worktree: { id }, folder }: Row) =>
       refused().has(id) || folder.partly_removed,
+    title: (worktree: Worktree) => props.title(worktree),
     remove,
     removing,
     outcome,
@@ -386,171 +384,19 @@ function createCleanup(props: CleanupProps) {
   };
 }
 
-type Cleanup = ReturnType<typeof createCleanup>;
+export type Cleanup = ReturnType<typeof createCleanup>;
 
 interface CleanupProps {
   core: CoreActions;
   projectId: string;
-  /** How many times Git was read since the tab is on the page. */
+  /**
+   * How many times Git was read since the tab is on the page; 0 as well where
+   * the core has no cleanup, and then nothing is asked.
+   */
   listed: number;
   tasks: FolderTaskRead;
-}
-
-function FolderRow(props: {
-  cleanup: Cleanup;
-  row: Row;
-  /** Nothing can start now. */
-  still: boolean;
-}) {
-  const whyId = createUniqueId();
-  const name = () => folderName(props.row.worktree);
-  const why = () => props.cleanup.why(props.row);
-  return (
-    <li class="wt-cleanup-row" data-cleanup={props.row.worktree.id}>
-      <Show
-        when={props.row.folder.holds !== "all"}
-        fallback={
-          <span class="wt-cleanup-name" translate="no">
-            {name()}
-          </span>
-        }
-      >
-        <label class="wt-cleanup-name">
-          <input
-            type="checkbox"
-            checked={props.cleanup.ticked(props.row)}
-            disabled={props.still}
-            aria-describedby={why().length > 0 ? whyId : undefined}
-            onChange={(event) =>
-              props.cleanup.tick(props.row, event.currentTarget.checked)
-            }
-          />
-          <span translate="no">{name()}</span>
-        </label>
-      </Show>
-      <div class="wt-cleanup-why">
-        <div id={whyId}>
-          <For each={why()}>{(line) => <p>{line}</p>}</For>
-        </div>
-        <Show when={props.row.folder.partly_removed}>
-          <button
-            type="button"
-            class="quiet"
-            aria-label={`${text.finish}: ${name()}`}
-            aria-describedby={whyId}
-            disabled={props.still || props.row.folder.holds === "all"}
-            onClick={() => void props.cleanup.remove([props.row])}
-          >
-            {text.finish}
-          </button>
-        </Show>
-      </div>
-    </li>
-  );
-}
-
-function FolderRows(props: {
-  cleanup: Cleanup;
-  rows: readonly Row[];
-  still: boolean;
-}) {
-  return (
-    <ul>
-      <For each={props.rows} keyed={(row) => row.worktree.id}>
-        {(row) => (
-          <FolderRow cleanup={props.cleanup} row={row()} still={props.still} />
-        )}
-      </For>
-    </ul>
-  );
-}
-
-function FolderGroup(props: {
-  cleanup: Cleanup;
-  title: string;
-  /** What is true of every folder here that has no words of its own. */
-  note?: string;
-  group: CleanupGroup;
-  still: boolean;
-  /** A long list starts folded, with the number in its heading. */
-  folds?: boolean;
-}) {
-  const titleId = createUniqueId();
-  const panelId = createUniqueId();
-  // The person's own choice: no new reading of the folders touches it.
-  const [open, setOpen] = createSignal(false);
-  const rows = createMemo(() =>
-    props.cleanup.rows().filter((row) => groupOf(row.folder) === props.group),
-  );
-  // The core offers a removal that was cut off without asking again for its
-  // task or the main branch, and a refused folder may have changed. Both have
-  // words of their own and stand above the note.
-  const noted = createMemo(() =>
-    props.note
-      ? rows().filter((row) => props.cleanup.why(row).length === 0)
-      : [],
-  );
-  const others = createMemo(() =>
-    rows().filter((row) => !noted().includes(row)),
-  );
-  const long = () => props.folds === true && rows().length > SHOWN_WHOLE;
-  // What a removal left stands above the fold, open or not.
-  const foldable = (row: Row) => long() && !props.cleanup.unfinished(row);
-  const shown = createMemo(() => others().filter((row) => !foldable(row)));
-  const folded = createMemo(() => others().filter(foldable));
-  return (
-    <Show when={rows().length > 0}>
-      <section
-        class="wt-cleanup-group"
-        aria-labelledby={titleId}
-        data-group={props.group}
-      >
-        <Show when={long()} fallback={<h5 id={titleId}>{props.title}</h5>}>
-          <h5 id={titleId} class="row-heading">
-            <button
-              type="button"
-              class="row-toggle"
-              aria-expanded={open() ? "true" : "false"}
-              aria-controls={panelId}
-              onClick={() => setOpen(!open())}
-            >
-              <span>{props.title}</span>{" "}
-              <span class="count">{strings.number(rows().length)}</span>
-              <span class="chevron" aria-hidden="true">
-                <ChevronDown />
-              </span>
-            </button>
-          </h5>
-        </Show>
-        <Show when={shown().length > 0}>
-          <FolderRows
-            cleanup={props.cleanup}
-            rows={shown()}
-            still={props.still}
-          />
-        </Show>
-        <Show when={long()}>
-          <div id={panelId} hidden={!open()}>
-            <Show when={open()}>
-              <FolderRows
-                cleanup={props.cleanup}
-                rows={folded()}
-                still={props.still}
-              />
-            </Show>
-          </div>
-        </Show>
-        <Show when={noted().length > 0}>
-          <p class="wt-cleanup-note">{props.note}</p>
-          <FolderRows
-            cleanup={props.cleanup}
-            rows={noted()}
-            still={props.still}
-          />
-        </Show>
-      </section>
-    </Show>
-  );
+  /** What the page calls a folder. */
+  title: (worktree: Worktree) => string;
 }
 
 function History(props: {
@@ -559,6 +405,7 @@ function History(props: {
   names: CleanupNames;
   /** Changes when there may be a new removal. */
   version: string;
+  lastCheck: string | null;
 }) {
   const [open, setOpen] = createSignal(false);
   const [entries, setEntries] = createSignal<
@@ -609,6 +456,10 @@ function History(props: {
       onToggle={(event) => setOpen(event.currentTarget.open)}
     >
       <summary>{text.history}</summary>
+      <p class="muted">
+        {text.byItself}{" "}
+        <Show when={props.lastCheck}>{(time) => text.lastCheck(time())}</Show>
+      </p>
       <Show when={live(props.core) && reading.error()}>
         {(error) => <ErrorMessage error={error()} plain />}
       </Show>
@@ -657,193 +508,208 @@ function History(props: {
   );
 }
 
-function CleanupBlock(props: CleanupProps) {
-  const cleanup = createCleanup(props);
-  const titleId = createUniqueId();
-  const [asking, setAsking] = createSignal<readonly Row[] | null>(null);
-  let removeButton: HTMLButtonElement | undefined;
-  const chosen = () => cleanup.rows().filter(cleanup.ticked);
-  const removable = () =>
-    cleanup.rows().filter((row) => groupOf(row.folder) !== "stays").length;
-  const still = () =>
-    cleanup.removing() !== null || asking() !== null || !live(props.core);
+/**
+ * One line above the folders: what can go, with a button only then. The button
+ * opens the list to choose from, which is also the question.
+ */
+export function CleanupLine(props: { core: CoreActions; cleanup: Cleanup }) {
+  const [asking, setAsking] = createSignal(false);
+  let openButton: HTMLButtonElement | undefined;
+  const { cleanup } = props;
+  const removable = createMemo(() =>
+    cleanup.rows().filter((row) => groupOf(row.folder) !== "stays"),
+  );
+  const chosen = () => removable().filter(cleanup.ticked);
+  const line = () => {
+    const plan = cleanup.plan();
+    if (plan?.mode === "off") return text.off;
+    if (plan)
+      return removable().length > 0
+        ? text.summary(
+            removable().length,
+            cleanup.rows().length - removable().length,
+          )
+        : text.nothing;
+    return cleanup.checked() !== null && cleanup.total() > 0
+      ? text.checking(
+          Math.min(cleanup.checked() ?? 0, cleanup.total()),
+          cleanup.total(),
+        )
+      : "\u00a0";
+  };
+  return (
+    <div
+      class="wt-cleanup"
+      aria-busy={cleanup.checked() !== null ? "true" : undefined}
+    >
+      <div class="wt-cleanup-line">
+        <p class="wt-cleanup-summary" role="status">
+          <Show when={cleanup.removing()} fallback={line()}>
+            {(run) => text.removing(run().done, run().total)}
+          </Show>
+        </p>
+        <Show
+          when={
+            cleanup.plan()?.mode !== "off" &&
+            removable().length > 0 &&
+            !asking() &&
+            cleanup.removing() === null
+          }
+        >
+          <button
+            type="button"
+            class="quiet"
+            disabled={!live(props.core)}
+            ref={(button) => (openButton = button)}
+            onClick={() => setAsking(true)}
+          >
+            {text.choose}
+          </button>
+        </Show>
+      </div>
+      <Show when={live(props.core) && cleanup.failure()}>
+        {(failure) => <ErrorMessage error={failure().cause} plain />}
+      </Show>
+      <Show when={cleanup.outcome()}>
+        {(outcome) => (
+          <div
+            class="wt-cleanup-outcome"
+            role="status"
+            tabindex="-1"
+            // The pressed button is gone. Whoever went elsewhere stays there.
+            ref={(line) =>
+              queueMicrotask(() => {
+                if (document.activeElement === document.body) line.focus();
+              })
+            }
+          >
+            <Show when={outcome().removed > 0}>
+              <p>
+                {text.removed(
+                  outcome().removed,
+                  outcome().size === null
+                    ? null
+                    : formatDecimalSize(outcome().size ?? 0, language()),
+                )}
+              </p>
+            </Show>
+            <Show when={outcome().kept > 0}>
+              <p>{text.kept(outcome().kept)}</p>
+            </Show>
+          </div>
+        )}
+      </Show>
+      <Show when={asking()}>
+        <div class="core-confirm" role="group" aria-label={text.title}>
+          <p
+            tabindex="-1"
+            ref={(prompt) => queueMicrotask(() => prompt.focus())}
+          >
+            {text.confirm}
+          </p>
+          <ul class="wt-cleanup-asked">
+            <For each={removable()} keyed={(row) => row.worktree.id}>
+              {(row) => <ChoiceRow cleanup={cleanup} row={row()} />}
+            </For>
+          </ul>
+          <button
+            type="button"
+            disabled={!live(props.core) || chosen().length === 0}
+            onClick={() => {
+              const picked = chosen();
+              setAsking(false);
+              void cleanup.remove(picked);
+            }}
+          >
+            {text.remove(chosen().length)}
+          </button>
+          <button
+            type="button"
+            class="quiet"
+            onClick={() => {
+              setAsking(false);
+              queueMicrotask(() => openButton?.focus());
+            }}
+          >
+            {words.cancel}
+          </button>
+        </div>
+      </Show>
+    </div>
+  );
+}
+
+function ChoiceRow(props: { cleanup: Cleanup; row: Row }) {
+  const whyId = createUniqueId();
+  const why = () => props.cleanup.why(props.row);
+  return (
+    <li class="wt-cleanup-row" data-cleanup={props.row.worktree.id}>
+      <label class="wt-cleanup-name">
+        <input
+          type="checkbox"
+          checked={props.cleanup.ticked(props.row)}
+          aria-describedby={whyId}
+          onChange={(event) =>
+            props.cleanup.tick(props.row, event.currentTarget.checked)
+          }
+        />
+        <span translate="no">{props.cleanup.title(props.row.worktree)}</span>
+      </label>
+      <div class="wt-cleanup-why" id={whyId}>
+        <For each={why().length > 0 ? why() : [text.readyNote]}>
+          {(line) => <p>{line}</p>}
+        </For>
+      </div>
+    </li>
+  );
+}
+
+/** «Закончить удаление» in the row of a folder whose removal was cut off. */
+export function FinishRemoval(props: {
+  core: CoreActions;
+  cleanup: Cleanup;
+  row: Row;
+}) {
+  return (
+    <Show when={props.row.folder.partly_removed}>
+      <button
+        type="button"
+        class="quiet"
+        disabled={
+          !live(props.core) ||
+          props.cleanup.removing() !== null ||
+          props.row.folder.holds === "all"
+        }
+        onClick={() => void props.cleanup.remove([props.row])}
+      >
+        {text.finish}
+      </button>
+    </Show>
+  );
+}
+
+/** Under the folders, folded: what was removed, and who looks by itself. */
+export function CleanupHistory(props: {
+  core: CoreActions;
+  projectId: string;
+  cleanup: Cleanup;
+  listed: number;
+}) {
   const version = () =>
     [
       props.listed,
-      cleanup.runs(),
-      // A folder that it could not remove stays in the list below.
+      props.cleanup.runs(),
+      // A folder that it could not remove stays in the list above.
       props.core.cleanupPass(props.projectId)?.at,
       ...(props.core.worktrees(props.projectId) ?? []).map((item) => item.id),
     ].join();
   return (
-    <section
-      class="wt-cleanup"
-      aria-labelledby={titleId}
-      aria-busy={cleanup.checked() !== null ? "true" : undefined}
-    >
-      <h4 id={titleId}>{text.title}</h4>
-      <Show
-        when={cleanup.plan()?.mode !== "off"}
-        fallback={<p class="muted">{text.off}</p>}
-      >
-        <Show
-          when={
-            cleanup.plan() === null &&
-            cleanup.checked() !== null &&
-            cleanup.total() > 0
-          }
-        >
-          <p class="muted" role="status">
-            {text.checking(
-              Math.min(cleanup.checked() ?? 0, cleanup.total()),
-              cleanup.total(),
-            )}
-          </p>
-        </Show>
-        <Show when={live(props.core) && cleanup.failure()}>
-          {(failure) => <ErrorMessage error={failure().cause} plain />}
-        </Show>
-        <Show when={cleanup.plan()}>
-          <p class="wt-cleanup-summary">
-            {removable() > 0
-              ? text.summary(removable(), cleanup.rows().length - removable())
-              : text.nothing}
-          </p>
-          <Show when={cleanup.plan()?.lastCheck}>
-            {(time) => <p class="muted">{text.lastCheck(time())}</p>}
-          </Show>
-          <Show when={cleanup.outcome()}>
-            {(outcome) => (
-              <div
-                class="wt-cleanup-outcome"
-                role="status"
-                tabindex="-1"
-                // The pressed button is gone. Whoever went elsewhere stays there.
-                ref={(line) =>
-                  queueMicrotask(() => {
-                    if (document.activeElement === document.body) line.focus();
-                  })
-                }
-              >
-                <Show when={outcome().removed > 0}>
-                  <p>
-                    {text.removed(
-                      outcome().removed,
-                      outcome().size === null
-                        ? null
-                        : formatDecimalSize(outcome().size ?? 0, language()),
-                    )}
-                  </p>
-                </Show>
-                <Show when={outcome().kept > 0}>
-                  <p>{text.kept(outcome().kept)}</p>
-                </Show>
-              </div>
-            )}
-          </Show>
-          <FolderGroup
-            cleanup={cleanup}
-            title={text.ready}
-            note={text.readyNote}
-            group="ready"
-            still={still()}
-          />
-          <FolderGroup
-            cleanup={cleanup}
-            title={text.byHand}
-            group="byHand"
-            still={still()}
-          />
-          <Show when={cleanup.removing()}>
-            {(run) => (
-              <p role="status">{text.removing(run().done, run().total)}</p>
-            )}
-          </Show>
-          <Show when={asking()}>
-            {(rows) => (
-              <div class="core-confirm" role="group" aria-label={text.title}>
-                <p
-                  tabindex="-1"
-                  ref={(prompt) => queueMicrotask(() => prompt.focus())}
-                >
-                  {text.confirm}
-                </p>
-                <ul class="wt-cleanup-asked" translate="no">
-                  <For each={rows()}>
-                    {(row) => <li>{folderName(row.worktree)}</li>}
-                  </For>
-                </ul>
-                <button
-                  type="button"
-                  disabled={!live(props.core)}
-                  onClick={() => {
-                    const picked = rows();
-                    setAsking(null);
-                    void cleanup.remove(picked);
-                  }}
-                >
-                  {words.confirmRemove}
-                </button>
-                <button
-                  type="button"
-                  class="quiet"
-                  onClick={() => {
-                    setAsking(null);
-                    queueMicrotask(() => removeButton?.focus());
-                  }}
-                >
-                  {words.cancel}
-                </button>
-              </div>
-            )}
-          </Show>
-          <Show
-            when={
-              removable() > 0 &&
-              asking() === null &&
-              cleanup.removing() === null
-            }
-          >
-            <button
-              type="button"
-              class="quiet wt-cleanup-remove"
-              disabled={still() || chosen().length === 0}
-              ref={(button) => (removeButton = button)}
-              onClick={() => setAsking(chosen())}
-            >
-              {text.remove(chosen().length)}
-            </button>
-          </Show>
-          <FolderGroup
-            cleanup={cleanup}
-            title={text.stays}
-            group="stays"
-            still={still()}
-            folds
-          />
-        </Show>
-      </Show>
-      <History
-        core={props.core}
-        projectId={props.projectId}
-        names={cleanup.names}
-        version={version()}
-      />
-    </section>
-  );
-}
-
-/** Nothing where the core has no cleanup. */
-export function WorktreeCleanup(props: CleanupProps) {
-  const offered = createOffer(props.core);
-  return (
-    <Show when={offered()}>
-      <CleanupBlock
-        core={props.core}
-        projectId={props.projectId}
-        listed={props.listed}
-        tasks={props.tasks}
-      />
-    </Show>
+    <History
+      core={props.core}
+      projectId={props.projectId}
+      names={props.cleanup.names}
+      version={version()}
+      lastCheck={props.cleanup.plan()?.lastCheck ?? null}
+    />
   );
 }

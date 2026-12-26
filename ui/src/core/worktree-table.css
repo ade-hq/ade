@@ -1,0 +1,224 @@
+/* ADE-935: «Worktree» as one table in the shape of «Агенты» (team.css): a row
+   for a folder, two lines high whatever it says, and the rest under the row. */
+.wt-table {
+  display: grid;
+  min-inline-size: 0;
+}
+
+.wt-columns {
+  display: none;
+}
+
+.core-worktree-list {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wt-item {
+  min-inline-size: 0;
+  border: 1px solid var(--glass-edge);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.wt-row {
+  display: grid;
+  grid-template-columns: 1.25rem minmax(0, 1fr) minmax(0, max-content);
+  align-items: center;
+  gap: 0 var(--space-2);
+  inline-size: 100%;
+  padding: var(--space-2) var(--space-3);
+  border-color: transparent;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: 400;
+  line-height: 1.5rem;
+  text-align: start;
+}
+
+.wt-row > .chevron {
+  align-self: start;
+  margin: 0;
+  transform: rotate(-90deg);
+}
+
+.wt-row[aria-expanded="true"] > .chevron {
+  transform: none;
+}
+
+.wt-row > :not(.chevron) {
+  min-inline-size: 0;
+}
+
+.wt-row-task,
+.wt-row-who {
+  display: grid;
+}
+
+.wt-row-task {
+  grid-column: 2 / -1;
+}
+
+.wt-row-title,
+.wt-row-why,
+.wt-row-branch,
+.wt-row-unsaved,
+.wt-row-name,
+.wt-row-who > .muted {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wt-row-words {
+  font-weight: 600;
+}
+
+.wt-row-why,
+.wt-row-branch,
+.wt-row-unsaved {
+  color: var(--text-muted);
+}
+
+.wt-row-branch {
+  grid-column: 2;
+  font-family: var(--font-terminal);
+  font-size: var(--text-xs);
+}
+
+.wt-row-branch > .muted {
+  font-family: var(--font-ui);
+}
+
+.wt-row-unsaved[data-unsaved] {
+  color: var(--warn);
+}
+
+.wt-row-who {
+  grid-row: 3;
+  grid-column: 2 / -1;
+  grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
+  column-gap: var(--space-3);
+}
+
+.wt-row-who > .muted {
+  grid-column: 1 / -1;
+}
+
+.wt-row-who > .agent-state {
+  min-inline-size: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.wt-row-who > .agent-state > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wt-panel {
+  display: grid;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  padding: 0 var(--space-3) var(--space-3)
+    calc(var(--space-3) + 1.25rem + var(--space-2));
+  font-size: var(--text-sm);
+}
+
+.wt-panel[hidden] {
+  display: none;
+}
+
+.wt-panel p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.wt-panel > button {
+  justify-self: start;
+}
+
+.wt-panel > .core-confirm {
+  min-inline-size: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--glass-edge);
+  border-radius: var(--radius);
+}
+
+.wt-cleanup-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-block-size: var(--touch-target);
+}
+
+@container (min-width: 52rem) {
+  .wt-table {
+    padding: var(--space-1) var(--space-3) var(--space-2);
+    border: 1px solid var(--glass-edge);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+
+  .wt-columns,
+  .wt-row {
+    display: grid;
+    grid-template-columns:
+      1.25rem minmax(12rem, 2.4fr) minmax(7rem, 1.1fr) minmax(9rem, 1.3fr)
+      minmax(7rem, 0.7fr);
+    column-gap: var(--space-3);
+  }
+
+  .wt-columns {
+    padding: var(--space-2) var(--space-3);
+    border-block-end: 1px solid var(--glass-edge);
+    color: var(--text-muted);
+    font-size: var(--text-xs);
+  }
+
+  .wt-column-task {
+    grid-column: 1 / 3;
+  }
+
+  .core-worktree-list {
+    gap: 0;
+    border-block-end: 0;
+  }
+
+  .wt-item {
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+
+  .wt-item + .wt-item {
+    border-block-start: 1px solid var(--glass-edge);
+  }
+
+  .wt-row {
+    block-size: 3.5rem;
+    padding-block: var(--space-1);
+  }
+
+  .wt-row-task,
+  .wt-row-branch,
+  .wt-row-who,
+  .wt-row-unsaved {
+    grid-row: 1;
+    grid-column: auto;
+  }
+
+  .wt-row-who {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .wt-panel {
+    padding-inline-start: calc(var(--space-3) + 1.25rem + var(--space-3));
+    padding-block-end: var(--space-4);
+  }
+}
