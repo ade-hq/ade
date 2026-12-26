@@ -1,0 +1,347 @@
+diff --git a/crates/ade-core/src/agents/standing.rs b/crates/ade-core/src/agents/standing.rs
+index edb4edcc5..73cb4d53b 100644
+--- a/crates/ade-core/src/agents/standing.rs
++++ b/crates/ade-core/src/agents/standing.rs
+@@ -32,7 +32,6 @@ const GIVE_UP_MS: i64 = 24 * 60 * 60 * 1000;
+ pub(crate) struct Standings {
+     pub roles: Mutex<HashMap<String, Standing>>,
+     pub lines: Mutex<Vec<Line>>,
+-    pub looking: Mutex<()>,
+     /// No ended agent waits for the reset of its limit. Unknown at the start and after each end.
+     pub none_ended: std::sync::atomic::AtomicBool,
+     /// The finished passes, so that a test knows when what it wrote has been looked at.
+diff --git a/crates/ade-core/src/pty/standing.rs b/crates/ade-core/src/pty/standing.rs
+index abeb34769..ddde3f22b 100644
+--- a/crates/ade-core/src/pty/standing.rs
++++ b/crates/ade-core/src/pty/standing.rs
+@@ -149,12 +149,9 @@ impl Manager {
+         self.standing.none_ended.store(false, Ordering::Release);
+     }
+ 
+-    /// One pass over the standing roles: called every second, and a pass that still waits for a
+-    /// vendor skips it.
++    /// One pass over the standing roles: called every second, unless the last pass still waits for
++    /// a vendor.
+     pub(crate) fn look_at_limits(&self, service: &Arc<Service>) {
+-        let Ok(_turn) = self.standing.looking.try_lock() else {
+-            return;
+-        };
+         if service.status_data().core.state != CoreState::Ready || self.check_stopping().is_err() {
+             return;
+         }
+diff --git a/crates/ade-core/src/supervisor/dispatch_tests.rs b/crates/ade-core/src/supervisor/dispatch_tests.rs
+index 734940952..48969885e 100644
+--- a/crates/ade-core/src/supervisor/dispatch_tests.rs
++++ b/crates/ade-core/src/supervisor/dispatch_tests.rs
+@@ -42,6 +42,8 @@ use service_helpers::Core;
+ mod accept;
+ #[path = "pty_socket_tests.rs"]
+ mod pty_socket;
++#[path = "timer_tests.rs"]
++mod timer;
+ 
+ const BOUND: Duration = Duration::from_secs(5);
+ 
+diff --git a/crates/ade-core/src/supervisor/mod.rs b/crates/ade-core/src/supervisor/mod.rs
+index 1486a90c4..cb1a870e4 100644
+--- a/crates/ade-core/src/supervisor/mod.rs
++++ b/crates/ade-core/src/supervisor/mod.rs
+@@ -208,8 +208,6 @@ pub(crate) struct Service {
+     pub(crate) recovery: duty::Duty,
+     /// The automatic pass over the folders of finished tasks (core-ipc 4.4.9).
+     cleanup: Arc<cleanup::Cleanup>,
+-    /// Held by the one look at the main folders that runs now (ADE-851).
+-    folder_look: Mutex<()>,
+     environment_reload: Mutex<()>,
+     state: Mutex<CoreData>,
+     /// Wakes the opener that waits for a held store when the core stops.
+@@ -378,7 +376,6 @@ impl Service {
+             unit_kind,
+             recovery: duty::Duty::default(),
+             cleanup: Arc::default(),
+-            folder_look: Mutex::default(),
+             environment_reload: Mutex::new(()),
+             state: Mutex::new(state),
+             state_changed: Condvar::new(),
+@@ -554,10 +551,6 @@ impl Service {
+ 
+     /// ADE-851: a branch switched outside ADE reaches the screens without a `worktree.list`.
+     fn follow_main_folders(&self) {
+-        // A look that still runs is not joined by a second one.
+-        let Ok(_one) = self.folder_look.try_lock() else {
+-            return;
+-        };
+         let stopping = self.pty.check_stopping().is_err();
+         let Some(store) = self.store_handle().filter(|_| !stopping) else {
+             return;
+@@ -1249,6 +1242,32 @@ async fn accept_local(
+     }
+ }
+ 
++/// A timer of `supervise` that works on a blocking thread. No pass starts while the last one still
++/// runs: where another program holds the database, passes would queue up for the core's store
++/// lock, each to wait for that program in its turn, and a person's request behind them. What a
++/// pass that did not start would have done is still owed to the next one.
++#[derive(Default)]
++struct Timer(Arc<tokio::sync::Mutex<()>>);
++
++impl Timer {
++    fn pass(
++        &self,
++        clients: &mut JoinSet<()>,
++        service: &Arc<Service>,
++        work: impl FnOnce(&Arc<Service>) + Send + 'static,
++    ) {
++        // This lock is let go on every way out of the pass, and a panic does not poison it.
++        let Ok(running) = self.0.clone().try_lock_owned() else {
++            return;
++        };
++        let service = service.clone();
++        clients.spawn_blocking(move || {
++            let _running = running;
++            work(&service);
++        });
++    }
++}
++
+ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), StartError> {
+     let machine = tokio::spawn(machine::sample(Arc::downgrade(&service)));
+     let dispatch_queue = tokio::spawn(crate::pty::watch_dispatch_queue(Arc::downgrade(&service)));
+@@ -1290,6 +1309,8 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
+         recovery_period,
+     );
+     recovery_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
++    let [records, lan, folders, projections] = std::array::from_fn(|_| Timer::default());
++    let [mail, limits, blocks, duties] = std::array::from_fn(|_| Timer::default());
+     let accept_pause = ACCEPT_PAUSE;
+     #[cfg(test)]
+     let accept_pause = service.accept_pause.get().copied().unwrap_or(accept_pause);
+@@ -1342,8 +1363,7 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
+                 match stream {}
+             }
+             _ = retention.tick() => {
+-                let service = service.clone();
+-                clients.spawn_blocking(move || service.prune_expired_records());
++                records.pass(&mut clients, &service, |service| service.prune_expired_records());
+             }
+             _ = daily_tick.tick(), if ready_backup.is_some() && daily_backup.is_empty() => {
+                 let at = Utc::now();
+@@ -1370,29 +1390,23 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
+                 }
+             }
+             _ = lan_refresh.tick() => {
+-                let service = service.clone();
+-                clients.spawn_blocking(move || service.lan.refresh(&service));
++                lan.pass(&mut clients, &service, |service| service.lan.refresh(service));
+             }
+             _ = projection_tick.tick() => {
+-                let following = service.clone();
+-                clients.spawn_blocking(move || following.follow_main_folders());
+-                let service = service.clone();
+-                clients.spawn_blocking(move || service.projection_tick());
++                folders.pass(&mut clients, &service, |service| service.follow_main_folders());
++                projections.pass(&mut clients, &service, |service| service.projection_tick());
+             }
+             _ = mail_tick.tick() => {
+-                let service = service.clone();
+-                clients.spawn_blocking(move || service.mail_tick());
++                mail.pass(&mut clients, &service, Service::mail_tick);
+             }
+             _ = recovery_tick.tick(), if initialized => {
+-                // On a thread of its own: a vendor's reader can take seconds.
+-                let standing = service.clone();
+-                clients.spawn_blocking(move || standing.pty.look_at_limits(&standing));
+-                let service = service.clone();
+-                clients.spawn_blocking(move || {
+-                    crate::pty::lifecycle::managed_plan::follow_holds(&service);
+-                    crate::pty::lifecycle::managed_plan::follow_ends(&service);
+-                    duty::tick(&service);
++                // Each on a thread of its own: a vendor's reader can take seconds.
++                limits.pass(&mut clients, &service, |service| service.pty.look_at_limits(service));
++                blocks.pass(&mut clients, &service, |service| {
++                    crate::pty::lifecycle::managed_plan::follow_holds(service);
++                    crate::pty::lifecycle::managed_plan::follow_ends(service);
+                 });
++                duties.pass(&mut clients, &service, duty::tick);
+             }
+             _ = clients.join_next(), if !clients.is_empty() => {}
+         }
+diff --git a/crates/ade-core/src/supervisor/timer_tests.rs b/crates/ade-core/src/supervisor/timer_tests.rs
+new file mode 100644
+index 000000000..6c29ce3b2
+--- /dev/null
++++ b/crates/ade-core/src/supervisor/timer_tests.rs
+@@ -0,0 +1,41 @@
++//! The timers of the core (`supervise`): one pass at a time, and no way out of it stops the timer.
++
++use super::*;
++
++/// Event: a pass waits for a database that another program holds, and later one panics.
++#[tokio::test]
++async fn a_timer_gathers_no_passes_and_goes_on_after_one_that_panics() {
++    let scratch = tempfile::tempdir().unwrap();
++    let (platform, _) = platform(FakeConfig::new(scratch.path())).unwrap();
++    let guard = platform.lifetime.acquire_instance().unwrap();
++    let root = platform.paths.canonicalize(scratch.path()).unwrap();
++    let service = Service::new(
++        platform,
++        guard,
++        root,
++        ipc::default_limits(),
++        super::Manager::new(2_097_152, 1000, Duration::from_secs(3)),
++    )
++    .unwrap();
++    let service = Arc::new(service);
++    let timer = Timer::default();
++    let mut passes = JoinSet::new();
++
++    let (let_go, held) = mpsc::channel::<()>();
++    timer.pass(&mut passes, &service, move |_| {
++        let _ = held.recv_timeout(BOUND);
++    });
++    for _ in 0..6 {
++        timer.pass(&mut passes, &service, |_| panic!("a second pass"));
++    }
++    assert_eq!(passes.len(), 1, "passes wait behind the first");
++    let_go.send(()).unwrap();
++    passes.join_next().await.unwrap().unwrap();
++
++    timer.pass(&mut passes, &service, |_| panic!("the pass of this case"));
++    assert!(passes.join_next().await.unwrap().unwrap_err().is_panic());
++
++    timer.pass(&mut passes, &service, |_| ());
++    assert_eq!(passes.len(), 1, "the timer has stopped");
++    passes.join_next().await.unwrap().unwrap();
++}
+diff --git a/crates/ade-core/src/tasks/mail.rs b/crates/ade-core/src/tasks/mail.rs
+index 4d72900c8..968f98d34 100644
+--- a/crates/ade-core/src/tasks/mail.rs
++++ b/crates/ade-core/src/tasks/mail.rs
+@@ -458,13 +458,17 @@ pub(crate) fn flush(service: &Service, store: &Store) {
+     }
+ }
+ 
+-/// The part of the mail that moves with time (tasks.md 3.2 and 3.6).
+-pub(crate) fn tick(service: &Arc<Service>, store: &mut Store, at: Millis) {
+-    if store.expire_mail(service.mail.lease_ms, at).is_err() {
++/// The part of the mail that moves with time (tasks.md 3.2 and 3.6). Whether another program holds
++/// the database: each write waits for it under the store lock, so the pass ends at the first one
++/// refused for this, and the rest stays owed to the next pass.
++pub(crate) fn tick(service: &Arc<Service>, store: &mut Store, at: Millis) -> bool {
++    let expired = store.expire_mail(service.mail.lease_ms, at);
++    if expired.is_err() {
+         service.trace("mail.expiry_failed");
+     }
+-    super::raised::tick(service, store, at);
++    let held = expired.is_err_and(|error| error.busy()) || super::raised::tick(service, store, at);
+     flush(service, store);
++    held
+ }
+ 
+ impl Service {
+@@ -473,8 +477,9 @@ impl Service {
+             return;
+         };
+         let mut store = store.lock().expect("store poisoned");
+-        tick(self, &mut store, now());
+-        self.approvals.retry(self, &store);
++        if !tick(self, &mut store, now()) {
++            self.approvals.retry(self, &store);
++        }
+     }
+ }
+ 
+diff --git a/crates/ade-core/src/tasks/raised.rs b/crates/ade-core/src/tasks/raised.rs
+index a5568944b..0c4ddd84f 100644
+--- a/crates/ade-core/src/tasks/raised.rs
++++ b/crates/ade-core/src/tasks/raised.rs
+@@ -26,21 +26,39 @@ const STEP: Millis = 15 * 60_000;
+ /// How long the turns of a role hold back that it does not read.
+ const HOLD: Millis = 60 * 60_000;
+ 
+-pub(super) fn tick(service: &Arc<Service>, store: &mut Store, at: Millis) {
++/// Why a step was not taken.
++enum Untaken {
++    /// Another program holds the database, and every further step would wait for it too.
++    Held,
++    /// For a reason of its own, which holds back no other step.
++    Failed,
++}
++
++impl From<TaskFault> for Untaken {
++    fn from(_: TaskFault) -> Self {
++        Self::Failed
++    }
++}
++
++/// Takes the steps that are due. True when it ended early because another program holds the
++/// database.
++pub(super) fn tick(service: &Arc<Service>, store: &mut Store, at: Millis) -> bool {
+     let (Ok(questions), Ok(events)) = (store.waiting_questions(), store.unread_events()) else {
+         service.trace("mail.steps_unreadable");
+-        return;
++        return false;
+     };
+-    for question in &questions {
+-        if raise_question(service, store, question, at).is_err() {
++    let held = |taken: Result<(), Untaken>| {
++        taken.is_err_and(|untaken| {
+             service.trace("mail.step_failed");
+-        }
+-    }
+-    for case in cases(events) {
+-        if raise_unread(service, store, &case, at).is_err() {
+-            service.trace("mail.step_failed");
+-        }
+-    }
++            matches!(untaken, Untaken::Held)
++        })
++    };
++    questions
++        .iter()
++        .any(|question| held(raise_question(service, store, question, at)))
++        || cases(events)
++            .iter()
++            .any(|case| held(raise_unread(service, store, case, at)))
+ }
+ 
+ /// The unread events of one reader are one case, oldest first.
+@@ -63,7 +81,7 @@ fn raise_question(
+     store: &mut Store,
+     question: &Stuck,
+     at: Millis,
+-) -> Result<(), TaskFault> {
++) -> Result<(), Untaken> {
+     let from = question.pm_at.unwrap_or(question.since);
+     if question.owner_at.is_some() || at < from + STEP {
+         return Ok(());
+@@ -113,7 +131,7 @@ fn raise_unread(
+     store: &mut Store,
+     case: &[Stuck],
+     at: Millis,
+-) -> Result<(), TaskFault> {
++) -> Result<(), Untaken> {
+     let first = &case[0];
+     let pm_at = case.iter().filter_map(|event| event.pm_at).min();
+     let owner_at = case.iter().filter_map(|event| event.owner_at).min();
+@@ -341,7 +359,7 @@ fn write(
+     rows: &[Raised<'_>],
+     mut notice: Option<Notice>,
+     at: Millis,
+-) -> Result<(), TaskFault> {
++) -> Result<(), Untaken> {
+     let mut changes: Vec<(TaskRecord, TaskMutation)> = Vec::new();
+     for row in rows {
+         let known = changes
+@@ -375,7 +393,10 @@ fn write(
+         .iter()
+         .map(|(task, mutation)| Change::MutateTask(task, mutation))
+         .collect();
+-    store.apply(&changes).map_err(|_| internal())?;
++    store.apply(&changes).map_err(|error| match error.busy() {
++        true => Untaken::Held,
++        false => Untaken::Failed,
++    })?;
+     super::publish(service, store, since);
+     for row in rows {
+         if let Ok(Some(message)) = store.mail(&row.message.id) {
