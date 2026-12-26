@@ -277,6 +277,37 @@ async fn telling_a_dispatcher_does_not_tell_the_person_if_it_stops() {
     assert_eq!(work.notices(&core, "unread").len(), 1);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unread_worker_mail_passes_a_stopped_role_to_the_person_without_a_pm() {
+    passes_an_untold_role_to_the_person(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unread_worker_mail_passes_a_removed_role_to_the_person_without_a_pm() {
+    passes_an_untold_role_to_the_person(true).await;
+}
+
+/// The role that gave the task goes before it was told of the letter, and no PM runs.
+async fn passes_an_untold_role_to_the_person(removed: bool) {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::of(&core).await;
+    let lead = team.starts(&core, "lead", "lead").await;
+    let mut dispatcher = lead.leads(&core, &team).await;
+    let (worker, work) = at_work(&core, &mut team, &mut dispatcher, "worker").await;
+    let (at, wait) = leave_and_wait(&core, &mut team, &worker).await;
+    assert!(owner_tab(&core, &worker).await["waits"].is_null());
+
+    stop_recipient(&core, &mut team, &lead).await;
+    if removed {
+        let role = json!({"role_id": lead.started["role"]["id"]});
+        let gone = team.owner.mutation("role.remove", role, Uuid::now_v7());
+        ok(&gone.await);
+    }
+    assert_eq!(owner_tab(&core, &worker).await["waits"]["reason"], "unread");
+    assert!(tells_person(&core, &worker, &wait, at + 5 * MINUTE));
+    assert!(work.notices(&core, "unread").is_empty());
+}
+
 async fn starts_without_work(core: &Core, team: &mut Team, mut lead: Lead, seat: &str) -> Agent {
     ok(&team
         .owner

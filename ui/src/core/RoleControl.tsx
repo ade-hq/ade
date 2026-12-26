@@ -406,6 +406,10 @@ export function unverifiedLaunch(
 export function RoleControlLine(props: {
   control: Common_ControlRole;
   id?: string;
+  /** The place says who started it, as under its starter in the tree. */
+  noStarter?: boolean;
+  /** The name beside it: rights that only repeat it are left out. */
+  name?: string;
 }) {
   const actions = useControlActions();
   const contextUsage = () => {
@@ -419,16 +423,27 @@ export function RoleControlLine(props: {
     const title = actions()?.roleTitle(by.role_id);
     return title ? text.startedBy.role(title) : text.startedBy.removed;
   };
+  // A role can carry its set's name in either language.
+  const named = () => {
+    const name = props.name?.replace(/\s+\d+$/, "").toLowerCase();
+    return [strings, en].some(
+      ({ control }) => control.sets[props.control.set].toLowerCase() === name,
+    );
+  };
   return (
     <span id={props.id} class="role-control" data-set={props.control.set}>
-      <span
-        class="role-set"
-        title={strings.control.setHints[props.control.set]}
-      >
-        <span class="visually-hidden">{text.set}: </span>
-        {en.control.sets[props.control.set]}
-      </span>
-      <span>{started()}</span>
+      <Show when={!named()}>
+        <span
+          class="role-set"
+          title={strings.control.setHints[props.control.set]}
+        >
+          <span class="visually-hidden">{text.set}: </span>
+          {en.control.sets[props.control.set]}
+        </span>
+      </Show>
+      <Show when={!props.noStarter}>
+        <span>{started()}</span>
+      </Show>
       <Show when={props.control.keep}>
         {(keep) => <span>{text.keep(keep().until)}</span>}
       </Show>

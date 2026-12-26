@@ -176,6 +176,7 @@ async function open(
         ...roles[1]!.control!,
         set: terminal === pm ? ("pm" as const) : ("worker" as const),
         launch: null,
+        started_by: { kind: "owner" as const },
       },
     };
   });

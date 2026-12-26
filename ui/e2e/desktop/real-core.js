@@ -1748,6 +1748,7 @@
   }
 
   async function removeWithIgnored(row, folder, width) {
+    row().querySelector('.wt-row[aria-expanded="false"]')?.click();
     await press(`Удалить worktree ${folder}`, row());
     await press("Да, удалить", row());
     const confirmation = await until(
@@ -2921,6 +2922,7 @@
       async () => {
         await worktreeFixture("ade37-advance", "ade37-advanced");
         const row = worktreeRow("e2e-task");
+        row.querySelector('.wt-row[aria-expanded="false"]')?.click();
         await press("Удалить worktree e2e-task", row);
         const choice = await until("the branch deletion option", () =>
           row.querySelector('.core-confirm input[type="checkbox"]'),

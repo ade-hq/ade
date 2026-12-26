@@ -140,6 +140,10 @@ export function showRosterTarget(
     onSettled(() => openTeam()?.({ kind: "agent", id: roleId }));
     return;
   }
+  // Its row can stand in a folded branch; it opens before the frame below.
+  onSettled(() => {
+    roster.seek(roleId);
+  });
   let shown = false;
   // A refresh of the same selector must keep the resize observer attached
   // while the account controls settle.

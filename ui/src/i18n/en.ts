@@ -108,6 +108,8 @@ const atReady = (time: string) =>
   /^\d{2}:\d{2}$/.test(time) ? `at ${time}` : time;
 
 /** Behind the reason of a blocked move, or alone where that stands above. */
+/** A role's state, in its row and in the count of a folded branch (ADE-933). */
+const roleState = { running: "Running", idle: "Idle", ended: "Stopped" };
 const noMoveTarget = "No eligible account for an automatic move.";
 
 /** When a start is worth another try, where that is known. */
@@ -162,6 +164,10 @@ const paidWork = {
   unknown: "adehq does not know whether extra charges are enabled",
   accountSettings: "Account settings",
 };
+
+/** “A”, “B”, and “C” */
+const quoted = (names: readonly string[]): string =>
+  new Intl.ListFormat("en").format(names.map((name) => `“${name}”`));
 
 export const en = {
   desktopPickers: {
@@ -733,6 +739,20 @@ export const en = {
       confirmRemove: "Yes, delete",
       cancel: "Cancel",
       removing: "Deleting worktree",
+      /** ADE-935: what comes before a removal, after the press on it. */
+      first: {
+        terminals: (names: readonly string[]) =>
+          names.length > 1
+            ? `First finish the work in terminals ${quoted(names)}.`
+            : `First finish the work in ${names.length === 1 ? `terminal ${quoted(names)}` : "the terminal"}.`,
+        files: "First commit the files or delete them.",
+      },
+      /** ADE-935: a person's own programs do not stand in the way. */
+      confirmPrograms: (names: readonly string[]) =>
+        names.length > 1
+          ? `Programs ${quoted(names)} are running in the folder, and their unsaved work can be lost. Delete it anyway?`
+          : `${names.length === 1 ? `Program ${quoted(names)}` : "A program"} is running in the folder, and its unsaved work can be lost. Delete it anyway?`,
+      checkChanges: "Check what changed, then remove the folder.",
       /** ADE-685: the folder is gone, and the core kept its branch. */
       branchKept: {
         not_merged: (branch: string) =>
@@ -774,18 +794,35 @@ export const en = {
         noTask: "No task",
         tasksFailed: "Could not load the tasks",
       },
+      /** ADE-935: one row for a folder. */
+      table: {
+        columns: {
+          task: "Task",
+          branch: "Branch",
+          who: "Who is here",
+          unsaved: "Not saved in Git",
+        },
+        main: "Main",
+        nobody: "nobody",
+        offline: "unknown, no connection",
+        last: (title: string, at: string) => `last was ${title}, ${at}`,
+        more: (count: number) => `and ${numbers.format(count)} more`,
+        unknown: "changes not read",
+      },
       /** ADE-545: the cleanup of finished tasks' folders (core-ipc.md 4.4.9). */
       cleanup: {
         title: "Cleanup",
         summary: (ready: number, stay: number) =>
           `Can be removed: ${numbers.format(ready)}. Will stay: ${numbers.format(stay)}.`,
         nothing: "Nothing to remove yet",
+        choose: "Remove…",
+        byItself: `${appName} checks the folders by itself once a day and after a task closes.`,
         lastCheck: (iso: string) => `Last check: ${moment(iso)}`,
         checking: (done: number, total: number) =>
           `Checking the folders: ${numbers.format(done)} of ${numbers.format(total)}`,
         ready: "Can be removed",
-        readyNote:
-          "The tasks are closed and the changes are already in the main branch.",
+        readyNote: (tasks: number) =>
+          `${tasks > 1 ? "The tasks are" : "The task is"} closed and the changes are already in the main branch.`,
         byHand: "Can be removed by hand",
         stays: "Will stay",
         remove: (count: number) => `Remove selected (${numbers.format(count)})`,
@@ -795,7 +832,7 @@ export const en = {
         removed: (count: number, size: string | null) =>
           `Removed: ${numbers.format(count)}.${size ? ` ${size} freed.` : ""}`,
         kept: (count: number) =>
-          `Not removed: ${numbers.format(count)}. Each folder says why.`,
+          `Not removed: ${numbers.format(count)}. ${count === 1 ? "Its row says why." : "Each folder says why."}`,
         notRemoved: "Could not be removed.",
         finish: "Finish the removal",
         off: "Cleanup is off in Settings",
@@ -821,28 +858,31 @@ export const en = {
         closed: (iso: string) => `The task closed ${at(iso)}.`,
         cutOff:
           "The removal was cut off half way, and some files are already deleted. The branch is intact, and the removal can be finished.",
+        cutOffLine: "The removal was cut off half way:",
         cutOffNew: (count: number) =>
           `The removal was cut off half way, and the folder has new files: ${numbers.format(count)}. Move them elsewhere, then finish the removal.`,
         reasons: {
           pinned: () =>
             "You pinned it. Clear “Do not remove this folder” if you no longer need it.",
           external: () =>
-            "It is outside the projects folder. Remove it from its own row below.",
+            "It is outside the projects folder. You can remove it here.",
           busy: () => "The folder is being created or removed right now.",
           missing: () =>
             "The folder is not in its place. Connect the disk or put the folder back.",
           in_use: (names: readonly string[]) =>
             names.length === 0
-              ? "A terminal is open here. Finish the work in it."
+              ? "It stays: a terminal is open here."
               : names.length === 1
-                ? `A terminal is open here: ${names.join()}. Finish the work in it.`
-                : `Terminals are open here: ${names.join(", ")}. Finish the work in them.`,
+                ? `It stays: terminal ${quoted(names)} is open here.`
+                : `It stays: terminals ${quoted(names)} are open here.`,
           may_be_in_use: () =>
             `Some programs may still be running here. ${appName} checks again after the computer restarts.`,
           outside_program: (programs: readonly string[]) =>
-            programs.length === 1
-              ? `A program is running in the folder: ${programs.join()}. Close it.`
-              : `Programs are running in the folder: ${programs.join(", ")}. Close them.`,
+            programs.length > 1
+              ? `It stays: programs ${quoted(programs)} are running in the folder.`
+              : programs.length === 1
+                ? `It stays: program ${quoted(programs)} is running in the folder.`
+                : "It stays: a program is running in the folder.",
           will_resume: (name: string | undefined) =>
             `${name ? `Agent ${name}` : "An agent"} is due to continue here. Let it continue or stop it.`,
           task_open: (keys: readonly string[]) =>
@@ -858,13 +898,13 @@ export const en = {
           submodules: () =>
             `The folder has Git submodules, and ${appName} does not remove such folders. Remove it in a terminal.`,
           uncommitted: (count: number) =>
-            `Files not saved in Git: ${numbers.format(count)}. Commit or delete them.`,
+            `It stays: some files are not saved in Git (${numbers.format(count)}).`,
           changed_since_close: () =>
-            "The branch or commit in the folder changed after the task closed. Check what was added.",
+            "It stays: the folder changed after the task closed.",
           not_in_main: (recorded: boolean) => notInMain(recorded),
           pushed_only: (recorded: boolean) => notInMain(recorded),
           ignored_files: (names: string) =>
-            `It has files that are not in Git: ${names}. Check them, then remove the folder from its own row below.`,
+            `It has files that are not in Git: ${names}. Check them, then remove the folder here.`,
           not_by_ade: () =>
             `${appName} did not make this folder and will not remove it by itself.`,
           no_closed_task: () => "The folder has no task.",
@@ -1786,6 +1826,9 @@ export const en = {
       deaf: "does not hear messages",
       /** Under that mark in the role's own tab: what to do. */
       deafAdvice: `The role is not waiting for team messages. Write to it in the terminal: after its answer ${appName} reminds it to listen.`,
+      /** Nobody has to act: a worker, of whose letters the dispatcher or the PM is told. */
+      deafTeamTold:
+        "The agent is not listening for messages now. If a message lies unread for five minutes, whoever gave the task or the PM is told. You need do nothing for now.",
       unreadMail: "Unread mail",
       unreadWaitMark: (count: number) =>
         `has not read ${numbers.format(count)} ${count === 1 ? "message" : "messages"}`,
@@ -1945,7 +1988,7 @@ export const en = {
       moveInterrupted: "The move was interrupted.",
       moveFailed:
         "The move failed and the agent is stopped. Start it with Continue.",
-      idle: "Idle",
+      idle: roleState.idle,
       /** ADE-266: running, its session not linked before the first message. */
       firstMessage: "Waiting for the first message",
       /** The turn is over, and work of the agent's own goes on (tasks.md 9.2). */
@@ -1998,11 +2041,11 @@ export const en = {
       },
       state: {
         starting: "Starting",
-        running: "Running",
-        waiting_input: "Idle",
+        running: roleState.running,
+        waiting_input: roleState.idle,
         waiting_approval: "Waiting for approval",
         at_limit: "Limit reached",
-        ended: "Stopped",
+        ended: roleState.ended,
         unknown: "State unknown",
       },
     },
@@ -3885,6 +3928,20 @@ export const en = {
         removeShort: "Remove",
         loading: "Reading the project’s roles…",
         failed: "The roles did not load.",
+        /** The agents a role started, folded under its row. */
+        branch: {
+          of: (title: string) => `Under “${title}”:`,
+          none: "No agents",
+          working: (count: number) =>
+            `${numbers.format(count)} ${roleState.running.toLowerCase()}`,
+          free: (count: number) =>
+            `${numbers.format(count)} ${roleState.idle.toLowerCase()}`,
+          stopped: (count: number) =>
+            `${numbers.format(count)} ${roleState.ended.toLowerCase()}`,
+          attention: (count: number) =>
+            `${numbers.format(count)} ${count === 1 ? "needs" : "need"} attention`,
+          removed: "Removed",
+        },
       },
       noTask: "no task",
       moreTasks: (count: number) => `and ${numbers.format(count)} more`,

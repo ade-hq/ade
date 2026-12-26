@@ -59,3 +59,35 @@ export function ownerStandingMail(
     ? { ...role, unread_mail: false, unread_mail_count: undefined }
     : role;
 }
+
+/**
+ * Whom it concerns that an agent does not listen for messages (tasks.md 3.6):
+ * - `person`: a main role, a letter that is the person's, or a task that stopped or
+ *   looks wrong: they are asked to write to it.
+ * - `team`: any other worker. Whoever gave its task, or the PM, is told of a letter that
+ *   lies unread, and without a task and a letter nothing waits there.
+ * - `reading`: a worker whose task is not known yet.
+ * - `unsaid`: a worker on a core that does not say whom it tells.
+ */
+export type DeafFor = "person" | "team" | "reading" | "unsaid";
+
+/** What of a role's open task says whom its silence concerns. */
+export interface HeldTask {
+  ended?: unknown;
+  warning?: unknown;
+}
+
+export function deafFor(
+  features: readonly string[],
+  set: Common_ControlSet | undefined,
+  /** Its open task; undefined until the tasks are read. */
+  task: HeldTask | null | undefined,
+  waits: Common_Terminal["waits"],
+): DeafFor {
+  if (!isWorkSeat(set)) return "person";
+  if (!features.includes(UNREAD_WAIT_ROUTING)) return "unsaid";
+  // The core shows this wait to the person only when it is theirs.
+  if (waits?.reason === "unread") return "person";
+  if (task === undefined) return "reading";
+  return task?.ended || task?.warning ? "person" : "team";
+}
