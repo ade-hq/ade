@@ -36,12 +36,12 @@ test("a sign is told by its kind, and a Rulesync source once", () => {
       ],
     }),
   ).toEqual([
-    words.source("/rules"),
+    words.source("/rules", undefined),
     words.fence("QWEN.md"),
     words.hooksLock("settings.json"),
     words.homeLink("/fixture/.qwen"),
     words.outsideLink,
-    words.source("/more-rules"),
+    words.source("/more-rules", undefined),
   ]);
 });
 
@@ -64,7 +64,7 @@ test("a kind of a newer core, or one without its name, shows its line", () => {
 
 test("its words", () => {
   const said = ({ signs }: typeof en.accounts.generator) => [
-    signs.source("/rules"),
+    signs.source("/rules", undefined),
     signs.fence("QWEN.md"),
     signs.hooksLock("hooks.json"),
     signs.homeLink("/fixture/.qwen"),

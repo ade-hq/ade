@@ -1656,10 +1656,13 @@ export const ru: typeof en = {
     outputRate: (usd: number) =>
       `${usd.toLocaleString("ru-RU", { maximumFractionDigits: 6 })} $ за 1 млн токенов вывода`,
     listAsOf: (time: string) => `Список на ${time}`,
-    configured: (program?: string) => `Из настроек ${program ?? "программы"}`,
-    cached: (program?: string) => `Из кеша ${program ?? "программы"}`,
+    configured: (program: string | undefined) =>
+      `Из настроек ${program ?? "программы"}`,
+    cached: (program: string | undefined) =>
+      `Из кеша ${program ?? "программы"}`,
     provider: "От поставщика моделей",
-    client: (program?: string) => `От ${program ?? "программы агента"}`,
+    client: (program: string | undefined) =>
+      `От ${program ?? "программы агента"}`,
     documented:
       "Названия из описания Claude Code: каждое означает новейшую модель",
     organization: "Модели этого аккаунта задаёт организация",
@@ -1947,7 +1950,7 @@ export const ru: typeof en = {
       submit: "Продолжить сессию",
       untitled: "Сессия без названия",
       live: "Уже запущена",
-      defaultHome: (program?: string) =>
+      defaultHome: (program: string | undefined) =>
         `Стандартный профиль ${program ?? "программы"}`,
       loading: "Ищем недавние сессии…",
       failed: "Не удалось загрузить недавние сессии. Можно начать новую.",
@@ -2625,7 +2628,7 @@ export const ru: typeof en = {
     restartObstacle: {
       off: "перезапуск после сброса лимита выключен в настройках роли",
       other_authority: "роль возвращает не adehq",
-      unsupported: (program?: string) =>
+      unsupported: (program: string | undefined) =>
         program
           ? `${program} нельзя перезапустить с сообщением`
           : "программу агента нельзя перезапустить с сообщением",
@@ -3792,11 +3795,11 @@ export const ru: typeof en = {
         makeRole: "Сделать ролью",
         makeRoleReason:
           "Не нашли диалог этого агента в обычном терминале. Продолжить его в роли не получится.",
-        makeRoleAlternative: (program?: string) =>
+        makeRoleAlternative: (program: string | undefined) =>
           `Можно запустить новую роль в ${program ?? "той же программе агента"}.`,
         resumeAsRole: "Продолжить в роли",
         adoptionHint: "Терминал остановится, и диалог продолжится в роли.",
-        adoptionFreshHint: (program?: string) =>
+        adoptionFreshHint: (program: string | undefined) =>
           `adehq не нашёл в этом терминале диалог, который можно продолжить. Терминал остановится, и роль запустит новую сессию в ${program ?? "той же программе агента"} с тем же аккаунтом и папкой.`,
         confirmStop: "Остановить терминал, даже если агент ещё работает",
         confirmStopHint:
@@ -3892,10 +3895,10 @@ export const ru: typeof en = {
       startNewAgent: "Запустить нового агента",
       makeAgentReason:
         "Не нашли диалог этого агента в обычном терминале. Продолжить его не получится.",
-      makeAgentAlternative: (program?: string) =>
+      makeAgentAlternative: (program: string | undefined) =>
         `Можно начать новую сессию в ${program ?? "той же программе агента"}.`,
       adoptionHint: "Терминал остановится, а агент проекта продолжит диалог.",
-      adoptionFreshHint: (program?: string) =>
+      adoptionFreshHint: (program: string | undefined) =>
         `Терминал остановится, а агент проекта начнёт новую сессию в ${program ?? "той же программе агента"} с тем же аккаунтом и в той же папке.`,
       handSummary: (agents: number, single = false) =>
         `${counted(agents, { one: "агент", few: "агента", many: "агентов", other: "агента" })} ${single ? (plural.select(agents) === "one" ? "запущен вручную" : "запущены вручную") : "вне ролей"}`,
@@ -4346,7 +4349,7 @@ export const ru: typeof en = {
         /** On a device other than the computer running adehq. */
         remote:
           "Вход идёт на компьютере, где работает adehq: браузер откроется там. Если компьютера нет рядом, выберите другого агента или вернитесь позже, ответы сохранятся.",
-        byHand: (program?: string) =>
+        byHand: (program: string | undefined) =>
           `Здесь adehq не может установить ${program ?? "программу агента"}. Откройте «Как установить», а потом вернитесь в это окно.`,
         solved: "Готово, план проверен заново.",
       },
@@ -6191,7 +6194,7 @@ export const ru: typeof en = {
       paused: "Проект на паузе",
       noCandidate: "Нет доступного аккаунта",
       noRoles: "Добавьте роль, чтобы посмотреть выбор аккаунта.",
-      resume: (program?: string) =>
+      resume: (program: string | undefined) =>
         program
           ? `Сессия продолжится, если ${program} подтвердит перенос`
           : "Сессия продолжится, если программа агента подтвердит перенос",
@@ -6252,9 +6255,9 @@ export const ru: typeof en = {
       },
       replacement: "Выбрать существующий аккаунт Qwen",
       reviewPolicy: "Я проверил отложенные настройки кредитов, квот или ключа.",
-      makeDefault: (program?: string) =>
+      makeDefault: (program: string | undefined) =>
         `Назначить первым аккаунтом ${program ?? "программы агента"} по умолчанию`,
-      default: (program?: string) =>
+      default: (program: string | undefined) =>
         `Аккаунт ${program ?? "программы агента"} по умолчанию`,
       ceiling: "Потолок подписки (%)",
       ceilingHint: (cap: number) =>
@@ -6435,7 +6438,7 @@ export const ru: typeof en = {
           `Язык ответов: ${language}. Он уже задан у роли, импорт его не меняет.`,
         unknown: (role: string) =>
           `compact.json, sessions[].language, роль «${role}»: ${appName} не знает этот язык. Язык ответов роли не изменится.`,
-        clientUnavailable: (program?: string) =>
+        clientUnavailable: (program: string | undefined) =>
           `Выбор языка ответов для ${program ?? "программы агента"} пока недоступен. Импорт не сохранит этот язык.`,
         saved: "Язык ответов сохранён для ролей:",
       },
@@ -6503,9 +6506,9 @@ export const ru: typeof en = {
         removed_account: `Аккаунт ранее удалён из ${appName}. Восстановите его в настройках или пропустите.`,
         fixed_home: "Antigravity поддерживает один аккаунт в своей папке.",
         choose_kind_overage: "Подтвердите тип аккаунта и расходы сверх лимита.",
-        choose_client_default: (program?: string) =>
+        choose_client_default: (program: string | undefined) =>
           `Выберите один аккаунт ${program ?? "программы агента"} по умолчанию.`,
-        keep_existing_default: (program?: string) =>
+        keep_existing_default: (program: string | undefined) =>
           `Текущий аккаунт ${program ?? "программы агента"} по умолчанию сохранится.`,
         replacement_required: "Выберите отдельно настроенный аккаунт Qwen.",
         review_deferred_policy: "Проверьте отложенные настройки аккаунта.",
@@ -6667,7 +6670,7 @@ export const ru: typeof en = {
     generator: {
       title: "Кто обновляет эту папку?",
       signs: {
-        source: (folder: string, program?: string) =>
+        source: (folder: string, program: string | undefined) =>
           `Rulesync настроен обновлять файлы ${program ?? "программы"}. Папка настроек: ${folder}`,
         fence: (file: string) =>
           `В ${file} есть строка, которую Rulesync оставляет в своих файлах`,
@@ -6720,7 +6723,7 @@ export const ru: typeof en = {
         missing: "Ждёт запуска вашего Rulesync",
         unverified: "Не удалось проверить",
         next_run: "Уйдёт при следующем запуске Rulesync",
-        remnant: (program?: string) =>
+        remnant: (program: string | undefined) =>
           `Может остаться в папке ${program ?? "программы"}`,
       },
       remnants:
@@ -6731,9 +6734,9 @@ export const ru: typeof en = {
       preview: "Посмотреть файлы",
       noTargets: "Нет подходящих файлов для передачи.",
       scope: {
-        adopted_home: (program?: string) =>
+        adopted_home: (program: string | undefined) =>
           `В этой папке ${program ?? "программы"}`,
-        plain_home_sidecar: (program?: string) =>
+        plain_home_sidecar: (program: string | undefined) =>
           `Настройки ${program ?? "программы"} вне этой папки`,
         user_shared: "Общие настройки программ агентов в домашней папке",
       },
@@ -6922,7 +6925,7 @@ export const ru: typeof en = {
     notInstalled: "Не установлен",
     install: "Как установить",
     none: "Аккаунтов пока нет.",
-    noDefault: (program?: string) =>
+    noDefault: (program: string | undefined) =>
       `Аккаунта по умолчанию нет. Если для проекта аккаунт не выбран, новые вкладки откроются без аккаунта ${program ?? "программы агента"}. Сделайте один из аккаунтов аккаунтом по умолчанию.`,
     isDefault: "По умолчанию",
     facts: {
@@ -6946,7 +6949,7 @@ export const ru: typeof en = {
         "В терминале введите /auth и выберите вход через Qwen OAuth, завершите вход в браузере, затем выйдите из Qwen Code командой /quit: после этого adehq проверит папку.",
     },
     location: {
-      client_default: (program?: string) =>
+      client_default: (program: string | undefined) =>
         `стандартная папка ${program ?? "программы"}`,
       ade: "папка, созданная adehq",
       elsewhere: "своя папка",
@@ -7032,7 +7035,7 @@ export const ru: typeof en = {
     found: {
       title: "Найденные папки",
       offer: (count: number) => `Найдено папок: ${count}. Добавить?`,
-      client_default: (program?: string) =>
+      client_default: (program: string | undefined) =>
         `стандартная папка ${program ?? "программы"}`,
       environment: (variable: string) => `из переменной ${variable}`,
       scan: "найдена поиском по вашим папкам",
@@ -7040,7 +7043,7 @@ export const ru: typeof en = {
       check: "Проверить вход",
       checkLabel: (path: string) => `Проверить вход в папке ${path}`,
       checking: "Проверяем, в какой аккаунт выполнен вход в этой папке…",
-      checkFailed: (program?: string) =>
+      checkFailed: (program: string | undefined) =>
         `Не удалось проверить вход: от ${program ?? "программы агента"} нет ответа`,
       notChecked: "Вход в ней не проверен",
       asking: "Проверяем…",
@@ -7061,7 +7064,7 @@ export const ru: typeof en = {
     generators: { rulesync: "Rulesync", unknown: "другая программа" },
     addHome: "Добавить папку",
     /** ADE-664: under it in the wizard. */
-    addHomeHint: (program?: string) =>
+    addHomeHint: (program: string | undefined) =>
       program
         ? `Если настройки ${program} уже находятся в другой папке.`
         : "Если настройки программы уже находятся в другой папке.",
@@ -7070,7 +7073,7 @@ export const ru: typeof en = {
       registerTitle: (client: string) => `Добавить папку ${client}`,
       createTitle: (client: string) => `Новый аккаунт ${client}`,
       editTitle: (label: string) => `Изменить «${label}»`,
-      path: (program?: string) =>
+      path: (program: string | undefined) =>
         `Абсолютный путь к папке ${program ?? "программы"}`,
       label: "Название",
       labelHint: "Как аккаунт называется в adehq, до 80 символов.",
@@ -7090,10 +7093,11 @@ export const ru: typeof en = {
         "adehq не хранит ключи. После добавления нажмите «Войти» и введите ключ в терминале: его сохранит сам OpenCode.",
       /** A folder whose client says that it is signed in with a key. */
       keySetNote: "adehq не хранит ключи. Ключ уже настроен в этой папке.",
-      pickTitle: (program?: string) => `Папка ${program ?? "программы"}`,
+      pickTitle: (program: string | undefined) =>
+        `Папка ${program ?? "программы"}`,
       alreadySignedIn:
         "В этой папке вход уже выполнен: входить заново не нужно.",
-      createNote: (program?: string) =>
+      createNote: (program: string | undefined) =>
         program
           ? `adehq создаст для аккаунта пустую папку в своей папке данных. ${program} запишет туда настройки при первом запуске и входе.`
           : "adehq создаст для аккаунта пустую папку в своей папке данных. Программа запишет туда настройки при первом запуске и входе.",
@@ -7189,7 +7193,7 @@ export const ru: typeof en = {
       state: {
         downloading: "Скачиваем установщик…",
         running: "Установщик работает…",
-        detecting: (program?: string) =>
+        detecting: (program: string | undefined) =>
           program
             ? `Проверяем, установлен ли ${program}…`
             : "Проверяем, установлена ли программа агента…",
@@ -7203,7 +7207,7 @@ export const ru: typeof en = {
         version
           ? `Установлен: ${program}, версия ${version}`
           : `Установлен: ${program}`,
-      doneNote: (program?: string) =>
+      doneNote: (program: string | undefined) =>
         `adehq запускает ${program ?? "программу агента"} по полному пути. Чтобы запустить программу в обычном терминале, откройте новый терминал. Установщик мог изменить профиль оболочки.`,
       failed: {
         download_failed: (detail: string | null) =>
@@ -7219,7 +7223,7 @@ export const ru: typeof en = {
             ? "Установщик завершился с ошибкой."
             : `Установщик завершился с кодом ${code}.`,
         timed_out: "Установщик работал дольше 10 минут, и его остановили.",
-        not_found_after: (program?: string) =>
+        not_found_after: (program: string | undefined) =>
           `Установщик завершил работу, но adehq не нашёл ${program ?? "программу агента"}. Вывод установщика ниже.`,
       },
       /** The core's own words for what failed, by the phrase it sends. */
@@ -7239,7 +7243,8 @@ export const ru: typeof en = {
         "the installer could not be started": "процесс не запустился",
       } as Partial<Record<string, string>>,
       close: "Закрыть",
-      steps: (program?: string) => `Установка ${program ?? "программы"}`,
+      steps: (program: string | undefined) =>
+        `Установка ${program ?? "программы"}`,
     },
     errors: {
       already_exists: "Эта папка уже добавлена как аккаунт",
@@ -7252,11 +7257,11 @@ export const ru: typeof en = {
         "Antigravity работает только со своей стандартной папкой ~/.gemini/antigravity-cli",
       in_use:
         "Аккаунт используют работающие терминалы. Завершите их и повторите.",
-      install_running: (program?: string) =>
+      install_running: (program: string | undefined) =>
         `Установка ${program ?? "программы"} уже идёт`,
       install_elevated:
         "adehq запущен с правами администратора и не станет запускать установщик. Запустите adehq от своего пользователя.",
-      client_installed: (program?: string) =>
+      client_installed: (program: string | undefined) =>
         program
           ? `${program} уже установлен`
           : "Программа агента уже установлена",
@@ -7485,7 +7490,7 @@ export const ru: typeof en = {
       external: "ведёт ваш Rulesync",
       ok: "записана",
       never: "ещё не записывалась",
-      waiting: (running: number, program?: string) =>
+      waiting: (running: number, program: string | undefined) =>
         `ждёт завершения работы ${program ?? "программы"} (агентов: ${String(running)})`,
       paused: (path: string) => `пауза: ${path} изменён вне adehq`,
       pausedNoPath: "пауза: папку изменили вне adehq",
@@ -7734,7 +7739,7 @@ export const ru: typeof en = {
         loose:
           "Агенты в этой ветке без вопроса сделают то, что вы назвали, в том числе с деньгами и данными, и данные могут пропасть. adehq не знает, с какой базой и с какими ключами оплаты там работают.",
       },
-      byClient: (program?: string) =>
+      byClient: (program: string | undefined) =>
         `по умолчанию в ${program ?? "программе"}`,
       noProject: "Без проекта",
       ignored: (count: number, groups: string) =>
@@ -7807,9 +7812,9 @@ export const ru: typeof en = {
         until ? `Не убирать до ${moment(until)}` : "Не убирать",
       unverified: "Запуск не подтверждён",
       unverifiedText: {
-        no_report: (program?: string) =>
+        no_report: (program: string | undefined) =>
           `За 30 секунд от ${program ?? "программы агента"} не пришло подтверждение, что задание получено. Возможно, вкладка ждёт ответа на вопрос о доверии к папке.`,
-        no_source: (program?: string) =>
+        no_source: (program: string | undefined) =>
           program
             ? `${program} сообщает о работе только после первого хода. Запуск пока не подтверждён.`
             : "Программа агента сообщает о работе только после первого хода. Запуск пока не подтверждён.",
@@ -8105,7 +8110,7 @@ export const ru: typeof en = {
       stillRunning: "Терминал ещё работает.",
       notReady: "Папка проекта недоступна.",
       noRecent: "Недавних пока нет.",
-      checkingClient: (program?: string) =>
+      checkingClient: (program: string | undefined) =>
         program
           ? `Проверяем, установлен ли ${program}.`
           : "Проверяем, установлена ли программа агента.",

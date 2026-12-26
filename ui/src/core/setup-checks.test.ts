@@ -37,7 +37,7 @@ describe("first-run checks", () => {
       const troubleshooting = /node\.exe --version.*Node\.js.*npm/;
       const named = copy.clientCannotStart("Codex");
       expect(named).toMatch(troubleshooting);
-      expect(copy.clientCannotStart()).toMatch(troubleshooting);
+      expect(copy.clientCannotStart(undefined)).toMatch(troubleshooting);
       expect(named).toContain("Codex");
     }
   });

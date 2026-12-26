@@ -20,7 +20,7 @@ interface Copy {
   state: Record<SetupGitResult | SetupClientResult | "checking", string>;
   gitHelp: Record<SetupPlatform, string>;
   clientHelp: Record<SetupPlatform, string>;
-  clientCannotStart: (program?: string) => string;
+  clientCannotStart: (program: string | undefined) => string;
   restartCore: string;
   accountsHelp: string;
   accountsLink: string;
