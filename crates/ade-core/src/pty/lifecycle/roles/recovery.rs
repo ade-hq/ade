@@ -136,7 +136,15 @@ pub(in crate::pty::lifecycle) struct Admission {
     undated: bool,
     /// Nobody can ask the account, and its announced reset is the proof (`duty::reset_proof`).
     by_time: bool,
+    /// The account that was left gave no answer who is signed in: this launch is not one that began
+    /// after its reset was proven, so it does not use up that account's own try.
+    left_silent: bool,
+    /// When Claude Code said who is signed in, for a start by an announced time.
+    asked: Option<i64>,
 }
+
+/// The refusal of a start whose answer about the sign-in has aged.
+const ANSWER_AGED: &str = "sign_in_aged";
 
 struct ExactResume {
     role: AdapterRole,
@@ -234,10 +242,15 @@ struct RouteAnswer {
     told: std::result::Result<(), (bool, &'static str)>,
 }
 
-/// What Claude Code said of an account in this attempt, asked for a start by an announced time: the
-/// choice of another account is made again after every question, and one try asks each account once.
-type TimedAnswers =
-    std::collections::BTreeMap<String, (i64, std::result::Result<(), (bool, &'static str)>)>;
+/// What Claude Code said in this attempt, asked for a start by an announced time: the choice of
+/// another account is made again after every question, and one try asks each account once.
+#[derive(Default)]
+struct Timed {
+    answers:
+        std::collections::BTreeMap<String, (i64, std::result::Result<(), (bool, &'static str)>)>,
+    /// The account that was left gave no answer, so it is left out of this look.
+    left_silent: bool,
+}
 
 /// What this attempt has asked and heard so far.
 #[derive(Default)]
@@ -463,6 +476,16 @@ impl Admission {
         if now() >= episode.deadline_at {
             return Err(refused("deadline"));
         }
+        // A launch can wait long behind its locks. An answer about the sign-in holds for the try
+        // only as long as it proves one.
+        if let Some(asked) = self.asked {
+            let at = now();
+            #[cfg(test)]
+            let at = at + duty::aged(&self.account_id);
+            if !(0..=PROOF_MS).contains(&(at - asked)) {
+                return Err(refused(ANSWER_AGED));
+            }
+        }
         store
             .recovery_policy(&episode.role_id)
             .map_err(store_failure)?
@@ -517,8 +540,11 @@ impl Admission {
         episode.wait_reason = None;
         // While the try runs: whether the reset of an account that a move left was proven as it
         // began (`duty::attempt_failed`).
-        episode.wait_due_at =
-            duty::proven_reset(service, store, &episode).map_err(store_failure)?;
+        episode.wait_due_at = if self.left_silent {
+            None
+        } else {
+            duty::proven_reset(service, store, &episode).map_err(store_failure)?
+        };
         episode.wait_started_at = None;
         episode.probe = 0;
         episode.due_at = None;
@@ -718,6 +744,16 @@ impl Manager {
         )
     }
 
+    /// Whether a start of the agent has begun since `since`, on whichever account.
+    fn tried_after(&self, store: &SharedStore, episode: &Episode, since: i64) -> Result<bool> {
+        let launched = store
+            .lock()
+            .expect("store poisoned")
+            .generation(&episode.terminal_id, episode.current_generation)
+            .map_err(store_failure)?;
+        Ok(launched.is_some_and(|launched| launched.started_at >= since))
+    }
+
     fn recover_role_inner(
         &self,
         service: &Arc<Service>,
@@ -728,7 +764,7 @@ impl Manager {
         seen: &mut Option<i64>,
     ) -> Result<Attempt> {
         let mut heard = Heard::default();
-        let mut timed = TimedAnswers::new();
+        let mut timed = Timed::default();
         loop {
             let attempt = self.recover_role_once(
                 service,
@@ -740,7 +776,17 @@ impl Manager {
                 (&mut heard, &mut timed),
             )?;
             let Some(question) = heard.open.take() else {
-                return Ok(attempt);
+                // The account that was left can still answer, so the recovery does not end on what
+                // stands in the way of the other.
+                return Ok(match attempt {
+                    Attempt::GiveUp(_) if timed.left_silent => Attempt::Wait {
+                        reason: "sign_in_check",
+                        until: None,
+                        evidence: false,
+                        account: None,
+                    },
+                    attempt => attempt,
+                });
             };
             heard.answer(service, question);
         }
@@ -757,7 +803,7 @@ impl Manager {
         op_id: &str,
         duty: Option<(&str, &Receipt)>,
         seen: &mut Option<i64>,
-        (heard, timed): (&mut Heard, &mut TimedAnswers),
+        (heard, timed): (&mut Heard, &mut Timed),
     ) -> Result<Attempt> {
         let operations = self.project_role_operations(&episode.project_id);
         let mut order = Some(operations.lock().expect("role operations poisoned"));
@@ -810,6 +856,7 @@ impl Manager {
                 Err(attempt) => return Ok(attempt),
             };
         }
+        let left_silent = timed.left_silent;
         if let Some(left) = spare {
             let (waits, changed) = {
                 let guard = store.lock().expect("store poisoned");
@@ -1003,9 +1050,17 @@ impl Manager {
         };
         let route = route_key(&account);
         let cwd = row.cwd_canonical.as_path();
+        // The try that was kept goes here once while the left account is silent.
+        if left_silent
+            && let Some(left) = spare
+            && self.tried_after(store, episode, left.reset)?
+        {
+            return replace(wait("sign_in_check", None, false));
+        }
         // The try that was kept for an account that was left goes here only because the announced
         // time of that account has passed: it rests on the time too.
         let on_time = by_time
+            || left_silent
             || spare.is_some() && {
                 let db = store.lock().expect("store poisoned");
                 duty::left_proven_by_time(service, &db, episode)
@@ -1126,6 +1181,12 @@ impl Manager {
             line: line.is_some(),
             undated,
             by_time,
+            left_silent,
+            asked: heard
+                .route
+                .as_ref()
+                .filter(|_| on_time)
+                .map(|answer| answer.at),
         });
         let receipt = duty.map(|(_, receipt)| {
             role_receipt(receipt, &launch.row, &launch.role, launch.task.clone())
@@ -1199,7 +1260,7 @@ impl Manager {
         episode: &Episode,
         op_id: &str,
         duty: Option<(&str, &Receipt)>,
-        (spare, timed): (Option<&duty::LeftBound>, &mut TimedAnswers),
+        (spare, timed): (Option<&duty::LeftBound>, &mut Timed),
     ) -> Result<Option<Attempt>> {
         use super::super::{handovers, managed_plan};
         let Some(plan) = &exact.plan else {
@@ -1315,16 +1376,18 @@ impl Manager {
             }
             let proven = by_time.as_deref() == Some(account.account.id.as_str());
             // Asked under no lock, right before the start. The choice itself has just asked Codex.
+            let mut asked_at = None;
             if client == AccountClient::ClaudeCode
                 && (proven || spare.is_some() && by_time.is_some())
             {
                 let key = route_key(&account);
                 let kept = timed
+                    .answers
                     .get(&key)
                     .filter(|(at, _)| (0..=PROOF_MS).contains(&(now() - at)))
-                    .map(|(_, told)| *told);
-                let told = match kept {
-                    Some(told) => told,
+                    .copied();
+                let (at, told) = match kept {
+                    Some(kept) => kept,
                     None => {
                         let env = super::super::moves::billing_environment(service, client)?;
                         let billing = BillingCheck {
@@ -1333,12 +1396,35 @@ impl Manager {
                         };
                         let cwd = exact.location.cwd.as_path();
                         let told = service.time_route(&account, cwd, billing);
-                        timed.insert(key, (now(), told));
-                        told
+                        let at = now();
+                        timed.answers.insert(key, (at, told));
+                        // A person can read why the account that was left was passed over.
+                        if proven && matches!(told, Err((true, _))) {
+                            let kind = RecoveryHistoryKind::Waiting;
+                            let mut row = HistoryRow::of(episode, kind, now());
+                            row.account_id = Some(account.account.id.clone());
+                            row.reason = Some("sign_in_unanswered".into());
+                            let write = Change::PutRecovery(RecoveryWrite {
+                                policy: None,
+                                episode: None,
+                                history: &[row],
+                                mail: None,
+                            });
+                            let mut db = store.lock().expect("store poisoned");
+                            db.apply(&[write]).map_err(store_failure)?;
+                        }
+                        (at, told)
                     }
                 };
+                asked_at = Some(at);
                 match told {
                     Ok(()) => {}
+                    // It is left out of this look only, and the try goes on without it.
+                    Err((true, _)) if proven => {
+                        timed.left_silent = true;
+                        excluded.insert(account.account.id);
+                        continue;
+                    }
                     Err((true, reason)) => {
                         return Ok(Some(Attempt::Wait {
                             reason,
@@ -1353,6 +1439,17 @@ impl Manager {
                     }
                 }
             }
+            if timed.left_silent
+                && let Some(left) = spare
+                && self.tried_after(store, episode, left.reset)?
+            {
+                return Ok(Some(Attempt::Wait {
+                    reason: "sign_in_check",
+                    until: None,
+                    evidence: false,
+                    account: None,
+                }));
+            }
             let admission = Admission {
                 episode: episode.clone(),
                 op_id: op_id.into(),
@@ -1364,6 +1461,8 @@ impl Manager {
                 line: false,
                 undated: false,
                 by_time: proven,
+                left_silent: timed.left_silent,
+                asked: asked_at,
             };
             let resume =
                 if exact.resume_supported && pick.selected.tuple.client == exact.binding.client {
@@ -1409,6 +1508,8 @@ impl Manager {
                                 line: false,
                                 undated: false,
                                 by_time: proven,
+                                left_silent: timed.left_silent,
+                                asked: asked_at,
                             }),
                             recovery_receipt: duty.map(|(_, receipt)| receipt),
                             recovery_op_id: Some(op_id),
@@ -1439,6 +1540,11 @@ impl Manager {
             }
             if terminal(&db, &exact.row.id)?.generation != exact.row.generation {
                 return Ok(Some(Attempt::Cancel("superseded")));
+            }
+            // The next look asks again, and the account stays in the choice.
+            let why = cause.details.get("recovery");
+            if why.and_then(serde_json::Value::as_str) == Some(ANSWER_AGED) {
+                return Ok(Some(Attempt::busy(&exact.source)));
             }
             unanswered |= codex_rights::unanswered(&cause);
             // One held since the choice stays in the plan, so the next choice names its hold.

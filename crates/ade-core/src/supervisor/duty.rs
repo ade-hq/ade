@@ -1539,6 +1539,21 @@ pub(crate) fn reset_proof(
 #[cfg(test)]
 pub(crate) static ASKABLE: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// Test builds only. The accounts whose next admission is judged by a clock put forward past what an
+/// answer about their sign-in proves.
+#[cfg(test)]
+pub(crate) static AGED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub(crate) fn aged(account: &str) -> i64 {
+    let mut aged = AGED.lock().expect("aged accounts poisoned");
+    let found = aged.iter().position(|one| one == account);
+    found.map_or(0, |found| {
+        aged.remove(found);
+        claude_usage::PROOF_MS + 1
+    })
+}
+
 pub(crate) fn cannot_be_asked(row: &AccountRecord) -> bool {
     #[cfg(test)]
     if ASKABLE
