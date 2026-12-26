@@ -18,6 +18,8 @@ mod settings;
 mod sprints;
 mod strictness;
 mod tasks;
+#[cfg(test)]
+pub(crate) use tasks::starts_again_line;
 mod terminals;
 mod wire;
 mod worktrees;

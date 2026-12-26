@@ -542,10 +542,21 @@ fn print(op: &str, result: &Value, json_output: bool) -> ExitCode {
                 if let Some(receipt) = result["receipt_id"].as_str() {
                     println!("Receipt {receipt}");
                 }
+                if let Some(line) = starts_again_line(&result["task"]) {
+                    println!("{line}");
+                }
             }
         }
     }
     ExitCode::SUCCESS
+}
+
+/// What `ade task show` says of a stopped holder that adehq starts again, so that whoever asks there
+/// does not start another agent for the same work (tasks.md 2.4).
+pub(crate) fn starts_again_line(task: &Value) -> Option<&'static str> {
+    items(task, "assignments")
+        .any(|one| one["worker_ended"]["starts_again"] == true)
+        .then_some("limit used up, adehq will start the agent again")
 }
 
 /// The answer of a ready return, or none when it did not say.

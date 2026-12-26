@@ -696,13 +696,33 @@ async fn a_task_names_no_time_for_an_agent_that_ended_by_itself() {
     assert_eq!(row, json!([null, null]));
 }
 
+/// What `ade task show` prints of a stop that adehq ends by itself.
+async fn shown_line(client: &mut Client, task: &str) -> Option<&'static str> {
+    let read = client
+        .req("task.get", json!({"task": {"task_id": task}}))
+        .await;
+    crate::cli::starts_again_line(&ok(&read)["task"])
+}
+
+async fn no_wait_is_left(core: &Core) {
+    wait("the end of the wait", || {
+        let open = "SELECT count(*) FROM recovery_episodes WHERE closed_at IS NULL";
+        let open: i64 = core.db().query_row(open, [], |row| row.get(0)).unwrap();
+        (open == 0).then_some(())
+    })
+    .await;
+}
+
 /// Events: the agent with a task meets a limit, and no account of the plan names a reset. While it
 /// stands there, its task says no more than that the limit is used up. The app is then updated: with
-/// the recovery of resets the row says that adehq starts the agent again and the task says it too,
-/// until the tries are used up; without that recovery neither promises anything.
+/// the recovery of resets the row says that adehq starts the agent again, and the task says it too,
+/// to the window and in `ade task show`; without that recovery neither promises anything. The
+/// promise ends when the recovery is switched off, when the tries are used up, and once the agent
+/// runs again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_task_says_that_the_agent_starts_again_only_where_its_row_does() {
-    for recovers in [true, false] {
+    for ending in ["never", "switched off", "tries used up", "runs again"] {
+        let recovers = ending != "never";
         let mut core = core(50);
         let mut owner = core.owner().await;
         let pair = Pair::claude(&core, &mut owner, false).await;
@@ -711,10 +731,10 @@ async fn a_task_says_that_the_agent_starts_again_only_where_its_row_does() {
         let on = (pair.project.as_str(), &pair.first);
         let mut agent = agent(&core, &mut owner, on, "worker").await;
         let task = gets_a_task_from_the_pm(&core, &mut owner, &pair, &agent).await;
+        let off = json!({"role_id":agent.started["role"]["id"], "on_reboot":false,
+            "on_crash":false, "on_reset":false, "authority":"ade", "expect_revision":1});
         if !recovers {
-            let off = json!({"role_id":agent.started["role"]["id"], "on_reboot":false,
-                "on_crash":false, "on_reset":false, "authority":"ade", "expect_revision":1});
-            ok(&owner.req("role.recovery.set", off).await);
+            ok(&owner.req("role.recovery.set", off.clone()).await);
         }
         cannot_be_asked(&[&pair.first, &pair.second]);
         later(&core, || pair.first.reading(&core, 100, soon));
@@ -739,8 +759,9 @@ async fn a_task_says_that_the_agent_starts_again_only_where_its_row_does() {
         .await;
         // It stands there, and Claude Code may go on by itself: nothing says that adehq starts it.
         let ended = read_end(&mut owner, &task).await;
-        assert_eq!(ended.get("until"), None, "{recovers} {ended}");
-        assert_eq!(ended.get("starts_again"), None, "{recovers} {ended}");
+        assert_eq!(ended.get("until"), None, "{ending} {ended}");
+        assert_eq!(ended.get("starts_again"), None, "{ending} {ended}");
+        assert_eq!(shown_line(&mut owner, &task).await, None, "{ending}");
 
         drop(owner);
         core.restart();
@@ -758,34 +779,45 @@ async fn a_task_says_that_the_agent_starts_again_only_where_its_row_does() {
         assert_eq!(row["state"], waits, "{row}");
         assert_eq!(row["reset_at"], Value::Null, "{row}");
         let ended = read_end(&mut owner, &task).await;
-        assert_eq!(ended["reason"], "at_limit", "{recovers} {ended}");
-        assert_eq!(ended.get("until"), None, "{recovers} {ended}");
+        assert_eq!(ended["reason"], "at_limit", "{ending} {ended}");
+        assert_eq!(ended.get("until"), None, "{ending} {ended}");
         let starts = recovers.then(|| json!(true));
         assert_eq!(ended.get("starts_again"), starts.as_ref(), "{ended}");
+        let line = recovers.then_some("limit used up, adehq will start the agent again");
+        assert_eq!(shown_line(&mut owner, &task).await, line, "{ending}");
         assert_eq!(stored_end(&core, &task).get("starts_again"), None);
         assert_no_launch(&core);
 
-        if !recovers {
-            continue;
+        match ending {
+            "switched off" => {
+                ok(&owner.req("role.recovery.set", off).await);
+                no_wait_is_left(&core).await;
+            }
+            "tries used up" => {
+                // The account has room again, and no try is left for it.
+                later(&core, || {
+                    let used = "UPDATE recovery_episodes SET attempts = 3 WHERE closed_at IS NULL";
+                    assert_eq!(core.db().execute(used, []).unwrap(), 1);
+                });
+                later(&core, || pair.first.reading(&core, 20, now() + RESET));
+                looks_now(&core);
+                no_wait_is_left(&core).await;
+                let row = recovery(&mut owner, &pair.project, &agent).await;
+                assert_eq!(row["last"]["outcome"], "failed", "{row}");
+                assert_no_launch(&core);
+            }
+            "runs again" => {
+                later(&core, || pair.first.reading(&core, 20, now() + RESET));
+                looks_now(&core);
+                let launch = last_launch(&core);
+                assert_resume(&launch, &pair.first, &agent.launch);
+                let _peer = resumed(&core, &agent, &launch).await;
+            }
+            _ => continue,
         }
-        // The last try is used up, and the account has room again: the wait gives up.
-        later(&core, || {
-            let used = "UPDATE recovery_episodes SET attempts = 3 WHERE closed_at IS NULL";
-            assert_eq!(core.db().execute(used, []).unwrap(), 1);
-        });
-        later(&core, || pair.first.reading(&core, 20, now() + RESET));
-        looks_now(&core);
-        wait("the end of the tries", || {
-            let open = "SELECT count(*) FROM recovery_episodes WHERE closed_at IS NULL";
-            let open: i64 = core.db().query_row(open, [], |row| row.get(0)).unwrap();
-            (open == 0).then_some(())
-        })
-        .await;
-        let row = recovery(&mut owner, &pair.project, &agent).await;
-        assert_eq!(row["last"]["outcome"], "failed", "{row}");
         let ended = read_end(&mut owner, &task).await;
-        assert_eq!(ended.get("starts_again"), None, "{ended}");
-        assert_no_launch(&core);
+        assert_eq!(ended.get("starts_again"), None, "{ending} {ended}");
+        assert_eq!(shown_line(&mut owner, &task).await, None, "{ending}");
     }
 }
 
