@@ -286,8 +286,19 @@ async fn a_session_on_an_account_signed_in_with_a_key_goes_on_only_by_the_person
             let press = json!({"session": "resume"});
             let pressed = role.relaunch(&mut case.owner, 1, press).await;
             if paid {
-                assert_eq!(pressed["ok"], false, "{pressed}");
+                let error = &pressed["error"];
+                assert_eq!(error["code"], "no_account", "{pressed}");
+                let candidates = error["details"]["candidates"].as_array().unwrap();
+                let own: Vec<_> = (candidates.iter())
+                    .filter(|one| one["account_id"] == json!(case.own.id))
+                    .collect();
+                assert!(!own.is_empty(), "{pressed}");
+                for one in own {
+                    let reasons = one["reasons"].as_array().unwrap();
+                    assert!(reasons.contains(&json!("metered")), "{pressed}");
+                }
                 case.nobody_launched();
+                assert!(terminal_generation(&case.core, role.terminal(), 1).is_some());
             } else {
                 assert_account(ok(&pressed), &case.own);
                 assert_eq!(case.launched().session, role.launch.session);
