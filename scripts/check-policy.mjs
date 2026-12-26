@@ -1237,8 +1237,7 @@ function checkUnitSuites(file, jobs, aggregate) {
 
 // `gate` sees each native job by its id and the merge guard by its name, but a test step that is
 // gone or may fail leaves its job green. So the tests of each are fixed here.
-const nativeTests = {
-  native: ["runner.os == 'Windows'", "bun run test"],
+const macOSTests = {
   "native-macos": [
     "env.MACOS_PART == 'workspace'",
     `time bun run test:ui
@@ -1252,6 +1251,33 @@ exit "$result"`,
     'time node scripts/ci/rust-tests.mjs macos-loopback "$RUNNER_TEMP/macos-tests.json"',
   ],
 };
+const windowsTests = {
+  native: {
+    condition: "${{ !cancelled() && runner.os == 'Windows' }}",
+    uploadWhen: "${{ always() && runner.os == 'Windows' }}",
+    artifact: "ade-windows-unit-tests-workspace",
+    suites: [
+      [
+        "test:ui",
+        "1-ui",
+        "--bail=0 --reporter=default --reporter=json --outputFile.json=../out/1-ui.json",
+      ],
+      ["test:rust", "2-rust", "--no-fail-fast"],
+    ],
+  },
+  "native-windows-loopback": {
+    condition: "${{ !cancelled() }}",
+    uploadWhen: "always()",
+    artifact: "ade-windows-unit-tests-loopback",
+    suites: [
+      ["test:rust:loopback", "3-loopback", "--no-fail-fast"],
+      ["test:rust:desktop-e2e", "4-desktop", "--no-fail-fast"],
+    ],
+  },
+};
+const windowsComparison = "windows-unit-tests";
+const windowsComparisonMode =
+  "${{ env.WINDOWS_UNIT_TESTS_REPORT_ONLY == 'true' }}";
 // The suites of `bun run test` that rust-tests.mjs runs in the macOS jobs. They share the libraries'
 // tests: `gate` compares the two lists.
 const macOSSuites = {
@@ -1331,6 +1357,122 @@ function requireMacOSLists(jobs) {
   );
 }
 
+function requireWindowsUnitTests(jobs, wholeTest) {
+  const macOSConditions = Object.values(macOSTests).map(([when]) => when);
+  const suites = [];
+  for (const [
+    id,
+    { condition, uploadWhen, artifact, suites: own },
+  ] of Object.entries(windowsTests)) {
+    const job = jobs[id];
+    const tests = job.steps.filter(
+      ({ run, if: when }) =>
+        suitesIn(run ?? "").length && !macOSConditions.includes(when),
+    );
+    assert.deepEqual(
+      tests.map((step) => [step.if, step.run.trim()]),
+      own.map(([suite, file, flags]) => [
+        condition,
+        `set +e
+bun run ${suite} ${flags} 2>&1 | tee out/${file}.log
+echo "${"$"}{PIPESTATUS[0]}" > out/${file}.exit`,
+      ]),
+      `${id} must run each of its Windows suites once and keep its log and exit code`,
+    );
+    suites.push(...tests.flatMap(({ run }) => suitesIn(run)));
+    const upload = job.steps.find((step) => step.id === "windows-logs");
+    assert.ok(
+      upload?.if === uploadWhen &&
+        upload.uses?.startsWith("actions/upload-artifact@") &&
+        upload.with?.name === artifact &&
+        upload.with?.path === "out/" &&
+        job.steps.indexOf(upload) > job.steps.indexOf(tests.at(-1)) &&
+        job.outputs?.["windows-logs"] ===
+          "${{ steps.windows-logs.outputs.artifact-id }}",
+      `${id} must publish its Windows logs after the tests`,
+    );
+  }
+  assert.deepEqual(
+    suites.sort(),
+    suitesIn(wholeTest).sort(),
+    "the two Windows jobs must run every suite of `bun run test` once",
+  );
+  assert.ok(
+    jobs.native.steps.some(
+      (step) =>
+        step.if === "runner.os == 'Windows'" &&
+        step.run === "cargo test --locked -p ade-platform --no-fail-fast",
+    ),
+    "the Windows platform tests must remain blocking",
+  );
+}
+
+function requireWindowsComparison(jobs) {
+  const comparison = jobs[windowsComparison];
+  const producers = Object.keys(windowsTests);
+  assert.deepEqual(
+    comparison?.needs,
+    ["plan", ...producers],
+    "the Windows comparison must need both Windows jobs",
+  );
+  assert.ok(
+    jobs.gate?.needs?.includes(windowsComparison),
+    "the gate must need the Windows comparison",
+  );
+  assert.ok(
+    comparison.if?.startsWith("${{ always() && ") &&
+      comparison["runs-on"] === "ubuntu-24.04" &&
+      !comparison.strategy,
+    "the Windows comparison must run once on Ubuntu even after a lost job",
+  );
+  const download = comparison.steps.find((step) =>
+    step.uses?.startsWith("actions/download-artifact@"),
+  );
+  const collectors = comparison.steps.filter(({ run }) =>
+    run?.includes("scripts/ci/windows-tests.mjs"),
+  );
+  const [collector] = collectors;
+  assert.ok(
+    download?.if ===
+      producers.map((id) => `needs.${id}.outputs.windows-logs`).join(" || ") &&
+      download.with?.["artifact-ids"] ===
+        producers
+          .map((id) => `${"$"}{{ needs.${id}.outputs.windows-logs }}`)
+          .join(",") &&
+      download.with?.path === "${{ runner.temp }}/windows-unit-tests" &&
+      download.with?.["merge-multiple"] === true &&
+      collectors.length === 1 &&
+      collector.if === "always()" &&
+      comparison.steps.indexOf(collector) >
+        comparison.steps.indexOf(download) &&
+      collector.run.includes(
+        'node scripts/ci/windows-tests.mjs "$RUNNER_TEMP/windows-unit-tests" || result=$?',
+      ) &&
+      collector.run.trimEnd().endsWith('exit "$result"') &&
+      collector.run.includes(
+        "report-only until the blocking switch is enabled",
+      ),
+    "the Windows comparison must gather the logs and report the shared verdict once",
+  );
+  const windowsJobs = [...producers, windowsComparison].map((id) => jobs[id]);
+  assert.ok(
+    windowsJobs.every((job) => !job["continue-on-error"]),
+    "the Windows jobs must not continue on error",
+  );
+  assert.deepEqual(
+    windowsJobs.flatMap(({ steps }) =>
+      steps.filter((step) => step["continue-on-error"]),
+    ),
+    [collector],
+    "only the Windows comparison step may continue on error",
+  );
+  assert.ok(
+    collector["continue-on-error"] === windowsComparisonMode &&
+      comparison.env?.WINDOWS_UNIT_TESTS_REPORT_ONLY === "true",
+    "the Windows comparison must report its verdict in report-only mode",
+  );
+}
+
 function requireNativeJobs(jobs, wholeTest) {
   for (const [id, { name, machine, part }] of Object.entries(nativeJobs)) {
     const job = jobs[id];
@@ -1341,33 +1483,36 @@ function requireNativeJobs(jobs, wholeTest) {
     );
     assert.ok(!job["continue-on-error"], `${id} must not continue on error`);
     assert.ok(jobs.gate?.needs?.includes(id), `gate must need ${id}`);
-    const tests = job.steps.filter(({ run }) => suitesIn(run ?? "").length);
-    const [condition, command] = nativeTests[id];
-    assert.deepEqual(
-      tests
-        .filter(
-          (step) =>
-            step.if === condition && (!part || !step["continue-on-error"]),
-        )
-        .map((step) => step.run.trim()),
-      [command],
-      `${id} must run exactly its own tests`,
-    );
-    assert.equal(
-      tests.length,
-      Object.keys(nativeJobs).length,
-      "every test step of the native jobs must belong to one of them",
-    );
+    if (part) {
+      const tests = job.steps.filter(
+        ({ run, if: when }) =>
+          suitesIn(run ?? "").length && when !== windowsTests.native.condition,
+      );
+      assert.deepEqual(
+        tests.map((step) => [
+          step.if,
+          step.run.trim(),
+          step["continue-on-error"],
+        ]),
+        Object.values(macOSTests).map(([when, command]) => [
+          when,
+          command,
+          undefined,
+        ]),
+        `${id} must run exactly its own tests`,
+      );
+    }
   }
   // Each job builds the web assets in a step of its own.
   assert.deepEqual(
-    Object.keys(nativeJobs)
-      .filter((id) => nativeJobs[id].part)
-      .flatMap((id) => suitesIn(nativeTests[id][1]))
+    Object.values(macOSTests)
+      .flatMap(([, command]) => suitesIn(command))
       .sort(),
     suitesIn(wholeTest).sort(),
     "the two macOS jobs must run every suite of `bun run test` once",
   );
+  requireWindowsUnitTests(jobs, wholeTest);
+  requireWindowsComparison(jobs);
 }
 
 function checkNativeJobs(file, jobs) {
@@ -1386,6 +1531,10 @@ function checkNativeJobs(file, jobs) {
   assert.throws(
     () => requireNativeJobs(jobs, `${wholeTest} && bun run test:new`),
     /must run every suite of `bun run test` once/,
+  );
+  assert.throws(
+    () => requireWindowsUnitTests(jobs, `${wholeTest} && bun run test:new`),
+    /the two Windows jobs must run every suite/,
   );
   const altered = (change) => {
     const changed = JSON.parse(JSON.stringify(jobs));
@@ -1431,7 +1580,8 @@ function checkNativeJobs(file, jobs) {
         message,
       );
   for (const id of Object.keys(nativeJobs)) {
-    const own = (step) => step.run?.trim() === nativeTests[id][1];
+    const own = (step) =>
+      macOSTests[id] && step.run?.trim() === macOSTests[id][1];
     const lost = new RegExp(`${id} must run exactly its own tests`);
     const changes = [
       [(changed) => delete changed[id], new RegExp(`${id} must be one job`)],
@@ -1447,23 +1597,62 @@ function checkNativeJobs(file, jobs) {
         ({ gate }) => (gate.needs = gate.needs.filter((job) => job !== id)),
         new RegExp(`gate must need ${id}`),
       ],
-      [
-        (changed) =>
-          (changed[id].steps = changed[id].steps.filter((s) => !own(s))),
-        lost,
-      ],
     ];
     if (nativeJobs[id].part)
-      changes.push([
-        (changed) => (changed[id].steps.find(own)["continue-on-error"] = true),
-        lost,
-      ]);
+      changes.push(
+        [
+          (changed) =>
+            (changed[id].steps = changed[id].steps.filter((s) => !own(s))),
+          lost,
+        ],
+        [
+          (changed) =>
+            (changed[id].steps.find(own)["continue-on-error"] = true),
+          lost,
+        ],
+      );
     for (const [change, message] of changes) {
       // Not structuredClone alone: it keeps the steps that the three jobs share by an alias.
       const changed = JSON.parse(JSON.stringify(jobs));
       change(changed);
       assert.throws(() => requireNativeJobs(changed, wholeTest), message);
     }
+  }
+  for (const [id, { condition }] of Object.entries(windowsTests)) {
+    for (const count of [0, 2]) {
+      const changed = altered((copy) => {
+        const { steps } = copy[id];
+        const first = steps.findIndex(
+          (step) => step.if === condition && suitesIn(step.run ?? "").length,
+        );
+        steps.splice(first, 1, ...Array(count).fill(steps[first]));
+      });
+      assert.throws(
+        () => requireNativeJobs(changed, wholeTest),
+        new RegExp(`${id} must run each of its Windows suites once`),
+      );
+    }
+  }
+  for (const [change, message] of [
+    [
+      ({ gate }) =>
+        (gate.needs = gate.needs.filter((job) => job !== windowsComparison)),
+      /the gate must need the Windows comparison/,
+    ],
+    [
+      (changed) => (changed[windowsComparison].needs = ["plan", "native"]),
+      /the Windows comparison must need both Windows jobs/,
+    ],
+    [
+      (changed) =>
+        (changed[windowsComparison].if = changed[windowsComparison].if.replace(
+          "always() && ",
+          "",
+        )),
+      /even after a lost job/,
+    ],
+  ]) {
+    assert.throws(() => requireWindowsComparison(altered(change)), message);
   }
 }
 
@@ -1715,7 +1904,12 @@ function checkLanePolicy(file, workflow, jobs) {
   check("concept diff unavailable", concept, [], fullJobs);
   for (const job of diagnosticJobs) {
     // `native` stands for all the systems, the others for themselves.
-    const chosen = job === "native" ? Object.keys(nativeJobs) : [job];
+    const chosen =
+      job === "native"
+        ? Object.keys(nativeJobs)
+        : job === windowsComparison
+          ? [...Object.keys(windowsTests), windowsComparison]
+          : [job];
     check(`dispatch ${job}`, full, product, ["plan", ...chosen], {
       event: "workflow_dispatch",
       job,
