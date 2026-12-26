@@ -1,0 +1,14 @@
+diff --git a/crates/ade-core/src/agents/claude/limit_stop.rs b/crates/ade-core/src/agents/claude/limit_stop.rs
+index d9438327a..dd4dcfadf 100644
+--- a/crates/ade-core/src/agents/claude/limit_stop.rs
++++ b/crates/ade-core/src/agents/claude/limit_stop.rs
+@@ -100,7 +100,8 @@ impl Generation {
+                 self.prompted_at_limit = false;
+                 false
+             }
+-            Some("PostToolUse" | "PermissionRequest" | "Stop") => self.prompted_at_limit,
++            Some("PostToolUse" | "PermissionRequest") => self.prompted_at_limit,
++            Some("Stop") => true,
+             _ => false,
+         };
+         if answered {

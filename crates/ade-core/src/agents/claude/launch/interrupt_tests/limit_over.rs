@@ -1,6 +1,9 @@
 //! When the limit that a session met is over (docs/contracts/adapters.md 6.2).
 use super::*;
-use crate::wire::agents::AdapterState::{AtLimit, Running, WaitingApproval, WaitingInput};
+use crate::{
+    agents::claude::LimitRefusal,
+    wire::agents::AdapterState::{AtLimit, Running, WaitingApproval, WaitingInput},
+};
 
 fn at_limit(root: &Path) -> LaunchPlan {
     let mut plan = plan(root, Some("2.1.335"), None);
@@ -78,6 +81,53 @@ fn a_tool_that_ends_while_the_session_stands_at_its_limit_is_no_answer() {
     let tool = json!({"tool_name": "Read"});
     assert_eq!(report(&mut plan, "PostToolUse", tool), AtLimit);
     assert!(limited(&plan));
+}
+
+/// The turn that met the limit ends once more, by a late or a repeated report.
+#[test]
+fn a_stop_without_a_new_prompt_leaves_the_limit() {
+    let scratch = tempfile::tempdir().unwrap();
+    let mut plan = at_limit(scratch.path());
+    for _ in 0..2 {
+        report(&mut plan, "Stop", json!({}));
+        assert!(limited(&plan));
+    }
+    cut(&mut plan, "Stop");
+    assert!(limited(&plan));
+}
+
+/// In the dialogue the stream tells the refusal, before the hook of the same turn or after it.
+#[test]
+fn a_stop_after_a_limit_told_by_the_stream_leaves_it() {
+    let scratch = tempfile::tempdir().unwrap();
+    let resets_at = AT + 3_600_000;
+    let refusal = LimitRefusal { resets_at, at: AT };
+    let failure = json!({"error": "rate_limit", "prompt_id": "turn"});
+    for stream_first in [true, false] {
+        let mut plan = plan(scratch.path(), Some("2.1.335"), None);
+        report(&mut plan, "SessionStart", json!({"source": "startup"}));
+        prompt(&mut plan);
+        if stream_first {
+            plan.generation.refused_at_limit(refusal.clone(), AT);
+            // The stream alone sets no limit: the hook of the turn completes the proof.
+            assert!(!limited(&plan));
+        }
+        report(&mut plan, "StopFailure", failure.clone());
+        if !stream_first {
+            plan.generation.refused_at_limit(refusal.clone(), AT);
+        }
+        assert_eq!(plan.generation.stands_until(AT), Some(resets_at));
+        report(&mut plan, "Stop", json!({}));
+        assert_eq!(plan.generation.stands_until(AT), Some(resets_at));
+
+        // An answer before the reset ends the limit, and what the account was told is still known.
+        prompt(&mut plan);
+        report(&mut plan, "Stop", json!({}));
+        assert!(!limited(&plan));
+        assert_eq!(plan.generation.stands_until(AT), None);
+        assert_eq!(plan.generation.limit_reset(AT), Some(resets_at));
+        assert_eq!(plan.generation.limit_reset(resets_at), None);
+    }
 }
 
 #[test]
