@@ -83,6 +83,7 @@ export function LimitRing(
         <span class="ov-limit-window-name">
           {props.name}
           <Show when={props.remaining && props.percent !== null}>
+            {", "}
             <small class="ov-limit-left">
               {strings.overview.limits.leftLabel}
             </small>

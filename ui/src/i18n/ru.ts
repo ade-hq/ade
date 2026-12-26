@@ -4973,6 +4973,8 @@ export const ru: typeof en = {
       planReadFailed: "Не удалось прочитать аккаунты проекта.",
       defaultAccount:
         "Если для роли аккаунт не выбран, adehq берёт аккаунт по умолчанию для каждой программы. При запуске можно выбрать другой.",
+      newAgentDefault: "Новый агент берёт аккаунт по умолчанию.",
+      defaultAccountMark: "По умолчанию",
       outsidePlan: "Вне плана",
       workingNow: "Работают сейчас",
       otherAccounts: "Другие аккаунты",
@@ -4982,6 +4984,7 @@ export const ru: typeof en = {
       projectUsed: (percent: string, window: string) =>
         `Проект потратил ${percent} лимита (${window}).`,
       noProjectUsage: "Проект не работал на нём за последние 30 дней",
+      noGroupUsage: "Проект не работал на этих аккаунтах за последние 30 дней",
       agentReports: "Новые числа появятся, когда агент сообщит лимиты.",
       none: "Аккаунтов нет",
       noneText: "Подключите аккаунт или добавьте его в настройках проекта.",

@@ -38,6 +38,8 @@ export function ProjectLimitRow(props: {
   working?: readonly string[] | undefined;
   outsidePlan?: boolean | undefined;
   hidden?: boolean | undefined;
+  defaultAccount?: boolean | undefined;
+  groupHistory?: boolean | undefined;
   reading?: boolean | undefined;
   readFailed?: boolean | undefined;
   before?: JSX.Element;
@@ -62,8 +64,9 @@ export function ProjectLimitRow(props: {
   const projectShare = () => {
     if (!props.limits) return null;
     if (!project()?.relations.includes("used")) {
-      return hasAgent() ? null : text.noProjectUsage;
+      return hasAgent() || props.groupHistory ? null : text.noProjectUsage;
     }
+    if (needsLogin() || props.limits.home) return null;
     const share = project()?.share;
     const current = reading();
     if (
@@ -121,8 +124,13 @@ export function ProjectLimitRow(props: {
         <Show when={windows().length > 0 && reading()}>
           {(current) => <StaleChip reading={current()} />}
         </Show>
+        <Show when={props.defaultAccount}>
+          <span class="muted ov-limit-default">{text.defaultAccountMark}</span>
+        </Show>
         <Show when={props.outsidePlan}>
-          <span class="ov-limit-text muted">{text.outsidePlan}</span>
+          <span class="ov-limit-text ov-limit-outside muted">
+            {text.outsidePlan}
+          </span>
         </Show>
         {props.after}
       </div>

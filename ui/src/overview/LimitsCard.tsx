@@ -83,7 +83,33 @@ export function LimitsCard(props: {
     projectId: () => (props.open ? props.projectId : undefined),
     version: () => core?.terminalClient(),
   });
-  const projectPlan = plan.result;
+  // A tab switch or a lost connection can clear the reader's scope. Keep the
+  // last plan for this card while the same project is waiting for a new answer.
+  const lastPlan = createMemo<
+    | {
+        projectId: string;
+        result: NonNullable<ReturnType<typeof plan.result>>;
+        empty: boolean;
+      }
+    | undefined
+  >((previous) => {
+    const projectId = props.projectId;
+    const result = plan.result();
+    if (result) {
+      return {
+        projectId,
+        result,
+        empty: projectPlanHasNoAccounts(result, actions()?.list() ?? []),
+      };
+    }
+    if (
+      previous?.projectId === projectId &&
+      (!props.open || !core?.terminalClient() || plan.mode() === "loading")
+    )
+      return previous;
+    return undefined;
+  });
+  const projectPlan = () => lastPlan()?.result;
   const [longPlanRead, setLongPlanRead] = createSignal(false);
   createEffect(
     () => [props.projectId, plan.mode()] as const,
@@ -96,8 +122,7 @@ export function LimitsCard(props: {
   );
   const pendingPlan = () => !projectPlan() && plan.mode() === "loading";
   const failedPlan = () => !projectPlan() && plan.mode() === "unknown";
-  const emptyPlan = () =>
-    projectPlanHasNoAccounts(projectPlan(), actions()?.list() ?? []);
+  const emptyPlan = () => lastPlan()?.empty ?? false;
   const planAccounts = createMemo(() => {
     const current = projectPlan();
     return current?.mode === "managed"
@@ -119,6 +144,8 @@ export function LimitsCard(props: {
     (watch.result()?.accounts ?? []).some(isPreferred),
   );
   const defaultAccount = () =>
+    Boolean(watch.result()) &&
+    !watch.problem() &&
     !preferred() &&
     (projectPlan()?.mode === "legacy" || !actions()?.planAvailable());
 
@@ -182,10 +209,11 @@ export function LimitsCard(props: {
     visit: ReturnType<typeof visit>;
     settled: boolean;
   } | null>((previous) => {
-    if (!props.open) return null;
+    const projectId = props.projectId;
+    if (!props.open || (core && !core.terminalClient()))
+      return previous?.projectId === projectId ? previous : null;
     const result = watch.result();
     if (!result) return null;
-    const projectId = props.projectId;
     const managed = planAccounts();
     const candidates = result.accounts.filter((account) => {
       if (account.home === "missing" || account.home === "not_a_directory")
@@ -233,7 +261,7 @@ export function LimitsCard(props: {
     });
     return {
       ...previous,
-      rows: groups([...rows, ...remaining.values()]),
+      rows: groups([...rows, ...worstFirst([...remaining.values()])]),
     };
   });
   const accounts = () => ordered()?.rows ?? [];
@@ -266,6 +294,19 @@ export function LimitsCard(props: {
     () =>
       accounts().filter(({ account_id }) => running().has(account_id)).length,
   );
+  const groupHistory = createMemo(() => {
+    const idle = accounts().slice(activeCount());
+    return (
+      idle.length > 1 &&
+      idle.every(
+        (account) =>
+          !account.projects.some(
+            ({ project_id, relations }) =>
+              project_id === props.projectId && relations.includes("used"),
+          ),
+      )
+    );
+  });
   const visibleCount = () =>
     activeCount() || Math.min(idlePreview, accounts().length);
   const settingsHref = () =>
@@ -298,7 +339,7 @@ export function LimitsCard(props: {
         </a>
       }
     >
-      <Show when={actions()}>
+      <Show when={actions() || projectPlan()}>
         <div class="ov-limit-actions">
           <Show when={pendingPlan() && longPlanRead()}>
             <p class="muted" role="status">
@@ -314,7 +355,7 @@ export function LimitsCard(props: {
             <p class="muted">{emptyProjectPlanText()}</p>
           </Show>
           <Show when={defaultAccount()}>
-            <p class="muted">{text.defaultAccount}</p>
+            <p class="muted">{text.newAgentDefault}</p>
           </Show>
           <a
             href={settingsHref()}
@@ -356,7 +397,16 @@ export function LimitsCard(props: {
                         index() === activeCount() && (all() || !activeCount())
                       }
                     >
-                      <li class="muted ov-limit-group">{text.otherAccounts}</li>
+                      <Show when={activeCount() > 0}>
+                        <li class="muted ov-limit-group">
+                          {text.otherAccounts}
+                        </li>
+                      </Show>
+                      <Show when={groupHistory()}>
+                        <li class="muted ov-limit-group-note">
+                          {text.noGroupUsage}
+                        </li>
+                      </Show>
                     </Show>
                     <ProjectLimitRow
                       account={account()}
@@ -368,6 +418,8 @@ export function LimitsCard(props: {
                         !planAccounts()?.has(account().account_id),
                       )}
                       hidden={!all() && index() >= visibleCount()}
+                      defaultAccount={defaultAccount() && account().is_default}
+                      groupHistory={index() >= activeCount() && groupHistory()}
                       reading={watch.reading(account().account_id)}
                       readFailed={watch.readFailed(account().account_id)}
                     />

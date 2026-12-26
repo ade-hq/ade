@@ -4931,6 +4931,8 @@ export const en = {
       planReadFailed: "Could not read the project accounts.",
       defaultAccount:
         "If no account is chosen for the role, adehq uses the default account of each program. You can choose another at the start.",
+      newAgentDefault: "A new agent uses the default account.",
+      defaultAccountMark: "Default",
       outsidePlan: "Outside the plan",
       workingNow: "Working now",
       otherAccounts: "Other accounts",
@@ -4940,6 +4942,8 @@ export const en = {
       projectUsed: (percent: string, window: string) =>
         `This project used ${percent} of the allowance (${window}).`,
       noProjectUsage: "This project has not worked on it in the last 30 days",
+      noGroupUsage:
+        "This project has not worked on these accounts in the last 30 days",
       agentReports: "Fresh numbers appear when the agent reports new limits.",
       none: "No accounts",
       noneText: "Connect an account or add one in Project accounts.",

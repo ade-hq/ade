@@ -1023,6 +1023,8 @@ const models: Omit<Common_usage_models_result, "period"> = {
 };
 
 type Setup = {
+  holdUsage?: boolean;
+  holdPlanReply?: boolean;
   holdLimitRead?: boolean;
   refuseLimitRead?: string;
   holdPlanRead?: boolean;
@@ -1045,6 +1047,8 @@ type Setup = {
 
 type Asked = { op: string; args: Record<string, unknown> };
 type Bridge = {
+  releasePlanReply: () => void;
+  disconnect: () => void;
   asked: Asked[];
   replaceLimits: (accounts: Common_usage_limits_result["accounts"]) => void;
   releaseLimitRead: () => void;
@@ -1137,7 +1141,22 @@ function coreBridge(setup: Setup) {
   let held: (() => void)[] = [];
   let heldLimitRead: (() => void) | undefined;
   let heldPlanReads: (() => void)[] = [];
+  let disconnected = false;
+  let planReply: (() => void) | undefined;
   const bridge: Bridge = {
+    releasePlanReply() {
+      setup.holdPlanReply = false;
+      planReply?.();
+      planReply = undefined;
+    },
+    disconnect() {
+      disconnected = true;
+      const reason = encoder.encode(JSON.stringify({ reason: "closed" }));
+      const message = new Uint8Array(reason.length + 1);
+      message[0] = 0xff;
+      message.set(reason, 1);
+      channel?.({ index: index++, message });
+    },
     asked: [],
     releaseLimitRead() {
       heldLimitRead?.();
@@ -1205,6 +1224,7 @@ function coreBridge(setup: Setup) {
       });
     },
   };
+  if (setup.holdUsage) bridge.holding = true;
   type Frame = { t: string; id: number; op: string } & Pick<Asked, "args">;
   const receive = (frame: Frame) => {
     const { op, args } = frame;
@@ -1267,6 +1287,11 @@ function coreBridge(setup: Setup) {
       case "account.client_icons":
         return reply(id, { icons: [] });
       case "account.plan.get":
+        if (setup.holdPlanReply && setup.accountPlan) {
+          const saved = setup.accountPlan;
+          planReply = () => reply(id, saved);
+          return;
+        }
         if (setup.holdPlanRead) {
           heldPlanReads.push(() => refuse(id, "internal"));
           return;
@@ -1334,6 +1359,7 @@ function coreBridge(setup: Setup) {
       async invoke(command: string, args: unknown) {
         switch (command) {
           case "core_open":
+            if (disconnected) throw new Error("core unreachable");
             channel = callbacks.get(
               (args as { channel: { id: number } }).channel.id,
             );
@@ -4442,3 +4468,243 @@ for (const locale of ["ru", "en"] as const) {
     },
   );
 }
+
+test(
+  "ADE-938 a compact idle group shows the default and one history note",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const fixture = overviewFixture();
+    const [claude, codex] = fixture.limits.accounts;
+    if (!claude || !codex) throw new Error("Missing idle account fixture");
+    for (const row of [claude, codex]) {
+      row.place = "other";
+      row.projects = [];
+    }
+    const spare = {
+      ...codex,
+      account_id: "01a254bc-f780-7004-8004-133000002938",
+      label: "Codex spare",
+      is_default: false,
+    };
+    fixture.limits.accounts.push(spare);
+    fixture.accounts.push({
+      ...account(spare.account_id, spare.client, spare.label),
+      is_default: false,
+    });
+    await addCoreBridge(page, coreBridge, fixture);
+    await page.goto(`/?project=${projectId}`);
+    const card = page.getByRole("region", { name: "Лимиты проекта" });
+    const rows = card.locator("[data-account]:visible");
+    await expect(rows).toHaveCount(3);
+    await expect
+      .soft(
+        card.getByText("Новый агент берёт аккаунт по умолчанию.", {
+          exact: true,
+        }),
+        "one short sentence describes the default",
+      )
+      .toBeVisible();
+    await expect
+      .soft(
+        card.getByText("Другие аккаунты", { exact: true }),
+        "there is no second heading when nobody is working",
+      )
+      .toHaveCount(0);
+    await expect
+      .soft(
+        card.getByText(
+          "Проект не работал на этих аккаунтах за последние 30 дней",
+          {
+            exact: true,
+          },
+        ),
+        "the idle group has exactly one history note",
+      )
+      .toHaveCount(1);
+    await expect
+      .soft(
+        card.getByText("Проект не работал на нём за последние 30 дней", {
+          exact: true,
+        }),
+        "fully idle rows do not repeat the history note",
+      )
+      .toHaveCount(0);
+    await expect
+      .soft(
+        rows
+          .filter({ hasText: claude.label })
+          .getByText("По умолчанию", { exact: true }),
+        "the default badge belongs to the default account",
+      )
+      .toBeVisible();
+    await expect
+      .soft(
+        rows
+          .filter({ hasText: spare.label })
+          .getByText("По умолчанию", { exact: true }),
+      )
+      .toHaveCount(0);
+    await expect
+      .soft(
+        rows.filter({ hasText: claude.label }).locator(".ov-limit-window-name"),
+      )
+      .toHaveText("Неделя, осталось");
+  },
+);
+
+test.describe("ADE-938 review plan and limits timing", () => {
+  test.use({ viewport: { width: 1200, height: 800 } });
+  const tags = { tag: ["@chromium", "@nightly-webkit"] };
+  const card = (page: Page) =>
+    page.getByRole("region", { name: "Лимиты проекта" });
+  const legacy = {
+    revision: 1,
+    mode: "legacy",
+    plan: null,
+    roles: [],
+    limits: [],
+  } satisfies Common_account_plan_result;
+  const bridgeCall = (
+    page: Page,
+    command: "releasePlanReply" | "disconnect" | "failLimits",
+  ) =>
+    page.evaluate((op) => {
+      const bridge = (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE;
+      if (op === "failLimits") {
+        bridge.failing = "usage.limits";
+        bridge.release();
+      } else {
+        bridge[op]();
+      }
+    }, command);
+
+  test(
+    "ADE-938 review order sorts newly revealed idle accounts",
+    tags,
+    async ({ page }) => {
+      const fixture = overviewFixture();
+      const [working, calm] = fixture.limits.accounts;
+      if (!working || !calm || calm.reading.state !== "fresh")
+        throw new Error("Missing limits fixture");
+      working.place = "bound";
+      working.projects = [
+        {
+          project_id: projectId,
+          name: fixture.project.name,
+          relations: ["bound"],
+        },
+      ];
+      calm.reading.windows = [overviewWindow("week", 10)];
+      const hot = {
+        ...calm,
+        account_id: "01a254bc-f780-7004-8004-133000002941",
+        label: "Near the limit",
+        reading: {
+          ...calm.reading,
+          windows: [overviewWindow("week", 92)],
+        },
+      };
+      fixture.accounts.push(account(hot.account_id, hot.client, hot.label));
+      fixture.limits.accounts.push(hot);
+      fixture.features.push("account_plan");
+      await addCoreBridge(page, coreBridge, {
+        ...fixture,
+        accountPlan: legacy,
+        holdPlanReply: true,
+      });
+      await page.goto(`/?project=${projectId}`);
+      const names = card(page).locator("[data-account]:visible .ov-limit-name");
+      await expect(names).toHaveText([working.label]);
+      await expect
+        .poll(async () => (await asked(page, "account.plan.get")).length)
+        .toBeGreaterThan(0);
+      await bridgeCall(page, "releasePlanReply");
+      await card(page)
+        .getByRole("button", { name: "Показать все (3)" })
+        .click();
+      await expect(
+        names,
+        "new idle accounts open nearest a stop first",
+      ).toHaveText([working.label, hot.label, calm.label]);
+    },
+  );
+
+  test(
+    "ADE-938 review offline keeps an empty plan free of other accounts",
+    tags,
+    async ({ page }) => {
+      const fixture = overviewFixture();
+      for (const row of fixture.limits.accounts) {
+        row.place = "other";
+        row.projects = [];
+      }
+      fixture.features.push("account_plan");
+      await page.clock.install();
+      await addCoreBridge(page, coreBridge, {
+        ...fixture,
+        accountPlan: {
+          ...legacy,
+          mode: "managed",
+          plan: { auto_move: false, allowed: [], overflow: [] },
+        },
+      });
+      await page.goto(`/?project=${projectId}`);
+      const rows = card(page).locator("[data-account]");
+      const empty = card(page).getByText(
+        "У агентов проекта нет доступного аккаунта.",
+        {
+          exact: false,
+        },
+      );
+      await expect(empty).toBeVisible();
+      await expect(rows).toHaveCount(0);
+      await bridgeCall(page, "disconnect");
+      // The app holds the last connection for four seconds after it closes.
+      await page.clock.runFor(4_250);
+      await expect(
+        page.getByText("Ядро: работает", { exact: true }),
+      ).toHaveCount(0);
+      await expect(
+        rows,
+        "offline managed plan must never show foreign accounts",
+      ).toHaveCount(0);
+      await expect(empty).toBeVisible();
+    },
+  );
+
+  test(
+    "ADE-938 review default is absent while limits load or fail",
+    tags,
+    async ({ page }) => {
+      const fixture = overviewFixture();
+      fixture.limits.accounts[0]!.place = "allowed";
+      fixture.features.push("account_plan");
+      await addCoreBridge(page, coreBridge, {
+        ...fixture,
+        accountPlan: legacy,
+        holdUsage: true,
+      });
+      await page.goto(`/?project=${projectId}`);
+      await expect
+        .poll(async () => (await asked(page, "usage.limits")).length)
+        .toBeGreaterThan(0);
+      await expect
+        .poll(async () => (await asked(page, "account.plan.get")).length)
+        .toBeGreaterThan(0);
+      const note = card(page).getByText(
+        /adehq берёт аккаунт по умолчанию|Новый агент берёт аккаунт по умолчанию/,
+      );
+      await expect
+        .soft(note, "no default claim while limits load")
+        .toHaveCount(0);
+      await bridgeCall(page, "failLimits");
+      await expect(
+        card(page).getByText("Не удалось получить эти данные от ядра adehq."),
+      ).toBeVisible();
+      await expect
+        .soft(note, "no default claim after failed limits")
+        .toHaveCount(0);
+    },
+  );
+});

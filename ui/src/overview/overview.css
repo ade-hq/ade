@@ -43,6 +43,7 @@
      runs down to the last of them, so both columns end level. */
   .ov-cell[data-block="waiting"],
   .ov-cell[data-block="ci"],
+  .ov-cell[data-fill-track],
   .ov-cell[data-tall]:not([data-block="agent-limits"]) {
     align-self: stretch;
   }
@@ -993,12 +994,21 @@
 }
 
 .ov-limit-left {
-  display: block;
   font-weight: normal;
 }
 
-.ov-limit-text {
-  overflow-wrap: anywhere;
+.ov-limit-group-note {
+  font-size: var(--text-sm);
+}
+
+.ov-limit-default {
+  font-size: var(--text-xs);
+  font-weight: normal;
+}
+
+.ov-limit-outside {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .ov-limit-who {
