@@ -20,11 +20,12 @@ jobs:
         with:
           node-version: "24.23.0"
           package-manager-cache: false
+      - name: Check public content
+        run: node scripts/check-public.mjs
       - name: Set up the runner
-        run: |
-          node scripts/check-public.mjs
-          bash scripts/ci/hosted-setup.sh bun
-          bun install --frozen-lockfile
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
       - name: Prove the unfamiliar refusal reaches the window assertion
         run: |
           log=$(mktemp)
