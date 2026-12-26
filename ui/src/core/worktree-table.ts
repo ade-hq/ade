@@ -11,7 +11,7 @@ import type { Task } from "../team/team-source";
 /** Folders asked at the same time; the core reads four at once for everybody. */
 const ASKED_AT_ONCE = 2;
 
-const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const uuid = /[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/i;
 
 export function byMade(worktrees: readonly Worktree[]): Worktree[] {
   const made = (item: Worktree) =>
@@ -41,12 +41,11 @@ export function folderTitle(
   if (worktree.location === "main") return { words: name, more: 0 };
   const [task] = tasks;
   if (task) return { key: task.id, words: task.title, more: tasks.length - 1 };
-  return {
-    words:
-      worktree.branch ??
-      (uuid.test(name) ? strings.page.worktrees.noBranch : name),
-    more: 0,
-  };
+  // Without a name of its own a branch is called as its folder.
+  const readable = [worktree.branch, name].find(
+    (words) => words && !uuid.test(words),
+  );
+  return { words: readable ?? strings.core.worktrees.people.noTask, more: 0 };
 }
 
 /** Changed files that Git does not have; null when it cannot be known. */
