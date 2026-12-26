@@ -275,7 +275,8 @@ async function open(page: Page) {
     roles: roles.filter((role) => role.project_id === teamProject.id),
     accounts,
   });
-  await page.goto(`/?project=${teamProject.id}&tab=settings`);
+  await page.goto(`/?project=${teamProject.id}&tab=overview`);
+  await page.getByRole("tab", { name: "Settings", exact: true }).click();
   const plan = page.locator("#project-account-plan");
   await expect(plan).toBeVisible();
   await expect.poll(() => counts(page)).toMatchObject({ open: 1 });
