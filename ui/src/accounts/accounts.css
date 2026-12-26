@@ -1198,3 +1198,16 @@
   flex-basis: 100%;
   color: var(--text-muted);
 }
+.account-remove-confirm {
+  padding-inline-start: calc(1rem + 2 * var(--space-1));
+}
+
+.account-remove-confirm > [hidden] {
+  display: none;
+}
+
+.account-remove-impact {
+  flex-basis: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

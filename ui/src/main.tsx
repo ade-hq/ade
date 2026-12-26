@@ -1,6 +1,7 @@
 import { render } from "@solidjs/web";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { App } from "./App";
+import { describeError } from "./core/errors";
 import { createCoreOverviewSource } from "./data/core-overview";
 import { createCoreSource, type CoreSource } from "./data/core-source";
 import { createCoreUsageSource } from "./data/core-usage";
@@ -24,12 +25,13 @@ import { readDataChoice } from "./data/source-choice";
 import { desktopWindow } from "./desktop";
 import { afterFirstFrame } from "./first-frame";
 import { desktopCarrier, restartDesktopCore } from "./ipc/carriers";
-import { CoreClient } from "./ipc/client";
+import { CoreClient, type RequestProblem } from "./ipc/client";
 import { LanUnreachable, PairingPage } from "./lan/PairingPage";
 import { OverviewSourceContext } from "./overview/overview-source";
 import { keepMovedPresses } from "./shell/moved-press";
 import { applyTheme } from "./shell/themes";
 import { leaveRoomForTrafficLights } from "./shell/traffic-lights";
+import { strings } from "./strings";
 import { createCoreTeamSource } from "./team/core-team-source";
 import { TeamSourceContext } from "./team/team-source";
 import { UsageSourceContext } from "./usage/usage-source";
@@ -50,11 +52,31 @@ const lan = !desktop && servedByCore();
 const token = lan ? readDeviceToken() : null;
 const choice = readDataChoice(location.search, desktop || lan);
 
+function recordRequest(problem: RequestProblem) {
+  if (
+    problem.kind === "core_error" &&
+    describeError(problem.error, true).text !== strings.core.unexpected
+  )
+    return;
+  const { operation, pending, kind } = problem;
+  void invoke("core_request_problem", {
+    operation,
+    pending,
+    kind: kind === "core_error" ? "untranslated_core_error" : kind,
+  }).catch(() => undefined);
+}
+
 function coreSourceFor(): CoreSource | null {
   if (choice !== "core") return null;
   if (desktop)
     return createCoreSource({
-      connect: () => CoreClient.connect(desktopCarrier()),
+      connect: () =>
+        CoreClient.connect(
+          desktopCarrier(),
+          undefined,
+          undefined,
+          recordRequest,
+        ),
       listRepositories: (folder) =>
         invoke<Repository[]>("list_repositories", { root: folder }),
       desktopBuild: () => invoke<DesktopBuild>("desktop_build"),

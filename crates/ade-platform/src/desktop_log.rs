@@ -4,11 +4,13 @@
 use std::fs::OpenOptions;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use crate::log_file::keep_newest;
 use crate::{Paths, PlatformError, build_id};
 
 const FILE: &str = "desktop.log";
+static WRITER: Mutex<()> = Mutex::new(());
 /// The file never grows past this; a start that would pass it drops the oldest half first.
 const MAX_FILE: usize = 64 * 1024;
 /// How much of one reason is kept, from its beginning, where the error or the panic's place is.
@@ -16,6 +18,9 @@ const MAX_REASON: usize = 8 * 1024;
 
 /// Adds one reason with the time, the build and the system, and returns the file's path.
 pub fn record_desktop_failure(paths: &dyn Paths, reason: &str) -> Result<PathBuf, PlatformError> {
+    let _writer = WRITER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let logs = &paths.dirs().logs;
     paths.ensure_private_dir(logs)?;
     let path = logs.join(FILE);

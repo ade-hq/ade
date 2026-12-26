@@ -538,3 +538,56 @@ async fn an_older_window_does_not_turn_all_accounts_into_a_list() {
         assert_eq!(ok(&saved)["plan"]["auto_move"], true, "{saved}");
     }
 }
+
+/// ADE-945 refuses a plan without accounts, and all accounts are written with both lists empty.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn all_accounts_are_saved_where_an_empty_list_is_refused() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let only = unchecked(&core, &mut owner, "only").await;
+    let mut window = editor(&core, true).await;
+    for place in [json!({}), json!({"project_id": project})] {
+        let before = window.req("account.plan.get", place.clone()).await;
+        let mut args = place.clone();
+        args["revision"] = ok(&before)["revision"].clone();
+        args["plan"] = json!({"auto_move": true, "allowed": [], "overflow": []});
+        let refused = window.req("account.plan.set", args.clone()).await;
+        let reason = &refused["error"]["details"]["reason"];
+        assert_eq!(reason, "account_plan_empty", "{refused}");
+
+        args["plan"]["accounts"] = json!("all");
+        let saved = window.req("account.plan.set", args).await;
+        let plan = &ok(&saved)["plan"];
+        assert_eq!(plan["accounts"], "all", "{saved}");
+        // The template names no accounts, a project shows the ones of now.
+        let listed = if place["project_id"].is_null() {
+            Value::Null
+        } else {
+            json!(only.id)
+        };
+        assert_eq!(plan["allowed"][0]["account_id"], listed, "{saved}");
+    }
+}
+
+/// Event: the last subscription is removed from a project that works on all of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_no_subscription_left_a_start_is_refused_as_with_an_empty_plan() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let (empty, all) = (core.project("empty"), core.project("all"));
+    Account::register(&core, &mut owner, "key", AccountClient::ClaudeCode, true).await;
+    plan(&core, &empty, &[], &[], true);
+    works_on_all(&core, &all);
+    let expected = start_as(&mut owner, &empty, "worker").await["error"].clone();
+    let refused = start_as(&mut owner, &all, "worker").await["error"].clone();
+    assert_eq!(expected["code"], "no_account", "{expected}");
+    assert_eq!(refused["code"], expected["code"], "{refused}");
+    assert_eq!(refused["details"]["reason"], expected["details"]["reason"]);
+    assert_no_launch(&core);
+
+    let first = unchecked(&core, &mut owner, "first").await;
+    let started = start_as(&mut owner, &all, "worker").await;
+    assert_account(ok(&started), &first);
+    assert_home(&last_launch(&core), &first);
+}

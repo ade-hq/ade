@@ -198,13 +198,14 @@ export function createWaitingLaunch(
   /** The row asks for an account by itself: the client is chosen only with a picked account. */
   asksAlone?: () => boolean,
   directLegacy?: () => boolean,
+  open: () => boolean = () => true,
 ) {
   const keeps = () =>
     typeof keepClient === "function" ? keepClient() : keepClient;
   const [asked, setAsked] = createSignal(0);
   const planMode = usePlanMode({
     actions: controls.accounts,
-    projectId: controls.projectId,
+    projectId: () => (open() ? controls.projectId() : undefined),
     asked,
   });
   const launch = createLaunchPreview({
@@ -230,7 +231,7 @@ export function createWaitingLaunch(
   const legacy = createLegacyResolution({
     actions: controls.accounts,
     request: () =>
-      !role().local && mode() === "none" && directLegacy?.()
+      open() && !role().local && mode() === "none" && directLegacy?.()
         ? {
             project_id: controls.projectId(),
             role_id: role().id,
@@ -380,6 +381,7 @@ export function createListLaunch(
   role: () => Common_AdapterRole,
   hold: Hold,
   place: () => HTMLElement | undefined,
+  open: () => boolean,
 ) {
   const core = useCore();
   const always = role().key === "pm" || lacksModel(role());
@@ -392,12 +394,13 @@ export function createListLaunch(
     always,
     alone,
     () => !always && !alone(),
+    open,
   );
   /** Whether the row is to ask by itself; `undefined` leaves it as it is. */
   const wanted = () => {
     const accounts = controls.accounts();
     // A role on a person's own server starts without an account.
-    if (always || role().local || !accounts || launch.naming())
+    if (!open() || always || role().local || !accounts || launch.naming())
       return undefined;
     const list = accounts.list();
     const waits = (account: Common_Account) => awaitsSignIn(core, account);
