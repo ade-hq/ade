@@ -1,0 +1,62 @@
+name: ADE-937 reviewer CLI red probe
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-937-review-start]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  red:
+    name: Reviewer CLI cases on the original code
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check for private content
+        run: node scripts/check-public.mjs
+      - name: Prepare the hosted Linux runner
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build the assets required by the core
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          bash scripts/ci/tests-in-memory.sh
+      - name: Verify the worker seat is wrong only on the explicit review start
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/ade-937-red.log"
+          case=task_commands::review_start_overrides_an_explicit_worker_set
+          set +e
+          cargo test --locked -p ade-core --features test-loopback,sandbox --test ade_cli "$case" -- --exact --nocapture 2>&1 | tee "$log"
+          status=${PIPESTATUS[0]}
+          set -e
+          test "$status" -eq 101
+          grep -F "test $case ... FAILED" "$log"
+          grep -F 'Rights: worker' "$log"
+      - name: Verify an existing worker receives reviewer strictness and keeps its seat
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/ade-937-dispatch.log"
+          case=task_commands::existing_worker_receives_review_strictness_and_keeps_its_set
+          cargo test --locked -p ade-core --features test-loopback,sandbox --test ade_cli "$case" -- --exact --nocapture 2>&1 | tee "$log"
+          test "$(grep -cF "test $case ... ok" "$log")" -eq 2
