@@ -489,12 +489,35 @@ test(
       waits: { id: `wait-${each.terminal.id}`, reason, since: ago(2) },
     });
     const signIn = agent("Ждёт входа", (each) => ended(each, "exited"));
+    // adehq starts both again by itself, and only of one it is known when.
+    const someday = agent("Вернётся когда-то", (each) => ended(each, "exited"));
+    const atTime = agent("Вернётся через час", (each) => ended(each, "exited"));
+    const comesBackWhen = (
+      own: Partial<Common_RoleRecovery>,
+    ): Common_RoleRecovery => ({
+      on_reboot: true,
+      on_reset: true,
+      on_crash: true,
+      pm_role_id: null,
+      authority: "ade",
+      revision: 1,
+      duty_role_id: null,
+      state: "waiting",
+      cause: "crash",
+      attempts: 1,
+      waiting: null,
+      next_check_at: null,
+      deadline_at: null,
+      last: null,
+      ...own,
+    });
     const silent = agent("Не подтверждён", () => ({
       generation: unverified.generation,
     }));
     silent.role.control!.launch = unverified;
     const needs = [
       signIn,
+      someday,
       silent,
       agent("Просит разрешения", inState("waiting_approval")),
       agent("У лимита", inState("at_limit")),
@@ -519,6 +542,7 @@ test(
         },
       })),
       agent("Закончил", (each) => ended(each, "exited")),
+      atTime,
       agent("Не слышит", () => ({ deaf: true })),
     ];
     await open(
@@ -530,22 +554,12 @@ test(
       [],
       undefined,
       {
-        [signIn.role.id]: {
-          on_reboot: true,
-          on_reset: true,
-          on_crash: true,
-          pm_role_id: null,
-          authority: "ade",
-          revision: 1,
-          duty_role_id: null,
-          state: "waiting",
-          cause: "crash",
-          attempts: 1,
-          waiting: "sign_in",
-          next_check_at: null,
-          deadline_at: null,
-          last: null,
-        },
+        [signIn.role.id]: comesBackWhen({ waiting: "sign_in" }),
+        [someday.role.id]: comesBackWhen({ waiting: "limit" }),
+        [atTime.role.id]: comesBackWhen({
+          waiting: "limit",
+          next_check_at: ago(-60),
+        }),
       },
     );
     await expect(line(page)).toContainText(words.attention(needs.length));
@@ -563,7 +577,11 @@ test(
           `${each.role.title} at ${String(width)}`,
         ).toHaveCount(0);
     }
+    // The row is one button: who hears it instead of seeing it hears the notice.
     await expect(row(page, silent)).toContainText(ru.control.role.unverified);
+    await expect(row(page, silent)).toHaveAccessibleName(
+      new RegExp(`^${silent.role.title} .*${ru.control.role.unverified}$`),
+    );
   },
 );
 
@@ -734,6 +752,14 @@ test(
         };
       });
       expect(title).toBe(text);
+      expect(
+        await shown.evaluate((each) =>
+          (each.getAttribute("aria-describedby") ?? "")
+            .split(" ")
+            .map((id) => document.getElementById(id)?.textContent ?? "")
+            .join(" "),
+        ),
+      ).toContain(text);
       if (cut) expect(free).toBeLessThanOrEqual(1);
       expect((await shown.boundingBox())!.height).toBeLessThanOrEqual(most);
       // On a phone the word gives its room to the reason, but not to a reader.

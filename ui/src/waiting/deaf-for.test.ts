@@ -7,11 +7,12 @@ const task = {};
 const unread = { id: "unread:1:1", reason: "unread", since: "" } as const;
 
 test.each(["worker", "reviewer"] as const)(
-  "a %s with a task concerns the team until its letter is the person's",
+  "a %s concerns the team until its letter is the person's",
   (set) => {
     expect(deafFor(routing, set, task, undefined)).toBe("team");
     expect(deafFor(routing, set, task, unread)).toBe("person");
-    expect(deafFor(routing, set, null, undefined)).toBe("person");
+    expect(deafFor(routing, set, null, undefined)).toBe("team");
+    expect(deafFor(routing, set, null, unread)).toBe("person");
     expect(deafFor(routing, set, undefined, undefined)).toBe("reading");
     expect(deafFor(routing, set, undefined, unread)).toBe("person");
     // An earlier core does not say whom it tells.
