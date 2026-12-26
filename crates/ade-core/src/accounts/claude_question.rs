@@ -884,10 +884,16 @@ impl Service {
     ) -> Live {
         let live = self.accounts.signed_in.note(row, cwd, live, asked);
         if matches!(live, Live::SignIn(_)) {
-            self.pty.sign_in_told(&row.account.id);
-            crate::supervisor::duty::sign_in_told(self, &row.account.id);
+            self.wake_who_waits_for_the_payer(&row.account.id);
         }
         live
+    }
+
+    /// Lets every agent that waits for a word about who pays on this account look at once. Under no
+    /// lock on the store.
+    pub(super) fn wake_who_waits_for_the_payer(&self, account: &str) {
+        self.pty.sign_in_told(account);
+        crate::supervisor::duty::sign_in_told(self, account);
     }
 
     /// When the client gave the answer that a start in `cwd` goes by: a shared one was given before

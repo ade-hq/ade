@@ -465,9 +465,15 @@ impl Service {
         if changed {
             self.accounts.model_catalogs.unbind_api(&row.account.id);
         }
-        Ok(Some(AccountResult {
-            account: self.publish_account(row, false),
-        }))
+        let told = row.account.sign_in.state != SignInState::Unknown;
+        let account = self.publish_account(row, false);
+        drop(store);
+        // The person has checked the account or signed it in, so nobody sleeps on until the next
+        // question. The answers kept for the agents ended above: they ask once more, together.
+        if told {
+            self.wake_who_waits_for_the_payer(&account.id);
+        }
+        Ok(Some(AccountResult { account }))
     }
 
     /// The client's own answer for the home of `row`, run now. `show_who`
