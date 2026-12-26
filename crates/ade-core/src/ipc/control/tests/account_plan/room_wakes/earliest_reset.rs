@@ -129,7 +129,7 @@ async fn a_reset_that_time_proves_starts_one_agent_at_a_time() {
         let launch = last_launch(&core);
         let (first, second) = started_first(&agents, &launch);
         assert_eq!(first.started["role"]["id"], json!(oldest));
-        goes_on(&core, first, &pair.first);
+        assert_resume(&launch, &pair.first, &first.launch);
         let proving = Instant::now();
         let (terminal, mut peer) = resumed(&core, first, &launch).await;
         if answers {
