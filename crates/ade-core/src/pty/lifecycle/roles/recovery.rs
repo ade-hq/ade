@@ -3,7 +3,11 @@
 //! (recovery.md, reconcile and resume).
 
 use crate::{
-    accounts::{claude_usage::PROOF_MS, gate, moves::BillingCheck},
+    accounts::{
+        claude_usage::PROOF_MS,
+        gate,
+        moves::{BillingCheck, word_aged},
+    },
     agents::continuation::{self, Choice},
     claude::{Confirmation, StartSource},
     homes::codex_process::Recorded,
@@ -139,19 +143,9 @@ pub(in crate::pty::lifecycle) struct Admission {
     /// The account that was left gave no answer who is signed in: this launch is not one that began
     /// after its reset was proven, so it does not use up that account's own try.
     left_silent: bool,
-    /// When the client said who is signed in.
-    asked: Option<i64>,
-    /// It was asked because the start rests on an announced time.
+    /// The start was judged as one that rests on an announced time. That says nothing of a question.
     #[cfg(test)]
-    asked_by_time: bool,
-}
-
-/// The refusal of a start whose answer about the sign-in has aged.
-const ANSWER_AGED: &str = "sign_in_aged";
-
-fn answer_aged(cause: &Failure) -> bool {
-    let why = cause.details.get("recovery");
-    why.and_then(serde_json::Value::as_str) == Some(ANSWER_AGED)
+    judged_by_time: bool,
 }
 
 struct ExactResume {
@@ -255,8 +249,8 @@ struct RouteAnswer {
     told: Told,
 }
 
-/// What Claude Code said in this attempt, asked for a start by an announced time: the choice of
-/// another account is made again after every question, and one try asks each account once.
+/// What Claude Code said in this attempt: the choice of another account is made again after every
+/// question, and one try asks each account once.
 #[derive(Default)]
 struct Timed {
     answers: std::collections::BTreeMap<(String, bool), (i64, Told)>,
@@ -271,6 +265,12 @@ struct Heard {
     limits: bool,
     routes: u8,
     route: Option<RouteAnswer>,
+}
+
+/// Whether an answer still serves the later checks of the attempt that asked for it. The spawn itself
+/// judges how old the client's word is (`Service::require_plan_word`).
+fn serves(at: i64) -> bool {
+    (0..=PROOF_MS).contains(&(now() - at))
 }
 
 impl Heard {
@@ -298,7 +298,7 @@ impl Heard {
                 self.route = Some(RouteAnswer {
                     route: route_key(&question.account),
                     on_time: question.on_time,
-                    at: service.sign_in_told_at(account, cwd),
+                    at: now(),
                     told,
                 });
             }
@@ -312,9 +312,7 @@ impl Heard {
         on_time: bool,
     ) -> Option<std::result::Result<(), (bool, &'static str)>> {
         let answer = self.route.as_ref()?;
-        let counts = answer.route == route
-            && answer.on_time >= on_time
-            && (0..=PROOF_MS).contains(&(now() - answer.at));
+        let counts = answer.route == route && answer.on_time >= on_time && serves(answer.at);
         counts.then_some(answer.told)
     }
 }
@@ -491,19 +489,12 @@ impl Admission {
         if now() >= episode.deadline_at {
             return Err(refused("deadline"));
         }
-        // A launch can wait long behind its locks. An answer about the sign-in holds for the try
-        // only as long as it proves one.
-        if let Some(asked) = self.asked {
-            let at = now();
-            #[cfg(test)]
-            let at = at + duty::aged(&self.account_id) + duty::later(&self.account_id);
-            if !(0..=PROOF_MS).contains(&(at - asked))
-                || !(service.accounts.signed_in).stands(&self.account_id, asked)
-            {
-                (service.accounts.signed_in).drop_answers_of(&self.account_id);
-                return Err(refused(ANSWER_AGED));
-            }
-        }
+        // A launch can wait long behind its locks, and the client's word holds for a few seconds.
+        let account = store.account(&self.account_id).map_err(store_failure)?;
+        let account = account.ok_or_else(|| refused("account"))?;
+        let word = service.require_plan_word(&account, row.cwd_canonical.as_path())?;
+        #[cfg(not(test))]
+        let _ = word;
         store
             .recovery_policy(&episode.role_id)
             .map_err(store_failure)?
@@ -554,12 +545,14 @@ impl Admission {
         duty::ADMITTED
             .lock()
             .expect("admitted starts poisoned")
-            .push((
-                self.account_id.clone(),
+            .push(duty::Admitted {
+                account: self.account_id.clone(),
+                folder: row.cwd_canonical.as_path().to_owned(),
                 at,
-                self.by_time,
-                self.asked_by_time,
-            ));
+                by_time: self.by_time,
+                judged_by_time: self.judged_by_time,
+                word,
+            });
         episode.state = EpisodeState::Starting;
         episode.attempts += 1;
         episode.op_id = Some(self.op_id.clone());
@@ -818,6 +811,48 @@ impl Manager {
             };
             heard.answer(service, question, episode.wait_started_at.is_none());
         }
+    }
+
+    /// What adehq itself knows to be in the way of this start. A look that starts nobody asks the
+    /// client nothing, and its word does not grow old in the queue of the repository. The start
+    /// judges all of it again.
+    fn in_the_way(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        episode: &Episode,
+        exact: &ExactResume,
+        duty: bool,
+    ) -> Result<Option<Attempt>> {
+        let wait = |reason| Attempt::Wait {
+            reason,
+            until: None,
+            evidence: false,
+            account: Some(exact.source.clone()),
+        };
+        let (role, row) = (&exact.role, &exact.row);
+        if repository_turn(service, store, &exact.project.id).is_err() {
+            return Ok(Some(wait("repository")));
+        }
+        let session = self.session(row)?;
+        let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+        if session.running().is_some() {
+            return Ok(Some(Attempt::Cancel("superseded")));
+        }
+        if super::super::moves::refuse_moving(&session).is_err()
+            || super::super::handovers::refuse(&store.lock().expect("store poisoned"), &role.id)
+                .is_err()
+        {
+            return Ok(Some(wait("transition_in_progress")));
+        }
+        if go_on(service, store, episode, role, duty)?.1.is_none() {
+            return Ok(None);
+        }
+        let overloaded = super::super::managed_plan::running_overloaded(
+            &store.lock().expect("store poisoned"),
+            role,
+        )?;
+        Ok(overloaded.map(|until| Attempt::overloaded(until, &exact.source)))
     }
 
     /// One pass under the project's lock, which asks no client. With a question left open in
@@ -1099,6 +1134,11 @@ impl Manager {
             // The person can have changed the settings since the question.
             Some(told) => told.and_then(|()| service.recovery_route_stands(&account, cwd, billing)),
             None if heard.routes < 2 => {
+                if let Some(attempt) =
+                    self.in_the_way(service, store, episode, &exact, duty.is_some())?
+                {
+                    return Ok(attempt);
+                }
                 heard.open = Some(Question::Route(Box::new(RouteQuestion {
                     cwd: cwd.to_owned(),
                     env: env.clone(),
@@ -1210,9 +1250,8 @@ impl Manager {
             undated,
             by_time,
             left_silent,
-            asked: heard.route.as_ref().map(|answer| answer.at),
             #[cfg(test)]
-            asked_by_time: heard.route.as_ref().is_some_and(|answer| answer.on_time),
+            judged_by_time: heard.route.as_ref().is_some_and(|answer| answer.on_time),
         });
         let receipt = duty.map(|(_, receipt)| {
             role_receipt(receipt, &launch.row, &launch.role, launch.task.clone())
@@ -1402,7 +1441,6 @@ impl Manager {
             }
             let proven = by_time.as_deref() == Some(account.account.id.as_str());
             // Asked under no lock, right before the start. The choice itself has just asked Codex.
-            let mut asked_at = None;
             let on_time = client == AccountClient::ClaudeCode
                 && (proven || spare.is_some() && by_time.is_some());
             if client == AccountClient::ClaudeCode {
@@ -1410,10 +1448,10 @@ impl Manager {
                 let kept = timed
                     .answers
                     .get(&key)
-                    .filter(|(at, _)| (0..=PROOF_MS).contains(&(now() - at)))
+                    .filter(|(at, _)| serves(*at))
                     .copied();
-                let (at, told) = match kept {
-                    Some(kept) => kept,
+                let told = match kept {
+                    Some((_, told)) => told,
                     None => {
                         let env = super::super::moves::billing_environment(service, client)?;
                         let billing = BillingCheck {
@@ -1426,8 +1464,7 @@ impl Manager {
                         } else {
                             service.recovery_route(&account, cwd, billing)
                         };
-                        let at = service.sign_in_told_at(&account, cwd);
-                        timed.answers.insert(key, (at, told));
+                        timed.answers.insert(key, (now(), told));
                         // A person can read why the account that was left was passed over.
                         if proven && matches!(told, Err((true, _))) {
                             let kind = RecoveryHistoryKind::Waiting;
@@ -1441,12 +1478,22 @@ impl Manager {
                                 mail: None,
                             });
                             let mut db = store.lock().expect("store poisoned");
-                            db.apply(&[write]).map_err(store_failure)?;
+                            // The client took its time: only a try that still stands says so.
+                            let stands = db
+                                .open_episode(&episode.role_id)
+                                .map_err(store_failure)?
+                                .is_some_and(|now| {
+                                    now.id == episode.id
+                                        && now.state == EpisodeState::Waiting
+                                        && now.attempts == episode.attempts
+                                });
+                            if stands {
+                                db.apply(&[write]).map_err(store_failure)?;
+                            }
                         }
-                        (at, told)
+                        told
                     }
                 };
-                asked_at = Some(at);
                 match told {
                     Ok(()) => {}
                     // It is left out of this look only, and the try goes on without it.
@@ -1498,9 +1545,8 @@ impl Manager {
                 undated: false,
                 by_time: proven,
                 left_silent: timed.left_silent,
-                asked: asked_at,
                 #[cfg(test)]
-                asked_by_time: on_time,
+                judged_by_time: on_time,
             };
             let resume =
                 if exact.resume_supported && pick.selected.tuple.client == exact.binding.client {
@@ -1547,9 +1593,8 @@ impl Manager {
                                 undated: false,
                                 by_time: proven,
                                 left_silent: timed.left_silent,
-                                asked: asked_at,
                                 #[cfg(test)]
-                                asked_by_time: on_time,
+                                judged_by_time: on_time,
                             }),
                             recovery_receipt: duty.map(|(_, receipt)| receipt),
                             recovery_op_id: Some(op_id),
@@ -1582,7 +1627,7 @@ impl Manager {
                 return Ok(Some(Attempt::Cancel("superseded")));
             }
             // The next look asks again, and the account stays in the choice.
-            if answer_aged(&cause) {
+            if word_aged(&cause) {
                 return Ok(Some(Attempt::busy(&exact.source)));
             }
             unanswered |= codex_rights::unanswered(&cause);
@@ -1627,7 +1672,7 @@ impl Manager {
             next.generation += 1;
             match admission.admit(service, &db, &next) {
                 // Judged where the attempt is made, as a launch that was refused.
-                Err(cause) if answer_aged(&cause) => return Ok(Err(cause)),
+                Err(cause) if word_aged(&cause) => return Ok(Err(cause)),
                 admitted => admitted?,
             };
             let target = match pick.recheck(service, &db, None) {

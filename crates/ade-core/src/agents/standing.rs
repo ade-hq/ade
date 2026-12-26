@@ -403,8 +403,10 @@ impl Standing {
 
     /// The client did not say that the plan pays for the next turn. It is asked again as a reading
     /// that did not decide, and after a day no more.
-    pub(crate) fn asks_payer_again(&mut self, account: &str, at: i64) {
-        self.payer_of = Some(account.to_owned());
+    /// Only one whose client was `silent` waits for the answer to another agent: whoever has heard
+    /// that the plan does not pay has had its own.
+    pub(crate) fn asks_payer_again(&mut self, account: &str, silent: bool, at: i64) {
+        self.payer_of = silent.then(|| account.to_owned());
         let since = *self.payer_since.get_or_insert(at);
         let delay = PROBE_DELAYS_MS[self.payer_asked.min(PROBE_DELAYS_MS.len() - 1)];
         self.payer_asked += 1;

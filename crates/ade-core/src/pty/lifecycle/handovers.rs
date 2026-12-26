@@ -1484,6 +1484,19 @@ impl Flow<'_> {
             )?;
         }
         self.pick_again()?;
+        if self.unattended()
+            && let Some(pick) = &self.pick
+        {
+            let (account, cwd) = {
+                let db = self.store.lock().expect("store poisoned");
+                let account = db
+                    .account(&pick.selected.account_id)
+                    .map_err(store_failure)?;
+                let terminal = super::terminal(&db, &self.row.terminal_id)?;
+                (account.ok_or_else(stale)?, terminal.cwd_canonical)
+            };
+            self.service.renew_plan_word(&account, cwd.as_path())?;
+        }
         let project = self.project.clone();
         let operations = self.operations.clone();
         let _order = operations.lock().expect("role operations poisoned");
@@ -1584,6 +1597,7 @@ impl Flow<'_> {
             launch.account_pick = Some(pick.clone());
         }
         launch.sandbox = sandbox;
+        launch.by_word = self.unattended();
         launch.handover = Some(self.row.clone());
         launch.recovery = self.recovery.take();
         launch.task_cause = crate::wire::tasks::TaskEventDataCause::Handover;

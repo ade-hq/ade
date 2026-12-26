@@ -96,6 +96,9 @@ pub(super) struct RoleLaunch {
     /// the spawn is committed: an owner's edit during the launch planning
     /// refuses it (accounts.md 5.3).
     pub(super) non_metered: bool,
+    /// Nobody pressed for it: right before the spawn the client must just have said that the plan
+    /// pays (accounts.md 5.3). A recovery asks this in its admission.
+    pub(super) by_word: bool,
     pub(super) handover: Option<crate::store::HandoverRecord>,
     /// Keep the saved model and effort until the moved session is verified.
     pub(super) move_preferences: Option<(Option<String>, Option<String>)>,
@@ -2161,6 +2164,13 @@ impl Manager {
                         pick.recheck_admitted(service, store, None)?;
                     }
                     check_go_on(store, &launch)?;
+                    // The agent runs on while the client has to be asked again.
+                    if core && let Some(account) = &launch.account {
+                        let record = store.account(&account.account_id).map_err(store_failure)?;
+                        let record = record.ok_or_else(|| not_resumable("missing_account"))?;
+                        let cwd = launch.row.cwd_canonical.as_path();
+                        service.require_plan_word(&record, cwd)?;
+                    }
                     if let Some(approval) = &launch.approval {
                         approval.recheck(service, store, &launch.role, &launch.row)?;
                         launch.preflight_replacement(
@@ -2181,6 +2191,15 @@ impl Manager {
             }
             #[cfg(test)]
             self.pass_gate(&session.id);
+            launch.by_word = core;
+            if core && let Some(account) = &launch.account {
+                let record = {
+                    let store = store.lock().expect("store poisoned");
+                    store.account(&account.account_id).map_err(store_failure)?
+                };
+                let record = record.ok_or_else(|| not_resumable("missing_account"))?;
+                service.renew_plan_word(&record, launch.row.cwd_canonical.as_path())?;
+            }
             let turn = repository_turn(service, store, &project)?;
             {
                 let store = store.lock().expect("store poisoned");
@@ -2630,6 +2649,7 @@ impl Manager {
             asked,
             rollback,
             non_metered,
+            by_word,
             mut handover,
             move_preferences,
             recovery,
@@ -2710,6 +2730,13 @@ impl Manager {
                     return Err(not_found("account", &account.account_id));
                 };
                 service.require_account_home(&record)?;
+                if by_word && recovery.is_none() {
+                    let word = service.require_plan_word(&record, row.cwd_canonical.as_path())?;
+                    #[cfg(test)]
+                    crate::supervisor::duty::note_admitted(&record.account.id, &row, word);
+                    #[cfg(not(test))]
+                    let _ = word;
+                }
                 // A move's rollback returns to work that was already running there.
                 if gated && !rollback {
                     crate::accounts::gate::refuse_held(&store, &account.account_id)?;
@@ -3769,6 +3796,7 @@ pub(super) fn plan_start(
         asked: options.asked,
         rollback: false,
         non_metered: false,
+        by_word: false,
         handover: None,
         move_preferences: None,
         recovery: None,

@@ -257,6 +257,21 @@ impl Core {
                     if method == "silent" {
                         return;
                     }
+                    // A client that renews the sign-in for longer than adehq waits for its answer.
+                    // It ends by itself once the case says something else, and notes a stop.
+                    let file = home.as_ref().map(|home| home.join("auth-method"));
+                    let mut method = method.to_owned();
+                    while method == "at_work" {
+                        match ctx.next_event(false, Duration::from_millis(20)) {
+                            Ok(Event::Signal(_)) | Err(_) => {
+                                was_asked(home.as_deref(), "stopped");
+                                return;
+                            }
+                            Ok(_) => {}
+                        }
+                        method = fs::read_to_string(file.as_ref().unwrap()).unwrap();
+                    }
+                    let method = method.as_str();
                     let status = if method == "untold" {
                         json!({"configDirectory": home})
                     } else {
