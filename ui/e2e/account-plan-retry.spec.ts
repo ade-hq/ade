@@ -7,9 +7,10 @@ import {
   teamProject,
   terminals,
 } from "./support/control-core";
-import { addCoreBridge, type FixtureBuild } from "./support/core-build";
+import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 
 type Setup = FixtureBuild & {
+  language: "en" | "ru";
   project: typeof teamProject;
   roles: typeof roles;
   terminals: typeof terminals;
@@ -28,7 +29,7 @@ type Probe = {
 };
 
 function bridge(setup: Setup) {
-  localStorage.setItem("ade.ui.language.v1", "en");
+  localStorage.setItem("ade.ui.language.v1", setup.language);
   const core = {
     build: setup.build,
     version: "0.1.0",
@@ -271,9 +272,14 @@ declare global {
   }
 }
 
-async function open(page: Page) {
-  await page.setViewportSize({ width: 800, height: 900 });
+async function open(
+  page: Page,
+  language: Setup["language"] = "en",
+  width = 800,
+) {
+  await page.setViewportSize({ width, height: 900 });
   await addCoreBridge<Setup>(page, bridge, {
+    language,
     project: teamProject,
     terminals: terminals.filter(
       (terminal) => terminal.project_id === teamProject.id,
@@ -282,7 +288,10 @@ async function open(page: Page) {
     accounts,
   });
   await page.goto(`/?project=${teamProject.id}&tab=overview`);
-  const settings = page.getByRole("tab", { name: "Settings", exact: true });
+  const settings = page.getByRole("tab", {
+    name: language === "ru" ? "Настройки" : "Settings",
+    exact: true,
+  });
   await expect(settings).toBeEnabled();
   await page.evaluate(() => window.ADE_PLAN_READ_PROBE.arm());
   await settings.click();
@@ -376,4 +385,67 @@ test("@chromium @nightly-webkit ADE-944 a core refusal without localized words l
   await expect(plan.getByRole("alert")).toHaveText(
     "The account plan is too large for the core to send.",
   );
+});
+
+test("@webkit ADE-944 account plan frames", async ({ browser }, info) => {
+  test.setTimeout(150_000);
+  for (const language of ["en", "ru"] as const) {
+    for (const width of [800, 390, 1024, 1200, 1440]) {
+      for (const state of ["retry", "refusal"] as const) {
+        const page = await browser.newPage();
+        try {
+          const plan = await open(page, language, width);
+          const edit = plan.getByRole("button", {
+            name:
+              language === "ru"
+                ? "Настроить план аккаунтов"
+                : "Set up account plan",
+          });
+          if (state === "retry") {
+            await answer(page);
+            await expect(edit).toBeVisible();
+            await page.evaluate(() =>
+              window.ADE_PLAN_READ_PROBE.event("account", 1),
+            );
+            await expect
+              .poll(() => counts(page))
+              .toMatchObject({ asks: 2, open: 1 });
+            await answer(page, "store_unavailable");
+            await expect
+              .poll(() => counts(page))
+              .toMatchObject({ asks: 3, open: 1 });
+            await expect(edit).toBeVisible();
+            await expect(plan.getByRole("alert")).toHaveCount(0);
+            await expect(plan.getByRole("status")).toContainText(
+              language === "ru" ? "Повторяем загрузку" : "Trying to read",
+            );
+          } else {
+            await answer(page, "response_too_large");
+            await expect(plan.getByRole("alert")).toContainText(
+              language === "ru"
+                ? "План аккаунтов слишком большой"
+                : "The account plan is too large",
+            );
+          }
+          await plan.evaluate((element) =>
+            element.scrollIntoView({ block: "center" }),
+          );
+          await page.evaluate(() => document.fonts.ready);
+          const overflow = await plan.evaluate(
+            (element) => element.scrollWidth - element.clientWidth,
+          );
+          expect(
+            overflow,
+            `${language} ${width} ${state} horizontal overflow`,
+          ).toBeLessThanOrEqual(1);
+          await shot(page, {
+            animations: "disabled",
+            path: info.outputPath(`${language}-${width}-${state}.png`),
+          });
+        } finally {
+          await page.close();
+        }
+      }
+    }
+  }
 });
