@@ -2636,7 +2636,11 @@ impl Manager {
                 service,
                 &mut store,
                 &role.id,
-                if stop.is_some() { "stopped" } else { "removed" },
+                if stop.is_some() {
+                    crate::supervisor::recovery_reason::RecoveryEndReason::Stopped
+                } else {
+                    crate::supervisor::recovery_reason::RecoveryEndReason::Removed
+                },
             )
             .map_err(store_failure)?
             {

@@ -8102,6 +8102,10 @@ export const ru: typeof en = {
         /** `act.sign_in` with the name of the account. */
         signInTo: (account: string) =>
           `Войдите в аккаунт «${account}»: «Настройки», «Аккаунты».`,
+        installMissingProgram: (name: string | undefined, button: string) =>
+          name
+            ? `${name} не найден на компьютере. Установите его и нажмите «${button}».`
+            : `Программа агента не найдена на компьютере. Установите её и нажмите «${button}».`,
         /** `button` is the name of the tab's own button. */
         press: (button: string) => `Нажмите «${button}».`,
       },
@@ -8131,6 +8135,11 @@ export const ru: typeof en = {
         possible_survivors: "старый процесс может ещё работать",
         session_open: "разговор открыт в терминале",
         unverified: "сессия не подтверждена",
+        lease_held: "сессия ещё занята другим запуском",
+        client_not_installed: "{client} не найден на компьютере",
+        policy_removed: "настройка перезапуска удалена",
+        role_removed: "роль убрана",
+        tab_missing: "вкладка роли недоступна",
         binding_changed: "сессия сменилась",
         not_resumable: "сессию нельзя возобновить",
         unsupported_resume: "программа агента не может возобновить эту сессию",
@@ -8153,6 +8162,7 @@ export const ru: typeof en = {
         core_restart: "adehq перезапустился во время проверки",
         ended: "роль завершилась",
       } as Record<string, string>,
+      missingAgentProgram: "программа агента не найдена на компьютере",
       last: (
         outcome: string,
         cause: string,

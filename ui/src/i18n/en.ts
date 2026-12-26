@@ -8063,6 +8063,8 @@ export const en = {
         /** `act.sign_in` with the name of the account. */
         signInTo: (account: string) =>
           `Sign in to the account “${account}”: Settings, Accounts.`,
+        installMissingProgram: (name: string | undefined, button: string) =>
+          `${name ?? "The agent program"} was not found on the computer. Install it, then press ${button}.`,
         /** `button` is the name of the tab's own button. */
         press: (button: string) => `Press ${button}.`,
       },
@@ -8092,6 +8094,11 @@ export const en = {
         possible_survivors: "the old process may still run",
         session_open: "the conversation is open in a terminal",
         unverified: "the session is not confirmed",
+        lease_held: "the session is still in use by another run",
+        client_not_installed: "{client} was not found on the computer",
+        policy_removed: "the restart setting was removed",
+        role_removed: "the role was removed",
+        tab_missing: "the role's tab is unavailable",
         binding_changed: "the session changed",
         not_resumable: "the session cannot be resumed",
         unsupported_resume: "the agent program cannot resume this session",
@@ -8114,6 +8121,7 @@ export const en = {
         core_restart: "adehq restarted during the check",
         ended: "the role ended",
       } as Record<string, string>,
+      missingAgentProgram: "the agent program was not found on the computer",
       last: (
         outcome: string,
         cause: string,
