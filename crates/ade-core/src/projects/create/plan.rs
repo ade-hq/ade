@@ -1027,7 +1027,16 @@ fn identity_of(
             Some(0) if location.is_none() => {
                 Ok(Some(stdout(&output)?.trim().to_owned()).filter(|value| !value.is_empty()))
             }
-            Some(1) if output.stderr_tail.trim().is_empty() => Ok(None),
+            // Git can print warnings or trace output even when the key is simply unset.
+            Some(1)
+                if location.is_none()
+                    && !output
+                        .stderr_tail
+                        .lines()
+                        .any(|line| line.starts_with("error:") || line.starts_with("fatal:")) =>
+            {
+                Ok(None)
+            }
             _ => Err(config_problem(location)),
         }
     };
