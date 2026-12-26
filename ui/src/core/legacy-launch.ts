@@ -19,7 +19,6 @@ export type ShownResolution = {
 type Retry = {
   error: unknown;
   previous: ShownResolution;
-  pending: boolean;
   next?: AccountResolution;
 };
 
@@ -47,59 +46,96 @@ function requestKey(args: ResolveLaunch) {
   ]);
 }
 
+export const sameResolutionRequest = (a: ResolveLaunch, b: ResolveLaunch) =>
+  requestKey(a) === requestKey(b);
+
+export const legacyDefault = (
+  accounts: AccountActions | null,
+  client: ResolveLaunch["client"] | undefined,
+) =>
+  client &&
+  accounts
+    ?.list()
+    .find((account) => account.client === client && account.is_default)?.id;
+
+export function liveResolution(
+  resolution: AccountResolution,
+  actions: AccountActions | null,
+) {
+  const account = actions
+    ?.list()
+    .find((account) => account.id === resolution.account.id);
+  return account ? { ...resolution, account } : resolution;
+}
+
+export function resolutionLine(
+  resolution: AccountResolution,
+  session: LaunchSession,
+  name = resolution.account.label,
+) {
+  const source = resolution.binding.resolved_by;
+  const labels = {
+    role: text.roleAccount,
+    project: text.projectAccount,
+    client_default: text.defaultAccount,
+  };
+  return source === "explicit"
+    ? session === "resume"
+      ? text.sameChosen(name)
+      : text.newChosen(name)
+    : session === "resume"
+      ? text.continuesOn(name, labels[source])
+      : text.startsOn(name, labels[source]);
+}
+
 export function describeResolution(
   resolution: AccountResolution | undefined,
   session: LaunchSession,
   model?: string | null,
 ) {
   if (!hasBinding(resolution)) return undefined;
-  const { account, binding } = resolution;
-  const source = binding.resolved_by;
-  const labels = {
-    role: text.roleAccount,
-    project: text.projectAccount,
-    client_default: text.defaultAccount,
-  };
-  const line =
-    source === "explicit"
-      ? session === "resume"
-        ? text.sameChosen(account.label)
-        : text.newChosen(account.label)
-      : session === "resume"
-        ? text.continuesOn(account.label, labels[source])
-        : text.startsOn(account.label, labels[source]);
   return {
-    line,
+    line: resolutionLine(resolution, session),
     cost: isOwnServerModel(model ?? undefined)
       ? undefined
-      : accountCostHint(account),
+      : accountCostHint(resolution.account),
   };
 }
 
 /** The same refreshed answer feeds the retry sentence, the account line and the next press. */
-export function createResolutionRetry(actions: () => AccountActions | null) {
-  const [retry, setRetry] = createSignal<Retry>();
+export function createResolutionRetry(
+  actions: () => Pick<AccountActions, "resolve"> | null,
+) {
+  const [retries, setRetries] = createSignal<ReadonlyMap<string, Retry>>(
+    new Map(),
+  );
+  const remember = (role: string, retry: Retry) =>
+    setRetries((held) => new Map(held).set(role, retry));
+  const retry = (error: unknown) =>
+    error
+      ? [...retries().values()].find((entry) => entry.error === error)
+      : undefined;
   function refresh(error: unknown, previous: ShownResolution | undefined) {
     const id = changedAccount(error);
     const accounts = actions();
-    if (!id || !accounts || !previous) return;
-    const pending: Retry = { error, previous, pending: true };
-    setRetry(pending);
+    const role = previous?.request.role_id;
+    if (!id || !previous || !role) return;
+    const pending: Retry = { error, previous };
+    remember(role, pending);
+    if (!accounts || previous.session === "resume") return;
     const finish = (next?: AccountResolution) => {
-      if (retry() !== pending) return;
+      if (retries().get(role) !== pending) return;
       const matches =
         accounts === actions() &&
         hasBinding(next) &&
-        next.binding.account_id === id &&
-        (previous.session === "new" ||
-          previous.resolution.binding.account_id === id);
-      setRetry({
+        next.binding.account_id === id;
+      if (!matches) return;
+      remember(role, {
         ...pending,
-        pending: false,
-        next: matches ? next : undefined,
+        next,
       });
     };
-    void accounts.resolve(previous.request).then(finish, () => finish());
+    void accounts.resolve(previous.request).then(finish, () => undefined);
   }
   return { retry, refresh };
 }
@@ -113,7 +149,7 @@ export function matchingResolutionRetry(
   return retry &&
     retry.error === error &&
     request &&
-    requestKey(retry.previous.request) === requestKey(request) &&
+    sameResolutionRequest(retry.previous.request, request) &&
     retry.previous.session === session
     ? retry
     : undefined;
@@ -126,23 +162,26 @@ export function createLegacyResolution(input: {
   session: () => LaunchSession;
   current?: () => string | undefined;
   refusal: () => unknown;
-  retry: () => Retry | undefined;
+  retry: (error: unknown) => Retry | undefined;
   version?: () => unknown;
   /** The form already resolved the order to populate its available programs. */
   order?: () => { resolution?: AccountResolution } | undefined;
 }) {
   const key = createMemo(() => {
     const args = input.request();
-    return args && requestKey(args);
+    return args && JSON.stringify([requestKey(args), input.session()]);
   });
+  const defaultAccount = createMemo(() =>
+    legacyDefault(input.actions(), input.request()?.client),
+  );
   const retried = () => {
-    const retry = input.retry();
-    return retry &&
-      retry.error === input.refusal() &&
-      requestKey(retry.previous.request) === key() &&
-      retry.previous.session === input.session()
-      ? retry
-      : undefined;
+    const error = input.refusal();
+    return matchingResolutionRetry(
+      input.retry(error),
+      error,
+      input.request(),
+      input.session(),
+    );
   };
   const [answer, setAnswer] = createSignal<{
     actions: AccountActions;
@@ -153,21 +192,28 @@ export function createLegacyResolution(input: {
     () => ({
       actions: input.actions(),
       key: key(),
+      defaultAccount: defaultAccount(),
       version: input.version?.(),
       retry: retried() !== undefined,
       hasOrder: input.order?.() !== undefined,
     }),
     ({ actions, key, retry, hasOrder }) => {
-      setAnswer(undefined);
+      setAnswer((held) =>
+        held?.actions === actions && held?.key === key ? held : undefined,
+      );
       const args = input.request();
       if (!actions || !key || !args || retry || hasOrder) return;
       let active = true;
       void actions.resolve(args).then(
         (resolution) => {
-          if (active && hasBinding(resolution))
-            setAnswer({ actions, key, resolution });
+          if (active)
+            setAnswer(
+              hasBinding(resolution) ? { actions, key, resolution } : undefined,
+            );
         },
-        () => undefined,
+        () => {
+          if (active) setAnswer(undefined);
+        },
       );
       return () => {
         active = false;
@@ -181,7 +227,7 @@ export function createLegacyResolution(input: {
     const retry = retried();
     const order = input.order?.();
     const resolution = retry
-      ? retry.next
+      ? (retry.next ?? retry.previous.resolution)
       : order
         ? order.resolution
         : held?.key === key() && held?.actions === input.actions()
@@ -191,7 +237,11 @@ export function createLegacyResolution(input: {
     return resolution &&
       hasBinding(resolution) &&
       (session === "new" || resolution.binding.account_id === input.current?.())
-      ? { request, session, resolution }
+      ? {
+          request,
+          session,
+          resolution: liveResolution(resolution, input.actions()),
+        }
       : undefined;
   };
   return { shown, retrying: () => retried() !== undefined };

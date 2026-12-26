@@ -2113,7 +2113,7 @@ mod account_relaunch {
         assert_eq!(reply["error"]["code"], "metered_target", "{reply}");
         assert_eq!(reply["error"]["admitted"], false);
         assert_eq!(reply["error"]["details"]["account_id"], target);
-        let (state, generation): (String, u64) = setup
+        let (state, generation): (String, i64) = setup
             .fixture
             .db
             .query_row(
