@@ -668,6 +668,67 @@ fn plugins_enabled(bytes: &[u8]) -> Option<bool> {
 mod tests {
     use super::*;
 
+    fn assert_saved_file_approval(projected: bool, verbatim_key: bool) {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        let paths = ade_platform::fake::test_paths(&root, "file-approval").unwrap();
+        let fs = StdFs::new(paths.clone());
+        let home = root.join("account");
+        let data = &paths.dirs().data;
+        for dir in [&home, data] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let dos_data = fs.canonicalize(data).unwrap();
+        let projected_data = data.canonicalize().unwrap();
+        let written_data = if projected {
+            &projected_data
+        } else {
+            &dos_data
+        };
+        let file = home.join("hooks.json");
+        let bytes = compose(written_data, None).unwrap();
+        std::fs::write(&file, &bytes).unwrap();
+        let source = if verbatim_key {
+            file.canonicalize().unwrap()
+        } else {
+            fs.canonicalize(&file).unwrap()
+        };
+        let mut config = toml_edit::DocumentMut::new();
+        for label in ["session_start", "permission_request"] {
+            config["hooks"]["state"][&format!("{}:{label}:0:0", source.display())]["trusted_hash"] =
+                toml_edit::value("fixture-approval");
+        }
+        let config_path = home.join("config.toml");
+        std::fs::write(&config_path, config.to_string()).unwrap();
+
+        assert_eq!(session_start_approved(&fs, &home, data), Some(true));
+        assert_eq!(
+            dialogue_setup(&fs, &home, data, false, true).state,
+            CodexHookSetupState::ApprovalRecorded
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+
+        config["hooks"]["state"][&format!("{}:session_start:0:0", source.display())]["enabled"] =
+            toml_edit::value(false);
+        std::fs::write(config_path, config.to_string()).unwrap();
+        assert_eq!(session_start_approved(&fs, &home, data), Some(false));
+    }
+
+    #[test]
+    fn a_projected_codex_file_recognizes_a_saved_native_key() {
+        assert_saved_file_approval(true, false);
+    }
+
+    #[test]
+    fn a_kept_codex_file_recognizes_a_saved_native_key() {
+        assert_saved_file_approval(false, false);
+    }
+
+    #[test]
+    fn a_projected_codex_file_recognizes_a_saved_verbatim_key() {
+        assert_saved_file_approval(true, true);
+    }
+
     #[test]
     fn installs_the_forwarder_and_repairs_a_dangling_link_on_symlink_platforms() {
         let folder = tempfile::tempdir().unwrap();
