@@ -2187,6 +2187,10 @@
           "description": "true while an unsent line may stand in the input of a running Claude Code generation (control.md 7.1). Omitted otherwise and from a core older than the field. The core does not see text deleted by hand.",
           "type": "boolean"
         },
+        "limit_try": {
+          "description": "true while adehq tries to go on after the announced time of a limit on an account that cannot be asked (recovery.md), from the start of the one try to its outcome. Omitted otherwise.",
+          "type": "boolean"
+        },
         "unread_mail": { "type": "boolean" },
         "unread_mail_count": {
           "description": "How many messages unread_mail stands for. Absent without unread mail and from a core older than the field.",
