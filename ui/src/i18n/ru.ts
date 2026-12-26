@@ -971,7 +971,8 @@ export const ru: typeof en = {
         "На месте папки аккаунта теперь другая папка. Подтвердите, что это тот же аккаунт: «Настройки» → «Аккаунты».",
       own_home:
         "adehq не запускает роли в вашей собственной папке OpenCode. Добавьте для них отдельный аккаунт OpenCode: «Настройки» → «Аккаунты».",
-      client_not_installed: "Клиент этого аккаунта не установлен на компьютере",
+      client_not_installed:
+        "Программа для этого аккаунта не установлена на компьютере",
       signed_out: "В аккаунте не выполнен вход",
       expired: "Вход в аккаунт истёк",
       // ADE-183: a start the ceiling or the project's share holds (accounts.md 4.4).
@@ -1011,13 +1012,13 @@ export const ru: typeof en = {
       byPlanSlowed: (until?: string) =>
         `По плану проекта: лимит подходящего аккаунта на исходе.${startable(until)}`,
       planPick: (client: string, model: string) =>
-        `Клиента и модель выберет план: ${client}, ${model}.`,
+        `По плану агент запустится в ${client} с моделью ${model}.`,
       /** ADE-582: the core names nobody, and the plan can give any client. */
       planPicks: "Выберет план",
       /** ADE-605: the same on a card of the common list, which has no column names. */
-      planPicksAll: "Клиента, модель и аккаунт выберет план",
+      planPicksAll: "Программу, модель и аккаунт выберет план",
       planPicksAccount: "Аккаунт выберет план",
-      newPair: (pair: string) => `Клиент и модель: ${pair}.`,
+      newPair: (pair: string) => `Программа и модель: ${pair}.`,
       /** In a replacement the person picks the client. */
       planModel: (model: string) => `Модель выберет план: ${model}.`,
       newByPlan: (account: string) =>
@@ -1062,7 +1063,7 @@ export const ru: typeof en = {
         held: (client: string, until: string) =>
           `В плане проекта нет свободного аккаунта ${client}: подходящий на паузе до ${moment(until)}.`,
         noAccount: (client: string) =>
-          `В плане проекта нет аккаунта ${client}. Выберите аккаунт или другого клиента.`,
+          `В плане проекта нет аккаунта ${client}. Выберите аккаунт или другую программу агента.`,
         noModel: (client: string) =>
           `В плане проекта нет модели для ${client}. Выберите модель или аккаунт.`,
         /** Where the plan sets the model and the form locks it. */
@@ -1113,7 +1114,7 @@ export const ru: typeof en = {
     },
     /** ADE-631: without a plan, the client has accounts and none is the default. */
     noDefaultAccount:
-      "Для этого клиента не выбран аккаунт по умолчанию. Выберите аккаунт или назначьте его в «Настройках», в разделе «Аккаунты».",
+      "Аккаунт по умолчанию не выбран. Выберите аккаунт для запуска или назначьте аккаунт по умолчанию в «Настройках» → «Аккаунты».",
     /** ADE-565: a project on pause, where only the person starts an agent. */
     paused: {
       refused:
@@ -1128,7 +1129,7 @@ export const ru: typeof en = {
     /** The refusal of a restart after a limit whose wait is over (ADE-484). */
     waitOver: "Агент уже не ждёт, перезапуск не нужен.",
     unusableFix: {
-      install: "Как установить клиент",
+      install: "Как установить программу",
       missing: (path: string) => `Папки нет по пути ${path}`,
       moved:
         "Если вы перенесли папку, добавьте её на новом месте, а эту запись уберите.",
@@ -1162,13 +1163,13 @@ export const ru: typeof en = {
       not_resumable: "Эту сессию сейчас нельзя продолжить",
       session_busy: "Эта сессия уже занята другим агентом",
       role_tab: "Управляйте этой вкладкой через действия роли",
-      no_account: "Для этого клиента нет зарегистрированного аккаунта",
+      no_account: "Для этой программы агента нет зарегистрированного аккаунта",
       account_unusable: "Аккаунт сейчас недоступен",
       move_in_progress: "Эта роль уже переносится на другой аккаунт",
       no_move_target: "Этот аккаунт сейчас не подходит для переноса",
       metered_target: "У этого аккаунта возможна доплата за превышение лимита",
       move_not_supported: "Эту сессию сейчас нельзя перенести",
-      client_not_installed: "Клиент агента не установлен",
+      client_not_installed: "Программа агента не установлена",
       path_not_found: "Папка не найдена",
       projects_root_not_writable: "Нет доступа на чтение и запись в эту папку",
       projects_root_inside_project: "Выберите папку за пределами репозитория",
@@ -1685,10 +1686,13 @@ export const ru: typeof en = {
     outputRate: (usd: number) =>
       `${usd.toLocaleString("ru-RU", { maximumFractionDigits: 6 })} $ за 1 млн токенов вывода`,
     listAsOf: (time: string) => `Список на ${time}`,
-    configured: "Из настроек клиента",
-    cached: "Из кеша клиента",
+    configured: (program: string | undefined) =>
+      `Из настроек ${program ?? "программы"}`,
+    cached: (program: string | undefined) =>
+      `Из кеша ${program ?? "программы"}`,
     provider: "От поставщика моделей",
-    client: "От клиента",
+    client: (program: string | undefined) =>
+      `От ${program ?? "программы агента"}`,
     documented:
       "Названия из описания Claude Code: каждое означает новейшую модель",
     organization: "Модели этого аккаунта задаёт организация",
@@ -1976,7 +1980,8 @@ export const ru: typeof en = {
       submit: "Продолжить сессию",
       untitled: "Сессия без названия",
       live: "Уже запущена",
-      defaultHome: "Стандартный профиль клиента",
+      defaultHome: (program: string | undefined) =>
+        `Стандартный профиль ${program ?? "программы"}`,
       loading: "Ищем недавние сессии…",
       failed: "Не удалось загрузить недавние сессии. Можно начать новую.",
       outside:
@@ -2656,7 +2661,10 @@ export const ru: typeof en = {
     restartObstacle: {
       off: "перезапуск после сброса лимита выключен в настройках роли",
       other_authority: "роль возвращает не adehq",
-      unsupported: "этот клиент нельзя перезапустить с сообщением",
+      unsupported: (program: string | undefined) =>
+        program
+          ? `${program} нельзя перезапустить с сообщением`
+          : "программу агента нельзя перезапустить с сообщением",
       unverified: "сессия не подтверждена",
       metered: "аккаунт может тратить сверх плана",
       account_held: "аккаунт на паузе",
@@ -3411,7 +3419,7 @@ export const ru: typeof en = {
         restart: "перезапуск",
         resume: "продолжение сессии",
         move: "другой аккаунт",
-        handover: "передача другому клиенту",
+        handover: "передача агенту в другой программе",
         limit: "кончился лимит",
         exited: "процесс завершился",
         replaced: "агента заменили",
@@ -3821,11 +3829,12 @@ export const ru: typeof en = {
         makeRole: "Сделать ролью",
         makeRoleReason:
           "Не нашли диалог этого агента в обычном терминале. Продолжить его в роли не получится.",
-        makeRoleAlternative: "Можно запустить новую роль с тем же клиентом.",
+        makeRoleAlternative: (program: string | undefined) =>
+          `Можно запустить новую роль в ${program ?? "той же программе агента"}.`,
         resumeAsRole: "Продолжить в роли",
         adoptionHint: "Терминал остановится, и диалог продолжится в роли.",
-        adoptionFreshHint:
-          "adehq не нашёл в этом терминале диалог, который можно продолжить. Терминал остановится, и роль запустит новую сессию с тем же клиентом, аккаунтом и папкой.",
+        adoptionFreshHint: (program: string | undefined) =>
+          `adehq не нашёл в этом терминале диалог, который можно продолжить. Терминал остановится, и роль запустит новую сессию в ${program ?? "той же программе агента"} с тем же аккаунтом и папкой.`,
         confirmStop: "Остановить терминал, даже если агент ещё работает",
         confirmStopHint:
           "Без галочки терминал продолжит работу. Вы можете подтвердить остановку, когда агент закончит ответ.",
@@ -3861,7 +3870,7 @@ export const ru: typeof en = {
         firstTaskNone:
           "Агент запустится без сообщения и будет ждать, пока вы напишете.",
         launchUnavailable: (client: string) =>
-          `Запуск роли с клиентом ${client} пока недоступен.`,
+          `Запуск роли в ${client} пока недоступен.`,
         enableTeam: "Перейти в командный режим и добавить роль",
         enableTeamAdoption: "Перейти в командный режим и сделать ролью",
         enableTeamHint:
@@ -3920,10 +3929,11 @@ export const ru: typeof en = {
       startNewAgent: "Запустить нового агента",
       makeAgentReason:
         "Не нашли диалог этого агента в обычном терминале. Продолжить его не получится.",
-      makeAgentAlternative: "Можно начать новую сессию с этим клиентом.",
+      makeAgentAlternative: (program: string | undefined) =>
+        `Можно начать новую сессию в ${program ?? "той же программе агента"}.`,
       adoptionHint: "Терминал остановится, а агент проекта продолжит диалог.",
-      adoptionFreshHint:
-        "Терминал остановится, а агент проекта начнёт новую сессию с тем же клиентом, аккаунтом и в той же папке.",
+      adoptionFreshHint: (program: string | undefined) =>
+        `Терминал остановится, а агент проекта начнёт новую сессию в ${program ?? "той же программе агента"} с тем же аккаунтом и в той же папке.`,
       handSummary: (agents: number, single = false) =>
         `${counted(agents, { one: "агент", few: "агента", many: "агентов", other: "агента" })} ${single ? (plural.select(agents) === "one" ? "запущен вручную" : "запущены вручную") : "вне ролей"}`,
       failed: "Роли не прочитаны",
@@ -4040,7 +4050,7 @@ export const ru: typeof en = {
         choice: "Аккаунт",
         usage: (fiveHour: number, week: number) =>
           `5 ч: ${percentOf(fiveHour)} · неделя: ${percentOf(week)}`,
-        none: "У клиента этого агента нет аккаунтов.",
+        none: "Для программы этого агента нет аккаунтов.",
         exhausted: (reset: string | null) =>
           reset ? `лимит исчерпан, сброс ${atReady(reset)}` : "лимит исчерпан",
         confirm: "Сменить аккаунт",
@@ -4373,8 +4383,8 @@ export const ru: typeof en = {
         /** On a device other than the computer running adehq. */
         remote:
           "Вход идёт на компьютере, где работает adehq: браузер откроется там. Если компьютера нет рядом, выберите другого агента или вернитесь позже, ответы сохранятся.",
-        byHand:
-          "Здесь adehq не ставит клиент сам. Откройте «Как установить», а потом вернитесь в это окно.",
+        byHand: (program: string | undefined) =>
+          `Здесь adehq не может установить ${program ?? "программу агента"}. Откройте «Как установить», а потом вернитесь в это окно.`,
         solved: "Готово, план проверен заново.",
       },
       resumed:
@@ -4458,7 +4468,8 @@ export const ru: typeof en = {
         restart: "Открыть проект",
       } as Partial<Record<string, string>>,
       signIn: "Войдите в аккаунт в Настройках, затем повторите.",
-      install: "Установите клиент в Настройках, затем повторите.",
+      install:
+        "Установите программу агента в «Настройках» и повторите попытку.",
       cancel: "Отменить создание",
       cancelled: "Создание отменено.",
       left: "На диске осталось:",
@@ -4567,7 +4578,7 @@ export const ru: typeof en = {
       },
       sectionText: {
         general: "Язык, экранный диктор и доверие к папкам",
-        accounts: "Клиенты агентов и их аккаунты",
+        accounts: "Программы агентов и их аккаунты",
         catalogue: "Навыки, правила, MCP и память",
         notifications: "Куда приходят вопросы агентов",
         access: "Браузер в домашней сети и телефон",
@@ -4579,7 +4590,7 @@ export const ru: typeof en = {
       developerMode: "Раздел для разработчика",
       skipFolderTrust: "Пропускать вопрос о доверии к папкам проектов",
       skipFolderTrustHint:
-        "adehq пропускает этот вопрос при запуске агентов в проектах и рабочих копиях. Клиенты сохраняют уже выданное доверие.",
+        "adehq пропускает этот вопрос при запуске агентов в проектах и рабочих копиях. Программы агентов сохраняют уже выданное доверие.",
       startAtLogin: {
         label: "Запускать при входе в систему",
         hint: "Ядро adehq запустится при следующем входе, даже если вы остановили его при закрытии окна.",
@@ -5741,7 +5752,7 @@ export const ru: typeof en = {
       agyChecked: (time: string) =>
         `Проверка ${moment(time)} через agy usage: лимиты не получены`,
       agyDetail:
-        "клиент не найден или устарел, папка аккаунта не подходит, запуск не удался или отчёт неполный; adehq не различает эти случаи",
+        "Antigravity не найден или устарел, папка аккаунта не подходит, запуск не удался или отчёт неполный. adehq не может определить причину точнее.",
       openCode: {
         waiting: "Лимиты появятся после запуска агента",
         noWindowsDetail:
@@ -6166,9 +6177,9 @@ export const ru: typeof en = {
       empty: "В списке нет аккаунтов",
       automatic:
         "Переключать при достижении предела проекта или лимита аккаунта",
-      handover: "При смене клиента новая сессия получит контекст роли.",
+      handover: "При смене программы новая сессия получит контекст роли.",
       staysWithClient:
-        "Если агент Claude Code упёрся в лимит аккаунта посреди работы, к другому клиенту он пока не переходит: ждёт сброса или свободного аккаунта Claude.",
+        "Если агент Claude Code упирается в лимит посреди работы, он остаётся в Claude Code и ждёт сброса лимита или свободного аккаунта Claude.",
       weekly: "Предел проекта на неделю",
       short: "Предел проекта на 5 часов",
       maximum: "Максимум общего расхода",
@@ -6209,7 +6220,7 @@ export const ru: typeof en = {
       spent: "Достигнут предел проекта или лимит аккаунта",
       noWindow: "Нет подходящих данных за этот период",
       noModel: "Модель или уровень усилий недоступны",
-      clientUnavailable: "Клиент или действие на этой платформе недоступны",
+      clientUnavailable: "Программа или действие недоступны на этой платформе",
       clientNotChosen: (client: string) =>
         `План сам не выбирает ${client}: ${appName} не знает его расхода и остатка`,
       billing: "Не подтверждена работа по подписке",
@@ -6218,7 +6229,10 @@ export const ru: typeof en = {
       paused: "Проект на паузе",
       noCandidate: "Нет доступного аккаунта",
       noRoles: "Добавьте роль, чтобы посмотреть выбор аккаунта.",
-      resume: "Продолжит сессию, если клиент подтвердит перенос",
+      resume: (program: string | undefined) =>
+        program
+          ? `Сессия продолжится, если ${program} подтвердит перенос`
+          : "Сессия продолжится, если программа агента подтвердит перенос",
       fresh: "Начнёт новую сессию с передачей контекста",
       start: "Начнёт новую сессию",
       total: (value: number) => `Всего у аккаунта ${percentOf(value)}`,
@@ -6245,7 +6259,7 @@ export const ru: typeof en = {
       homePolicy:
         "Аккаунты используют существующие папки. После перехода сохраните доступ к ним. Вход проверяется отдельно.",
       deferred:
-        "Бюджеты API, веса аккаунтов, правила кредитов и восстановление импорт не переносит. Сессии сохраняются для будущего восстановления. Клиенты при импорте не запускаются.",
+        "Импорт не переносит бюджеты API, веса аккаунтов, правила кредитов и восстановление. Сессии сохраняются для будущего восстановления. Импорт не запускает программы агентов.",
       holds:
         "Я проверил временные паузы в роутере. Их нужно обработать отдельно.",
       preview: "Предпросмотр",
@@ -6276,8 +6290,10 @@ export const ru: typeof en = {
       },
       replacement: "Выбрать существующий аккаунт Qwen",
       reviewPolicy: "Я проверил отложенные настройки кредитов, квот или ключа.",
-      makeDefault: "Назначить первым аккаунтом клиента по умолчанию",
-      default: "Аккаунт клиента по умолчанию",
+      makeDefault: (program: string | undefined) =>
+        `Назначить первым аккаунтом ${program ?? "программы агента"} по умолчанию`,
+      default: (program: string | undefined) =>
+        `Аккаунт ${program ?? "программы агента"} по умолчанию`,
       ceiling: "Потолок подписки (%)",
       ceilingHint: (cap: number) =>
         `Предложено ${percentOf(cap)}: при таком расходе роутер переключает аккаунт Claude.`,
@@ -6311,7 +6327,7 @@ export const ru: typeof en = {
       standingHelp: (clients: string, willSave = true) =>
         `${willSave ? "При подтверждении выбранный план сохранится. " : ""}Для автозапуска этих ролей добавьте в план доступный аккаунт ${clients}.`,
       standingFallback: (willSave: boolean) =>
-        `${willSave ? "План можно сохранить. " : ""}Проверьте клиент в правилах выбора модели и добавьте в план доступный аккаунт этого клиента.`,
+        `${willSave ? "План можно сохранить. " : ""}Проверьте, какую программу задают правила выбора модели, и добавьте в план доступный аккаунт этой программы.`,
       pinUpdate: "При импорте проект получит этот план аккаунтов.",
       pinKeep:
         "При импорте настройки аккаунтов проекта останутся без изменений.",
@@ -6433,7 +6449,7 @@ export const ru: typeof en = {
         clientDefault: (client: string) => `Модель по умолчанию ${client}`,
       },
       byPlan: "По плану проекта",
-      byPlanHelp: "Клиента, модель и усилие выберет план.",
+      byPlanHelp: "Программу, модель и усилие выберет план.",
       ownAccount: (plan: boolean) =>
         `Роль будет запускаться на этом аккаунте.${plan ? " Вернуть её на план можно при запуске." : ""}`,
       roleKey: "Ключ роли (pm, lead или ключ воркера)",
@@ -6457,8 +6473,8 @@ export const ru: typeof en = {
           `Язык ответов: ${language}. Он уже задан у роли, импорт его не меняет.`,
         unknown: (role: string) =>
           `compact.json, sessions[].language, роль «${role}»: ${appName} не знает этот язык. Язык ответов роли не изменится.`,
-        clientUnavailable:
-          "Язык ответов: для этого клиента пока недоступно. Импорт его не сохранит.",
+        clientUnavailable: (program: string | undefined) =>
+          `Выбор языка ответов для ${program ?? "программы агента"} пока недоступен. Импорт не сохранит этот язык.`,
         saved: "Язык ответов сохранён для ролей:",
       },
       permission: {
@@ -6493,7 +6509,7 @@ export const ru: typeof en = {
         duplicate_key: "Повторяющийся ключ.",
         duplicate_id: "Пустой или повторяющийся идентификатор.",
         empty_or_duplicate_id: "Пустой или повторяющийся идентификатор.",
-        unknown_client: "Неизвестный клиент.",
+        unknown_client: "Неизвестная программа агента в импорте.",
         invalid_account_label:
           "Идентификатор аккаунта должен содержать не более 80 символов без управляющих знаков.",
         required_field: "Отсутствует обязательное поле.",
@@ -6519,15 +6535,16 @@ export const ru: typeof en = {
         choices_required:
           "Заполните обязательные поля и проверьте выбор заново.",
         home_unavailable: "Папка аккаунта отсутствует или недоступна.",
-        home_taken: "Папка принадлежит другому клиенту.",
+        home_taken: "Папку использует другая программа агента.",
         home_changed: "Идентификатор папки аккаунта изменился.",
         duplicate_home: "Несколько аккаунтов ссылаются на одну папку.",
         removed_account: `Аккаунт ранее удалён из ${appName}. Восстановите его в настройках или пропустите.`,
         fixed_home: "Antigravity поддерживает один аккаунт в своей папке.",
         choose_kind_overage: "Подтвердите тип аккаунта и расходы сверх лимита.",
-        choose_client_default: "Выберите один аккаунт клиента по умолчанию.",
-        keep_existing_default:
-          "Сохраняется текущий аккаунт клиента по умолчанию.",
+        choose_client_default: (program: string | undefined) =>
+          `Выберите один аккаунт ${program ?? "программы агента"} по умолчанию.`,
+        keep_existing_default: (program: string | undefined) =>
+          `Текущий аккаунт ${program ?? "программы агента"} по умолчанию сохранится.`,
         replacement_required: "Выберите отдельно настроенный аккаунт Qwen.",
         review_deferred_policy: "Проверьте отложенные настройки аккаунта.",
         hold_requires_zero_or_skip:
@@ -6554,7 +6571,7 @@ export const ru: typeof en = {
         confirm_role_key:
           "Подтвердите ключ роли. Длина названия от 1 до 80 символов.",
         role_client_or_set_conflict:
-          "У существующей роли другой клиент или набор прав.",
+          "У существующей роли другая программа агента или другой набор прав.",
         role_session_conflict: "У существующей роли другая привязанная сессия.",
         role_occupied: `Роль занята. Освободите её в ${appName} или пропустите.`,
         session_already_pending:
@@ -6688,8 +6705,8 @@ export const ru: typeof en = {
     generator: {
       title: "Кто обновляет эту папку?",
       signs: {
-        source: (folder: string) =>
-          `Rulesync настроен обновлять файлы этого клиента. Его настройки: ${folder}`,
+        source: (folder: string, program: string | undefined) =>
+          `Rulesync настроен обновлять файлы ${program ?? "программы"}. Папка настроек: ${folder}`,
         fence: (file: string) =>
           `В ${file} есть строка, которую Rulesync оставляет в своих файлах`,
         hooksLock: (file: string) =>
@@ -6708,7 +6725,7 @@ export const ru: typeof en = {
       source: "Источник Rulesync",
       otherFolder: "Папка с настройками Rulesync",
       findSource: "Найти источник",
-      layerNote: `Папки клиентов по-прежнему обновляет ваш Rulesync. При следующем запуске он прочитает навыки и правила ${appName}. При совпадении имён останутся ваши.`,
+      layerNote: `Ваш Rulesync продолжит обновлять папки программ. При следующем запуске Rulesync прочитает навыки и правила ${appName}. Если имена совпадут, сохранятся ваши файлы.`,
       layerAssumes: (file: string, folder: string) =>
         `Настройка подходит, если ваш Rulesync использует ${file} и запускается из ${folder}.`,
       manual: `Подготовьте слой ${appName} и добавьте настройку inputRoots в файл, который использует ваш Rulesync.`,
@@ -6733,7 +6750,7 @@ export const ru: typeof en = {
         off: "Слой отключён.",
         checked: "Проверка слоя завершена.",
       },
-      checkLayer: "Проверить папки клиентов",
+      checkLayer: "Проверить папки программ",
       itemState: {
         present: "На месте",
         owner: "Используется ваш файл",
@@ -6741,7 +6758,8 @@ export const ru: typeof en = {
         missing: "Ждёт запуска вашего Rulesync",
         unverified: "Не удалось проверить",
         next_run: "Уйдёт при следующем запуске Rulesync",
-        remnant: "Может остаться в папке клиента",
+        remnant: (program: string | undefined) =>
+          `Может остаться в папке ${program ?? "программы"}`,
       },
       remnants:
         "После отключения слоя созданные им файлы могут остаться. Их удалит ваш Rulesync, если у него включено удаление. Иначе их можно удалить вручную.",
@@ -6751,9 +6769,11 @@ export const ru: typeof en = {
       preview: "Посмотреть файлы",
       noTargets: "Нет подходящих файлов для передачи.",
       scope: {
-        adopted_home: "В этой папке клиента",
-        plain_home_sidecar: "Настройки клиента вне этой папки",
-        user_shared: "Общие настройки для клиентов в домашней папке",
+        adopted_home: (program: string | undefined) =>
+          `В этой папке ${program ?? "программы"}`,
+        plain_home_sidecar: (program: string | undefined) =>
+          `Настройки ${program ?? "программы"} вне этой папки`,
+        user_shared: "Общие настройки программ агентов в домашней папке",
       },
       kind: { file: "Файл", dir: "Папка навыка", key: "Запись в настройках" },
       bytes: (size: number) => `${size} байт`,
@@ -6862,7 +6882,7 @@ export const ru: typeof en = {
     },
     project: {
       title: "Аккаунты проекта",
-      order: `${appName} при запуске из проекта выбирает первый аккаунт каждого клиента в списке.`,
+      order: `При запуске из проекта ${appName} берёт первый аккаунт в списке для каждой программы.`,
       autoMove: "Автоматически переносить сессии",
       autoMoveNote:
         "При подтверждённом лимите переносит сессию на другую подписку из аккаунтов проекта без доплат.",
@@ -6912,11 +6932,11 @@ export const ru: typeof en = {
       save: "Сохранить аккаунты проекта",
     },
     title: "Аккаунты агентов",
-    lead: "У каждого аккаунта своя папка клиента: в ней настройки, история и вход. Новая вкладка adehq получает аккаунт каждого клиента: выбранный для проекта или аккаунт по умолчанию. Если аккаунта нет или им нельзя воспользоваться (папки нет, вход не выполнен или истёк), вкладка открывается без него, и клиент берёт папку из вашего окружения, как в обычном терминале.",
+    lead: "Настройки, история и вход каждого аккаунта хранятся в его папке. Новая вкладка adehq получает для каждой программы аккаунт проекта или аккаунт по умолчанию. Если аккаунта нет, его папка недоступна или вход не выполнен либо истёк, вкладка откроется без этого аккаунта. Программа возьмёт папку из вашего окружения, как в обычном терминале.",
     detect: "Найти снова",
-    detecting: "Ищем клиентов и их папки…",
+    detecting: "Ищем программы агентов и их папки…",
     looking: "Ищем…",
-    detectFailed: "Не удалось проверить клиентов и их папки.",
+    detectFailed: "Не удалось проверить программы агентов и их папки.",
     openCode2Description:
       "Текущая версия OpenCode, для новых настроек и плагинов OpenCode 2.",
     openCode2Off:
@@ -6944,8 +6964,8 @@ export const ru: typeof en = {
     notInstalled: "Не установлен",
     install: "Как установить",
     none: "Аккаунтов пока нет.",
-    noDefault:
-      "Аккаунта по умолчанию нет: если у проекта нет своего аккаунта, новые вкладки откроются без аккаунта этого клиента. Сделайте один из аккаунтов аккаунтом по умолчанию.",
+    noDefault: (program: string | undefined) =>
+      `Аккаунта по умолчанию нет. Если для проекта аккаунт не выбран, новые вкладки откроются без аккаунта ${program ?? "программы агента"}. Сделайте один из аккаунтов аккаунтом по умолчанию.`,
     isDefault: "По умолчанию",
     facts: {
       home: "Папка",
@@ -6968,7 +6988,8 @@ export const ru: typeof en = {
         "В терминале введите /auth и выберите вход через Qwen OAuth, завершите вход в браузере, затем выйдите из Qwen Code командой /quit: после этого adehq проверит папку.",
     },
     location: {
-      client_default: "стандартная папка клиента",
+      client_default: (program: string | undefined) =>
+        `стандартная папка ${program ?? "программы"}`,
       ade: "папка, созданная adehq",
       elsewhere: "своя папка",
     },
@@ -7053,14 +7074,16 @@ export const ru: typeof en = {
     found: {
       title: "Найденные папки",
       offer: (count: number) => `Найдено папок: ${count}. Добавить?`,
-      client_default: "стандартная папка клиента",
+      client_default: (program: string | undefined) =>
+        `стандартная папка ${program ?? "программы"}`,
       environment: (variable: string) => `из переменной ${variable}`,
       scan: "найдена поиском по вашим папкам",
       generator: (name: string) => `Похоже, сюда пишет ${name}`,
       check: "Проверить вход",
       checkLabel: (path: string) => `Проверить вход в папке ${path}`,
-      checking: "Спрашиваем клиента, кто в ней вошёл…",
-      checkFailed: "Клиент не ответил: вход не проверен",
+      checking: "Проверяем, в какой аккаунт выполнен вход в этой папке…",
+      checkFailed: (program: string | undefined) =>
+        `Не удалось проверить вход: от ${program ?? "программы агента"} нет ответа`,
       notChecked: "Вход в ней не проверен",
       asking: "Проверяем…",
       noAnswer: "Не ответил",
@@ -7080,13 +7103,17 @@ export const ru: typeof en = {
     generators: { rulesync: "Rulesync", unknown: "другая программа" },
     addHome: "Добавить папку",
     /** ADE-664: under it in the wizard. */
-    addHomeHint: "Если клиент уже настроен в другой папке.",
+    addHomeHint: (program: string | undefined) =>
+      program
+        ? `Если настройки ${program} уже находятся в другой папке.`
+        : "Если настройки программы уже находятся в другой папке.",
     newAccount: "Новый аккаунт",
     form: {
       registerTitle: (client: string) => `Добавить папку ${client}`,
       createTitle: (client: string) => `Новый аккаунт ${client}`,
       editTitle: (label: string) => `Изменить «${label}»`,
-      path: "Абсолютный путь к папке клиента",
+      path: (program: string | undefined) =>
+        `Абсолютный путь к папке ${program ?? "программы"}`,
       label: "Название",
       labelHint: "Как аккаунт называется в adehq, до 80 символов.",
       labelOptional: (example: string) => `Пусто: «${example}».`,
@@ -7105,11 +7132,14 @@ export const ru: typeof en = {
         "adehq не хранит ключи. После добавления нажмите «Войти» и введите ключ в терминале: его сохранит сам OpenCode.",
       /** A folder whose client says that it is signed in with a key. */
       keySetNote: "adehq не хранит ключи. Ключ уже настроен в этой папке.",
-      pickTitle: "Папка клиента",
+      pickTitle: (program: string | undefined) =>
+        `Папка ${program ?? "программы"}`,
       alreadySignedIn:
         "В этой папке вход уже выполнен: входить заново не нужно.",
-      createNote:
-        "adehq создаст для аккаунта пустую папку в своей папке данных. Клиент запишет туда настройки при первом запуске и входе.",
+      createNote: (program: string | undefined) =>
+        program
+          ? `adehq создаст для аккаунта пустую папку в своей папке данных. ${program} запишет туда настройки при первом запуске и входе.`
+          : "adehq создаст для аккаунта пустую папку в своей папке данных. Программа запишет туда настройки при первом запуске и входе.",
       projection: "Кто пишет навыки и правила в эту папку",
       projectionChoice: {
         none: "Вы сами, adehq туда не пишет",
@@ -7202,7 +7232,10 @@ export const ru: typeof en = {
       state: {
         downloading: "Скачиваем установщик…",
         running: "Установщик работает…",
-        detecting: "Ищем установленного клиента…",
+        detecting: (program: string | undefined) =>
+          program
+            ? `Проверяем, установлен ли ${program}…`
+            : "Проверяем, установлена ли программа агента…",
         succeeded: "Установка завершена",
         failed: "Установка не удалась",
       },
@@ -7213,8 +7246,8 @@ export const ru: typeof en = {
         version
           ? `Установлен: ${program}, версия ${version}`
           : `Установлен: ${program}`,
-      doneNote:
-        "adehq запускает клиента по полному пути. Чтобы запускать его в обычном терминале, откройте новый: установщик мог изменить профиль оболочки.",
+      doneNote: (program: string | undefined) =>
+        `adehq запускает ${program ?? "программу агента"} по полному пути. Чтобы запустить программу в обычном терминале, откройте новый терминал. Установщик мог изменить профиль оболочки.`,
       failed: {
         download_failed: (detail: string | null) =>
           detail
@@ -7229,8 +7262,8 @@ export const ru: typeof en = {
             ? "Установщик завершился с ошибкой."
             : `Установщик завершился с кодом ${code}.`,
         timed_out: "Установщик работал дольше 10 минут, и его остановили.",
-        not_found_after:
-          "Установщик завершился, но adehq не нашёл клиента. Вывод установщика ниже.",
+        not_found_after: (program: string | undefined) =>
+          `Установщик завершил работу, но adehq не нашёл ${program ?? "программу агента"}. Вывод установщика ниже.`,
       },
       /** The core's own words for what failed, by the phrase it sends. */
       details: {
@@ -7249,11 +7282,12 @@ export const ru: typeof en = {
         "the installer could not be started": "процесс не запустился",
       } as Partial<Record<string, string>>,
       close: "Закрыть",
-      steps: "Установка клиента",
+      steps: (program: string | undefined) =>
+        `Установка ${program ?? "программы"}`,
     },
     errors: {
       already_exists: "Эта папка уже добавлена как аккаунт",
-      home_taken: "Эту папку уже использует аккаунт другого клиента",
+      home_taken: "Эту папку уже использует аккаунт другой программы агента",
       home_not_a_directory: "По этому пути файл, а не папка",
       single_account_client: "У Antigravity может быть только один аккаунт",
       projection_needs_confirm:
@@ -7262,13 +7296,17 @@ export const ru: typeof en = {
         "Antigravity работает только со своей стандартной папкой ~/.gemini/antigravity-cli",
       in_use:
         "Аккаунт используют работающие терминалы. Завершите их и повторите.",
-      install_running: "Установка этого клиента уже идёт",
+      install_running: (program: string | undefined) =>
+        `Установка ${program ?? "программы"} уже идёт`,
       install_elevated:
         "adehq запущен с правами администратора и не станет запускать установщик. Запустите adehq от своего пользователя.",
-      client_installed: "Клиент уже установлен",
+      client_installed: (program: string | undefined) =>
+        program
+          ? `${program} уже установлен`
+          : "Программа агента уже установлена",
       profile_retired:
         "Эту папку уже заняла другая запись аккаунта. Уберите лишнюю запись.",
-    } as Partial<Record<string, string>>,
+    },
     start: {
       title: "Аккаунты для запуска",
       missing: (client: string) => `Нет аккаунта ${client}`,
@@ -7276,11 +7314,19 @@ export const ru: typeof en = {
       account: (client: string, label: string, by: string) =>
         `${client}: «${label}», ${by}`,
       none: (client: string) =>
-        `${client}: аккаунта нет, клиент возьмёт папку из вашего окружения`,
+        `Для ${client} нет аккаунта. Программа возьмёт папку из вашего окружения.`,
       notInstalled: (client: string, button: string) =>
-        `${client}: клиент не установлен, поэтому «${button}» не может его запустить`,
+        `${client} не установлен. Кнопка «${button}» не сможет запустить программу.`,
       unusable: (client: string, label: string, reason: string) =>
-        `${client}: «${label}» пропускается, ${reason}. Вкладка откроется без него, клиент возьмёт папку из вашего окружения`,
+        `Вкладка откроется без аккаунта «${label}» для ${client}. Причина: ${reason}. Программа возьмёт папку из вашего окружения.`,
+      hint: {
+        account: (label: string, by: string) => `«${label}», ${by}`,
+        none: "Аккаунта нет. Программа возьмёт папку из вашего окружения.",
+        notInstalled: "Программа не установлена.",
+        unusable: (label: string, reason: string) =>
+          `Вкладка откроется без аккаунта «${label}». Причина: ${reason}. Программа возьмёт папку из вашего окружения.`,
+        failed: "Не удалось узнать аккаунт.",
+      },
       resolvedBy: {
         explicit: "выбран для запуска",
         role: "аккаунт роли",
@@ -7293,7 +7339,7 @@ export const ru: typeof en = {
         own_home: "это ваша собственная папка OpenCode",
         signed_out: "вход не выполнен",
         expired: "вход истёк",
-        client_not_installed: "клиент не установлен",
+        client_not_installed: "программа не установлена",
       } as Partial<Record<string, string>>,
       unknownAccount: "аккаунт удалён",
       failed: (client: string) => `${client}: не удалось узнать аккаунт`,
@@ -7304,7 +7350,7 @@ export const ru: typeof en = {
     tabToggle: "Аккаунты",
     tabTitle: "Аккаунты вкладки",
     tabNone: (client: string) =>
-      `${client}: без аккаунта, клиент берёт папку из вашего окружения`,
+      `Вкладка открыта без аккаунта ${client}. Программа использует папку из вашего окружения.`,
     tabSkipped: (client: string, label: string, reason: string) =>
       `${client}: без аккаунта. «${label}» пропускается, ${reason}`,
     tabLater: (client: string, label: string) =>
@@ -7397,7 +7443,7 @@ export const ru: typeof en = {
         },
         memory: {
           title: "Включать память в новых проектах?",
-          hint: "Общая для всех агентов проекта в любом клиенте. Каждый проект потом решает сам.",
+          hint: "Общая память для всех агентов проекта в любой программе. Каждый проект может потом выбрать свои настройки.",
           options: { on: "Включать" },
         },
       } as Record<
@@ -7483,8 +7529,8 @@ export const ru: typeof en = {
       external: "ведёт ваш Rulesync",
       ok: "записана",
       never: "ещё не записывалась",
-      waiting: (running: number) =>
-        `ждёт, пока закроется клиент (агентов: ${String(running)})`,
+      waiting: (running: number, program: string | undefined) =>
+        `ждёт завершения работы ${program ?? "программы"} (агентов: ${String(running)})`,
       paused: (path: string) => `пауза: ${path} изменён вне adehq`,
       pausedNoPath: "пауза: папку изменили вне adehq",
       failed: "не записалась",
@@ -7732,7 +7778,8 @@ export const ru: typeof en = {
         loose:
           "Агенты в этой ветке без вопроса сделают то, что вы назвали, в том числе с деньгами и данными, и данные могут пропасть. adehq не знает, с какой базой и с какими ключами оплаты там работают.",
       },
-      byClient: "по умолчанию клиента",
+      byClient: (program: string | undefined) =>
+        `по умолчанию в ${program ?? "программе"}`,
       noProject: "Без проекта",
       ignored: (count: number, groups: string) =>
         `${counted(count, { one: "файл", few: "файла", many: "файлов", other: "файла" })}: ${groups}`,
@@ -7804,10 +7851,12 @@ export const ru: typeof en = {
         until ? `Не убирать до ${moment(until)}` : "Не убирать",
       unverified: "Запуск не подтверждён",
       unverifiedText: {
-        no_report:
-          "За 30 секунд клиент не сообщил, что получил задание. Возможно, вкладка ждёт ответа в диалоге доверия к папке.",
-        no_source:
-          "Этот клиент сообщает о работе только после первого хода, поэтому запуск пока не подтверждён.",
+        no_report: (program: string | undefined) =>
+          `За 30 секунд от ${program ?? "программы агента"} не пришло подтверждение, что задание получено. Возможно, вкладка ждёт ответа на вопрос о доверии к папке.`,
+        no_source: (program: string | undefined) =>
+          program
+            ? `${program} сообщает о работе только после первого хода. Запуск пока не подтверждён.`
+            : "Программа агента сообщает о работе только после первого хода. Запуск пока не подтверждён.",
       },
       openTab: "Открыть вкладку",
       openTabLabel: (title: string) => `Открыть вкладку «${title}»`,
@@ -7950,7 +7999,7 @@ export const ru: typeof en = {
         unverified: "сессия не подтверждена",
         binding_changed: "сессия сменилась",
         not_resumable: "сессию нельзя возобновить",
-        unsupported_resume: "клиент не умеет её возобновить",
+        unsupported_resume: "программа агента не может возобновить эту сессию",
         no_account: "у роли нет аккаунта",
         account_policy: "аккаунт здесь не разрешён",
         account_removed: "аккаунт удалён",
@@ -8102,7 +8151,10 @@ export const ru: typeof en = {
       stillRunning: "Терминал ещё работает.",
       notReady: "Папка проекта недоступна.",
       noRecent: "Недавних пока нет.",
-      checkingClient: "Проверяю, установлен ли клиент.",
+      checkingClient: (program: string | undefined) =>
+        program
+          ? `Проверяем, установлен ли ${program}.`
+          : "Проверяем, установлена ли программа агента.",
       checkingRun: "Проверяю, какая команда привязана к «Запустить».",
       editorUnsupported: "Эта версия adehq не открывает папки в редакторе.",
       runUnbound:

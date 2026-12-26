@@ -19,14 +19,23 @@ impl Notifications {
         let why = reason
             .and_then(|code| words(code, language))
             .map_or_else(String::new, |why| format!(": {why}"));
+        let needs_new_session = matches!(reason, Some("not_resumable" | "unsupported_resume"));
         let (unnamed, text) = match language {
             Language::English => (
                 "A role",
-                format!("Not recovered{why}. Resume it when ready."),
+                if needs_new_session {
+                    format!("Not recovered{why}. Restart the agent with a new session.")
+                } else {
+                    format!("Not recovered{why}. Resume it when ready.")
+                },
             ),
             Language::Russian => (
                 "Роль",
-                format!("Не восстановлен{why}. Возобновите его, когда нужно."),
+                if needs_new_session {
+                    format!("Не восстановлен{why}. Перезапустите агента с новой сессией.")
+                } else {
+                    format!("Не восстановлен{why}. Возобновите его, когда нужно.")
+                },
             ),
         };
         let project = project.unwrap_or_else(|| "adehq".into());
@@ -84,8 +93,8 @@ fn words(code: &str, language: Language) -> Option<&'static str> {
         "binding_changed" => ("the session changed", "сессия сменилась"),
         "not_resumable" => ("the session cannot be resumed", "сессию нельзя возобновить"),
         "unsupported_resume" => (
-            "the client cannot resume it",
-            "клиент не умеет её возобновить",
+            "the agent program cannot resume this session",
+            "программа агента не может возобновить эту сессию",
         ),
         "no_account" => ("the role has no account", "у роли нет аккаунта"),
         "account_policy" => (

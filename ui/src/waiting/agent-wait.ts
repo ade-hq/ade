@@ -1,7 +1,11 @@
 // What an agent's tab waits for the owner with, by the core's one rule
 // (docs/contracts/waiting.md). A refused account move has a row of its own,
 // also beside another wait of the same tab.
-import type { Common_Terminal, Common_Waits } from "../ipc/wire.generated";
+import type {
+  Common_AccountClient,
+  Common_Terminal,
+  Common_Waits,
+} from "../ipc/wire.generated";
 import { moveBlockedText } from "../core/moves";
 import { strings } from "../strings";
 
@@ -26,8 +30,16 @@ const titles: Record<
 };
 
 /** Why adehq did not restart the agent by itself after its limit had reset. */
-export const restartObstacle = (wait: Common_Waits) =>
-  wait.obstacle && strings.waiting.restartObstacle[wait.obstacle];
+export function restartObstacle(
+  wait: Common_Waits,
+  client?: Common_AccountClient,
+) {
+  const reasons = strings.waiting.restartObstacle;
+  const reason = wait.obstacle;
+  return reason === "unsupported"
+    ? reasons.unsupported(client && strings.accounts.clients[client])
+    : reason && reasons[reason];
+}
 
 export const waitTitle = (terminal: Common_Terminal, wait: Common_Waits) =>
   wait.reason === "move_blocked"

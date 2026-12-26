@@ -746,7 +746,9 @@ function HandAgent(props: {
                 <p>
                   {resume().session_id
                     ? strings.team.global.adoptionHint
-                    : strings.team.global.adoptionFreshHint}
+                    : strings.team.global.adoptionFreshHint(
+                        strings.accounts.clients[defaults().client],
+                      )}
                 </p>
                 <label class="choice">
                   <input

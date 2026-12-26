@@ -13,7 +13,7 @@ env:
 
 jobs:
   browser:
-    name: Split branch picker cases (${{ matrix.engine }})
+    name: Branch picker case proof (${{ matrix.engine }})
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -23,6 +23,8 @@ jobs:
         engine: [chromium, webkit]
     env:
       PLAYWRIGHT_PROJECT: ${{ matrix.engine }}
+      ADE_PLAYWRIGHT_CONFIG: .github/probe-844-browser.config.ts
+      ADE_BROWSER_NIGHT: "true"
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
       LIBGL_ALWAYS_SOFTWARE: "1"
@@ -38,13 +40,10 @@ jobs:
           package-manager-cache: false
       - run: bash scripts/ci/hosted-setup.sh bun
       - run: bun install --frozen-lockfile
-      - run: node scripts/check-browser-cases.mjs 9fd3033895729a794b5ee6d19794c66f50d60ae5 HEAD
+      - run: node scripts/check-browser-cases.mjs 0d84f89ad1ece93874e02bd365cca79aacded5ca HEAD
       - run: bash scripts/browser-e2e.sh --pull-image
       - run: bun run build
-      - name: Measure each branch picker case with one worker
-        env:
-          ADE_PLAYWRIGHT_CONFIG: .github/probe-844-browser.config.ts
-          ADE_BROWSER_NIGHT: "true"
+      - name: Run the intact branch picker spec
         run: |
           status=0
           mkdir -p artifacts/review
@@ -55,20 +54,42 @@ jobs:
           bun run e2e:browser "${filter[@]}" --project="$PLAYWRIGHT_PROJECT" --workers=1 --retries=0 --reporter=list ui/e2e/project-branches.spec.ts || status=1
           cp -a artifacts/browser artifacts/review/standalone
           exit "$status"
-      - name: Rerun the original Quick shard with four workers
-        if: always()
-        env:
-          ADE_BROWSER_TIMINGS: "1"
+      - name: Prove each revised assertion fails when its rule is removed
+        shell: bash
         run: |
+          restore() { git restore -- ui/src/core/BranchPicker.tsx; }
+          trap restore EXIT
+
+          red() {
+            local mutation=$1 title=$2 message=$3
+            local log="artifacts/review/$mutation.log"
+            echo "::group::Remove $mutation"
+            restore || return 1
+            node .github/probe-844-case-removal.mjs "$mutation" || return 1
+            bun run build || return 1
+            if bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=1 --retries=0 \
+              --reporter=list ui/e2e/project-branches.spec.ts --grep "$title" 2>&1 | tee "$log"; then
+              echo "The case passed after removing $mutation"
+              return 1
+            fi
+            cp -a artifacts/browser "artifacts/review/$mutation" || return 1
+            grep -F "$title" "$log" | grep -F '✘' || return 1
+            grep -F "Error: $message" "$log" || return 1
+            echo "::endgroup::"
+          }
+
           status=0
-          mkdir -p artifacts/review
-          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=4 --retries=0 --reporter=list ui/e2e/project-branches.spec.ts ui/e2e/start-account.spec.ts || status=1
-          cp -a artifacts/browser artifacts/review/concurrent
+          red stale-search 'a search reply for old text does not replace the current rows' \
+            'late reply leaves the current result visible' || status=1
+          red pinned-warnings 'refresh keeps the focused search and remote warnings in the open list' \
+            'silent warning remains pinned after scrolling' || status=1
+          red refused-fetch 'target stays saved when a remote branch fetch is refused' \
+            'refusal clears fetch progress' || status=1
           exit "$status"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ade-844-split-${{ matrix.engine }}
+          name: ade-844-cases-${{ matrix.engine }}
           path: artifacts/review/
           if-no-files-found: warn
           retention-days: 7

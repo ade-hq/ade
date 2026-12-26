@@ -1879,7 +1879,9 @@ export function ProjectTerminals(props: {
       if (!startsRead())
         return {
           kind: "busy",
-          reason: strings.actions.reasons.checkingClient,
+          reason: strings.actions.reasons.checkingClient(
+            clientNames[agents[program].client],
+          ),
         };
       const hint = launchHint(program);
       return hint ? { kind: "ready", detail: hint } : { kind: "ready" };

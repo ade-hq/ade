@@ -328,6 +328,10 @@ function ApprovalFacts(props: {
   const facts = text.facts;
   const subject = () => props.approval.subject;
   const terms = () => subject().terms;
+  const program = () => {
+    const client = terms().client;
+    return client && strings.accounts.clients[client];
+  };
   const account = () => {
     const id = terms().account_id;
     return subject().account_label ?? (id && props.actions.account(id)?.label);
@@ -432,7 +436,7 @@ function ApprovalFacts(props: {
           <span translate="no" {...modelIdAttributes(terms().model)}>
             {(() => {
               const model = terms().model;
-              return model ? modelName(model) : text.byClient;
+              return model ? modelName(model) : text.byClient(program());
             })()}
           </span>
         </Fact>
@@ -441,7 +445,7 @@ function ApprovalFacts(props: {
         <Fact label={facts.effort}>
           {(() => {
             const effort = terms().effort;
-            return effort ? effortLabel(effort) : text.byClient;
+            return effort ? effortLabel(effort) : text.byClient(program());
           })()}
         </Fact>
       </Show>

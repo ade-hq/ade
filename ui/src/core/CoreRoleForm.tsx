@@ -647,10 +647,10 @@ export function CoreRoleForm(props: {
             <p>
               {props.single
                 ? startsFresh()
-                  ? strings.team.global.adoptionFreshHint
+                  ? strings.team.global.adoptionFreshHint(clientNames[client()])
                   : strings.team.global.adoptionHint
                 : startsFresh()
-                  ? live.adoptionFreshHint
+                  ? live.adoptionFreshHint(clientNames[client()])
                   : live.adoptionHint}
             </p>
             <label class="choice">

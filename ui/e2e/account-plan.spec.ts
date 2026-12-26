@@ -451,6 +451,32 @@ async function open(
 }
 
 const projectSettings = `/?project=${teamProject.id}&tab=settings`;
+
+test("@webkit the account plan names the program that can resume the session", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await open(page, "en", projectSettings);
+  const preview = page.locator(".account-plan-preview");
+  await expect(preview.locator(".account-plan-status")).toContainText(
+    "The session continues if Codex verifies the move",
+  );
+  await expect(
+    page.getByRole("heading", {
+      name: teamProject.name,
+      level: 2,
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Could not load projects.", { exact: true }),
+  ).toHaveCount(0);
+  await preview.locator("summary").click();
+  await expect(
+    preview.getByText(/The session continues if Codex verifies the move/),
+  ).toBeVisible();
+});
+
 for (const language of ["ru", "en"] as const) {
   const text = catalogs[language].accounts.plan;
   for (const width of [390, 1024, 1200, 1440]) {
@@ -918,11 +944,11 @@ test("Keyboard and drag reorder, addition, removal and revision conflict", async
 for (const [language, line] of [
   [
     "ru",
-    "Если агент Claude Code упёрся в лимит аккаунта посреди работы, к другому клиенту он пока не переходит: ждёт сброса или свободного аккаунта Claude.",
+    "Если агент Claude Code упирается в лимит посреди работы, он остаётся в Claude Code и ждёт сброса лимита или свободного аккаунта Claude.",
   ],
   [
     "en",
-    "If a Claude Code agent hits its account limit in the middle of its work, it does not switch to another client yet: it waits for the reset or for a free Claude account.",
+    "If a Claude Code agent hits its account limit mid-task, it stays in Claude Code and waits for the reset or an available Claude account.",
   ],
 ] as const)
   for (const width of [390, 1440])

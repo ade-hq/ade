@@ -381,7 +381,9 @@ export function ClientAccounts(props: {
       <Show
         when={accounts().length > 0 && !accounts().some((a) => a.is_default)}
       >
-        <p class="accounts-warning">{text.noDefault}</p>
+        <p class="accounts-warning">
+          {text.noDefault(text.clients[props.client])}
+        </p>
       </Show>
       <Show
         when={accounts().length > 0}
@@ -1189,7 +1191,15 @@ function AccountItem(props: {
                 {account().home.path}
               </span>
               <span class="muted">
-                {text.location[account().home.location]}
+                {(() => {
+                  const {
+                    client,
+                    home: { location },
+                  } = account();
+                  return location === "client_default"
+                    ? text.location.client_default(text.clients[client])
+                    : text.location[location];
+                })()}
               </span>
             </dd>
           </div>

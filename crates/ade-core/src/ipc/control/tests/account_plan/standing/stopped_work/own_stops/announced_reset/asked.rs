@@ -955,3 +955,287 @@ fn weekly_share(core: &Core, project: &str, account: &Account, cap: u8) {
     };
     db.replace_account_plan(project, revision, plan).unwrap();
 }
+
+/// The client of `bin/claude` for an account of a plan that it does not answer for: asked for the
+/// limits or the models of that account, it names an organisation's plan, and every such question is
+/// counted. Other folders are answered as recorded, and a start is told to the case.
+fn of_a_plan(core: &mut Core, account: &Account) -> Arc<AtomicUsize> {
+    let program = core.root.path().canonicalize().unwrap().join("bin/claude");
+    let (send, launches) = mpsc::channel();
+    core.launches = launches;
+    let asked = Arc::new(AtomicUsize::new(0));
+    let (counted, folder) = (asked.clone(), account.home.clone());
+    core.machine.register_program(
+        &program,
+        Arc::new(move |ctx: ProcCtx, args: Vec<String>| {
+            let words: Vec<_> = args.iter().map(String::as_str).collect();
+            let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+            let home = home.map(PathBuf::from);
+            if words == ["--version"] {
+                ctx.write_out(b"2.1.341 (Claude Code)\n").unwrap();
+            } else if matches!(
+                words[..],
+                ["auth", "status"] | ["--safe-mode", "auth", "status"]
+            ) {
+                let status = json!({"authMethod": "claude.ai", "configDirectory": home});
+                ctx.write_out(status.to_string().as_bytes()).unwrap();
+            } else if claude_answers::asked(&words) {
+                if home.as_ref() != Some(&folder) {
+                    claude_answers::answer(&ctx);
+                } else if let Some(request) = claude_answers::request(&ctx) {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    let (mut answer, _) = claude_answers::Limits::recorded(now()).told();
+                    answer["response"]["response"]["subscription_type"] = json!("enterprise");
+                    answer["response"]["response"]["rate_limits"] = Value::Null;
+                    claude_answers::reply(&ctx, &request, answer);
+                }
+            } else {
+                let session = words
+                    .windows(2)
+                    .find(|arg| matches!(arg[0], "--session-id" | "--resume"))
+                    .unwrap()[1]
+                    .to_owned();
+                let input_bytes = Arc::new(AtomicUsize::new(0));
+                send.send(Launch {
+                    pid: ctx.pid(),
+                    env: ctx.environment().clone(),
+                    session,
+                    args,
+                    input_bytes: input_bytes.clone(),
+                })
+                .unwrap();
+                while let Ok(event) = ctx.next_event(true, BOUND) {
+                    match event {
+                        Event::Input(bytes) => {
+                            input_bytes.fetch_add(bytes.len(), Ordering::Relaxed);
+                        }
+                        Event::Tick | Event::Resize(_) => {}
+                        Event::Eof | Event::Signal(_) => break,
+                    }
+                }
+            }
+        }),
+    );
+    asked
+}
+
+/// What a question before the session left of the account: its plan is not answered for.
+fn plan_refused(core: &Core, account: &Account) {
+    use crate::wire::usage::UsageNoneWhy;
+    let service = core.service();
+    let handle = service.store_handle().unwrap();
+    let mut db = handle.lock().unwrap();
+    let mut row = db.account(&account.id).unwrap().unwrap();
+    let why = UsageNoneWhy::ClaudePlanUnsupported;
+    db.save_claude_limit_failure(&mut row, why, now()).unwrap();
+}
+
+/// adehq asks for the account's limits, as it does before a start, also beside a session.
+async fn asks(core: &Core, account: &Account) {
+    let (service, id) = (core.service(), account.id.clone());
+    let read = tokio::task::spawn_blocking(move || service.read_limits_for_start(&id).map(drop));
+    read.await.unwrap().unwrap();
+}
+
+/// The stored numbers hold the told reset of the five-hour window, and the reason that nobody asks
+/// stands beside them. Windows stores no reason: the system itself says it.
+fn stands_as_told(core: &Core, account: &Account, reset: i64) {
+    let reading = reading_of(core, account);
+    if !super::super::after_a_try::never_asked() {
+        assert_eq!(reading["failure"], "claude_plan_unsupported", "{reading}");
+    }
+    let window = window_of(&reading, "five_hour");
+    assert_eq!(window["resets_at"], timestamp(reset), "{reading}");
+    assert_eq!(window["used_percent"], 100, "{reading}");
+}
+
+/// The session tells by its status line that the five-hour limit of its account is used up until
+/// `reset`, and then stands at its prompt, where adehq stops it.
+async fn meets_its_limit(
+    core: &Core,
+    peer: &mut Client,
+    terminal: &Value,
+    launch: &Launch,
+    account: &Account,
+    reset: i64,
+) {
+    let failure = json!({"hook_event_name": "StopFailure", "error": "rate_limit",
+        "session_id": launch.session});
+    hook(peer, terminal, "StopFailure", failure).await;
+    wait("the rate-limit failure", || {
+        (adapter(core, terminal)?["binding"]["state"] == "at_limit").then_some(())
+    })
+    .await;
+    let window = json!({"used_percentage": 100, "resets_at": reset / 1_000});
+    let payload = json!({"session_id": launch.session, "prompt_id": format!("limit-{reset}"),
+        "rate_limits": {"five_hour": window}});
+    let line = json!({"t": "ntf", "op": "adapter.report", "args": {
+        "terminal_id": terminal["id"], "generation": terminal["generation"],
+        "source": "claude_statusline", "event": null, "payload": payload,
+        "truncated": false, "payload_bytes": payload.to_string().len(),
+    }});
+    peer.send(&line).await;
+    wait("the reset on the account", || {
+        let window = window_of(&reading_of(core, account), "five_hour");
+        (window["resets_at"] == timestamp(reset)).then_some(())
+    })
+    .await;
+    report_idle(peer, terminal, launch).await;
+    wait("the stop at the limit", || {
+        (adapter(core, terminal)?["binding"]["state"] == "ended").then_some(())
+    })
+    .await;
+}
+
+/// The stop's record says that the agent goes on at this time.
+async fn promised(core: &Core, work: &Work, reset: i64) {
+    wait("the wait for the reset", || {
+        let open = "SELECT wait_due_at FROM recovery_episodes
+                    WHERE closed_at IS NULL AND state = 'waiting'";
+        let due = core
+            .db()
+            .query_row(open, [], |row| row.get::<_, Option<i64>>(0));
+        (due.ok().flatten() == Some(reset)).then_some(())
+    })
+    .await;
+    two_looks(core).await;
+    let record = work.ended(core);
+    assert_eq!(record["goes_on"], true, "{record}");
+    assert_eq!(record["until"], json!(timestamp(reset)), "{record}");
+}
+
+/// Event: the account is of a plan that Claude Code does not answer for, and its session tells a
+/// limit by the status line, and after the try another one. It stays an account that cannot be
+/// asked: nobody asks about it, its numbers and the told reset stand, and each reset gets its try.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_limit_of_the_status_line_leaves_a_plan_unasked() {
+    let mut core = watching_long();
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let asked = of_a_plan(&mut core, &pair.first);
+    // The reading of the account's registration would hold the question back.
+    silent(&core, &pair.first);
+    asks(&core, &pair.first).await;
+    let questions = asked.load(Ordering::SeqCst);
+    assert_eq!(
+        questions,
+        usize::from(!super::super::after_a_try::never_asked())
+    );
+    let mut worker = Worker::idle(&core, &mut owner, &pair).await;
+    recovers_after_a_reset(&mut owner, &worker.started["role"]["id"]).await;
+    under_lock(&core, || {
+        pair.second.reading(&core, 100, now() + 300 * MINUTE);
+    });
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    plan(&core, &pair.project, &accounts, &[], true);
+    let reset = far_reset() / 1_000 * 1_000;
+    let (terminal, launch) = (&worker.terminal, &worker.launch);
+    meets_its_limit(
+        &core,
+        &mut worker.peer,
+        terminal,
+        launch,
+        &pair.first,
+        reset,
+    )
+    .await;
+    promised(&core, &worker.work, reset).await;
+    past_reset(&core, reset, || {}).await;
+    // The start comes before any look at the stored reading: it is what a person meets.
+    let tried = core.launches.recv_timeout(BOUND);
+    let tried = tried.expect("a try at the first announced time");
+    assert_resume(&tried, &pair.first, &worker.launch);
+    assert_eq!(asked.load(Ordering::SeqCst), questions);
+
+    let terminal = json!({"id": worker.terminal["id"], "generation": 2});
+    let mut peer = verified_claude(&core, &terminal, &tried, true).await;
+    let next = far_reset() / 1_000 * 1_000 + 60 * MINUTE;
+    meets_its_limit(&core, &mut peer, &terminal, &tried, &pair.first, next).await;
+    stands_as_told(&core, &pair.first, next);
+    promised(&core, &worker.work, next).await;
+    past_reset(&core, next, || {}).await;
+    let again = last_launch(&core);
+    assert_resume(&again, &pair.first, &worker.launch);
+    two_looks(&core).await;
+    assert_no_launch(&core);
+    assert_eq!(asked.load(Ordering::SeqCst), questions);
+}
+
+/// Event: the same with the limit told in the dialogue. Neither the next question before a start nor
+/// the list of models reaches the client, and what was told stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_limit_told_in_the_dialogue_leaves_a_plan_unasked() {
+    let mut core = looks_often("reading_min_interval_ms = 1\n");
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let asked = of_a_plan(&mut core, &pair.first);
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    plan(&core, &pair.project, &accounts, &[], false);
+    let (mut role, refuse) = at_work_in_dialogue(&core, &mut owner, &pair, &dialogue, false).await;
+    plan_refused(&core, &pair.first);
+    let questions = asked.load(Ordering::SeqCst);
+    let reset = now() / 1_000 * 1_000 + 60 * MINUTE;
+    refused_with(&dialogue, &mut role, refuse, refusal_at("five_hour", reset)).await;
+    wait("the limit on the account", || {
+        (window_of(&reading_of(&core, &pair.first), "five_hour")["reached"] == true).then_some(())
+    })
+    .await;
+    stands_as_told(&core, &pair.first, reset);
+    asks(&core, &pair.first).await;
+    let (mut picker, _) = core
+        .hello(core.owner_pid, None, &["accounts", "account_model_catalog"])
+        .await;
+    let args = json!({"client": "claude_code", "account_id": pair.first.id,
+        "project_id": pair.project});
+    ok(&picker.req("account.model_options", args).await);
+    assert_eq!(asked.load(Ordering::SeqCst), questions);
+    stands_as_told(&core, &pair.first, reset);
+    // Signed out and in again: what was told goes with the old sign-in, and the client is asked
+    // anew.
+    let out = "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', 'signed_out')
+               WHERE id = ?1";
+    under_lock(&core, || core.db().execute(out, [&pair.first.id]).unwrap());
+    let account = json!({"account_id": pair.first.id});
+    ok(&owner.req("account.check_sign_in", account).await);
+    asks(&core, &pair.first).await;
+    let reading = reading_of(&core, &pair.first);
+    assert_eq!(window_of(&reading, "five_hour"), Value::Null, "{reading}");
+    let asked_anew = asked.load(Ordering::SeqCst) > questions;
+    assert_eq!(asked_anew, !super::super::after_a_try::never_asked());
+}
+
+/// Event: an account holds numbers with no reason beside them, as a session told them to an older
+/// build, and then the client is asked and does not answer for the plan. What the session told stays,
+/// with the reason; what a question gave goes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_plan_keeps_what_a_session_told_and_not_what_a_question_gave() {
+    // Windows never asks.
+    if super::super::after_a_try::never_asked() {
+        return;
+    }
+    for source in ["claude_statusline", "claude_usage_control"] {
+        let mut core = recovering();
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let asked = of_a_plan(&mut core, &pair.first);
+        let (told, reset) = (now() - 10 * MINUTE, now() + 60 * MINUTE);
+        let before = json!({"source": source, "read_at": timestamp(told), "verdict": "room",
+            "windows": [window_told("five_hour", 20, reset)]});
+        under_lock(&core, || store_reading(&core, &pair.first, &before));
+        asks(&core, &pair.first).await;
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        let reading = reading_of(&core, &pair.first);
+        assert_eq!(reading["failure"], "claude_plan_unsupported", "{reading}");
+        let window = window_of(&reading, "five_hour");
+        if source == "claude_statusline" {
+            assert_eq!(reading["source"], source, "{reading}");
+            assert_eq!(reading["read_at"], timestamp(told), "{reading}");
+            assert_eq!(window["resets_at"], timestamp(reset), "{reading}");
+        } else {
+            assert_eq!(window, Value::Null, "{reading}");
+        }
+    }
+}

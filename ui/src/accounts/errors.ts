@@ -7,7 +7,11 @@ import { strings } from "../strings";
 
 const text = strings.accounts;
 
-export const accountErrorText: ErrorTexts = (code, details) => {
+export function accountErrorText(
+  code: Parameters<ErrorTexts>[0],
+  details: Parameters<ErrorTexts>[1],
+  program?: string,
+): ReturnType<ErrorTexts> {
   if (code === "invalid_argument" && details.reason === "not_measured")
     return text.unmeasured.notSet;
   if (code === "invalid_argument" && details.reason === "home_fixed")
@@ -28,13 +32,16 @@ export const accountErrorText: ErrorTexts = (code, details) => {
   if (code === "conflict" && details.state === "in_use")
     return text.errors.in_use;
   if (code === "conflict" && details.state === "install_running")
-    return text.errors.install_running;
+    return text.errors.install_running(program);
   if (code === "conflict" && details.state === "install_elevated")
     return text.errors.install_elevated;
   if (code === "conflict" && details.state === "client_installed")
-    return text.errors.client_installed;
-  return text.errors[code];
-};
+    return text.errors.client_installed(program);
+  const words = Object.hasOwn(text.errors, code)
+    ? text.errors[code as keyof typeof text.errors]
+    : undefined;
+  return typeof words === "function" ? words(program) : words;
+}
 
 /** The vendor's install page, when the account cannot start for want of its client. */
 export function installFix(

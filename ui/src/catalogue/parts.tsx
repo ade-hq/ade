@@ -319,7 +319,7 @@ function layerText(facts: HomeFacts): string {
   }
 }
 
-function stateText(facts: HomeFacts): string {
+function stateText(facts: HomeFacts, program?: string): string {
   const state = facts.state;
   if (state.kind === "external") return text.homes.external;
   const projection = state.projection;
@@ -329,7 +329,7 @@ function stateText(facts: HomeFacts): string {
     case "never":
       return text.homes.never;
     case "waiting":
-      return text.homes.waiting(state.running);
+      return text.homes.waiting(state.running, program);
     case "paused": {
       const path = projection.paths[0];
       return path ? text.homes.paused(path) : text.homes.pausedNoPath;
@@ -368,6 +368,8 @@ export function HomeCounts(props: { counts: [HomeChip, number][] }) {
 export function HomeRow(props: { state: CatalogueState; home: Home }) {
   const facts = () => homeFacts(props.state, props.home);
   const chip = () => homeChip(props.home);
+  const programNames: Partial<Record<Home["client"], string>> =
+    strings.accounts.clients;
   return (
     <div class="catalogue-home" data-home={props.home.id} data-state={chip()}>
       <Entry
@@ -395,7 +397,7 @@ export function HomeRow(props: { state: CatalogueState; home: Home }) {
           </div>
           <div data-tone={chipTone(chip())}>
             <dt>{text.homes.state}</dt>
-            <dd>{stateText(facts())}</dd>
+            <dd>{stateText(facts(), programNames[props.home.client])}</dd>
           </div>
         </dl>
       </Entry>
