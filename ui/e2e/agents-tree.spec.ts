@@ -695,6 +695,8 @@ test(
   "who holds a review is called a reviewer, but a PM and a lead keep their label (ADE-937)",
   { tag: "@nightly-webkit" },
   async ({ page }) => {
+    // Neither is named by its rights, or the row would leave the label out.
+    const chief = member(1, "Команда продукта", "pm");
     const head = member(2, "Команда оплаты", "lead");
     const [own, other] = [3, 4].map((n) =>
       member(n, `Проверка ${String(n)}`, "worker", {
@@ -720,10 +722,10 @@ test(
         purpose,
       },
     });
-    await open(page, [pm, head, own, other, duty], 900, 1200, [
+    await open(page, [chief, head, own, other, duty], 900, 1200, [
       holds(1, own, "review"),
       holds(2, head, "review"),
-      holds(3, pm, "review"),
+      holds(3, chief, "review"),
       holds(4, duty, "review"),
     ]);
     await page.locator(".row-fold-toggle").click();
@@ -732,7 +734,7 @@ test(
     await expect(badge(other)).toContainText("Worker");
     await expect(badge(duty)).toContainText("Reviewer");
     await expect(badge(head)).toContainText("Lead");
-    await expect(badge(pm)).toContainText("PM");
+    await expect(badge(chief)).toContainText("PM");
     // What it may do is still a worker's.
     await expect(row(page, own).locator(".role-control")).toHaveAttribute(
       "data-set",
