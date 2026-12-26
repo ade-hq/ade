@@ -2373,6 +2373,10 @@ export type Common_adapter_relaunch_result = {
   terminal: Common_Terminal;
   handover?: Common_AdapterHandover;
   move?: Common_AccountMove;
+  unread_dispatch_after_reset?: {
+    by_itself: boolean;
+    at?: Common_Timestamp;
+  };
 };
 
 export type Common_adapter_stop_args = {

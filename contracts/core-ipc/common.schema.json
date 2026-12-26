@@ -3371,7 +3371,17 @@
         "role": { "$ref": "#/$defs/AdapterRole" },
         "terminal": { "$ref": "#/$defs/Terminal" },
         "handover": { "$ref": "#/$defs/AdapterHandover" },
-        "move": { "$ref": "#/$defs/AccountMove" }
+        "move": { "$ref": "#/$defs/AccountMove" },
+        "unread_dispatch_after_reset": {
+          "description": "The same-account resume kept an open assignment unread because the usage limit still stands.",
+          "type": "object",
+          "required": ["by_itself"],
+          "properties": {
+            "by_itself": { "type": "boolean" },
+            "at": { "$ref": "#/$defs/Timestamp" }
+          },
+          "additionalProperties": false
+        }
       }
     },
     "adapter_stop_args": {

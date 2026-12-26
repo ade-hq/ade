@@ -44,7 +44,7 @@ use crate::{
             AdapterSession, AdapterSessionMode, AdapterVerification, ApplyPermissionDefaultArgs,
             ApplyPermissionDefaultResult, RecoveryCause, RecoveryHistoryKind, RecoverySource,
             RelaunchArgs, RolePermission, RoleProfile, RoleProfileInput, SandboxMode,
-            SetProfileArgs, SetSandboxArgs, StartArgs, StopArgs,
+            SetProfileArgs, SetSandboxArgs, StartArgs, StopArgs, UnreadDispatchAfterReset,
         },
         common::{CoreState, Principal, PrincipalKind},
         control::{ControlKeep, ControlRole, ControlSet, KeepArgs, RoleResult, SetControlArgs},
@@ -115,6 +115,7 @@ pub(super) struct RoleLaunch {
     sent: Option<HistoryRow>,
     /// How to work, for a role whose client cannot take it with this launch.
     told: Option<NewMail>,
+    held_dispatch_for_reset: bool,
 }
 
 impl RoleLaunch {
@@ -279,6 +280,14 @@ pub(super) struct LaunchOptions<'a> {
     /// What Codex said a resume of this role goes on with, read before the source of a move was
     /// stopped. Without it the plan step asks.
     pub(super) codex_rights: Option<&'a ResumeRights>,
+}
+
+pub(super) fn read_dispatch_mail(store: &Store, role: &str) -> Result<Option<String>> {
+    if !store.has_unread_dispatch(role).map_err(store_failure)? {
+        return Ok(None);
+    }
+    let count = store.role_queued_mail(role).map_err(store_failure)?.len() as u64;
+    Ok(Some(crate::agents::open_wait::read_mail(count)))
 }
 
 fn refuse_handover_arguments(args: &RelaunchArgs) -> Result<()> {
@@ -2155,7 +2164,19 @@ impl Manager {
         } else {
             (None, None)
         };
-        let line = reset.map(|_| continuation::launch_line(RecoveryCause::Reset));
+        let line = if reset.is_some() {
+            let store = store.lock().expect("store poisoned");
+            let line = continuation::launch_line(RecoveryCause::Reset);
+            Some(
+                if store.has_unread_dispatch(&role.id).map_err(store_failure)? {
+                    continuation::with_unread_dispatch(line)
+                } else {
+                    line
+                },
+            )
+        } else {
+            None
+        };
         let mut prompt = if promotion.is_some() {
             let lead = crate::agents::introductions::lead();
             Some(
@@ -2174,15 +2195,10 @@ impl Manager {
                 approval.prompt = Some(promotion::approval_text(task_key.as_deref()));
             }
         };
-        if !core && resume.is_some() && prompt.is_none() {
+        let read_mail = !core && resume.is_some() && prompt.is_none();
+        if read_mail && role.local.is_some() {
             let store = store.lock().expect("store poisoned");
-            if store.has_unread_dispatch(&role.id).map_err(store_failure)? {
-                let count = store
-                    .role_queued_mail(&role.id)
-                    .map_err(store_failure)?
-                    .len() as u64;
-                prompt = Some(crate::agents::open_wait::read_mail(count));
-            }
+            prompt = read_dispatch_mail(&store, &role.id)?;
         }
         // As on a first start: an agent's authority is checked before the chosen server is asked or
         // its key read.
@@ -2208,7 +2224,8 @@ impl Manager {
                 .approvals
                 .check(service, &db, &approval.request, terms)?;
         }
-        let mut launch = plan_start(
+        let mut mail_prompt = None;
+        let mut launch = plan_launch(
             service,
             role,
             row,
@@ -2227,7 +2244,9 @@ impl Manager {
             },
             None,
             task_start.as_ref().map(|start| &start.args),
+            (read_mail && prompt.is_none()).then_some(&mut mail_prompt),
         )?;
+        let prompt = prompt.or(mail_prompt);
         if resume.is_some() {
             launch.task_cause = crate::wire::tasks::TaskEventDataCause::Resume;
         }
@@ -2863,6 +2882,7 @@ impl Manager {
             past,
             sent,
             told,
+            held_dispatch_for_reset,
         } = launch;
         pty_size(row.size)?;
         let task = task_start
@@ -2881,6 +2901,7 @@ impl Manager {
         let mut progress = progress("spawning");
         let prepared;
         let assignment_id;
+        let unread_dispatch_after_reset;
         let save_sandbox;
         let mode;
         let unless_banned;
@@ -3059,6 +3080,30 @@ impl Manager {
             prepared = store
                 .prepare_claude_launch(&row.id, &plan)
                 .map_err(store_failure)?;
+            unread_dispatch_after_reset =
+                if let Some(limit) = prepared.carried_limit().filter(|_| held_dispatch_for_reset) {
+                    let by_itself = !limit.by_person
+                        && !paused(service, &store, &role.project_id)?
+                        && store
+                            .recovery_policy(&role.id)
+                            .map_err(store_failure)?
+                            .is_some_and(|policy| policy.writes_after(RecoveryCause::Reset))
+                        && account
+                            .as_ref()
+                            .map(|binding| store.account(&binding.account_id))
+                            .transpose()
+                            .map_err(store_failure)?
+                            .flatten()
+                            .is_some_and(|record| {
+                                crate::accounts::moves::metered_refusal(&record).is_none()
+                            });
+                    Some(UnreadDispatchAfterReset {
+                        by_itself,
+                        at: Some(timestamp(limit.resets_at)),
+                    })
+                } else {
+                    None
+                };
             role.worktree_id.clone_from(&row.worktree_id);
             if let Some(id) = &role.worktree_id
                 && store
@@ -3339,6 +3384,7 @@ impl Manager {
                 trust_project,
                 sign_in_account: None,
                 assignment_id,
+                unread_dispatch_after_reset,
                 handover: handover.map(|row| super::handovers::SpawnCommit {
                     row,
                     role,
@@ -3640,6 +3686,22 @@ pub(super) fn plan_role(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn plan_start(
     service: &Service,
+    role: AdapterRole,
+    row: TerminalRecord,
+    location: Location,
+    project: &ProjectRecord,
+    options: LaunchOptions<'_>,
+    past: Option<&past::Selection>,
+    starts: Option<&crate::wire::tasks::TaskAssignArgs>,
+) -> Result<RoleLaunch> {
+    plan_launch(
+        service, role, row, location, project, options, past, starts, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plan_launch(
+    service: &Service,
     mut role: AdapterRole,
     mut row: TerminalRecord,
     location: Location,
@@ -3647,6 +3709,7 @@ pub(super) fn plan_start(
     options: LaunchOptions<'_>,
     past: Option<&past::Selection>,
     starts: Option<&crate::wire::tasks::TaskAssignArgs>,
+    mail_prompt: Option<&mut Option<String>>,
 ) -> Result<RoleLaunch> {
     let unregistered = past.is_some() && options.account_id.is_none();
     if role.local.is_some() {
@@ -3806,11 +3869,44 @@ pub(super) fn plan_start(
         }
         check_transcript(&home, session)?;
     }
-    let kept_wait = options
-        .prompt
+    let mut held_dispatch_for_reset = false;
+    let mail_prompt = if let (Some(output), Some(binding)) = (mail_prompt, options.resume) {
+        let store = service.store_handle().ok_or_else(internal)?;
+        let store = store.lock().expect("store poisoned");
+        let mail = read_dispatch_mail(&store, &role.id)?;
+        if mail.is_some() {
+            let limit = store
+                .limit_left_by_session(&row.id, row.generation, binding, Some(&account.account_id))
+                .map_err(store_failure)?;
+            if let Some(limit) = limit {
+                // The explicit resume is the person's try after the announced time. Account
+                // admission still decides whether this launch can take place.
+                let can_continue = limit.resets_at <= now()
+                    || store
+                        .account(&account.account_id)
+                        .map_err(store_failure)?
+                        .and_then(|account| account.account.limits)
+                        .is_some_and(|reading| {
+                            crate::agents::standing::proves_reset(&reading, limit.resets_at)
+                        });
+                held_dispatch_for_reset = !can_continue;
+                if can_continue {
+                    let line = continuation::launch_line(RecoveryCause::Reset);
+                    *output = Some(continuation::with_unread_dispatch(line));
+                }
+            } else {
+                *output = mail;
+            }
+        }
+        output.as_deref()
+    } else {
+        None
+    };
+    let prompt = options.prompt.or(mail_prompt);
+    let kept_wait = prompt
         .filter(|_| crate::agents::open_wait::keeps(&role, managed))
         .map(continuation::launch_with_wait);
-    let prompt = kept_wait.as_deref().or(options.prompt);
+    let prompt = kept_wait.as_deref().or(prompt);
     let forwarder = crate::agents::own_program::forwarder(service)?;
     let mut codex_hook_data = None;
     if scenario.is_none() && role.client == AccountClient::Codex {
@@ -4043,6 +4139,7 @@ pub(super) fn plan_start(
         past: None,
         sent: None,
         told,
+        held_dispatch_for_reset,
     })
 }
 
