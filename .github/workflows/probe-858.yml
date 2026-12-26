@@ -1,0 +1,108 @@
+name: ADE probe 858
+
+# On the probe branch only, never merged.
+on:
+  push:
+    branches: ["DXVSI/probe-ade-858-lin**"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  green:
+    name: Mended code
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      LINUX_PACKAGES: build keyring user-bus sandbox
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun and the build libraries
+        run: bash scripts/ci/hosted-setup.sh bun $LINUX_PACKAGES
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build web assets
+        run: bun run build
+      - name: Keep the files of the Rust tests in memory
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: The restart cases, with what the core decides
+        timeout-minutes: 20
+        run: |
+          cargo test --locked -p ade-core --features sandbox --lib -- --nocapture --test-threads=1 a_try_is_not_made_again a_try_that_was_not_made > new.log 2>&1 && code=0 || code=$?
+          grep -a "PROBE\|^test \|^test result\|panicked at\|^waiting\|^error\|^ *-->" -A1 new.log | cut -c1-900 | grep -v "PROBE tab\|PROBE wait reason=limit" | uniq -c | head -90
+          exit "$code"
+      - name: The whole library
+        if: success() || failure()
+        timeout-minutes: 22
+        run: |
+          cargo test --locked -p ade-core --features sandbox --lib > all.log 2>&1 && code=0 || code=$?
+          grep -a "^test .*FAILED\|^test .*with_an_account_ready\|^test result\|panicked at\|^  left\|^ right\|^waiting for\|^error\|^ *-->" -A2 all.log | cut -c1-500 | head -200
+          exit "$code"
+  cross:
+    name: Probe ${{ matrix.os }}
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Restore the Bun download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build web assets
+        run: bun run build
+      - name: The account plan cases
+        timeout-minutes: 30
+        run: |
+          code=0
+          cargo test --locked -p ade-core --features sandbox --lib -- ipc::control::tests::account_plan:: tasks::stop_text > run.log 2>&1 || code=$?
+          grep -a "^test .*FAILED\|^test .*with_an_account_ready\|^test .*announced\|^test result\|panicked at\|^  left\|^ right\|^waiting for\|^error\|^ *-->" run.log | cut -c1-600
+          if [ "$code" != 0 ]; then tail -n 60 run.log | cut -c1-600; fi
+          exit $code

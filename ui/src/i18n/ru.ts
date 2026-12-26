@@ -1733,6 +1733,7 @@ export const ru: typeof en = {
       /** The limit has reset and the agent stands (docs/contracts/recovery.md). */
       limitReset: (account: string | null, restart: boolean) =>
         `Лимит аккаунта${account ? ` «${account}»` : ""} сброшен, но агент ещё не продолжил. ${restart ? "Напишите ему или нажмите «Перезапустить и продолжить»." : "Напишите ему."}`,
+      limitTry: "Объявленное время сброса прошло. Пробуем продолжить.",
       notRestarted: (reason: string) =>
         `adehq не перезапустил его сам: ${reason}.`,
       goOn: "Перезапустить и продолжить",
@@ -3106,6 +3107,8 @@ export const ru: typeof en = {
         `нет свободного аккаунта, ${appName} попробует снова${time ? ` после ${time}` : ""}`,
       waitOver: "пауза закончилась, запустите агента снова",
       tryFailed: "попытка после сброса лимита не удалась, запустите агента",
+      gaveUp:
+        "Не восстановлен: три попытки не удались. Запустите агента, когда нужно.",
       /** The bounds that a person set; what follows stands behind one. */
       ceiling: "достигнут потолок подписки",
       share: "проект исчерпал свой предел на аккаунте",
@@ -7946,7 +7949,7 @@ export const ru: typeof en = {
       /** `waiting.sign_in` with the name of the account. */
       waitingSignIn: (account: string) => `входа в аккаунт «${account}»`,
       /** The one try by time failed: nothing is waited for. */
-      tryFailed: "попытка не удалась, запустите агента",
+      tryFailed: "Попытка не удалась, запустите агента",
       /** In place of a stopped agent's state (ADE-750). */
       comesBack: {
         starting: "adehq запускает агента снова",

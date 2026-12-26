@@ -1,6 +1,8 @@
 //! A start that somebody asked for, on an account whose limits cannot be asked
 //! (docs/contracts/accounts.md 4.4), and what adehq does by itself, which looks as strictly as
 //! before.
+mod bounds;
+
 use super::*;
 use crate::{
     tasks::independence::Pool,
@@ -510,6 +512,10 @@ async fn a_replacement_after_a_limit_in_the_dialogue_leaves_that_account() {
             .launch(&mut owner, &pair.project, &pair.first.id, "other", "worker")
             .await;
         let beside = other["terminal"].clone();
+        // It goes on after a reset, so the full window stops it.
+        let on = json!({"role_id": other["role"]["id"], "on_reboot": false, "on_reset": true,
+            "on_crash": false, "authority": "ade", "expect_revision": 0});
+        ok(&owner.req("role.recovery.set", on).await);
         let mut its_peer = verified_claude(&core, &beside, &its_launch, false).await;
         let prompt = json!({"hook_event_name": "UserPromptSubmit", "prompt": "Fix the tests",
             "session_id": its_launch.session});

@@ -50,6 +50,9 @@ pub(crate) struct Asked {
     pub reset: Option<Reset>,
     /// Why the core did not restart it after that reset.
     pub obstacle: Option<RestartObstacle>,
+    /// No reading proves that reset: only the announced time of an account that cannot be asked
+    /// has passed. `Reset::stands` then says that the try is held back.
+    pub by_time: bool,
     /// The earlier generation that came to this limit, when the session was resumed at it.
     pub limit_of: Option<u64>,
     /// The start of the state in which it stands idle with mail and nothing wakes it.
@@ -335,7 +338,7 @@ fn rule(tab: &Tab, moves: &Moves, now: i64) -> Option<Waits> {
     }
     let limited = runs && binding.state == AdapterState::AtLimit;
     let reset = tab.asked.reset.filter(|_| limited);
-    if reset.is_some_and(|reset| reset.stands && !reset.written) {
+    if reset.is_some_and(|reset| reset.stands && !reset.written) && !tab.asked.by_time {
         return Some(Waits {
             id: limit_reset_id(tab.asked.limit_of.unwrap_or(tab.generation), since),
             reason: WaitReason::LimitReset,
@@ -349,6 +352,18 @@ fn rule(tab: &Tab, moves: &Moves, now: i64) -> Option<Waits> {
             reason: WaitReason::MoveBlocked,
             since: at.clone(),
             obstacle: None,
+        });
+    }
+    // Nothing proved this reset, so no wait says that the limit has reset. While something holds
+    // the try back, the wait at the limit carries the reason; a try that was made gives none.
+    if let Some(reset) = reset.filter(|_| tab.asked.by_time) {
+        let held = reset.stands && !reset.written;
+        return held.then(|| Waits {
+            obstacle: tab
+                .asked
+                .obstacle
+                .filter(|obstacle| *obstacle != RestartObstacle::AlreadyRestarted),
+            ..wait(WaitReason::Limit, "limit")
         });
     }
     let own_move = if moves.automatic { OWN_MOVE_BOUND } else { 0 };

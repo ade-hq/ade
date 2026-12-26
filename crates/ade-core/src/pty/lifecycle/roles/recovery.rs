@@ -903,6 +903,21 @@ impl Manager {
                 None => false,
             }
         };
+        {
+            let db = store.lock().expect("store poisoned");
+            let awaited = duty::awaited_reset(service, &db, episode, &account).ok().flatten();
+            let mark = db
+                .recovery_mark(&episode.terminal_id, episode.current_generation)
+                .map(|m| (m.at_limit, m.resets_at))
+                .ok();
+            eprintln!(
+                "PROBE recover awaited={awaited:?} by_time={by_time} cannot={} unknown={unknown} ran={ran} mark={mark:?} n={}/{} reading={}",
+                duty::cannot_be_asked(&account),
+                episode.generation,
+                episode.current_generation,
+                serde_json::to_string(&account.account.limits).unwrap_or_default(),
+            );
+        }
         let account = if by_time {
             duty::as_after_reset(&service.accounts.limits, &account, now())
         } else {
