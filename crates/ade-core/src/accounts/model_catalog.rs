@@ -1249,6 +1249,35 @@ impl Service {
         kept.map(|kept| kept.models).unwrap_or_default()
     }
 
+    #[cfg(test)]
+    pub(crate) fn keep_claude_alias_for_test(&self, row: &AccountRecord, alias: &str, model: &str) {
+        let paths = self.platform.paths.as_ref();
+        let list = claude_list::List {
+            models: vec![AccountModelOption {
+                id: alias.into(),
+                resolved_id: Some(model.into()),
+                display_name: None,
+                efforts: None,
+                output_micros_per_mtok: None,
+            }],
+            default: None,
+        };
+        self.accounts
+            .model_catalogs
+            .lists
+            .keep(paths, row, list, now());
+        assert_eq!(
+            claude_usage::unaskable_cached(
+                &self.platform,
+                &self.accounts.limits.claude_policy,
+                row
+            ),
+            None,
+            "an unmanaged account must be eligible before policy changes"
+        );
+        assert!(!claude_usage::probe_failure(row), "{:?}", row.limit_failure);
+    }
+
     /// The account's record as a start sees it: without the windows of other models and of the
     /// connected apps, with the verdict of the rest. Every gate and verdict of a start goes by it.
     pub(crate) fn for_start(

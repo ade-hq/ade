@@ -35,17 +35,7 @@ pub(in crate::ipc::control::tests::account_plan) fn keep_alias(core: &Core, acco
         .account(&account.id)
         .unwrap()
         .unwrap();
-    let cache = service.platform.paths.dirs().cache.join("model-lists");
-    fs::create_dir_all(&cache).unwrap();
-    fs::write(
-        cache.join(format!("{}.json", account.id)),
-        json!({
-            "home": row.file_id, "path": row.canonical.as_path(), "read_at": now(),
-            "models": [{"id": ALIAS, "resolved_id": OPUS}], "default": null,
-        })
-        .to_string(),
-    )
-    .unwrap();
+    service.keep_claude_alias_for_test(&row, ALIAS, OPUS);
     let names = service.claude_names(&row);
     assert!(
         names.iter().any(|name| name.id == ALIAS),
