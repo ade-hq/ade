@@ -996,7 +996,7 @@ test(
           serial: 50 + index,
           title: `Worker ${index}`,
         })),
-        design,
+        { ...design, serial: 60 },
       ],
       { projects: [payments], holdMissingAccount: "legacy" },
     );

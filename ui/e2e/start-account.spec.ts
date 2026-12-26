@@ -7186,7 +7186,7 @@ for (const paid of [false, true]) {
           page
             .getByRole("tabpanel", { name: /Saved worker/ })
             .getByRole("alert"),
-        ).toContainText("This account may charge beyond its limit");
+        ).toContainText("Work on this account can cost money");
       await expect(refusal).toHaveCount(0);
     },
   );
