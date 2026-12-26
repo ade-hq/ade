@@ -1,0 +1,172 @@
+name: probe ADE-911 word
+on:
+  push:
+    branches: ["DXVSI/probe-ade-911-word-b"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  cases:
+    name: ${{ matrix.part }} on ${{ matrix.os }}
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            part: "red cases on the old code"
+            sha: 4716cd5f0a048fcd687177c39cb47a3319dcd0c8
+            times: 1
+            cases: "numbers_of_the_account_do_not_say_who_pays a_word_given_for_an_earlier_start no_word_about_the_plan_outlives a_move_starts_no_key a_recovery_takes_another_account a_restart_whose_stop_took_long"
+          - os: ubuntu-24.04
+            part: "red cases with the change"
+            sha: 1b8ef378d6850b10265bbf1b8aabef907151629c
+            times: 1
+            cases: "numbers_of_the_account_do_not_say_who_pays a_word_given_for_an_earlier_start no_word_about_the_plan_outlives a_move_starts_no_key a_recovery_takes_another_account a_restart_whose_stop_took_long"
+          - os: ubuntu-24.04
+            part: "time and client"
+            sha: 1b8ef378d6850b10265bbf1b8aabef907151629c
+            times: 1
+            cases: "signed_outside announced_reset own_stops"
+          - os: ubuntu-24.04
+            part: "standing and accounts"
+            sha: 1b8ef378d6850b10265bbf1b8aabef907151629c
+            times: 1
+            cases: "account_plan --skip signed_outside --skip announced_reset --skip own_stops"
+          - os: windows-2025
+            part: "red cases on the old code"
+            sha: 4716cd5f0a048fcd687177c39cb47a3319dcd0c8
+            times: 1
+            cases: "numbers_of_the_account_do_not_say_who_pays a_word_given_for_an_earlier_start no_word_about_the_plan_outlives a_move_starts_no_key a_recovery_takes_another_account a_restart_whose_stop_took_long"
+          - os: windows-2025
+            part: "red cases with the change"
+            sha: 1b8ef378d6850b10265bbf1b8aabef907151629c
+            times: 1
+            cases: "numbers_of_the_account_do_not_say_who_pays a_word_given_for_an_earlier_start no_word_about_the_plan_outlives a_move_starts_no_key a_recovery_takes_another_account a_restart_whose_stop_took_long"
+          - os: windows-2025
+            part: "time and client"
+            sha: 1b8ef378d6850b10265bbf1b8aabef907151629c
+            times: 1
+            cases: "signed_outside announced_reset own_stops"
+          - os: windows-2025
+            part: "standing and accounts"
+            sha: 1b8ef378d6850b10265bbf1b8aabef907151629c
+            times: 1
+            cases: "account_plan --skip signed_outside --skip announced_reset --skip own_stops"
+          - os: macos-15
+            part: "red cases on the old code"
+            sha: 4716cd5f0a048fcd687177c39cb47a3319dcd0c8
+            times: 1
+            cases: "numbers_of_the_account_do_not_say_who_pays a_word_given_for_an_earlier_start no_word_about_the_plan_outlives a_move_starts_no_key a_recovery_takes_another_account a_restart_whose_stop_took_long"
+          - os: macos-15
+            part: "red cases with the change"
+            sha: 1b8ef378d6850b10265bbf1b8aabef907151629c
+            times: 1
+            cases: "numbers_of_the_account_do_not_say_who_pays a_word_given_for_an_earlier_start no_word_about_the_plan_outlives a_move_starts_no_key a_recovery_takes_another_account a_restart_whose_stop_took_long"
+          - os: macos-15
+            part: "time and client"
+            sha: 1b8ef378d6850b10265bbf1b8aabef907151629c
+            times: 1
+            cases: "signed_outside announced_reset own_stops"
+          - os: macos-15
+            part: "standing and accounts"
+            sha: 1b8ef378d6850b10265bbf1b8aabef907151629c
+            times: 1
+            cases: "account_plan --skip signed_outside --skip announced_reset --skip own_stops"
+          - os: ubuntu-24.04
+            part: "the rest of the core"
+            sha: 1b8ef378d6850b10265bbf1b8aabef907151629c
+            times: 1
+            cases: "--skip account_plan"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The commit under test
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/old" && cp codex-scene.patch "$RUNNER_TEMP/old/"
+          git checkout -q ${{ matrix.sha }} && git log -1 --format=%H
+          git apply "$RUNNER_TEMP/old/codex-scene.patch"
+          git diff --stat
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Mark the skipped cases
+        run: |
+          grep -rl 'if !has_a_probe() {' crates/ade-core/src/ipc/control/tests | while read -r file; do
+            perl -i.bak -pe 's/if !has_a_probe\(\) \{/$& println!("DID NOTHING");/' "$file"
+          done
+      - name: The cases
+        run: |
+          set -o pipefail
+          export CARGO_TERM_COLOR=never
+          : > cases.log
+          red=0
+          for i in $(seq 1 ${{ matrix.times }}); do
+            echo "ROUND $i" | tee -a cases.log
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-fail-fast -- \
+              --no-capture ${{ matrix.cases }} 2>&1 | tee -a cases.log || red=1
+          done
+          exit $red
+      - name: The two numbers
+        if: ${{ !cancelled() }}
+        run: |
+          echo "passed: $(grep -cE '^test .* \.\.\. ok' cases.log)"
+          echo "failed: $(grep -cE '^test .* \.\.\. FAILED' cases.log)"
+          echo "did nothing: $(grep -c '^DID NOTHING' cases.log)"
+      - name: One line for each core
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          grep -aE 'ROUND|^ran: |panicked|left:|right:|^error|^test |test result' cases.log || true
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cases ${{ matrix.part }} ${{ matrix.os }}
+          path: cases.log
+          retention-days: 7
+
+  clippy:
+    name: Clippy ${{ matrix.part }}
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: "the change"
+            ref: 1b8ef378d6850b10265bbf1b8aabef907151629c
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: git checkout -q ${{ matrix.ref }} && git log -1 --format=%H
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
