@@ -7,7 +7,7 @@ use crate::{
     agents::{
         open_wait,
         turn_end::ToldUnread,
-        waits::{told_letters, unread_letters},
+        waits::{Reading, told_letters, unread_letters},
     },
     claude::Generation,
     store::Store,
@@ -18,7 +18,6 @@ use crate::{
         agents::{AccountClient, AdapterSessionMode, AdapterState, AdapterVerification},
         control::ControlApprovalLetter,
         tasks::{TaskMail, TaskRaisedTo},
-        terminals::Waits,
     },
 };
 
@@ -217,17 +216,18 @@ impl Manager {
         }
     }
 
-    /// Tell the dispatcher of a worker or reviewer, or return whether to tell the person. Both
-    /// share the five-minute wait and remember which letters they have told.
+    /// Tell the resolved recipient, or return whether to tell the person. Both share the
+    /// five-minute wait and remember which letters they have told.
     pub(crate) fn tells_unread(
         &self,
         service: &Service,
         store: &mut Store,
-        terminal: &str,
-        generation: u64,
-        wait: &Waits,
+        (terminal, adapter): (&str, &Generation),
+        reading: &Reading,
+        recipient: UnreadRecipient,
         at: i64,
     ) -> bool {
+        let generation = adapter.generation;
         let row = self
             .get(terminal)
             .and_then(|session| session.running())
@@ -239,22 +239,9 @@ impl Manager {
         if row.is_none_or(|row| at.saturating_sub(row) < NOTICE_MS) {
             return false;
         }
-        let Ok(Some(mut adapter)) = store.claude_generation(terminal, generation) else {
-            return false;
-        };
-        let role = adapter.binding.role_id.clone();
-        let Ok(queued) = unread_letters(store, &role) else {
-            return false;
-        };
+        let role = &adapter.binding.role_id;
+        let queued = &reading.queued;
         let Some(letter) = queued.first() else {
-            return false;
-        };
-        let sent = queued
-            .iter()
-            .filter_map(|letter| parse_limit_timestamp(&letter.sent_at))
-            .min()
-            .unwrap_or_default();
-        let Ok(recipient) = mail::unread_recipient(store, &role, at) else {
             return false;
         };
         let for_person = matches!(recipient, UnreadRecipient::Owner);
@@ -266,7 +253,12 @@ impl Manager {
         if prior.is_some_and(|told| !for_person || !told.role_mail) {
             return false;
         }
-        let Ok(known) = told_letters(store, &role, sent, !for_person) else {
+        let sent = queued
+            .iter()
+            .filter_map(|letter| parse_limit_timestamp(&letter.sent_at))
+            .min()
+            .unwrap_or_default();
+        let Ok(known) = told_letters(store, role, sent, !for_person) else {
             return false;
         };
         let news = queued
@@ -278,21 +270,22 @@ impl Manager {
         let notice = match recipient {
             UnreadRecipient::Owner => None,
             UnreadRecipient::RoleMail { to, work } => {
-                let Ok(Some(reader)) = store.role(&role) else {
+                let Ok(Some((_, title, _))) = store.mail_role(role) else {
                     return false;
                 };
                 let notice =
-                    mail::unread_notice(to.clone(), work, &reader.title, letter, queued.len(), at);
+                    mail::unread_notice(to.clone(), work, &title, letter, queued.len(), at);
                 Some((to, notice))
             }
         };
+        let mut adapter = adapter.clone();
         adapter.turn.told_unread = Some(ToldUnread {
             letter: letter.id.clone(),
             generation: prior.map_or(generation, |told| told.generation),
-            since: parse_limit_timestamp(&wait.since).unwrap_or(at),
+            since: parse_limit_timestamp(&reading.wait.since).unwrap_or(at),
             role_mail: !for_person,
         });
-        let letters = queued.into_iter().map(|letter| letter.id);
+        let letters = queued.iter().map(|letter| letter.id.clone());
         if let Some((to, notice)) = notice {
             adapter
                 .turn

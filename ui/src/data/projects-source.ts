@@ -285,6 +285,8 @@ export interface ControlActions {
   endSession(name: string): Promise<void>;
   /** A role's set, starter, keep and launch; undefined while not known. */
   role(roleId: string): Common_ControlRole | undefined;
+  /** The live role snapshot has arrived, including roles without a control set. */
+  rolesReady(): boolean;
   /** The key of a role a starter names; undefined for one not known. */
   roleTitle(roleId: string): string | undefined;
   setRoleControl(args: Common_control_role_set_control_args): Promise<void>;

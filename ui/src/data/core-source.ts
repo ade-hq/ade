@@ -944,6 +944,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
   };
 
   const control: ControlActions = {
+    rolesReady: store.rolesReady,
     approvals: store.approvals,
     approvalsRead: store.approvalsRead,
     rereadApprovals: store.rereadApprovals,

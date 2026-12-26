@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use crate::{
+    claude::Generation,
     store::{Store, StoreError},
     supervisor::timestamp,
     wire::{
@@ -99,6 +100,29 @@ fn left_to_a_person(store: &Store, role: &str, generation: u64) -> Result<bool, 
 }
 
 pub(crate) fn read(store: &Store, tab: &Tab, now: i64) -> Result<Option<Waits>, StoreError> {
+    Ok(read_with_mail(store, tab, now, None)?.map(|reading| reading.wait))
+}
+
+pub(crate) struct Reading {
+    pub(crate) wait: Waits,
+    pub(crate) queued: Vec<TaskMail>,
+}
+
+impl From<Waits> for Reading {
+    fn from(wait: Waits) -> Self {
+        Self {
+            wait,
+            queued: Vec::new(),
+        }
+    }
+}
+
+pub(crate) fn read_with_mail(
+    store: &Store,
+    tab: &Tab,
+    now: i64,
+    adapter: Option<&Generation>,
+) -> Result<Option<Reading>, StoreError> {
     // The one wait of a tab that does not run: the person has to start it, and nobody else heard.
     if matches!(tab.state, State::Exited | State::Lost)
         && let Some(said) = store.try_failed(&tab.binding.role_id, tab.generation)?
@@ -106,12 +130,15 @@ pub(crate) fn read(store: &Store, tab: &Tab, now: i64) -> Result<Option<Waits>, 
         && store.recovery_mark(tab.id, tab.generation)?.stop.is_none()
         && !left_to_a_person(store, &tab.binding.role_id, tab.generation)?
     {
-        return Ok(Some(Waits {
-            id: format!("try_failed:{}", tab.generation),
-            reason: WaitReason::TryFailed,
-            since: timestamp(said.at),
-            obstacle: None,
-        }));
+        return Ok(Some(
+            Waits {
+                id: format!("try_failed:{}", tab.generation),
+                reason: WaitReason::TryFailed,
+                since: timestamp(said.at),
+                obstacle: None,
+            }
+            .into(),
+        ));
     }
     let moves = Moves {
         blocked: store
@@ -144,17 +171,12 @@ pub(crate) fn read(store: &Store, tab: &Tab, now: i64) -> Result<Option<Waits>, 
         })
     ) || moves.running
     {
-        return Ok(wait);
+        return Ok(wait.map(Reading::from));
     }
     match resumed_idle(store, tab)?.or(wait) {
-        Some(wait) => Ok(Some(wait)),
-        None => unread(store, tab),
+        Some(wait) => Ok(Some(wait.into())),
+        None => unread(store, tab, adapter),
     }
-}
-
-/// The oldest letter to the role that nobody has read.
-pub(crate) fn oldest_unread(store: &Store, role: &str) -> Result<Option<TaskMail>, StoreError> {
-    Ok(unread_letters(store, role)?.into_iter().next())
 }
 
 /// Strictness mail alone never calls somebody to a worker or reviewer.
@@ -201,20 +223,31 @@ pub(crate) fn told_letters(
 
 /// An idle agent with a letter that nothing will wake it for. The letter and the state are read
 /// here, so the wait goes at once when the letter is read or a turn begins.
-fn unread(store: &Store, tab: &Tab) -> Result<Option<Waits>, StoreError> {
+fn unread(
+    store: &Store,
+    tab: &Tab,
+    adapter: Option<&Generation>,
+) -> Result<Option<Reading>, StoreError> {
     let Some(idle) = tab.asked.unwoken.filter(|idle| {
         tab.state == State::Running
             && parse_limit_timestamp(&tab.binding.state_since) == Some(*idle)
     }) else {
         return Ok(None);
     };
-    let Some(letter) = oldest_unread(store, &tab.binding.role_id)? else {
+    let queued = unread_letters(store, &tab.binding.role_id)?;
+    let Some(letter) = queued.first() else {
         return Ok(None);
     };
     // Told already, also before a restart: it is the same wait still.
-    let told = store
-        .claude_generation(tab.id, tab.generation)?
-        .and_then(|state| state.turn.told_unread)
+    let stored;
+    let adapter = if let Some(adapter) = adapter {
+        Some(adapter)
+    } else {
+        stored = store.claude_generation(tab.id, tab.generation)?;
+        stored.as_ref()
+    };
+    let told = adapter
+        .and_then(|state| state.turn.told_unread.as_ref())
         .filter(|told| told.letter == letter.id);
     let (generation, since) = told.map_or_else(
         || {
@@ -223,11 +256,14 @@ fn unread(store: &Store, tab: &Tab) -> Result<Option<Waits>, StoreError> {
         },
         |told| (told.generation, told.since),
     );
-    Ok(Some(Waits {
-        id: format!("unread:{generation}:{since}"),
-        reason: WaitReason::Unread,
-        since: timestamp(since),
-        obstacle: None,
+    Ok(Some(Reading {
+        wait: Waits {
+            id: format!("unread:{generation}:{since}"),
+            reason: WaitReason::Unread,
+            since: timestamp(since),
+            obstacle: None,
+        },
+        queued,
     }))
 }
 

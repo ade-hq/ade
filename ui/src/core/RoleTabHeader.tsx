@@ -14,6 +14,7 @@ import { Portal, type JSX } from "@solidjs/web";
 import { RestartIcon, SwapIcon } from "../team/icons";
 import { createMinuteClock, createStopClock, holderMark } from "../team/stop";
 import { backgroundWords } from "./background";
+import { useControlActions } from "./ApprovalRows";
 import {
   AccountPlanStatus,
   roleTitle,
@@ -451,6 +452,7 @@ export function RoleTabHeader(props: {
       : undefined;
   // control.md section 10: the set, the starter, a keep and the launch.
   const control = useRoleControl(() => props.terminal.agent?.role_id);
+  const controlActions = useControlActions();
   const recovery = useRoleRecovery(() => props.terminal.agent?.role_id);
   const back = () => comesBack(props.terminal, recovery());
   /** Why the agent is still down and what the person has to do. */
@@ -1919,7 +1921,8 @@ export function RoleTabHeader(props: {
   const deafAdvice = () => {
     const seat = control()?.set;
     const seatPending =
-      !seat && props.controls.client()?.welcome.features.includes("control");
+      props.controls.client()?.welcome.features.includes("control") &&
+      !controlActions()?.rolesReady();
     return deaf() &&
       agent().state !== "at_limit" &&
       !seatPending &&

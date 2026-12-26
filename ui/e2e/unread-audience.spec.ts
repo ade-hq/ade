@@ -62,7 +62,7 @@ async function stand(
   page: Page,
   terminal: Common_Terminal,
   unreadWait: ControlSetup["unreadWait"],
-  seat: "pm" | "lead" | "worker" | "reviewer",
+  seat: "pm" | "lead" | "worker" | "reviewer" | null,
   startedByOwner = seat === "lead",
   single = soloWaiting,
 ) {
@@ -96,20 +96,22 @@ async function stand(
         ? {
             ...role,
             state: terminal.agent!.state,
-            control: {
-              ...role.control!,
-              set: seat,
-              started_by: startedByOwner
-                ? { kind: "owner" }
-                : role.control!.started_by,
-              launch: {
-                generation: terminal.generation,
-                state: "brief_running",
-                evidence: "report",
-                spawned_at: terminal.created_at,
-                at: terminal.created_at,
-              },
-            },
+            control: seat
+              ? {
+                  ...role.control!,
+                  set: seat,
+                  started_by: startedByOwner
+                    ? { kind: "owner" }
+                    : role.control!.started_by,
+                  launch: {
+                    generation: terminal.generation,
+                    state: "brief_running",
+                    evidence: "report",
+                    spawned_at: terminal.created_at,
+                    at: terminal.created_at,
+                  },
+                }
+              : undefined,
           }
         : role,
     ),
@@ -322,6 +324,22 @@ test(
       page.locator(`[data-waiting="${agentTerminal}"]`),
     ).toBeVisible();
     await expect(page.locator(row)).toHaveCount(0);
+  },
+);
+
+test(
+  "ADE-930 a loaded role without a control set gets the deaf advice",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await stand(page, { ...unread, deaf: true }, "unread_wait_routing", null);
+    await page.goto(tabUrl);
+    const header = page.locator(".role-tab-header").filter({ visible: true });
+    await expect(
+      header
+        .getByText(/Напишите ей в терминале/)
+        .filter({ visible: true })
+        .first(),
+    ).toBeVisible();
   },
 );
 

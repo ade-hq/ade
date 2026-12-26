@@ -397,15 +397,27 @@ fn looks_for_unread(
 }
 
 fn tells_person(core: &Core, agent: &Agent, wait: &crate::wire::terminals::Waits, at: i64) -> bool {
+    use crate::agents::waits;
+
     let service = core.service();
     let shared = service.store_handle().unwrap();
     let mut store = shared.lock().unwrap();
+    let terminal = agent.terminal();
+    let adapter = store
+        .claude_generation(terminal, agent.generation())
+        .unwrap()
+        .unwrap();
+    let queued = waits::unread_letters(&store, &adapter.binding.role_id).unwrap();
+    let recipient = crate::tasks::mail::unread_recipient(&store, &adapter, &queued, at).unwrap();
     service.pty.tells_unread(
         &service,
         &mut store,
-        agent.terminal(),
-        agent.generation(),
-        wait,
+        (terminal, &adapter),
+        &waits::Reading {
+            wait: wait.clone(),
+            queued,
+        },
+        recipient,
         at,
     )
 }

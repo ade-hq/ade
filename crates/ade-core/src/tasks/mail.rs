@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use super::{TaskFault, caller_holder, chain, conflict, invalid, missing, record};
 use crate::{
-    agents::waits::unread_letters,
+    claude::Generation,
     events::Written,
     handover::RoleMessages,
     ipc::{Caller, internal},
@@ -786,18 +786,22 @@ pub(crate) enum UnreadRecipient {
     },
 }
 
-pub(crate) fn unread_for_person(store: &Store, role_id: &str, at: Millis) -> bool {
-    matches!(
-        unread_recipient(store, role_id, at),
-        Ok(UnreadRecipient::Owner)
-    )
-}
-
 pub(crate) fn unread_recipient(
     store: &Store,
-    role_id: &str,
+    adapter: &Generation,
+    queued: &[TaskMail],
     at: Millis,
 ) -> Result<UnreadRecipient, TaskFault> {
+    // A person already told of this wait still sees it until the letter changes.
+    if let Some(told) = &adapter.turn.told_unread
+        && !told.role_mail
+        && queued
+            .first()
+            .is_some_and(|letter| letter.id == told.letter)
+    {
+        return Ok(UnreadRecipient::Owner);
+    }
+    let role_id = &adapter.binding.role_id;
     let role = store.role(role_id).map_err(|_| internal())?;
     let Some(role) = role.filter(|role| {
         role.control
@@ -828,7 +832,7 @@ pub(crate) fn unread_recipient(
         }
         to
     };
-    if told_unreachable(store, role_id, reachable)? {
+    if told_unreachable(store, role_id, queued, reachable)? {
         return Ok(UnreadRecipient::Owner);
     }
     Ok(UnreadRecipient::RoleMail { to, work })
@@ -851,9 +855,9 @@ fn recipient_reachable(
 fn told_unreachable(
     store: &Store,
     role: &str,
+    queued: &[TaskMail],
     reachable: impl Fn(&TaskHolder) -> Result<bool, TaskFault>,
 ) -> Result<bool, TaskFault> {
-    let queued = unread_letters(store, role).map_err(|_| internal())?;
     let Some(since) = queued
         .iter()
         .filter_map(|letter| parse_limit_timestamp(&letter.sent_at))
@@ -861,20 +865,15 @@ fn told_unreachable(
     else {
         return Ok(false);
     };
-    for (terminal, generation, _) in store
-        .generations_after(role, since)
+    for told in store
+        .unread_notice_recipients(role, since)
         .map_err(|_| internal())?
     {
-        if let Some(adapter) = store
-            .claude_generation(&terminal, generation)
-            .map_err(|_| internal())?
-        {
-            for letter in &queued {
-                if let Some(to) = adapter.turn.told_roles.get(&letter.id)
-                    && !reachable(to)?
-                {
-                    return Ok(true);
-                }
+        for letter in queued {
+            if let Some(to) = told.get(&letter.id)
+                && !reachable(to)?
+            {
+                return Ok(true);
             }
         }
     }

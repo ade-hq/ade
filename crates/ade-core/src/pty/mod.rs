@@ -1155,7 +1155,8 @@ impl Manager {
             if let Some(account) = account {
                 terminal.limit_move = store.limit_move(&terminal.id, &account.account_id, now())?;
             }
-            terminal.waits = crate::agents::waits::read(
+            let at = now();
+            let reading = crate::agents::waits::read_with_mail(
                 store,
                 &crate::agents::waits::Tab {
                     id: &terminal.id,
@@ -1166,18 +1167,23 @@ impl Manager {
                     prompted: adapter.prompt_passed(),
                     asked: self.asked(&terminal.id, terminal.generation),
                 },
-                now(),
+                at,
+                Some(&adapter),
             )?;
-            if terminal.waits.as_ref().is_some_and(|wait| {
-                wait.reason == WaitReason::Unread
-                    && !crate::tasks::mail::unread_for_person(
-                        store,
-                        &adapter.binding.role_id,
-                        now(),
-                    )
-            }) {
-                terminal.waits = None;
-            }
+            terminal.waits = reading
+                .filter(|reading| {
+                    reading.wait.reason != WaitReason::Unread
+                        || matches!(
+                            crate::tasks::mail::unread_recipient(
+                                store,
+                                &adapter,
+                                &reading.queued,
+                                at,
+                            ),
+                            Ok(crate::tasks::mail::UnreadRecipient::Owner)
+                        )
+                })
+                .map(|reading| reading.wait);
             // Whatever waits for the person goes first. A letter does not: the tab's header keeps
             // the agent's state beside it (waiting.md 2).
             let waits = &terminal.waits;
