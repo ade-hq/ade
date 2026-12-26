@@ -70,6 +70,11 @@ pub(super) fn named_the_plan_before(core: &Core, account: &Account, terminal: &V
     let told = service.plan_pays_now(&row, tab.cwd_canonical.as_path());
     assert_eq!(told, Ok(()), "the plan's own sign-in");
     fs::write(account.home.join("asked"), "").unwrap();
+    // The count goes by the time, so that question lies behind this moment.
+    let asked = now();
+    while now() == asked {
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 /// Event: the client named the plan for an earlier start, and the person has put in a key outside
