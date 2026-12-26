@@ -15,12 +15,31 @@ impl Notifications {
         let language = Language::chosen(service);
         let mut first_link = None;
         let mut counts = [0; 5];
-        let text = entries
+        // Agents of one project that stand for one reason on one account are told in one line.
+        let mut groups: Vec<Vec<&RestoreEntry>> = Vec::new();
+        for entry in entries {
+            let same = |group: &&mut Vec<&RestoreEntry>| {
+                let first = group[0];
+                matches!(
+                    entry.outcome,
+                    RestoreOutcome::PaidKey | RestoreOutcome::SignInUnknown
+                ) && first.outcome == entry.outcome
+                    && first.project_id == entry.project_id
+                    && first.account_label == entry.account_label
+            };
+            match groups.iter_mut().find(same) {
+                Some(group) => group.push(entry),
+                None => groups.push(vec![entry]),
+            }
+        }
+        let text = groups
             .iter()
-            .map(|entry| {
-                let (index, state) = state(entry, language);
-                counts[index] += 1;
-                let mut line = format!("{}: {state}", entry.title);
+            .map(|group| {
+                let entry = group[0];
+                let (index, state) = state(entry, group.len() > 1, language);
+                counts[index] += group.len();
+                let titles: Vec<_> = group.iter().map(|one| one.title.as_str()).collect();
+                let mut line = format!("{}: {state}", titles.join(", "));
                 if !matches!(entry.outcome, RestoreOutcome::Removed)
                     && let Some(link) = service
                         .remote
@@ -43,8 +62,8 @@ impl Notifications {
     }
 }
 
-/// What became of one agent, and its place in the counts of the summary.
-fn state(entry: &RestoreEntry, language: Language) -> (usize, String) {
+/// What became of one agent, or of `many` alike, and its place in the counts of the summary.
+fn state(entry: &RestoreEntry, many: bool, language: Language) -> (usize, String) {
     let (index, english, russian) = match &entry.outcome {
         RestoreOutcome::Continued => (0, "session resumed".into(), "сессия возобновлена".into()),
         RestoreOutcome::Interrupted => (
@@ -85,17 +104,35 @@ fn state(entry: &RestoreEntry, language: Language) -> (usize, String) {
                 ),
             )
         }
-        RestoreOutcome::PaidKey => (
-            4,
-            "not started: the account is now signed in with a paid key, and work on it can cost money".into(),
-            "не запущен: в аккаунт теперь вошли с платным ключом, работа на нём может стоить денег".into(),
-        ),
-        RestoreOutcome::SignInUnknown => {
-            let client = client_name(entry.client);
+        RestoreOutcome::PaidKey | RestoreOutcome::SignInUnknown => {
+            let account = entry.account_label.as_deref().unwrap_or("?");
+            let stands = if many {
+                "не запущены"
+            } else {
+                "не запущен"
+            };
+            let (english, russian) = if entry.outcome == RestoreOutcome::PaidKey {
+                (
+                    format!(
+                        "the account “{account}” is now signed in with a paid key. Work on it is \
+                         paid for through that key."
+                    ),
+                    format!(
+                        "в аккаунт «{account}» теперь вошли с платным ключом. Работа на нём \
+                         оплачивается по этому ключу."
+                    ),
+                )
+            } else {
+                let client = client_name(entry.client);
+                (
+                    format!("{client} did not say who is signed in to the account “{account}”."),
+                    format!("{client} не ответил, кто вошёл в аккаунт «{account}»."),
+                )
+            };
             (
                 4,
-                format!("not started: {client} did not say who is signed in to the account"),
-                format!("не запущен: {client} не ответил, кто вошёл в аккаунт"),
+                format!("not started: {english}"),
+                format!("{stands}: {russian}"),
             )
         }
         RestoreOutcome::Removed => (

@@ -58,9 +58,9 @@ function outcome(entry: Session_RestoreEntry): string {
     case "started_new":
       return text.startedNew(clientNames[entry.client]);
     case "paid_key":
-      return text.paidKey;
+      return text.paidKey(entry.account_label);
     case "sign_in_unknown":
-      return text.signInUnknown(clientNames[entry.client]);
+      return text.signInUnknown(clientNames[entry.client], entry.account_label);
     case "removed":
       return text.removed;
     case "unavailable":
