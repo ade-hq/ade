@@ -299,11 +299,17 @@ test(
   },
 );
 
-// Each width scrolls another element: the document, the pane, the tab's body.
 for (const width of [390, 800, 1200])
   test(
     `what a person reads below an open branch stays where it is while the branch grows, ${String(width)}`,
-    { tag: "@webkit" },
+    {
+      tag: "@webkit",
+      annotation: {
+        type: "why-widths",
+        description:
+          "each width scrolls another element: the document, the pane, the tab's body",
+      },
+    },
     async ({ page }) => {
       const below = Array.from({ length: 14 }, (_, n) =>
         member(41 + n, `Роль ${String(n + 1)}`, "worker"),
@@ -430,7 +436,13 @@ test(
 
 test(
   "a folded branch says that a launch is not confirmed",
-  { tag: "@nightly-webkit" },
+  {
+    tag: "@nightly-webkit",
+    annotation: {
+      type: "why-engines",
+      description: "a person reads it: WebKit only in the night run",
+    },
+  },
   async ({ page }) => {
     const silent = maker(5);
     silent.role.control!.launch = unverified;
@@ -447,7 +459,13 @@ test(
 
 test(
   "a folded branch says that a start failed",
-  { tag: "@nightly-webkit" },
+  {
+    tag: "@nightly-webkit",
+    annotation: {
+      type: "why-engines",
+      description: "a person reads it: WebKit only in the night run",
+    },
+  },
   async ({ page }) => {
     const failed = maker(5);
     const terminal = ended(failed, "exited");
@@ -646,7 +664,13 @@ test(
 
 test(
   "a row names the folder only of an agent that works in another one",
-  { tag: "@nightly-webkit" },
+  {
+    tag: "@nightly-webkit",
+    annotation: {
+      type: "why-engines",
+      description: "a person reads it: WebKit only in the night run",
+    },
+  },
   async ({ page }) => {
     const elsewhere = (member: Member): Member => ({
       ...member,
