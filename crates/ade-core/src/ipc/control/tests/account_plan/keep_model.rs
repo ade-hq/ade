@@ -491,6 +491,9 @@ async fn an_account_that_can_charge_takes_no_work_on_any_model() {
     })
     .await;
     codex_notify(&mut owner, &terminal, &away.session).await;
+    // The person's ceiling stops it here: the full window alone would not.
+    let ceiling = "UPDATE accounts SET limit_ceiling_percent = 50 WHERE id = ?1";
+    assert_eq!(core.db().execute(ceiling, [&other.id]).unwrap(), 1);
     agent.at_the_gate(&core, &project, &other);
     let refused = wait("the refusal of every account", || {
         let last = decisions(&core, &agent.started).pop()?;
