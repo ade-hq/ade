@@ -26,6 +26,7 @@ mod paused;
 mod permission;
 mod picked_client;
 mod private_server;
+mod refused_writes;
 mod role_profile;
 mod room_wakes;
 mod slowdown;

@@ -179,6 +179,8 @@ struct Running {
     /// A limit or a project's share stops this generation once its turn ends (accounts.md 4.4).
     gate_pending: AtomicBool,
     returns: Mutex<lifecycle::Returns>,
+    /// The end that the store has not taken yet.
+    ending: Mutex<Option<lifecycle::Ending>>,
 }
 
 struct CodexTurn {

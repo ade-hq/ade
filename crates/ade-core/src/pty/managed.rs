@@ -739,6 +739,7 @@ mod tests {
             mail_wake: Default::default(),
             gate_pending: false.into(),
             returns: Mutex::default(),
+            ending: Mutex::default(),
             return_stop: Mutex::default(),
         });
         *session.running.lock().unwrap() = Some(process.clone());

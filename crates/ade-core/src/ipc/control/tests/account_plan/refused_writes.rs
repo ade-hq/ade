@@ -1,0 +1,175 @@
+//! What the store refuses for a moment stays owed: another program holds the database, and what the
+//! core has seen by then is written once that program lets go (ADE-918).
+use ade_platform::Signal;
+
+use super::{holds::store, *};
+use crate::pty::tests_hook;
+
+const REFUSED: &str = "terminal.finalize_failed";
+
+/// When the core has traced this, oldest first.
+fn traces(core: &Core, marker: &str) -> Vec<Duration> {
+    let trace = core.trace.0.lock().unwrap();
+    let is_it = |stage: &Stage| matches!(stage, Stage::Core(seen) if *seen == marker);
+    let seen = trace.iter().filter(|event| is_it(&event.stage));
+    seen.map(|event| event.at).collect()
+}
+
+/// From here on the store takes everything but the end of a generation, until the trigger goes. It
+/// is changed under the core's own lock, since the core reads a row and saves it whole.
+fn refuse_ends(core: &Core) {
+    change(
+        core,
+        "CREATE TRIGGER refused BEFORE UPDATE ON generations
+         WHEN OLD.ended_at IS NULL AND NEW.ended_at IS NOT NULL
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+    );
+}
+
+fn change(core: &Core, sql: &str) {
+    let store = store(core);
+    let _held = store.lock().unwrap();
+    core.db().execute_batch(sql).unwrap();
+}
+
+struct Agent {
+    owner: Client,
+    started: Value,
+    launch: Launch,
+    peer: Client,
+    /// Last, so it stops once the connections above have closed.
+    core: Core,
+}
+
+impl Agent {
+    async fn new() -> Self {
+        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let mut owner = core.owner().await;
+        let project = core.project("team");
+        let account = core.account(&mut owner).await;
+        let (started, launch) = core
+            .launch(&mut owner, &project, &account, "worker", "worker")
+            .await;
+        let peer = verified_claude(&core, &started["terminal"], &launch, false).await;
+        Self {
+            owner,
+            started,
+            launch,
+            peer,
+            core,
+        }
+    }
+
+    fn tab(&self) -> &str {
+        self.started["terminal"]["id"].as_str().unwrap()
+    }
+
+    /// The client's process ends by itself.
+    fn quits(&self) {
+        tests_hook::tree(&self.core.service().pty, self.tab())
+            .signal(Signal::Terminate)
+            .unwrap();
+    }
+
+    async fn reports(&mut self, event: &str, mut payload: Value) {
+        payload["hook_event_name"] = json!(event);
+        payload["session_id"] = json!(self.launch.session);
+        hook(&mut self.peer, &self.started["terminal"], event, payload).await;
+    }
+
+    fn state(&self) -> Value {
+        adapter(&self.core, &self.started["terminal"]).unwrap()["binding"]["state"].clone()
+    }
+
+    /// The reason and the time of the end, once the store has it.
+    fn end(&self) -> Option<(String, i64)> {
+        let end = "SELECT end_reason, ended_at FROM generations
+                   WHERE terminal_id = ?1 AND n = 1 AND ended_at IS NOT NULL";
+        let read = |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?));
+        self.core.db().query_row(end, [self.tab()], read).ok()
+    }
+
+    async fn refused(&self, times: usize) -> Vec<Duration> {
+        wait("the refused ends", || {
+            let refused = traces(&self.core, REFUSED);
+            (refused.len() >= times).then_some(refused)
+        })
+        .await
+    }
+
+    async fn ended(&self) -> (String, i64) {
+        wait("the end in the store", || self.end()).await
+    }
+}
+
+/// Event: an agent quits while another program holds the database for seconds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tab_that_ends_beside_a_held_store_ends_in_the_store_too() {
+    let agent = Agent::new().await;
+    let held = agent.core.db();
+    held.execute_batch("BEGIN IMMEDIATE;").unwrap();
+    agent.quits();
+    agent.refused(2).await;
+    let let_go = now();
+    held.execute_batch("ROLLBACK;").unwrap();
+    let (reason, at) = agent.ended().await;
+    assert_eq!(reason, "exited");
+    // The tries are a second apart, and the end keeps the time of the first.
+    let before = let_go - at;
+    assert!(
+        before >= 900,
+        "the end is dated {before} ms before the release"
+    );
+    // Between two tries everybody else has the store.
+    let refused = agent.refused(1).await;
+    for pair in refused.windows(2) {
+        let pause = pair[1] - pair[0];
+        assert!(pause >= Duration::from_secs(1), "tried after {pause:?}");
+    }
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let after = traces(&agent.core, REFUSED);
+    assert_eq!(after.len(), refused.len(), "tried after the end was stored");
+}
+
+/// Event: a person stops an agent, and the store refuses the end when the process is gone already.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persons_stop_whose_end_was_refused_does_not_become_an_exit() {
+    let mut agent = Agent::new().await;
+    refuse_ends(&agent.core);
+    let stop = stop(&agent.started);
+    let stopped = agent
+        .owner
+        .mutation("agent.stop", stop, Uuid::now_v7())
+        .await;
+    assert!(stopped["error"].is_object(), "{stopped}");
+    // The watch of the tab has tried it too.
+    agent.refused(1).await;
+    assert_eq!(agent.end(), None);
+    change(&agent.core, "DROP TRIGGER refused;");
+    assert_eq!(agent.ended().await.0, "closed");
+}
+
+/// Event: an agent quits at its limit, and the store takes the agent's own end but not the tab's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_end_that_is_written_on_a_later_try_still_knows_the_limit() {
+    let mut agent = Agent::new().await;
+    agent
+        .reports("UserPromptSubmit", json!({"prompt": "Fix the build"}))
+        .await;
+    agent
+        .reports("StopFailure", json!({"error": "rate_limit"}))
+        .await;
+    wait("the limit", || (agent.state() == "at_limit").then_some(())).await;
+    refuse_ends(&agent.core);
+    agent.quits();
+    agent.refused(1).await;
+    assert_eq!(agent.state(), "ended", "the first write went through");
+    change(&agent.core, "DROP TRIGGER refused;");
+    assert_eq!(agent.ended().await.0, "exited");
+    let mark = "SELECT at_limit FROM recovery_marks WHERE terminal_id = ?1 AND generation = 1";
+    let mark: rusqlite::Result<i64> = agent
+        .core
+        .db()
+        .query_row(mark, [agent.tab()], |row| row.get(0));
+    assert_eq!(mark, Ok(1));
+}

@@ -29,7 +29,7 @@ use std::{
     collections::HashSet,
     ffi::OsStr,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, atomic::Ordering},
+    sync::{Arc, Mutex, MutexGuard, atomic::Ordering},
     time::{Duration, Instant},
 };
 
@@ -1112,6 +1112,7 @@ impl Manager {
             mail_wake: Default::default(),
             gate_pending: false.into(),
             returns: Mutex::default(),
+            ending: Mutex::default(),
             sign_in_account,
         });
         row.state = State::Running;
@@ -1561,6 +1562,33 @@ impl Manager {
         exit: (EndReason, Option<ExitStatus>, Duration),
         stop_receipt: Option<(&Receipt, &OperationProgress)>,
     ) -> Result<Option<JsonObject>> {
+        let kept = process.ending.lock().expect("PTY end poisoned").take();
+        let mut ending =
+            kept.unwrap_or_else(|| self.end_processes(service, store, session, &process, exit));
+        let result = self.write_end(
+            service,
+            store,
+            session,
+            process.clone(),
+            &mut ending,
+            stop_receipt,
+        );
+        if result.is_err() {
+            ending.again = Instant::now() + REFUSED_PAUSE;
+            *process.ending.lock().expect("PTY end poisoned") = Some(ending);
+        }
+        result
+    }
+
+    /// Ends what the generation runs. This happens once, however often its end has to be written.
+    fn end_processes(
+        &self,
+        service: &Service,
+        store: &Mutex<Store>,
+        session: &Session,
+        process: &Running,
+        exit: (EndReason, Option<ExitStatus>, Duration),
+    ) -> Ending {
         let (reason, status, grace) = exit;
         let mut end = if let Some(status) = status
             && session.ring.is_closed()
@@ -1577,7 +1605,7 @@ impl Manager {
                 },
             }
         } else {
-            stop_generation(&process, grace)
+            stop_generation(process, grace)
         };
         // The right goes with the tab. The processes stay the role's until the server too has ended.
         service
@@ -1605,13 +1633,34 @@ impl Manager {
         {
             monitor.reconcile_at_exit();
         }
-        end_server(&process, &mut end);
+        end_server(process, &mut end);
         service.control_roles.end(
             service,
             &session.id,
             process.generation,
             end.stop.unit.proves_empty(),
         );
+        Ending {
+            end,
+            reason,
+            final_seq,
+            at: None,
+            limited: None,
+            captured: None,
+            again: Instant::now(),
+        }
+    }
+
+    fn write_end(
+        &self,
+        service: &Service,
+        store: &Mutex<Store>,
+        session: &Session,
+        process: Arc<Running>,
+        ending: &mut Ending,
+        stop_receipt: Option<(&Receipt, &OperationProgress)>,
+    ) -> Result<Option<JsonObject>> {
+        let (reason, final_seq) = (ending.reason, ending.final_seq);
         let mut store = store.lock().expect("store poisoned");
         let mut row = terminal(&store, &session.id)?;
         let mut generation = store
@@ -1621,11 +1670,7 @@ impl Manager {
         if generation.ended_at.is_some() {
             return Ok(None);
         }
-        let at = now();
-        let mut captured = None;
-        // recovery.md: the generation's own verified limit decides reset
-        // recovery; the adapter's end below clears it.
-        let mut limited = None;
+        let at = *ending.at.get_or_insert_with(now);
         if let Some(mut adapter) = store
             .claude_generation(&row.id, process.generation)
             .map_err(store_failure)?
@@ -1645,8 +1690,12 @@ impl Manager {
                 }
                 _ => store.sync_claude_usage(&row.id, &mut adapter, true),
             };
-            if usage.is_err() {
+            if let Err(cause) = usage {
                 service.trace("adapter.usage.drain_failed");
+                // The end is written with its usage once the other program lets the store go.
+                if cause.busy() {
+                    return Err(store_failure(cause));
+                }
                 if !adapter
                     .binding
                     .notes
@@ -1661,9 +1710,15 @@ impl Manager {
                     .sync_claude_usage(&row.id, &mut adapter, true)
                     .map_err(store_failure)?;
             }
-            captured = handovers::capture(service, &store, &row, &adapter)?;
+            if ending.captured.is_none() {
+                ending.captured = Some(handovers::capture(service, &store, &row, &adapter)?);
+            }
             if adapter.profile.current() {
-                limited = crate::store::held_limit(&adapter);
+                // recovery.md: the generation's own verified limit decides reset
+                // recovery; the adapter's end below clears it.
+                ending.limited = ending
+                    .limited
+                    .or_else(|| crate::store::held_limit(&adapter));
                 adapter.read_turn_end();
             }
             confirm_notices(&mut store, &row.id, &adapter)?;
@@ -1681,12 +1736,12 @@ impl Manager {
             }
         }
         let since = store.task_max_event().map_err(store_failure)?;
-        apply_end(&mut generation, end, reason, final_seq, at);
+        apply_end(&mut generation, &ending.end, reason, final_seq, at);
         let after = crate::supervisor::duty::after_exit(
             &store,
             &generation,
             &std::collections::HashMap::new(),
-            limited.is_some(),
+            ending.limited.is_some(),
         )
         .map_err(store_failure)?;
         row.state = if reason == EndReason::CoreStop {
@@ -1699,10 +1754,10 @@ impl Manager {
             Change::EndGeneration(&generation, after),
             Change::PutTerminal(&row),
         ];
-        if let Some(handover) = &captured {
+        if let Some(Some(handover)) = &ending.captured {
             changes.push(Change::PutHandover(handover));
         }
-        if let Some(resets_at) = limited {
+        if let Some(resets_at) = ending.limited {
             changes.push(Change::RecoveryLimit {
                 terminal: &row.id,
                 generation: process.generation,
@@ -2206,6 +2261,27 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                 {
                     return None;
                 }
+                let owed = process
+                    .ending
+                    .lock()
+                    .expect("PTY end poisoned")
+                    .as_ref()
+                    .map(|ending| ending.again);
+                if let Some(again) = owed {
+                    if Instant::now() >= again
+                        && finish(&service, &store, &session, process, exit.as_ref(), _fence)
+                    {
+                        return None;
+                    }
+                    return Some((
+                        exit,
+                        next_record,
+                        published_title,
+                        next_title,
+                        next_adapter,
+                        limit_tries,
+                    ));
+                }
                 if service
                     .pty
                     .try_return_stop(&service, &store, &session, &process)
@@ -2313,27 +2389,17 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                         .as_ref()
                         .is_some_and(|(deadline, _)| time >= *deadline || session.ring.is_closed())
                 {
-                    let status = exit.map(|(_, status)| status);
-                    let sign_in_account = process.sign_in_account.clone();
-                    let sign_in_status = status.clone();
-                    let finalized = service
-                        .pty
-                        .finalize(
-                            &service,
-                            &store,
-                            &session,
-                            process,
-                            (EndReason::Exited, status, service.pty.grace),
-                            None,
-                        )
-                        .is_ok();
-                    drop(_fence);
-                    if !finalized {
-                        service.trace("terminal.finalize_failed");
-                    } else if let Some(id) = sign_in_account {
-                        service.sign_in_tab_exited(&id, sign_in_status.as_ref());
+                    if finish(&service, &store, &session, process, exit.as_ref(), _fence) {
+                        return None;
                     }
-                    return None;
+                    return Some((
+                        exit,
+                        next_record,
+                        published_title,
+                        next_title,
+                        next_adapter,
+                        limit_tries,
+                    ));
                 }
                 drop(_fence);
                 if adapter_tick && exit.is_none() && !left_by_person {
@@ -2366,6 +2432,32 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
             ) = next;
         }
     });
+}
+
+/// Writes the end of the watched generation. False while the store refuses it: the watch goes on and
+/// writes it later, or the tab would count as running until the core's next start.
+fn finish(
+    service: &Service,
+    store: &Mutex<Store>,
+    session: &Session,
+    process: Arc<Running>,
+    exit: Option<&(Instant, ExitStatus)>,
+    fence: MutexGuard<'_, ()>,
+) -> bool {
+    let status = exit.map(|(_, status)| status.clone());
+    let sign_in_account = process.sign_in_account.clone();
+    let end = (EndReason::Exited, status.clone(), service.pty.grace);
+    let finalized = service
+        .pty
+        .finalize(service, store, session, process, end, None)
+        .is_ok();
+    drop(fence);
+    if !finalized {
+        service.trace("terminal.finalize_failed");
+    } else if let Some(id) = sign_in_account {
+        service.sign_in_tab_exited(&id, status.as_ref());
+    }
+    finalized
 }
 
 /// Refresh the generation's adapter state. Returns the account to check the
@@ -2711,6 +2803,21 @@ struct End {
     tree: Option<ade_platform::RecordedTree>,
 }
 
+/// The end of a generation until the store has it. The processes are gone by then, so a refused
+/// write is repeated from here: the reason and the time stay those of the end itself.
+pub(super) struct Ending {
+    end: End,
+    reason: EndReason,
+    final_seq: u64,
+    /// Of the first try.
+    at: Option<i64>,
+    /// Read once: the adapter's own end, a write of its own, clears the limit.
+    limited: Option<Option<i64>>,
+    /// Read once: this takes the outgoing agent's note out of its folder.
+    captured: Option<Option<crate::store::HandoverRecord>>,
+    again: Instant,
+}
+
 fn stop_generation(process: &Running, grace: Duration) -> End {
     // Capture live members before close can empty the unit.
     let tree = process.tree.record().ok();
@@ -2770,7 +2877,7 @@ fn unit_kind(containment: &Containment) -> UnitKind {
 
 fn apply_end(
     generation: &mut GenerationRecord,
-    end: End,
+    end: &End,
     reason: EndReason,
     final_seq: u64,
     at: i64,
@@ -2778,10 +2885,10 @@ fn apply_end(
     generation.state = GenerationState::Ended;
     generation.ended_at = Some(at);
     generation.end_reason = Some(reason);
-    generation.exit_status = Some(end.stop.root);
+    generation.exit_status = Some(end.stop.root.clone());
     generation.forced = Some(end.stop.forced);
     generation.final_seq = Some(final_seq);
-    generation.tree = end.tree.or_else(|| generation.tree.take());
+    generation.tree = end.tree.clone().or_else(|| generation.tree.take());
     generation.survivors = if end.stop.unit.proves_empty() {
         Survivors::None
     } else {
