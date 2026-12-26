@@ -1329,6 +1329,7 @@ impl Manager {
             let db = store.lock().expect("store poisoned");
             duty::left_proven_by_time(service, &db, episode).map_err(store_failure)?
         };
+        eprintln!("STEP {} successor begins {}", crate::supervisor::now(), exact.row.id);
         let mut unanswered = false;
         let mut fetch = managed_package::Fetch::default();
         loop {
@@ -1373,6 +1374,7 @@ impl Manager {
                 excluded.insert(pick.selected.account_id.clone());
                 continue;
             }
+            eprintln!("STEP {} chosen {} {:?} {}", crate::supervisor::now(), pick.selected.account_id, pick.selected.tuple.client, exact.row.id);
             let client = pick.selected.tuple.client;
             let tab = (exact.row.id.as_str(), exact.row.generation);
             match fetch_missing(service, store, &mut fetch, client, tab)? {
@@ -1494,6 +1496,7 @@ impl Manager {
                 } else {
                     Err(not_resumable("different_client"))
                 };
+            eprintln!("STEP {} resume tried {}", crate::supervisor::now(), exact.row.id);
             let result = match resume {
                 Ok(Carried::Overloaded(until)) => {
                     return Ok(Some(Attempt::overloaded(until, &exact.source)));
@@ -1535,6 +1538,7 @@ impl Manager {
                 }
                 Err(cause) => Err(cause),
             };
+            eprintln!("STEP {} start or handover returned {:?} {}", crate::supervisor::now(), result.as_ref().map(|_| ()).map_err(|cause| (cause.code, cause.details.clone())), exact.row.id);
             let cause = match result {
                 Ok(result) => {
                     return Ok(Some(Attempt::Started {
