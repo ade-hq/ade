@@ -164,9 +164,7 @@ pub(super) async fn execute(
                             );
                             return Err(failure);
                         }
-                        let suffix = format!("-{next}");
-                        let end = task.len().min(SLUG_MAX - suffix.len());
-                        name = format!("{}{suffix}", task[..end].trim_end_matches('-'));
+                        name = numbered_name(task, next);
                         next += 1;
                     }
                     Err(failure) => return Err(failure),
@@ -233,6 +231,12 @@ pub(super) async fn execute(
         println!("{result}");
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn numbered_name(task: &str, number: u64) -> String {
+    let suffix = format!("-{number}");
+    let end = task.len().min(SLUG_MAX - suffix.len());
+    format!("{}{suffix}", task[..end].trim_end_matches('-'))
 }
 
 async fn default_base(client: &mut Client<'_>, project: &str) -> Result<String, Failure> {
@@ -901,6 +905,52 @@ fn size(bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn create_uses_the_same_folder_for_all_ascii_case_variants() {
+        for key in ["DEMO-2", "Demo-2", "demo-2"] {
+            let parsed = Write::parse("create", &[key])
+                .unwrap_or_else(|failure| panic!("{}", failure.error.message));
+            let Write::Create { task, branch, .. } = parsed else {
+                panic!("expected worktree create");
+            };
+            assert_eq!(task, "demo-2");
+            assert!(branch.is_none());
+        }
+    }
+
+    #[test]
+    fn numbered_folders_use_the_lowercase_key_and_fit_the_portable_limit() {
+        assert_eq!(numbered_name("demo-2", 2), "demo-2-2");
+        assert_eq!(numbered_name("demo-2", 3), "demo-2-3");
+
+        let stem = "a".repeat(SLUG_MAX - 3);
+        let key = format!("{stem}-xy");
+        let second = numbered_name(&key, 2);
+        let tenth = numbered_name(&key, 10);
+        assert_eq!(second, format!("{stem}-2"));
+        assert_eq!(tenth, format!("{stem}-10"));
+        assert!(check_slug(&second).is_ok());
+        assert!(check_slug(&tenth).is_ok());
+    }
+
+    #[test]
+    fn create_rejects_windows_device_names_on_every_platform() {
+        for key in ["con", "NUL", "Com1"] {
+            let Err(failure) = Write::parse("create", &[key]) else {
+                panic!("accepted device name {key}");
+            };
+            assert_eq!(
+                failure.error.message,
+                format!(
+                    "{} is a reserved Windows device name.",
+                    key.to_ascii_uppercase()
+                )
+            );
+        }
+    }
+
     #[test]
     fn a_size_reads_as_on_the_screen() {
         let sizes = [0, 999, 1_000, 12_345_678, 100_000_000, 1_460_000_000];
