@@ -1948,9 +1948,14 @@ for (const [width, height] of [
     await page.goto(
       `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
     );
-    const notice = page.locator(
-      ".project-terminals .role-tab-header .role-launch[data-launch=unverified]",
-    );
+    const header = page.locator(".project-terminals .role-tab-header");
+    if (width === 800) {
+      await header
+        .getByRole("button", { name: "Об агенте", exact: true })
+        .click();
+    }
+    const notice = header.locator(".role-launch[data-launch=unverified]");
+    await expect(notice).toBeVisible();
     const reason = notice.locator("p").last();
     await expect(reason).toHaveText(
       "За 30 секунд от Claude Code не пришло подтверждение, что задание получено. Возможно, вкладка ждёт ответа на вопрос о доверии к папке.",
@@ -1961,5 +1966,11 @@ for (const [width, height] of [
       path: info.outputPath(`launch-unconfirmed-ru-${width}.png`),
       animations: "disabled",
     });
+    if (width === 800) {
+      await shot(notice, {
+        path: info.outputPath("launch-unconfirmed-ru-800-detail.png"),
+        animations: "disabled",
+      });
+    }
   });
 }
