@@ -1,0 +1,128 @@
+name: probe ADE-911 every4
+on:
+  push:
+    branches: ["DXVSI/probe-ade-911-every4"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  compiles:
+    name: It compiles
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/ci/tests-in-memory.sh
+      - run: cargo check --locked -p ade-core --features test-loopback,sandbox --all-targets
+  plans:
+    needs: compiles
+    name: The cases of accounts and plans
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/ci/tests-in-memory.sh
+      - run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-fail-fast -- tests::account_plan
+  units:
+    needs: compiles
+    name: The modules that changed
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/ci/tests-in-memory.sh
+      - run: "cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-fail-fast -- --skip tests::account_plan"
+  clippy:
+    needs: compiles
+    name: Clippy
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/ci/tests-in-memory.sh
+      - run: cargo clippy --locked -p ade-core --features test-loopback,sandbox --all-targets -- -D warnings
+
+  fresh:
+    needs: compiles
+    name: The new cases
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/ci/tests-in-memory.sh
+      - run: "cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-fail-fast -- paid_sign_in a_reset_sends_no_agent_on_where_a_key_pays a_reset_sends_no_codex_agent a_reset_writes_no_line a_client_that_never_says nothing_waits_for_a_command_on_an_account --show-output"
+
+  former:
+    needs: compiles
+    name: The new cases on the old code
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/ci/tests-in-memory.sh
+      - run: |
+          git fetch --depth 1 origin e3d434375d3cfa4c5ed7a6548e194a43f7f28edd
+          git checkout FETCH_HEAD -- crates/ade-core/src/agents/standing.rs crates/ade-core/src/accounts crates/ade-core/src/control crates/ade-core/src/ipc/dispatch.rs crates/ade-core/src/pty crates/ade-core/src/store/control.rs crates/ade-core/src/wire/accounts.rs
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-fail-fast -- paid_sign_in a_reset_sends_no_agent_on_where_a_key_pays a_reset_sends_no_codex_agent a_reset_writes_no_line a_client_that_never_says nothing_waits_for_a_command_on_an_account --show-output
