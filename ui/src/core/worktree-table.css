@@ -130,13 +130,9 @@
 }
 
 /* The name gives way to the state, down to what can still be read. */
-.wt-row-name {
-  flex: 0 1000 auto;
-  min-inline-size: min(4rem, 100%);
-}
-
 .wt-row-who > .agent-state {
-  flex: 0 1 auto;
+  flex: none;
+  max-inline-size: calc(100% - 4.75rem);
   min-inline-size: 0;
   white-space: nowrap;
 }
@@ -289,6 +285,10 @@
 
   .wt-row-who {
     display: grid;
+  }
+
+  .wt-row-who > .agent-state {
+    max-inline-size: none;
   }
 
   .wt-panel {
