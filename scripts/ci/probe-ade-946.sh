@@ -14,6 +14,10 @@ run() {
     failed=1
   fi
 }
+# A half counts only when its test ran and failed: a build that breaks proves nothing.
+red() {
+  grep -q '^test result: FAILED' run.log || { echo "the half did not fail as a test"; exit 1; }
+}
 store=crates/ade-core/src/store/account_plan.rs
 case $PART in
 library) run --features sandbox --lib -- account_plan:: store:: usage:: pick:: accounts:: wire:: ipc::tests ;;
@@ -27,14 +31,14 @@ halves)
   perl -0pi -e 's/Ok\(self\s*\.role_choice\(role\)\?\s*\.is_none_or\(\|\(_, chosen\)\| chosen != account\)\)/let _ = role; Ok(true)/' "$store"
   git diff --quiet -- "$store" && { echo "the half did not apply"; exit 1; }
   run --features sandbox --lib -- all_accounts::only_an_account
-  ((failed)) || { echo "the half stayed green"; exit 1; }
+  red
   failed=0
   git checkout -q HEAD -- "$store"
   # New projects as before: the wizard's case has to be red on the project's accounts.
   perl -0pi -e 's/None if subscriptions\(connection\)\?\.is_empty\(\) =>/None if true =>/' "$store"
   git diff --quiet -- "$store" && { echo "the half did not apply"; exit 1; }
   run --features test-loopback,sandbox --test project_create the_wizards_first_agent
-  ((failed)) || { echo "the half stayed green"; exit 1; }
+  red
   failed=0
   ;;
 esac
