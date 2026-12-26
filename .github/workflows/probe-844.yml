@@ -13,13 +13,16 @@ env:
 
 jobs:
   browser:
-    name: Branch review in Chromium and WebKit, then rule removals
+    name: Split branch picker cases (${{ matrix.engine }})
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
     env:
-      ADE_PLAYWRIGHT_CONFIG: .github/probe-844-browser.config.ts
-      ADE_BROWSER_NIGHT: "true"
+      PLAYWRIGHT_PROJECT: ${{ matrix.engine }}
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
       LIBGL_ALWAYS_SOFTWARE: "1"
@@ -35,35 +38,37 @@ jobs:
           package-manager-cache: false
       - run: bash scripts/ci/hosted-setup.sh bun
       - run: bun install --frozen-lockfile
-      - run: node scripts/check-browser-cases.mjs 2d1a104d3ea82f594bf5aace4d2f7d7fa83a3b99 HEAD
+      - run: node scripts/check-browser-cases.mjs 9fd3033895729a794b5ee6d19794c66f50d60ae5 HEAD
       - run: bash scripts/browser-e2e.sh --pull-image
       - run: bun run build
-      - name: Run the intact source in both engines and capture frames
+      - name: Measure each branch picker case with one worker
+        env:
+          ADE_PLAYWRIGHT_CONFIG: .github/probe-844-browser.config.ts
+          ADE_BROWSER_NIGHT: "true"
         run: |
           status=0
           mkdir -p artifacts/review
-          for engine in chromium webkit; do
-            echo "::group::Intact source in $engine"
-            filter=()
-            if [[ $engine == webkit ]]; then
-              filter=(--grep-invert 'a finger scrolls the branch rows')
-            fi
-            bun run e2e:browser "${filter[@]}" --project="$engine" --workers=1 --retries=0 --reporter=list ui/e2e/project-branches.spec.ts || status=1
-            cp -a artifacts/browser "artifacts/review/$engine"
-            echo "::endgroup::"
-          done
+          filter=()
+          if [[ $PLAYWRIGHT_PROJECT == webkit ]]; then
+            filter=(--grep-invert 'a finger scrolls the branch rows')
+          fi
+          bun run e2e:browser "${filter[@]}" --project="$PLAYWRIGHT_PROJECT" --workers=1 --retries=0 --reporter=list ui/e2e/project-branches.spec.ts || status=1
+          cp -a artifacts/browser artifacts/review/standalone
           exit "$status"
-      - name: Demonstrate each rule at its own failing assertion
+      - name: Rerun the original Quick shard with four workers
+        if: always()
+        env:
+          ADE_BROWSER_TIMINGS: "1"
         run: |
           status=0
-          for engine in chromium webkit; do
-            PLAYWRIGHT_PROJECT="$engine" bash .github/probe-844-review-ui.sh || status=1
-          done
+          mkdir -p artifacts/review
+          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=4 --retries=0 --reporter=list ui/e2e/project-branches.spec.ts ui/e2e/start-account.spec.ts || status=1
+          cp -a artifacts/browser artifacts/review/concurrent
           exit "$status"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ade-844-review-frames-and-traces
+          name: ade-844-split-${{ matrix.engine }}
           path: artifacts/review/
           if-no-files-found: warn
           retention-days: 7

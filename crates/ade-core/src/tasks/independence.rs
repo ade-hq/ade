@@ -164,6 +164,12 @@ pub(crate) struct Pool {
 }
 
 impl Pool {
+    /// The accounts the read ruled out, for a case that looks at the read alone.
+    #[cfg(test)]
+    pub(crate) fn excluded(&self) -> &[TaskSameMakerPoolItem] {
+        &self.exclusions
+    }
+
     /// Account resolution may refresh an unknown limit gate. Call without the store lock.
     pub(crate) fn read(
         service: &Service,

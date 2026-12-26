@@ -383,6 +383,22 @@ impl Store {
         Ok(TaskEventsResult { events, next })
     }
 
+    /// The newest row of a new session of this assignment, however many rows came after it.
+    pub(crate) fn last_session_change(
+        &self,
+        task_id: &str,
+        assignment: &str,
+    ) -> Result<Option<TaskEvent>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT * FROM task_events WHERE task_id = ?1 AND kind = 'session_changed'
+                 AND json_extract(data, '$.assignment_id') = ?2
+             ORDER BY n DESC LIMIT 1",
+            [task_id, assignment],
+            event,
+        )
+    }
+
     pub(crate) fn latest_task_event(&self, task_id: &str) -> Result<Option<TaskEvent>, StoreError> {
         read_one(
             &self.connection,

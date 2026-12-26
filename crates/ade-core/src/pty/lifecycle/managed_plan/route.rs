@@ -10,7 +10,11 @@ use super::super::{
 };
 use super::*;
 use crate::{
-    accounts::{self, gate, moves::TargetRequest},
+    accounts::{
+        self,
+        gate::{self, Gates},
+        moves::TargetRequest,
+    },
     store::Change,
     wire::{
         accounts::{AccountBinding, ResolvedBy, parse_limit_timestamp},
@@ -100,8 +104,12 @@ pub(in crate::pty::lifecycle) struct Press {
     managed: bool,
     /// "Restart and go on" brings the session back as it was: its own account or none.
     stays: bool,
+    /// The account on which the role's agent stands at a usage limit whose reset lies ahead.
+    full: Option<String>,
     /// Absent for a preview, which writes nothing.
     asked: Option<Asked>,
+    /// `Gates::Asked` where somebody asked for the press, which a preview answers for.
+    gates: Gates,
 }
 
 /// The person's choice, looked at for this press.
@@ -209,9 +217,17 @@ fn startable(
     db: &SharedStore,
     project: &str,
     (client, account): (AccountClient, &str),
-    preview: bool,
+    (preview, gates): (bool, Gates),
 ) -> Result<()> {
-    gate::refuse_held(&db.lock().expect("store poisoned"), account)?;
+    let unaskable = {
+        let store = db.lock().expect("store poisoned");
+        gate::refuse_held(&store, account)?;
+        let row = store.account(account).map_err(store_failure)?;
+        row.is_some_and(|row| duty::cannot_be_asked(&row))
+    };
+    // A preview drops what is unknown, which a press may learn by asking. Of an account that
+    // nobody can ask there is nothing to learn: the form shows what the press will judge.
+    let stored = preview && !(gates == Gates::Asked && unaskable);
     service.resolve_account_gated(
         &ResolveArgs {
             client,
@@ -219,11 +235,11 @@ fn startable(
             role_id: None,
             project_id: Some(project.into()),
         },
-        !preview,
+        if stored { Gates::Skipped } else { gates },
         // The launch looks for its own program.
         true,
     )?;
-    if preview {
+    if stored {
         service.plan_start_gates(account, Some(project))?;
     }
     Ok(())
@@ -235,8 +251,9 @@ pub(in crate::pty::lifecycle) fn check_choice(
     db: &SharedStore,
     (project, role): (&str, &str),
     (client, account): (AccountClient, &str),
+    gates: Gates,
 ) -> Result<()> {
-    startable(service, db, project, (client, account), false).map_err(|cause| {
+    startable(service, db, project, (client, account), (false, gates)).map_err(|cause| {
         if stands_in_the_way(&cause) {
             refused_choice(cause, role, account)
         } else {
@@ -253,6 +270,7 @@ impl Press {
         store: &Store,
         receipt: &Receipt,
         args: &RelaunchArgs,
+        gates: Gates,
     ) -> Result<Option<Self>> {
         if args.by_plan && args.account_id.is_some() {
             return Err(super::super::invalid("/args/by_plan"));
@@ -278,6 +296,7 @@ impl Press {
         let asked = Asked::by(store, &request.principal, request.op_id, &role)?;
         let mut press = Self::of(service, store, role, plan)?;
         press.asked = Some(asked);
+        press.gates = gates;
         if args.session == AdapterSessionMode::Resume {
             // A session outside the registered accounts stays where the launch finds it.
             if !press.goes_on(store)? {
@@ -318,9 +337,20 @@ impl Press {
             Some(&role),
             terminal.as_ref(),
         )?;
+        let mut full = None;
+        if let Some(row) = &terminal
+            && store
+                .claude_generation(&row.id, row.generation)
+                .map_err(store_failure)?
+                .is_some_and(|one| one.limit_reset(now()).is_some())
+        {
+            let held = store.claude_account(&row.id, row.generation);
+            full = held.map_err(store_failure)?.map(|one| one.account_id);
+        }
         Ok(Self {
             choice: store.role_choice(&role.id).map_err(store_failure)?,
             cwd: cwd.as_path().to_owned(),
+            full,
             role,
             plan,
             client: None,
@@ -330,6 +360,7 @@ impl Press {
             managed: false,
             stays: false,
             asked: None,
+            gates: Gates::Asked,
         })
     }
 
@@ -403,7 +434,8 @@ impl Press {
         let (applies, checked) = match &self.source {
             None if self.client.is_some_and(|wanted| wanted != client) => (false, Ok(())),
             None => {
-                let checked = startable(service, db, project, (client, &account_id), preview);
+                let how = (preview, self.gates);
+                let checked = startable(service, db, project, (client, &account_id), how);
                 (true, checked)
             }
             Some(source) if source.account_id == account_id => {
@@ -415,7 +447,8 @@ impl Press {
                 (false, Ok(()))
             }
             Some(source) if preview => {
-                let checked = startable(service, db, project, (client, &account_id), true);
+                let how = (true, self.gates);
+                let checked = startable(service, db, project, (client, &account_id), how);
                 (true, checked)
             }
             Some(source) => {
@@ -467,7 +500,13 @@ impl Press {
             &source.row,
         )?;
         let own = (source.client, source.account_id.as_str());
-        startable(service, db, &self.role.project_id, own, preview)
+        startable(
+            service,
+            db,
+            &self.role.project_id,
+            own,
+            (preview, self.gates),
+        )
     }
 
     fn own_account_by_plan(
@@ -584,6 +623,9 @@ impl Press {
                 Err(cause) => return Err(cause),
             }
             excluded.insert(source.account_id.clone());
+        } else {
+            // A new agent does not keep the account on which this one stands at its limit.
+            excluded.extend(self.full.clone());
         }
         let client = self
             .source
@@ -616,6 +658,8 @@ impl Press {
                         excluded: excluded.clone(),
                         refresh: !preview,
                         own: own.clone(),
+                        proven: None,
+                        unasked: self.gates == Gates::Asked,
                     },
                     self.asked.clone(),
                 ),
@@ -739,6 +783,7 @@ pub(in crate::pty::lifecycle) fn again(
     role: &AdapterRole,
     to: &crate::store::HandoverSide,
     cwd: &Path,
+    asked: bool,
 ) -> Result<Option<Pick>> {
     let Some((account, model)) = to.account_id.as_ref().zip(to.model.as_ref()) else {
         return Ok(None);
@@ -760,6 +805,8 @@ pub(in crate::pty::lifecycle) fn again(
         excluded,
         refresh: true,
         own: None,
+        proven: None,
+        unasked: asked,
     };
     // It goes on with the decision the replacement was admitted with.
     choose_with(service, db, plan, request, review, cwd, (scan, None)).map(Some)

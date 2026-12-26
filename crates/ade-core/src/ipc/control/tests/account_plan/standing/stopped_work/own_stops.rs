@@ -5,6 +5,7 @@ use super::*;
 
 mod after_a_try;
 mod after_reset;
+mod announced_reset;
 mod command;
 mod signed_out;
 
@@ -745,11 +746,19 @@ async fn an_agent_whose_left_account_stays_full_is_tried_again_where_the_move_pu
     assert_resume(&last_launch(&core), &pair.second, &worker.launch);
 }
 
+/// Says that this account can be asked, also where Claude Code never is, as on Windows: a case of the
+/// wait for a reading is about code that every system runs.
+fn can_be_asked(account: &Account) {
+    let mut askable = crate::supervisor::duty::ASKABLE.lock().unwrap();
+    askable.push(account.id.clone());
+}
+
 /// Event: the reset passes and nothing has been read of the account that was left. The recovery
 /// waits for that reading: it does not look again at every tick, and the reading brings it back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_that_waits_for_a_reading_of_the_left_account_is_looked_at_when_one_comes() {
     let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
+    can_be_asked(&pair.first);
     reset_comes(&core, reset);
     wait("the wait for that reading", || {
         (waiting(&core).1.as_deref() == Some("reading")).then_some(())
@@ -965,6 +974,7 @@ async fn an_agent_whose_full_account_names_no_reset_is_tried_once_on_the_other()
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_whose_left_account_is_not_read_yet_waits_for_that_reading() {
     let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
+    can_be_asked(&pair.first);
     works_again(&core);
     past_reset(&core, reset, || {}).await;
     wait("the wait for a reading", || {
@@ -1108,6 +1118,8 @@ async fn an_agent_that_waits_past_its_reset_has_the_new_time_in_its_record() {
     let core = recovering();
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
+    can_be_asked(&pair.first);
+    can_be_asked(&pair.second);
     let worker = Worker::idle(&core, &mut owner, &pair).await;
     recovers_after_a_reset(&mut owner, &worker.started["role"]["id"]).await;
     let reset = far_reset();

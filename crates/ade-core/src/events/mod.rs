@@ -18,6 +18,7 @@ use crate::{
             Lagged, NoticeName, StreamData, StreamEvent, SubscriptionData, SubscriptionNotice,
         },
         session::{Limits, SubscribeArgs, SubscribeResult, SubscriptionSnapshot},
+        terminals::LateWaits,
     },
 };
 
@@ -51,7 +52,7 @@ struct Subscription {
     accounts: bool,
     account_profile_recovery: bool,
     window_close: bool,
-    unread_wait: bool,
+    late_waits: LateWaits,
     create_project: bool,
     control: bool,
     tasks: bool,
@@ -123,7 +124,7 @@ struct Outbox {
     accounts: bool,
     account_profile_recovery: bool,
     window_close: bool,
-    unread_wait: bool,
+    late_waits: LateWaits,
     /// The connection negotiated feature `create_project` (projects.md 2).
     create_project: bool,
     control: bool,
@@ -268,10 +269,10 @@ impl Hub {
         }
     }
 
-    /// Marks the connection as one that knows the wait `unread` (waiting.md 2).
-    pub(crate) fn enable_unread_wait(&self, id: ConnectionId) {
+    /// Which of the later reasons of a wait this connection knows (waiting.md 2).
+    pub(crate) fn enable_late_waits(&self, id: ConnectionId, known: LateWaits) {
         if let Some(outbox) = self.lock().connections.get_mut(&id) {
-            outbox.unread_wait = true;
+            outbox.late_waits = known;
         }
     }
 
@@ -668,7 +669,7 @@ impl Hub {
             accounts: outbox.accounts,
             account_profile_recovery: outbox.account_profile_recovery,
             window_close: outbox.window_close,
-            unread_wait: outbox.unread_wait,
+            late_waits: outbox.late_waits,
             create_project: outbox.create_project,
             control: outbox.control,
             tasks: outbox.tasks,
@@ -758,7 +759,7 @@ impl Outbox {
             agents,
             accounts,
             window_close,
-            unread_wait,
+            late_waits,
             create_project,
             control,
             owner_pages,
@@ -789,17 +790,17 @@ impl Outbox {
                 Some(SubscriptionData::ProjectUpdated { project })
             }
             SubscriptionData::TerminalAdded { terminal }
-                if !agents || !accounts || !window_close || !unread_wait =>
+                if !agents || !accounts || !window_close || !late_waits.all() =>
             {
                 let mut terminal = terminal.clone();
-                terminal.filter_features((agents, accounts, window_close, unread_wait));
+                terminal.filter_features((agents, accounts, window_close, late_waits));
                 Some(SubscriptionData::TerminalAdded { terminal })
             }
             SubscriptionData::TerminalUpdated { terminal }
-                if !agents || !accounts || !window_close || !unread_wait =>
+                if !agents || !accounts || !window_close || !late_waits.all() =>
             {
                 let mut terminal = terminal.clone();
-                terminal.filter_features((agents, accounts, window_close, unread_wait));
+                terminal.filter_features((agents, accounts, window_close, late_waits));
                 Some(SubscriptionData::TerminalUpdated { terminal })
             }
             SubscriptionData::RoleAdded { role }

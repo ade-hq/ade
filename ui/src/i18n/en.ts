@@ -2085,6 +2085,7 @@ export const en = {
         start_unconfirmed: "The agent's start is not confirmed",
         resumed_idle: "Session resumed, write to the agent",
         limit_reset: "Limit reset, write to the agent",
+        try_failed: "the try after the limit reset failed, start the agent",
       },
       limits: "Agent limits",
       limitsLoading: "Finding the account…",
@@ -2659,6 +2660,7 @@ export const en = {
     resumedIdle: (role: string) =>
       `${role}: session resumed, write to the agent`,
     limitReset: (role: string) => `${role}: limit reset, write to the agent`,
+    tryFailed: (role: string) => `${role}: the try failed, start the agent`,
     idleUnread: (role: string, count: number) =>
       `${role}: unread messages: ${numbers.format(count)}. Write to the agent so that it goes on`,
     /** Why adehq did not restart the agent by itself (docs/contracts/recovery.md). */
@@ -3076,6 +3078,7 @@ export const en = {
       noAccountGoesOn: (time: string | null) =>
         `no free account, ${appName} will try again${time ? ` after ${time}` : ""}`,
       waitOver: "the wait is over, start the agent again",
+      tryFailed: "the try after the limit reset failed, start the agent",
       ceiling: "subscription ceiling reached",
       share: "the project used up its limit on the account",
       overflow: "overflow account over its maximum",
@@ -4631,6 +4634,7 @@ export const en = {
         start_unconfirmed: "start not confirmed",
         resumed_idle: "session resumed, needs a message",
         limit_reset: "limit reset, needs a message",
+        try_failed: "the try failed, start the agent",
         unread: "has unread messages",
       },
     },
@@ -6735,6 +6739,10 @@ export const en = {
       failed: `${appName} could not prepare this change.`,
     },
     /** ADE-730: Qwen Code and OpenCode subscriptions, whose use is never measured. */
+    unasked: {
+      share: `A share is set for this account, and ${appName} cannot find out its limits. Remove the share in the project's plan or choose another account.`,
+      ceiling: `A ceiling is set for this account, and ${appName} cannot find out its limits. Remove the ceiling in the account's settings or choose another account.`,
+    },
     unmeasured: {
       note: (client: string) =>
         `${appName} cannot measure how much of a ${client} subscription is used, so there is no ceiling here.`,
@@ -7842,6 +7850,8 @@ export const en = {
       /** `waiting.sign_in` with the name of the account. */
       waitingSignIn: (account: string) =>
         `for a sign-in to the account “${account}”`,
+      /** The one try by time failed: nothing is waited for. */
+      tryFailed: "the try failed, start the agent",
       /** In place of a stopped agent's state (ADE-750). */
       comesBack: {
         starting: "adehq is starting the agent again",

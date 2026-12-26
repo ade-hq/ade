@@ -4474,7 +4474,8 @@ export type Common_Waits = {
     | "start_unconfirmed"
     | "resumed_idle"
     | "limit_reset"
-    | "unread";
+    | "unread"
+    | "try_failed";
   since: Common_Timestamp;
   obstacle?: Common_RestartObstacle;
 };
@@ -8422,6 +8423,7 @@ export type Common_TaskWorkerEnded = {
   gate?: "ceiling" | "project_share" | "five_hour_share" | "overflow_maximum";
   goes_on?: boolean;
   wait_over?: boolean;
+  try_failed?: boolean;
   at_limit?: boolean;
   error?: string;
 };

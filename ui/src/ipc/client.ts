@@ -288,6 +288,8 @@ export class CoreClient {
         "agent_answer",
         // waiting.md 2: an idle agent with a letter that nothing wakes it for.
         "unread_wait",
+        // waiting.md 2: the one try after a reset failed and nobody else heard.
+        "try_failed_wait",
       ],
       ...(auth ? { auth } : {}),
     };

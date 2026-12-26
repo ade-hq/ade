@@ -29,6 +29,7 @@ use crate::{
         },
         control::{ControlAuthenticationReason, ControlUnavailableCause},
         session::{Bye, ByeTag, Hello, Limits, Welcome, WelcomeTag},
+        terminals::LateWaits,
     },
 };
 
@@ -403,7 +404,7 @@ struct Features {
     project_branches: bool,
     terminal_files: bool,
     agent_answer: bool,
-    unread_wait: bool,
+    late_waits: LateWaits,
 }
 
 impl Features {
@@ -436,7 +437,10 @@ impl Features {
             project_branches: has(crate::wire::projects::BRANCHES_FEATURE),
             terminal_files: has(crate::wire::terminals::FILE_FEATURE),
             agent_answer: has(crate::wire::agents::ANSWER_FEATURE),
-            unread_wait: has(crate::wire::terminals::UNREAD_WAIT_FEATURE),
+            late_waits: LateWaits {
+                unread: has(crate::wire::terminals::UNREAD_WAIT_FEATURE),
+                try_failed: has(crate::wire::terminals::TRY_FAILED_WAIT_FEATURE),
+            },
         }
     }
 }
@@ -467,7 +471,7 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
         project_branches,
         terminal_files: _,
         agent_answer,
-        unread_wait: _,
+        late_waits: _,
     } = features;
     let ops: &[&str] = match principal.kind {
         PrincipalKind::Owner => &["*"],
@@ -613,7 +617,10 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
     let terminal_files = requested.terminal_files && principal.kind == PrincipalKind::Owner;
     // An agent never answers for the person, so no role and no `ade` caller gets it.
     let agent_answer = requested.agent_answer && agents && owner;
-    let unread_wait = requested.unread_wait && agents && owner;
+    let late_waits = LateWaits {
+        unread: requested.late_waits.unread && agents && owner,
+        try_failed: requested.late_waits.try_failed && agents && owner,
+    };
     let control = requested.control
         && agents
         && accounts
@@ -663,7 +670,13 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             .chain(project_branches.then(|| crate::wire::projects::BRANCHES_FEATURE.to_owned()))
             .chain(terminal_files.then(|| crate::wire::terminals::FILE_FEATURE.to_owned()))
             .chain(agent_answer.then(|| crate::wire::agents::ANSWER_FEATURE.to_owned()))
-            .chain(unread_wait.then(|| crate::wire::terminals::UNREAD_WAIT_FEATURE.to_owned()))
+            .chain(
+                (late_waits.unread).then(|| crate::wire::terminals::UNREAD_WAIT_FEATURE.to_owned()),
+            )
+            .chain(
+                (late_waits.try_failed)
+                    .then(|| crate::wire::terminals::TRY_FAILED_WAIT_FEATURE.to_owned()),
+            )
             .chain(window_close.then(|| crate::wire::session::WINDOW_CLOSE_FEATURE.to_owned()))
             .collect(),
         limits: service.limits.clone(),
@@ -694,7 +707,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 project_branches,
                 terminal_files,
                 agent_answer,
-                unread_wait,
+                late_waits,
             },
         ),
         session: None,
@@ -941,9 +954,7 @@ pub(crate) async fn connection(
     if features.window_close {
         service.hub.enable_window_close(id);
     }
-    if features.unread_wait {
-        service.hub.enable_unread_wait(id);
-    }
+    service.hub.enable_late_waits(id, features.late_waits);
     if let Err(fault) = service.control_roles.connect(&binding, id) {
         service.hub.detach(id);
         let _ = timeout(HANDSHAKE_WRITE_BOUND, carrier.close(fault)).await;

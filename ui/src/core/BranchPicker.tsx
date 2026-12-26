@@ -100,7 +100,7 @@ export function BranchPicker(props: {
     if (!trigger || room === undefined) return;
     const box = trigger.getBoundingClientRect();
     const missing = room - (window.innerHeight - box.bottom);
-    if (missing <= 0 || box.top >= room) return;
+    if (missing <= 0) return;
 
     for (let pane = trigger.parentElement; pane; pane = pane.parentElement) {
       const documentScroll = pane === document.scrollingElement;
@@ -110,6 +110,8 @@ export function BranchPicker(props: {
       const top =
         (documentScroll ? 0 : pane.getBoundingClientRect().top) +
         (parseFloat(style.scrollPaddingTop) || 0);
+      // The list may stand above the field, but not over the heading there.
+      if (box.top - top >= room) return;
       const shift = Math.min(missing, box.top - top);
       if (shift > 0) pane.scrollBy({ top: shift, behavior: "instant" });
       break;

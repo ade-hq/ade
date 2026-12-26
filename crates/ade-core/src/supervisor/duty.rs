@@ -21,23 +21,23 @@ use super::{
     now,
 };
 use crate::{
-    accounts::gate,
-    ipc::receipts::Receipt,
+    accounts::{claude_usage, gate, limits},
+    ipc::{control::grants::check_role_mutation, receipts::Receipt},
     pick::CAPACITY_BLOCK_MS,
     pty::{RecoveryAttempt as Attempt, SESSION_OPEN},
     store::{
         AccountRecord, AfterExit, Change, EndReason, Episode, EpisodeState, GenerationRecord,
         HistoryRow, RecoveryMail, RecoveryPolicy, RecoveryWrite, Store, StoreError,
     },
-    tasks::ended::{account_follows, failed_try, reset_follows},
+    tasks::ended::{account_follows, failed_try, failed_try_waits, one_try_failed, reset_follows},
     wire::{
         JsonObject,
-        accounts::{LimitVerdict, SignInState, parse_limit_timestamp},
+        accounts::{AccountLimitWindow, LimitVerdict, SignInState, parse_limit_timestamp},
         agents::{
-            AccountClient, AdapterVerification, RecoveryAuthority, RecoveryCause,
+            AccountClient, AdapterRole, AdapterVerification, RecoveryAuthority, RecoveryCause,
             RecoveryHistoryArgs, RecoveryHistoryKind, RecoveryHistoryResult, RelaunchArgs,
         },
-        common::{Error, ErrorCode},
+        common::{AuthScheme, Error, ErrorCode, Principal, PrincipalKind},
         control::ControlSet,
         events::SubscriptionData,
         tasks::{TaskAssignmentState, TaskHolder, TaskNoticeEvent, TaskPurpose},
@@ -988,7 +988,7 @@ pub(crate) fn duty_relaunch(
         if let Some(result) = receipt.check(&*guard)? {
             return Ok(result);
         }
-        crate::ipc::control::grants::check_role_mutation(
+        check_role_mutation(
             &guard,
             &receipt.request.principal,
             "agent.relaunch",
@@ -1098,6 +1098,8 @@ fn schedule_wait(
     // A wait for a sign-in shows no time. It keeps the known end of another account all the same:
     // until then the day is not counted, and the next look comes by it.
     let shown = |until: Option<i64>| until.filter(|_| reason != "sign_in");
+    // The end of a hold has no time of its own, and the tab has other words after it.
+    let was_held = episode.wait_reason.as_deref() == Some("account_held");
     let changed =
         episode.wait_reason.as_deref() != Some(reason) || episode.wait_due_at != shown(until);
     // The reset that a kept try waits behind stays while the reading after it is still to come.
@@ -1152,10 +1154,150 @@ fn schedule_wait(
     } else {
         Vec::new()
     };
+    let timed = changed && episode.wait_due_at.is_some_and(|due| due > at);
     write(store, &episode, history)?;
     account_follows(service, store, &episode.terminal_id);
     reset_follows(service, store, &episode.terminal_id);
+    leave_the_start_for_later(service, store, &episode)?;
+    if timed || was_held && changed {
+        publish_tab(service, store, &episode.terminal_id);
+    }
+    // A wait for a reading with no time to come, once the one try by time is spent: nothing would
+    // be said for a day.
+    if reason == "reading"
+        && episode.wait_due_at.is_none_or(|due| due <= at)
+        && time_try_spent(service, store, &episode)?
+    {
+        tell_try_failed(service, store, &mut episode, at)?;
+    }
     Ok(())
+}
+
+/// Whether the account that this wait is for has had the one try that its announced time allowed.
+fn time_try_spent(service: &Service, store: &Store, episode: &Episode) -> Result<bool> {
+    let Some(account) = episode.account_id.as_deref() else {
+        return Ok(false);
+    };
+    let since = match left_bound(store, episode)?.filter(|left| left.account == account) {
+        Some(left) => Some(left.reset),
+        None => match store.account(account)? {
+            Some(row) => awaited_reset(service, store, episode, &row)?,
+            None => None,
+        },
+    };
+    let Some(since) = since else {
+        return Ok(false);
+    };
+    let proof = reset_proof(service, store, episode, account, since)?;
+    Ok(matches!(proof, ResetProof::Spent))
+}
+
+/// Says once for a try, on the record of the stop and to the PM and whoever gave out the work, that
+/// the one try failed and a person has to start the agent. Where no agent gets that letter, the tab
+/// says it to the person. The recovery goes on waiting for a reading.
+fn tell_try_failed(
+    service: &Service,
+    store: &mut Store,
+    episode: &mut Episode,
+    at: i64,
+) -> Result<()> {
+    one_try_failed(service, store, episode);
+    if store
+        .try_failed(&episode.role_id, episode.current_generation)?
+        .is_some()
+    {
+        return Ok(());
+    }
+    let work = open_work(store, &episode.role_id)?;
+    let mut history = Vec::new();
+    let (mail, given) = failure_mails(store, episode, work, at, &mut history)?;
+    // The person is no reader of this letter: an agent is.
+    let to_agent = |mail: &Option<RecoveryMail>| {
+        matches!(
+            mail,
+            Some(RecoveryMail {
+                to: TaskHolder::Role { .. },
+                ..
+            })
+        )
+    };
+    // A notice, not another proof: the history counts its proofs by the tries.
+    let (kind, reason) = if to_agent(&mail) || to_agent(&given) {
+        (RecoveryHistoryKind::PmNotice, "try_failed")
+    } else {
+        (RecoveryHistoryKind::OwnerNotice, "try_failed_unheard")
+    };
+    let mut said = HistoryRow::of(episode, kind, at);
+    said.reason = Some(reason.into());
+    history.push(said);
+    let mut changes = vec![Change::PutRecovery(RecoveryWrite {
+        policy: None,
+        episode: Some(episode),
+        history: &history,
+        mail: mail.as_ref(),
+    })];
+    if let Some(mail) = &given {
+        changes.push(Change::PutRecovery(RecoveryWrite {
+            policy: None,
+            episode: None,
+            history: &[],
+            mail: Some(mail),
+        }));
+    }
+    store.apply(&changes)?;
+    publish_tab(service, store, &episode.terminal_id);
+    Ok(())
+}
+
+/// A person has to act before any start: after a failed try nothing asks for the start meanwhile.
+fn leave_the_start_for_later(
+    service: &Service,
+    store: &mut Store,
+    episode: &Episode,
+) -> Result<()> {
+    let (role, generation) = (&episode.role_id, episode.current_generation);
+    if episode.waits_for_a_person() && store.try_failed(role, generation)?.is_some() {
+        failed_try_waits(service, store, episode);
+        publish_tab(service, store, &episode.terminal_id);
+    }
+    Ok(())
+}
+
+/// Sends a tab that does not run to the windows again: nothing else looks at what it waits with.
+/// What there is to show is saved by now, so a failure here ends no pass: a window reads the tab
+/// with its next list.
+fn publish_tab(service: &Service, store: &Store, terminal: &str) {
+    if let Ok(Some(row)) = store.terminal(terminal) {
+        let _ = service.pty.publish_updated(service, store, row);
+    }
+}
+
+/// What the PM hears of a role that was not brought back, and once more whoever gave out its work.
+fn failure_mails(
+    store: &Store,
+    episode: &mut Episode,
+    work: Option<(String, Option<TaskHolder>)>,
+    at: i64,
+    history: &mut Vec<HistoryRow>,
+) -> Result<(Option<RecoveryMail>, Option<RecoveryMail>)> {
+    let mail = pm_notice(store, episode, TaskNoticeEvent::RecoveryFailed, at, history)?;
+    // Once, when the PM gave out the work itself.
+    let given = work
+        .and_then(|(_, dispatcher)| dispatcher)
+        .filter(|to| mail.as_ref().is_none_or(|mail| &mail.to != to))
+        .map(|to| -> Result<_> {
+            let text = outcome_text(store, episode, TaskNoticeEvent::RecoveryFailed, &to)?;
+            Ok(RecoveryMail {
+                id: Uuid::now_v7().to_string(),
+                project_id: episode.project_id.clone(),
+                to,
+                event: TaskNoticeEvent::RecoveryFailed,
+                text,
+                at,
+            })
+        })
+        .transpose()?;
+    Ok((mail, given))
 }
 
 /// The admitted attempt failed: retry after its delay while the budget lasts.
@@ -1288,8 +1430,201 @@ fn room_since(
     episode: &Episode,
     bound: &LeftBound,
 ) -> Result<bool> {
-    let read = read_since(service, store, episode, &bound.account, bound.reset)?;
-    Ok(read.is_some_and(|read| !read.full))
+    Ok(
+        match reset_proof(service, store, episode, &bound.account, bound.reset)? {
+            ResetProof::Reading(read) => !read.full,
+            ResetProof::Time { .. } => true,
+            ResetProof::Spent | ResetProof::Not => false,
+        },
+    )
+}
+
+/// Whether the reset of an account that was awaited for `since` is proven by now.
+pub(crate) enum ResetProof {
+    /// A reading taken since then shows what holds now, and it alone decides.
+    Reading(Since),
+    /// Nobody can ask the account for its limits, and the time has passed.
+    Time {
+        /// The client named that time. Else adehq worked it out from the length of the window.
+        #[allow(
+            dead_code,
+            reason = "ADE-858 goes on only by a time that the client announced"
+        )]
+        announced: bool,
+    },
+    /// The one try that the time allowed has been made, and nothing was read since.
+    Spent,
+    Not,
+}
+
+/// The one place that decides it. An account that can be asked proves a reset by a reading. One that
+/// cannot proves it by the time: signed in, nothing read since, and no try on it begun since.
+pub(crate) fn reset_proof(
+    service: &Service,
+    store: &Store,
+    episode: &Episode,
+    account: &str,
+    since: i64,
+) -> Result<ResetProof> {
+    if let Some(read) = read_since(service, store, episode, account, since)? {
+        return Ok(ResetProof::Reading(read));
+    }
+    let Some(row) = store.account(account)? else {
+        return Ok(ResetProof::Not);
+    };
+    let reading = row.account.limits.as_ref();
+    let read_after = reading
+        .and_then(|reading| parse_limit_timestamp(&reading.read_at))
+        .is_some_and(|at| at >= since);
+    if since > now()
+        || read_after
+        || row.account.client != AccountClient::ClaudeCode
+        || row.account.sign_in.state != SignInState::SignedIn
+        || !cannot_be_asked(&row)
+    {
+        return Ok(ResetProof::Not);
+    }
+    if tried_since(store, episode, account, since)? {
+        return Ok(ResetProof::Spent);
+    }
+    let named = |at: Option<&str>| at.is_some_and(|at| parse_limit_timestamp(at) == Some(since));
+    let mark = store.recovery_mark(&episode.terminal_id, episode.generation)?;
+    let announced = mark.resets_at == Some(since)
+        || reading.is_some_and(|reading| {
+            let mut windows = reading.windows.iter();
+            windows.any(|window| named(window.resets_at.as_deref()))
+        });
+    Ok(ResetProof::Time { announced })
+}
+
+/// Test builds only. The accounts for which a case says that Claude Code can be asked for their
+/// limits where it never is, as on Windows: the cases of a wait for a reading are about code that
+/// every system runs.
+#[cfg(test)]
+pub(crate) static ASKABLE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+pub(crate) fn cannot_be_asked(row: &AccountRecord) -> bool {
+    #[cfg(test)]
+    if ASKABLE
+        .lock()
+        .expect("askable accounts poisoned")
+        .contains(&row.account.id)
+    {
+        return false;
+    }
+    claude_usage::unaskable(row).is_some()
+}
+
+/// Whether a start of this agent on the account has begun since `since`.
+fn tried_since(store: &Store, episode: &Episode, account: &str, since: i64) -> Result<bool> {
+    let terminal = &episode.terminal_id;
+    for n in (1..=episode.current_generation).rev() {
+        let Some(launched) = store.generation(terminal, n)? else {
+            continue;
+        };
+        if launched.started_at < since {
+            break;
+        }
+        let ran = store.claude_account(terminal, n)?;
+        if ran.is_some_and(|ran| ran.account_id == account) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The reset that the agent awaits on its own account: of the closed windows of the stored reading,
+/// else of the limit or of the stop on record.
+pub(crate) fn awaited_reset(
+    service: &Service,
+    store: &Store,
+    episode: &Episode,
+    row: &AccountRecord,
+) -> Result<Option<i64>> {
+    let reading = row.account.limits.as_ref();
+    let closed = reading.and_then(|reading| service.accounts.limits.closed_until(reading));
+    if closed.is_some() {
+        return Ok(closed);
+    }
+    let terminal = &episode.terminal_id;
+    let mark = store.recovery_mark(terminal, episode.generation)?.resets_at;
+    if mark.is_some() {
+        return Ok(mark);
+    }
+    Ok(store
+        .claude_generation(terminal, episode.generation)?
+        .and_then(|adapter| adapter.binding.gate_stop)
+        .and_then(|stop| stop.resets_at)
+        .and_then(|at| parse_limit_timestamp(&at)))
+}
+
+/// The account that a move left, where nobody can ask it and its reset is proven by time: the choice
+/// of another account takes it as it stands after that time.
+pub(crate) fn left_proven_by_time(
+    service: &Service,
+    store: &Store,
+    episode: &Episode,
+) -> Result<Option<String>> {
+    let Some(bound) = left_bound(store, episode)? else {
+        return Ok(None);
+    };
+    // After a try that met the limit again, the reset that the recovery waits for on that account.
+    let since = episode
+        .wait_due_at
+        .filter(|_| episode.account_id.as_deref() == Some(bound.account.as_str()))
+        .unwrap_or(bound.reset);
+    let proof = reset_proof(service, store, episode, &bound.account, since)?;
+    Ok(matches!(proof, ResetProof::Time { .. }).then_some(bound.account))
+}
+
+/// Whether some window of the stored reading has ended: what the record says of it is over.
+pub(crate) fn reset_passed(row: &AccountRecord, at: i64) -> bool {
+    let Some(reading) = &row.account.limits else {
+        return false;
+    };
+    let read = parse_limit_timestamp(&reading.read_at);
+    (reading.windows.iter()).any(|window| window_end(window, read).is_some_and(|end| end <= at))
+}
+
+/// When a window of a reading taken at `read` ends.
+fn window_end(window: &AccountLimitWindow, read: Option<i64>) -> Option<i64> {
+    match window.resets_at.as_deref() {
+        Some(reset) => parse_limit_timestamp(reset),
+        None => read
+            .zip(gate::length_ms(window).filter(|length| *length > 0))
+            .map(|(read, length)| read.saturating_add(length)),
+    }
+}
+
+/// The account's record as it stands after the announced time: a window whose end has passed is
+/// empty, and its next end is a whole length later. It serves one admission and the choice of it,
+/// and is never stored as a reading.
+pub(crate) fn as_after_reset(
+    limits: &limits::Policy,
+    row: &AccountRecord,
+    at: i64,
+) -> AccountRecord {
+    let mut row = row.clone();
+    let Some(reading) = row.account.limits.take() else {
+        return row;
+    };
+    let read = parse_limit_timestamp(&reading.read_at);
+    let windows = reading
+        .windows
+        .into_iter()
+        .map(|mut window| {
+            let length = gate::length_ms(&window).filter(|length| *length > 0);
+            if let Some(end) = window_end(&window, read).filter(|end| *end <= at) {
+                window.used_percent = Some(serde_json::Number::from(0_u8));
+                window.reached = false;
+                window.resets_at =
+                    length.map(|length| super::timestamp(end + ((at - end) / length + 1) * length));
+            }
+            window
+        })
+        .collect();
+    row.account.limits = Some(limits.reading(reading.source, windows, !reading.incomplete, at));
+    row
 }
 
 /// The reset of the account that a move left, if a reading has proven it by now.
@@ -1305,7 +1640,7 @@ pub(crate) fn proven_reset(
 }
 
 /// What a reading says of an account that a move left.
-struct Since {
+pub(crate) struct Since {
     /// It takes no start: the vendor's limit, or a bound of the person's, is reached.
     full: bool,
     /// When it takes one again, if all that is reached says when.
@@ -1385,8 +1720,10 @@ pub(crate) fn kept_try_waits(
     if behind > now() {
         return Ok(Some(("limit", Some(behind))));
     }
-    let Some(read) = read_since(service, store, episode, &bound.account, behind)? else {
-        return Ok(Some(("reading", Some(behind))));
+    let read = match reset_proof(service, store, episode, &bound.account, behind)? {
+        ResetProof::Reading(read) => read,
+        ResetProof::Time { .. } => return Ok(None),
+        ResetProof::Spent | ResetProof::Not => return Ok(Some(("reading", Some(behind)))),
     };
     let began = store
         .generation(&episode.terminal_id, episode.current_generation)?
@@ -1697,13 +2034,8 @@ fn finish_failed(
     let mut failed = HistoryRow::of(episode, RecoveryHistoryKind::Failed, at);
     failed.reason = Some(reason.into());
     history.push(failed);
-    let mail = pm_notice(
-        store,
-        episode,
-        TaskNoticeEvent::RecoveryFailed,
-        at,
-        &mut history,
-    )?;
+    let work = open_work(store, &episode.role_id)?;
+    let (mail, given) = failure_mails(store, episode, work.clone(), at, &mut history)?;
     let notice = Uuid::now_v7().to_string();
     episode.notice_id = Some(notice.clone());
     let mut owner = HistoryRow::of(episode, RecoveryHistoryKind::OwnerNotice, at);
@@ -1711,23 +2043,6 @@ fn finish_failed(
     owner.op_id = Some(notice);
     history.push(owner);
     service.trace("recovery.failed");
-    let work = open_work(store, &episode.role_id)?;
-    // Once, when the PM gave out the work itself.
-    let given = work
-        .as_ref()
-        .and_then(|(_, dispatcher)| dispatcher.clone())
-        .filter(|to| mail.as_ref().is_none_or(|mail| &mail.to != to))
-        .map(|to| -> Result<_> {
-            Ok(RecoveryMail {
-                id: Uuid::now_v7().to_string(),
-                project_id: episode.project_id.clone(),
-                to,
-                event: TaskNoticeEvent::RecoveryFailed,
-                text: outcome_text(store, episode, TaskNoticeEvent::RecoveryFailed)?,
-                at,
-            })
-        })
-        .transpose()?;
     let mut changes = vec![Change::PutRecovery(RecoveryWrite {
         policy: None,
         episode: Some(episode),
@@ -1747,6 +2062,7 @@ fn finish_failed(
         at,
     });
     store.apply(&changes)?;
+    leave_the_start_for_later(service, store, episode)?;
     // A hold that stands without the recovery still has its end.
     account_follows(service, store, &episode.terminal_id);
     if let Some((task, _)) = work {
@@ -1825,7 +2141,8 @@ fn pm_notice(
         history.push(row);
         return Ok(None);
     };
-    let text = outcome_text(store, episode, event)?;
+    let to = TaskHolder::Role { role_id: pm };
+    let text = outcome_text(store, episode, event, &to)?;
     let id = Uuid::now_v7().to_string();
     episode.mail_id = Some(id.clone());
     row.op_id = Some(id.clone());
@@ -1833,14 +2150,72 @@ fn pm_notice(
     Ok(Some(RecoveryMail {
         id,
         project_id: episode.project_id.clone(),
-        to: TaskHolder::Role { role_id: pm },
+        to,
         event,
         text,
         at,
     }))
 }
 
-fn outcome_text(store: &Store, episode: &Episode, event: TaskNoticeEvent) -> Result<String> {
+/// What the reader of the notice can do after a failed try by time: the command that goes on with
+/// the role's session, where the core lets this reader send it. Where it refuses the reader
+/// outright, only a person can.
+fn after_one_try(
+    store: &Store,
+    episode: &Episode,
+    to: &TaskHolder,
+    role: Option<&AdapterRole>,
+) -> Result<String> {
+    const PERSON: &str = "A person has to start it.";
+    let verified = |role: &&AdapterRole| {
+        let session = role.session.as_ref();
+        session.is_some_and(|one| one.verification == AdapterVerification::Verified)
+    };
+    let Some(role) = role.filter(verified) else {
+        return Ok(PERSON.into());
+    };
+    let (kind, via, role_id, session, set) = match to {
+        TaskHolder::Role { role_id } => (
+            PrincipalKind::Role,
+            AuthScheme::RoleCapability,
+            Some(role_id.clone()),
+            None,
+            None,
+        ),
+        TaskHolder::Cli { session } => (
+            PrincipalKind::Cli,
+            AuthScheme::CliApproval,
+            None,
+            Some(session.clone()),
+            store.task_session_seat(&episode.project_id, session, now())?,
+        ),
+    };
+    let reader = Principal {
+        kind,
+        via,
+        role_id,
+        project_id: Some(episode.project_id.clone()),
+        generation: None,
+        device_id: None,
+        set,
+        session,
+    };
+    if check_role_mutation(store, &reader, "agent.relaunch", &role.id).is_err() {
+        return Ok(PERSON.into());
+    }
+    // A recovery starts no account that can bill past its plan, so nobody is asked about one here.
+    Ok(format!(
+        "To start it: `ade role relaunch {} --resume`.",
+        role.key
+    ))
+}
+
+fn outcome_text(
+    store: &Store,
+    episode: &Episode,
+    event: TaskNoticeEvent,
+    to: &TaskHolder,
+) -> Result<String> {
     let role = store.role(&episode.role_id)?;
     let title = role.as_ref().map_or("A role", |role| role.title.as_str());
     let cause = match episode.cause {
@@ -1852,6 +2227,11 @@ fn outcome_text(store: &Store, episode: &Episode, event: TaskNoticeEvent) -> Res
         TaskNoticeEvent::Recovered => {
             format!("{title} was recovered after {cause} and resumed its session.")
         }
+        // A recovery that still waits has failed only its one try by time.
+        _ if episode.state == EpisodeState::Waiting => format!(
+            "{title} was not started again after the limit reset: the one try failed. {}",
+            after_one_try(store, episode, to, role.as_ref())?
+        ),
         _ => format!(
             "{title} was not recovered after {cause}: {}.",
             episode.reason.as_deref().unwrap_or("unknown")
