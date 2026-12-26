@@ -865,7 +865,7 @@ const ownStops: Stop[] = [
     record: {
       evidence: "adapter_state",
       gate: "project_share",
-      until: ahead(4 * 24 * 60),
+      until: ahead(5 * 24 * 60),
       goes_on: true,
     },
     state: "ended",
