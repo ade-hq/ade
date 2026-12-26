@@ -939,7 +939,9 @@ mod tests {
                 "project.list" => Some((0, json!({"projects":[{"id":"project","key":"alpha"}]}))),
                 "role.list" => Some((
                     0,
-                    json!({"roles":[{"id":ID,"key":"old-dev","title":saved_title()}]}),
+                    json!({"roles":[{
+                        "id":ID,"key":"old-dev","title":saved_title(),"legacy_title":"Development"
+                    }]}),
                 )),
                 "mail.send" => Some((0, json!({"message":{"id":"letter"}}))),
                 _ => None,
