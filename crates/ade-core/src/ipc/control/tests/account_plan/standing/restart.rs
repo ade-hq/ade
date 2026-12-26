@@ -996,6 +996,19 @@ fn signed_in_with(core: &Core, account: &Account, method: Option<&str>) {
     );
 }
 
+/// The reset lets nobody go on where a key pays: the agent stands, and the tab says why.
+async fn stands_on_a_key(core: &Core, owner: &mut Client, pair: &Pair, role: &Role) {
+    let generation = role.terminal["generation"].as_i64().unwrap();
+    let until = Instant::now() + BOUND;
+    while waits(owner, pair, role).await["obstacle"] != "metered" {
+        let end = ended(core, role, generation);
+        assert_eq!(end, None, "the reset sent the agent on where a key pays");
+        assert!(Instant::now() < until, "the tab names no reason");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    held_back(core, owner, pair, role, "metered").await;
+}
+
 /// Event: an agent still stands at its limit, and the person has put a key into the account's
 /// settings. The reset lets nobody go on there: the next turn would cost money. Where the client
 /// never said who pays, adehq asks it first and goes on by its answer.
@@ -1013,27 +1026,67 @@ async fn a_reset_sends_no_agent_on_where_a_key_pays_or_nobody_said_who_does() {
     has_room(&core, &pair, &role, reset).await;
     for method in ["api_key", "api_key_helper", "third_party"] {
         signed_in_with(&core, &pair.first, Some(method));
-        held_back(&core, &mut owner, &pair, &role, "metered").await;
+        stands_on_a_key(&core, &mut owner, &pair, &role).await;
     }
     assert!(lines(&core, &role).is_empty());
 
-    // The client gives no answer yet.
-    signed_in_with(&core, &pair.first, None);
+    // Two agents wait on the account, and the client gives no answer yet.
+    let other = Role::limited(&core, &mut owner, &pair, "other").await;
+    allow(&mut owner, &other, "ade", &["reset"], 0).await;
+    has_room(&core, &pair, &other, reset).await;
+    stands_on_a_key(&core, &mut owner, &pair, &other).await;
     room(&core, &pair, 0);
+    signed_in_with(&core, &pair.first, None);
     held_back(&core, &mut owner, &pair, &role, "no_reading").await;
-    assert!(lines(&core, &role).is_empty());
-    // The next question comes, and the client answers it.
+    held_back(&core, &mut owner, &pair, &other, "no_reading").await;
+    assert_eq!(traced(&core, "recovery.who_pays_asked"), 1, "one question");
+    assert!(lines(&core, &role).is_empty() && lines(&core, &other).is_empty());
+
+    // The second question comes, and the client answers it. Both agents go on, once.
     vendor.says(2, now() + 300 * MINUTE);
     core.service().pty.age_reset_proofs(MINUTE);
+    for role in [&role, &other] {
+        wait("the agent that goes on", || {
+            (ended(&core, role, 1).as_deref() == Some("core_stop")).then_some(())
+        })
+        .await;
+    }
+    let mut sessions = [last_launch(&core).session, last_launch(&core).session];
+    let mut expected = [role.launch.session.clone(), other.launch.session.clone()];
+    sessions.sort();
+    expected.sort();
+    assert_eq!(sessions, expected);
+    two_looks(&core).await;
+    assert_no_launch(&core);
+    assert_eq!(traced(&core, "recovery.who_pays_asked"), 2);
     let method = "SELECT json_extract(sign_in, '$.method') FROM accounts WHERE id = ?1";
-    wait("the client's word on who pays", || {
-        let told = (core.db()).query_row(method, [&pair.first.id], |row| {
-            row.get::<_, Option<String>>(0)
-        });
-        (told.unwrap().as_deref() == Some("claude.ai")).then_some(())
-    })
-    .await;
-    restarted(&core, role, reset).await;
+    let told: Option<String> = (core.db())
+        .query_row(method, [&pair.first.id], |row| row.get(0))
+        .unwrap();
+    assert_eq!(told.as_deref(), Some("claude.ai"));
+}
+
+/// Event: the client never says who pays. After a day adehq asks no more, and the tab still says
+/// what it waits for and lets the person go on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_that_never_says_who_pays_leaves_the_wait_and_the_start_to_the_person() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    signed_in_with(&core, &pair.first, None);
+    has_room(&core, &pair, &role, now() - 30 * MINUTE).await;
+    room(&core, &pair, 0);
+    held_back(&core, &mut owner, &pair, &role, "no_reading").await;
+    assert_eq!(traced(&core, "recovery.who_pays_asked"), 1);
+    core.service().pty.age_reset_proofs(24 * 60 * MINUTE);
+    room(&core, &pair, 0);
+    let wait = held_back(&core, &mut owner, &pair, &role, "no_reading").await;
+    assert_eq!(traced(&core, "recovery.who_pays_asked"), 1);
+    assert!(lines(&core, &role).is_empty());
+    pressed(&core, &mut owner, role, &wait).await;
 }
 
 /// The same in adehq's dialogue, where the agent gets a line and no restart. The person sees the
@@ -1091,6 +1144,7 @@ async fn a_reset_sends_no_codex_agent_on_where_a_key_pays() {
     };
     for account in [&pair.first, &pair.second] {
         account.catalogue(&["gpt-6.2-sol"]);
+        super::super::paid_sign_in::trust_hooks(account);
         account.reading(&core, 20, now() + 60 * MINUTE);
     }
     let accounts = [(&pair.first, None), (&pair.second, None)];
@@ -1098,8 +1152,8 @@ async fn a_reset_sends_no_codex_agent_on_where_a_key_pays() {
     let started = start_codex(&mut owner, &pair.project, &pair.first, "worker").await;
     let terminal = started["terminal"].clone();
     let launch = launches.recv_timeout(BOUND).unwrap();
-    prove_codex(&core, &terminal, &launch, false).await;
     write_codex_rollout(&pair.first, &launch);
+    prove_codex(&core, &terminal, &launch, false).await;
     codex_notify(&mut owner, &terminal, &launch.session).await;
     let role = Role {
         id: started["role"]["id"].clone(),
@@ -1110,10 +1164,15 @@ async fn a_reset_sends_no_codex_agent_on_where_a_key_pays() {
     allow(&mut owner, &role, "ade", &["reset"], 0).await;
     signed_in_with(&core, &pair.first, Some("apiKey"));
     bind(&core, &role, "state", "at_limit");
-    has_room(&core, &pair, &role, now() - 30 * MINUTE).await;
+    // Codex answers at once that there is room, so the proof can be there before the case's own.
+    two_hours_ago(&core, &pair, &[&role], now() - 30 * MINUTE);
+    two_looks(&core).await;
+    room(&core, &pair, MINUTE + 1000);
+    two_looks(&core).await;
+    core.service().pty.age_reset_proofs(MINUTE);
     for method in ["apiKey", "amazonBedrock"] {
         signed_in_with(&core, &pair.first, Some(method));
-        held_back(&core, &mut owner, &pair, &role, "metered").await;
+        stands_on_a_key(&core, &mut owner, &pair, &role).await;
         assert!(launches.try_recv().is_err());
     }
     // By the plan's own sign-in the same agent goes on.

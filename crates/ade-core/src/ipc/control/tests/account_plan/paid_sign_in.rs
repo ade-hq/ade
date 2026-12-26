@@ -25,6 +25,22 @@ fn methods(client: AccountClient) -> (&'static str, &'static [&'static str]) {
     }
 }
 
+/// What Codex saves when a person trusts adehq's hooks: without it no session is moved there.
+pub(super) fn trust_hooks(account: &Account) {
+    let source = if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        r"C:\<session-flags>\config.toml"
+    } else {
+        "/<session-flags>/config.toml"
+    };
+    let path = account.home.join("config.toml");
+    let mut config = fs::read_to_string(&path).unwrap();
+    for hook in ["session_start", "permission_request", "user_prompt_submit"] {
+        config +=
+            &format!("[hooks.state.'{source}:{hook}:0:0']\ntrusted_hash = 'sha256:fixture'\n");
+    }
+    fs::write(path, config).unwrap();
+}
+
 /// Writes how the account stands. A core that saves a check of its own cannot come between.
 fn stands(core: &Core, account: &Account, (kind, overage, method): Stands) {
     let state = match method {
@@ -103,6 +119,7 @@ impl Case {
         for account in [&own, &other] {
             if client == AccountClient::Codex {
                 account.catalogue(&[SOL]);
+                trust_hooks(account);
             }
             // The check of the registration ends first, or its answer would come over the case's.
             let check = json!({"account_id": account.id});
@@ -144,8 +161,13 @@ impl Case {
         let started = ok(&started).clone();
         assert_account(&started, &self.own);
         let launch = self.launched();
-        prove_codex(&self.core, &started["terminal"], &launch, false).await;
         write_codex_rollout(&self.own, &launch);
+        prove_codex(&self.core, &started["terminal"], &launch, false).await;
+        wait("the session that can be resumed", || {
+            (adapter(&self.core, &started["terminal"])?["binding"]["session"]["resumable"] == true)
+                .then_some(())
+        })
+        .await;
         let session = launch.session.clone();
         codex_notify(&mut self.owner, &started["terminal"], &session).await;
         Working {
@@ -153,6 +175,24 @@ impl Case {
             launch,
             peer: self.core.owner().await,
         }
+    }
+
+    /// The second generation runs in the same session. The peer has to stay for as long as the
+    /// session is used.
+    async fn proves(&self, role: &Working, launch: &Launch) -> Option<Client> {
+        let current = json!({"id": role.terminal()["id"], "generation": 2});
+        let peer = if self.own.client == AccountClient::Codex {
+            prove_codex(&self.core, &current, launch, true).await;
+            None
+        } else {
+            Some(verified_claude(&self.core, &current, launch, true).await)
+        };
+        wait("the resumed session that can be resumed again", || {
+            (adapter(&self.core, &current)?["binding"]["session"]["resumable"] == true)
+                .then_some(())
+        })
+        .await;
+        peer
     }
 
     /// Another agent of the project, which can ask for starts.
@@ -216,7 +256,14 @@ fn fake_claude(core: &mut Core, answer: Answer) {
                     ctx.write_out(status.to_string().as_bytes()).unwrap();
                 }
                 _ if claude_answers::asked(&args) => match told {
-                    Some(_) => claude_answers::answer(&ctx),
+                    Some(_) => claude_answers::answer_with(
+                        &ctx,
+                        claude_answers::Limits {
+                            given: now(),
+                            five_hour: (20, now() + HOUR),
+                            seven_day: None,
+                        },
+                    ),
                     None => ctx.write_out(b"unreadable\n").unwrap(),
                 },
                 _ => {
@@ -312,14 +359,14 @@ async fn a_session_on_an_account_signed_in_with_a_key_goes_on_only_by_the_person
             let asked = role.relaunch(&mut lead, 1, press.clone()).await;
             println!("an agent, the account named: {asked}");
             assert_said(&case.core, &case.own, row);
-            let generation = if paid {
+            let (generation, _proof) = if paid {
                 assert_eq!(reasons(&asked), json!(["api_account"]));
                 case.nobody_launched();
-                1
+                (1, None)
             } else {
                 assert_account(ok(&asked), &case.own);
-                case.launched();
-                2
+                let launch = case.launched();
+                (2, case.proves(&role, &launch).await)
             };
             let person = role.relaunch(&mut case.owner, generation, press).await;
             println!("a person, the account named: {person}");
@@ -353,7 +400,7 @@ async fn a_session_on_an_account_signed_in_with_a_key_goes_by_the_plan_to_a_free
             println!("{client:?}, by an agent: {by_agent}; the preview is asked");
             let shown = role.preview(&case.core, &case.project, "resume").await;
             println!("the preview: {shown}");
-            assert_eq!(shown["next"]["account_id"], case.other.id, "{shown}");
+            let named = shown["next"]["account_id"].clone();
 
             let args = role.args(1, json!({"session": "resume"}));
             println!("the press is sent");
@@ -369,7 +416,9 @@ async fn a_session_on_an_account_signed_in_with_a_key_goes_by_the_plan_to_a_free
             })
             .await;
             if pressed.is_finished() {
-                panic!("answered before a move: {}", pressed.await.unwrap());
+                let answer = pressed.await.unwrap();
+                println!("the answer before any move: {answer}");
+                assert_account(ok(&answer), &case.other);
             }
             let launch = case.launched();
             assert_eq!(launch.session, role.launch.session);
@@ -380,16 +429,11 @@ async fn a_session_on_an_account_signed_in_with_a_key_goes_by_the_plan_to_a_free
             // The answer comes once the session is proven on the other account.
             assert!(!pressed.is_finished());
             println!("the client runs, the move waits for its session, and the press is open");
-            let current = json!({"id": role.terminal()["id"], "generation": 2});
-            let _proof = if client == AccountClient::Codex {
-                prove_codex(&case.core, &current, &launch, true).await;
-                None
-            } else {
-                Some(verified_claude(&case.core, &current, &launch, true).await)
-            };
+            let _proof = case.proves(&role, &launch).await;
             let answer = pressed.await.unwrap();
             println!("the answer: {answer}");
             assert_account(ok(&answer), &case.other);
+            assert_eq!(named, json!(case.other.id), "{shown}");
             assert_eq!(move_states(&case.core, role.terminal()), ["done"]);
             let free = ("subscription", "none", Some(by_plan));
             assert_said(&case.core, &case.other, free);
@@ -450,36 +494,44 @@ async fn the_plan_names_no_account_that_can_cost_money() {
 }
 
 /// Event: the client gave no answer when the account was added. Another agent starts there: the
-/// client is asked once more, and without its word the person is.
+/// client is asked once more. By the plan the agent starts at once. With a key, or without a word,
+/// the person is asked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agents_start_where_nobody_said_who_pays_asks_the_client_and_then_the_person() {
     for client in CLIENTS {
-        for answers in [true, false] {
+        let by_plan = methods(client).0;
+        let mut answers = vec![Some(by_plan), None];
+        if client == AccountClient::ClaudeCode {
+            // The fixture's Codex says no other sign-in than the plan's.
+            answers.push(Some("api_key"));
+        }
+        for answer in answers {
             let mut case = Case::new(client).await;
             let mut lead = case.lead().await;
             let untold = ("subscription", "none", None);
             stands(&case.core, &case.own, untold);
-            if !answers {
-                *case.answer.lock().unwrap() = None;
-            }
-            // The plan chooses no such account, as before, and a person's own start goes through.
+            *case.answer.lock().unwrap() = answer;
+            // The plan chooses no such account, as before.
             assert_ne!(case.next().await, json!(case.own.id));
 
             let asked = case.names(&mut lead, "asked", &case.own).await;
-            if answers {
+            println!("{client:?} says {answer:?}; an agent, the account named: {asked}");
+            assert_said(&case.core, &case.own, ("subscription", "none", answer));
+            if answer == Some(by_plan) {
                 assert_account(ok(&asked), &case.own);
                 case.launched();
-                let told = ("subscription", "none", Some(methods(client).0));
-                assert_said(&case.core, &case.own, told);
                 continue;
             }
             assert_eq!(reasons(&asked), json!(["api_account"]));
             case.nobody_launched();
-            assert_said(&case.core, &case.own, untold);
-            let mut person = case.core.owner().await;
-            let started = case.names(&mut person, "person", &case.own).await;
-            assert_account(ok(&started), &case.own);
-            case.launched();
+            if answer.is_none() {
+                // A person's own start goes through.
+                let mut person = case.core.owner().await;
+                let started = case.names(&mut person, "person", &case.own).await;
+                println!("a person, the account named: {started}");
+                assert_account(ok(&started), &case.own);
+                case.launched();
+            }
         }
     }
 }

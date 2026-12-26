@@ -213,12 +213,10 @@ impl Manager {
             let before = one.proved();
             let read = one.look(reading.as_ref(), at);
             let stands = one.still_stands(role.busy, at);
-            // Nobody has said who pays for the next turn: the client is asked before the line is
-            // decided, and again while it waits.
-            let read = read || (role.dialogue && untold && !held && one.asks_who_pays(at));
-            let undecided = one.undecided(held || untold).filter(|_| !read);
+            let undecided = one.undecided(held || untold);
             (read, !before && one.proved(), stands, undecided)
         });
+        let begins = self.with_standing(role, |one| one.outcome.is_none());
         if proved {
             service.trace("recovery.limit_reset_proved");
         }
@@ -226,7 +224,7 @@ impl Manager {
             service.trace("recovery.stands_after_reset");
         }
         if !role.dialogue {
-            read |= self.restart(service, store, role, reading.as_ref())?;
+            read |= self.restart(service, store, role, reading.as_ref(), untold)?;
         } else if let Some(reset) = undecided {
             let outcome = self.tell(service, store, role, reset)?;
             if outcome.is_some() {
@@ -237,11 +235,20 @@ impl Manager {
                 self.wait_changed(&role.terminal, role.generation);
             }
         }
+        if !untold {
+            self.standing.payer_told(&role.account);
+        } else if !held
+            && !role.busy
+            && self.with_standing(role, |one| one.awaits_payer())
+            && (self.standing).asks_who_pays(&role.account, begins, now())
+        {
+            service.trace("recovery.who_pays_asked");
+            service.ask_who_pays(&role.account);
+            // A first answer takes the stored numbers away, and the next look needs new ones.
+            read = true;
+        }
         if read {
             // Without the lock: a vendor may take seconds, and the tab reads this state.
-            if untold {
-                service.ask_who_pays(&role.account);
-            }
             let _ = service.read_limits_beside_session(&role.account);
             let interval = service.accounts.limits.min_interval_ms;
             self.with_standing(role, |one| one.asked(now(), interval));
@@ -268,6 +275,7 @@ impl Manager {
         store: &SharedStore,
         role: &AtLimit,
         reading: Option<&AccountLimitReading>,
+        untold: bool,
     ) -> Result<bool> {
         let at = now();
         let (stood, refused) = self.with_standing(role, |one| {
@@ -302,7 +310,8 @@ impl Manager {
         };
         let read = self.with_standing(role, |one| {
             if obstacle == Some(Obstacle::NoReading) {
-                return one.may_ask(at);
+                // Who pays is a question of its own, asked beside this.
+                return !untold && one.may_ask(at);
             }
             one.answered(used_up_until(service, reading, at), at);
             false
@@ -1026,6 +1035,8 @@ impl Manager {
     pub(crate) fn age_reset_proofs(&self, by: i64) {
         let mut roles = self.standing.roles.lock().expect("standing roles poisoned");
         roles.values_mut().for_each(|one| one.age_proof(by));
+        drop(roles);
+        self.standing.age_payer_questions(by);
     }
 
     pub(crate) fn age_typing(&self, terminal: &str, by: i64) {
