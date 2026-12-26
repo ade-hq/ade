@@ -252,6 +252,10 @@ pub struct TaskWorkerEnded {
     /// a person has to start the agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub try_failed: Option<bool>,
+    /// `at_limit`, in `task.get` alone: the row of the stopped agent says at this moment that adehq
+    /// starts it again, and names no time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starts_again: Option<bool>,
     /// `stopped_by_person`: the agent stood at its usage limit then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at_limit: Option<bool>,

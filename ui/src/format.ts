@@ -1,4 +1,5 @@
 import type { Worktree } from "./data/projects-source";
+import { appName } from "./i18n/app-name";
 import { strings } from "./strings";
 
 const graphemes = new Intl.Segmenter(strings.locale, {
@@ -13,9 +14,14 @@ export function initial(name: string): string {
     : first.value.segment.toLocaleUpperCase(strings.locale);
 }
 
-/** Words of ours that stand alone, as a row of a journal does. */
+/**
+ * Words of ours that stand alone, as a row of a journal does. The product's name
+ * is written small everywhere, at the start of a sentence too.
+ */
 export function sentence(words: string): string {
-  return `${initial(words)}${words.slice(1)}`;
+  return words.startsWith(appName)
+    ? words
+    : `${initial(words)}${words.slice(1)}`;
 }
 
 /** The folder a worktree lives in: its task folder, or the last path segment. */

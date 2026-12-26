@@ -149,6 +149,7 @@ impl Stop {
             goes_on: self.goes_on.then_some(true),
             wait_over: self.wait_over.then_some(true),
             try_failed: None,
+            starts_again: None,
             at_limit: self.at_limit.then_some(true),
             error: self.error.clone(),
         }

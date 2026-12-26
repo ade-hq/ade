@@ -384,6 +384,7 @@ fn stands_again(service: &Service, store: &mut Store, episode: &Episode) -> Resu
             goes_on: (goes_on && !waits).then_some(true),
             // A new try was made: what was said of the one before it does not stand.
             try_failed: None,
+            starts_again: None,
             ..before
         };
         write(service, store, &task, assignment, Some(record))?;
@@ -431,6 +432,7 @@ fn takes_back(service: &Service, store: &mut Store, episode: &Episode) -> Result
         };
         let ended = TaskWorkerEnded {
             try_failed: None,
+            starts_again: None,
             ..previous.clone()
         };
         write(service, store, &task, assignment, Some(ended))?;

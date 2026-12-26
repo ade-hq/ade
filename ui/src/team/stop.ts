@@ -54,7 +54,7 @@ export function silent(why: HolderStop | null | undefined): boolean {
 export function stopTone(why: HolderStop | null): StopTone {
   if (why?.reason === "at_limit") {
     if (why.wait_over) return "danger";
-    return why.until || why.goes_on ? "warn" : "danger";
+    return why.until || why.goes_on || why.starts_again ? "warn" : "danger";
   }
   if (why?.reason === "stopped_by_person") return "warn";
   return why?.goes_on || silent(why) ? "warn" : "danger";
@@ -114,9 +114,11 @@ export function stopWords(
     case "needs_approval":
       return words.needsApproval;
     case "at_limit":
-      // Never that the agent goes on: neither its client nor adehq can promise it.
+      // Never that the agent goes on: neither its client nor adehq can promise
+      // it. Only the row of a stopped agent does, and then its task says so too.
       if (until && why.wait_over) return words.limitDue(until);
-      return until ? words.limitUntil(until) : words.limit;
+      if (until) return words.limitUntil(until);
+      return why.starts_again ? words.limitStartsAgain : words.limit;
     case "limit_reset":
       return words.limitReset;
     case "no_account":

@@ -3095,6 +3095,7 @@ export const ru: typeof en = {
       needsAnswer: "ждёт вашего ответа",
       needsApproval: "ждёт вашего разрешения",
       limit: "лимит исчерпан",
+      limitStartsAgain: `лимит исчерпан, ${appName} запустит агента снова`,
       limitUntil: (time: string) => `лимит исчерпан до ${time}`,
       /** Nothing proves the reset. The time can be a date with a comma. */
       limitDue: (time: string) =>

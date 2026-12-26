@@ -1,3 +1,5 @@
+import { appName } from "./app-name";
+
 interface PluralForms {
   one: string;
   few: string;
@@ -140,7 +142,9 @@ export function createFormatters(locale: string, justNow: string) {
     style: "short",
   });
 
+  /** The product's name stays small, at the start of a sentence too. */
   function capitalized(text: string): string {
+    if (text.startsWith(appName)) return text;
     return text.charAt(0).toLocaleUpperCase(locale) + text.slice(1);
   }
 
