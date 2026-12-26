@@ -27,20 +27,22 @@ T = {
  lan='Добавьте ключ в adehq на компьютере. По домашней сети он ушёл бы без шифрования.', gotit='Понятно',
  s2='Ключ работает', payer='Кто платит', payerv='Организация Anthropic …b1c9, со своего счёта API', sub='Подписка', subv='Не тратится',
  models='Модели', modelsv='9 моделей, список от Anthropic', modelsList='Показать модели', bal='Остаток', baln='Anthropic не сообщает его по этому ключу.', ballink='Посмотреть в консоли',
- next='Дальше', s3='Задайте предел', lim='На ключ за 30 дней, $', task='На одну задачу, $',
- stop='У предела adehq останавливает агента. Ответ, который уже идёт, всё равно оплачивается: это ещё до 4 $ на Opus 5.6 или до 7 $ на Fable 5.2 на каждого агента.',
- out='То, что тратят на этом ключе другие программы, предел не видит.',
- yes='После включения adehq не спрашивает о деньгах при каждом запуске: дальше решает предел.', on='Включить', later='Пока не включать',
+ next='Дальше', s3='Задайте предел', lim='Предел на ключ за 30 дней, $', more='Дополнительно', task='Предел на одну задачу, $ (можно не задавать)',
+ stop='У предела adehq останавливает агентов, но ответы, которые уже идут, оплачиваются. Для трёх агентов на Opus 5.6 это ещё до 5 $, на Fable 5.2 до 10 $. Помощник агента считается как ещё один агент.',
+ out='Траты других программ на этом ключе предел не видит.',
+ yes='Дальше adehq не спрашивает о деньгах при каждом запуске: решает предел.', on='Включить', later='Пока не включать',
  name='Ключ API Anthropic', paid='Платный', ok='Ключ проверен', left='Остаток', spent='Потрачено', spentv='Не меньше 6,40 $ за 30 дней', spenth='Это подсчёт adehq по ценам Anthropic. В счёте может быть больше.',
- held='Отложено', heldv='5 $ на агента, который сейчас работает', limit='Предел', limitv='20 $ за 30 дней, 5 $ на одну задачу', checked='Проверен', checkedv='сегодня в 16:40',
+ held='Отложено', heldv='1,64 $: один ответ агента, который сейчас работает', limit='Предел', limitv='20 $ за 30 дней', checked='Проверен', checkedv='сегодня в 16:40',
  change='Изменить предел', off='Выключить', replace='Заменить ключ', remove='Удалить ключ',
- reachedChip='Предел достигнут', reached='Предел 20 $ достигнут. Два агента остановлены, новые на этом ключе не начнутся. Место начнёт появляться 3 января или сразу после нового предела.',
+ reachedChip='Предел достигнут', reached='Предел 20 $ достигнут. Два агента остановлены. Новые запуски станут возможны 3 января или сразу, если поднять предел.',
  spentR='Не меньше 19,10 $ за 30 дней', heldR='Нет', note='Записать остаток', noted='Около 13,60 $', notedh='По вашей записи 26 декабря: 20 $ минус подсчёт adehq.',
  legacy='Аккаунт платный: работа тратит деньги. Предела нет, поэтому остановить расход adehq не сможет.', setlimit='Задать предел', limitnone='Не задан', legacyName='Claude, папка с ключом',
  plan='План аккаунтов', primary='Основные аккаунты', overflow='Резервные аккаунты', overflowH='Используются, когда ни один основной аккаунт не подходит.', p1='Claude, основной', p2='Claude, второй',
- keys='Платные ключи', keysH='Берутся последними, когда ни одна подписка не подходит. После лимита или перезапуска агент сам на ключ не переходит.',
- agents='Запускать новых агентов', reviews='Делать ревью', cap='На этот проект за 30 дней, $', planlimit='Предел ключа: 20 $ за 30 дней', needlimit='Сначала задайте предел ключа.',
- save='Сохранить', add='Добавить платный ключ', rest='Осталось', warn2='Из-за нехватки подписок агенты смогут тратить деньги на этом ключе до предела.'),
+ keys='Платные ключи', keysH='Начатая работа сама на ключ не переходит, даже после лимита или перезапуска.',
+ agents='Новые агенты, когда подписок не хватает', reviews='Ревью', when='Когда брать ключ для ревью', atonce='Сразу', after='После подписок', atonceH='«Сразу» тратит кредиты раньше подписок. Это удобно, если они скоро сгорят.', cap='На этот проект за 30 дней, $', planlimit='Предел ключа: 20 $ за 30 дней', needlimit='Сначала задайте предел ключа.',
+ save='Сохранить', add='Добавить платный ключ', rest='Осталось', warn2='Агенты и ревью смогут тратить деньги на этом ключе до предела.',
+ limits='Лимиты', subrow='Claude, основной', subline='Неделя · сброс 29 декабря в 08:00', keyline='6,40 $ из 20 $ за 30 дней · место прибавится 3 января', pace='Расход в день', pacev='0,90 $', exp='Кредиты действуют до', expv='17 января, по вашей записи', pct='32 %', pct2='41 %',
+ noprice='У Claude Opus 5.7 пока нет цены в adehq, поэтому предел для неё не посчитать. Впишите цену со страницы Anthropic или выберите другую модель.', pin='Вход, $ за миллион токенов', pout='Ответ, $ за миллион токенов', ptitle='Цена модели', phint='adehq сам прибавит к ней запас на кэш. Когда цена появится в списке adehq, предел считается по большей из двух.', pstale='Список цен от 3 декабря. Обновить его сейчас не удалось.', popen='Открыть цены Anthropic'),
 'en': dict(lang='en', theme='light', settings='Settings', nav=['General','Accounts','Skills and MCP','Notifications','Access'], back='All settings',
  accounts='Accounts', step=lambda n:f'Step {n} of 3', cancel='Cancel', backb='Back',
  s1='Paste your Anthropic API key', key='Key', where='You create the key in the Anthropic console.', open='Open the keys page',
@@ -53,20 +55,22 @@ T = {
  lan='Add the key in adehq on your computer. Over the home network it would travel unencrypted.', gotit='OK',
  s2='The key works', payer='Who pays', payerv='Anthropic organization …b1c9, from its API account', sub='Subscription', subv='Not used',
  models='Models', modelsv='9 models, listed by Anthropic', modelsList='Show models', bal='Balance', baln='Anthropic does not tell it for this key.', ballink='See it in the console',
- next='Next', s3='Set a limit', lim='For the key in 30 days, $', task='For one task, $',
- stop='At the limit adehq stops the agent. An answer already on its way is still billed: up to $4 more on Opus 5.6 or $7 on Fable 5.2 for each agent.',
+ next='Next', s3='Set a limit', lim='Limit for the key in 30 days, $', more='More', task='Limit for one task, $ (optional)',
+ stop='At the limit adehq stops the agents, but answers already on their way are billed. For three agents that is up to $5 more on Opus 5.6 or $10 on Fable 5.2. An agent’s helper counts as one more agent.',
  out='The limit does not see what other programs spend on this key.',
- yes='Once it is on, adehq does not ask about money at each start: the limit decides.', on='Turn on', later='Not yet',
+ yes='From here on adehq does not ask about money at each start: the limit decides.', on='Turn on', later='Not yet',
  name='Anthropic API key', paid='Paid', ok='Key checked', left='Balance', spent='Spent', spentv='At least $6.40 in 30 days', spenth='adehq’s own count at Anthropic’s prices. The bill can be higher.',
- held='Set aside', heldv='$5 for the agent working now', limit='Limit', limitv='$20 in 30 days, $5 for one task', checked='Checked', checkedv='today at 16:40',
+ held='Set aside', heldv='$1.64: one answer of the agent working now', limit='Limit', limitv='$20 in 30 days', checked='Checked', checkedv='today at 16:40',
  change='Change the limit', off='Turn off', replace='Replace the key', remove='Delete the key',
- reachedChip='Limit reached', reached='The $20 limit is reached. Two agents are stopped and no new ones start on this key. Room starts to come back on January 3, or at once with a new limit.',
+ reachedChip='Limit reached', reached='The $20 limit is reached. Two agents are stopped. New starts will be possible on January 3, or at once if you raise the limit.',
  spentR='At least $19.10 in 30 days', heldR='Nothing', note='Note the balance', noted='About $13.60', notedh='From your note of December 26: $20 minus adehq’s count.',
  legacy='This account is paid: work spends money. It has no limit, so adehq cannot stop the spending.', setlimit='Set a limit', limitnone='Not set', legacyName='Claude, folder with a key',
  plan='Account plan', primary='Primary accounts', overflow='Overflow accounts', overflowH='Used when no primary account fits.', p1='Claude, main', p2='Claude, second',
- keys='Paid keys', keysH='Taken last, when no subscription fits. After a limit or a restart an agent never moves to a key by itself.',
- agents='Start new agents', reviews='Do reviews', cap='For this project in 30 days, $', planlimit='Limit of the key: $20 in 30 days', needlimit='Set the limit of the key first.',
- save='Save', add='Add a paid key', rest='Left', warn2='When subscriptions run short, agents can spend money on this key up to the limit.'),
+ keys='Paid keys', keysH='Work already started never moves to a key by itself, not even after a limit or a restart.',
+ agents='New agents, when subscriptions run short', reviews='Reviews', when='When reviews take the key', atonce='At once', after='After subscriptions', atonceH='“At once” spends credit before subscriptions. Useful when the credit is about to expire.', cap='For this project in 30 days, $', planlimit='Limit of the key: $20 in 30 days', needlimit='Set the limit of the key first.',
+ save='Save', add='Add a paid key', rest='Left', warn2='Agents and reviews can spend money on this key up to the limit.',
+ limits='Limits', subrow='Claude, main', subline='Week · resets December 29 at 08:00', keyline='$6.40 of $20 in 30 days · more room on January 3', pace='Daily spend', pacev='$0.90', exp='Credits expire', expv='January 17, from your note', pct='32%', pct2='41%',
+ noprice='adehq has no price for Claude Opus 5.7 yet, so it cannot count a limit for it. Type the price from Anthropic’s page or choose another model.', pin='Input, $ per million tokens', pout='Output, $ per million tokens', ptitle='Price of the model', phint='adehq adds a margin for the cache. Once its own list has the price, the limit uses the higher of the two.', pstale='Price list of December 3. It could not be renewed just now.', popen='Open Anthropic’s prices'),
 }
 def e(s): return html.escape(s, quote=True)
 def btn(t, cls='', dis=False, typ='button'): return f'<button type="{typ}"{f" class={chr(34)}{cls}{chr(34)}" if cls else ""}{" disabled" if dis else ""}>{e(t)}</button>'
@@ -75,8 +79,8 @@ def link(s): return f'<a href="#">{e(s)}</a>'
 def warn(s, extra=''): return f'<div class="accounts-warning" role="alert"><p>{e(s)}</p>{extra}</div>'
 def fact(k, v, sub=''): return f'<div><dt>{e(k)}</dt><dd><span>{v}</span>{sub}</dd></div>'
 def mut(s): return f'<span class="muted">{e(s)}</span>'
-def form(t, n, title, body, actions):
-    return f'<form class="core-form accounts-form"><p class="muted">{e(t["step"](n))}</p><h4 style="margin:0">{e(title)}</h4>{body}<div class="core-form-actions">{actions}</div></form>'
+def form(t, n, title, body, actions, after=''):
+    return f'<form class="core-form accounts-form"><p class="muted">{e(t["step"](n))}</p><h4 style="margin:0">{e(title)}</h4>{body}<div class="core-form-actions">{actions}</div>{after}</form>'
 def paste(t, msg='', act=None, busy=False, val='x'*40):
     b = f'<label for="k">{e(t["key"])}</label><input id="k" type="password" autocomplete="off" value="{val}"{" disabled" if busy else ""}>'
     b += msg or f'<p class="muted">{e(t["where"])} {link(t["open"])}</p>'
@@ -84,23 +88,24 @@ def paste(t, msg='', act=None, busy=False, val='x'*40):
     return form(t, 1, t['s1'], b, act or (btn(t['check'],'primary')+btn(t['cancel'],'quiet')))
 def models(t): return f'{e(t["modelsv"])} {link(t["modelsList"])}'
 def acct(t, name, chip, state, facts, extra='', actions=''):
-    return f'<article class="account"><div class="account-line"><button type="button" class="account-toggle" aria-expanded="true">{CHR}<span class="account-label">{e(name)}</span></button><span class="ov-badge" data-status="warn">{e(t["paid"])}</span><span class="account-chip" data-state="{state}">{e(chip)}</span><button type="button" class="icon-button quiet" aria-label="{e(t["replace"])}, {e(t["remove"])}">{MORE}</button></div><div class="account-details">{extra}<dl class="account-facts">{facts}</dl><div class="account-actions">{actions}</div></div></article>'
+    return f'<article class="account"><div class="account-line"><button type="button" class="account-toggle" aria-expanded="true">{CHR}<span class="account-label">{e(name)}</span></button><span class="ov-badge" data-status="warn">{e(t["paid"])}</span><span class="account-chip" data-state="{state}">{e(chip)}</span><span class="more-menu"><button type="button" class="icon-button quiet" aria-label="{e(t["replace"])}, {e(t["remove"])}">{MORE}</button></span></div><div class="account-details">{extra}<dl class="account-facts">{facts}</dl><div class="account-actions">{actions}</div></div></article>'
 def card(t, kind):
     bal = fact(t['left'], e(t['baln']), link(t['ballink']))
     if kind=='noted': bal = fact(t['left'], e(t['noted']), mut(t['notedh']))
     if kind=='legacy':
-        f = fact(t['payer'], e(t['payerv']))+bal+fact(t['spent'], e(t['spentv']), mut(t['spenth']))+fact(t['limit'], e(t['limitnone']))+fact(t['models'], models(t))
-        return acct(t, t['legacyName'], t['ok'], 'configured', f, warn(t['legacy']), btn(t['setlimit'],'primary'))
+        f = fact(t['spent'], e(t['spentv']), mut(t['spenth']))+fact(t['limit'], e(t['limitnone']))+bal+fact(t['payer'], e(t['payerv']))+fact(t['models'], models(t))
+        return acct(t, t['legacyName'], t['ok'], 'configured', f, warn(t['legacy'], '<div class="core-form-actions">'+btn(t['setlimit'],'primary')+'</div>'))
     r = kind=='reached'
-    f = fact(t['payer'], e(t['payerv']))+bal+fact(t['spent'], e(t['spentR' if r else 'spentv']), mut(t['spenth']))+fact(t['held'], e(t['heldR' if r else 'heldv']))+fact(t['limit'], e(t['limitv']))+fact(t['models'], models(t))+fact(t['checked'], e(t['checkedv']))
-    acts = btn(t['change'], 'primary' if r else '') + (btn(t['note'],'quiet') if kind=='told-not' else '') + btn(t['off'],'quiet')
-    return acct(t, t['name'], t['reachedChip'] if r else t['ok'], 'expired' if r else 'configured', f, warn(t['reached']) if r else '', acts)
+    f = fact(t['spent'], e(t['spentR' if r else 'spentv']), mut(t['spenth']))+fact(t['limit'], e(t['limitv']))+fact(t['held'], e(t['heldR' if r else 'heldv']))+bal+fact(t['payer'], e(t['payerv']))+fact(t['models'], models(t))+fact(t['checked'], e(t['checkedv']))
+    acts = ('' if r else btn(t['change'])) + (btn(t['note'],'quiet') if kind=='told-not' else '') + btn(t['off'],'quiet')
+    return acct(t, t['name'], t['reachedChip'] if r else t['ok'], 'expired' if r else 'configured', f, warn(t['reached'], '<div class="core-form-actions">'+btn(t['change'],'primary')+'</div>') if r else '', acts)
 def sw(label, on, dis=False): return f'<label class="settings-switch"><span class="settings-switch-text">{e(label)}</span><input type="checkbox" role="switch"{" checked" if on else ""}{" disabled" if dis else ""}></label>'
 def plan(t, kind):
     def row(n, extra=''): return f'<li class="account-plan-row"><div class="account-plan-row-head"><strong>{e(n)}</strong></div>{extra}</li>'
     on = kind=='on'; nolim = kind=='nolimit'
     k = muted(t['needlimit'] if nolim else t['planlimit'])
     k += '<div class="settings-group">'+sw(t['agents'], on, nolim)+sw(t['reviews'], on, nolim)+'</div>'
+    if on: k += f'<div class="settings-row"><span class="settings-row-text">{e(t["when"])}</span><div class="segmented" role="group" aria-label="{e(t["when"])}"><button type="button" aria-pressed="false">{e(t["atonce"])}</button><button type="button" aria-pressed="true">{e(t["after"])}</button></div></div>'+muted(t['atonceH'])
     if on: k += f'<label class="account-plan-switch"><span>{e(t["cap"])}</span><span class="account-plan-value"><input type="text" inputmode="decimal" value="10"></span></label><p class="accounts-warning">{e(t["warn2"])}</p>'
     if nolim: k += '<div class="account-plan-footer">'+btn(t['setlimit'])+'</div>'
     return f'''<h4>{e(t["plan"])}</h4><form class="account-plan-form">
@@ -108,11 +113,18 @@ def plan(t, kind):
 <section class="account-plan-list"><h5>{e(t["overflow"])}</h5>{muted(t["overflowH"])}<ol>{row(t["p2"])}</ol></section>
 <section class="account-plan-list"><h5>{e(t["keys"])}</h5>{muted(t["keysH"])}<ol>{row(t["name"], k)}</ol></section>
 <div class="account-plan-footer">{btn(t["save"],"ov-button")}{btn(t["cancel"],"quiet")}</div></form>'''
+def limits(t):
+    def item(name, pct, w, line, obs=''): return f'<li class="usage-item"><button type="button" class="usage-row usage-limit" aria-expanded="false">{CHR}<span class="usage-name">{e(name)}</span><span class="usage-limit-value"><span class="ov-bar" aria-hidden="true"><span class="ov-bar-fill" style="inline-size:{w}%"></span></span><span class="usage-percent">{e(pct)}</span></span><span class="usage-limit-line"><span class="usage-limit-text">{e(line)}</span></span></button>{obs}</li>'
+    obs = f'<dl class="usage-observations"><div class="usage-observation"><dt>{e(t["pace"])}</dt><dd>{e(t["pacev"])}</dd></div><div class="usage-observation"><dt>{e(t["exp"])}</dt><dd>{e(t["expv"])}</dd></div></dl>'
+    return f'<h2>{e(t["limits"])}</h2><div class="usage"><div class="usage-list"><h3 class="usage-group-line">Claude Code</h3><ul>{item(t["subrow"], t["pct2"], 41, t["subline"])}{item(t["name"], t["pct"], 32, t["keyline"], obs)}</ul></div></div>'
+def price(t):
+    f = f'<form class="core-form accounts-form"><h4 style="margin:0">{e(t["ptitle"])}</h4>{warn(t["noprice"])}{money(t,"pin","4")}{money(t,"pout","20")}<p class="muted">{e(t["phint"])} {link(t["popen"])}</p>{muted(t["pstale"])}<div class="core-form-actions">{btn(t["save"],"primary")}{btn(t["cancel"],"quiet")}</div></form>'
+    return f
 def money(t, l, v): return f'<label for="{l}">{e(t[l])}</label><input id="{l}" type="text" inputmode="decimal" value="{v}">'
 def two(t):
     f = fact(t['payer'], e(t['payerv']))+fact(t['sub'], e(t['subv']))+fact(t['bal'], e(t['baln']), link(t['ballink']))+fact(t['models'], models(t))
     return form(t, 2, t['s2'], f'<dl class="account-facts">{f}</dl>', btn(t['next'],'primary')+btn(t['cancel'],'quiet'))
-def three(t): return form(t, 3, t['s3'], money(t,'lim','20')+money(t,'task','5')+muted(t['stop'])+muted(t['out'])+f'<p class="accounts-note">{e(t["yes"])}</p>', btn(t['on'],'primary')+btn(t['later'],'quiet'))
+def three(t): return form(t, 3, t['s3'], money(t,'lim','20')+muted(t['stop']+' '+t['out'])+f'<p class="accounts-note">{e(t["yes"])}</p>', btn(t['on'],'primary')+btn(t['later'],'quiet'), f'<details class="accounts-steps"><summary>{e(t["more"])}</summary>{money(t,"task","")}</details>')
 STATES = [
  ('01-paste', 'Step 1: the key goes in once', lambda t: paste(t, val='')),
  ('02-checking', 'Checking', lambda t: paste(t, f'<p role="status">{e(t["checking"])}</p>'+muted(t['noModel']), btn(t['check'],'primary',True)+btn(t['cancel'],'quiet'), True)),
@@ -130,10 +142,13 @@ STATES = [
  ('14-plan-off', 'The plan, as it starts: both switches off', lambda t: plan(t,'off')),
  ('15-plan-on', 'The plan with both switches on', lambda t: plan(t,'on')),
  ('16-plan-no-limit', 'The plan, a key without a limit cannot be switched on', lambda t: plan(t,'nolimit')),
+ ('17-limits', 'Limits: a key as a row like the others', limits),
+ ('18-price', 'A model without a known price; the price list could not be renewed', price),
 ]
 def page(t, name, body):
     nav = ''.join(f'<li><a class="settings-link" href="#"{" aria-current=page" if i==1 else ""}><span class="settings-link-text"><span class="settings-link-title">{e(n)}</span></span></a></li>' for i,n in enumerate(t['nav']))
     is_plan = 'plan' in name
+    if 'limits' in name: return f'<!doctype html><html lang="{t["lang"]}" data-theme="{t["theme"]}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{e(name)}</title><link rel="stylesheet" href="adehq.css"></head><body><div class="workspace"><header class="app-header"><span class="wordmark">adehq</span></header><main class="section-page" data-section="limits">{body}</main></div></body></html>'
     if is_plan: inner = f'<section class="account-plan settings-section">{body}</section>'; shell = inner
     else:
         inner = f'<section class="settings-section"><div class="accounts"><div class="accounts-heading"><h3>{e(t["accounts"])}</h3></div><section class="accounts-client"><div class="accounts-client-head"><h4>Claude Code</h4></div>{body}</section></div></section>'

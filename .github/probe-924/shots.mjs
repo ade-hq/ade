@@ -65,6 +65,7 @@ for (const [width, height] of sizes) {
         width: document.documentElement.scrollWidth,
         font: document.fonts.check("16px Inter"),
         mainButtonEnds: main && Math.round(main.getBoundingClientRect().bottom),
+        ends: Math.max(...shown.map((node) => node.getBoundingClientRect().bottom)),
         outside,
         clipped,
         broken,
@@ -74,8 +75,11 @@ for (const [width, height] of sizes) {
     report.push({ name, window: `${width}x${height}`, ...found });
     const png = name.replace(".html", `.${width}`);
     await page.screenshot({ path: `${out}/${png}.png` });
-    if (found.height > height)
-      await page.screenshot({ path: `${out}/${png}.whole.png`, fullPage: true });
+    if (found.ends > height) {
+      await page.setViewportSize({ width, height: Math.ceil(found.ends) + 24 });
+      await page.screenshot({ path: `${out}/${png}.whole.png` });
+      await page.setViewportSize({ width, height });
+    }
   }
   await context.close();
 }
@@ -85,4 +89,4 @@ for (const row of report) {
   const wrong = ["outside", "clipped", "broken", "small"].filter((key) => row[key].length);
   console.log(row.window, row.name, `height ${row.height}`, `main button ends ${row.mainButtonEnds}`, wrong.map((key) => `${key}: ${[...new Set(row[key])].slice(0, 4).join(" | ")}`).join("; "));
 }
-if (report.length !== 64) throw new Error(`expected 64 screens, drew ${report.length}`);
+if (report.length !== 72) throw new Error(`expected 72 screens, drew ${report.length}`);
