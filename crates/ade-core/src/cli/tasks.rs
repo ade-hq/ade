@@ -27,7 +27,7 @@ pub(super) fn render_brief(bytes: &[u8]) -> Result<String, Failure> {
 }
 
 pub(super) struct Command {
-    op: &'static str,
+    pub(super) op: &'static str,
     input: Value,
     target: Option<Option<String>>,
     links: Vec<(&'static str, String)>,
