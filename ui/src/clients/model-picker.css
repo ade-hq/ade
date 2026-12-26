@@ -85,6 +85,7 @@
   max-block-size: min(22rem, var(--dropdown-room, 22rem));
   background: var(--surface-raised);
   box-shadow: var(--shadow-menu);
+  visibility: var(--dropdown-shown, visible);
 }
 
 .dropdown[data-has-footer][data-open][data-up] .model-catalog-footer {
