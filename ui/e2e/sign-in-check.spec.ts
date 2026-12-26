@@ -763,15 +763,34 @@ for (const action of ["scroll", "move focus"] as const) {
 
 test("root wheel before and during sign-in", async ({ browser }) => {
   const results = [];
-  for (const mode of ["closed", "unheld", "held"] as const) {
-    const page = await browser.newPage();
+  for (const mode of [
+    "closed",
+    "unheld",
+    "held",
+    "bare",
+    "no-overscroll",
+  ] as const) {
+    const page = await browser.newPage({
+      viewport: { width: 390, height: 844 },
+    });
     try {
-      const { releaseTerminal } = await openSignInForViewport(
-        page,
-        390,
-        844,
-        mode,
-      );
+      let releaseTerminal: (() => void) | undefined;
+      if (mode === "bare" || mode === "no-overscroll") {
+        const style =
+          mode === "bare"
+            ? ""
+            : "<style>html, body { overscroll-behavior: none; }</style>";
+        await page.setContent(
+          `<!doctype html><html><head>${style}</head><body><div style="height: 1800px">Wheel control</div></body></html>`,
+        );
+      } else {
+        ({ releaseTerminal } = await openSignInForViewport(
+          page,
+          390,
+          844,
+          mode,
+        ));
+      }
       await page.mouse.move(48, 422);
       const before = await page.evaluate(() => {
         const root = document.scrollingElement!;
@@ -788,7 +807,7 @@ test("root wheel before and during sign-in", async ({ browser }) => {
         () => document.scrollingElement!.scrollTop,
       );
       results.push({ mode, before, after });
-      if (mode === "held") releaseTerminal();
+      if (mode === "held") releaseTerminal?.();
     } finally {
       await page.close();
     }
