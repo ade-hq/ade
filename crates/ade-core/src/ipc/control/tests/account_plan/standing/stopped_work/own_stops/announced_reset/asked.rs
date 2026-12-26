@@ -1,6 +1,8 @@
 //! A start that somebody asked for, on an account whose limits cannot be asked
 //! (docs/contracts/accounts.md 4.4), and what adehq does by itself, which looks as strictly as
 //! before.
+mod bounds;
+
 use super::*;
 use crate::{
     tasks::independence::Pool,
