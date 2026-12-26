@@ -431,6 +431,8 @@ test("@chromium both rosters name a local role's server and its plain model", as
     ["/?section=agents", ".global-roster"],
   ] as const) {
     await page.goto(url);
+    if (list === ".project-body")
+      await page.locator(".row-fold-toggle").click();
     const rows = page.locator(`${list} .agent-row`).filter({ visible: true });
     await expect(rows.locator(".agent-row-account")).toHaveText([
       "Ваш сервер моделей",

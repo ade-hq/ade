@@ -108,7 +108,10 @@ for (const language of ["ru", "en"] as const)
       await expect.soft(now).toContainText(text.card);
 
       await page.goto(`/?project=${teamId}&tab=agents`);
-      const own = page.locator(".project-body .agent-row-state").first();
+      await page.locator(".row-fold-toggle").click();
+      const own = page
+        .locator(".project-body .roster-branch .agent-row-state")
+        .first();
       await expect(own).toBeVisible();
       await frames("agents");
       await expect.soft(own).toHaveText(text.state);

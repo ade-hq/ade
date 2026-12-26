@@ -388,7 +388,7 @@ function RoleRow(props: {
         </span>
         {stateCell()}
         <span id={detailsId} class="agent-row-more">
-          {runsOnCells()}
+          <span class="agent-row-runs">{runsOnCells()}</span>
           {folderCell()}
         </span>
       </Show>

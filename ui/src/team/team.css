@@ -3014,7 +3014,7 @@ button.quiet.row-fold-toggle:not(:disabled):hover {
   grid-template-areas:
     "mark name name open"
     "mark state note open"
-    "mark more more more";
+    "mark more more open";
   grid-template-rows: 1.5rem 1.5rem 1.25rem;
   grid-template-columns: 1.75rem fit-content(100%) minmax(0, 1fr) 1.25rem;
   align-items: center;
@@ -3132,11 +3132,32 @@ button.quiet.row-fold-toggle:not(:disabled):hover {
   .agent-row[data-under]
   .agent-state
   > span:last-child,
-.roster-table[data-live] .roster-branch .agent-row-more > * {
+.roster-table[data-live]
+  .roster-branch
+  :is(.agent-row-more, .agent-row-runs)
+  > * {
   min-inline-size: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Why the agent stopped, or what looks wrong, says more than the task's title:
+   it takes the title's place behind the key. */
+.roster-table[data-live]
+  .roster-branch
+  .agent-row-note
+  .roster-task:has(> .roster-task-ended)
+  > :not(.roster-task-key, .roster-task-ended) {
+  display: none;
+}
+
+.roster-table[data-live]
+  .roster-branch
+  .agent-row-note
+  .roster-task
+  > .roster-task-ended {
+  flex: 0 1 auto;
 }
 
 .roster-table[data-live] .roster-branch .agent-row-more {
@@ -3148,12 +3169,16 @@ button.quiet.row-fold-toggle:not(:disabled):hover {
   font-size: var(--text-xs);
 }
 
-.roster-table[data-live] .roster-branch .agent-row-more > .agent-row-model {
+.roster-table[data-live] .roster-branch .agent-row-runs {
+  display: contents;
+}
+
+.roster-table[data-live] .roster-branch .agent-row-runs > .agent-row-model {
   flex: 0 1 auto;
 }
 
 /* The account tells two agents apart, so the model gives way first. */
-.roster-table[data-live] .roster-branch .agent-row-more > .agent-row-account {
+.roster-table[data-live] .roster-branch .agent-row-runs > .agent-row-account {
   flex: 0 0 auto;
   max-inline-size: 70%;
 }
@@ -3161,7 +3186,7 @@ button.quiet.row-fold-toggle:not(:disabled):hover {
 /* Inline, so that a cut model ends in an ellipsis. */
 .roster-table[data-live]
   .roster-branch
-  .agent-row-more
+  .agent-row-runs
   > .agent-row-model
   > .client-name {
   display: inline;
@@ -3170,7 +3195,7 @@ button.quiet.row-fold-toggle:not(:disabled):hover {
 
 .roster-table[data-live]
   .roster-branch
-  .agent-row-more
+  .agent-row-runs
   > .agent-row-model
   .client-mark {
   margin-inline-end: var(--space-1);
@@ -3208,6 +3233,17 @@ button.quiet.row-fold-toggle:not(:disabled):hover {
 
   .roster-table[data-live] .roster-branch .agent-row-note > .role-control {
     order: 1;
+  }
+
+  /* The task's key stands above and the folder on the agent's own page: the
+     model and the account have the line to themselves, up to the arrow. */
+  .roster-table[data-live] .roster-branch .agent-row-more {
+    gap: var(--space-2);
+    margin-inline-end: calc(-1 * var(--space-2));
+  }
+
+  .roster-table[data-live] .roster-branch .agent-row-more > .agent-row-task {
+    display: none;
   }
 }
 
@@ -3387,12 +3423,13 @@ button.quiet.row-fold-toggle:not(:disabled):hover {
     margin-inline: calc(var(--space-3) + 1.25rem) var(--space-3);
   }
 
-  /* The table's own columns, so the state stands under its name. */
+  /* The table's own columns, so the state and the folder stand under their
+     names; a long state may use the folder's room on its own line. */
   .roster-table[data-live] .roster-branch .agent-row[data-under] {
     grid-template-columns: var(--roster-columns);
     grid-template-areas:
       "mark line line line state state open"
-      "mark more more more more more open";
+      "mark more more more more folder open";
     column-gap: var(--space-2);
     padding-inline: var(--space-3);
   }
@@ -3401,9 +3438,23 @@ button.quiet.row-fold-toggle:not(:disabled):hover {
     margin-inline-start: 1.25rem;
   }
 
+  .roster-table[data-live] .roster-branch .agent-row-more {
+    display: contents;
+  }
+
+  .roster-table[data-live] .roster-branch .agent-row-runs {
+    grid-area: more;
+    display: flex;
+    gap: var(--space-3);
+  }
+
+  .roster-table[data-live] .roster-branch .agent-row-more > .agent-row-task {
+    grid-area: folder;
+  }
+
   .roster-table[data-live]
     .roster-branch
-    :is(.agent-row-line, .agent-row-more) {
+    :is(.agent-row-line, .agent-row-runs) {
     padding-inline-start: 1.25rem;
   }
 }

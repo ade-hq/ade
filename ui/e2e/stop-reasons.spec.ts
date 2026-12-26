@@ -438,7 +438,11 @@ function world(language: Language, list: readonly Stop[] = stops) {
       title: titleOf(stop, n),
       terminal_id: tabId(n),
       state: stop.state ?? "waiting_input",
-      control: { ...worker.control!, launch: null },
+      control: {
+        ...worker.control!,
+        launch: null,
+        started_by: { kind: "owner" as const },
+      },
     })),
   ];
   return { setup, listed };
