@@ -1463,6 +1463,7 @@ impl Flow<'_> {
             handover: Some(handover),
             r#move: None,
             assignment_id: None,
+            unread_dispatch_after_reset: None,
         }))
     }
 

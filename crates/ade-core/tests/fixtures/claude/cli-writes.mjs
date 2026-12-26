@@ -5,27 +5,72 @@ import { createInterface } from "node:readline";
 
 const args = process.argv.slice(2);
 if (process.env.ADE_CT5_VENDOR === "codex") {
-  if (args[0] === "--version") {
+  let commandIndex = 0;
+  while (args[commandIndex] === "-c") commandIndex += 2;
+  const command = args[commandIndex];
+  if (command === "--version") {
     console.log("codex-cli 0.175.0");
     process.exit(0);
   }
-  if (args[0] === "app-server") {
+  if (command === "app-server") {
     for await (const line of createInterface({ input: process.stdin })) {
       const { id, method } = JSON.parse(line);
       if (id === undefined) continue;
-      const result = method === "account/read"
-        ? { requiresOpenaiAuth: true, account: { type: "chatgpt", planType: "pro" } }
-        : method === "account/rateLimits/read"
-          ? { rateLimits: { limitId: "codex" } }
-          : {};
+      let result;
+      switch (method) {
+        case "initialize":
+          result = { userAgent: "codex-fixture" };
+          break;
+        case "account/read":
+          result = { requiresOpenaiAuth: true, account: { type: "chatgpt", planType: "pro" } };
+          break;
+        case "account/rateLimits/read":
+          result = { rateLimits: { limitId: "codex" } };
+          break;
+        case "config/read":
+          result = { config: {
+            approval_policy: "on-request",
+            approvals_reviewer: "user",
+            sandbox_workspace_write: { writable_roots: [] },
+          }};
+          break;
+        default:
+          throw new Error(`Unexpected Codex request: ${method}`);
+      }
       console.log(JSON.stringify({ id, result }));
     }
   } else {
+    const scenario = join(process.env.ADE_CT5_FIXTURE, "dispatch-codex-session");
+    if (fs.existsSync(scenario)) runDispatchCodex(scenario);
     console.log("Codex fixture");
     setInterval(() => {}, 30_000);
   }
 } else {
   runClaude();
+}
+
+function runDispatchCodex(scenario) {
+  const session = fs.readFileSync(scenario, "utf8");
+  const resumed = args.includes("resume");
+  const launchId = resumed ? args[args.indexOf("resume") + 1] : session;
+  if (launchId !== session) process.exit(2);
+  const at = new Date().toISOString();
+  const date = at.slice(0, 10);
+  const folder = join(process.env.CODEX_HOME, "sessions", ...date.split("-"));
+  const rollout = join(folder, `rollout-${date}T00-00-00-${session}.jsonl`);
+  const row = (event) => JSON.stringify({ type: "event_msg", timestamp: new Date().toISOString(),
+    payload: { type: event, turn_id: resumed ? "assignment" : "previous" },
+  }) + "\n";
+  fs.mkdirSync(folder, { recursive: true });
+  if (!resumed) {
+    fs.writeFileSync(rollout, JSON.stringify({ type: "session_meta",
+      payload: { id: session, model_provider: "openai" },
+    }) + "\n" + row("task_started") + row("task_complete"));
+  }
+  if (resumed && args.includes("--")) {
+    fs.appendFileSync(rollout, row("task_started"));
+    fs.writeFileSync(join(dirname(scenario), "dispatch-codex.brief"), args[args.indexOf("--") + 1]);
+  }
 }
 
 function runClaude() {
@@ -47,6 +92,7 @@ function runClaude() {
   const dir = process.env.ADE_CT5_FIXTURE;
   const settings = JSON.parse(fs.readFileSync(option("--settings"), "utf8"));
   const sessionId = option(args.includes("--resume") ? "--resume" : "--session-id");
+  const dispatchFixture = () => ["dispatch-claude", "dispatch-queued"].includes(name);
   const report = (event, fields) => {
     const command = settings.hooks[event][0].hooks[0].command;
     const run = spawnSync(command, {
@@ -61,20 +107,42 @@ function runClaude() {
       encoding: "utf8",
     });
     if (run.error || run.status) process.exit(2);
+    return run.stdout.trim();
+  };
+  const finishTurn = () => {
+    const first = report("Stop", { stop_hook_active: false });
+    if (dispatchFixture() && first && JSON.parse(first).hookSpecificOutput?.additionalContext) {
+      // Claude continues the same turn when ADE asks it to keep an open wait.
+      report("Stop", { stop_hook_active: true });
+    }
   };
   const transcript = join(home, "projects", "fixture", sessionId + ".jsonl");
   fs.mkdirSync(dirname(transcript), { recursive: true });
-  fs.closeSync(fs.openSync(transcript, "a"));
+  if (title !== "dispatch-fresh") fs.closeSync(fs.openSync(transcript, "a"));
   if (title !== "silent") {
     report("SessionStart", { source: args.includes("--resume") ? "resume" : "startup" });
     const context = spawnSync(process.env.ADE_CLI, ["context", "--json"], { encoding: "utf8" });
     if (context.error || context.status !== 0) throw new Error("Could not read the fixture role key");
     name = JSON.parse(context.stdout).role.key;
     if (typeof name !== "string" || !name) throw new Error("Fixture role key missing");
+    if (name === "dispatch-in-turn" || (!args.includes("--resume") && fs.existsSync(join(dir, name + ".active")))) {
+      report("UserPromptSubmit", { prompt: "Read the brief", permission_mode: "default" });
+    }
+    if (dispatchFixture() && !args.includes("--resume")) {
+      report("UserPromptSubmit", { prompt: "The previous turn", permission_mode: "default" });
+      fs.appendFileSync(transcript, JSON.stringify({
+        type: "assistant", sessionId, timestamp: new Date().toISOString(),
+        message: { id: "previous", model: "claude-sonnet-4-6", role: "assistant",
+          content: [{ type: "text", text: "The previous turn ended." }],
+          usage: { input_tokens: 1, output_tokens: 1 } },
+      }) + "\n");
+      finishTurn();
+      if (name === "dispatch-queued") report("Notification", { notification_type: "idle_prompt" });
+    }
     if (args.includes("--")) {
       fs.writeFileSync(join(dir, name + ".brief"), option("--"));
       report("UserPromptSubmit", { prompt: option("--"), permission_mode: "default" });
-      report("Stop", { stop_hook_active: false });
+      finishTurn();
       report("Notification", { notification_type: "idle_prompt" });
     }
   }

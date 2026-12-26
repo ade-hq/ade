@@ -307,12 +307,21 @@ impl Writer {
     }
 
     pub fn stop_after_return(&self, position: u64) -> bool {
+        self.stop_at_position(position, None)
+    }
+
+    pub fn stop_for_dispatch(&self, position: u64, last_write: Option<i64>) -> bool {
+        self.stop_at_position(position, Some(last_write))
+    }
+
+    fn stop_at_position(&self, position: u64, last_write: Option<Option<i64>>) -> bool {
         let mut queue = self.state.lock().expect("PTY input poisoned");
         if queue.end.is_some()
             || queue.bytes != 0
             || queue.unsettled
             || queue.handover_hold
             || queue.owner.position != position
+            || last_write.is_some_and(|expected| self.last_write() != expected)
         {
             return false;
         }
