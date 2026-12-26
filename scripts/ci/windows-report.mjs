@@ -69,24 +69,37 @@ export function outcomesOf(lines) {
   // output. A failure wins even when the body wrote a record before panicking.
   if (complete && counts[1])
     for (const name of failureNamesOf(lines, end)) results.set(name, "FAILED");
-  // A child can write to the same stream. Only a reported pass can count as a skip.
-  for (const name of left.keys()) {
-    if (results.get(name) !== "ok") left.delete(name);
-  }
-  // If nested output supplies more candidates than the parent passed, the names
-  // cannot be assigned to the parent reliably.
-  if (complete && left.size > counts[0]) left.clear();
   const number = (result) =>
     [...results.values()].filter((value) => value === result).length;
+  const passingNames = number("ok");
+  const unnamed = left.delete("<unnamed>");
+  let unmatched = false;
+  for (const name of left.keys()) {
+    unmatched ||= !results.has(name);
+    if (results.get(name) !== "ok") left.delete(name);
+  }
+  // A complete count can still have an interrupted result line or foreign child output.
+  let skipProblem;
+  if (unnamed) skipProblem = "a skip record has no test name";
+  else if (
+    complete &&
+    (left.size > counts[0] || (left.size && passingNames > counts[0]))
+  )
+    skipProblem = "skip records cannot be assigned to the parent harness";
+  else if (complete && unmatched && passingNames < counts[0])
+    skipProblem =
+      "a skip record has no matching result and a pass line is missing";
+  if (skipProblem) left.clear();
   const failed = complete ? counts[1] : number("FAILED");
   const ignored = complete ? counts[2] : number("ignored");
-  const ran = complete ? counts[0] + failed + counts[3] : number("ok") + failed;
+  const ran = complete ? counts[0] + failed + counts[3] : passingNames + failed;
   return {
     ran: ran - left.size,
     failed,
     ignored,
     left,
     results,
+    skipProblem,
     lost: complete ? 0 : Math.max(0, Number(announced ?? 0) - results.size),
     complete,
   };

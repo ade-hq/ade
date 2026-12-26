@@ -210,6 +210,7 @@ async function runAll(commands, part) {
   let ran = 0;
   let didNothing = 0;
   const reasons = [];
+  const skipProblems = [];
   for (const args of commands) {
     const all = ["test", "--locked", ...args];
     console.log(`cargo ${all.join(" ")}`);
@@ -244,6 +245,8 @@ async function runAll(commands, part) {
         incomplete ||= !result.complete;
       ran += result.ran;
       didNothing += result.left.size;
+      if (result.skipProblem)
+        skipProblems.push(`${program[0].trim()}: ${result.skipProblem}`);
       for (const [name, reason] of result.left)
         reasons.push(`${program[0].trim()}: ${name}: ${reason}`);
     }
@@ -251,7 +254,12 @@ async function runAll(commands, part) {
   const summary = [
     `### Rust tests (${part})`,
     "",
-    `${ran} ran, ${didNothing} did nothing here${incomplete ? " (count incomplete)" : ""}.`,
+    skipProblems.length
+      ? "Ran and did nothing counts are unknown."
+      : `${ran} ran, ${didNothing} did nothing here${incomplete ? " (count incomplete)" : ""}.`,
+    ...(skipProblems.length
+      ? ["", ...skipProblems.map((problem) => `- ${problem}`)]
+      : []),
     ...(reasons.length ? ["", "~~~text", ...reasons, "~~~"] : []),
   ].join("\n");
   console.log(summary);

@@ -110,10 +110,34 @@ function findFunctions(tokens) {
   return functions;
 }
 
-const silentExit =
-  /^(?:return(?: (?:None|false|Ok \( \( \) \)))?|None|Ok \( \( \) \))$/;
+const silentExit = /^return(?: (?:None|false|Ok \( \( \) \)))?$/;
 const recorder = /^(?:(?:\w+ :: )*)left_out \( ".+" (?:, )?\)$/;
 const testSource = /\/tests\/|(?:\/|_)tests\.rs$/;
+
+function startsStatement(tokens, start, at) {
+  for (let i = start; i < at; i++) {
+    const { text, mate } = tokens[i];
+    if (mate > i) {
+      if (mate >= at) return false;
+      i = mate;
+    } else if (text === ";") start = i + 1;
+  }
+  return start === at;
+}
+
+function afterConditional(tokens, block) {
+  let after = tokens[block].mate + 1;
+  while (tokens[after]?.text === "else") {
+    const next = after + 1;
+    if (tokens[next]?.text === "{")
+      return { after: tokens[next].mate + 1, fallback: next };
+    if (tokens[next]?.text !== "if") break;
+    const branch = nextBlock(tokens, next + 1);
+    if (tokens[branch]?.text !== "{" || tokens[branch].mate <= branch) break;
+    after = tokens[branch].mate + 1;
+  }
+  return { after, fallback: -1 };
+}
 
 export function rustTestSkips(file, source) {
   const tokens = rustTokens(source);
@@ -134,6 +158,11 @@ export function rustTestSkips(file, source) {
   for (const fn of functions) {
     if (!fn.test && !testSource.test(file)) continue;
     const { name, body, end } = fn;
+    const returnType = fn.signature.match(/\) -> (?:\w+ :: )*(\w+)/)?.[1];
+    const silentValue = (part) =>
+      (returnType === "Result" && part === "Ok ( ( ) )") ||
+      (returnType === "Option" && part === "None") ||
+      (fn.test && returnType === undefined && part === "( )");
     const derived = new Set();
     const isPlatform = (condition) =>
       platform.test(condition) ||
@@ -150,12 +179,20 @@ export function rustTestSkips(file, source) {
         condition,
         line: linesFor(source, tokens[guard].offset),
       });
-    function check(guard, condition, block) {
+    function check(guard, condition, block, tail = false) {
       if (!needsReason(condition)) return;
       const close = tokens[block].mate;
       if (close <= block) return;
       const parts = statements(tokens, block + 1, close);
-      const exit = parts.findIndex((part) => silentExit.test(part));
+      if (tail && fn.test && returnType === undefined && !parts.length) {
+        report(guard, condition);
+        return;
+      }
+      const exit = parts.findIndex(
+        (part, index) =>
+          silentExit.test(part) ||
+          (tail && index === parts.length - 1 && silentValue(part)),
+      );
       if (
         exit === -1 ||
         parts.slice(0, exit).some((part) => recorder.test(part))
@@ -183,34 +220,44 @@ export function rustTestSkips(file, source) {
         if (tokens[block]?.text !== "{") continue;
         const condition = words(tokens, at + 1, block);
         const next = tokens[block].mate + 1;
+        const { after, fallback } = afterConditional(tokens, block);
+        const tail = after === end && startsStatement(tokens, body + 1, at);
         // A whole test inside an if can do nothing without an explicit return.
         if (
           fn.test &&
           at === body + 1 &&
-          (next === end || (next + 1 === end && tokens[next].text === ";")) &&
+          (after === end ||
+            (after + 1 === end && tokens[after].text === ";")) &&
+          (fallback < 0 || tokens[fallback].mate === fallback + 1) &&
           needsReason(condition)
         ) {
           report(at, condition);
         } else {
-          check(at, condition, block);
+          check(at, condition, block, tail);
           if (tokens[next]?.text === "else" && tokens[next + 1]?.text === "{")
-            check(next, condition, next + 1);
+            check(next, condition, next + 1, tail);
         }
       } else if (text === "match") {
         const block = nextBlock(tokens, at + 1);
         if (tokens[block]?.text !== "{") continue;
         const condition = words(tokens, at + 1, block);
         if (!needsReason(condition)) continue;
+        const tail =
+          tokens[block].mate + 1 === end &&
+          startsStatement(tokens, body + 1, at);
         for (let arm = block + 1; arm < tokens[block].mate; arm++) {
           if (tokens[arm].text === "=" && tokens[arm + 1]?.text === ">") {
             const value = arm + 2;
             if (tokens[value]?.text === "{") {
-              check(arm, condition, value);
-            } else if (/^(return|None)$/.test(tokens[value]?.text ?? "")) {
+              check(arm, condition, value, tail);
+            } else {
               let stop = value + 1;
-              while (tokens[stop] && !["}", ","].includes(tokens[stop].text))
+              while (stop < tokens[block].mate && tokens[stop].text !== ",") {
+                if (tokens[stop].mate > stop) stop = tokens[stop].mate;
                 stop++;
-              if (silentExit.test(words(tokens, value, stop)))
+              }
+              const part = words(tokens, value, stop);
+              if (silentExit.test(part) || (tail && silentValue(part)))
                 report(value, condition);
             }
           }

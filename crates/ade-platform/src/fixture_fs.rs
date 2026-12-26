@@ -14,11 +14,13 @@ pub fn left_out(why: &str) {
 
     static COUNT: AtomicUsize = AtomicUsize::new(0);
     let thread = std::thread::current();
-    let case = thread.name().expect("the libtest thread has a test name");
-    assert!(
-        !matches!(case, "main" | "tokio-runtime-worker"),
-        "record skips from the named test thread"
+    let case = thread.name().unwrap_or("main");
+    assert_ne!(
+        case, "tokio-runtime-worker",
+        "record skips from the test itself"
     );
+    // Serial libtest can run on the main thread without exposing the case name.
+    let case = if case == "main" { "<unnamed>" } else { case };
     let count = COUNT.fetch_add(1, Ordering::Relaxed) + 1;
     let prefix = if std::env::var_os(NESTED_TEST_HARNESS).is_some() {
         "nested harness "

@@ -41,8 +41,13 @@ pub fn bounded(name: &'static str, body: impl FnOnce() + Send + 'static) {
         let _ = writeln!(std::io::stderr().lock(), "{line}");
     }
     let (done, finished) = std::sync::mpsc::channel();
+    let caller = std::thread::current();
+    let test_name = caller
+        .name()
+        .filter(|caller| *caller != "main")
+        .unwrap_or(name);
     let thread = std::thread::Builder::new()
-        .name(std::thread::current().name().unwrap_or(name).to_owned())
+        .name(test_name.to_owned())
         .spawn(move || {
             let _done = Done(done);
             body();

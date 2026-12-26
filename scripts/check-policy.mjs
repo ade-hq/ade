@@ -295,7 +295,7 @@ function checkRustTestSkipFixtures() {
     [
       "arm",
       `fn arm() -> Result<(), ()> { match std::env::consts::OS {
-      "linux" => Ok(()), _ => { RECORD return Ok(()); }
+      "linux" => { assert!(true); Ok(()) }, _ => { RECORD return Ok(()); }
     } }`,
     ],
     [
@@ -327,6 +327,47 @@ function checkRustTestSkipFixtures() {
     "linux" => assert!(true), _ => return,
   } }`,
     true,
+  );
+  expect(
+    "platform_value",
+    `#[test] fn platform_value() {
+    let expected = if ${os} { Err(()) } else { Ok(()) };
+    assert_eq!(actual(), expected);
+  }`,
+    false,
+  );
+  expect(
+    "match_value",
+    `#[test] fn match_value() -> Result<(), ()> {
+    match std::env::consts::OS {
+      "linux" => { assert!(true); Ok(()) }, _ => Ok(()),
+    }
+  }`,
+    true,
+  );
+  expect(
+    "empty_else",
+    `#[test] fn empty_else() {
+    if ${os} { assert!(true); } else {}
+  }`,
+    true,
+  );
+  expect(
+    "else_chain",
+    `#[test] fn else_chain() {
+    if std::env::consts::OS == "linux" { assert!(true); }
+    else if std::env::consts::OS == "macos" { assert!(true); }
+  }`,
+    true,
+  );
+  expect(
+    "else_chain",
+    `#[test] fn else_chain() {
+    if std::env::consts::OS == "linux" { assert!(true); }
+    else if std::env::consts::OS == "macos" { assert!(true); }
+    else { assert!(true); }
+  }`,
+    false,
   );
   expect(
     "fixture",

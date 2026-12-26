@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
+import { outcomesOf } from "../windows-report.mjs";
 import { LIST, parts, readList, windowsTests } from "../windows-tests.mjs";
 
 const root = new URL("../../../", import.meta.url);
@@ -268,26 +269,24 @@ test("a child success keeps the parent native ignore", () => {
 
 test("a should-panic failure and a foreign record do not count as skips", () => {
   const failed = program("core --lib", [`${slash} - should panic`], {
-    passed: 0,
+    passed: 1,
   });
   const at = failed.indexOf("test paths::works ... ok");
   failed.splice(
     at,
-    1,
+    0,
     `left out, 1 so far: ${slash}: the case returned without panicking`,
     "left out, 2 so far: child::unused: a reason from another harness",
-    "left out, 3 so far: child::finished: the child returned early",
-    "test child::finished ... ok",
   );
   const result = compare({ "2-rust": cargo(failed) });
   assert.equal(title(result), "Windows unit tests: nothing new, 0 gone");
   assert.match(
     result.text,
-    /^\| test:rust \| 1 \| 0 \| 0 \| 0 \| - \| 1 \| yes \|$/m,
+    /^\| test:rust \| 2 \| 1 \| 0 \| 0 \| - \| 1 \| yes \|$/m,
   );
   assert.doesNotMatch(
     result.text,
-    /child::(?:unused|finished)|the case returned without panicking/,
+    /child::unused|the case returned without panicking/,
   );
 });
 
@@ -296,19 +295,67 @@ test("a nested skip does not replace a parent pass with the same name", () => {
   const at = parent.indexOf("test paths::works ... ok");
   parent.splice(
     at,
-    0,
+    1,
+    "left out, 1 so far: paths::works: the parent needs a native fixture",
+    "test paths::works ... ",
     "nested harness left out, 1 so far: paths::works: the child uses a different containment mode",
-    "test paths::works ... ok",
+    "ok",
   );
+  assert.equal(outcomesOf(parent).results.get("paths::works"), "ok");
   const result = compare({ "2-rust": cargo(parent) });
   assert.match(
     result.text,
-    /^\| test:rust \| 1 \| 1 \| 0 \| 0 \| - \| 0 \| yes \|$/m,
+    /^\| test:rust \| 0 \| 0 \| 1 \| 0 \| - \| 0 \| yes \|$/m,
   );
+  assert.match(result.text, /paths::works: the parent needs a native fixture/);
   assert.doesNotMatch(
     result.text,
     /the child uses a different containment mode/,
   );
+});
+
+test("unreliable skip records leave the Windows counts unknown", () => {
+  for (const [reason, events] of [
+    [
+      "skip records cannot be assigned to the parent harness",
+      [
+        "left out, 1 so far: paths::works: the parent needs a native fixture",
+        "test paths::works ... ok",
+        "left out, 2 so far: child::works: the unmarked child returned early",
+        "test child::works ... ok",
+      ],
+    ],
+    [
+      "a skip record has no matching result and a pass line is missing",
+      [
+        "left out, 1 so far: paths::works: the parent needs a native fixture",
+        "test paths::works ... unrelated stderr",
+        "ok",
+      ],
+    ],
+    [
+      "a skip record has no test name",
+      [
+        "left out, 1 so far: <unnamed>: the serial run did not expose a name",
+        "test paths::works ... ok",
+      ],
+    ],
+  ]) {
+    const parent = program("core --lib", [], { passed: 1 });
+    const at = parent.indexOf("test paths::works ... ok");
+    parent.splice(at, 1, ...events);
+    const result = compare({ "2-rust": cargo(parent) });
+    assert.equal(result.code, 1);
+    assert.match(
+      result.text,
+      /Rust cases: ran and did nothing counts are unknown/,
+    );
+    assert.match(
+      result.text,
+      /^\| test:rust \| unknown \| unknown \| unknown \| 0 \| - \| 0 \| no \|$/m,
+    );
+    assert.ok(result.text.includes(reason));
+  }
 });
 
 test("a name that comes and goes is no news either way", () => {

@@ -41,7 +41,9 @@ macro_rules! contract_group {
             $(
                 #[test]
                 fn $name() {
-                    $crate::suite::harness::bounded(stringify!($name), || {
+                    let path = concat!(module_path!(), "::", stringify!($name));
+                    let (_, name) = path.split_once("::").expect("test module in the crate");
+                    $crate::suite::harness::bounded(name, || {
                         let env = $make(stringify!($name));
                         $crate::suite::$module::$name(&env);
                     });

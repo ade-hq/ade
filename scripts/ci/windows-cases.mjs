@@ -26,6 +26,9 @@ function countCargo(lines) {
     ran: sum("ran"),
     failed: sum("failed"),
     ignored: sum("ignored"),
+    skipProblems: counts.flatMap(({ skipProblem }, at) =>
+      skipProblem ? [`${programs[at][0].trim()}: ${skipProblem}`] : [],
+    ),
     left: counts.flatMap(({ left }, at) =>
       [...left].map(
         ([name, reason]) => `${programs[at][0].trim()}: ${name}: ${reason}`,
@@ -71,18 +74,30 @@ export function windowsCases(log) {
     results.reduce((total, result) => total + (result[key] ?? 0), 0);
   const notes = results.filter(({ note }) => note);
   const left = results.flatMap(({ left = [] }) => left);
+  const skipProblems = results.flatMap(({ skipProblems = [] }) => skipProblems);
+  const ran = skipProblems.length ? "unknown number of" : sum("ran");
   return [
-    `# Windows unit tests: ${sum("ran")} cases ran, ${sum("failed")} failed, ${sum("lost")} without a result${notes.length ? ", and programs that never started" : ""}`,
+    `# Windows unit tests: ${ran} cases ran, ${sum("failed")} failed, ${sum("lost")} without a result${notes.length ? ", and programs that never started" : ""}`,
     "",
-    `Rust cases that did nothing here: ${left.length}.`,
+    `Rust cases that did nothing here: ${skipProblems.length ? "unknown" : left.length}.`,
     "",
     "| Part of `bun run test` | Ran | Failed | Without a result | Ignored |",
     "| --- | --- | --- | --- | --- |",
     ...results.map(
-      ({ script, ran = "-", failed = "-", lost = "-", ignored = "-" }) =>
-        `| ${script} | ${ran} | ${failed} | ${lost} | ${ignored} |`,
+      ({
+        script,
+        ran = "-",
+        failed = "-",
+        lost = "-",
+        ignored = "-",
+        skipProblems = [],
+      }) =>
+        `| ${script} | ${skipProblems.length ? "unknown" : ran} | ${failed} | ${lost} | ${ignored} |`,
     ),
     ...(left.length ? ["", "~~~text", ...left, "~~~"] : []),
+    ...(skipProblems.length
+      ? ["", ...skipProblems.map((problem) => `- ${problem}`)]
+      : []),
     ...(notes.length
       ? [
           "",
