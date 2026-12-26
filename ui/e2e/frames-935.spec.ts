@@ -309,6 +309,22 @@ async function frame(page: Page, info: TestInfo, name: string) {
     };
   });
   console.log(`SEEN ${name} ${JSON.stringify(seen)}`);
+  const width = page.viewportSize()!.width;
+  const shape = await page.evaluate(() => {
+    const left = (each: Element | null | undefined) => Math.round(each?.getBoundingClientRect().left ?? -1);
+    const heads = [...document.querySelectorAll(".wt-columns > span")].map(left).slice(1);
+    const rows = [...document.querySelectorAll(".wt-row")];
+    return {
+      off: rows.filter((row) => [".wt-row-branch", ".wt-row-who", ".wt-row-unsaved"].some((each, n) => Math.abs(left(row.querySelector(each)) - heads[n]!) > 1)).length,
+      chevrons: rows.filter((row) => left(row.querySelector(".chevron")) >= left(row.querySelector(".wt-row-title"))).length,
+      dots: [...document.querySelectorAll(".wt-row .state-dot")].filter((dot) => getComputedStyle(dot).backgroundColor === "rgba(0, 0, 0, 0)").length,
+      tallest: Math.max(...rows.filter((row) => row.getAttribute("aria-expanded") === "false").map((row) => row.getBoundingClientRect().height)),
+    };
+  });
+  expect.soft(shape.chevrons, name).toBe(0);
+  expect.soft(shape.dots, name).toBe(0);
+  expect.soft(shape.tallest, name).toBeLessThanOrEqual(width === 390 ? 86 : 78);
+  if (width === 2560) expect.soft(shape.off, name).toBe(0);
   await shot(page, { path: info.outputPath(`${name}.png`), animations: "disabled" });
 }
 
