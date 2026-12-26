@@ -17,6 +17,7 @@ import {
 } from "./ci/lane.mjs";
 import { nativeJobs } from "./ci/native-jobs.mjs";
 import { unitJobNames } from "./ci/quick-evidence.mjs";
+import { rustTestSkips } from "./check-rust-test-skips.mjs";
 
 const policy = process.argv[2];
 const checks = ["product", "workflows"];
@@ -257,6 +258,26 @@ function checkInlineStrings(file, contents) {
 }
 
 function checkProduct() {
+  const known = new Map();
+  let exceptionFile;
+  const exceptions = new URL(
+    "./rust-test-skip-exceptions.txt",
+    import.meta.url,
+  );
+  for (const line of readFileSync(exceptions, "utf8").split(/\r?\n/)) {
+    if (!line || line.startsWith("#")) continue;
+    const header = line.match(/^\[(crates\/[^\]]+\.rs)\]$/);
+    if (header) {
+      exceptionFile = header[1];
+      continue;
+    }
+    const entry = line.match(/^(\w+)\t(.+)$/);
+    if (!entry || !exceptionFile)
+      throw new Error(`Malformed Rust skip exception: ${line}`);
+    const [, name, condition] = entry;
+    const key = JSON.stringify([exceptionFile, name, condition]);
+    known.set(key, (known.get(key) ?? 0) + 1);
+  }
   for (const file of files.filter(
     (path) => path === "Cargo.toml" || /^(crates|app|ui)\//.test(path),
   )) {
@@ -270,6 +291,19 @@ function checkProduct() {
     }
     if (/^ui\/src\/.*(?<!\.test)\.tsx$/.test(file))
       checkInlineStrings(file, contents);
+    if (file.startsWith("crates/") && file.endsWith(".rs")) {
+      for (const { name, condition, line } of rustTestSkips(file, contents)) {
+        const key = JSON.stringify([file, name, condition]);
+        const remaining = known.get(key);
+        if (remaining === 1) known.delete(key);
+        else if (remaining) known.set(key, remaining - 1);
+        else
+          fail(
+            `${file}:${line}`,
+            `Rust test or fixture ${name} leaves on a platform condition without a left_out reason`,
+          );
+      }
+    }
     if (file.startsWith("crates/ade-platform/")) continue;
 
     const platformSpecific = file.endsWith(".rs")
@@ -278,6 +312,10 @@ function checkProduct() {
     if (platformSpecific) {
       fail(file, "OS-specific cfg belongs in crates/ade-platform");
     }
+  }
+  for (const key of known.keys()) {
+    const [file, name] = JSON.parse(key);
+    fail(file, `Remove the obsolete Rust test skip exception for ${name}`);
   }
 }
 
