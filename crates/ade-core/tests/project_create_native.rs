@@ -453,15 +453,16 @@ fn a_malformed_included_git_config_names_the_included_file() {
     core.stop();
 }
 
-#[cfg(unix)]
 #[test]
 fn an_unreadable_owner_git_config_names_the_file_before_creation() {
-    use std::os::unix::fs::PermissionsExt;
-
+    if host_os() == HostOs::Windows {
+        eprintln!("Windows does not support the fixture's Unix read permission mode");
+        return;
+    }
     let (_directory, platform, mut core, projects) = identity_fixture();
     let config = platform.paths.home().join(".gitconfig");
     fs::write(&config, "[user]\nname = Owner\n").unwrap();
-    fs::set_permissions(&config, fs::Permissions::from_mode(0o000)).unwrap();
+    assert!(ade_platform::fixture_fs::deny_reading(&config).unwrap());
     assert_eq!(
         fs::read(&config).unwrap_err().kind(),
         std::io::ErrorKind::PermissionDenied
