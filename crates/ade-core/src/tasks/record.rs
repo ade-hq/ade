@@ -504,6 +504,7 @@ pub(crate) fn result(task: &TaskRecord, assignment_id: Option<String>) -> TaskRe
     TaskResult {
         task: task.summary.clone(),
         queued_dispatch: None,
+        unread_dispatch: None,
         assignment_id,
         receipt_id: None,
     }

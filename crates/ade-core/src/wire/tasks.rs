@@ -1569,9 +1569,19 @@ pub struct TaskResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queued_dispatch: Option<TaskQueuedDispatch>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub unread_dispatch: Option<TaskUnreadDispatch>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub assignment_id: Option<Uuid7>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub receipt_id: Option<Uuid7>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskUnreadDispatch {
+    pub role: String,
+    pub title: String,
+    pub resume: bool,
+    pub resume_by_owner: bool,
 }
 
 wire_enum!(TaskDispatchQueueState {

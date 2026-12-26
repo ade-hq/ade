@@ -76,19 +76,16 @@ fn view(row: &Row<'_>) -> Result<TaskQueuedDispatch, StoreError> {
 }
 
 fn queued(row: &Row<'_>) -> Result<QueuedDispatch, StoreError> {
-    let mut args: serde_json::Value = from_json(row, "args")?;
-    let idle_input = args
-        .as_object_mut()
-        .and_then(|args| args.remove("idle_input"))
-        .map(serde_json::from_value)
-        .transpose()?;
     Ok(QueuedDispatch {
         view: view(row)?,
         principal: from_json(row, "principal")?,
         target_generation: unsigned(row.get("target_generation")?)?,
-        args: serde_json::from_value(args)?,
+        args: from_json(row, "args")?,
         approval_revision: row.get("approval_revision")?,
-        idle_input,
+        idle_input: row
+            .get::<_, Option<i64>>("idle_input")?
+            .map(unsigned)
+            .transpose()?,
     })
 }
 
@@ -97,12 +94,13 @@ impl Store {
         &self,
         role: &str,
         generation: u64,
+        except_task: &str,
     ) -> Result<bool, StoreError> {
         Ok(self.connection.query_row(
             "SELECT EXISTS (SELECT 1 FROM task_dispatch_queue
              WHERE target_role_id = ?1 AND target_generation = ?2 AND state = 'queued'
-                 AND json_type(args, '$.idle_input') IS NOT NULL)",
-            params![role, integer(generation)?],
+                 AND idle_input IS NOT NULL AND task_id <> ?3)",
+            params![role, integer(generation)?, except_task],
             |row| row.get(0),
         )?)
     }
@@ -152,15 +150,11 @@ impl Store {
 
 pub(super) fn insert(connection: &Connection, dispatch: &QueuedDispatch) -> Result<(), StoreError> {
     let view = &dispatch.view;
-    let mut args = serde_json::to_value(&dispatch.args)?;
-    if let Some(position) = dispatch.idle_input {
-        args["idle_input"] = position.into();
-    }
     connection.execute(
         "INSERT INTO task_dispatch_queue
          (op_id, task_id, dispatcher, principal, target_role_id, target_generation,
-          purpose, attempt, args, created_at, state, reason, approval_revision)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'queued', ?11, ?12)",
+          purpose, attempt, args, created_at, state, reason, approval_revision, idle_input)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'queued', ?11, ?12, ?13)",
         params![
             view.op_id,
             view.task_id,
@@ -170,10 +164,11 @@ pub(super) fn insert(connection: &Connection, dispatch: &QueuedDispatch) -> Resu
             integer(dispatch.target_generation)?,
             enum_text(view.purpose)?,
             integer(view.attempt)?,
-            to_json(&args)?,
+            to_json(&dispatch.args)?,
             millis(&view.created_at)?,
             view.reason.map(enum_text).transpose()?,
-            dispatch.approval_revision
+            dispatch.approval_revision,
+            dispatch.idle_input.map(integer).transpose()?
         ],
     )?;
     Ok(())

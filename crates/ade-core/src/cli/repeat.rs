@@ -182,86 +182,73 @@ fn offer_dispatch(failure: &mut Failure, raw: &[OsString]) -> bool {
         return false;
     }
     let details = &mut failure.error.details;
-    let resume_only = details.get("resume_only").and_then(Value::as_bool) == Some(true);
-    let Some(role) = details.get("resume_role").and_then(Value::as_str) else {
-        if details.get("resume_by_owner").and_then(Value::as_bool) == Some(true) {
-            failure.hint = if resume_only {
-                "Ask the owner to restart the same session to read its outstanding assignment."
-            } else {
-                "Ask the owner to restart the same session, then repeat the dispatch."
-            };
+    if failure.error.code == "role_busy"
+        && details.get("resume_only").and_then(Value::as_bool) == Some(true)
+    {
+        if let Some(role) = details.get("resume_role").and_then(Value::as_str) {
+            let commands = dispatch_followup(&parsed, role, true);
+            details.extend(commands);
+            failure.hint = "Restart the same session to read its outstanding assignment.";
             return true;
         }
-        let reason = details.get("reason").and_then(Value::as_str);
-        let hint = match (failure.error.code.as_str(), reason) {
-            ("not_idle", Some("draft_possible")) => {
-                "Send or clear the unsent text in the agent's terminal, then repeat the dispatch."
-            }
-            ("not_idle", Some("needs_owner")) => {
-                "Respond to the open question or approval in the agent's tab, then repeat the dispatch."
-            }
-            ("not_idle", Some("background_work")) => {
-                "Wait for the agent's background work to finish, then repeat the dispatch."
-            }
-            (
-                "account_unusable",
-                Some(
-                    "at_limit"
+        if details.get("resume_by_owner").and_then(Value::as_bool) == Some(true) {
+            failure.hint =
+                "Ask the owner to restart the same session to read its outstanding assignment.";
+            return true;
+        }
+    }
+    let reason = details.get("reason").and_then(Value::as_str);
+    if failure.error.code != "account_unusable"
+        || !matches!(
+            reason,
+            Some(
+                "at_limit"
                     | "restore_limit"
                     | "vendor_limit_reached"
                     | "ceiling_reached"
                     | "share_reached"
-                    | "overflow_maximum_exceeded",
-                ),
-            ) => {
-                "Wait for the account's limit to reset, then repeat the dispatch, or choose another agent."
-            }
-            ("not_idle", Some("dispatch_unwoken")) => {
-                failure.hint = "Choose another agent for this task.";
-                return true;
-            }
-            _ => return false,
-        };
-        if again_in(shells(), raw, &environment_secrets()).is_some() {
-            let args: Vec<_> = raw.iter().filter_map(|arg| arg.to_str()).collect();
-            let commands: Vec<_> = shells().iter().filter_map(|shell|
-                Some(json!({"shell":shell.name(), "dispatch":command(*shell, &args, "")?.trim_end()}))
-            ).collect();
-            details.insert("run_again".into(), commands.into());
-        }
-        failure.hint = hint;
-        return true;
-    };
-    let mut relaunch = Vec::new();
+                    | "overflow_maximum_exceeded"
+            )
+        )
+    {
+        return false;
+    }
+    if again_in(shells(), raw, &environment_secrets()).is_some() {
+        let args: Vec<_> = raw.iter().filter_map(|arg| arg.to_str()).collect();
+        let commands: Vec<_> = shells().iter().filter_map(|shell|
+            Some(json!({"shell":shell.name(), "dispatch":command(*shell, &args, "")?.trim_end()}))
+        ).collect();
+        details.insert("run_again".into(), commands.into());
+    }
+    failure.hint =
+        "Wait for the account's limit to reset, then repeat the dispatch, or choose another agent.";
+    true
+}
+
+pub(super) fn dispatch_followup(
+    parsed: &Args,
+    role: &str,
+    resume: bool,
+) -> crate::wire::JsonObject {
+    let mut args = Vec::new();
     if let Some(project) = parsed.project.as_deref() {
-        relaunch.extend(["--project", project]);
+        args.extend(["--project", project]);
     }
     if let Some(session) = parsed.session.as_deref() {
-        relaunch.extend(["--session", session]);
+        args.extend(["--session", session]);
     }
-    relaunch.extend(["role", "relaunch", role, "--resume"]);
-    let dispatch = (!resume_only && again_in(shells(), raw, &environment_secrets()).is_some())
-        .then(|| {
-            raw.iter()
-                .filter_map(|arg| arg.to_str())
-                .collect::<Vec<_>>()
-        });
-    let again: Option<Vec<_>> = shells().iter().map(|shell| {
-        let mut form = json!({"shell":shell.name(), "relaunch":command(*shell, &relaunch, "")?.trim_end()});
-        if let Some(dispatch) = &dispatch {
-            form["dispatch"] = command(*shell, dispatch, "")?.trim_end().into();
-        }
-        Some(form)
-    }).collect();
-    if let Some(again) = again {
-        details.insert("run_again".into(), again.into());
-    }
-    failure.hint = if resume_only {
-        "Restart the same session to read its outstanding assignment."
+    if resume {
+        args.extend(["role", "relaunch", role, "--resume"]);
     } else {
-        "Restart the same session, then repeat the dispatch."
-    };
-    true
+        args.extend(["role", "show", role]);
+    }
+    let commands: Vec<_> = shells()
+        .iter()
+        .filter_map(|shell| {
+            Some(json!({"shell":shell.name(), "relaunch":command(*shell, &args, "")?.trim_end()}))
+        })
+        .collect();
+    crate::wire::JsonObject::from_iter([("run_again".into(), commands.into())])
 }
 
 /// The two commands for each of `shells`, or none when one of them would change an argument.

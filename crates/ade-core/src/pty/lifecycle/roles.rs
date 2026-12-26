@@ -190,26 +190,34 @@ impl RoleLaunch {
         }
     }
 
-    /// Ask the launch checks while an idle-dispatch source is still alive.
-    pub(super) fn check_idle_dispatch(
-        &mut self,
+    fn approve_replacement(
+        &self,
         service: &Arc<Service>,
         store: &Store,
-        principal: &Principal,
-    ) -> Result<()> {
-        let approval = self.approval.as_ref().ok_or_else(internal)?;
-        self.check_model(service, store, principal)?;
+        approval: &LaunchApproval,
+    ) -> Result<Checked> {
         let terms = approval.terms(store, &self.role, &self.row)?;
+        let checked = service
+            .approvals
+            .check(service, store, &approval.request, terms.clone())?;
         LaunchApproval::require_planned_account(&terms, self.account.as_ref())?;
         self.preflight_replacement(
             service,
             store,
             terms.subject.terms.sandbox.unwrap_or_default(),
         )?;
-        // An owner dispatch has no approval requester. A project overage consent can also
-        // leave the launch without a question. Neither silently starts a metered idle role.
-        self.non_metered =
-            crate::ipc::receipts::requester(principal).is_none() || terms.reasons.is_empty();
+        Ok(checked)
+    }
+
+    /// Ask the launch checks while an idle-dispatch source is still alive.
+    pub(super) fn check_idle_dispatch(
+        &self,
+        service: &Arc<Service>,
+        store: &Store,
+        principal: &Principal,
+    ) -> Result<()> {
+        let approval = self.approval.as_ref().ok_or_else(internal)?;
+        self.check_model(service, store, principal)?;
         if let Some(binding) = &self.account {
             let account = store
                 .account(&binding.account_id)
@@ -217,11 +225,6 @@ impl RoleLaunch {
                 .ok_or_else(|| not_found("account", &binding.account_id))?;
             service.require_account_home(&account)?;
             gate::refuse_held(store, &binding.account_id)?;
-            if self.non_metered
-                && let Some(refusal) = crate::accounts::moves::metered_refusal(&account)
-            {
-                return Err(refusal);
-            }
             let limits = &service.accounts.limits;
             if let Some(refusal) = gate::asked_refusal(
                 limits,
@@ -236,9 +239,7 @@ impl RoleLaunch {
                 return Err(refusal);
             }
         }
-        service
-            .approvals
-            .check(service, store, &approval.request, terms)?;
+        self.approve_replacement(service, store, approval)?;
         Ok(())
     }
 }
@@ -1903,11 +1904,18 @@ impl Manager {
             }
             if route::concerns(&store, args)? {
                 // The route asks vendors, so what no account changes is refused before it.
-                let (_, row, _, _) = relaunchable(service, &store, receipt, args, approval_id)?;
+                let (_, row, _, pristine) =
+                    relaunchable(service, &store, receipt, args, approval_id)?;
                 let session = self.session(&row)?;
                 super::moves::refuse_moving(&session)?;
-                let gates = if core { Gates::Strict } else { Gates::Asked };
-                route::Press::relaunch(service, &store, receipt, args, gates)?
+                if pristine.is_some() {
+                    // A bare resume of a pristine process goes back to its own account.
+                    // Keep the caller's arguments so relaunchable can check the evidence again.
+                    None
+                } else {
+                    let gates = if core { Gates::Strict } else { Gates::Asked };
+                    route::Press::relaunch(service, &store, receipt, args, gates)?
+                }
             } else {
                 None
             }
@@ -1930,6 +1938,7 @@ impl Manager {
         };
         let pick = route.as_ref().and_then(|route| route.pick.clone());
         let mut reset = None;
+        let mut pristine_account = None;
         let (mut role, row, location, resume, project_record, pristine) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
@@ -1946,6 +1955,9 @@ impl Manager {
                     return Err(not_resumable("missing_account"));
                 }
                 if let Some(source) = source {
+                    if pristine.is_some() {
+                        pristine_account = Some(source.clone());
+                    }
                     // The accounts of Codex share one history: the plain relaunch below resumes
                     // there, and only the other clients carry it.
                     let shares = route.is_some() && binding.client == AccountClient::Codex;
@@ -1977,7 +1989,10 @@ impl Manager {
                     let (target, _) = crate::accounts::select(
                         &store,
                         &ResolveArgs {
-                            account_id: args.account_id.clone(),
+                            account_id: args
+                                .account_id
+                                .clone()
+                                .or_else(|| pristine_account.clone()),
                             client: args.client.unwrap_or(role.client),
                             role_id: Some(role.id.clone()),
                             project_id: Some(role.project_id.clone()),
@@ -2107,7 +2122,7 @@ impl Manager {
             &project_record,
             LaunchOptions {
                 managed: mode,
-                account_id: args.account_id.as_deref(),
+                account_id: args.account_id.as_deref().or(pristine_account.as_deref()),
                 registered_role: true,
                 prompt: prompt.as_deref(),
                 resume: resume.as_ref(),
@@ -2126,6 +2141,9 @@ impl Manager {
         )?;
         launch.choice = choice;
         launch.client_choice = client_choice;
+        if pristine_account.is_some() {
+            launch.saves_account = false;
+        }
         if let Some(route) = &route {
             launch.saves_account = false;
             launch.non_metered = route.non_metered;
@@ -2213,17 +2231,7 @@ impl Manager {
                 args.recovery_revision,
                 args.session == AdapterSessionMode::Resume,
             )?;
-            let terms = approval.terms(&store, &launch.role, &launch.row)?;
-            let checked =
-                service
-                    .approvals
-                    .check(service, &store, &approval.request, terms.clone())?;
-            LaunchApproval::require_planned_account(&terms, launch.account.as_ref())?;
-            launch.preflight_replacement(
-                service,
-                &store,
-                terms.subject.terms.sandbox.unwrap_or_default(),
-            )?;
+            let checked = launch.approve_replacement(service, &store, &approval)?;
             let decision = (launch.account_pick.as_ref())
                 .and_then(|pick| pick.admitted(None, launch.row.generation));
             let changes = history::changes(decision.as_ref());
@@ -2273,7 +2281,7 @@ impl Manager {
                 && !session
                     .running()
                     .filter(|process| process.generation == args.expect_generation)
-                    .is_some_and(|process| process.writer.stop_after_return(position))
+                    .is_some_and(|process| process.writer.stop_for_dispatch(position, None))
             {
                 return Err(not_resumable("unverified"));
             }

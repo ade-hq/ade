@@ -14,6 +14,7 @@ use crate::{
         record, returns, reviews,
     },
     wire::{
+        agents::{AdapterRole, AdapterSession},
         common::ErrorCode,
         tasks::{
             TaskAssignArgs, TaskDispatchPurpose, TaskDispatchQueueReason, TaskDispatchQueueState,
@@ -59,6 +60,41 @@ pub(crate) async fn watch(service: Weak<Service>) {
 }
 
 impl Manager {
+    pub(in crate::pty) fn idle_dispatch_account_allowed(
+        &self,
+        store: &Store,
+        row: &TerminalRecord,
+        role: &AdapterRole,
+        binding: &AdapterSession,
+    ) -> Result<bool> {
+        let Some(plan) = super::managed_plan::read(store, &role.project_id)? else {
+            return Ok(true);
+        };
+        let project = roles::role_project_record(store, &role.project_id)?;
+        if project.origin == crate::wire::projects::ProjectOrigin::Sandbox {
+            return Ok(true);
+        }
+        let Some(account_id) = resume_source(store, row, binding)? else {
+            return Ok(true);
+        };
+        if store
+            .role_choice(&role.id)
+            .map_err(store_failure)?
+            .is_some_and(|(client, account)| client == binding.client && account == account_id)
+        {
+            return Ok(true);
+        }
+        let account = store.account(&account_id).map_err(store_failure)?;
+        // A bare resume through the plan only keeps an unchosen source when the
+        // plan includes it and permits its billing. Dispatch keeps the conversation
+        // on its source, so leave the assignment as mail when that source is excluded.
+        Ok(
+            crate::accounts::gate::managed::entry(&plan.plan, &account_id).is_some()
+                && account
+                    .is_some_and(|row| crate::accounts::moves::metered_refusal(&row).is_none()),
+        )
+    }
+
     fn advance_dispatches(&self, service: &Arc<Service>) {
         if self.check_stopping().is_err() || service.window_close_pending() {
             return;
@@ -164,6 +200,7 @@ impl Manager {
                     &role,
                     &entry.view.task_id,
                 )?
+                .idle()
                 .filter(|idle| Some(idle.position) == entry.idle_input)
                 .ok_or_else(|| chain::conflict("changed"))?
                 .binding
@@ -172,6 +209,12 @@ impl Manager {
             };
             roles::check_lease(&store, &role, &row, &binding, stopping)?;
             super::window_close::check_resume_limit(service, &store, &row)?;
+            if entry.idle_input.is_some()
+                && !stopping
+                && !self.idle_dispatch_account_allowed(&store, &row, &role, &binding)?
+            {
+                return Err(chain::conflict("changed"));
+            }
             let account = resume_source(&store, &row, &binding)?;
             let checkout = returns::Checkout::load(&store, &task, None)?;
             let location =
@@ -313,6 +356,7 @@ impl Manager {
                 }
                 roles::check_lease(&store, &launch.role, &current, &binding, stopping)?;
                 super::window_close::check_resume_limit(service, &store, &current)?;
+                // Check the chosen account and approval while the source can still keep running.
                 launch.check_idle_dispatch(service, &store, &entry.principal)?;
                 if stopping {
                     roles::check_resume_binding(
@@ -378,6 +422,7 @@ impl Manager {
                 role,
                 &entry.view.task_id,
             )?
+            .idle()
             .filter(|idle| {
                 Some(idle.position) == entry.idle_input
                     && idle.binding.id == binding.id
@@ -389,7 +434,10 @@ impl Manager {
             .and_then(|session| session.running())
             .filter(|process| process.generation == row.generation)
             .ok_or_else(changed)?;
-        if !process.writer.stop_after_return(idle.position) {
+        if !process
+            .writer
+            .stop_for_dispatch(idle.position, idle.last_write)
+        {
             return Err(changed());
         }
         Ok(())

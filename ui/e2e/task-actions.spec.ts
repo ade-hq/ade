@@ -13,6 +13,7 @@ import {
   teamProject,
   terminals,
   workerRole,
+  workerTerminal,
 } from "./support/control-core";
 
 const at = "2026-01-01T00:00:00.000Z";
@@ -102,6 +103,7 @@ type Setup = FixtureBuild & {
   phone: boolean;
   denyDispatch: boolean;
   idleRefusal: boolean;
+  unreadDispatch: boolean;
   supportsDiff: boolean;
   truncated: boolean;
   assignment: string;
@@ -335,6 +337,27 @@ function bridge(setup: Setup) {
         return reply({ receipt: setup.task.merge, tasks: [setup.task] });
       }
       case "task.dispatch":
+        if (setup.unreadDispatch) {
+          const role = setup.roles.find((row) => row.control?.set === "worker");
+          if (!role) throw new Error("Missing worker");
+          return reply({
+            task: {
+              ...setup.task,
+              holder: {
+                holder: { kind: "role", role_id: role.id },
+                assignment_id: setup.assignment,
+                purpose: "work",
+              },
+            },
+            assignment_id: setup.assignment,
+            unread_dispatch: {
+              role: role.key,
+              title: role.title,
+              resume: true,
+              resume_by_owner: false,
+            },
+          });
+        }
         if (setup.idleRefusal)
           return send({
             t: "res",
@@ -501,6 +524,7 @@ type OpenOptions = {
   phone?: boolean;
   denyDispatch?: boolean;
   idleRefusal?: boolean;
+  unreadDispatch?: boolean;
   supportsDiff?: boolean;
   ready?: boolean;
   truncated?: boolean;
@@ -518,6 +542,7 @@ async function openBoard(
     phone: options.phone ?? false,
     denyDispatch: options.denyDispatch ?? false,
     idleRefusal: options.idleRefusal ?? false,
+    unreadDispatch: options.unreadDispatch ?? false,
     supportsDiff: options.supportsDiff ?? true,
     truncated: options.truncated ?? false,
     epoch,
@@ -1153,4 +1178,49 @@ test("dispatch refusal frames @webkit", async ({ page }, info) => {
       animations: "disabled",
     });
   }
+});
+
+test("an unread dispatch receipt links to its existing agent tab @webkit", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 800, height: 600 });
+  await open(page, "en", { unreadDispatch: true });
+  const text = labels.en;
+  const dispatch = page.locator("details.task-journal-action");
+  await dispatch.getByText(text.dispatch, { exact: true }).click();
+  await dispatch.getByRole("button", { name: text.choose }).click();
+  await dispatch
+    .getByRole("combobox", { name: text.agent })
+    .selectOption(workerRole);
+  await dispatch.getByRole("button", { name: text.send, exact: true }).click();
+  const receipt = dispatch.getByRole("status");
+  await expect(receipt).toContainText(
+    "Task assigned, but Разработчик 2 will not read it on its own.",
+  );
+  await expect(receipt).toContainText(
+    "In the agent’s tab, press ‘Restart the same session’ to start the task.",
+  );
+  const tab = receipt.getByRole("button", { name: "Open agent’s tab" });
+  await tab.scrollIntoViewIfNeeded();
+  await expect(tab).toBeInViewport();
+  await expect
+    .poll(() =>
+      tab.evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        return (
+          document.elementFromPoint(
+            box.x + box.width / 2,
+            box.y + box.height / 2,
+          ) === element
+        );
+      }),
+    )
+    .toBe(true);
+  await shot(page, {
+    path: info.outputPath("dispatch-unread-800.png"),
+    animations: "disabled",
+  });
+  await tab.click();
+  await expect(page).toHaveURL(new RegExp("[?&]terminal=" + workerTerminal));
+  expect(await actionRequests(page)).toHaveLength(1);
 });
