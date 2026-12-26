@@ -205,6 +205,53 @@ async fn an_answer_to_one_standing_agent_wakes_every_other_that_waits_for_it() {
     }
 }
 
+/// Event: the client gave two agents at their limit no answer, or said that a key pays. The person
+/// signs the plan in and lets adehq check the account. Both agents look at once and go on, after
+/// one question for both: they do not sleep until their next look.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_check_by_the_person_wakes_every_standing_agent_of_the_account() {
+    for (method, obstacle) in [("silent", "no_reading"), ("api_key", "metered")] {
+        let (core, mut owner, pair) = team().await;
+        let mut roles = Vec::new();
+        for key in ["one", "two"] {
+            let role = Role::limited(&core, &mut owner, &pair, key).await;
+            allow(&mut owner, &role, "ade", &["reset"], 0).await;
+            roles.push(role);
+        }
+        client_says(&pair.first, method);
+        for role in &roles {
+            has_room(&core, &pair, role, now() - 30 * MINUTE).await;
+        }
+        for role in &roles {
+            held_back(&core, &mut owner, &pair, role, obstacle).await;
+        }
+        two_looks(&core).await;
+        none_started(&core, "the reset of two standing agents", method);
+
+        client_says(&pair.first, "claude.ai");
+        fs::write(pair.first.home.join("asked"), "").unwrap();
+        let check = json!({"account_id": pair.first.id});
+        ok(&owner.req("account.check_sign_in", check).await);
+        assert_eq!(questions(&pair.first), 1, "{method}");
+        two_looks(&core).await;
+        two_looks(&core).await;
+        let mut started: Vec<_> = core.launches.try_iter().map(|one| one.session).collect();
+        let asked = questions(&pair.first) - 1;
+        eprintln!(
+            "ran: a check by the person after {method}: {} started, asked {asked}",
+            started.len()
+        );
+        let mut expected: Vec<_> = roles
+            .iter()
+            .map(|role| role.launch.session.clone())
+            .collect();
+        started.sort();
+        expected.sort();
+        assert_eq!(started, expected, "{method}");
+        assert_eq!(asked, 1, "{method}");
+    }
+}
+
 /// Event: after the restart nobody is signed in any more, as when the status itself has lost a slow
 /// renewal. The agent does not come back, and the account says why.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
