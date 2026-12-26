@@ -31,6 +31,8 @@ struct Stays {
     asked: AtomicUsize,
     /// How often it was asked for the status of its sign-in.
     status: AtomicUsize,
+    /// Who it says is signed in, or "silent".
+    method: Mutex<&'static str>,
     held_answer: Mutex<Option<HeldAnswer>>,
 }
 
@@ -43,6 +45,7 @@ impl Stays {
             silent: AtomicBool::new(false),
             asked: AtomicUsize::new(0),
             status: AtomicUsize::new(0),
+            method: Mutex::new("claude.ai"),
             held_answer: Mutex::new(None),
         });
         let (send, launches) = mpsc::channel();
@@ -57,7 +60,11 @@ impl Stays {
                     ["auth", "status"] | ["--safe-mode", "auth", "status"] => {
                         double.status.fetch_add(1, Ordering::SeqCst);
                         let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
-                        let status = json!({"authMethod": "claude.ai", "subscriptionType": "pro",
+                        let method = *double.method.lock().unwrap();
+                        if method == "silent" {
+                            return;
+                        }
+                        let status = json!({"authMethod": method, "subscriptionType": "pro",
                                             "configDirectory": home.map(PathBuf::from)});
                         ctx.write_out(status.to_string().as_bytes()).unwrap();
                     }
@@ -847,4 +854,62 @@ async fn an_agent_that_crashed_beside_an_idle_one_goes_on_after_one_question() {
     comes_back(&core, &[crashed]).await;
     assert_eq!(client.asked.load(Ordering::SeqCst), 1);
     client.leaves(&core);
+}
+
+/// Event: a lead sends an agent on, the client names a key, and nothing starts. Another agent of that
+/// account crashes within the minute in which one answer serves all of them. An answer that named a
+/// key serves nobody, and neither does none: the numbers of a moment ago start no one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_that_named_a_key_brings_no_agent_back_where_a_key_pays() {
+    if !has_a_probe() {
+        return;
+    }
+    for method in ["api_key", "silent"] {
+        let (mut core, _vendor, mut owner, pair) = fixture().await;
+        let reset = now() + 60 * MINUTE;
+        let client = Stays::install(&mut core, (30, reset), Told::Ago(0));
+        let on = (pair.project.as_str(), &pair.first);
+        let (_, process) = core
+            .launch(&mut owner, &pair.project, &pair.second.id, "pm", "pm")
+            .await;
+        let mut lead = core.capability(&process).await.0;
+        let sent = idle_role(&core, &mut owner, on, "sent", &[]).await;
+        let crashed = idle_role(&core, &mut owner, on, "crashed", &["crash"]).await;
+        plan(&core, &pair.project, &[(&pair.first, None)], &[], false);
+        under_lock(&core, || {
+            // The account was named for the first start. From here on the plan decides.
+            let forget = "DELETE FROM role_accounts WHERE role_id = ?1";
+            let forgotten = core.db().execute(forget, [sent.id.as_str()]);
+            assert_eq!(forgotten.unwrap(), 1);
+            figures(&core.db(), &pair.first, reset, 0);
+        });
+        *client.method.lock().unwrap() = "api_key";
+        let args = json!({"role_id": sent.id, "expect_generation": 1, "grace_ms": 0,
+            "session": "resume"});
+        let answer = lead.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+        println!("a key is named: {answer}");
+        assert!(answer["error"].is_object(), "{answer}");
+        assert_no_launch(&core);
+
+        *client.method.lock().unwrap() = method;
+        let terminal = crashed.terminal["id"].as_str().unwrap();
+        core.service().pty.test_type(terminal, b"exit\r");
+        if method == "silent" {
+            waits_with(&core, &crashed, "sign_in_check").await;
+        } else {
+            let failed =
+                "SELECT reason FROM recovery_episodes WHERE role_id = ?1 AND state = 'failed'";
+            let reason = wait("the end of the recovery", || {
+                let id = crashed.id.as_str();
+                (core
+                    .db()
+                    .query_row(failed, [id], |row| row.get::<_, String>(0)))
+                .ok()
+            })
+            .await;
+            assert_eq!(reason, "billing_route");
+        }
+        assert_no_launch(&core);
+        client.leaves(&core);
+    }
 }

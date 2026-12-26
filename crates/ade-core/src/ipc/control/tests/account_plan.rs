@@ -272,6 +272,19 @@ const SAYS_NOTHING: &str = "codex-says-nothing";
 /// In the account's folder: this Codex ends before it says anything about its limits.
 const TELLS_NO_LIMITS: &str = "codex-tells-no-limits";
 
+/// In the account's folder: who this Codex says is signed in, instead of ChatGPT.
+const SIGNED_IN_WITH: &str = "codex-signed-in-with";
+
+/// What `account/read` answers.
+fn codex_account(ctx: &ProcCtx) -> Value {
+    let home = ctx.environment().get(OsStr::new("CODEX_HOME"));
+    let named = home.and_then(|home| fs::read_to_string(Path::new(home).join(SIGNED_IN_WITH)).ok());
+    match named {
+        Some(method) => json!({"type": method}),
+        None => json!({"type": "chatgpt", "planType": "plus"}),
+    }
+}
+
 /// What `config/read` answers: the settings of the account's folder.
 fn codex_settings(ctx: &ProcCtx) -> Option<Value> {
     let home = ctx
@@ -309,7 +322,7 @@ fn fake_codex_with(
                 on_request(&ctx, method);
                 let result = match method {
                     "initialize" => json!({"userAgent":"fixture"}),
-                    "account/read" => json!({"requiresOpenaiAuth":true,"account":{"type":"chatgpt","planType":"plus"}}),
+                    "account/read" => json!({"requiresOpenaiAuth":true,"account":codex_account(&ctx)}),
                     "account/rateLimits/read" if ctx.environment().get(OsStr::new("CODEX_HOME"))
                         .is_some_and(|home| Path::new(home).join(TELLS_NO_LIMITS).exists()) => return,
                     "account/rateLimits/read" => json!({"rateLimits":{"limitId":"codex","primary":{

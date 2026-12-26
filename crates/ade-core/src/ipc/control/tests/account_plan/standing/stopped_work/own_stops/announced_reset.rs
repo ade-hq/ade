@@ -1920,3 +1920,52 @@ fn tells(core: &Core, what: &str) {
         }
     }
 }
+
+/// Event: an agent that adehq stopped at the project's share waits, and another account can be asked
+/// for its limits. The stored reading of it shows room, of this moment, one minute old or four, and
+/// the person has signed that account in with a key outside adehq since. A reading says nothing of
+/// who pays: the client is asked, and nothing is started. By the plan that the client names the
+/// agent goes on there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reading_with_room_takes_no_agent_to_an_account_that_a_key_pays() {
+    if !has_a_probe() {
+        return;
+    }
+    let (mut all, mut expected) = (Vec::new(), Vec::new());
+    for ago in [0, MINUTE, 4 * MINUTE] {
+        for method in ["api_key", "claude.ai"] {
+            let (core, pair, worker, _) = stopped_with_nowhere_to_go(false).await;
+            // What the client said at the registration is as old as the reading.
+            core.service().accounts.proofs.age(ago);
+            client_says(&pair.second, method);
+            under_lock(&core, || {
+                pair.second.reading_at(&core, 20, far_reset(), now() - ago);
+                looks_again(&core);
+            });
+            let mut started = wait("the question to the other account or a start there", || {
+                if let Ok(launch) = core.launches.try_recv() {
+                    return Some(Some(launch));
+                }
+                (questions(&pair.second) > 0).then_some(None)
+            })
+            .await;
+            if started.is_none() {
+                // Time for the start that follows the answer.
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                started = core.launches.try_recv().ok();
+            }
+            let asked = questions(&pair.second);
+            let times = usize::from(started.is_some());
+            eprintln!(
+                "ran: a reading with room, {ago} ms old, the client says {method}: {times} \
+                 started, asked {asked}"
+            );
+            if let Some(launch) = started.filter(|_| method == "claude.ai") {
+                assert_resume(&launch, &pair.second, &worker.launch);
+            }
+            all.push((ago, method, times, asked > 0));
+            expected.push((ago, method, usize::from(method == "claude.ai"), true));
+        }
+    }
+    assert_eq!(all, expected);
+}
