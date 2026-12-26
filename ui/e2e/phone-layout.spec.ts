@@ -1,4 +1,5 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { ru } from "../src/i18n/ru";
 import type {
   Common_AdapterRole,
   Common_Terminal,
@@ -167,7 +168,19 @@ test("Agents keep full names and accounts and align names with role controls @we
       "the name and the role control do not overlap",
     ).toBe(true);
     const rowBox = (await row.boundingBox())!;
-    for (const box of [nameBox, roleBox]) {
+    const inside = [nameBox];
+    // Only the sentence of an unconfirmed start may take the badge's place, and
+    // then no part of the badge is seen.
+    const unconfirmed = row.locator('[data-launch="unverified"]');
+    const note = row.locator(".agent-row-note", { has: unconfirmed });
+    if ((await note.count()) > 0) {
+      await expect(unconfirmed).toHaveText(ru.control.role.unverified);
+      await expect(unconfirmed).toBeInViewport({ ratio: 0.9 });
+      await expect(note).toHaveCSS("overflow", "hidden");
+      const noteBox = (await note.boundingBox())!;
+      expect(roleBox.y).toBeGreaterThanOrEqual(noteBox.y + noteBox.height - 1);
+    } else inside.push(roleBox);
+    for (const box of inside) {
       expect(box.x).toBeGreaterThanOrEqual(rowBox.x);
       expect(box.x + box.width).toBeLessThanOrEqual(rowBox.x + rowBox.width);
       expect(box.y).toBeGreaterThanOrEqual(rowBox.y);

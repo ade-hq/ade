@@ -278,7 +278,10 @@ for (const width of [390, 1024, 1200, 1440] as const)
         `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
         ".project-panel-terminals .role-tab-state",
       ],
-      [`/?project=${teamId}&tab=agents`, ".project-body .agent-row-state"],
+      [
+        `/?project=${teamId}&tab=agents`,
+        `.project-body [data-opener="roster:${workerTerminal}"] .agent-row-state`,
+      ],
     ] as const;
     const notice = (page: Page) =>
       page.locator('[data-launch="unverified"]').filter({ visible: true });
