@@ -1,0 +1,247 @@
+//! An agent that a gate stopped, and that no other account took only because its client did not say
+//! who is signed in (accounts.md 5.3). The role's recovery asks again by itself; without one the
+//! core asks for an hour, and then tells the person and whoever gave out the work.
+
+use super::*;
+use crate::{
+    supervisor::{duty, timestamp},
+    wire::{accounts::UnansweredSignIn, events::SubscriptionData, terminals::State},
+};
+
+pub(super) const DETAIL: &str =
+    "The client of the account that could take this agent did not say who is signed in";
+
+/// When the client is asked again, counted from its first silence. The last one ends the wait.
+#[cfg(not(test))]
+const ASKS_MS: [i64; 6] = [60_000, 360_000, 1_260_000, 2_160_000, 3_060_000, 3_600_000];
+#[cfg(test)]
+const ASKS_MS: [i64; 3] = [3_000, 6_000, 12_000];
+const LAST_MS: i64 = ASKS_MS[ASKS_MS.len() - 1];
+
+/// How long a try can take. The next time is written before the try, so that neither a try without
+/// a result nor a restart of the core loses the wait or asks sooner.
+#[cfg(not(test))]
+const TRY_MS: i64 = 300_000;
+#[cfg(test)]
+const TRY_MS: i64 = 6_000;
+
+fn since(skip: &AccountMoveSkip) -> Option<i64> {
+    let unanswered = skip.unanswered.as_ref()?;
+    parse_limit_timestamp(&unanswered.since)
+}
+
+/// Gives each silent account its next question. `asked`: those whose client said nothing when it
+/// was asked who is signed in. One whose old reading could not be renewed, since the client did not
+/// answer, is silent too. Whether the last question has passed, and nothing else brings a try.
+pub(in crate::pty::lifecycle) fn mark(
+    store: &Store,
+    role: &str,
+    (terminal, generation): (&str, u64),
+    asked: BTreeSet<String>,
+    skipped: &mut Vec<AccountMoveSkip>,
+) -> Result<bool> {
+    let ended = store
+        .generation(terminal, generation)
+        .map_err(store_failure)?;
+    let by_itself = match &ended {
+        Some(ended) => duty::brings_back(store, role, ended).map_err(store_failure)?,
+        None => true,
+    };
+    if by_itself {
+        return Ok(false);
+    }
+    let standing = store.active_move_block(terminal).map_err(store_failure)?;
+    let before = |account: &str| {
+        let mut skips = standing.iter().flat_map(|block| &block.skipped);
+        skips.find(|skip| skip.account_id == account)
+    };
+    let mut silent = asked;
+    for skip in skipped.iter() {
+        // The end of a kept reserve has times of its own.
+        let of_a_reserve = skip.until.is_some()
+            && before(&skip.account_id).is_none_or(|before| before.unanswered.is_none());
+        if !of_a_reserve && crate::accounts::moves::unanswered(store, skip, None)? {
+            silent.insert(skip.account_id.clone());
+        }
+    }
+    let at = now();
+    let mut over = false;
+    skipped.retain(|skip| !silent.contains(&skip.account_id));
+    for account_id in silent {
+        let Some(row) = store.account(&account_id).map_err(store_failure)? else {
+            continue;
+        };
+        // The clock can have been set back since.
+        let first = (before(&account_id).and_then(since)).map_or(at, |first| first.min(at));
+        let next = (ASKS_MS.iter())
+            .map(|after| first.saturating_add(*after))
+            .find(|next| *next > at);
+        over |= next.is_none();
+        skipped.push(AccountMoveSkip {
+            account_id,
+            reason: MoveSkipReason::ReadingUnknown,
+            until: next.map(timestamp),
+            unanswered: Some(UnansweredSignIn {
+                client: row.account.client,
+                since: timestamp(first),
+            }),
+        });
+    }
+    Ok(over && !brings_a_try(skipped))
+}
+
+fn brings_a_try(skipped: &[AccountMoveSkip]) -> bool {
+    (skipped.iter()).any(|skip| gives_a_try(skip) && skip.until.is_some())
+}
+
+/// What a standing block with silent accounts needs now.
+pub(super) enum Due {
+    Nothing,
+    /// These accounts are asked now.
+    Asks(Vec<String>),
+    /// The project does not move its agents any more.
+    Stops,
+    /// The hour has passed, as while the core did not run: nobody is started after it.
+    Over,
+}
+
+/// Whether the agent is not the core's to ask for any more: a person has stopped it since, or its
+/// recovery is on by now and asks by itself.
+fn left(store: &Store, block: &AccountMoveBlocked) -> Result<bool> {
+    let row = super::super::terminal(store, &block.terminal_id)?;
+    let mark = store
+        .recovery_mark(&row.id, row.generation)
+        .map_err(store_failure)?;
+    if mark.stop.is_some() {
+        return Ok(true);
+    }
+    let ended = store
+        .generation(&row.id, row.generation)
+        .map_err(store_failure)?;
+    match (&block.role_id, ended) {
+        (Some(role), Some(ended)) => duty::brings_back(store, role, &ended).map_err(store_failure),
+        _ => Ok(false),
+    }
+}
+
+/// Looks at the times of a block and writes the next ones into it.
+pub(super) fn due(store: &Store, block: &mut AccountMoveBlocked, at: i64) -> Result<Due> {
+    let waits = |skip: &AccountMoveSkip| skip.unanswered.is_some() && skip.until.is_some();
+    if !block.skipped.iter().any(waits) {
+        return Ok(Due::Nothing);
+    }
+    let shown = store
+        .shown_move_block(block.clone())
+        .map_err(store_failure)?;
+    let left = left(store, block)?;
+    let mut asks = Vec::new();
+    let (mut stops, mut over) = (false, false);
+    for (skip, shown) in block.skipped.iter_mut().zip(shown.skipped) {
+        if !waits(skip) {
+            continue;
+        }
+        let first = since(skip).unwrap_or(at);
+        let until = skip.until.as_deref().and_then(parse_limit_timestamp);
+        if left || shown.until.is_none() {
+            skip.until = None;
+            stops = true;
+        } else if at >= first.saturating_add(LAST_MS + TRY_MS) {
+            skip.until = None;
+            over = true;
+        } else if until.is_none_or(|until| until <= at || until > at.saturating_add(LAST_MS)) {
+            skip.until = Some(timestamp(at.saturating_add(TRY_MS)));
+            asks.push(skip.account_id.clone());
+        }
+    }
+    Ok(if !asks.is_empty() {
+        Due::Asks(asks)
+    } else if over && !brings_a_try(&block.skipped) {
+        Due::Over
+    } else if stops || over {
+        Due::Stops
+    } else {
+        Due::Nothing
+    })
+}
+
+/// The hour is over: one new block says so, and with it the person and whoever gave out the work
+/// hear of it once.
+pub(in crate::pty::lifecycle) fn end(
+    service: &std::sync::Arc<Service>,
+    store: &mut Store,
+    role: &AdapterRole,
+    generation: u64,
+    from: &str,
+    skipped: Vec<AccountMoveSkip>,
+) -> Result<()> {
+    let row = super::super::roles::role_terminal(store, role)?;
+    if row.generation != generation || !matches!(row.state, State::Exited | State::Lost) {
+        return Ok(());
+    }
+    let Some(client) = (skipped.iter())
+        .find_map(|skip| skip.unanswered.as_ref())
+        .map(|unanswered| unanswered.client)
+    else {
+        return Ok(());
+    };
+    let at = now();
+    store.clear_move_block(&row.id, at).map_err(store_failure)?;
+    let block = AccountMoveBlocked {
+        block_id: uuid::Uuid::now_v7().to_string(),
+        terminal_id: row.id.clone(),
+        role_id: Some(role.id.clone()),
+        client: role.client,
+        from_account_id: from.into(),
+        evidence: AccountMoveEvidence {
+            signal: MoveSignal::Slowed,
+            detail: DETAIL.into(),
+            reading: None,
+        },
+        skipped,
+        created_at: timestamp(at),
+    };
+    store
+        .record_move_block(&block, &role.id, at)
+        .map_err(store_failure)?;
+    crate::tasks::ended::no_account(
+        service,
+        store,
+        &role.id,
+        (&row.id, generation),
+        Some(&block),
+        at,
+    )?;
+    let project = store.project(&role.project_id).map_err(store_failure)?;
+    if let Some(project) = project {
+        service.notifications.sign_in_unanswered(
+            service,
+            client,
+            (&project.name, &role.title),
+            (&row.id, &role.project_id),
+        );
+    }
+    service.hub.publish(
+        SubscriptionData::AccountMoveBlocked { block },
+        row.project_id.clone(),
+    );
+    service.pty.publish_updated(service, store, row)
+}
+
+/// The same for a block that nobody tries any more.
+pub(super) fn end_block(
+    service: &std::sync::Arc<Service>,
+    store: &mut Store,
+    block: AccountMoveBlocked,
+) -> Result<()> {
+    let role = match &block.role_id {
+        Some(role) => store.role(role).map_err(store_failure)?,
+        None => None,
+    };
+    let row = super::super::terminal(store, &block.terminal_id)?;
+    let Some(role) = role.filter(|_| matches!(row.state, State::Exited | State::Lost)) else {
+        // Without an agent to start nobody has to hear of it, and nothing asks again.
+        return store.update_move_block_skips(&block).map_err(store_failure);
+    };
+    let from = block.from_account_id;
+    end(service, store, &role, row.generation, &from, block.skipped)
+}

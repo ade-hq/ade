@@ -112,8 +112,6 @@ pub(crate) struct Manager {
     histories: Mutex<HashMap<String, usize>>,
     standing: crate::agents::standing::Standings,
     unanswered: Mutex<HashMap<String, lifecycle::Unanswered>>,
-    /// The agents that a gate stopped and that only a silent client keeps down, by terminal.
-    silent: Mutex<HashMap<String, lifecycle::SilentStop>>,
 }
 
 struct Session {
@@ -842,7 +840,6 @@ impl Manager {
             histories: Mutex::default(),
             standing: Default::default(),
             unanswered: Mutex::default(),
-            silent: Mutex::default(),
         }
     }
 

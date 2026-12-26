@@ -4,8 +4,12 @@ use std::{fmt::Display, sync::Arc};
 
 use chrono::{DateTime, Datelike, Local, TimeZone};
 
-use super::{Language, Notifications};
-use crate::{supervisor::Service, tasks::ended::AfterStop, wire::accounts::LimitGateKind};
+use super::{Language, Notifications, client_name};
+use crate::{
+    supervisor::Service,
+    tasks::ended::AfterStop,
+    wire::accounts::{AccountClient, LimitGateKind},
+};
 
 /// Why the core stopped an agent.
 pub(crate) enum Stopped<'a> {
@@ -22,6 +26,24 @@ pub(crate) enum Stopped<'a> {
 }
 
 impl Notifications {
+    /// Told once, when the core has asked for the last time (accounts.md 5.3). Opens the agent's tab.
+    pub(crate) fn sign_in_unanswered(
+        &self,
+        service: &Arc<Service>,
+        client: AccountClient,
+        (project, agent): (&str, &str),
+        (terminal, project_id): (&str, &str),
+    ) {
+        service.trace("notifications.sign_in_unanswered");
+        let language = Language::chosen(service);
+        self.deliver(
+            service,
+            language,
+            (format!("{project} · {agent}"), not_moved(client, language)),
+            service.remote.terminal_link(terminal, project_id),
+        );
+    }
+
     /// The notice opens the agent's tab.
     pub(super) fn agent_stopped(
         &self,
@@ -42,6 +64,21 @@ impl Notifications {
     }
 }
 
+/// The questions to a silent client are over, and only the person brings the agent back.
+pub(super) fn not_moved(client: AccountClient, language: Language) -> String {
+    let program = client_name(client);
+    match language {
+        Language::English => format!(
+            "The agent did not move to another account: {program} did not say who is signed in \
+             there. Start the agent yourself."
+        ),
+        Language::Russian => format!(
+            "Агент не перешёл на другой аккаунт: {program} не ответил, кто в него вошёл. \
+             Запустите агента сами."
+        ),
+    }
+}
+
 impl Stopped<'_> {
     /// `now` has the time zone that the person reads the time in.
     pub(crate) fn text<Tz: TimeZone>(
@@ -57,7 +94,19 @@ impl Stopped<'_> {
             .until
             .as_deref()
             .and_then(|until| clock(until, now, language));
+        let silent = after.unanswered.map_or("", client_name);
         let (english, russian): (String, String) = match at {
+            Some((at, today)) if after.goes_on && !silent.is_empty() => {
+                let (on, v) = if today { ("at", "в ") } else { ("on", "") };
+                (
+                    format!(
+                        "{silent} did not say who is signed in. adehq will ask again {on} {at}."
+                    ),
+                    format!(
+                        "{silent} не ответил, кто вошёл в аккаунт. adehq спросит ещё раз {v}{at}."
+                    ),
+                )
+            }
             // An overloaded model gives one more try, also after the account left the plan.
             Some((at, _)) if after.no_account && after.goes_on => (
                 format!("adehq will try again after {at}."),

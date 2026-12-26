@@ -259,6 +259,33 @@ export const overloadEnded = (terminal: Common_Terminal): boolean =>
   !blockedBy(terminal) &&
   passingSkips(terminal, "model_overloaded").length > 0;
 
+/** The accounts whose client did not say who is signed in (accounts.md 5.3). */
+const silentSkips = (terminal: Common_Terminal) =>
+  terminal.account_move_blocked?.skipped.filter((skip) => skip.unanswered) ??
+  [];
+
+/**
+ * What a silent client leaves of the agent's wait: when it is asked again, or
+ * that the person has to start the agent, once nobody asks and nothing else
+ * ends by itself.
+ */
+function silence(terminal: Common_Terminal): string | undefined {
+  const first = blockedBy(terminal);
+  const silent = silentSkips(terminal);
+  const next = silent.find(({ until }) => until && until === first?.until);
+  const said = next?.unanswered ?? (first ? undefined : silent[0]?.unanswered);
+  if (!said || holdEnded(terminal)) return undefined;
+  const program = strings.accounts.clients[said.client];
+  return next?.until
+    ? text.moveAsksAgain(program, next.until)
+    : text.moveUnanswered(program);
+}
+
+/** Whether the line on the agent has to be read to its end. */
+export const waitsForTry = (terminal: Common_Terminal): boolean =>
+  (blockedByOverload(terminal) ?? blockedByReserve(terminal)) !== undefined ||
+  silence(terminal) !== undefined;
+
 /** The accounts that still stand in the way, each with its reason. */
 export const standingSkips = (terminal: Common_Terminal) =>
   terminal.account_move_blocked?.skipped.filter(
@@ -266,15 +293,17 @@ export const standingSkips = (terminal: Common_Terminal) =>
       until || (reason !== "account_held" && reason !== "model_overloaded"),
   ) ?? [];
 
-/** The same without the account that the line above them names with its time. */
+/** The same without the accounts that the line above them speaks of. */
 export const noticeSkips = (terminal: Common_Terminal) => {
   const first = blockedBy(terminal);
+  const silent = silence(terminal) !== undefined;
   return standingSkips(terminal).filter(
-    ({ account_id, reason, until }) =>
-      first?.reason !== "slowed" ||
-      reason !== first.reason ||
-      account_id !== first.account ||
-      until !== first.until,
+    ({ account_id, reason, until, unanswered }) =>
+      !(silent && unanswered) &&
+      (first?.reason !== "slowed" ||
+        reason !== first.reason ||
+        account_id !== first.account ||
+        until !== first.until),
   );
 };
 
@@ -302,6 +331,8 @@ function blockedText(
 export function moveBlockedText(terminal: Common_Terminal): string {
   const { title } = terminal;
   const stop = stoppedByPlan(terminal);
+  const silent = silence(terminal);
+  if (silent) return `${title}: ${silent}`;
   return blockedText(
     terminal,
     (until) => text.moveTriesAgain(title, until, stop),
@@ -329,6 +360,8 @@ export function moveNoticeText(
     const next = text.moveKeepsReserve(label(first.account), first.until);
     return said ? next : `${text.sentence(stopped)} ${next}`;
   }
+  const silent = silence(terminal);
+  if (silent) return said ? silent : `${text.sentence(stopped)} ${silent}`;
   if (!said) return moveBlockedText(terminal);
   return blockedText(
     terminal,
