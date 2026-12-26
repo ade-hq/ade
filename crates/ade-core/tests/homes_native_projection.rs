@@ -1,7 +1,7 @@
 use std::{fs, path::Path, sync::Arc};
 
 use ade_core::homes::{
-    Client, Feature, Owner, Roots, StdFs, TargetId,
+    Client, Feature, HomeFs, Owner, Roots, StdFs, TargetId,
     activate::{Activated, Activator, NoSeam},
     detect::{self, DetectInput},
     drift::{self, DriftKind, State},
@@ -180,12 +180,18 @@ fn rulesync_projects_a_rule_skill_server_and_hook_and_detects_a_live_edit() {
         manifests: &[&manifest],
     });
     let report = found.home(&home.root).unwrap();
-    let rule_id = TargetId::file(rule.to_string_lossy());
+    let native_id = |path: &Path| {
+        fs.canonicalize(path)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
+    };
+    let rule_id = TargetId::file(native_id(&rule));
     for id in [
         rule_id.clone(),
-        TargetId::file(skill.to_string_lossy()),
-        TargetId::key(servers.to_string_lossy(), &["mcpServers", "demo"]),
-        TargetId::key(settings.to_string_lossy(), &["hooks"]),
+        TargetId::file(native_id(&skill)),
+        TargetId::key(native_id(&servers), &["mcpServers", "demo"]),
+        TargetId::key(native_id(&settings), &["hooks"]),
     ] {
         assert!(
             report
