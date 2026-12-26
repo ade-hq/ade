@@ -1,4 +1,4 @@
-name: Linux runner probe
+name: Linux Rust runner probe
 
 on:
   push:
@@ -13,16 +13,20 @@ concurrency:
 
 jobs:
   hosted:
-    name: Linux probe (hosted)
+    name: Rust probe (hosted, ${{ matrix.workload }}, ${{ matrix.cache }})
     if: &own-push >-
       github.repository == 'ade-hq/ade' &&
       github.event_name == 'push' &&
       github.event.repository.full_name == 'ade-hq/ade'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    env:
-      PROBE_RESULTS: hosted
-    steps: &probe-steps
+    timeout-minutes: 40
+    strategy: &benchmark-matrix
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        workload: [library, clippy, loopback]
+        cache: [cold, gate]
+    steps: &benchmark-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -30,52 +34,65 @@ jobs:
         with:
           node-version: "24.23.0"
           package-manager-cache: false
-      - name: Private-content check
-        run: node scripts/check-public.mjs
-      - name: Install pinned Bun
-        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Prepare the gate's Linux packages
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - name: Restore the Bun download cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-      - name: Install locked dependencies
-        run: bun install --frozen-lockfile
-      - name: Check workflow policy
-        run: node scripts/check-policy.mjs workflows
-      - name: Compare existing UI unit tests
+      - name: Build the same web assets as the gate
         run: |
-          mkdir -p probe-results
-          time bun run test:ui --reporter=default --reporter=json --outputFile.json=../probe-results/ui.json
-      - name: Check the disposable guest
-        if: runner.environment == 'self-hosted' && !cancelled()
-        run: /usr/local/lib/ci-guest/probe-runtime.sh --lan
-      - name: Upload probe results
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          bun install --frozen-lockfile
+          bun run build
+      - name: Prepare the pinned Rust toolchain
+        run: |
+          rustc --version
+          cargo --version
+          nproc
+          awk '/^MemTotal:/ {print}' /proc/meminfo
+      - name: Restore the gate's exact Cargo download cache
+        if: matrix.cache == 'gate'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          name: linux-probe-${{ env.PROBE_RESULTS }}
-          path: probe-results/ui.json
-          if-no-files-found: error
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          fail-on-cache-miss: true
+      - name: Keep Rust test files in memory
+        if: matrix.workload != 'clippy'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Measure the Rust workload with an empty target
+        env:
+          CACHE_MODE: ${{ matrix.cache }}
+          WORKLOAD: ${{ matrix.workload }}
+        run: |
+          set -euo pipefail
+          export CARGO_TARGET_DIR
+          CARGO_TARGET_DIR=$(mktemp -d "$RUNNER_TEMP/target.XXXXXXXX")
+          if [[ $CACHE_MODE == cold ]]; then
+            export CARGO_HOME
+            CARGO_HOME=$(mktemp -d "$RUNNER_TEMP/cargo.XXXXXXXX")
+          fi
+          printf 'Workload %s, cache %s, empty target\n' "$WORKLOAD" "$CACHE_MODE"
+          case $WORKLOAD in
+            library)
+              time bun run test:rust:library
+              time bun run test:rust:library:control
+              ;;
+            clippy) time bun run lint:rust ;;
+            loopback) time bun run test:rust:loopback ;;
+            *) exit 2 ;;
+          esac
 
   owned-a:
-    name: Linux probe (owned A)
+    name: Rust probe (owned, ${{ matrix.workload }}, ${{ matrix.cache }})
     if: *own-push
     runs-on:
       group: ci-linux
       labels: ci-linux-probe-a
-    timeout-minutes: 15
-    env:
-      PROBE_RESULTS: owned-a
-    steps: *probe-steps
-
-  owned-b:
-    name: Linux probe (owned B)
-    if: *own-push
-    runs-on:
-      group: ci-linux
-      labels: ci-linux-probe-b
-    timeout-minutes: 15
-    env:
-      PROBE_RESULTS: owned-b
-    steps: *probe-steps
+    timeout-minutes: 40
+    strategy: *benchmark-matrix
+    steps: *benchmark-steps
