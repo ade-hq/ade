@@ -234,21 +234,28 @@ test(
     await expect(nested).toBeVisible();
     await expect(attention(page)).toBeVisible();
     await expectMark(page, "amber");
-    // The mark, the reason and the name: none gives way to another.
+    // The mark, the task's key and the client's mark are whole, and the name
+    // and the reason still to be read: a long one ends in an ellipsis.
     for (const width of [390, 800]) {
       await page.setViewportSize({ width, height: 900 });
       await expect(mark(page)).toBeVisible();
       await expect(nested.locator(".roster-task-ended")).toBeVisible();
       const cut = await nested.evaluate((row) =>
-        [".deaf-mark", ".agent-row-name", ".roster-task-key"].filter((part) => {
-          const { right } = row.querySelector(part)!.getBoundingClientRect();
-          const room = row.querySelector(
-            part === ".roster-task-key"
-              ? ".agent-row-note"
-              : ".agent-row-title",
-          )!;
-          return right > room.getBoundingClientRect().right + 0.5;
-        }),
+        (
+          [
+            [".deaf-mark", ".agent-row-title"],
+            [".agent-row-name", ".agent-row-title"],
+            [".roster-task-key", ".agent-row-note"],
+            [".agent-row-model .client-mark", ".agent-row-model"],
+          ] as const
+        )
+          .filter(([part, room]) => {
+            const [inner, outer] = [part, room].map((each) =>
+              row.querySelector(each)!.getBoundingClientRect(),
+            );
+            return inner!.right > outer!.right + 0.5;
+          })
+          .map(([part]) => part),
       );
       expect(cut, `cut off at ${String(width)}`).toEqual([]);
       const reason = (await nested

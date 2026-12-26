@@ -3186,6 +3186,8 @@ button.quiet.row-fold-toggle:not(:disabled):hover {
 
 .roster-table[data-live] .roster-branch .agent-row-runs > .agent-row-model {
   flex: 0 1 auto;
+  /* The client's mark stays whole where its model has no room. */
+  min-inline-size: var(--client-mark-size, 1.25rem);
 }
 
 /* The account tells two agents apart, so the model gives way first. */
