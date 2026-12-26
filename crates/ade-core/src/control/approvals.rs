@@ -647,7 +647,7 @@ impl Approvals {
     /// Writes the letters that are due and names the requests whose letter now stands in the
     /// mailbox. The caller holds the store lock, so no other post runs beside this one. A letter
     /// the store refused stays owed to the next post.
-    fn post(&self, service: &Service, store: &Store, stopping: bool) -> Vec<String> {
+    pub(crate) fn post(&self, service: &Service, store: &Store, stopping: bool) -> Vec<String> {
         let open = |id| !stopping && service.hub.is_open(id);
         let mut written = Vec::new();
         let mut refused = false;

@@ -500,3 +500,67 @@ async fn a_yes_whose_letter_was_never_written_is_told_once_that_it_expired() {
     tokio::time::sleep(Duration::from_millis(1500)).await;
     team.told(1).await;
 }
+
+/// The refused inserts of a letter that the core has traced so far.
+fn refusals(core: &Core) -> usize {
+    let trace = core.trace.0.lock().unwrap();
+    let failed = |stage: &Stage| matches!(stage, Stage::Core("approval.letter_failed"));
+    trace.iter().filter(|event| failed(&event.stage)).count()
+}
+
+/// Event: another program holds the database for seconds while two letters are owed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_store_is_tried_with_one_letter_and_at_the_stop_with_all() {
+    let mut team = Team::new().await;
+    let (first, one) = team.asks("first").await;
+    let (second, two) = team.asks("second").await;
+    drop((first, second));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let held = holds(&team.core);
+    team.decides(&one, "approve").await;
+    team.decides(&two, "approve").await;
+    {
+        let service = team.core.service();
+        let shared = service.store_handle().unwrap();
+        // The mail tick cannot post beside these while the core's store is held here.
+        let store = shared.lock().unwrap();
+        let before = refusals(&team.core);
+        service.approvals.retry(&service, &store);
+        assert_eq!(refusals(&team.core) - before, 1, "the tick");
+        service.approvals.post(&service, &store, true);
+        assert_eq!(refusals(&team.core) - before, 3, "the stop");
+    }
+    held.execute_batch("ROLLBACK;").unwrap();
+    let letters = team.told(2).await;
+    assert!(letters[0].contains("agent.start (first)"), "{letters:?}");
+    assert!(letters[1].contains("agent.start (second)"), "{letters:?}");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    team.told(2).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_letter_that_fails_by_itself_does_not_hold_back_the_next() {
+    let mut team = Team::new().await;
+    // The store takes every row but the first letter's.
+    let changes = |core: &Core, sql: &str| {
+        let shared = core.service().store_handle().unwrap();
+        let _held = shared.lock().unwrap();
+        core.db().execute_batch(sql).unwrap();
+    };
+    changes(
+        &team.core,
+        "CREATE TRIGGER refused BEFORE INSERT ON messages WHEN NEW.text LIKE '%(first)%'
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+    );
+    let (first, one) = team.asks("first").await;
+    let (second, two) = team.asks("second").await;
+    drop((first, second));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    team.decides(&one, "approve").await;
+    team.decides(&two, "approve").await;
+
+    let letters = team.told(1).await;
+    assert!(letters[0].contains("agent.start (second)"), "{letters:?}");
+    changes(&team.core, "DROP TRIGGER refused;");
+    team.told(2).await;
+}
