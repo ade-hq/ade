@@ -31,82 +31,99 @@ function WindowRing(props: {
   );
 }
 
-export function ProjectLimitRow(props: {
+type LimitDetails = {
   account: Pick<LimitsAccount, "account_id" | "client" | "label">;
   limits?: LimitsAccount | undefined;
   projectId: string;
   working?: readonly string[] | undefined;
-  outsidePlan?: boolean | undefined;
-  hidden?: boolean | undefined;
-  defaultAccount?: boolean | undefined;
   groupHistory?: boolean | undefined;
-  reading?: boolean | undefined;
   readFailed?: boolean | undefined;
-  before?: JSX.Element;
-  after?: JSX.Element;
-  children?: JSX.Element;
-}) {
-  const reading = () => props.limits?.reading;
-  const needsLogin = () => props.limits && needsSignIn(props.limits);
-  const windows = createMemo(() => {
-    const current = reading();
-    return current && !needsLogin() && !props.limits?.home
-      ? accountWindows(current)
-      : [];
-  });
-  const project = () =>
-    props.limits?.projects.find(
-      ({ project_id }) => project_id === props.projectId,
-    );
-  const working = () => props.working ?? [];
-  const hasAgent = () =>
-    working().length > 0 || project()?.relations.includes("bound");
-  const projectShare = () => {
+};
+
+export function projectLimitDetails(props: LimitDetails) {
+  const reading = props.limits?.reading;
+  const needsLogin = props.limits && needsSignIn(props.limits);
+  const home = props.limits?.home;
+  const windows =
+    reading && !needsLogin && !home ? accountWindows(reading) : [];
+  const project = props.limits?.projects.find(
+    ({ project_id }) => project_id === props.projectId,
+  );
+  const working = props.working ?? [];
+  const hasAgent = working.length > 0 || project?.relations.includes("bound");
+  const projectNote = (() => {
     if (!props.limits) return null;
-    if (!project()?.relations.includes("used")) {
-      return hasAgent() || props.groupHistory ? null : text.noProjectUsage;
+    if (!project?.relations.includes("used")) {
+      return hasAgent || props.groupHistory ? null : text.noProjectUsage;
     }
-    if (needsLogin() || props.limits.home) return null;
-    const share = project()?.share;
-    const current = reading();
+    if (needsLogin || home) return null;
+    const share = project.share;
     if (
       share?.attributed_percent === undefined ||
-      !current ||
-      !("windows" in current)
+      !reading ||
+      !("windows" in reading)
     )
       return null;
-    const window = current.windows.find(
+    const window = reading.windows.find(
       ({ name }) => name === share.gate.window,
     );
     return window
       ? text.projectUsed(
           strings.percentOf(share.attributed_percent),
-          windowName(window, current.windows),
+          windowName(window, reading.windows),
         )
       : null;
+  })();
+  const readNote = (() => {
+    if (needsLogin || home) return null;
+    if (props.readFailed) return usage.readFailed;
+    if (!reading || !("windows" in reading)) return null;
+    if (reading.no_new_data) return usage.noNewData(reading.read_at);
+    if (
+      reading.state === "stale" &&
+      props.account.client === "claude_code" &&
+      hasAgent
+    )
+      return text.agentReports;
+    return null;
+  })();
+  const workingNote = working.length
+    ? text.working(strings.usage.list(working), working.length)
+    : null;
+  return {
+    windows,
+    needsLogin,
+    projectNote,
+    readNote,
+    workingNote,
+    // A status replacing the windows does not make a full preview tall.
+    hasExtraLine:
+      windows.length > 0 && Boolean(projectNote || readNote || workingNote),
   };
+}
+
+export function ProjectLimitRow(
+  props: LimitDetails & {
+    outsidePlan?: boolean | undefined;
+    hidden?: boolean | undefined;
+    defaultAccount?: boolean | undefined;
+    reading?: boolean | undefined;
+    before?: JSX.Element;
+    after?: JSX.Element;
+    children?: JSX.Element;
+  },
+) {
+  const details = createMemo(() => projectLimitDetails(props));
+  const reading = () => props.limits?.reading;
+  const windows = () => details().windows;
   const status = () => {
     const current = reading();
     const home = props.limits?.home;
     if (home) return usage.home[home];
-    if (needsLogin()) return usage.why.signed_out;
+    if (details().needsLogin) return usage.why.signed_out;
     if (props.reading) return usage.reading;
     if (!current) return strings.usage.loading;
     return readingText(current, props.account.client)?.text ?? usage.noWindow;
-  };
-  const readNote = () => {
-    if (needsLogin() || props.limits?.home) return null;
-    if (props.readFailed) return usage.readFailed;
-    const current = reading();
-    if (!current || !("windows" in current)) return null;
-    if (current.no_new_data) return usage.noNewData(current.read_at);
-    if (
-      current.state === "stale" &&
-      props.account.client === "claude_code" &&
-      hasAgent()
-    )
-      return text.agentReports;
-    return null;
   };
 
   return (
@@ -152,20 +169,18 @@ export function ProjectLimitRow(props: {
           </For>
         </div>
       </Show>
-      <Show when={readNote()}>
+      <Show when={details().readNote}>
         {(note) => (
           <span class="ov-limit-text muted" role="status">
             {note()}
           </span>
         )}
       </Show>
-      <Show when={projectShare()}>
+      <Show when={details().projectNote}>
         {(line) => <span class="ov-limit-text muted">{line()}</span>}
       </Show>
-      <Show when={working().length > 0}>
-        <span class="ov-limit-text">
-          {text.working(strings.usage.list(working()), working().length)}
-        </span>
+      <Show when={details().workingNote}>
+        {(line) => <span class="ov-limit-text">{line()}</span>}
       </Show>
       {props.children}
     </li>

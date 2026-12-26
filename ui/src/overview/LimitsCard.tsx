@@ -30,7 +30,7 @@ import {
 } from "../usage/usage-source";
 import { goesOnLine } from "./limit-move";
 import { runningAccounts, worstFirst } from "./limit-rings";
-import { ProjectLimitRow } from "./ProjectLimitRow";
+import { projectLimitDetails, ProjectLimitRow } from "./ProjectLimitRow";
 import { Card, ListPreview, NoData, ShowAll } from "./parts";
 
 const text = strings.overview.limits;
@@ -311,6 +311,39 @@ export function LimitsCard(props: {
   });
   const visibleCount = () =>
     activeCount() || Math.min(idlePreview, accounts().length);
+  // Only a folded preview may let the last card beside it fill the grid
+  // track. In a full preview, one extra line alongside quota windows is
+  // enough to keep the neighboring card at its own height. Keep the last
+  // decision for this project through an unanswered read.
+  const shortPreview = createMemo<{ projectId: string; short: boolean }>(
+    (previous) => {
+      const projectId = props.projectId;
+      if (!watch.result() || watch.problem() || pendingPlan() || failedPlan())
+        return previous?.projectId === projectId
+          ? previous
+          : { projectId, short: false };
+      const count = visibleCount();
+      return {
+        projectId,
+        short:
+          count < idlePreview ||
+          (count === idlePreview &&
+            !accounts()
+              .slice(0, count)
+              .some(
+                (account, index) =>
+                  projectLimitDetails({
+                    account,
+                    limits: account,
+                    projectId,
+                    working: workingNames().get(account.account_id),
+                    groupHistory: index >= activeCount() && groupHistory(),
+                    readFailed: watch.readFailed(account.account_id),
+                  }).hasExtraLine,
+              )),
+      };
+    },
+  );
   const settingsHref = () =>
     `/?project=${encodeURIComponent(props.projectId)}&tab=settings#project-account-plan`;
   const href = () => usageHref("limits", { scope: props.projectId });
@@ -329,6 +362,7 @@ export function LimitsCard(props: {
     <Card
       area="limits"
       title={props.title ?? text.title}
+      shortPreview={!all() && shortPreview().short}
       head={
         <a
           class="icon-button"
