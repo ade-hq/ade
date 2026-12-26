@@ -18,7 +18,7 @@ use crate::{
         accounts::{
             AccountBinding, AccountClient, AccountKind, AccountLimitReading, AccountMoveBlocked,
             AccountMoveEvidence, AccountMoveSkip, AccountPlanGate, LimitVerdict, MoveSignal,
-            MoveSkipReason, ResolveArgs, SignInState, parse_limit_timestamp,
+            MoveSkipReason, Payer, ResolveArgs, SignInState, parse_limit_timestamp,
         },
         agents::AdapterRole,
         common::{Principal, PrincipalKind},
@@ -29,7 +29,7 @@ use crate::{
 
 use super::{
     ErrorCode, Result, Service, SharedStore, Store, error, json,
-    moves::{billing_environment, pin_billing_route},
+    moves::{billing_environment, pin_billing_route, pin_own_billing_route},
     now, store_failure,
 };
 
@@ -236,6 +236,12 @@ struct Criteria {
     proven: Option<Proven>,
     /// Accounts that nobody can ask and that this choice judges so (`Snapshot::waive`).
     unasked: Vec<Proven>,
+    /// The account that the agent works on which starts another one in a project on all accounts,
+    /// where the token of a subscription pays. The token pays for the asking agent already, so the
+    /// start may go there when no other account takes it (`or_own_token`).
+    own_token: Option<String>,
+    /// This choice came to that point.
+    token_admitted: bool,
 }
 
 /// An account that nobody can ask and whose reset is proven by time, for the one choice that
@@ -344,6 +350,38 @@ impl Criteria {
         })
     }
 
+    /// How a start on this account passes the gates.
+    fn gates(&self, account: &str, gates: gate::Gates) -> gate::Gates {
+        if gates == gate::Gates::Asked && self.admitted_token() == Some(account) {
+            gate::Gates::AskedOnOwn
+        } else {
+            gates
+        }
+    }
+
+    fn admitted_token(&self) -> Option<&str> {
+        self.own_token.as_deref().filter(|_| self.token_admitted)
+    }
+
+    /// Let the token of a subscription without extra charges pay on the account of `own_token`. The
+    /// client itself says right before the start who pays (`check_unpressed`).
+    fn admit_own_token(&self, store: &Store, snapshot: &mut Snapshot) -> Result<()> {
+        let Some(id) = self.admitted_token() else {
+            return Ok(());
+        };
+        let Some(row) = store.account(id).map_err(store_failure)? else {
+            return Ok(());
+        };
+        if row.account.payer() == Payer::Token
+            && !row.account.is_metered()
+            && let Some(account) = snapshot.accounts.iter_mut().find(|one| one.id == *id)
+            && account.unavailable == Some("billing_unverified")
+        {
+            account.unavailable = None;
+        }
+        Ok(())
+    }
+
     fn waive(&self, store: &Store, snapshot: &mut Snapshot, draft: bool) -> Result<()> {
         let mut rows = Vec::new();
         for one in &self.unasked {
@@ -428,7 +466,7 @@ impl Criteria {
                 || self.plan.plan.accounts.is_some()
                     && asker.may_take_unread(id)
                     && service
-                        .never_numbered(store, &row, at, gate::Gates::Asked)
+                        .never_numbered(store, &row, at, self.gates(id, gate::Gates::Asked))
                         .map_err(store_failure)?
             {
                 unasked.push(row);
@@ -447,6 +485,33 @@ impl Criteria {
         let all = unasked.into_iter();
         self.unasked = all.map(|row| Proven::unasked(service, row, at)).collect();
         evaluate(self)
+    }
+
+    /// A start that found no account goes to the asking agent's own one, where a token pays. When it
+    /// cannot start there either, the refusal stays the one without it.
+    fn or_own_token(
+        &mut self,
+        service: &Service,
+        store: &Store,
+        asker: &Asker,
+        (refused, at): (Decision, i64),
+        mut evaluate: impl FnMut(&Self) -> Result<Decision>,
+    ) -> Result<Decision> {
+        if self.own_token.is_none() {
+            return Ok(refused);
+        }
+        let unasked = std::mem::take(&mut self.unasked);
+        self.token_admitted = true;
+        let mut tried = evaluate(self)?;
+        if matches!(tried.outcome, pick::Outcome::Refused { .. }) {
+            tried = self.or_unasked(service, store, asker, (tried, at), &mut evaluate)?;
+        }
+        if matches!(tried.outcome, pick::Outcome::Selected(_)) {
+            return Ok(tried);
+        }
+        self.token_admitted = false;
+        self.unasked = unasked;
+        Ok(refused)
     }
 
     /// The decision by a list that is not the project's saved one.
@@ -470,10 +535,13 @@ impl Criteria {
         &self,
         store: &Store,
         policy: &pick::ActivePolicy,
-        inputs: Inputs,
+        mut inputs: Inputs,
         admitted_at: Option<i64>,
         own_account: Option<&str>,
     ) -> Result<Decision> {
+        if let Some(id) = self.admitted_token() {
+            inputs.billing_verified.insert(id.to_owned());
+        }
         let (at, fresh_ms) = (inputs.at, inputs.fresh_ms);
         let mut snapshot = Snapshot::read(store, inputs).map_err(store_failure)?;
         if let Some(proven) = &self.proven
@@ -500,6 +568,7 @@ impl Criteria {
             account.reading = row.account.limits;
         }
         self.waive(store, &mut snapshot, false)?;
+        self.admit_own_token(store, &mut snapshot)?;
         if let Some(at) = admitted_at
             && let Some(account) = snapshot
                 .accounts
@@ -525,6 +594,16 @@ impl Criteria {
 impl Pick {
     pub(super) fn plan(&self) -> &EffectiveAccountPlan {
         &self.criteria.plan
+    }
+
+    /// Whether the start goes to the asking agent's own account on a token.
+    fn on_own_token(&self) -> bool {
+        self.criteria.admitted_token() == Some(self.selected.account_id.as_str())
+    }
+
+    /// How the start on the chosen account passes the gates.
+    pub(super) fn gates(&self, gates: gate::Gates) -> gate::Gates {
+        self.criteria.gates(&self.selected.account_id, gates)
     }
 
     pub(super) fn exclude_selected(&self) -> BTreeSet<String> {
@@ -651,7 +730,12 @@ impl Pick {
                     crate::accounts::billing_route::codex_saved_openai(service, id)
                 })
             });
-        if pin_billing_route(service, account, launch, uses_openai) {
+        let pin = if self.on_own_token() {
+            pin_own_billing_route
+        } else {
+            pin_billing_route
+        };
+        if pin(service, account, launch, uses_openai) {
             Ok(())
         } else {
             Err(billing_unverified(&self.selected.account_id))
@@ -664,15 +748,17 @@ impl Pick {
         row: &AccountRecord,
         spec: &ade_platform::LaunchSpec,
     ) -> Result<()> {
-        if service.move_billing_verified(
-            row,
-            &spec.cwd,
-            BillingCheck {
-                env: &spec.env,
-                // The launch pins OpenAI and checks the saved provider for a resume.
-                codex_openai_thread: row.account.client == AccountClient::Codex,
-            },
-        ) {
+        let billing = BillingCheck {
+            env: &spec.env,
+            // The launch pins OpenAI and checks the saved provider for a resume.
+            codex_openai_thread: row.account.client == AccountClient::Codex,
+        };
+        let verified = if self.on_own_token() {
+            service.own_billing_verified(row, &spec.cwd, billing)
+        } else {
+            service.move_billing_verified(row, &spec.cwd, billing)
+        };
+        if verified {
             Ok(())
         } else {
             Err(billing_unverified(&self.selected.account_id))
@@ -1375,6 +1461,7 @@ pub(super) fn choose_asked(
         own: None,
         proven: None,
         asker,
+        new_agent: true,
         new_project: false,
     };
     choose_with(service, db, plan, request, review, cwd, (scan, Some(asked)))
@@ -1397,6 +1484,7 @@ pub(super) fn choose_after_reset(
         own: None,
         proven: proven.map(str::to_owned),
         asker: Asker::Core,
+        new_agent: false,
         new_project: false,
     };
     choose_with(service, db, plan, request, review, cwd, (scan, asked))
@@ -1413,7 +1501,7 @@ fn choose_with(
 ) -> Result<Pick> {
     let own = scan.own.take();
     let proven = scan.proven.take();
-    let asker = std::mem::replace(&mut scan.asker, Asker::Core);
+    let asker = scan.asker.clone();
     let (policy, mut criteria) = prepare(service, db, plan, request, review, cwd, scan)?;
     let mut store = db.lock().expect("store poisoned");
     if let Some(account) = proven {
@@ -1426,10 +1514,14 @@ fn choose_with(
     (criteria.inputs.capacity_blocks).clone_from(&inputs.capacity_blocks);
     let mut decision = criteria.evaluate(&store, &policy, inputs.clone(), None, None)?;
     if asker != Asker::Core && matches!(decision.outcome, pick::Outcome::Refused { .. }) {
+        let evaluate =
+            |criteria: &Criteria| criteria.evaluate(&store, &policy, inputs.clone(), None, None);
         let refused = (decision, inputs.at);
-        decision = criteria.or_unasked(service, &store, &asker, refused, |criteria| {
-            criteria.evaluate(&store, &policy, inputs.clone(), None, None)
-        })?;
+        decision = criteria.or_unasked(service, &store, &asker, refused, evaluate)?;
+        if matches!(decision.outcome, pick::Outcome::Refused { .. }) {
+            let refused = (decision, inputs.at);
+            decision = criteria.or_own_token(service, &store, &asker, refused, evaluate)?;
+        }
     }
     let mut made = Made::now(&store, &criteria, decision, asked)?;
     if let Some(proven) = &criteria.proven {
@@ -1480,7 +1572,9 @@ impl Asker {
     pub(super) fn of(store: &Store, principal: &Principal) -> Result<Self> {
         Ok(match gate::Gates::of(principal) {
             gate::Gates::Pressed => Self::Person,
-            gate::Gates::Asked => Self::Agent(own_account(store, principal)?),
+            gate::Gates::Asked | gate::Gates::AskedOnOwn => {
+                Self::Agent(own_account(store, principal)?)
+            }
             gate::Gates::Strict | gate::Gates::Skipped => Self::Core,
         })
     }
@@ -1521,6 +1615,9 @@ struct Scan {
     proven: Option<String>,
     /// Whether it may fall back to an account that nobody can ask, or that has said nothing yet.
     asker: Asker,
+    /// The start of a new agent, which may go to the asking agent's own account on a token
+    /// (`Criteria::own_token`).
+    new_agent: bool,
     /// The project is not made yet, so it has no folder and no accounts of its own.
     new_project: bool,
 }
@@ -1666,6 +1763,11 @@ fn prepare(
     let mut profiles = Vec::<Profile>::new();
     let mut models = Vec::new();
     let mut billing_verified = BTreeSet::new();
+    let works_on = match scan.asker {
+        Asker::Agent(own) if scan.new_agent && plan.plan.accounts.is_some() => own,
+        _ => None,
+    };
+    let mut own_token = None;
     let refresh_until = std::time::Instant::now() + service.accounts.vendor_timeout;
     for row in accounts {
         let client = row.account.client;
@@ -1722,19 +1824,24 @@ fn prepare(
             } else {
                 service.move_billing_verified(&row, cwd, billing)
             };
-            if verified {
+            let token = works_on.as_ref() == Some(&row.account.id)
+                && service.pays_by_token(&row, cwd, billing);
+            if token {
+                own_token = Some(row.account.id.clone());
+            } else if verified {
                 billing_verified.insert(row.account.id.clone());
-                if scan.refresh
-                    && client.definition().capabilities.limit_probe.is_some()
-                    && std::time::Instant::now() < refresh_until
-                    && (match request.purpose {
-                        pick::Purpose::Start => service.start_verdict(&row),
-                        pick::Purpose::Move => service.recovery_verdict(&row),
-                    } == LimitVerdict::Unknown
-                        || gate_unknown(service, db, &row, &request.project_id)?)
-                {
-                    let _ = service.read_limits_for_start(&row.account.id);
-                }
+            }
+            if (token || verified)
+                && scan.refresh
+                && client.definition().capabilities.limit_probe.is_some()
+                && std::time::Instant::now() < refresh_until
+                && (match request.purpose {
+                    pick::Purpose::Start => service.start_verdict(&row),
+                    pick::Purpose::Move => service.recovery_verdict(&row),
+                } == LimitVerdict::Unknown
+                    || gate_unknown(service, db, &row, &request.project_id)?)
+            {
+                let _ = service.read_limits_for_start(&row.account.id);
             }
         }
         models.push(AccountModels {
@@ -1771,6 +1878,8 @@ fn prepare(
         excluded: scan.excluded,
         proven: None,
         unasked: Vec::new(),
+        own_token,
+        token_admitted: false,
     };
     Ok((policy, criteria))
 }
@@ -1818,7 +1927,32 @@ pub(super) fn check_unpressed(
         env: &env,
         codex_openai_thread: false,
     };
-    service.check_payer(&row.ok_or_else(changed)?, cwd, billing)
+    let row = row.ok_or_else(changed)?;
+    if pick.on_own_token() {
+        service.check_own_payer(&row, cwd, billing)
+    } else {
+        service.check_payer(&row, cwd, billing)
+    }
+}
+
+/// Whether the client named a token just now on the asking agent's own account, which was chosen as
+/// one of the plan. The next choice then leaves it for last (`Criteria::own_token`).
+pub(super) fn token_named(
+    service: &Service,
+    db: &SharedStore,
+    pick: &Pick,
+    asker: &Asker,
+) -> Result<bool> {
+    if pick.on_own_token()
+        || pick.plan().plan.accounts.is_none()
+        || !asker.may_take_unread(&pick.selected.account_id)
+    {
+        return Ok(false);
+    }
+    let store = db.lock().expect("store poisoned");
+    let row = store.account(&pick.selected.account_id);
+    let row = row.map_err(store_failure)?;
+    Ok(row.is_some_and(|row| service.token_named(&row)))
 }
 
 /// The refusal of a start that nobody pressed while the client says nothing of who is signed in.
@@ -2101,6 +2235,7 @@ pub(crate) fn first_account(
         own: None,
         proven: None,
         asker: Asker::Person,
+        new_agent: false,
         new_project: true,
     };
     let (policy, mut criteria) = prepare(service, db, plan, request, None, cwd, scan)?;
@@ -2282,6 +2417,7 @@ pub(crate) fn preview(
         own: None,
         proven: None,
         asker: Asker::Core,
+        new_agent: false,
         new_project: false,
     };
     // The start would meet the account's own checks, so what is offered has passed them.
@@ -2583,6 +2719,7 @@ pub(super) fn start_hint(
             own: None,
             proven: None,
             asker: Asker::Person,
+            new_agent: false,
             new_project: false,
         },
     )?;

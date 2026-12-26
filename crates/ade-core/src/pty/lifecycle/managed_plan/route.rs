@@ -321,7 +321,9 @@ impl Press {
         press.asker = match gates {
             // A press that passes as a move takes no account without a number.
             Gates::Strict | Gates::Skipped => Asker::Core,
-            Gates::Asked | Gates::Pressed => Asker::of(store, &request.principal)?,
+            Gates::Asked | Gates::AskedOnOwn | Gates::Pressed => {
+                Asker::of(store, &request.principal)?
+            }
         };
         press.unpressed = !is_person(&request.principal);
         if args.session == AdapterSessionMode::Resume {
@@ -769,6 +771,7 @@ impl Press {
                         own: own.clone(),
                         proven: None,
                         asker: self.asker.clone(),
+                        new_agent: false,
                         new_project: false,
                     },
                     self.asked.clone(),
@@ -932,6 +935,7 @@ pub(in crate::pty::lifecycle) fn again(
         proven: None,
         // Only a person replaces an agent so.
         asker: if asked { Asker::Person } else { Asker::Core },
+        new_agent: false,
         new_project: false,
     };
     // It goes on with the decision the replacement was admitted with.
