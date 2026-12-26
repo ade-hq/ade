@@ -114,7 +114,9 @@ async function open(page: Page, team: Member[], height = 1400) {
 const row = (page: Page, { terminal }: Member) =>
   page.locator(`[data-opener="roster:${terminal.id}"]`);
 const fold = (page: Page) =>
-  page.getByRole("button", { name: words.of(lead.role.title) });
+  page
+    .locator(".row-fold-toggle")
+    .and(page.getByRole("button", { name: words.of(lead.role.title) }));
 
 /** What the fold line under the lead says, its button and its numbers. */
 const line = (page: Page) => page.locator(".row-fold", { has: fold(page) });
@@ -233,7 +235,8 @@ test(
     await fold(page).click();
     await expect(row(page, second)).toBeVisible();
     const before = await layout(page);
-    const above = before.slice(0, -1);
+    // All but the two top roles that stand below the branch.
+    const above = before.slice(0, -2);
 
     await changeTeam(page, { terminal: third.terminal });
     await drawn(page);
@@ -242,8 +245,9 @@ test(
     await expect(row(page, third)).toBeVisible();
     const grown = await layout(page);
     expect(grown.slice(0, above.length)).toEqual(above);
-    expect(grown.map((each) => each.split(" ")[0]).slice(-2)).toEqual([
+    expect(grown.map((each) => each.split(" ")[0]).slice(-3)).toEqual([
       `roster:${third.terminal.id}`,
+      `roster:${development.terminal.id}`,
       `roster:${design.terminal.id}`,
     ]);
 
