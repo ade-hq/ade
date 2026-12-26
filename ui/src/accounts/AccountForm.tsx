@@ -1,7 +1,13 @@
 // Adding a home, creating an account and changing one (accounts.md 2.3, 2.4,
 // 1.3): the questions of 1.4 (spending past the plan), 1.8 (the Claude
 // Console sign-in) and 2.5 (another program writing the home) in plain words.
-import { For, Show, createSignal, createUniqueId } from "solid-js";
+import {
+  For,
+  Show,
+  createEffect,
+  createSignal,
+  createUniqueId,
+} from "solid-js";
 import { ClientName } from "../clients/ClientMark";
 import type { AccountActions, CoreActions } from "../data/projects-source";
 import type {
@@ -217,8 +223,16 @@ export function AccountForm(props: {
     mode.kind !== "update" && kind() === "subscription"
       ? paidDefault(props.actions.list(), props.client)
       : undefined;
+  const canSuggestDefault = () => !props.hasDefault || !!suggestion();
+  const [suggestedDefault, setSuggestedDefault] =
+    createSignal(canSuggestDefault());
+  // A changing account list can withdraw the initial suggestion. Only the
+  // person's checkbox can select it again while this form stays open.
+  createEffect(canSuggestDefault, (suggest) => {
+    if (!suggest) setSuggestedDefault(false);
+  });
   const makeDefault = () =>
-    chosenDefault() ?? (!props.hasDefault || !!suggestion());
+    chosenDefault() ?? (suggestedDefault() && canSuggestDefault());
 
   const generatorManagesHome =
     mode.kind !== "create" &&
