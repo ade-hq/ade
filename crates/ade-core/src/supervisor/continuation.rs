@@ -253,18 +253,22 @@ fn kept(
             project_id: Some(episode.project_id.clone()),
         },
         undated,
+        false,
     )?;
     Ok(refused.then_some("account"))
 }
 
 impl Service {
     /// Whether adehq may not start a turn on this account by itself now (accounts.md 4.4 and
-    /// 5.3; pick.md, holds). `undated`: room by numbers of an unknown time counts.
+    /// 5.3; pick.md, holds). `undated`: room by numbers of an unknown time counts. `by_time`:
+    /// the account cannot be asked and its announced time has passed, so it is judged as it
+    /// stands after that time.
     pub(crate) fn refuses_line(
         &self,
         store: &Store,
         target: ResolveArgs,
         undated: bool,
+        by_time: bool,
     ) -> Result<bool> {
         let account = match &target.account_id {
             Some(id) => store.account(id)?,
@@ -274,7 +278,13 @@ impl Service {
             return Ok(true);
         };
         let (project, fresh_ms) = (target.project_id.as_deref(), self.accounts.limits.fresh_ms);
+        let limits = &self.accounts.limits;
+        let by_the_time = || {
+            gate::asked_refusal(limits, store, &account, project, now(), fresh_ms)
+                .map(|refusal| refusal.is_some())
+        };
         let refused = match self.start_verdict(&account) {
+            _ if by_time => by_the_time()?,
             LimitVerdict::Room => {
                 gate::start_refusal(store, &account, project, now(), fresh_ms)?.is_some()
             }

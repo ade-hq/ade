@@ -1484,7 +1484,10 @@ pub(crate) fn reset_proof(
     {
         return Ok(ResetProof::Not);
     }
-    if tried_since(store, episode, account, since)? {
+    // The line that a standing agent got is a try too, and no start of a generation records it.
+    if tried_since(store, episode, account, since)?
+        || store.restarted_after(&episode.role_id, since)?
+    {
         return Ok(ResetProof::Spent);
     }
     let named = |at: Option<&str>| at.is_some_and(|at| parse_limit_timestamp(at) == Some(since));

@@ -1919,6 +1919,7 @@ export type Common_Terminal = {
   created_at: Common_Timestamp;
   return_stop_pending?: boolean;
   unsent_line?: boolean;
+  limit_try?: boolean;
   unread_mail?: boolean;
   unread_mail_count?: number;
   deaf?: true;
