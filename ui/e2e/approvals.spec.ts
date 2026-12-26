@@ -23,6 +23,8 @@ import {
   singleId,
   spareAccount,
   teamId,
+  teamProject,
+  terminals,
   tenPending,
   withLongBrief,
   workerRole,
@@ -32,6 +34,35 @@ import {
 import { offCentre } from "./support/labels";
 
 const widths = [390, 1440] as const;
+
+test("@webkit the role permissions menu identifies the Agent set by name", async ({
+  page,
+}) => {
+  await open(
+    page,
+    390,
+    `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+    {
+      waiting: {
+        projects: [{ ...teamProject, agent_mode: "single" }],
+        terminals: terminals.filter(({ project_id }) => project_id === teamId),
+        proposals: [],
+        questions: [],
+        tasks: [],
+        checks: {},
+        permissions: {},
+        failing: [],
+      },
+    },
+  );
+  const header = page.locator(".project-terminals .role-tab-header");
+  await header.getByRole("button", { name: "Ещё действия" }).click();
+  await header.getByRole("button", { name: "Права в adehq" }).click();
+  const form = header.getByRole("form", { name: "Права в adehq" });
+  const agent = form.getByRole("radio", { name: /^Agent\b/ });
+  await expect(agent).toBeVisible();
+  await expect(agent).toHaveAttribute("value", "agent");
+});
 
 for (const width of [390, 1024, 1200, 1440]) {
   test(`compaction reread settings open in a popover at ${width}px`, async ({
@@ -56,7 +87,7 @@ for (const width of [390, 1024, 1200, 1440]) {
     const permissions = header.getByRole("form", {
       name: "Права в adehq",
     });
-    await permissions.getByRole("radio", { name: /^Лид/ }).check();
+    await permissions.getByRole("radio", { name: /^Lead/ }).check();
     await permissions.getByRole("button", { name: "Сохранить" }).click();
     await expect(compaction).toBeVisible();
     await page.evaluate(() => document.fonts.ready);
@@ -967,7 +998,7 @@ for (const width of widths) {
       "data-set",
       "worker",
     );
-    await expect(identity).toContainText("Исполнитель");
+    await expect(identity).toContainText("Worker");
     await expect(identity).toContainText("Запустил «Лид»");
     await expect(identity).toContainText("Не убирать");
     await expect(line).toContainText("Запуск не подтверждён");
@@ -1027,10 +1058,8 @@ for (const width of widths) {
 
     await change.click();
     // A team project offers no `agent` set (6.2).
-    await expect(form.getByRole("radio", { name: /^Один агент/ })).toHaveCount(
-      0,
-    );
-    await form.getByRole("radio", { name: /^Ревьюер/ }).check();
+    await expect(form.getByRole("radio", { name: /^Agent\b/ })).toHaveCount(0);
+    await form.getByRole("radio", { name: /^Reviewer/ }).check();
     await shot(form, {
       path: info.outputPath(`role-set-form-${String(width)}.png`),
       animations: "disabled",

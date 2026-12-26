@@ -846,7 +846,7 @@ test("starts Codex in the home of the account shown beside the start", async ({
   // Review B1: a plain Codex CLI tab; the project's role starts only from
   // «Обзор» or «Агенты».
   await expect(
-    terminals.getByRole("region", { name: "Агент", exact: true }),
+    terminals.getByRole("region", { name: "Agent", exact: true }),
   ).toHaveCount(0);
 });
 
@@ -924,7 +924,7 @@ for (const state of ["running", "exited"] as const) {
     // ADE-73: the terminals are tabs; the selected one names its terminal.
     const tabs = terminals.getByRole("tablist", { name: "Активный терминал" });
     const current = tabs.getByRole("tab", { selected: true });
-    const role = terminals.getByRole("region", { name: "Агент", exact: true });
+    const role = terminals.getByRole("region", { name: "Agent", exact: true });
     const roleState = role.locator(".role-tab-state");
     const output = terminals.locator(".xterm-accessibility-tree");
     await expect(output).toContainText("ADE65 ready");
