@@ -20,7 +20,7 @@ use crate::{
         accounts::{
             Account, AccountClient, AccountGateStop, AccountKind, AccountLimitGate,
             AccountLimitReading, AccountLimitWindow, AccountPlanGate, AccountProjectShare,
-            LimitGateState, LimitVerdict, parse_limit_timestamp,
+            LimitGateState, LimitVerdict, Payer, parse_limit_timestamp,
         },
         common::{Error, ErrorCode},
         projects::ProjectOrigin,
@@ -620,7 +620,9 @@ pub(crate) fn is_waived(item: &AccountPlanGate) -> bool {
 /// The gates of a start that somebody asked for. Nobody can ask some accounts for their limits
 /// (`duty::cannot_be_asked`): there the vendor's unknown limit holds no such start, a window known
 /// as used up holds until its reset, and the record is judged as `judged` gives it. A share, a
-/// ceiling and a maximum hold as ever. Any other account is judged by `checks`.
+/// ceiling and a maximum hold as ever. So they do where a key pays by the client's last word, which
+/// can be an old one: only the vendor's own limit is not asked for there. Any other account is judged
+/// by `checks`.
 pub(crate) fn asked_checks(
     limits: &super::limits::Policy,
     store: &Store,
@@ -640,6 +642,11 @@ fn asked_checks_by(
     at: i64,
     fresh_ms: i64,
 ) -> std::result::Result<Vec<Check>, StoreError> {
+    if row.account.payer() == Payer::Key {
+        let mut found = checks_by(store, row, plan, at, fresh_ms)?;
+        found.retain(|check| check.kind != GateKind::VendorLimit);
+        return Ok(found);
+    }
     if !duty::cannot_be_asked(row) {
         return checks_by(store, row, plan, at, fresh_ms);
     }
@@ -708,13 +715,16 @@ pub(crate) fn asked_refusal(
 }
 
 /// A refusal for a share or a ceiling that cannot be checked says so where the account can never
-/// be asked: the window then says what the person can do (accounts.md 6.4).
+/// be asked, and where a key pays, which has no such numbers: the window then says what the person
+/// can do (accounts.md 6.4).
 fn says_unaskable(row: &AccountRecord, mut refusal: Error<ErrorCode>) -> Error<ErrorCode> {
     let reason = refusal
         .details
         .get("reason")
         .and_then(|reason| reason.as_str());
-    if matches!(reason, Some("share_unknown" | "ceiling_unknown")) && duty::cannot_be_asked(row) {
+    if matches!(reason, Some("share_unknown" | "ceiling_unknown"))
+        && (duty::cannot_be_asked(row) || row.account.payer() == Payer::Key)
+    {
         refusal.details.insert("unaskable".into(), json!(true));
     }
     refusal

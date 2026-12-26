@@ -20,6 +20,7 @@ import type {
 } from "../ipc/wire.generated";
 import { ActionError, Progress, createAction } from "../core/parts";
 import { strings } from "../strings";
+import { paidByKey } from "./clients";
 import { accountErrorText } from "./errors";
 import { UnmeasuredCeiling } from "./UnmeasuredCeiling";
 import { unmeasured } from "./unmeasured";
@@ -153,6 +154,8 @@ function Choice<T extends string>(props: {
 
 /** How an account is paid, as the card and the restored notice say it. */
 export function billingText(account: Common_Account): string {
+  // A sign-in with a key is paid by use, whatever was said of the account before.
+  if (paidByKey(account)) return text.kind.api_key;
   const kind = text.kind[account.kind];
   return account.kind === "subscription"
     ? `${kind}, ${text.overage[account.overage]}`

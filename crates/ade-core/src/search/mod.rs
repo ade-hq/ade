@@ -230,11 +230,19 @@ impl Query {
             return Some((0, Matched::Key));
         }
         let title = fold(&row.title);
-        if title.starts_with(&self.phrase) {
-            return Some((1, Matched::Title));
-        }
-        if self.all_in(&title) {
-            return Some((2, Matched::Title));
+        let saved = row.saved_title.as_deref().map(fold);
+        let titles = std::iter::once(title.as_str()).chain(saved.as_deref());
+        if let Some(rank) = titles
+            .filter_map(|title| {
+                if title.starts_with(&self.phrase) {
+                    Some(1)
+                } else {
+                    self.all_in(title).then_some(2)
+                }
+            })
+            .min()
+        {
+            return Some((rank, Matched::Title));
         }
         if key.is_some_and(|key| key.starts_with(&self.phrase)) {
             return Some((3, Matched::Key));

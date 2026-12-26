@@ -1,7 +1,8 @@
 // The core-backed ProjectsSource: the desktop window's projects and worktrees
 // from `project.list`/`worktree.list` state, kept live by one
 // `events.subscribe` (core-ipc.md 7.4), and the core's actions on them.
-import { createSignal, untrack } from "solid-js";
+import { createMemo, createSignal, untrack } from "solid-js";
+import { shownRoleTitle } from "../team/role-titles";
 import { showLocalIcons } from "../clients/marks";
 import { nameAccounts } from "../core/comes-back";
 import { readStoreStartup, type StoreStartup } from "../core/store-diagnostics";
@@ -29,6 +30,7 @@ import type {
 } from "../ipc/wire.generated";
 import {
   buildRemedy,
+  singleAgentMode,
   type AccountActions,
   type ControlActions,
   type ControlState,
@@ -43,6 +45,11 @@ import {
   type Worktree,
 } from "./projects-source";
 import { CoreNotReady, startReason } from "./start-reason";
+import {
+  ownerStandingMail,
+  ownerTerminalMail,
+  usesUnreadWait,
+} from "../waiting/unread";
 
 export { CoreNotReady };
 
@@ -108,6 +115,7 @@ export function toWorktree(worktree: Common_Worktree): Worktree {
     ...(worktree.head ? { head: worktree.head } : {}),
     state: worktree.state,
     ...(worktree.pinned_at ? { pinned: true } : {}),
+    created_at: worktree.created_at,
   };
 }
 
@@ -946,6 +954,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
   };
 
   const control: ControlActions = {
+    rolesReady: store.rolesReady,
     approvals: store.approvals,
     approvalsRead: store.approvalsRead,
     rereadApprovals: store.rereadApprovals,
@@ -984,8 +993,10 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       await live().request("control.session.end", { name });
     },
     role: (roleId) => store.roles().find((role) => role.id === roleId)?.control,
-    roleTitle: (roleId) =>
-      store.roles().find((role) => role.id === roleId)?.title,
+    roleTitle: (roleId) => {
+      const role = store.roles().find((role) => role.id === roleId);
+      return role && shownRoleTitle(role);
+    },
     localRoleSettings: () => client?.welcome.principal.kind === "owner",
     standingRole: (roleId) =>
       !!store.roles().find((role) => role.id === roleId)?.standing,
@@ -1002,10 +1013,10 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         .filter(
           (role) => role.project_id === projectId && role.removed_at === null,
         )
-        .map(({ id, title, control }) => ({
-          id,
-          title,
-          duty: control?.set === "duty",
+        .map((role) => ({
+          id: role.id,
+          title: shownRoleTitle(role),
+          duty: role.control?.set === "duty",
         })),
     async setRecovery(args) {
       await live().request("role.recovery.set", args, ({ role }) =>
@@ -1045,13 +1056,56 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       : { offered: false, cause: offer.cause ?? null };
   }
 
+  const features = () => shown()?.welcome.features ?? [];
+  const unreadSets = createMemo(() => {
+    const sets = new Map(
+      store.roles().map((role) => [role.id, role.control?.set]),
+    );
+    const singleProjects = new Set(
+      store
+        .projects()
+        .filter((project) => singleAgentMode(project, true))
+        .map((project) => project.id),
+    );
+    // Single-agent projects can run without a role control snapshot.
+    for (const terminal of store.terminals()) {
+      const roleId = terminal.agent?.role_id;
+      if (
+        roleId &&
+        terminal.project_id &&
+        singleProjects.has(terminal.project_id) &&
+        !sets.get(roleId)
+      )
+        sets.set(roleId, "agent");
+    }
+    return sets;
+  });
+  const terminalViews = createMemo(() => {
+    const offered = features();
+    const sets = unreadSets();
+    const rolesPending = offered.includes("control") && !store.rolesReady();
+    return store.terminals().map((terminal) => {
+      const set = sets.get(terminal.agent?.role_id ?? "");
+      return ownerTerminalMail(
+        terminal,
+        offered,
+        set,
+        rolesPending && !!terminal.agent && set === undefined,
+      );
+    });
+  });
   const liveRoles = (projectId: string) => {
     const connected = shown();
     return connected && offersControl(connected) && store.rolesReady()
-      ? store.roles().filter((role) => role.project_id === projectId)
+      ? store
+          .roles()
+          .filter((role) => role.project_id === projectId)
+          .map((role) => ownerStandingMail(role, connected.welcome.features))
       : null;
   };
   const core: CoreActions = {
+    unreadMailUsesWait: (roleId, state) =>
+      usesUnreadWait(features(), unreadSets().get(roleId ?? ""), state),
     localModels: () => ask("local_models.get", {}),
     localModelsAction: (args) => ask("local_models.action", args),
     search: (args) => ask("search.query", args),
@@ -1302,10 +1356,9 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     dialogueUpdates: store.dialogueUpdates,
     dialogueResync: store.dialogueResync,
     dialogueSnapshots: store.dialogueSnapshots,
-    terminal: (id) => store.terminals().find((terminal) => terminal.id === id),
+    terminal: (id) => terminalViews().find((terminal) => terminal.id === id),
     terminals: (projectId) =>
-      store
-        .terminals()
+      terminalViews()
         .filter((terminal) => terminal.project_id === projectId)
         .sort((a, b) => a.position - b.position),
     async createTerminal(input, track) {
@@ -1343,7 +1396,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       const { roles } = await live().request("role.list", {
         project_id: projectId,
       });
-      return roles;
+      return roles.map((role) => ownerStandingMail(role, features()));
     },
   };
 

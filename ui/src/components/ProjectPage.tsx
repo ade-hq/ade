@@ -77,6 +77,7 @@ import { TabSlot } from "../overview/TabSlot";
 import { WorktreeTab } from "../overview/WorktreeTab";
 import { ProjectHeader } from "../shell/ProjectHeader";
 import { UsersIcon } from "../shell/icons";
+import { shownRoleTitle } from "../team/role-titles";
 import { strings } from "../strings";
 import { availableRoleName } from "../team/team-source";
 import type { TaskPlaces } from "../team/PartyLink";
@@ -268,10 +269,7 @@ export function ProjectPage(props: {
     roleDraft.opened[1](false);
     if (pmDraft.kind[0]() === undefined) {
       pmDraft.name[1](
-        availableRoleName(
-          "PM",
-          roster.roles().map(({ title }) => title),
-        ),
+        availableRoleName("PM", roster.roles().map(shownRoleTitle)),
       );
       pmDraft.kind[1]("pm");
     }
@@ -420,7 +418,7 @@ export function ProjectPage(props: {
             if (tasks === null) return { folder, task: "unread" };
             if (tasks === "failed") return { folder, task: tasks };
             const roleId = terminal.agent?.role_id ?? "";
-            const held = roleTask(team.settled(), roleId);
+            const held = roleTask(team.settled(), roleId) ?? null;
             return { folder, task: agentTask(tasks, folder, roleId, held) };
           },
           task: links.onTask,
@@ -520,6 +518,7 @@ export function ProjectPage(props: {
       // Whether the role still waits is the roster's answer, not the
       // palette's: it may have started meanwhile.
       whenRoleKnown(roleId, () => {
+        roster.seek(roleId);
         const role = roster.waiting().find((each) => each.id === roleId);
         if (!role || role.key === "pm" || terminals.busy()) {
           host.openRole(roleId);
@@ -562,6 +561,7 @@ export function ProjectPage(props: {
         return;
       }
       whenRoleKnown(roleId, () => {
+        roster.seek(roleId);
         const tab = roster
           .terminals()
           .find((terminal) => terminal.agent?.role_id === roleId);
@@ -901,7 +901,11 @@ export function ProjectPage(props: {
               project={props.project}
               open={props.active && tabs.selected() === "worktree"}
               tasks={folderTaskRead()}
-              links={{ terminal: showTerminal, task: links.onTask }}
+              links={{
+                terminal: showTerminal,
+                task: links.onTask,
+                folder: showFolder,
+              }}
             />
           ) : (
             <WorktreeTab project={props.project} />

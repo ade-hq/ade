@@ -4,13 +4,17 @@
 import type { ErrorTexts } from "../core/errors";
 import { CoreError } from "../ipc/client";
 import type {
+  Common_AdapterBinding,
+  Common_AdapterRole,
   Common_AccountClient,
   Common_Strictness,
   Common_StrictnessPlace,
   Common_StrictnessStep,
+  Common_Terminal,
   Common_strictness_get_result,
 } from "../ipc/wire.generated";
 import type { DropdownOption } from "../shell/Dropdown";
+import { shownRoleTitle } from "../team/role-titles";
 import { strings } from "../strings";
 
 const text = strings.overview.strictness;
@@ -143,8 +147,6 @@ export function strictnessSummary(
   alone = false,
 ): string {
   if (lostPlaces(read, alone).length) return text.lostShort;
-  const unread = read.unread?.length ?? 0;
-  if (unread) return text.unreadShort(unread);
   const branches = read.places.filter(({ branch }) => branch !== null).length;
   if (branches) return text.ownBranches(branches);
   const project = projectPlace(read);
@@ -152,41 +154,87 @@ export function strictnessSummary(
   return whoChose(project.strictness, true) ?? "";
 }
 
-/** How many roles the line of the opened row names. */
-const namedRoles = 3;
+type NoticeRole = Pick<Common_AdapterRole, "id" | "title" | "client"> &
+  Partial<Pick<Common_AdapterRole, "state" | "removed_at" | "legacy_title">>;
 
-/** Clients that bring the one agent of a project nothing before it starts again (5). */
-const hearsAtStart: ReadonlySet<Common_AccountClient> = new Set([
+type NoticeBinding = Pick<
+  Common_AdapterBinding,
+  "role_id" | "client" | "state" | "notes"
+> & {
+  session: Pick<Common_AdapterBinding["session"], "id" | "verification">;
+};
+
+interface NoticeTerminal {
+  state: Common_Terminal["state"];
+  agent?: NoticeBinding;
+}
+
+function claudeDeliveryBlocked({ session, notes }: NoticeBinding) {
+  return (
+    session.verification === "unverified" ||
+    notes.includes("hooks_disabled") ||
+    notes.includes("unsupported_version")
+  );
+}
+
+/** The binding can prove prompt delivery for interactive Claude Code. Codex prompt-hook trust is not exposed here. */
+function hearsWithPrompt(agent: NoticeBinding) {
+  return (
+    agent.client === "claude_code" &&
+    Boolean(agent.session.id) &&
+    agent.session.verification === "verified" &&
+    !agent.notes.includes("managed_dialogue") &&
+    !claudeDeliveryBlocked(agent)
+  );
+}
+
+const needsRestart: ReadonlySet<Common_AccountClient> = new Set([
   "qwen_code",
   "open_code2",
   "antigravity",
 ]);
 
-/** Who works by the step from before the change; null when everybody has heard. */
+/** Names agents whose pending change matters in the opened card. */
 export function unreadLine(
   unread: readonly string[],
-  roles: readonly {
-    id: string;
-    title: string;
-    client: Common_AccountClient;
-  }[],
+  roles: readonly NoticeRole[],
   alone: boolean,
+  terminals: readonly NoticeTerminal[] = [],
 ): string | null {
-  if (!unread.length) return null;
-  const known = unread.flatMap(
-    (id) => roles.find((role) => role.id === id) ?? [],
-  );
-  if (alone && known[0] && hearsAtStart.has(known[0].client))
-    return text.unreadAgent;
-  const names = known.slice(0, namedRoles).map(({ title }) => title);
-  const rest = unread.length - names.length;
-  const said = names.join(", ");
-  const who = !said
-    ? strings.number(rest)
-    : rest
-      ? text.unreadMore(said, rest)
-      : said;
-  return text.unread(who, unread.length);
+  const working: string[] = [];
+  const waiting: string[] = [];
+  for (const id of unread) {
+    const role = roles.find((role) => role.id === id);
+    if (!role || role.removed_at) continue;
+    const tab = terminals.find((tab) => tab.agent?.role_id === id);
+    if (tab && tab.state !== "running" && tab.state !== "starting") continue;
+    const agent = tab?.agent;
+    const state = agent?.state ?? role.state;
+    if (state === "ended") continue;
+    const client = agent?.client ?? role.client;
+    const claudeNeedsRestart =
+      agent?.client === "claude_code" && claudeDeliveryBlocked(agent);
+    const title = shownRoleTitle(role);
+    if (alone && (needsRestart.has(client) || claudeNeedsRestart)) {
+      return state === "never_started" ? null : text.changeAfterRestart(title);
+    }
+    if (state === "running" || state === "waiting_approval") {
+      working.push(title);
+    } else if (
+      state !== "waiting_input" ||
+      tab?.state !== "running" ||
+      !agent ||
+      !hearsWithPrompt(agent)
+    ) {
+      waiting.push(title);
+    }
+  }
+  const lines = [];
+  if (working.length)
+    lines.push(text.changeAfterTurn(working.join(", "), working.length));
+  if (waiting.length)
+    lines.push(text.changeWhenWorking(waiting.join(", "), waiting.length));
+  return lines.length ? lines.join(" ") : null;
 }
 
 const lacksBranch: (...refusal: Parameters<ErrorTexts>) => boolean = (

@@ -14,7 +14,6 @@ import {
   emptyProjectPlanText,
   projectPlanHasNoAccounts,
 } from "../accounts/empty-project-plan";
-import { useControlActions } from "../core/ApprovalRows";
 import { ProjectsSourceContext } from "../data/projects-source";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import { ArrowRight } from "../shell/icons";
@@ -70,7 +69,6 @@ export function LimitsCard(props: {
   );
   const listId = createUniqueId();
   const core = useContext(ProjectsSourceContext).core;
-  const control = useControlActions();
   const actions = () => core?.accounts();
   const terminals = () =>
     props.terminals ?? core?.terminals(props.projectId) ?? [];
@@ -156,7 +154,6 @@ export function LimitsCard(props: {
       workingAgents({
         terminals: terminals(),
         roles: core?.liveRoles?.(props.projectId) ?? [],
-        control: (roleId) => control()?.role(roleId),
         running: running(),
       }),
     ),

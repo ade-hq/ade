@@ -70,12 +70,10 @@ import {
   RoleAction,
   RoleTabHeader,
   TerminalDialogueButton,
-  UnreadMail,
   accountLimitLabel,
   roleStateLabel,
 } from "./RoleTabHeader";
-import { useControlActions } from "./ApprovalRows";
-import { rosterTitle } from "./RoleControl";
+import { UnreadMail } from "./UnreadMail";
 import type { RoleTask } from "./CoreRoster";
 import type { RolePlaces } from "./RolePlace";
 import type { AttemptedLaunch } from "./launch-account";
@@ -1159,7 +1157,7 @@ export function ProjectTerminals(props: {
   /** The tab whose «Запустить» starts the project's agent, for the empty line. */
   agentTab: string;
   /** The task a role holds, from the task journal; none without it. */
-  taskOf?: (roleId: string) => RoleTask | null;
+  taskOf?: (roleId: string) => RoleTask | null | undefined;
   /** Where a role works, for its «⋯». */
   places?: RolePlaces;
 }) {
@@ -1189,7 +1187,6 @@ export function ProjectTerminals(props: {
     client() && !props.controls.elsewhere()
       ? text.role.busy
       : text.role.disconnected;
-  const control = useControlActions();
   const accountPlan = useRoleAccountPlan({
     actions: props.controls.accounts,
     // The plan gives accounts, so it says nothing of a role on a person's own server.
@@ -1662,11 +1659,6 @@ export function ProjectTerminals(props: {
       {showRoleEntry && props.roleEntry?.()}
     </div>
   );
-  /** An agent's tab has the name of its role as the lists of agents show it. */
-  const nameOf = (item: Common_Terminal) =>
-    item.agent
-      ? rosterTitle(item.title, control()?.role(item.agent.role_id))
-      : terminalName(item);
   /** The terminals as tabs; on a role's line they come first (ADE-266). */
   const tabList = () => (
     <div
@@ -1679,7 +1671,7 @@ export function ProjectTerminals(props: {
       <For each={terminals()} keyed={(item) => item.id}>
         {(item) => {
           const selected = () => item().id === terminal()?.id;
-          const name = () => text.option(nameOf(item()), item().position);
+          const name = () => text.option(terminalName(item()), item().position);
           return (
             <button
               type="button"
@@ -1703,6 +1695,8 @@ export function ProjectTerminals(props: {
               <UnreadMail
                 shown={item().unread_mail && !(selected() && item().agent)}
                 count={item().unread_mail_count}
+                roleId={item().agent?.role_id}
+                terminalState={item().state}
               />
             </button>
           );
@@ -2056,7 +2050,7 @@ export function ProjectTerminals(props: {
                 aria-pressed={item.id === terminal()?.id ? "true" : "false"}
                 onClick={() => props.controls.setChosen(item.id)}
               >
-                {nameOf(item)} · {roleStateLabel(item)}
+                {terminalName(item)} · {roleStateLabel(item)}
               </button>
             )}
           </For>

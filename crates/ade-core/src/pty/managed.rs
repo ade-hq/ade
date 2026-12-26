@@ -265,7 +265,9 @@ impl Manager {
             senders.insert(
                 id,
                 match (from, role) {
-                    (_, Some(role)) => DialogueSender::Role { title: role.title },
+                    (_, Some(role)) => DialogueSender::Role {
+                        title: role.shown_title().into(),
+                    },
                     (Some(TaskActor::Cli { session }), _) => DialogueSender::Session { session },
                     // The notice itself is adehq's, also when the person wrote the letter.
                     _ => DialogueSender::Core,
@@ -283,6 +285,7 @@ impl Manager {
         episode: &Episode,
         adapter: &crate::claude::Generation,
         kept: Option<&'static str>,
+        unread_dispatch: bool,
     ) -> Result<GoOn> {
         let offline = || conflict("managed_dialogue_offline");
         let session = self.get(&episode.terminal_id).ok_or_else(offline)?;
@@ -297,6 +300,11 @@ impl Manager {
         };
         let id = Uuid::parse_str(&episode.id).map_err(|_| internal())?;
         let text = continuation::launch_line(episode.cause);
+        let text = if unread_dispatch {
+            continuation::with_unread_dispatch(text)
+        } else {
+            text
+        };
         let held = process.writer.handover_held() || session.moving().is_some();
         let mut runtime = process.managed.lock().expect("managed transport poisoned");
         runtime
@@ -505,9 +513,7 @@ pub(super) fn tick(
             .claude_generation(&session.id, process.generation)
             .ok()??;
         if adapter.binding.session.verification != AdapterVerification::Verified
-            // A letter wakes a dialogue that was resumed at its limit, as any resumed one.
-            || (adapter.binding.state != AdapterState::WaitingInput
-                && adapter.carried().is_none())
+            || adapter.binding.state != AdapterState::WaitingInput
             || adapter.continuation == Some(Choice::AfterProof)
                 && service
                     .recovery

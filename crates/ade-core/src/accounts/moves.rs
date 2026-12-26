@@ -19,17 +19,23 @@ use super::{
 use crate::{
     ipc::{error, internal},
     store::AccountRecord,
-    supervisor::{Service, now},
+    supervisor::{Service, now, recovery_reason::RecoveryEndReason},
     wire::{
         accounts::{
-            AccountClient, AccountKind, AccountLimitReading, AccountOverage, AccountSignIn,
-            HomeLocation, HomeState, LimitSource, LimitVerdict, MoveSkipReason, SignInState,
+            AccountClient, AccountKind, AccountLimitReading, AccountSignIn, HomeLocation,
+            HomeState, LimitSource, LimitVerdict, MoveSkipReason, Payer, SignInState,
             parse_limit_timestamp,
         },
         agents::RolePermission,
         common::ErrorCode,
     },
 };
+
+#[derive(Clone)]
+pub(crate) enum RouteFailure {
+    Wait(&'static str),
+    GiveUp(RecoveryEndReason),
+}
 
 /// The bounds of a move's waits (accounts.md 7).
 #[derive(Debug, Clone, Copy)]
@@ -149,9 +155,7 @@ fn metered(account: &str, confirm_spend: bool) -> crate::wire::common::Error<Err
 /// The owner's word on the account, and the client's: ADE does not know the cost of one that the
 /// plan may not choose by itself or what is left, whatever kind the account was stored with.
 fn non_metered(row: &AccountRecord) -> bool {
-    row.account.kind == AccountKind::Subscription
-        && row.account.overage == AccountOverage::None
-        && row.account.client.definition().capabilities.plan_may_choose
+    !row.account.is_metered() && row.account.client.definition().capabilities.plan_may_choose
 }
 
 /// The refusal of a move's target that is not a subscription without
@@ -168,7 +172,7 @@ pub(crate) fn unchecked(row: &AccountRecord) -> bool {
     !non_metered(row)
         && row.account.kind == AccountKind::Subscription
         && row.account.overage != AccountOverage::Possible
-        && !row.account.signed_in_by_key()
+        && row.account.payer() != Payer::Key
 }
 
 impl Service {
@@ -349,6 +353,10 @@ impl Service {
                 Live::SignIn(live)
                     if live.state == SignInState::SignedIn
                         && live.method.as_deref() == Some("claude.ai") => {}
+                // A plan pays, and adehq cannot tell whose.
+                Live::SignIn(live) if live.method.as_deref() == Some("oauth_token") => {
+                    return Err(skipped(id, MoveSkipReason::BillingRouteUnknown));
+                }
                 Live::SignIn(_) => return Err(metered(id, request.confirm_spend)),
                 Live::Nobody => return Err(skipped(id, MoveSkipReason::SignedOut)),
                 Live::NoAnswer => {
@@ -514,18 +522,22 @@ impl Service {
         billing: BillingCheck<'_>,
     ) -> Result<()> {
         self.route(row, cwd, billing, Start::Automatic)
-            .map_err(|(passes, reason)| {
+            .map_err(|cause| {
                 let mut refusal = skipped(
                     &row.account.id,
-                    match reason {
-                        "home" => MoveSkipReason::Home,
-                        "sign_in" => MoveSkipReason::SignedOut,
-                        "metered" => MoveSkipReason::Metered,
-                        "billing_route" => MoveSkipReason::BillingRouteUnknown,
+                    match cause {
+                        RouteFailure::GiveUp(RecoveryEndReason::Home) => MoveSkipReason::Home,
+                        RouteFailure::GiveUp(RecoveryEndReason::SignIn) => {
+                            MoveSkipReason::SignedOut
+                        }
+                        RouteFailure::GiveUp(RecoveryEndReason::Metered) => MoveSkipReason::Metered,
+                        RouteFailure::GiveUp(RecoveryEndReason::BillingRoute) => {
+                            MoveSkipReason::BillingRouteUnknown
+                        }
                         _ => MoveSkipReason::ReadingUnknown,
                     },
                 );
-                if passes {
+                if matches!(cause, RouteFailure::Wait(_)) {
                     refusal.details.insert(UNANSWERED.into(), json!(true));
                 }
                 refusal
@@ -535,15 +547,25 @@ impl Service {
     /// The billing route and the sign-in an unattended launch on the saved
     /// account would use, by the checks a move applies to its target
     /// (accounts.md 5.3): a usable home, a subscription without overage, a
-    /// verified billing route, and the sign-in the client reports now. `Err`
-    /// carries whether the trouble may pass by itself and the reason code.
+    /// verified billing route, and the sign-in the client reports now.
     pub(crate) fn recovery_route(
         &self,
         row: &AccountRecord,
         cwd: &Path,
         billing: BillingCheck<'_>,
-    ) -> std::result::Result<(), (bool, &'static str)> {
+    ) -> std::result::Result<(), RouteFailure> {
         self.route(row, cwd, billing, Start::Again)
+    }
+
+    /// `recovery_route` for a start that rests on an announced time alone: the client is asked who
+    /// is signed in right before it.
+    pub(crate) fn time_route(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        billing: BillingCheck<'_>,
+    ) -> std::result::Result<(), RouteFailure> {
+        self.route(row, cwd, billing, Start::ByTime)
     }
 
     fn route(
@@ -552,14 +574,22 @@ impl Service {
         cwd: &Path,
         billing: BillingCheck<'_>,
         start: Start,
-    ) -> std::result::Result<(), (bool, &'static str)> {
+    ) -> std::result::Result<(), RouteFailure> {
         self.recovery_route_stands(row, cwd, billing)?;
         let live = match row.account.client {
             AccountClient::ClaudeCode => match self.live_claude_sign_in(row, cwd, start) {
                 Ok(Live::SignIn(live)) => Some((live, "claude.ai")),
-                Ok(Live::Nobody) => return Err((false, "sign_in")),
-                // No answer from the client: ask again at the next check.
-                Ok(Live::NoAnswer) | Err(_) => return Err((true, "sign_in_check")),
+                Ok(Live::Nobody) => return Err(RouteFailure::GiveUp(RecoveryEndReason::SignIn)),
+                Ok(Live::NoAnswer) | Err(_) => {
+                    // A program that is not there gives no answer either, and no later check
+                    // brings one: a launch would be refused for good, and so is this.
+                    return Err(if self.claude_missing() {
+                        RouteFailure::GiveUp(RecoveryEndReason::ClientNotInstalled)
+                    } else {
+                        // No answer from the client: ask again at the next check.
+                        RouteFailure::Wait("sign_in_check")
+                    });
+                }
             },
             AccountClient::Codex => Some((
                 super::codex::sign_in_at(
@@ -581,9 +611,11 @@ impl Service {
             match live.state {
                 SignInState::SignedIn if live.method.as_deref() == Some(method) => {}
                 // No answer from the client: ask again at the next check.
-                SignInState::Unknown => return Err((true, "sign_in_check")),
-                SignInState::SignedIn => return Err((false, "billing_route")),
-                _ => return Err((false, "sign_in")),
+                SignInState::Unknown => return Err(RouteFailure::Wait("sign_in_check")),
+                SignInState::SignedIn => {
+                    return Err(RouteFailure::GiveUp(RecoveryEndReason::BillingRoute));
+                }
+                _ => return Err(RouteFailure::GiveUp(RecoveryEndReason::SignIn)),
             }
         }
         Ok(())
@@ -595,24 +627,27 @@ impl Service {
         row: &AccountRecord,
         cwd: &Path,
         billing: BillingCheck<'_>,
-    ) -> std::result::Result<(), (bool, &'static str)> {
+    ) -> std::result::Result<(), RouteFailure> {
         self.require_account_home(row)
-            .map_err(|_| (false, "home"))?;
+            .map_err(|_| RouteFailure::GiveUp(RecoveryEndReason::Home))?;
         let view = self.account_view(row.clone());
         if view.home.state != HomeState::Ok {
-            return Err((false, "home"));
+            return Err(RouteFailure::GiveUp(RecoveryEndReason::Home));
         }
         if matches!(
             view.sign_in.state,
             SignInState::SignedOut | SignInState::Expired
         ) {
-            return Err((false, "sign_in"));
+            return Err(RouteFailure::GiveUp(RecoveryEndReason::SignIn));
+        }
+        if row.account.has_no_plan() {
+            return Err(RouteFailure::GiveUp(RecoveryEndReason::BillingRoute));
         }
         if !non_metered(row) {
-            return Err((false, "metered"));
+            return Err(RouteFailure::GiveUp(RecoveryEndReason::Metered));
         }
         if !self.move_billing_verified(row, cwd, billing) {
-            return Err((false, "billing_route"));
+            return Err(RouteFailure::GiveUp(RecoveryEndReason::BillingRoute));
         }
         Ok(())
     }

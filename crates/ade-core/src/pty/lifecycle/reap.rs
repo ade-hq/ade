@@ -267,7 +267,7 @@ impl Manager {
             service,
             &mut store.lock().expect("store poisoned"),
             &role.id,
-            "reaped",
+            crate::supervisor::recovery_reason::RecoveryEndReason::Reaped,
         )
         .map_err(store_failure)?;
         if let Some(process) = &process {

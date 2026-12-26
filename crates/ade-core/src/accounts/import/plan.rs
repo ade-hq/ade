@@ -804,7 +804,7 @@ impl Pins<'_, '_> {
                 plan.at,
                 snapshot.fresh_ms,
             )?;
-            if account.is_metered() || limits.unavailable.is_some() {
+            if !account.plan_may_take() || limits.unavailable.is_some() {
                 continue;
             }
             labels.insert(id, &account.label);
@@ -1204,6 +1204,7 @@ impl Roles<'_, '_> {
         let project_id = view.project_id.clone().expect("matched project");
         let at = timestamp(self.at);
         let mut row = existing.cloned().unwrap_or_else(|| AdapterRole {
+            legacy_title: None,
             local: None,
             sandbox: None,
             sandbox_by: None,
@@ -1457,7 +1458,7 @@ fn copy_language(view: &mut ImportRoleRow, source: &Value, row: &mut AdapterRole
         });
         plan.languages.push(ImportedLanguage {
             role_id: row.id.clone(),
-            title: row.title.clone(),
+            title: row.shown_title().into(),
             answer_language: language,
         });
         (ImportLanguageStatus::Copied, Some(language))

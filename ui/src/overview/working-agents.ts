@@ -1,8 +1,6 @@
-import { rosterTitle } from "../core/RoleControl";
 import { runsByHand } from "../data/projects-source";
 import type {
   Common_AdapterRole,
-  Common_ControlRole,
   Common_Terminal,
 } from "../ipc/wire.generated";
 
@@ -18,7 +16,6 @@ export interface WorkingAgent {
 export function workingAgents(input: {
   terminals: readonly Common_Terminal[];
   roles: readonly Common_AdapterRole[];
-  control: (roleId: string) => Common_ControlRole | null | undefined;
   /** The accounts that the core counts as in use, where the page reads them. */
   running?: ReadonlySet<string>;
 }): WorkingAgent[] {
@@ -43,10 +40,7 @@ export function workingAgents(input: {
             roleId,
             accountId: binding.account_id,
             created: role?.created_at,
-            name: rosterTitle(
-              terminal.title,
-              input.control(roleId) ?? role?.control,
-            ),
+            name: terminal.title,
           },
         ];
       }

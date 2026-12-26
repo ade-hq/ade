@@ -685,7 +685,8 @@ async fn a_waiting_role_sends_the_english_brief_without_rewriting_the_saved_one(
         )
         .await;
     assert_eq!(ok(&response)["role"]["id"], id);
-    assert_eq!(first_message(&last_launch(&core)), Some(english.as_ref()));
+    let expected = format!("{english}\n{LINES}");
+    assert_eq!(first_message(&last_launch(&core)), Some(expected.as_str()));
     let store = core.service().store_handle().unwrap();
     assert_eq!(
         store.lock().unwrap().first_prompt(&id).unwrap().as_deref(),
@@ -766,4 +767,157 @@ async fn a_pm_cannot_promote_a_busy_worker_or_add_a_second_lead() {
     assert_eq!(second["error"]["code"], "invalid_argument", "{second}");
     assert_eq!(second["error"]["details"]["reason"], "set_fixed");
     assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_saved_default_reserves_its_english_role_title_in_the_core() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let args = |key: &str, title: Option<&str>| {
+        let mut role = json!({"key":key});
+        if let Some(title) = title {
+            role["title"] = json!(title);
+        }
+        json!({
+            "project_id":pair.project, "role":role, "client":"claude_code",
+            "account_id":pair.first.id, "cwd":{"kind":"project"}, "control":{"set":"worker"},
+        })
+    };
+    for (key, title) in [
+        ("old-dev", "Разработка"),
+        ("old-worker", "Исполнитель"),
+        ("new-reviewer", "Reviewer"),
+    ] {
+        let opened = owner
+            .mutation("agent.start", args(key, Some(title)), Uuid::now_v7())
+            .await;
+        assert_eq!(ok(&opened)["role"]["title"], title);
+    }
+    let service = core.service();
+    let db = rusqlite::Connection::open(service.platform.paths.dirs().state.join("ade.sqlite3"))
+        .unwrap();
+    db.execute(
+        "UPDATE roles SET legacy_title = CASE key WHEN 'old-dev' THEN 'Development' ELSE 'Worker' END
+         WHERE project_id = ?1 AND key IN ('old-dev', 'old-worker')",
+        [pair.project.to_string()],
+    )
+    .unwrap();
+    let taken = owner
+        .mutation(
+            "agent.start",
+            args("new-dev", Some("Development")),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(
+        taken["error"]["details"]["reason"], "role_title_taken",
+        "{taken}"
+    );
+    let generated = owner
+        .mutation("agent.start", args("new-worker", None), Uuid::now_v7())
+        .await;
+    assert_eq!(ok(&generated)["role"]["title"], "Worker 2");
+
+    let reversed = owner
+        .mutation(
+            "agent.start",
+            args("old-reviewer", Some("Ревьюер")),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(ok(&reversed)["role"]["title"], "Ревьюер");
+    assert!(ok(&reversed)["role"].get("legacy_title").is_none());
+
+    let roles = owner
+        .req("role.list", json!({"project_id":pair.project}))
+        .await;
+    let saved = ok(&roles)["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|role| role["key"] == "old-worker")
+        .unwrap();
+    ok(&owner
+        .mutation(
+            "agent.stop",
+            json!({"role_id": saved["id"], "expect_generation": 1}),
+            Uuid::now_v7(),
+        )
+        .await);
+    ok(&owner
+        .mutation(
+            "role.remove",
+            json!({"role_id": saved["id"]}),
+            Uuid::now_v7(),
+        )
+        .await);
+    for key in ["first-worker", "second-worker"] {
+        let opened = owner
+            .mutation("agent.start", args(key, Some("Worker")), Uuid::now_v7())
+            .await;
+        assert_eq!(ok(&opened)["role"]["title"], "Worker");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_promotion_request_reads_the_displayed_role_title() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (_, pm) = start_role(&core, &mut owner, &pair, "pm", None).await;
+    let (mut pm, _) = core.capability(&pm).await;
+    let worker = owner
+        .mutation(
+            "agent.start",
+            json!({
+                "project_id":pair.project, "role":{"key":"development","title":"Разработка"},
+                "client":"claude_code", "account_id":pair.first.id, "cwd":{"kind":"project"},
+                "control":{"set":"worker"},
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    let service = core.service();
+    rusqlite::Connection::open(service.platform.paths.dirs().state.join("ade.sqlite3"))
+        .unwrap()
+        .execute(
+            "UPDATE roles SET legacy_title = 'Development' WHERE project_id = ?1 AND key = 'development'",
+            [pair.project.to_string()],
+        )
+        .unwrap();
+    let terminal = &ok(&worker)["terminal"];
+    let source = last_launch(&core);
+    let mut peer = verified_claude(&core, terminal, &source, false).await;
+    idle(&core, &mut peer, terminal, &source).await;
+    let request = pm
+        .mutation(
+            "agent.start",
+            json!({
+                "project_id":pair.project, "role":{"key":"development"}, "control":{"set":"lead"},
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(request["error"]["code"], "approval_required", "{request}");
+    let approval = &request["error"]["details"]["approval_id"];
+    let listed = owner.req("control.approval.list", json!({})).await;
+    let card = ok(&listed)["approvals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|card| card["id"] == *approval)
+        .unwrap();
+    assert_eq!(card["subject"]["role_title"], "Development");
+    let roles = owner
+        .req("role.list", json!({"project_id":pair.project}))
+        .await;
+    let development = ok(&roles)["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|role| role["key"] == "development")
+        .unwrap();
+    assert_eq!(development["title"], "Разработка");
+    assert_eq!(development["control"]["set"], "worker");
 }

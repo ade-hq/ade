@@ -10,9 +10,11 @@ import {
   agentRole,
   leadRole,
   nightAccount,
+  publishTerminal,
   roles,
   singleId,
   teamId,
+  terminals,
   workerRole,
 } from "./support/control-core";
 import {
@@ -207,7 +209,7 @@ for (const width of [390, 1440])
       // Changed elsewhere: two providers, a branch, and two who have not heard.
       await changeSteps(page, teamId, careful);
       await expect(row).toContainText(
-        "Ещё не знают о смене: Лид, Разработчик 2.",
+        "Лид, Разработчик 2 узнают о новой строгости, когда снова начнут работу.",
       );
       await expect(row).toContainText("CI не подключён");
       await expect(
@@ -302,6 +304,19 @@ test(
         role.id === agentRole ? { ...role, client: "antigravity" } : role,
       ),
     );
+    const tab = terminals.find(
+      (terminal) => terminal.agent?.role_id === agentRole,
+    );
+    if (!tab?.agent)
+      throw new Error("The single agent fixture needs a terminal.");
+    await publishTerminal(page, {
+      ...tab,
+      agent: {
+        ...tab.agent,
+        client: "antigravity",
+        session: { ...tab.agent.session, client: "antigravity" },
+      },
+    });
     await expect(steps).toHaveText("Обычно");
     await page.evaluate(() => document.fonts.ready);
     await steps.click();
@@ -317,7 +332,7 @@ test(
     await steps.press("Escape");
     await toggle();
     await expect(row).toContainText(
-      "Агент ещё не знает о смене. Скажите ему сами или запустите его заново.",
+      "Агент работает по прежней строгости. Перезапустите агента или напишите ему о новой.",
     );
     await noSideScroll(page, 390);
     await shot(row, {

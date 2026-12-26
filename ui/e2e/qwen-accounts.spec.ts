@@ -169,6 +169,7 @@ type Setup = {
   at: string;
   /** The personal folder was handed over once, and nothing is written yet. */
   handedOver?: boolean;
+  failFirstNodeDownload?: boolean;
 } & FixtureBuild;
 
 /** The core's side of the desktop bridge, in the page before the app loads. */
@@ -260,6 +261,7 @@ function coreBridge(setup: Setup) {
     '{"inputRoots":["/fixture/data/rulesync-layer","/fixture/rules/.rulesync"]}';
   const written = { state: "ok", reason: null, paths: [] };
   let layerOn = false;
+  let failNodeDownload = setup.failFirstNodeDownload ?? false;
   Object.assign(window, {
     isTauri: true,
     ADE_CORE_CALLS: calls,
@@ -348,15 +350,23 @@ function coreBridge(setup: Setup) {
                   layer_on: layerOn,
                 });
                 break;
-              case "account.generator.layer":
+              case "account.generator.layer": {
                 layerOn = frame.args.action === "add";
+                const downloadFailed = layerOn && failNodeDownload;
+                if (downloadFailed) failNodeDownload = false;
                 reply(
                   frame.id,
                   layerOn
-                    ? { state: "written", paths: [destination], items: [] }
+                    ? {
+                        state: "written",
+                        paths: [destination],
+                        items: [],
+                        ...(downloadFailed && { node_download_failed: true }),
+                      }
                     : { state: "off", paths: [], items: [] },
                 );
                 break;
+              }
               case "account.generator.preview":
                 reply(frame.id, {
                   review: "01a254bc-f780-7007-8007-1c000000006f",
@@ -721,6 +731,59 @@ for (const width of [390, 1440]) {
     ]);
   });
 }
+
+test(
+  "adding the layer reports the skipped check when Node fails to download",
+  { tag: "@webkit" },
+  async ({ page }, info) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await addCoreBridge(page, coreBridge, {
+      project,
+      accounts: accounts.map((account) =>
+        account.id === personalId
+          ? { ...account, projection: "external" as const }
+          : account,
+      ),
+      epoch,
+      at,
+      failFirstNodeDownload: true,
+    });
+    await page.goto("/?section=settings&settings=accounts");
+    const personal = row(
+      page.locator('section.accounts-client[data-client="qwen_code"]'),
+      "Qwen личный",
+    );
+    await personal
+      .getByRole("button", { name: "Подробнее: Qwen личный" })
+      .click();
+    await personal
+      .getByRole("button", { name: "Кто обновляет эту папку?" })
+      .click();
+    const dialog = personal.locator(".accounts-generator");
+    await dialog.getByRole("radio", { name: "Добавить слой adehq" }).check();
+    const add = dialog.getByRole("button", { name: "Добавить слой adehq" });
+    const added =
+      "Слой добавлен. Файлы обновятся при следующем запуске вашего Rulesync.";
+    const warning =
+      "adehq не смог проверить папки программ, потому что не удалось скачать Node.";
+    const status = dialog.getByRole("status").filter({ hasText: added });
+    await add.click();
+    await expect(status).toBeVisible();
+    await expect.poll(() => status.innerText()).toBe(`${added}\n${warning}`);
+    await shot(status, {
+      path: info.outputPath("layer-node-download-failed.png"),
+    });
+
+    await dialog.getByRole("button", { name: "Отключить слой" }).click();
+    await expect(
+      dialog.getByText("Слой отключён.", { exact: true }),
+    ).toBeVisible();
+    await add.click();
+    await expect(status).toHaveText(added);
+    await expect(dialog.getByText(warning, { exact: false })).toHaveCount(0);
+    await shot(status, { path: info.outputPath("layer-added.png") });
+  },
+);
 
 // ADE-690: their Rulesync changed before the files were written. The row leads
 // to the review, and the same account is handed over once more.

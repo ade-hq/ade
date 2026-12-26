@@ -204,7 +204,10 @@ export function leadingAgent(
  * and nothing of a team. In S2 every project on a real core is in it, except
  * the sandbox, which keeps its five roles. The demo source shows a team.
  */
-export function singleAgentMode(project: Project, core: boolean): boolean {
+export function singleAgentMode(
+  project: Pick<Project, "agent_mode" | "sandbox">,
+  core: boolean,
+): boolean {
   return (
     core && !project.sandbox && (project.agent_mode ?? "single") === "single"
   );
@@ -230,6 +233,8 @@ export interface Worktree {
   state: WorktreeState;
   /** The person asked to keep it (core-ipc 4.4.9). */
   pinned?: boolean;
+  /** When the core first knew the folder; the demo does not say. */
+  created_at?: string;
 }
 
 export interface ProjectsSource {
@@ -285,6 +290,8 @@ export interface ControlActions {
   endSession(name: string): Promise<void>;
   /** A role's set, starter, keep and launch; undefined while not known. */
   role(roleId: string): Common_ControlRole | undefined;
+  /** The live role snapshot has arrived, including roles without a control set. */
+  rolesReady(): boolean;
   /** The key of a role a starter names; undefined for one not known. */
   roleTitle(roleId: string): string | undefined;
   setRoleControl(args: Common_control_role_set_control_args): Promise<void>;
@@ -529,6 +536,11 @@ export interface CoreActions {
   dialogueSnapshots(): number;
   terminal(id: string): Common_Terminal | undefined;
   terminals(projectId: string): Common_Terminal[];
+  /** Whether a role's unread badge describes an idle wait. */
+  unreadMailUsesWait(
+    roleId?: string,
+    state?: Common_Terminal["state"],
+  ): boolean;
   createTerminal(
     input: Args<"terminal.create">,
     track?: (opId: string) => void,

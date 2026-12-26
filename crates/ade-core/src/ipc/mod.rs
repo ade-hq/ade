@@ -441,6 +441,7 @@ impl Features {
             agent_answer: has(crate::wire::agents::ANSWER_FEATURE),
             late_waits: LateWaits {
                 unread: has(crate::wire::terminals::UNREAD_WAIT_FEATURE),
+                unread_routing: has(crate::wire::terminals::UNREAD_WAIT_ROUTING_FEATURE),
                 try_failed: has(crate::wire::terminals::TRY_FAILED_WAIT_FEATURE),
             },
         }
@@ -623,6 +624,10 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
     let agent_answer = requested.agent_answer && agents && owner;
     let late_waits = LateWaits {
         unread: requested.late_waits.unread && agents && owner,
+        unread_routing: requested.late_waits.unread_routing
+            && requested.late_waits.unread
+            && agents
+            && owner,
         try_failed: requested.late_waits.try_failed && agents && owner,
     };
     let control = requested.control
@@ -677,6 +682,11 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             .chain(agent_answer.then(|| crate::wire::agents::ANSWER_FEATURE.to_owned()))
             .chain(
                 (late_waits.unread).then(|| crate::wire::terminals::UNREAD_WAIT_FEATURE.to_owned()),
+            )
+            .chain(
+                late_waits
+                    .unread_routing
+                    .then(|| crate::wire::terminals::UNREAD_WAIT_ROUTING_FEATURE.to_owned()),
             )
             .chain(
                 (late_waits.try_failed)

@@ -24,7 +24,10 @@ use crate::{
     lan::records,
     store::{Store, TerminalRecord},
     supervisor::{Service, now, timestamp},
-    tasks::ended::AfterStop,
+    tasks::{
+        ended::AfterStop,
+        mail::{self, UnreadRecipient},
+    },
     wire::{
         agents::{AccountClient, AdapterReportSource, AdapterState, ReportArgs},
         control::ControlSet,
@@ -133,16 +136,15 @@ impl Agent {
         spec: &mut LaunchSpec,
         head: u64,
         (role_tab, dialogue): (bool, bool),
+        legacy_title: Option<String>,
     ) -> Option<Self> {
         let client = AccountClient::from_program(Path::new(&spec.program)).filter(|client| {
             role_tab || matches!(client, AccountClient::ClaudeCode | AccountClient::Codex)
         })?;
         let project_id = row.project_id.clone()?;
-        let name = row
-            .title_user
-            .as_deref()
-            .unwrap_or(client_name(client))
-            .into();
+        let name = legacy_title
+            .or_else(|| row.title_user.clone())
+            .unwrap_or_else(|| client_name(client).to_owned());
         let terminal = row.id.clone();
         let hook = (!role_tab)
             .then(|| install_hook(service, spec, client))
@@ -270,7 +272,7 @@ impl Agent {
             return;
         };
         let asked = service.pty.asked(&self.terminal, self.generation);
-        let (adapter, wait, wait_looked, silent) = {
+        let (adapter, wait, wait_looked, shown, silent) = {
             let mut store = shared.lock().expect("store poisoned");
             let Some(adapter) = self.adapter(&store) else {
                 return;
@@ -284,29 +286,48 @@ impl Agent {
                 prompted: adapter.prompt_passed(),
                 asked,
             };
-            let Ok(wait) = waits::read(&store, &tab, now()) else {
+            let at = now();
+            let Ok(reading) = waits::read_with_mail(&store, &tab, at, Some(&adapter)) else {
                 return;
             };
             let looked =
                 service
                     .pty
-                    .look_for_wait(service, &mut store, &self.terminal, &adapter, now());
-            // Its notice has a time of its own.
-            let silent = wait.as_ref().is_some_and(|wait| {
-                wait.reason == WaitReason::Unread
-                    && !service.pty.tells_unread(
+                    .look_for_wait(service, &mut store, &self.terminal, &adapter, at);
+            let (shown, silent) = if let Some(reading) = &reading
+                && reading.wait.reason == WaitReason::Unread
+            {
+                if let Ok(recipient) = mail::unread_recipient(&store, &adapter, &reading.queued, at)
+                {
+                    let shown = matches!(recipient, UnreadRecipient::Owner);
+                    // Its notice has a time of its own.
+                    let tells = service.pty.tells_unread(
+                        service,
                         &mut store,
-                        &self.terminal,
-                        self.generation,
-                        wait,
-                        now(),
-                    )
-            });
-            (adapter, wait, looked, silent)
+                        (&self.terminal, &adapter),
+                        reading,
+                        recipient,
+                        at,
+                    );
+                    (shown, !tells)
+                } else {
+                    (false, true)
+                }
+            } else {
+                (reading.is_some(), false)
+            };
+            (
+                adapter,
+                reading.map(|reading| reading.wait),
+                looked,
+                shown,
+                silent,
+            )
         };
         let changed = {
             let id = wait
                 .as_ref()
+                .filter(|_| shown)
                 .map(|wait| (wait.id.clone(), wait.reason, wait.obstacle));
             let mut activity = self.activity.lock().expect("agent activity poisoned");
             activity.shown != id && {

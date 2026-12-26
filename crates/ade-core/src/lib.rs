@@ -23,6 +23,7 @@ pub mod project_run;
 pub mod projects;
 pub mod pty;
 mod remote;
+mod role_titles;
 pub mod runtime_packages;
 mod search;
 mod settings;

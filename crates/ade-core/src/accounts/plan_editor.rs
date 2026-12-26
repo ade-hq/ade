@@ -40,7 +40,7 @@ impl Service {
             .roles(Some(project), false)
             .map_err(store_error)?
             .into_iter()
-            .map(|role| json!({"id": role.id, "title": role.title}))
+            .map(|role| json!({"id": role.id, "title": role.shown_title()}))
             .collect();
         Ok(object(json!({
             "revision": saved.revision, "mode": saved.mode, "plan": plan,

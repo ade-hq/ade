@@ -104,7 +104,7 @@ impl Request {
                     ..Default::default()
                 },
                 role_key: Some(role.key.clone()),
-                role_title: Some(role.title.clone()),
+                role_title: Some(role.shown_title().into()),
                 ..Default::default()
             },
             reasons: self.cli_write(),
@@ -363,9 +363,9 @@ impl Approvals {
                     .filter(|role| role.removed_at.is_none())
                     .ok_or_else(|| Fault::CapabilityRevoked.into_error())?;
                 ControlRequester::Role {
+                    title: role.shown_title().into(),
                     role_id: role.id,
                     key: role.key,
-                    title: role.title,
                 }
             }
             ControlReceiptRequester::Session { name, .. } => ControlRequester::Cli {

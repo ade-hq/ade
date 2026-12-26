@@ -33,6 +33,7 @@ mod standing;
 mod turn_processes;
 mod unread;
 pub(crate) use screen::{DEFAULT_HISTORY, MAX_HISTORY};
+pub(crate) use unread::DispatchReadiness;
 mod wait;
 pub(crate) use wait::TerminalWait;
 pub(crate) use wait::WaitSlot;
@@ -792,7 +793,7 @@ impl Manager {
                 store,
                 &report.terminal_id,
                 report.generation,
-                state.limit_reset(now()),
+                state.stands_until(now()),
             )?
         {
             *gates = Some(GateScope::Account(account));
@@ -1133,6 +1134,11 @@ impl Manager {
                 terminal.title = title.clone();
             }
         }
+        if crate::role_titles::alias(&terminal.title).is_some()
+            && let Some(title) = store.legacy_tab_title(&terminal.id, &terminal.title)?
+        {
+            terminal.title = title;
+        }
         if let Some(mut adapter) = adapter {
             terminal.return_stop_pending =
                 matches!(terminal.state, State::Running | State::Starting)
@@ -1155,7 +1161,8 @@ impl Manager {
             if let Some(account) = account {
                 terminal.limit_move = store.limit_move(&terminal.id, &account.account_id, now())?;
             }
-            terminal.waits = crate::agents::waits::read(
+            let at = now();
+            let reading = crate::agents::waits::read_with_mail(
                 store,
                 &crate::agents::waits::Tab {
                     id: &terminal.id,
@@ -1166,8 +1173,23 @@ impl Manager {
                     prompted: adapter.prompt_passed(),
                     asked: self.asked(&terminal.id, terminal.generation),
                 },
-                now(),
+                at,
+                Some(&adapter),
             )?;
+            terminal.waits = reading
+                .filter(|reading| {
+                    reading.wait.reason != WaitReason::Unread
+                        || matches!(
+                            crate::tasks::mail::unread_recipient(
+                                store,
+                                &adapter,
+                                &reading.queued,
+                                at,
+                            ),
+                            Ok(crate::tasks::mail::UnreadRecipient::Owner)
+                        )
+                })
+                .map(|reading| reading.wait);
             // Whatever waits for the person goes first. A letter does not: the tab's header keeps
             // the agent's state beside it (waiting.md 2).
             let waits = &terminal.waits;

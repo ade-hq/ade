@@ -10,7 +10,6 @@ import {
   untrack,
   useContext,
 } from "solid-js";
-import { useControlActions } from "../core/ApprovalRows";
 import { ErrorMessage, createAction, createAnswerView } from "../core/parts";
 import { sameStamp } from "../data/kept";
 import type { AccountActions, CoreActions } from "../data/projects-source";
@@ -133,7 +132,6 @@ export function AccountPlanEditor(props: {
   });
   const action = createAction(props.core);
   const answer = createAnswerView(action.error, action.running);
-  const control = useControlActions();
   const [saved, setSaved] = createSignal<Saved>();
   /** The settings of before this choice, for a project that has none; null: this core has none. */
   const [old, setOld] = createSignal<OldSettings | null>();
@@ -237,7 +235,6 @@ export function AccountPlanEditor(props: {
     return workingAgents({
       terminals: terminals(),
       roles: props.core.liveRoles?.(project) ?? [],
-      control: (roleId) => control()?.role(roleId),
       ...(result
         ? {
             running: runningAccounts(readings(), {
