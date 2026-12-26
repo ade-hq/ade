@@ -1,0 +1,734 @@
+// Who is signed in, asked of the official Claude Code against a stand-in service on loopback.
+// Every sign-in here is made up. The same scenes run on Linux, macOS and Windows.
+import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:https";
+import { tmpdir, userInfo } from "node:os";
+import { join } from "node:path";
+import { gunzipSync } from "node:zlib";
+
+const [program, files, chosen = "all", older] = process.argv.slice(2);
+const mac = process.platform === "darwin";
+const ACCOUNT = "00000000-0000-4000-8000-000000000001";
+const ORGANIZATION = "00000000-0000-4000-8000-000000000002";
+const KEPT = "cachedUsageUtilization";
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+const word = (name, number) => `${name}~${number}`;
+
+// The service.
+const people = new Map();
+const person = (name) => {
+  if (!people.has(name)) people.set(name, { renewals: 0, ranOut: false, from: 0, waits: 0, seen: [] });
+  return people.get(name);
+};
+let used = 10;
+const answers = {
+  "/api/hello": () => ({}),
+  "/api/oauth/usage": () => {
+    used = 10 + ((used + 1) % 50);
+    const at = (days) => new Date(Date.now() + 10_800_000 + days * 86_400_000).toISOString().replace(/\.\d+Z/, "Z");
+    const row = (kind, group, percent, days) => ({ kind, group, percent, scope: null, resets_at: at(days), severity: "normal", is_active: days === 0 });
+    return { five_hour: { utilization: used, resets_at: at(0) }, seven_day: { utilization: 5, resets_at: at(5) }, seven_day_oauth_apps: null,
+      seven_day_opus: null, seven_day_sonnet: null, limits: [row("session", "session", used, 0), row("weekly_all", "weekly", 5, 5)],
+      extra_usage: { is_enabled: false, monthly_limit: null, used_credits: null, utilization: null } };
+  },
+  "/api/oauth/profile": () => ({
+    account: { uuid: ACCOUNT, full_name: "Stand-in", display_name: "Stand-in", email: "owner@example.invalid", has_claude_max: true, has_claude_pro: false,
+      created_at: "2026-01-01T00:00:00Z" },
+    organization: { uuid: ORGANIZATION, name: "Stand-in", organization_type: "claude_max", billing_type: "stripe_subscription",
+      rate_limit_tier: "default_claude_max_5x", has_extra_usage_enabled: false, subscription_status: "active" } }),
+};
+const server = createServer({ key: readFileSync(join(files, "server.key")), cert: readFileSync(join(files, "server.crt")) }, (request, response) => {
+  const parts = [];
+  request.on("data", (part) => parts.push(part));
+  request.on("end", async () => {
+    let body = Buffer.concat(parts);
+    if (request.headers["content-encoding"] === "gzip") body = gunzipSync(body);
+    const path = request.url.split("?")[0];
+    const renews = path.endsWith("/oauth/token");
+    const text = body.toString();
+    let shown = (request.headers.authorization ?? "").replace(/^Bearer /, "");
+    if (renews) {
+      try { shown = JSON.parse(text).refresh_token; } catch { shown = new URLSearchParams(text).get("refresh_token"); }
+    }
+    const say = (status, value) => {
+      const whole = JSON.stringify(value);
+      response.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(whole), connection: "close" });
+      response.end(whole);
+    };
+    const name = String(shown ?? "").split("~")[0];
+    if (!people.has(name)) return say(path === "/api/hello" ? 200 : 401, {});
+    const who = person(name);
+    who.seen.push(path);
+    if (renews) {
+      if (shown !== word(name, who.renewals)) {
+        who.refused = (who.refused ?? 0) + 1;
+        return say(400, { error: "invalid_grant", error_description: "Refresh token is used up" });
+      }
+      const next = word(name, ++who.renewals);
+      await sleep(who.waits * 1000);
+      return say(200, { token_type: "Bearer", access_token: next, refresh_token: next, expires_in: 28_800,
+        scope: "user:inference user:profile user:sessions:claude_code",
+        account: { uuid: ACCOUNT, email_address: "owner@example.invalid" }, organization: { uuid: ORGANIZATION, name: "Stand-in" } });
+    }
+    // The last sign-in, until it runs out.
+    if (shown !== word(name, who.renewals) || (who.ranOut && who.renewals === who.from))
+      return say(401, { type: "error", error: { type: "authentication_error", message: "stand-in" } });
+    const known = answers[path];
+    return known ? say(200, known()) : say(404, {});
+  });
+});
+
+// The sign-in, in the file or in the keychain of macOS.
+const service = (home) => `Claude Code-credentials-${createHash("sha256").update(home).digest("hex").slice(0, 8)}`;
+const keychain = (home) => {
+  if (!mac) return null;
+  try {
+    return execFileSync("security", ["find-generic-password", "-s", service(home), "-w"], { stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
+  } catch { return null; }
+};
+const readable = (text) => (text.startsWith("{") ? text : Buffer.from(text, "hex").toString());
+const signIn = (home) => {
+  const kept = keychain(home);
+  if (kept) return { place: "keychain", value: JSON.parse(readable(kept)) };
+  const file = join(home, ".credentials.json");
+  return existsSync(file) ? { place: "file", value: JSON.parse(readFileSync(file, "utf8")) } : { place: "nowhere", value: null };
+};
+const saveSignIn = (home, name, number, lasts, place) => {
+  const value = JSON.stringify({ organizationUuid: ORGANIZATION, claudeAiOauth: { accessToken: word(name, number), refreshToken: word(name, number),
+    expiresAt: Date.now() + lasts, scopes: ["user:inference", "user:profile", "user:sessions:claude_code"], subscriptionType: "max",
+    rateLimitTier: "default_claude_max_5x" } });
+  if (place === "keychain")
+    execFileSync("security", ["add-generic-password", "-U", "-a", userInfo().username, "-s", service(home), "-w", value], { stdio: "ignore" });
+  else writeFileSync(join(home, ".credentials.json"), value);
+};
+const whole = (home, name) => {
+  const { value } = signIn(home);
+  return value?.claudeAiOauth?.refreshToken === word(name, person(name).renewals) ? "WHOLE" : "LOST";
+};
+
+// The client.
+const root = realpathSync(mkdtempSync(join(tmpdir(), "stand-")));
+const empty = join(root, "empty");
+const ownHome = join(root, "own-home");
+mkdirSync(empty);
+mkdirSync(ownHome);
+const environment = (home, more = {}) => {
+  const env = { ...process.env, CLAUDE_CONFIG_DIR: home, CI: "1", DISABLE_AUTOUPDATER: "1", DISABLE_TELEMETRY: "1", DISABLE_ERROR_REPORTING: "1",
+    CLAUDE_CODE_DISABLE_TERMINAL_TITLE: "1", ENABLE_CLAUDEAI_MCP_SERVERS: "false", ...more };
+  for (const name of Object.keys(env)) if (/^(ANTHROPIC|CLAUDE_CODE_OAUTH)/.test(name) && !(name in more)) delete env[name];
+  return env;
+};
+const status = (home, more, build = program) =>
+  new Promise((done, fail) => {
+    const begun = performance.now();
+    const child = spawn(build, ["auth", "status"], { cwd: home, env: environment(home, more), stdio: ["ignore", "pipe", "ignore"] });
+    let said = "";
+    child.stdout.on("data", (part) => (said += part));
+    child.on("error", fail);
+    child.on("close", (code) => {
+      let told = {};
+      try { told = JSON.parse(said); } catch { /* No answer. */ }
+      done({ ms: Math.round(performance.now() - begun), code, method: told.loggedIn ? told.authMethod : "nobody" });
+    });
+  });
+// A client whose input stays open: `ask` is one control request.
+const open = (home, ask, more, build = program) => {
+  const begun = performance.now();
+  const child = spawn(build, ["--safe-mode", "--setting-sources", "", "--settings", '{"disableAllHooks":true}', "--strict-mcp-config", "--tools", "",
+    "--print", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--input-format", "stream-json"],
+  { cwd: empty, env: environment(home, more), stdio: ["pipe", "pipe", "ignore"] });
+  let rest = "";
+  const answered = new Promise((done) => {
+    child.stdout.on("data", (part) => {
+      rest += part;
+      const lines = rest.split("\n");
+      rest = lines.pop();
+      for (const line of lines) {
+        let told;
+        try { told = JSON.parse(line); } catch { continue; }
+        if (told.type === "control_response") done({ ms: Math.round(performance.now() - begun), told: told.response });
+      }
+    });
+    child.on("close", () => done({ ms: Math.round(performance.now() - begun), told: null }));
+  });
+  const ended = new Promise((done) => child.on("close", (code) => done({ ms: Math.round(performance.now() - begun), code })));
+  child.stdin.write(JSON.stringify({ type: "control_request", request_id: "ask", request: ask }) + "\n");
+  return { answered, ended, close: () => child.stdin.end() };
+};
+const LIMITS = { subtype: "get_usage", skip_behaviors: true };
+const WHO = { subtype: "initialize" };
+
+const stateOf = (home) => JSON.parse(readFileSync(join(home, ".claude.json"), "utf8"));
+const FIRST = { hasCompletedOnboarding: true, theme: "dark", oauthAccount: { accountUuid: ACCOUNT, emailAddress: "owner@example.invalid",
+  displayName: "Stand-in", organizationUuid: ORGANIZATION, organizationName: "Stand-in", organizationRole: "admin", workspaceRole: null,
+  organizationType: "claude_max", billingType: "stripe_subscription", hasExtraUsageEnabled: false } };
+
+/** A folder with a sign-in. `before`: what was asked there while the sign-in was good. */
+async function folder(name, before) {
+  const home = join(root, name);
+  mkdirSync(home);
+  writeFileSync(join(home, ".claude.json"), JSON.stringify(FIRST));
+  const who = person(name);
+  // On macOS the client moves the sign-in into the keychain when it renews it. As in life, it is there first.
+  if (mac) {
+    saveSignIn(home, name, 0, -86_400_000, "file");
+    who.ranOut = true;
+    who.from = 0;
+    const first = open(home, LIMITS);
+    await first.answered;
+    await sleep(3000);
+    first.close();
+    await first.ended;
+    who.ranOut = false;
+    if (signIn(home).place !== "keychain") console.log(`MEASURED place | ${name} | the sign-in is in the ${signIn(home).place}`);
+    if (before === "nothing" || before === "status of nobody") writeFileSync(join(home, ".claude.json"), JSON.stringify(FIRST));
+  } else saveSignIn(home, name, 0, 86_400_000, "file");
+  if (before === "limits" || before === "limits, stripped") {
+    const first = open(home, LIMITS);
+    await first.answered;
+    await sleep(1500);
+    first.close();
+    await first.ended;
+  }
+  if (before === "status") await status(home);
+  if (before === "limits, stripped") writeFileSync(join(home, ".claude.json"), JSON.stringify({ ...FIRST, [KEPT]: stateOf(home)[KEPT] }));
+  return home;
+}
+/** Its sign-in runs out, and the next renewal takes so long. */
+function runsOut(home, name, waits) {
+  const who = person(name);
+  const { place } = signIn(home);
+  Object.assign(who, { ranOut: true, from: who.renewals, waits, seen: [] });
+  saveSignIn(home, name, who.renewals, -86_400_000, place);
+  return place;
+}
+
+let count = 0;
+const jobs = [];
+const scene = (group, what, run) => {
+  if (chosen === "all" || chosen.split(",").includes(group))
+    jobs.push(async () => {
+      const name = `n${++count}`;
+      try { console.log(`MEASURED ${group} | ${what} | ${await run(name)}`); } catch (error) { console.log(`MEASURED ${group} | ${what} | BROKEN ${error.stack}`); }
+    });
+};
+const short = (all) => all.map((one) => `${one.ms}ms ${one.method}`).join(", ");
+const renewedNow = (name) => person(name).renewals - person(name).from;
+
+for (const before of ["nothing", "limits", "limits, stripped", "status"])
+  for (const waits of [4, 12, 25])
+    for (const many of [1, 3])
+      scene("alone", `before: ${before}, renewal ${waits} s, ${many} at once`, async (name) => {
+        const home = await folder(name, before);
+        const place = runsOut(home, name, waits);
+        const said = await Promise.all(Array.from({ length: many }, () => status(home)));
+        await sleep(waits * 1000 + 500);
+        return `${whole(home, name)}, renewals ${renewedNow(name)}, ${short(said)}, sign-in in the ${place}`;
+      });
+
+for (const before of ["limits", "limits, stripped", "nothing"])
+  for (const waits of [4, 12, 25])
+    for (const many of [1, 3, 8])
+      scene("beside", `before: ${before}, renewal ${waits} s, ${many} at once`, async (name) => {
+        const home = await folder(name, before);
+        const place = runsOut(home, name, waits);
+        const held = open(home, LIMITS);
+        const first = await held.answered;
+        const said = await Promise.all(Array.from({ length: many }, () => status(home)));
+        await sleep(31_000);
+        held.close();
+        const end = await held.ended;
+        return `${whole(home, name)}, renewals ${renewedNow(name)}, limits after ${first.ms}ms (plan ${first.told?.response?.subscription_type}), then ${short(said)}, the client ended after ${end.ms}ms, sign-in in the ${place}`;
+      });
+
+for (const before of ["nothing", "limits", "limits, stripped"])
+  for (const [waits, key] of [[0, false], [4, false], [12, false], [25, false], [12, true]])
+    scene("introduction", `before: ${before}, renewal ${waits} s, key ${key}`, async (name) => {
+      const more = key ? { ANTHROPIC_API_KEY: "made-up-key" } : {};
+      const home = await folder(name, before);
+      const place = runsOut(home, name, waits);
+      const held = open(home, WHO, more);
+      const first = await held.answered;
+      await sleep(31_000);
+      held.close();
+      const end = await held.ended;
+      const { email, ...account } = first.told?.response?.account ?? {};
+      return `${whole(home, name)}, renewals ${renewedNow(name)}, answered after ${first.ms}ms ${JSON.stringify(account)}, a turn ${person(name).seen.some((path) => path.startsWith("/v1/messages"))}, ended after ${end.ms}ms, sign-in in the ${place}`;
+    });
+
+// Which entry of the client's own state decides. Taken out alone, and put in alone.
+const entries = ["firstStartTime", "firstStartVersion", "hasResetAutoModeOptInForDefaultOffer", "machineID", "migrationVersion", "passesEligibilityCache",
+  "pluginUsage", "seenNotifications", "userID", "oauthAccount"];
+for (const entry of entries)
+  for (const way of ["without", "with only"])
+    scene("entry", `${way} ${entry}, renewal 12 s`, async (name) => {
+      const home = await folder(name, "limits");
+      const state = stateOf(home);
+      const absent = !(entry in state);
+      let next = { ...FIRST, [KEPT]: state[KEPT] };
+      if (way === "without") {
+        next = { ...state };
+        if (entry === "oauthAccount") next.oauthAccount = FIRST.oauthAccount;
+        else delete next[entry];
+      } else if (!absent) next[entry] = state[entry];
+      writeFileSync(join(home, ".claude.json"), JSON.stringify(next));
+      runsOut(home, name, 12);
+      const said = await status(home);
+      await sleep(12_500);
+      return `${whole(home, name)}, renewals ${renewedNow(name)}, ${short([said])}${absent ? ", THE CLIENT KEEPS NO SUCH ENTRY" : ""}`;
+    });
+scene("entry", "what the client keeps after the limits", async (name) => JSON.stringify(stateOf(await folder(name, "limits"))).replaceAll(/"userID":"[^"]*"/g, '"userID":"…"'));
+scene("entry", "what the client keeps after a status", async (name) => JSON.stringify(stateOf(await folder(name, "status"))).replaceAll(/"userID":"[^"]*"/g, '"userID":"…"'));
+
+// The folder of an older build, and the newer one asks there for the first time.
+const updated = async (name) => {
+  const home = await folder(name, "status of nobody");
+  const first = open(home, LIMITS, {}, older);
+  await first.answered;
+  await sleep(1500);
+  first.close();
+  await first.ended;
+  const { migrationVersion, firstStartVersion, machineID } = stateOf(home);
+  return [home, `kept by the older build: migrationVersion ${migrationVersion}, firstStartVersion ${firstStartVersion}, machineID ${machineID !== undefined}`];
+};
+for (let round = 1; round <= 5; round++) {
+  scene("update", `the first status after an update, alone, renewal 12 s, round ${round}`, async (name) => {
+    const [home, kept] = await updated(name);
+    runsOut(home, name, 12);
+    const said = await status(home);
+    await sleep(12_500);
+    return `${whole(home, name)}, renewals ${renewedNow(name)}, ${short([said])}; ${kept}; migrationVersion after ${stateOf(home).migrationVersion}`;
+  });
+  scene("update", `the first status after an update, beside, renewal 12 s, round ${round}`, async (name) => {
+    const [home] = await updated(name);
+    runsOut(home, name, 12);
+    const held = open(home, LIMITS);
+    const first = await held.answered;
+    const said = await status(home);
+    await sleep(31_000);
+    held.close();
+    await held.ended;
+    return `${whole(home, name)}, renewals ${renewedNow(name)}, limits after ${first.ms}ms, then ${short([said])}`;
+  });
+}
+for (const version of [1, 14])
+  scene("update", `migrationVersion set to ${version}, alone, renewal 12 s`, async (name) => {
+    const home = await folder(name, "limits");
+    writeFileSync(join(home, ".claude.json"), JSON.stringify({ ...stateOf(home), migrationVersion: version }));
+    runsOut(home, name, 12);
+    const said = await status(home);
+    await sleep(12_500);
+    return `${whole(home, name)}, renewals ${renewedNow(name)}, ${short([said])}`;
+  });
+for (let round = 1; round <= 12; round++) {
+  scene("rounds", `before: nothing, alone, renewal 12 s, 3 at once, round ${round}`, async (name) => {
+    const home = await folder(name, "nothing");
+    runsOut(home, name, 12);
+    const said = await Promise.all([1, 2, 3].map(() => status(home)));
+    await sleep(12_500);
+    return `${whole(home, name)}, renewals ${renewedNow(name)}, ${short(said)}`;
+  });
+  scene("rounds", `before: limits, beside, renewal 12 s, 3 at once, round ${round}`, async (name) => {
+    const home = await folder(name, "limits");
+    runsOut(home, name, 12);
+    const held = open(home, LIMITS);
+    const first = await held.answered;
+    const said = await Promise.all([1, 2, 3].map(() => status(home)));
+    await sleep(31_000);
+    held.close();
+    await held.ended;
+    return `${whole(home, name)}, renewals ${renewedNow(name)}, limits after ${first.ms}ms, then ${short(said)}`;
+  });
+}
+
+// An update that raises the number: the folder was kept by a build that carried an older one.
+const lowered = async (name, version, waits) => {
+  const home = await folder(name, "limits");
+  writeFileSync(join(home, ".claude.json"), JSON.stringify({ ...stateOf(home), migrationVersion: version }));
+  runsOut(home, name, waits);
+  return home;
+};
+for (const version of [1, 14])
+  for (let round = 1; round <= 8; round++) {
+    scene("raised", `number ${version}, alone, renewal 12 s, round ${round}`, async (name) => {
+      const home = await lowered(name, version, 12);
+      const said = await status(home);
+      await sleep(12_500);
+      return `${whole(home, name)}, renewals ${renewedNow(name)}, ${short([said])}, number after ${stateOf(home).migrationVersion}`;
+    });
+    for (const [many, waits] of [[1, 12], [3, 25]])
+      scene("raised", `number ${version}, beside, renewal ${waits} s, ${many} at once, round ${round}`, async (name) => {
+        const home = await lowered(name, version, waits);
+        const held = open(home, LIMITS);
+        const first = await held.answered;
+        const number = stateOf(home).migrationVersion;
+        const said = await Promise.all(Array.from({ length: many }, () => status(home)));
+        await sleep(31_000);
+        held.close();
+        await held.ended;
+        return `${whole(home, name)}, renewals ${renewedNow(name)}, limits after ${first.ms}ms with the number ${number}, then ${short(said)}`;
+      });
+  }
+// The number that each published build keeps.
+for (const build of (process.env.BUILDS ?? "").split(" ").filter(Boolean))
+  scene("numbers", build.split("/").at(-2), async (name) => {
+    const home = await folder(name, "status of nobody");
+    const held = open(home, LIMITS, {}, build);
+    await Promise.race([held.answered, sleep(20_000)]);
+    await sleep(1500);
+    held.close();
+    await Promise.race([held.ended, sleep(10_000)]);
+    const { migrationVersion, machineID, firstStartTime } = stateOf(home);
+    return `migrationVersion ${migrationVersion}, machineID ${machineID !== undefined}, firstStartTime ${firstStartTime !== undefined}`;
+  });
+
+// The status beside a client that is only introduced, where the number was raised and where nothing is kept.
+const prepared = (name, before, waits) =>
+  before === "number 14" ? lowered(name, 14, waits) : folder(name, before).then((home) => (runsOut(home, name, waits), home));
+for (let round = 1; round <= 4; round++) {
+  scene("introduced", `red control: number 14, status alone, renewal 12 s, round ${round}`, async (name) => {
+    const home = await lowered(name, 14, 12);
+    const said = await status(home);
+    await sleep(12_500);
+    return `${whole(home, name)}, renewals ${renewedNow(name)}, ${short([said])}`;
+  });
+  for (const before of ["number 14", "nothing"])
+    for (const waits of [12, 25])
+      for (const many of [1, 3])
+        scene("introduced", `before: ${before}, renewal ${waits} s, ${many} at once, round ${round}`, async (name) => {
+          const home = await prepared(name, before, waits);
+          const held = open(home, WHO);
+          const first = await held.answered;
+          const number = stateOf(home).migrationVersion;
+          const said = await Promise.all(Array.from({ length: many }, () => status(home)));
+          await sleep(31_000);
+          held.close();
+          await held.ended;
+          const turn = person(name).seen.some((path) => path.startsWith("/v1/messages"));
+          return `${whole(home, name)}, renewals ${renewedNow(name)}, introduced after ${first.ms}ms with the number ${number}, then ${short(said)}, a turn ${turn}`;
+        });
+}
+
+// A key that a settings file brings, of the project or of the person.
+const work = (name, kind) => {
+  const project = join(root, `${name}-project`);
+  mkdirSync(join(project, ".claude"), { recursive: true });
+  const calls = join(root, `${name}-calls`);
+  const helper = join(root, `${name}-helper.mjs`);
+  writeFileSync(helper, `import { appendFileSync } from "node:fs"; appendFileSync(${JSON.stringify(calls)}, "x"); console.log("made-up-key");`);
+  const command = `node "${helper.replaceAll("\\", "/")}"`;
+  const settings = kind.startsWith("helper") ? { apiKeyHelper: command } : kind.startsWith("variable") ? { env: { ANTHROPIC_API_KEY: "made-up-key" } } : {};
+  return { project, settings, called: () => (existsSync(calls) ? readFileSync(calls, "utf8").length : 0) };
+};
+const introduce = (home, cwd, args) => {
+  const begun = performance.now();
+  const child = spawn(program, [...args, "--settings", '{"disableAllHooks":true}', "--strict-mcp-config", "--tools", "", "--print",
+    "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--input-format", "stream-json"], { cwd, env: environment(home), stdio: ["pipe", "pipe", "ignore"] });
+  let rest = "";
+  const answered = new Promise((done) => {
+    child.stdout.on("data", (part) => {
+      rest += part;
+      const lines = rest.split("\n");
+      rest = lines.pop();
+      for (const line of lines) {
+        let told;
+        try { told = JSON.parse(line); } catch { continue; }
+        if (told.type === "control_response") done({ ms: Math.round(performance.now() - begun), told: told.response });
+      }
+    });
+    child.on("close", () => done({ ms: Math.round(performance.now() - begun), told: null }));
+  });
+  const ended = new Promise((done) => child.on("close", done));
+  child.stdin.write(JSON.stringify({ type: "control_request", request_id: "ask", request: WHO }) + "\n");
+  return { answered, ended, close: () => child.stdin.end() };
+};
+const WAYS = {
+  "as the core asks": ["--safe-mode", "--setting-sources", ""],
+  "safe, all settings": ["--safe-mode", "--setting-sources", "user,project,local"],
+  "all settings": ["--setting-sources", "user,project,local"],
+};
+for (const kind of ["none", "helper of the project", "helper of the person", "variable of the project", "variable of the person"])
+  for (const waits of [0, 12]) {
+    const setup = async (name) => {
+      const home = await folder(name, "limits");
+      const at = work(name, kind);
+      writeFileSync(join(kind.endsWith("person") ? home : join(at.project, ".claude"), "settings.json"), JSON.stringify(at.settings));
+      if (waits) runsOut(home, name, waits);
+      return [home, at];
+    };
+    scene("settings", `${kind}, renewal ${waits} s, status in the project`, async (name) => {
+      const [home, at] = await setup(name);
+      const begun = performance.now();
+      const child = spawn(program, ["auth", "status"], { cwd: at.project, env: environment(home), stdio: ["ignore", "pipe", "ignore"] });
+      let said = "";
+      child.stdout.on("data", (part) => (said += part));
+      await new Promise((done) => child.on("close", done));
+      let told = {};
+      try { told = JSON.parse(said); } catch { /* No answer. */ }
+      const ms = Math.round(performance.now() - begun);
+      await sleep(waits * 1000 + 500);
+      return `${whole(home, name)}, ${ms}ms, method ${told.authMethod}, key ${told.apiKeySource}, the helper ran ${at.called()} times`;
+    });
+    for (const [way, args] of Object.entries(WAYS))
+      scene("settings", `${kind}, renewal ${waits} s, introduced ${way}`, async (name) => {
+        const [home, at] = await setup(name);
+        const held = introduce(home, at.project, args);
+        const first = await Promise.race([held.answered, sleep(40_000).then(() => ({ ms: "no answer in 40000", told: null }))]);
+        await sleep(2000);
+        held.close();
+        await held.ended;
+        const { email, ...account } = first.told?.response?.account ?? {};
+        const turn = person(name).seen.some((path) => path.startsWith("/v1/messages"));
+        return `${whole(home, name)}, ${first.ms}ms ${JSON.stringify(account)}, the helper ran ${at.called()} times, a turn ${turn}`;
+      });
+  }
+
+// A sign-in tab that is closed without a sign-in, and the status after it.
+for (let round = 1; round <= 4; round++)
+  scene("tab", `number 14, auth login closed after 6 s, then the status, renewal 12 s, round ${round}`, async (name) => {
+    const home = await lowered(name, 14, 12);
+    const child = spawn(program, ["auth", "login"], { cwd: home, env: { ...environment(home), BROWSER: "true" }, stdio: ["pipe", "ignore", "ignore"] });
+    const ended = new Promise((done) => child.on("close", (code, signal) => done(`${code ?? signal}`)));
+    const early = await Promise.race([ended, sleep(6000).then(() => null)]);
+    if (early === null) child.kill();
+    const end = await ended;
+    const [number, before] = [stateOf(home).migrationVersion, renewedNow(name)];
+    const said = await status(home);
+    await sleep(12_500);
+    return `${whole(home, name)}, login ended ${early === null ? "by us" : `itself with ${end}`}, the number then ${number}, renewals by login ${before}, in all ${renewedNow(name)}, ${short([said])}`;
+  });
+
+// Once a client was introduced in the folder and has left it, the status alone renews nothing there.
+const good = async (name, before) => {
+  const home = await folder(name, before === "number 14" ? "limits" : before);
+  if (before === "number 14") writeFileSync(join(home, ".claude.json"), JSON.stringify({ ...stateOf(home), migrationVersion: 14 }));
+  return home;
+};
+for (let round = 1; round <= 4; round++)
+  for (const before of ["number 14", "nothing"])
+    for (const [waits, many] of [[12, 1], [25, 3]])
+      scene("once", `before: ${before}, introduced and gone, then the status alone, renewal ${waits} s, ${many} at once, round ${round}`, async (name) => {
+        const home = await good(name, before);
+        const held = open(home, WHO);
+        const first = await held.answered;
+        await sleep(1500);
+        held.close();
+        await held.ended;
+        const { migrationVersion, machineID, firstStartTime } = stateOf(home);
+        runsOut(home, name, waits);
+        const said = await Promise.all(Array.from({ length: many }, () => status(home)));
+        await sleep(waits * 1000 + 500);
+        return `${whole(home, name)}, renewals ${renewedNow(name)}, introduced after ${first.ms}ms, the notes then: number ${migrationVersion}, machine ${machineID !== undefined}, first start ${firstStartTime !== undefined}; ${short(said)}`;
+      });
+
+// Older builds: do they answer the introduction, and is the sign-in whole beside it?
+for (const build of (process.env.BUILDS ?? "").split(" ").filter(Boolean))
+  for (const way of ["alone", "beside the introduction"])
+    scene("old", `${build.split("/").at(-2)}, status ${way}, before: nothing, renewal 12 s`, async (name) => {
+      const home = await folder(name, "nothing");
+      runsOut(home, name, 12);
+      const held = way === "alone" ? null : open(home, WHO, {}, build);
+      const first = held && (await Promise.race([held.answered, sleep(40_000).then(() => ({ ms: "none in 40000", told: null }))]));
+      const said = await status(home, {}, build);
+      await sleep(held ? 31_000 : 12_500);
+      held?.close();
+      await held?.ended;
+      return `${whole(home, name)}, renewals ${renewedNow(name)}, ${held ? `introduced after ${first.ms}ms, answer ${first.told?.subtype}, then ` : ""}${short([said])}`;
+    });
+
+// What it costs when nothing is to be renewed. Alone on the machine.
+const spread = (all) => {
+  const row = [...all].sort((one, other) => one - other);
+  return `median ${row[Math.floor(row.length / 2)]} worst ${row.at(-1)}`;
+};
+scene("time", "20 rounds, ms", async (name) => {
+  const home = await folder(name, "limits");
+  const [introduced, beside, alone] = [[], [], []];
+  for (let round = 0; round < 20; round++) {
+    const held = open(home, WHO);
+    introduced.push((await held.answered).ms);
+    beside.push((await status(home)).ms);
+    held.close();
+    await held.ended;
+    alone.push((await status(home)).ms);
+  }
+  return `introduced: ${spread(introduced)}; the status beside it: ${spread(beside)}; the status alone: ${spread(alone)}; ${whole(home, name)}`;
+});
+
+// Settings of an organisation on this machine. Their hooks and their key command write one word each.
+const calledBy = async (name, run) => {
+  const calls = join(root, `${name}-calls`);
+  writeFileSync(calls, "");
+  const said = await run({ STAND_CALLS: calls.replaceAll("\\", "/") });
+  const words = readFileSync(calls, "utf8").split(/\s+/).filter(Boolean);
+  return `${said}; called: ${words.length ? words.sort().join(" ") : "nothing"}`;
+};
+for (const [what, ask] of [["introduced", WHO], ["asked for the limits", LIMITS]])
+  scene("managed", `${what}`, async (name) => {
+    const home = await folder(name, "nothing");
+    return calledBy(name, async (more) => {
+      const held = open(home, ask, more);
+      const first = await Promise.race([held.answered, sleep(40_000).then(() => ({ ms: "none in 40000", told: null }))]);
+      await sleep(5000);
+      held.close();
+      await held.ended;
+      const { email, ...account } = first.told?.response?.account ?? {};
+      return `${first.ms}ms ${JSON.stringify(account)}`;
+    });
+  });
+scene("managed", "the status", async (name) => {
+  const home = await folder(name, "nothing");
+  return calledBy(name, async (more) => short([await status(home, more)]));
+});
+scene("managed", "control: a turn, which the stand refuses", async (name) => {
+  const home = await folder(name, "nothing");
+  return calledBy(name, (more) => new Promise((done) => {
+    const child = spawn(program, ["--setting-sources", "", "--strict-mcp-config", "--tools", "", "--print", "hello"], { cwd: empty, env: environment(home, more), stdio: "ignore" });
+    const late = setTimeout(() => child.kill(), 60_000);
+    child.on("close", (code) => { clearTimeout(late); done(`ended with ${code}`); });
+  }));
+});
+
+// Windows without the bash that a session needs.
+if (process.platform === "win32")
+  scene("nobash", "introduced, then the status", async (name) => {
+    const home = await folder(name, "nothing");
+    const more = { CLAUDE_CODE_GIT_BASH_PATH: "C:\\nothing\\bash.exe" };
+    const held = open(home, WHO, more);
+    const first = await Promise.race([held.answered, sleep(40_000).then(() => ({ ms: "none in 40000", told: null }))]);
+    const said = await status(home, more);
+    held.close();
+    const end = await held.ended;
+    return `introduced after ${first.ms}ms, an answer ${first.told !== null}, ended with ${end.code}; ${short([said])}`;
+  });
+
+// A client that stays open and is no session: the tools of Claude Code, served to another program.
+const serve = (home, more) => {
+  const begun = performance.now();
+  const child = spawn(program, ["mcp", "serve"], { cwd: empty, env: environment(home, more), stdio: ["pipe", "pipe", "ignore"] });
+  let rest = "";
+  const answered = new Promise((done) => {
+    child.stdout.on("data", (part) => {
+      rest += part;
+      if (rest.includes("\n")) done({ ms: Math.round(performance.now() - begun), told: rest.slice(0, 160).trim() });
+    });
+    child.on("close", () => done({ ms: Math.round(performance.now() - begun), told: null }));
+  });
+  const ended = new Promise((done) => child.on("close", (code) => done({ ms: Math.round(performance.now() - begun), code })));
+  child.stdin.on("error", () => {});
+  child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "stand", version: "1" } } }) + "\n");
+  return { answered, ended, close: () => child.stdin.end(), kill: () => child.kill() };
+};
+const served = async (home, more = {}) => {
+  const held = serve(home, more);
+  const first = await Promise.race([held.answered, sleep(40_000).then(() => ({ ms: "none in 40000", told: null }))]);
+  return { held, first };
+};
+const leaves = async (held) => {
+  held.close();
+  const end = await Promise.race([held.ended, sleep(10_000).then(() => null)]);
+  if (!end) held.kill();
+  return end ? `left ${end.code}` : "does not leave when its input is closed";
+};
+for (let round = 1; round <= 4; round++)
+  for (const before of ["number 14", "nothing"])
+    for (const [waits, many] of [[12, 1], [25, 3]])
+      scene("serve", `before: ${before}, renewal ${waits} s, ${many} at once, round ${round}`, async (name) => {
+        const home = await prepared(name, before, waits);
+        const { held, first } = await served(home);
+        const { migrationVersion } = stateOf(home);
+        const said = await Promise.all(Array.from({ length: many }, () => status(home)));
+        await sleep(31_000);
+        const end = await leaves(held);
+        return `${whole(home, name)}, renewals ${renewedNow(name)}, served after ${first.ms}ms with the number ${migrationVersion}, answered ${first.told !== null}, then ${short(said)}, ${end}`;
+      });
+scene("managed", "served", async (name) => {
+  const home = await folder(name, "nothing");
+  return calledBy(name, async (more) => {
+    const { held, first } = await served(home, more);
+    await sleep(5000);
+    return `${first.ms}ms ${first.told}, ${await leaves(held)}`;
+  });
+});
+
+// Hooks and MCP servers that the person has set in the folder, or the project in its own. Each writes one word when it runs.
+const wired = async (name, whose) => {
+  const home = await folder(name, "nothing");
+  const project = join(root, `${name}-project`);
+  mkdirSync(join(project, ".claude"), { recursive: true });
+  const calls = join(root, `${name}-calls`);
+  writeFileSync(calls, "");
+  const tool = join(root, `${name}-tool.mjs`);
+  writeFileSync(tool, `import { appendFileSync } from "node:fs"; appendFileSync(${JSON.stringify(calls)}, process.argv[2] + "\\n");
+if (process.argv[2] === "server") { let rest = ""; process.stdin.on("data", (part) => { rest += part; const lines = rest.split("\\n"); rest = lines.pop();
+  for (const line of lines) { const { id, method } = JSON.parse(line); if (id === undefined) continue;
+    const result = method === "initialize" ? { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "made-up", version: "1" } } : { tools: [] };
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n"); } }); process.stdin.on("end", () => process.exit(0)); }`);
+  const node = process.execPath.replaceAll("\\", "/");
+  const run = (word) => `"${node}" "${tool.replaceAll("\\", "/")}" ${word}`;
+  const hooks = Object.fromEntries(["Setup", "SessionStart", "SessionEnd"].map((event) => [event, [{ hooks: [{ type: "command", command: run(event) }] }]]));
+  const mcpServers = { made_up: { type: "stdio", command: process.execPath, args: [tool, "server"], env: {} } };
+  if (whose === "the person's") {
+    writeFileSync(join(home, "settings.json"), JSON.stringify({ hooks }));
+    writeFileSync(join(home, ".claude.json"), JSON.stringify({ ...stateOf(home), mcpServers }));
+  } else {
+    writeFileSync(join(project, ".claude", "settings.json"), JSON.stringify({ hooks, enableAllProjectMcpServers: true }));
+    writeFileSync(join(project, ".mcp.json"), JSON.stringify({ mcpServers }));
+  }
+  return { home, project, called: () => readFileSync(calls, "utf8").split(/\s+/).filter(Boolean).sort().join(" ") || "nothing" };
+};
+const until = async (held, first) => {
+  await sleep(6000);
+  held.close();
+  const end = await Promise.race([held.ended, sleep(10_000).then(() => null)]);
+  if (!end) held.kill?.();
+  return `answered ${first.told !== null}, ${end ? "left" : "does not leave when its input is closed"}`;
+};
+const starts = (home, cwd, args, line) => {
+  const child = spawn(program, args, { cwd, env: environment(home), stdio: ["pipe", "pipe", "ignore"] });
+  child.stdin.on("error", () => {});
+  const answered = new Promise((done) => {
+    child.stdout.once("data", () => done({ told: true }));
+    child.on("close", () => done({ told: null }));
+  });
+  const ended = new Promise((done) => child.on("close", (code) => done({ code })));
+  if (line) child.stdin.write(JSON.stringify(line) + "\n");
+  else child.stdin.end();
+  return { answered, ended, close: () => child.stdin.end(), kill: () => child.kill() };
+};
+const SAFE = ["--safe-mode", "--setting-sources", "", "--settings", '{"disableAllHooks":true}', "--strict-mcp-config", "--tools", "", "--print",
+  "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--input-format", "stream-json"];
+const HELLO = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "stand", version: "1" } } };
+for (const whose of ["the person's", "the project's"])
+  for (const place of ["an empty folder", "the project"]) {
+    scene("opens", `served, ${whose}, in ${place}`, async (name) => {
+      const at = await wired(name, whose);
+      const held = starts(at.home, place === "the project" ? at.project : empty, ["mcp", "serve"], HELLO);
+      const first = await Promise.race([held.answered, sleep(40_000).then(() => ({ told: null }))]);
+      return `${await until(held, first)}; called: ${at.called()}`;
+    });
+    scene("opens", `introduced, ${whose}, in ${place}`, async (name) => {
+      const at = await wired(name, whose);
+      const held = starts(at.home, place === "the project" ? at.project : empty, SAFE, { type: "control_request", request_id: "ask", request: WHO });
+      const first = await Promise.race([held.answered, sleep(40_000).then(() => ({ told: null }))]);
+      return `${await until(held, first)}; called: ${at.called()}`;
+    });
+    if (whose === "the person's" || place === "the project")
+      scene("opens", `control: a turn, ${whose}, in ${place}`, async (name) => {
+        const at = await wired(name, whose);
+        const held = starts(at.home, place === "the project" ? at.project : empty, ["--print", "hello"], null);
+        const end = await Promise.race([held.ended, sleep(60_000).then(() => null)]);
+        if (!end) held.kill();
+        return `ended ${end !== null}; called: ${at.called()}`;
+      });
+  }
+
+server.listen(443, mac ? "0.0.0.0" : "127.0.0.1", async () => {
+  console.log(`the build says: ${execFileSync(program, ["--version"], { env: environment(ownHome) }).toString().trim()} on ${process.platform}`);
+  // Four at a time, so that a start is not slowed down by the others.
+  await Promise.all(Array.from({ length: Number(process.env.LANES ?? 4) }, async () => { for (let job; (job = jobs.shift()); ) await job(); }));
+  rmSync(root, { recursive: true, force: true });
+  process.exit(0);
+});
