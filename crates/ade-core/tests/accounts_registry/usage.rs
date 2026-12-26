@@ -178,10 +178,8 @@ fn a_failed_codex_read_and_a_reply_of_thirty_three_windows_each_give_empty() {
 
 #[test]
 fn idle_claude_reports_control_fallback_and_unavailable_reasons() {
-    if ade_platform::host_os() == ade_platform::HostOs::Windows {
-        return;
-    }
     let mut fx = Fixture::start("", true);
+    fx.with_claude_usage_profile();
     let control_calls = Arc::new(AtomicUsize::new(0));
     let fallback_calls = Arc::new(AtomicUsize::new(0));
     let version_calls = Arc::new(AtomicUsize::new(0));
@@ -316,6 +314,9 @@ fn idle_claude_reports_control_fallback_and_unavailable_reasons() {
     assert!(result["reading"].is_null());
     assert_eq!(control_calls.load(Ordering::SeqCst), 14);
     assert_eq!(fallback_calls.load(Ordering::SeqCst), 0);
+    println!(
+        "ADE-473 finished assertions: idle_claude_reports_control_fallback_and_unavailable_reasons"
+    );
 }
 
 #[test]
