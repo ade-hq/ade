@@ -545,8 +545,8 @@ function bridge(
   Object.assign(window, {
     isTauri: true,
     ADE_ADD_ROLE_REQUESTS: requests,
-    ADE_ADD_ROLE_UPDATE_LIMIT(percent: number) {
-      const account = accounts.find(({ id }) => id === mainAccount);
+    ADE_ADD_ROLE_UPDATE_LIMIT(accountId: string, percent: number) {
+      const account = accounts.find(({ id }) => id === accountId);
       if (!account?.limits?.windows[0]) return;
       account.limits.windows[0].used_percent = percent;
       event("account.updated", { account });
@@ -1405,13 +1405,13 @@ test(
     const fills = limits.locator(".ov-limit-fill");
     await expect(fills).toHaveCount(2);
     const original = await fills.elementHandles();
-    await page.evaluate(() => {
+    await page.evaluate((accountId) => {
       (
         window as unknown as {
-          ADE_ADD_ROLE_UPDATE_LIMIT: (percent: number) => void;
+          ADE_ADD_ROLE_UPDATE_LIMIT: (id: string, percent: number) => void;
         }
-      ).ADE_ADD_ROLE_UPDATE_LIMIT(21);
-    });
+      ).ADE_ADD_ROLE_UPDATE_LIMIT(accountId, 21);
+    }, mainAccount);
     await expect(limits.locator(".ov-limit-value").first()).toHaveText("21%");
     expect(
       await fills.evaluateAll(
