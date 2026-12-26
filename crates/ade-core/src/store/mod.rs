@@ -591,6 +591,9 @@ pub struct Store {
     profile_paths: Option<Arc<dyn ade_platform::Paths>>,
     /// Hears of each commit of usage buckets (usage.md 5.6).
     usage_sink: Option<UsageSink>,
+    /// For cases: the limit of the handler that waits for another connection's lock.
+    #[cfg(test)]
+    lock_wait: std::time::Duration,
     /// Fields drop in order: the instance lock goes only after `connection` has closed.
     _instance: Option<Arc<InstanceGuard>>,
 }

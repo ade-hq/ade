@@ -3,7 +3,8 @@
 use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use ade_platform::{
     InstanceGuard, Paths, PlatformError, Verdict, publish_backup, sqlite_nofollow_path,
@@ -43,27 +44,29 @@ impl Store {
             last_backup_missing: false,
         };
         let mut unconfirmed_backups = Vec::new();
-        let (connection, installation_id) = open(
+        let (connection, installation_id, lock_wait) = open(
             paths,
             state_dir,
             &path,
             &mut status,
             &mut unconfirmed_backups,
         )
-        .and_then(|connection| {
+        .and_then(|mut connection| {
             let installation_id = read_installation_id(&connection)?;
             connection.execute_batch(super::tasks::MAIL_WATCH)?;
             super::owner_pages::clean_media(paths, &connection)?;
             super::control::prune_expired_sessions(&connection, crate::supervisor::now())?;
             // The store is open and ready: from here a writer of the core waits.
-            connection.busy_timeout(WRITE_LOCK_WAIT)?;
-            Ok((connection, installation_id))
+            let lock_wait = wait_for_locks(&mut connection, WRITE_LOCK_WAIT)?;
+            Ok((connection, installation_id, lock_wait))
         })
         .map_err(|cause| StoreError::Open {
             status: Box::new(status),
             cause: Box::new(cause),
             unconfirmed_backups: unconfirmed_backups.clone(),
         })?;
+        #[cfg(not(test))]
+        let _ = lock_wait;
         #[cfg(feature = "write-census")]
         let connection = super::census::install(connection);
         Ok(Self {
@@ -75,6 +78,8 @@ impl Store {
             pending_cursors: Default::default(),
             profile_paths: None,
             usage_sink: None,
+            #[cfg(test)]
+            lock_wait,
             _instance: None,
         })
     }
@@ -107,12 +112,11 @@ impl Store {
         Ok(&self.unconfirmed_backups)
     }
 
-    /// For cases: how long SQLite waits for a lock on this connection.
+    /// For cases: how long the handler that the open installed waits for a lock. SQLite itself
+    /// knows only its own timeout.
     #[cfg(test)]
     pub(crate) fn busy_timeout_ms(&self) -> i64 {
-        self.connection
-            .pragma_query_value(None, "busy_timeout", |row| row.get(0))
-            .expect("the busy timeout")
+        i64::try_from(self.lock_wait.as_millis()).expect("the busy timeout")
     }
 
     /// For cases, in the place of the timeout: when SQLite asks whether a statement of the calling
@@ -339,6 +343,42 @@ fn inspect(path: &Path) -> Result<Option<(i64, u64, bool)>, StoreError> {
 /// nobody sends again. The wait stays short because the core holds its store mutex through it.
 /// SQLite does not wait in a transaction that has read before it writes.
 const WRITE_LOCK_WAIT: Duration = Duration::from_millis(250);
+
+/// The sleeps between two tries for a lock, those of SQLite's own busy timeout: a lock that is held
+/// for a moment costs little more than that moment.
+const LOCK_SLEEPS_MS: [u64; 11] = [1, 2, 5, 10, 15, 20, 25, 25, 25, 50, 50];
+
+/// From here on a statement that meets another connection's lock waits for it, `limit` at the most.
+/// SQLite's own timeout adds up the sleeps it asks for: where each of them ends late, as on a busy
+/// Mac, its 250 ms took up to 1.6 s. Returns the limit it has installed.
+fn wait_for_locks(connection: &mut Connection, limit: Duration) -> Result<Duration, StoreError> {
+    connection.busy_handler(Some(lock_waiter(limit, Instant::now, thread::sleep)))?;
+    Ok(limit)
+}
+
+/// Answers SQLite's question whether a statement tries for the lock again. The count is 0 at the
+/// first question of each wait, also after a statement that ended while it waited.
+fn lock_waiter(
+    limit: Duration,
+    mut now: impl FnMut() -> Instant + Send + 'static,
+    mut sleep: impl FnMut(Duration) + Send + 'static,
+) -> impl FnMut(i32) -> bool + Send + 'static {
+    let mut since = now();
+    move |count| {
+        if count == 0 {
+            since = now();
+        }
+        let left = limit.saturating_sub(now().saturating_duration_since(since));
+        if left.is_zero() {
+            return false;
+        }
+        let step = usize::try_from(count)
+            .ok()
+            .and_then(|count| LOCK_SLEEPS_MS.get(count));
+        sleep(step.map_or(left, |step| Duration::from_millis(*step).min(left)));
+        true
+    }
+}
 
 /// A connection that does not wait for a lock: the supervisor repeats a whole open itself.
 pub(super) fn connect(path: &Path, mode: OpenFlags) -> Result<Connection, StoreError> {
@@ -3597,5 +3637,105 @@ mod tests {
             assert_eq!(store.introduction("r").unwrap(), None);
             assert_eq!(column(&store), None);
         }
+    }
+
+    /// A clock that only the waits of a case move. Each sleep ends `late`, and `during` is called in
+    /// it.
+    fn sleeps_late(
+        store: &mut Store,
+        late: Duration,
+        mut during: impl FnMut(usize) + Send + 'static,
+    ) -> std::sync::mpsc::Receiver<u128> {
+        let start = Instant::now();
+        let passed = std::sync::Arc::new(std::sync::Mutex::new(Duration::ZERO));
+        let clock = passed.clone();
+        let (slept, asked) = std::sync::mpsc::channel();
+        let mut sleeps = 0;
+        store
+            .connection
+            .busy_handler(Some(lock_waiter(
+                WRITE_LOCK_WAIT,
+                move || start + *clock.lock().unwrap(),
+                move |sleep| {
+                    slept.send(sleep.as_millis()).unwrap();
+                    *passed.lock().unwrap() += sleep + late;
+                    sleeps += 1;
+                    during(sleeps);
+                },
+            )))
+            .unwrap();
+        asked
+    }
+
+    const LOCKED_WRITE: &str = "UPDATE installation SET id = id";
+
+    fn locked_store() -> (tempfile::TempDir, InstanceGuard, Store, Connection) {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let store = Store::open(platform.paths.as_ref(), &guard).unwrap();
+        let held = connect(&store.path, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+        held.execute_batch("BEGIN IMMEDIATE").unwrap();
+        (root, guard, store, held)
+    }
+
+    fn is_busy(result: rusqlite::Result<usize>) -> bool {
+        result.is_err_and(|error| error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy))
+    }
+
+    /// Event: another program holds the store on a machine that wakes each sleep 70 ms late.
+    #[test]
+    fn a_wait_for_a_held_store_ends_by_the_clock_and_not_by_the_sleeps_it_asked_for() {
+        let (_root, _guard, mut store, _held) = locked_store();
+        let asked = sleeps_late(&mut store, Duration::from_millis(70), |_| {});
+        // The second statement waits for itself: nothing is left over from the first.
+        for _ in 0..2 {
+            assert!(is_busy(store.connection.execute(LOCKED_WRITE, [])));
+            assert_eq!(asked.try_iter().collect::<Vec<_>>(), [1, 2, 5, 10]);
+        }
+
+        // The last sleep is only what is left of the 250 ms.
+        let asked = sleeps_late(&mut store, Duration::ZERO, |_| {});
+        assert!(is_busy(store.connection.execute(LOCKED_WRITE, [])));
+        let asked: Vec<_> = asked.try_iter().collect();
+        assert_eq!(asked, [1, 2, 5, 10, 15, 20, 25, 25, 25, 50, 50, 22]);
+        assert_eq!(asked.iter().sum::<u128>(), WRITE_LOCK_WAIT.as_millis());
+    }
+
+    /// Event: another program lets the store go while the core waits, and takes it again later.
+    #[test]
+    fn a_store_let_go_during_a_wait_is_written_and_the_next_wait_is_a_whole_one() {
+        let (_root, _guard, mut store, held) = locked_store();
+        let path = store.path.clone();
+        let mut held = Some(held);
+        let asked = sleeps_late(&mut store, Duration::from_millis(70), move |sleeps| {
+            if sleeps == 3 {
+                drop(held.take());
+            }
+        });
+        store.connection.execute(LOCKED_WRITE, []).unwrap();
+        assert_eq!(asked.try_iter().collect::<Vec<_>>(), [1, 2, 5]);
+
+        let held = connect(&path, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+        held.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(is_busy(store.connection.execute(LOCKED_WRITE, [])));
+        assert_eq!(asked.try_iter().collect::<Vec<_>>(), [1, 2, 5, 10]);
+    }
+
+    /// Event: the same with the machine's own clock and the handler of the open. How long the wait
+    /// really took is printed and not judged, since a machine that does not run the thread at all
+    /// proves nothing; the cases above hold the rule.
+    #[test]
+    fn a_held_store_refuses_a_write_after_its_wait() {
+        use std::io::Write as _;
+
+        let (_root, _guard, store, _held) = locked_store();
+        let started = Instant::now();
+        assert!(is_busy(store.connection.execute(LOCKED_WRITE, [])));
+        let waited = started.elapsed();
+        // The harness keeps back only what the print macros write.
+        let _ = writeln!(std::io::stderr(), "a held store refused after {waited:?}");
+        // A little less than 250 ms by a coarse clock.
+        assert!(waited >= Duration::from_millis(200), "{waited:?}");
     }
 }
