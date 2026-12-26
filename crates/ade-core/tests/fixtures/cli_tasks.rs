@@ -1043,6 +1043,160 @@ fn linked_research_launch_combines_task_prompt_and_read_only_brief() {
     .unwrap();
 }
 
+fn ready_report_for_review(root: &Root, brief: &Path) {
+    tab_json(
+        root,
+        "pm",
+        &[
+            "task",
+            "create",
+            "--title",
+            "Review report",
+            "--kind",
+            "research",
+            "--key",
+            "ALPHA-1",
+            "--target",
+            "main",
+        ],
+        0,
+    );
+    tab_json(
+        root,
+        "pm",
+        &[
+            "task", "dispatch", "ALPHA-1", "--to", "author", "--for", "work",
+        ],
+        0,
+    );
+    tab_json(
+        root,
+        "author",
+        &[
+            "task",
+            "return",
+            "--ready",
+            "--summary",
+            "First report",
+            "--report",
+            brief.to_str().unwrap(),
+            "--all-done",
+        ],
+        0,
+    );
+}
+
+#[test]
+fn review_start_overrides_an_explicit_worker_set() {
+    if !delegated("task_commands::review_start_overrides_an_explicit_worker_set") {
+        return;
+    }
+    let root = Root::new();
+    let core = start_core(&root, None);
+    let mut owner = core.owner();
+    let (_, project, account, brief) = prepare(&root, &mut owner);
+    start_owner(&mut owner, &project, &account, "pm", "pm");
+    start_owner(&mut owner, &project, &account, "author", "worker");
+    ready_report_for_review(&root, &brief);
+
+    let started = tab(
+        &root,
+        "pm",
+        &[
+            "role",
+            "start",
+            "reviewer",
+            "--as",
+            "worker",
+            "--main",
+            "--client",
+            "claude_code",
+            "--account",
+            "Fixture",
+            "--task",
+            "ALPHA-1",
+            "--for",
+            "review",
+        ],
+        0,
+    );
+    let stdout = started["stdout"].as_str().unwrap();
+    assert!(
+        stdout.lines().any(|line| line == "Rights: reviewer"),
+        "{started}"
+    );
+    assert_eq!(
+        stdout
+            .lines()
+            .filter(|line| *line == "Started as Reviewer because the assignment is for review.")
+            .count(),
+        1,
+        "{started}"
+    );
+    let role = tab_json(&root, "pm", &["role", "show", "reviewer"], 0);
+    assert_eq!(role["role"]["control"]["set"], "reviewer");
+}
+
+#[test]
+fn existing_worker_receives_review_strictness_and_keeps_its_set() {
+    if !delegated("task_commands::existing_worker_receives_review_strictness_and_keeps_its_set") {
+        return;
+    }
+    let root = Root::new();
+    let core = start_core(&root, None);
+    let mut owner = core.owner();
+    let (_, project, account, brief) = prepare(&root, &mut owner);
+    start_owner(&mut owner, &project, &account, "pm", "pm");
+    start_owner(&mut owner, &project, &account, "author", "worker");
+    let peer = start_owner(&mut owner, &project, &account, "peer", "worker");
+
+    send(
+        &root,
+        "pm",
+        &[
+            "strictness",
+            "set",
+            "fast",
+            "--branch",
+            "main",
+            "--why",
+            "The fixture may change quickly.",
+            "--timeout",
+            "30",
+        ],
+    );
+    let card = pending(&mut owner, &project);
+    assert_eq!(card["op"], "strictness.set");
+    decision(&mut owner, &card["id"], "approve");
+    let set = answer(&root, "pm");
+    assert_eq!(set["status"], 0, "{set}");
+    ready_report_for_review(&root, &brief);
+
+    let dispatch = tab_json(
+        &root,
+        "pm",
+        &[
+            "task", "dispatch", "ALPHA-1", "--to", "peer", "--for", "review",
+        ],
+        0,
+    );
+    assert_eq!(
+        dispatch["task"]["holder"]["holder"]["role_id"],
+        peer["role"]["id"]
+    );
+    assert_eq!(dispatch["task"]["holder"]["purpose"], "review");
+    let role = tab_json(&root, "pm", &["role", "show", "peer"], 0);
+    assert_eq!(role["role"]["control"]["set"], "worker");
+    let inbox = tab(&root, "peer", &["mail", "inbox"], 0);
+    assert!(
+        inbox["stdout"]
+            .as_str()
+            .unwrap()
+            .contains("The author worked at fast. Ask for no tests and no extra guards."),
+        "{inbox}"
+    );
+}
+
 #[test]
 fn report_review_and_commit_merge_commands() {
     if !delegated("task_commands::report_review_and_commit_merge_commands") {

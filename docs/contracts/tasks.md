@@ -131,6 +131,8 @@ The open assignments of a task form one chain. The PM holds the task for `plan`,
 | `work` | any role without another open `work` or `review` | lead, PM, owner | `worker` |
 | `review` | any role that 5.2 accepts, usually with the set `reviewer` | lead, PM, owner | `review` |
 
+While it holds an open review assignment, the Agents roster labels the role Reviewer. Dispatch keeps the existing control set.
+
 A small team without a lead works the same way: the PM hands `work` and `review` out itself. In single-agent mode (adapters 9), [built-in board operations](task-board.md) work in the Tasks tab, through IPC and through the CLI. Execution operations still require a team project and return `conflict` with `details.reason: "single_agent_project"` otherwise.
 
 ### 2.2 Operations
@@ -1852,7 +1854,7 @@ Each command is one operation unless the table says otherwise. The program, `--j
 | `ade task update <KEY> ...`, with `--head <commit>` after a rebase, `--stacked-on <KEY>\|none`, `--max-rounds <n>`, `--target <branch>\|none` | `task.update` |
 | `ade strictness get`, `ade strictness set <step>\|none --branch <branch> --why "<the person's words>"` | `strictness.get`, `strictness.set` ([strictness.md](strictness.md) 4). `set` is a PM's proposal and waits for the person's answer. Their yes sets the step (the approval is `used` then), and the same request, sent once more, reads it. |
 | `ade task dispatch <KEY> --to <role>\|session:<name> --for lead\|work\|review [--note] [--continues <role> --cause limit\|exited\|replaced] [--same-maker <why>]` | `task.dispatch`. Shows the queued dispatch id and blocking reason if the return stop or an approval is pending (2.2). `--continues` takes the role whose `work` is taken over, and the command sends that assignment's id. |
-| `ade role start ... --task <KEY> --for work\|review [--continues <role> --cause ...] [--same-maker <why>]` | control's command with `task`. `--brief` may then be left out (2.3), and `--for review` passes the set `reviewer` unless `--as` is given. |
+| `ade role start ... --task <KEY> --for work\|review [--continues <role> --cause ...] [--same-maker <why>]` | control's command with `task`. `--brief` may then be left out (2.3). With `--for review`, the command uses `reviewer` when `--as` is omitted or `--as worker` is given. It tells the caller when it overrides `worker`. |
 | `ade task return <KEY> --ready\|--blocked\|--declined --summary [--head] [--report <file>] [--all-done\|--not-done "<what>: <why>"...]` | `task.return`. `--ready` without `--head` offers the report. `--ready` needs `--all-done` or `--not-done`; without them `ade` prints the same command in both forms, quoted for the shell it runs in, or says to run it again with the answer at its end (strictness.md 6). |
 | `ade task reassign --from <role>\|session:<name> --to <role>\|session:<name> [<KEY>...]` | `task.reassign` |
 | `ade task recall <KEY> [--queued-dispatch <op-id>] --why`, `ade task close <KEY> --as <outcome> [--by <KEY>] [--note] [--withdraw]`, `ade task reopen <KEY> --why [--regression]` | `task.recall`, `task.close`, `task.reopen`. For recall, `--queued-dispatch` selects a pending dispatch by its original `op_id`. For what the core cannot derive, `close` takes `--gate`, `--first-gate`, `--reviews`, `--verdict`, `--serious`, `--dropped`, `--rollback` and `--commit <id>...` (2.6). It prints the close record with `missing`. |

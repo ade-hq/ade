@@ -138,7 +138,7 @@ In the first two cases `--project` is not needed, and one that names another pro
 | `ade terminal wait <tab>… [--until <conditions>] [--after <time>] [--timeout <seconds>]` | `terminal.wait`, repeated until the timeout |
 | `ade dialogue <role> [--limit <n>]` | `dialogue.read` |
 | `ade worktree list` | `worktree.list` |
-| `ade worktree create <task> [--branch <name> \| --existing-branch <name>] [--base <ref>]` | `worktree.create` (below) |
+| `ade worktree create <key> [--branch <name> \| --existing-branch <name>] [--base <ref>]` | `worktree.create` (below) |
 | `ade worktree remove <worktree> [--delete-branch] [--accept-ignored <digest>] [--external]` | `worktree.remove` |
 | `ade worktree cleanup [--remove <worktree>…]`, `ade worktree log [--limit <n>]` | `worktree.cleanup.plan`, then with `--remove` one `worktree.remove` per folder; `worktree.cleanup.log` (below) |
 | `ade limits`, `ade spend`, `ade models` | `usage.limits`, `usage.spend`, `usage.models` |
@@ -150,7 +150,13 @@ In the first two cases `--project` is not needed, and one that names another pro
 
 `--brief` over 64 KiB is a usage error that advises a file in the worktree with a short brief naming it. `--worktree` or `--main` is required for `worker` and `reviewer`. Event: two workers started without a folder edit the main checkout together.
 
-`ade worktree create <task>` makes a new branch named as the task, or as `--branch` says, at a base: `branch: {name, mode: "new"}`, `base: {ref}`. The ref is `--base`, else the project's `default_branch`, as the window fills it in; a project without one needs `--base` (exit 2). ADE does not fetch, so the command prints the base's ref and commit, and a team whose local branch lags behind names `--base origin/main`. `--existing-branch <name>` sends `branch: {name, mode: "existing"}` and no base; with `--base` it is a usage error, as core-ipc 4.4.4 refuses the pair.
+`ade worktree create <key>` uses the lowercase task key as the folder name. For example, `DEMO-2` becomes `demo-2`. If the core reports the name is taken before admission, the command tries `demo-2-2`, then `demo-2-3`, with a fresh operation ID for each attempt. It also advances past a matching branch left behind for a numbered name it chose itself. The suffix fits within the 64-character limit by shortening the key and trimming any trailing hyphens before adding it. With `--op-id`, the command makes one attempt and reports a taken name. A lost answer follows section 2.5. The command prints the folder name and path. When it adds a number, it names the original collision (`name_taken` in JSON).
+
+The new branch takes the chosen folder name or the name given by `--branch` (`branch: {name, mode: "new"}`, `base: {ref}`). The ref is `--base` or the project's `default_branch`, as the window fills it in. A project without one needs `--base` (exit 2). ADE does not fetch, so the command prints the base's ref and commit, and a team whose local branch lags behind names `--base origin/main`. `--existing-branch <name>` sends `branch: {name, mode: "existing"}` and no base. With `--base` it is a usage error, as core-ipc 4.4.4 refuses the pair.
+
+When a new branch already exists and the command cannot advance to another number, it names the branch and offers `--existing-branch` to continue that work or `--branch NAME` to choose a new branch. This applies when the original folder is free but its branch was kept and when the caller explicitly names the branch or supplies `--op-id`.
+
+If the owner approves the request and its folder was taken during the wait, the command exits with `worktree_path_taken` and asks the caller to run it again. It creates no worktree and asks for no second approval. A denial ends the command even if the folder was taken meanwhile.
 
 `ade worktree remove` first runs without a digest. When ignored files would be deleted, the core refuses with `worktree_has_ignored`, and the command prints the groups, the count, the digest and the line to run next, with `--accept-ignored <digest>`. The owner then agrees to those files (5.1), as core-ipc 4.4.5 asks. A worker that deletes its build output before it returns the task saves that question.
 
@@ -591,7 +597,7 @@ A start without a prompt has nothing to confirm and goes from `spawned` to `exit
 | `exited` | 1 | the last 40 lines of the tab |
 | `unverified` | 5 | the last 40 lines of the tab, and: `Started, brief not confirmed. Do not start it again. Look at the screen, then: ade terminal wait <role> --until brief_running` |
 
-In text output `ade role start` prints the granted control set on a `Rights:` line and, when `lead` or `pm` has a different set, tells the caller that the key grants no rights and how to start with `--as lead`.
+In text output `ade role start` prints the granted control set on a `Rights:` line and, when `lead` or `pm` has a different set, tells the caller that the key grants no rights and how to start with `--as lead`. When `--for review` overrides `--as worker`, text output also prints `Started as Reviewer because the assignment is for review.`
 
 If the answer to the start itself is lost, the command exits 5 with `unknown` and has no generation to speak of. That is resolved first (2.5); the launch state is looked at afterwards.
 
