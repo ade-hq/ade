@@ -678,6 +678,47 @@ impl Team {
     }
 }
 
+/// Probe: how long one refused write waits here, over and over while a press is under way.
+struct Waits(
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread::JoinHandle<Vec<Duration>>,
+);
+
+impl Waits {
+    fn begin(core: &Core) -> Self {
+        let db = core.db();
+        db.busy_timeout(Duration::from_millis(250)).unwrap();
+        let over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let told = over.clone();
+        let waits = thread::spawn(move || {
+            let mut waits = Vec::new();
+            while !told.load(std::sync::atomic::Ordering::SeqCst) {
+                let from = Instant::now();
+                assert!(db.execute_batch("BEGIN IMMEDIATE;").is_err());
+                waits.push(from.elapsed());
+            }
+            waits
+        });
+        Self(over, waits)
+    }
+
+    /// `before`: the letters refused before the press.
+    fn end(self, core: &Core, case: &str, took: Duration, before: usize) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        let refused = traces(core, "approval.letter_failed");
+        let ms = |all: Vec<Duration>| all.iter().map(Duration::as_millis).collect::<Vec<_>>();
+        let gaps = refused[before.saturating_sub(1)..].windows(2);
+        let gaps = ms(gaps.map(|two| two[1] - two[0]).collect());
+        let line = format!(
+            "\nPROBE {case} press {} ms, letters refused before the answer {}, since the one before each {gaps:?} ms, one wait {:?} ms\n",
+            took.as_millis(),
+            refused.len() - before,
+            ms(self.1.join().unwrap()),
+        );
+        std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes()).unwrap();
+    }
+}
+
 /// Event: another program holds the database for seconds, and a person presses a button.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_held_store_gathers_no_mail_passes_before_a_press() {
@@ -729,8 +770,11 @@ async fn a_held_store_gathers_no_mail_passes_before_a_press() {
         Instant::now()
     });
     has_it.await.unwrap();
+    let refused = traced(&team.core, "approval.letter_failed");
+    let waits = Waits::begin(&team.core);
     let decided = team.decides(&two, "approve").await;
     let took = Instant::now().saturating_duration_since(pass.await.unwrap());
+    waits.end(&team.core, "count", took, refused);
     assert!(took < PRESS_BOUND, "the press took {took:?}");
     assert!(decided.get("letter").is_none(), "{decided}");
     team.silent().await;
@@ -755,9 +799,12 @@ async fn a_press_is_answered_in_time_while_another_program_holds_the_store() {
     // Its letter is owed from here on, so each pass of the mail waits for the other program.
     team.decides(&one, "approve").await;
     tokio::time::sleep(TICKS_FALL_DUE).await;
+    let refused = traced(&team.core, "approval.letter_failed");
+    let waits = Waits::begin(&team.core);
     let pressed = Instant::now();
     let decided = team.decides(&two, "approve").await;
     let took = pressed.elapsed();
+    waits.end(&team.core, "timed", took, refused);
     assert!(took < PRESS_BOUND, "the press took {took:?}");
     assert!(decided.get("letter").is_none(), "{decided}");
     team.silent().await;
