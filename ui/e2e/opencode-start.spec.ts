@@ -30,7 +30,7 @@ const labels = {
   ru: {
     locale: "ru-RU",
     reason: "Сначала добавьте аккаунт OpenCode: «Настройки» → «Аккаунты».",
-    client: "Клиент",
+    client: "Программа агента",
     wizardClient: "CLI агента",
     team: /^Команда/,
     account: "Аккаунт",
@@ -55,7 +55,7 @@ const labels = {
   en: {
     locale: "en-US",
     reason: "Add an OpenCode account first: Settings → Accounts.",
-    client: "Client",
+    client: "Agent program",
     wizardClient: "Agent CLI",
     team: /^Team/,
     account: "Account",
