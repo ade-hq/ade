@@ -1,5 +1,5 @@
 //! A project that works on all connected subscriptions (accounts.md 3.4).
-use super::{role_profile::relaunch, *};
+use super::{choice::Working, role_profile::relaunch, *};
 use crate::store::{
     Change,
     account_plan::{AccountPlanAccounts, AccountPlanMode},
@@ -33,7 +33,7 @@ fn save(core: &Core, project: &str, plan: AccountPlan) {
     db.replace_account_plan(project, revision, plan).unwrap();
 }
 
-fn works_on_all(core: &Core, project: &str) {
+pub(super) fn works_on_all(core: &Core, project: &str) {
     let plan = AccountPlan {
         accounts: Some(AccountPlanAccounts::All),
         auto_move: true,
@@ -346,8 +346,8 @@ async fn with_no_subscription_left_a_start_is_refused_as_with_an_empty_plan() {
     assert_home(&last_launch(&core), &first);
 }
 
-/// Event: Claude Code has said that the only subscription can charge extra, or the person has. A
-/// start that names no account must not spend there, whoever asks for it.
+/// Event: a person has said of their only subscription that it can charge extra. A start that names
+/// no account must not spend there, whoever asks for it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_subscription_known_to_charge_extra_starts_only_when_it_is_named() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
@@ -355,30 +355,28 @@ async fn a_subscription_known_to_charge_extra_starts_only_when_it_is_named() {
     let project = core.project("team");
     let paid = unchecked(&core, &mut owner, "paid").await;
     works_on_all(&core, &project);
-    // It starts while nobody has said anything, and stands when the word comes.
-    let before = ok(&start_as(&mut owner, &project, "worker").await).clone();
-    assert_account(&before, &paid);
-    assert_home(&last_launch(&core), &paid);
     can_charge(&mut owner, &paid).await;
 
     let next = shown(&core, &project).await;
     assert!(next["next"].is_null(), "{next}");
     assert_eq!(next["reason"], "metered", "{next}");
-    let refused = start_as(&mut owner, &project, "lead").await;
+    let refused = start_as(&mut owner, &project, "worker").await;
     assert_eq!(refused["error"]["code"], "no_account", "{refused}");
-    let stopped = owner
-        .mutation("agent.stop", stop(&before), Uuid::now_v7())
-        .await;
-    ok(&stopped);
-    let mut again = stop(&before);
-    again["session"] = json!("new");
-    let refused = owner
-        .mutation("agent.relaunch", again, Uuid::now_v7())
-        .await;
-    assert_eq!(refused["error"]["code"], "no_account", "{refused}");
+    let candidate = &refused["error"]["details"]["candidates"][0];
+    assert_eq!(candidate["account_id"], paid.id, "{refused}");
+    assert_eq!(candidate["reasons"][0], "metered", "{refused}");
     assert_no_launch(&core);
 
-    // Named by the person it starts, and an agent that names it asks the person.
+    // Named by the person it starts, and stays theirs for the next start of this agent.
+    let (named, _) = core
+        .launch(&mut owner, &project, &paid.id, "worker", "worker")
+        .await;
+    assert_eq!(person_choice(&core, &named), Some(paid.id.clone()));
+    let again = relaunch(&mut owner, &named, "new", json!({})).await;
+    assert_account(&again, &paid);
+    assert_home(&last_launch(&core), &paid);
+
+    // An agent that names nobody is refused too, and one that names it asks the person.
     let (_, process) = core
         .launch(&mut owner, &project, &paid.id, "pm", "pm")
         .await;
@@ -401,6 +399,30 @@ async fn a_subscription_known_to_charge_extra_starts_only_when_it_is_named() {
     let response = start_as(&mut owner, &project, "lead").await;
     assert_account(ok(&response), &open);
     assert_home(&last_launch(&core), &open);
+}
+
+/// Event: the person answers that the subscription can charge extra while an agent works there. The
+/// answer stops nobody. The next start that names no account is refused and leaves the agent as it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_about_extra_charges_leaves_the_working_agent_where_it_is() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let only = unchecked(&core, &mut owner, "only").await;
+    works_on_all(&core, &project);
+    let role = Working::start(&core, &mut owner, &project, None, &only).await;
+    assert_eq!(person_choice(&core, &role.started), None);
+    can_charge(&mut owner, &only).await;
+    check_gates(&core, &project);
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    role.assert_untouched(&core, 1);
+
+    for session in ["new", "resume"] {
+        let same = json!({"session":session});
+        let refused = role.relaunch(&mut owner, 1, same).await;
+        assert_eq!(refused["error"]["code"], "no_account", "{refused}");
+        role.assert_untouched(&core, 1);
+    }
 }
 
 /// Event: Claude Code is signed in with a key where a subscription was connected. Every use of the
