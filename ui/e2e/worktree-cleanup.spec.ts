@@ -1146,10 +1146,18 @@ for (const width of [390, 1024, 1200, 1440])
           removable: 0,
           kept: { waiting: 1 },
         };
+        // One that was cut off is a link on top, by a name with no place to break.
+        const branch = `feature/${"repeat_charge_after_a_late_answer_".repeat(3)}`;
         await open(page, language, (setup) => {
           setup.lastPass = pass;
           setup.mode = "automatic";
+          for (const each of [...setup.worktrees, ...setup.plan])
+            if (each.branch === "feature/wip-refund") each.branch = branch;
         });
+        await expect(
+          named(page, "cut-off").filter({ hasText: branch }),
+        ).toBeVisible();
+        await insideWindow(page, block(page));
         await journal(page).getByText(words[language].history).click();
         const line = journal(page).getByText(lastCheck[language]);
         await expect(line).toHaveText(
