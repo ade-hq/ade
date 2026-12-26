@@ -145,6 +145,18 @@ async fn an_agent_that_did_not_go_on_is_told_once_and_a_later_proof_changes_only
 async fn a_restart_of_adehq_tells_nobody_again_of_an_agent_that_stands_at_the_same_limit() {
     let mut team = team().await;
     let (role, work, record) = at_its_limit(&mut team, "worker").await;
+    // The worker has read the assignment, so its restart has no unread task to act on.
+    let (mut worker, _) = team.core.capability(&role.launch).await;
+    let inbox = worker
+        .req("mail.inbox", json!({"task_id": work.task}))
+        .await;
+    let ack = worker
+        .req(
+            "mail.ack",
+            json!({"message_ids": [ok(&inbox)["messages"][0]["id"]]}),
+        )
+        .await;
+    ok(&ack);
     team.restarts().await;
     let mut role = resumed(&team.core, &mut team.owner, &team.pair, role, json!({})).await;
     two_looks(&team.core).await;
