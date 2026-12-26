@@ -775,3 +775,65 @@ async fn a_press_is_answered_in_time_while_another_program_holds_the_store() {
     held.execute_batch("ROLLBACK;").unwrap();
     team.told_both_once().await;
 }
+
+/// Event: another program holds the database for seconds while an agent works, and a person
+/// presses a button.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tab_that_a_held_store_refused_pauses_and_loses_nothing() {
+    let mut team = Team::new().await;
+    let (command, approval) = team.asks("lead").await;
+    cut_off(&team.core, command).await;
+    team.tab_is_through().await;
+    let held = holds(&team.core);
+    let mut answers = String::new();
+    for id in ["answer-one", "answer-two"] {
+        let answer = json!({"type":"assistant","timestamp":timestamp(now()),
+            "sessionId":team.launch.session,"uuid":Uuid::now_v7(),
+            "message":{"role":"assistant","id":id,"model":"claude-opus-5-6",
+                "content":[{"type":"text","text":"Done."}],
+                "usage":{"input_tokens":3,"output_tokens":4}}});
+        answers += &format!("{answer}\n");
+    }
+    let mut record = fs::OpenOptions::new()
+        .append(true)
+        .open(transcript(&team.launch))
+        .unwrap();
+    std::io::Write::write_all(&mut record, answers.as_bytes()).unwrap();
+
+    let refused = wait("the tab to be refused three times", || {
+        let refused = traces(&team.core, "adapter.update_failed");
+        (refused.len() >= 3).then_some(refused)
+    })
+    .await;
+    for pair in refused.windows(2) {
+        let pause = pair[1] - pair[0];
+        assert!(pause >= Duration::from_secs(1), "tried after {pause:?}");
+    }
+    let pressed = Instant::now();
+    let decided = team.decides(&approval, "approve").await;
+    let took = pressed.elapsed();
+    assert!(took < PRESS_BOUND, "the press took {took:?}");
+    assert!(decided.get("letter").is_none(), "{decided}");
+
+    // The letter and what the tab read are still owed, each once and in order.
+    held.execute_batch("ROLLBACK;").unwrap();
+    team.told(1).await;
+    team.tab_is_through().await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    team.told(1).await;
+    let db = team.core.db();
+    let mut counted = db
+        .prepare("SELECT record_id FROM usage_records ORDER BY rowid")
+        .unwrap();
+    let counted: Vec<String> = counted
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(counted, ["answer-one", "answer-two"]);
+    let sum = "SELECT sum(input_tokens), sum(output_tokens) FROM usage_buckets";
+    let sum: (i64, i64) = db
+        .query_row(sum, [], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap();
+    assert_eq!(sum, (6, 8));
+}

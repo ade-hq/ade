@@ -81,6 +81,10 @@ const DEFAULT_SIZE: Size = Size {
 };
 const MONITOR_INTERVAL: Duration = Duration::from_millis(50);
 const RECORD_INTERVAL: Duration = Duration::from_secs(10);
+/// How long a tab waits after a failed adapter update, from its end. Where another program holds
+/// the database, the update has waited for it under the core's store lock, and one tab that tried
+/// again at once would keep that lock from everybody else.
+const REFUSED_PAUSE: Duration = Duration::from_secs(1);
 const EXIT_DRAIN: Duration = Duration::from_secs(2);
 pub(super) type SharedStore = Arc<Mutex<Store>>;
 
@@ -2244,6 +2248,7 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                     {
                         agent.permission_asked(&service);
                     }
+                    let mut refused = false;
                     match update_adapter(
                         &service,
                         &store,
@@ -2259,16 +2264,24 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                                 service.pty.usage_committed(&account);
                             }
                         }
-                        Err(_) => service.trace("adapter.update_failed"),
+                        Err(_) => {
+                            refused = true;
+                            service.trace("adapter.update_failed");
+                        }
                     }
                     if process
                         .look_at_processes(&service, &store, &session.id)
                         .is_err()
                     {
+                        refused = true;
                         service.trace("adapter.update_failed");
                     }
                     read_calls(&service, &session.id, &process);
-                    next_adapter = time + Duration::from_millis(250);
+                    next_adapter = if refused {
+                        Instant::now() + REFUSED_PAUSE
+                    } else {
+                        time + Duration::from_millis(250)
+                    };
                 }
                 let poll_exit = true;
                 #[cfg(test)]
