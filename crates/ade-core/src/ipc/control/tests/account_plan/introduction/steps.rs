@@ -56,7 +56,11 @@ async fn each_launch_of_a_pm_names_the_step_of_its_project() {
         format!("{USUAL}One other agent reviews it. The merge waits for CI on its commit. Compare");
     let main = "Without a task it goes by the step of main.\n";
     assert_told(&first, &[&usual, main], &[]);
-    assert!(told(&first).ends_with(ENDS), "{}", told(&first));
+    let owner_language =
+        "Speak with the owner in English, unless they write to you in another language.";
+    let team_language = "Write to other agents in English, including briefs, mail, hand-ins, reviews and handovers. Quote the owner's words and interface text as written.";
+    let ending = format!("{ENDS}\n\n{owner_language}\n{team_language}");
+    assert!(told(&first).ends_with(&ending), "{}", told(&first));
 
     // The person sets another one, and then takes it away.
     set(&core, &pair.project, None, Some(StrictnessStep::Draft));

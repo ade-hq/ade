@@ -31,7 +31,9 @@ const text = strings.wizard.core;
 
 /** The single agent's title, as the single-agent start form sets it. */
 export function singleTitle(client: Common_AccountClient): string {
-  return client === "codex" ? strings.accounts.clients.codex : "Agent";
+  return client === "codex"
+    ? strings.accounts.clients.codex
+    : roleTitle("agent");
 }
 
 const isArea = (key: string): key is RoleArea =>

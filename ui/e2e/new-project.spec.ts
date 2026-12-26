@@ -2972,7 +2972,7 @@ test("one agent instead of a team", async ({ page }, info) => {
       /Agent: Claude Code, модель по умолчанию, Рабочий, запустится сразу/,
     ),
   ).toBeVisible();
-  await expect(box.getByText(/Разработка/)).toHaveCount(0);
+  await expect(box.getByText(/Development/)).toHaveCount(0);
   await capture(page, info, "single-plan");
   await box.getByRole("button", { name: "Да, создать", exact: true }).click();
   await expect(
@@ -3527,10 +3527,10 @@ const roleWords = {
     task: "Первое задание",
     withTask: "с первым заданием",
     usesLimit:
-      "ПМ прочитает этот текст сразу после создания проекта и ответит. Это расходует лимит аккаунта. Текст можно изменить или очистить.",
-    waitsForYou: "ПМ запустится без сообщения и будет ждать, пока вы напишете.",
+      "PM прочитает этот текст сразу после создания проекта и ответит. Это расходует лимит аккаунта. Текст можно изменить или очистить.",
+    waitsForYou: "PM запустится без сообщения и будет ждать, пока вы напишете.",
     waitingHint:
-      "Роль получит этот текст первым сообщением. Его можно изменить, дополнить заданием или очистить, тогда сообщения не будет.",
+      "Агент получит этот текст первым заданием. Его можно изменить или очистить.",
   },
   en: {
     introductions: english,
@@ -3559,7 +3559,7 @@ const roleWords = {
       "The PM reads this text and answers it as soon as the project is created. This uses the account's limit. You can edit the text or clear it.",
     waitsForYou: "The PM starts without a message and waits for you to write.",
     waitingHint:
-      "The role gets this text as its first message. You can edit it, add an assignment or clear it to send nothing.",
+      "The agent receives this as its first task. You can edit or clear it.",
   },
 } as const;
 type RoleLanguage = keyof typeof roleWords;

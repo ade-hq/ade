@@ -20,7 +20,7 @@
     "Use `ade` in this terminal. `ade --help` lists all commands, `ade context` shows your role and rights.",
     "",
     "- Tasks: `ade task list --mine`, `ade task show KEY`. Return a finished task: `ade task return KEY --ready --summary TEXT --all-done` or `--not-done WHAT:WHY`.",
-    "- Roles: Create a separate folder for a task with `ade worktree create KEY`, for example `ade worktree create DEMO-2`. `ade role start ROLE --worktree WORKTREE --task KEY --for work` starts a worker there, or a reviewer with `--for review`. For a review, you can omit --as. The project plan chooses the client, account and model. Add `--client CLIENT` only if there is no plan or the person named a client. `ade role list` shows the team.",
+    "- Roles: Create a separate folder for a task with `ade worktree create KEY`, for example `ade worktree create DEMO-2`. `ade role start ROLE --worktree WORKTREE --task KEY --for work` starts a worker there, or a reviewer with `--for review`. For a review, you can omit --as. The project plan chooses the client, account and model. Add `--client CLIENT` only if there is no plan or the owner specified one. `ade role list` shows the team.",
     "- Before a merge: `ade merge check KEY`.",
     "- Mail: `ade mail inbox`, `ade mail send --to ROLE --text-file FILE`. `ade event wait` waits for the next message.",
     "- Proposals: for owner decisions, agree with the PM if there is one, then `ade proposal submit --file FILE`: JSON with title, area, description, options (id and label) and links.",

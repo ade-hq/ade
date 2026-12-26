@@ -165,7 +165,12 @@ async fn opencode_finds_the_introduction_beside_the_folders_of_its_launches() {
     );
     let settings = fs::read(tab.join("1/opencode-settings.json")).unwrap();
     let settings: Value = serde_json::from_slice(&settings).unwrap();
-    assert_eq!(settings["instructions"], json!([rule]));
+    let language = tab.join("opencode-language.md");
+    assert_eq!(
+        fs::read_to_string(&language).unwrap(),
+        "Always answer in English.\n"
+    );
+    assert_eq!(settings["instructions"], json!([language, rule]));
     assert!(!launch.args.iter().any(|arg| arg.contains("единственный")));
     let recorded: String = core
         .db()

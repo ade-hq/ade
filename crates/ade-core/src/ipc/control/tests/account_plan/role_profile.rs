@@ -226,6 +226,16 @@ async fn a_reboot_recovery_asks_for_the_saved_language() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_saved_change_waits_for_the_next_launch() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    fs::write(
+        core.service()
+            .platform
+            .paths
+            .dirs()
+            .state
+            .join("ui-settings.json"),
+        r#"{"language":"en"}"#,
+    )
+    .unwrap();
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let mut args = start_args(&pair, "pm");
@@ -233,6 +243,10 @@ async fn a_saved_change_waits_for_the_next_launch() {
     let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
     let started = ok(&response).clone();
     last_launch(&core);
+    assert_eq!(
+        started["terminal"]["agent"]["profile"]["answer_language"],
+        "en"
+    );
     let role = &started["role"]["id"];
 
     let set = |language: Value| json!({"role_id":role,"answer_language":language});

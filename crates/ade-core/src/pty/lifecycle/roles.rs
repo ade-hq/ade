@@ -1280,9 +1280,13 @@ impl Manager {
             }
             if existing.is_none()
                 && let Some(title) = &args.role.title
-                && let Some(taken) = roles
-                    .iter()
-                    .find(|role| same_shown_title(&role.title, title))
+                && let Some(taken) = roles.iter().find(|role| {
+                    role.removed_at.is_none()
+                        && role.title != *title
+                        && (crate::role_titles::shown(&role.title) != role.title
+                            || crate::role_titles::shown(title) != title.as_str())
+                        && same_shown_title(&role.title, title)
+                })
             {
                 return Err(error(
                     ErrorCode::Conflict,
@@ -2076,10 +2080,18 @@ impl Manager {
         } else {
             args.prompt.clone().or(line)
         };
+        let add_promotion_terms = |approval: &mut LaunchApproval| {
+            if promotion.is_some() {
+                approval
+                    .request
+                    .for_promotion(&args.role_id, args.expect_generation);
+                approval.prompt = Some(promotion::approval_text(task_key.as_deref()));
+            }
+        };
         // As on a first start: an agent's authority is checked before the chosen server is asked or
         // its key read.
         if role.local.is_some() && !is_person(&receipt.request.principal) {
-            let approval = LaunchApproval {
+            let mut approval = LaunchApproval {
                 request: ApprovalRequest::for_receipt(&receipt.request, approval_id),
                 principal: receipt.request.principal.clone(),
                 op: receipt.request.op.clone(),
@@ -2091,6 +2103,7 @@ impl Manager {
                 same_maker: None,
                 checked: None,
             };
+            add_promotion_terms(&mut approval);
             let db = store.lock().expect("store poisoned");
             let mut proposed = row.clone();
             proposed.worktree_id.clone_from(&location.worktree);
@@ -2149,11 +2162,8 @@ impl Manager {
                 return Err(not_resumable("account_mismatch"));
             }
             launch.saves_account = false;
-            approval
-                .request
-                .for_promotion(&args.role_id, args.expect_generation);
-            approval.prompt = Some(promotion::approval_text(task_key.as_deref()));
         }
+        add_promotion_terms(&mut approval);
         let receipt = role_receipt(receipt, &launch.row, &launch.role, launch.task.clone());
         let sent = reset.map(|reset| HistoryRow {
             role_id: launch.role.id.clone(),

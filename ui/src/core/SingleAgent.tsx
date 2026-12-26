@@ -82,6 +82,7 @@ import { ArrowRight, ChevronRight, PlayIcon, UsersIcon } from "../shell/icons";
 import { createPress } from "../shell/press";
 import { followInApp, settingsHref } from "../shell/section-list";
 import { strings } from "../strings";
+import { roleTitle, singleTitle } from "../wizard/creation";
 import { windowGroup } from "../usage/texts";
 import {
   useWaiting,
@@ -741,7 +742,7 @@ function HandAgent(props: {
                     return;
                   props.controls.mutateRole("agent.start", {
                     project_id: props.controls.projectId(),
-                    role: { key: "agent", title: strings.terminal.role.title },
+                    role: { key: "agent", title: roleTitle("agent") },
                     client: defaults().client,
                     resume_from_session: { ...resume(), confirm_stop: true },
                   });
@@ -1458,13 +1459,7 @@ export function StartForm(props: {
             "agent.start",
             {
               project_id: props.controls.projectId(),
-              role: {
-                key: "agent",
-                title:
-                  selected === "codex"
-                    ? strings.accounts.clients.codex
-                    : strings.terminal.role.title,
-              },
+              role: { key: "agent", title: singleTitle(selected) },
               client: selected,
               ...(!local() && pickedClient() && !resume && planMode() !== "none"
                 ? { client_chosen: true }

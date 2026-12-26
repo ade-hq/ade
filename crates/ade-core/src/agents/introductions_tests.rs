@@ -13,10 +13,14 @@ use crate::{
     },
 };
 
-// Exact snapshots of the Cyrillic lines in legacy readers, owner notices and
-// the sandbox's display data. Their paths follow the production code. New
-// Cyrillic is reported even if the surrounding file already has an exception.
+// Exact snapshots of Cyrillic lines in legacy readers, owner notices,
+// display data and existing comments. A new Cyrillic source line is reported
+// even if its file already has an exception.
 const EXCEPTIONS: &[(&str, &str)] = &[
+    (
+        "accounts/home_binding.rs",
+        "4fc4604a38311ed3c8e2ca9ff228f5e5bce0d98f1bfd62049739addbd093837a",
+    ),
     (
         "accounts/import/plan.rs",
         "6a0c1fe5c3911185d36137f05bfeeebd5e7a959b41b4f1449f36fcf4c7423499",
@@ -26,12 +30,20 @@ const EXCEPTIONS: &[(&str, &str)] = &[
         "129e8b61417d76e88ff51f851da01102da2bab2a8ac82db16281fe3a64fb2985",
     ),
     (
+        "agents/mcp.rs",
+        "105ce40b66621e6e39953c69947a8d4063f24104e5d091fc3689e39522cb8be6",
+    ),
+    (
         "agents/open_wait.rs",
         "ddca9a1002dabfa33618314ac94bcc388be68c64740455de7d511c2319371268",
     ),
     (
+        "agents/turn_end.rs",
+        "89206f045755a8cd495e7de8bca3b81e3beee4899847569553d9546789960882",
+    ),
+    (
         "projects/sandbox.rs",
-        "aba626722d997b6a2da7d26c08577b06d9d12c72a81aa3a38395196a3e3959cb",
+        "d24ebd093a697bf2562bdd37365bbfa955f7098c226fd256963fe8e16b47f648",
     ),
     (
         "pty/lifecycle/worktree_sandbox.rs",
@@ -45,6 +57,10 @@ const EXCEPTIONS: &[(&str, &str)] = &[
         "tasks/clock_claims.rs",
         "5f3167214682722a8920d2773879b6733bc96312c0008ab20742a989c9b5dac2",
     ),
+    (
+        "wire/accounts.rs",
+        "ed14217f791d7d3f65c398dcb7ab8d0695174567d73975021e5b2f37827e4bf8",
+    ),
 ];
 
 #[test]
@@ -54,15 +70,18 @@ fn built_in_text_reaching_agents_has_no_cyrillic() {
     let core = package.join("src");
     let ui = package.join("../../ui/src");
     let mut violations = Vec::new();
-    for folder in [
+    for path in [
         "accounts",
         "ade_mcp",
         "agents",
+        "agents.rs",
         "bin",
         "cli",
         "control",
+        "dialogue",
         "handover",
         "ipc",
+        "project_run.rs",
         "projects",
         "pty",
         "strictness",
@@ -70,7 +89,7 @@ fn built_in_text_reaching_agents_has_no_cyrillic() {
         "tasks",
         "wire",
     ] {
-        scan(&core, &core.join(folder), &cyrillic, &mut violations);
+        scan(&core, &core.join(path), &cyrillic, &mut violations);
     }
     for file in [
         "i18n/introductions/en.json",
@@ -192,16 +211,12 @@ fn scan(root: &Path, path: &Path, cyrillic: &Regex, violations: &mut Vec<String>
     } else {
         &text
     };
+    // A comment-looking prefix can be part of a multiline agent message.
     let lines: Vec<_> = source
         .lines()
         .map(str::trim)
         .enumerate()
-        .filter(|(_, line)| {
-            !["//", "/*", "*"]
-                .iter()
-                .any(|prefix| line.starts_with(*prefix))
-                && cyrillic.is_match(line)
-        })
+        .filter(|(_, line)| cyrillic.is_match(line))
         .collect();
     if lines.is_empty() {
         return;

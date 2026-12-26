@@ -7648,7 +7648,7 @@ export const en = {
       duty: "Duty",
       worker: "Worker",
       reviewer: "Reviewer",
-      agent: "Single agent",
+      agent: "Agent",
     } satisfies Record<Common_ControlSet, string>,
     setHints: {
       pm: "Runs the project: starts, stops and removes any role",

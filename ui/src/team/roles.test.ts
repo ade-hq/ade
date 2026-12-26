@@ -2,7 +2,7 @@
 // the form says it will cost. A wrong answer here starts a role on a spent
 // account or adds a second role under a name the team already has.
 import { describe, expect, test } from "vitest";
-import { catalogs, language, setLanguage, strings } from "../strings";
+import { catalogs, language, setLanguage } from "../strings";
 import {
   emptyDraft,
   forecast,
@@ -15,8 +15,11 @@ import {
   toChoice,
   type RoleDraft,
 } from "./roles";
-import type { RoleOptions } from "./team-source";
-import { availableRoleName } from "./team-source";
+import {
+  availableRoleName,
+  roleAreaNames,
+  type RoleOptions,
+} from "./team-source";
 
 const options: RoleOptions = {
   accounts: [
@@ -210,7 +213,7 @@ describe("toChoice", () => {
       toChoice(
         draft(),
         options,
-        [{ name: strings.team.roleForm.areas.marketing, state: "working" }],
+        [{ name: roleAreaNames.marketing, state: "working" }],
         nothingPlanned,
       ),
     ).toBeNull();
