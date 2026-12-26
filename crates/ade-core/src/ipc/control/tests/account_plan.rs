@@ -1185,13 +1185,14 @@ async fn unknown_codex_sign_in_explains_the_unread_catalogue_even_when_billing_i
     let core = Core::start(FakeContainment::Cgroup);
     let launches = fake_codex(&core);
     let mut owner = core.owner().await;
-    let account = Account::create_codex(&mut owner, "unanswered").await;
+    let account =
+        Account::register(&core, &mut owner, "unanswered", AccountClient::Codex, false).await;
     let project = core.project("unknown-sign-in");
-    // A custom endpoint prevents billing verification. Without a configured catalogue,
+    // A custom SQLite home prevents billing verification. Without a configured catalogue,
     // Codex also needs a known sign-in to read the account's own model list.
     fs::write(
         account.home.join("config.toml"),
-        "chatgpt_base_url = 'https://fixture.invalid'\n",
+        "sqlite_home = 'alternate'\n",
     )
     .unwrap();
     core.db()
@@ -1233,6 +1234,11 @@ fn assert_first_account_reason<'a>(
     let check = |row: &'a Value| {
         let reasons = row["reasons"].as_array().unwrap();
         assert_eq!(reasons.first(), Some(&json!(reason)), "{row}");
+        assert_eq!(
+            reasons.iter().filter(|value| *value == reason).count(),
+            1,
+            "{row}"
+        );
         assert!(
             !reasons.contains(&json!("model_unsupported"))
                 && !reasons.contains(&json!("account_model_unavailable")),

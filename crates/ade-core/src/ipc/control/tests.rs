@@ -715,6 +715,12 @@ async fn a_pm_starting_a_lead_sees_the_granted_rights() {
     let core = Core::start_with_claude_managed_settings(account_plan::SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
     let account = core.account(&mut owner).await;
+    ok(&owner
+        .req(
+            "account.update",
+            json!({"account_id":account,"overage":"none"}),
+        )
+        .await);
     let mut printed = Vec::new();
     for (project_key, lead_rights) in [("with-default", false), ("with-lead", true)] {
         let project = core.project(project_key);
