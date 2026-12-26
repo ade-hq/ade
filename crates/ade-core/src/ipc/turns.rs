@@ -40,8 +40,9 @@ struct Open {
 /// What waits for its turn in the order the connection sent it.
 enum Waiting {
     Request(Call),
-    /// Which agent it is for has not been looked up.
-    Word(Call),
+    /// Which agent it is for has not been looked up. With it are the objects of the presses that had
+    /// not ended when it came.
+    Word(Call, Vec<String>),
 }
 
 /// The presses on one object that keep their order: its switches always, a word to an agent behind
@@ -75,8 +76,12 @@ enum Ended {
         request: u32,
         left: Option<(Call, Vec<String>)>,
     },
-    /// The agent that the word is for.
-    Named(Call, Vec<String>),
+    /// The names of the agent that the word is for, and the objects of the presses before it.
+    Named {
+        word: Call,
+        names: Vec<String>,
+        before: Vec<String>,
+    },
 }
 
 /// Runs the requests of one connection, each in its turn. The core runs a request again that the
@@ -102,7 +107,14 @@ pub(super) async fn take(
                 (service.clone(), principal.clone(), binding.clone());
             running.spawn_blocking(move || {
                 let (turn, request) = (call.turn(), call.id);
-                let left = service.dispatch(id, &principal, &binding, call);
+                // Its time can have ended since it left its row: in the lane, or while the core
+                // looked up its agent.
+                let left = if call.stood_behind() && is_late(&call) {
+                    service.refuse_unheard(id, &principal, call);
+                    None
+                } else {
+                    service.dispatch(id, &principal, &binding, call)
+                };
                 let left = left.map(|call| {
                     let names = service.names_of(&call);
                     (call, names)
@@ -117,14 +129,20 @@ pub(super) async fn take(
         if !in_order_busy && let Some(next) = in_order.pop_front() {
             in_order_busy = true;
             match next {
-                Waiting::Word(word) if !(rows.is_empty() && open.is_empty()) => {
+                Waiting::Word(word, before)
+                    if !(rows.is_empty() && open.is_empty() && before.is_empty()) =>
+                {
                     let service = service.clone();
                     running.spawn_blocking(move || {
                         let names = service.names_of(&word);
-                        Ended::Named(word, names)
+                        Ended::Named {
+                            word,
+                            names,
+                            before,
+                        }
                     });
                 }
-                Waiting::Request(call) | Waiting::Word(call) => start(&mut running, call),
+                Waiting::Request(call) | Waiting::Word(call, _) => start(&mut running, call),
             }
         }
         let next = rows.iter().filter_map(wakes_at).min();
@@ -136,7 +154,12 @@ pub(super) async fn take(
                         service_failure(&service, id);
                         return;
                     }
-                    Ok(Ended::Named(word, names)) => {
+                    Ok(Ended::Named { word, names, before }) => {
+                        let word = if before.iter().any(|object| names.contains(object)) {
+                            word.behind_a_press()
+                        } else {
+                            word
+                        };
                         match speak(&mut rows, &open, word, names) {
                             Some(word) => start(&mut running, word),
                             None => in_order_busy = false,
@@ -168,7 +191,10 @@ pub(super) async fn take(
                     return;
                 };
                 if call.is_a_word_to_an_agent() {
-                    in_order.push_back(Waiting::Word(call));
+                    let before = open.iter().map(|press| &press.object);
+                    let before = before.chain(rows.iter().flat_map(|row| &row.names));
+                    let before = before.cloned().collect();
+                    in_order.push_back(Waiting::Word(call, before));
                     None
                 } else {
                     line_up(&mut rows, call)
@@ -240,7 +266,7 @@ fn speak(rows: &mut Vec<Row>, open: &[Open], word: Call, names: Vec<String>) -> 
     if let Some(row) = row_of(rows, &names) {
         // A press made since the row began may name the agent otherwise.
         row.is_also(names);
-        row.behind.push_back(word);
+        row.behind.push_back(word.behind_a_press());
         return None;
     }
     let Some(press) = in_the_way(open, &names, &word) else {
@@ -250,7 +276,7 @@ fn speak(rows: &mut Vec<Row>, open: &[Open], word: Call, names: Vec<String>) -> 
         names,
         refused: false,
         first: Some(press.request),
-        behind: VecDeque::from([word]),
+        behind: VecDeque::from([word.behind_a_press()]),
         next: stands_until(press),
     });
     None
@@ -304,6 +330,10 @@ fn gives_up_at(call: &Call) -> Option<Instant> {
     waits.then(|| Instant::from(call.received_at()) + WORD_WAIT)
 }
 
+fn is_late(call: &Call) -> bool {
+    gives_up_at(call).is_some_and(|at| at <= Instant::now())
+}
+
 /// When the row has something to do, unless its first press ends before.
 fn wakes_at(row: &Row) -> Option<Instant> {
     let words = row.behind.iter().filter_map(gives_up_at);
@@ -313,12 +343,10 @@ fn wakes_at(row: &Row) -> Option<Instant> {
 /// Takes out the words that have waited their whole time behind a press, also when that press ends
 /// just now: the person is told that the agent has not heard them, and then it must not.
 fn unheard(rows: &mut [Row]) -> Vec<Call> {
-    let now = Instant::now();
     let mut words = Vec::new();
     for row in rows.iter_mut() {
-        let late = |call: &Call| gives_up_at(call).is_some_and(|at| at <= now);
-        let (gone, kept): (VecDeque<_>, _) =
-            std::mem::take(&mut row.behind).into_iter().partition(late);
+        let behind = std::mem::take(&mut row.behind);
+        let (gone, kept): (VecDeque<_>, _) = behind.into_iter().partition(is_late);
         row.behind = kept;
         words.extend(gone);
     }
@@ -401,12 +429,29 @@ mod tests {
         let ids = |calls: Vec<Call>| calls.iter().map(|call| call.id).collect::<Vec<_>>();
 
         // The stop has just ended: the row goes on at once.
-        let tried = word(3, 16).behind_a_held_press();
+        let tried = word(3, 16).refused();
         let mut rows = vec![row(vec![word(1, 16), word(2, 1), tried], Instant::now())];
         assert_eq!(ids(unheard(&mut rows)), [1]);
         assert_eq!(step_up(&mut rows, &[]).unwrap().id, 2);
         // The held store has refused this one since, so it did not wait for the stop alone.
         assert_eq!(ids(rows.remove(0).behind.into()), [3]);
+
+        // Behind a press that the store refused, a word moves up before its time ends, and the lane
+        // is busy until after it. The store has not refused the word itself.
+        let mut rows = vec![];
+        let stop = Open {
+            request: 9,
+            object: "agent".into(),
+            received_at: Instant::now() - Duration::from_secs(20),
+            ends_an_agent: true,
+        };
+        assert!(speak(&mut rows, &[stop], word(5, 14), vec!["agent".into()]).is_none());
+        rows[0].refused = true;
+        rows[0].next = Some(Instant::now());
+        assert!(unheard(&mut rows).is_empty());
+        let moved_up = step_up(&mut rows, &[]).unwrap();
+        assert!(moved_up.stood_behind() && !is_late(&moved_up));
+        assert!(is_late(&moved_up.came(Duration::from_secs(2))));
 
         // A row that goes on later wakes for the end of a word's time.
         let later = Instant::now() + Duration::from_secs(60);

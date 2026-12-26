@@ -1894,21 +1894,17 @@ impl Manager {
                     if let Some(process) = session.running() {
                         self.hear_out(service, store, &session, &process);
                     }
+                    #[cfg(test)]
+                    super::tests_hook::passes("before the intent of a stop", &session.id);
                     // recovery.md: the orderly drain's intent, saved before
                     // the process ends, for the next start to consume once. A
                     // window close is the owner's stop: its restore plan decides.
                     if !service.window_close_pending()
                         && let Some(process) = session.running()
                     {
+                        let owed = process.owed_reports.lock().expect("PTY reports poisoned");
                         let store = store.lock().expect("store poisoned");
-                        let at_limit = store
-                            .claude_generation(&session.id, process.generation)
-                            .ok()
-                            .flatten()
-                            .is_some_and(|adapter| {
-                                adapter.binding.state == crate::wire::agents::AdapterState::AtLimit
-                                    || adapter.binding.limit.is_some()
-                            });
+                        let at_limit = stands_at_limit(&store, &session.id, &process, &owed);
                         if store.role_id(&session.id).ok().flatten().is_some()
                             && store
                                 .record_drain(&session.id, process.generation, now(), at_limit)
@@ -1917,6 +1913,8 @@ impl Manager {
                             service.trace("recovery.drain_failed");
                         }
                     }
+                    #[cfg(test)]
+                    super::tests_hook::passes("after the intent of a stop", &session.id);
                     if let Some(process) = session.running()
                         && self
                             .finalize(
@@ -1944,6 +1942,34 @@ impl Manager {
         // next start settles the move (accounts.md 5.4).
         self.join_moves();
     }
+}
+
+/// Whether the agent stands at a limit once the store has all that it said. A held store can still
+/// refuse some of it here, and take the intent of the stop a moment later.
+fn stands_at_limit(
+    store: &Store,
+    terminal: &str,
+    process: &Running,
+    owed: &super::OwedReports,
+) -> bool {
+    use crate::wire::agents::{AccountClient, AdapterVerification};
+    let Ok(Some(mut adapter)) = store.claude_generation(terminal, process.generation) else {
+        return false;
+    };
+    // The same reports count as in `take_report`.
+    let counts = matches!(
+        adapter.binding.client,
+        AccountClient::ClaudeCode | AccountClient::QwenCode | AccountClient::Antigravity
+    );
+    for (report, _, at) in owed.reports.iter().filter(|_| counts) {
+        if adapter.binding.session.verification == AdapterVerification::Unverified {
+            break;
+        }
+        adapter.report(report, *at);
+    }
+    let told = process.told.lock().expect("PTY signals poisoned");
+    told.tell(&mut adapter);
+    crate::store::held_limit(&adapter).is_some()
 }
 
 fn refuse_role_tab(store: &Store, terminal: &str, agents: bool, operation: &str) -> Result<()> {

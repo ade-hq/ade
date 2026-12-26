@@ -918,7 +918,7 @@ impl Manager {
             *gates = Some(GateScope::Account(account));
         }
         #[cfg(test)]
-        tests_hook::between_writes(&report.terminal_id);
+        tests_hook::passes("between the writes of a report", &report.terminal_id);
         if state != before {
             store.save_claude(&report.terminal_id, &state)?;
             if state.binding != before.binding
@@ -2200,7 +2200,7 @@ pub(crate) mod tests_hook {
     static REDRAW: Mutex<Option<(u16, u64)>> = Mutex::new(None);
     static SETTLE: Mutex<Option<(String, Arc<Gate>)>> = Mutex::new(None);
     static INSTALL: Mutex<Option<(String, Arc<Gate>)>> = Mutex::new(None);
-    static REPORTS: Mutex<Vec<(String, Arc<Gate>)>> = Mutex::new(Vec::new());
+    static STEPS: Mutex<Vec<(&str, String, Arc<Gate>)>> = Mutex::new(Vec::new());
     static LAUNCH: Mutex<Option<(String, Lease)>> = Mutex::new(None);
     static RECORD_START: Mutex<Option<(String, Lease)>> = Mutex::new(None);
 
@@ -2290,17 +2290,22 @@ pub(crate) mod tests_hook {
 
     /// Parks the next report of this terminal's agent between its two writes, under the store's lock.
     pub(crate) fn park_report_of(terminal: &str) -> Arc<Gate> {
+        park_at("between the writes of a report", terminal)
+    }
+
+    /// Parks whoever comes to this step next with this one, until `Gate::open`.
+    pub(crate) fn park_at(step: &'static str, of: &str) -> Arc<Gate> {
         let gate = Arc::new(Gate::default());
-        let mut reports = REPORTS.lock().expect("gate poisoned");
-        reports.push((terminal.to_owned(), gate.clone()));
+        let mut steps = STEPS.lock().expect("gate poisoned");
+        steps.push((step, of.to_owned(), gate.clone()));
         gate
     }
 
-    pub(super) fn between_writes(terminal: &str) {
+    pub(crate) fn passes(step: &str, of: &str) {
         let gate = {
-            let mut reports = REPORTS.lock().expect("gate poisoned");
-            let at = reports.iter().position(|(id, _)| id == terminal);
-            at.map(|at| reports.swap_remove(at).1)
+            let mut steps = STEPS.lock().expect("gate poisoned");
+            let at = steps.iter().position(|(at, id, _)| *at == step && id == of);
+            at.map(|at| steps.swap_remove(at).2)
         };
         if let Some(gate) = gate {
             gate.park();

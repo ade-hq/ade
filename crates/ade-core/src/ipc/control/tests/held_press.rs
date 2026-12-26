@@ -2,6 +2,7 @@
 //! end it has taken place once or the person is told why it has not (core-ipc.md 2.9). Each case
 //! takes the lock and lets it go itself.
 use super::{account_plan::SAFE_CLAUDE_MANAGED_SETTINGS, *};
+use crate::pty::tests_hook;
 
 /// The core has given a refused press back to be tried again.
 const REFUSED: &str = "request.store_held";
@@ -403,6 +404,39 @@ async fn a_yes_or_no_behind_a_stop_that_does_not_end_is_told_so_and_works_later(
     ok(&result);
     let again = team.owner.req(decide, no).await;
     assert_ne!(again["error"]["code"], "timeout", "{again}");
+}
+
+/// Event: another program keeps the database while a person stops an agent and says no to what it
+/// had asked for. The stop fails, and the busy core knows only after the answer's time for whom it
+/// was: the page has said by then that the agent has not heard it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_yes_or_no_whose_agent_is_found_only_after_its_time_does_not_reach_it() {
+    let mut team = Team::new().await;
+    let project = team.project.clone();
+    let (tab, no, _pm) = asking(&mut team, &project).await;
+    let decide = "control.approval.decide";
+    let asked = no["approval_id"].as_str().unwrap();
+    let look = tests_hook::park_at("the look for the agent of an approval", asked);
+
+    let held = team.hold();
+    let id = Some(Uuid::now_v7());
+    let stopped = press(&mut team.owner, "agent.stop", stop(&tab), id).await;
+    let decided = press(&mut team.owner, decide, no.clone(), None).await;
+    assert!(look.parks_within(BOUND), "waiting for the look");
+    let said = std::time::Instant::now();
+    let (first, refused) = answer(&mut team.owner).await;
+    assert_eq!(first, stopped, "{refused}");
+    refused_for_the_lock(&refused);
+    held.let_go();
+    tokio::time::sleep(Duration::from_secs(15).saturating_sub(said.elapsed())).await;
+    look.open();
+
+    let (second, late) = answer(&mut team.owner).await;
+    assert_eq!(second, decided);
+    assert_eq!(late["error"]["code"], "timeout", "{late}");
+    assert_eq!(late["error"]["details"]["what"], "stop", "{late}");
+    let again = team.owner.req(decide, no).await;
+    assert_eq!(ok(&again)["approval"]["state"], "denied");
 }
 
 /// Event: a person restarts an agent that is slow to come up and says no to what it had asked for,

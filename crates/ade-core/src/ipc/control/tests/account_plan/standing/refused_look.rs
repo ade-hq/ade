@@ -1,4 +1,4 @@
-//! A look at the dialogue that the store refused loses nothing of what its client said (ADE-918).
+//! What an agent says of its limit counts although the store refuses it for a moment (ADE-918).
 use super::*;
 use crate::pty::tests_hook;
 
@@ -142,4 +142,75 @@ async fn a_session_whose_start_was_refused_halfway_is_verified_and_still_at_its_
     let windows = reading["windows"].as_array().unwrap();
     let full = windows.iter().find(|window| window["name"] == "five_hour");
     assert_eq!(full.unwrap()["used_percent"], 100, "{reading}");
+}
+
+/// The core stops in order while `held` keeps the store: it writes no report of this agent, and then
+/// the intent of the stop goes in. The store is taken again at once, so the end of the agent is refused
+/// too. Then the core starts again.
+async fn stops_beside(core: &mut Core, held: Connection, role: &Role) {
+    let tab = role.terminal["id"].as_str().unwrap();
+    let before = tests_hook::park_at("before the intent of a stop", tab);
+    let after = tests_hook::park_at("after the intent of a stop", tab);
+    let holder = thread::spawn(move || {
+        assert!(before.parks_within(BOUND), "waiting for the stop");
+        held.execute_batch("ROLLBACK;").unwrap();
+        before.open();
+        assert!(after.parks_within(BOUND), "waiting for the intent");
+        held.execute_batch("BEGIN IMMEDIATE;").unwrap();
+        after.open();
+        held
+    });
+    stop_core(core);
+    let held = holder.join().unwrap();
+    held.execute_batch("ROLLBACK;").unwrap();
+    let ended = "SELECT ended_at IS NOT NULL FROM generations WHERE terminal_id = ?1 AND n = 1";
+    let ended: bool = held.query_row(ended, [tab], |row| row.get(0)).unwrap();
+    assert!(!ended, "the end was to be refused");
+    drop(held);
+
+    let bin = core.root.path().canonicalize().unwrap().join("bin");
+    let next = core.machine.another_instance();
+    let settings = core.program_files.as_deref();
+    let (service, thread) = Core::serve(next, &bin, settings, core.without_program_files, None);
+    core.service = service;
+    core.thread = Some(thread);
+    drop(core.owner().await);
+}
+
+fn recoveries(core: &Core) -> Vec<String> {
+    let db = core.db();
+    let mut causes = db.prepare("SELECT cause FROM recovery_episodes").unwrap();
+    let causes = causes.query_map([], |row| row.get(0)).unwrap();
+    causes.collect::<rusqlite::Result<_>>().unwrap()
+}
+
+/// Event: an agent meets its limit while another program holds the database, and adehq is updated.
+/// That program writes again as the agent ends, so only the intent of the stop is stored.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_met_its_limit_beside_a_held_store_comes_back_after_its_reset() {
+    const HELD_BACK: &str = "adapter.report.refused.store_unavailable";
+    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    let (project, account) = (&pair.project, &pair.first.id);
+    let (started, launch) = core
+        .launch(&mut owner, project, account, "worker", "worker")
+        .await;
+    let terminal = started["terminal"].clone();
+    let peer = verified_claude(&core, &terminal, &launch, false).await;
+    let mut role = Role {
+        id: started["role"]["id"].clone(),
+        terminal,
+        launch,
+        peer,
+    };
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    let held = core.db();
+    held.execute_batch("BEGIN IMMEDIATE;").unwrap();
+    role.reports("StopFailure", json!({"error": "rate_limit"}))
+        .await;
+    wait("the report to be refused", || {
+        (traced(&core, HELD_BACK) > 0).then_some(())
+    })
+    .await;
+    stops_beside(&mut core, held, &role).await;
+    assert_eq!(recoveries(&core), ["reset"]);
 }
