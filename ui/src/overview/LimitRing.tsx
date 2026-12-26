@@ -7,7 +7,7 @@ import { Show, createMemo, createSignal, onCleanup } from "solid-js";
 import type { Common_UsageForecast } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import { RiskForecast } from "../usage/Forecast";
-import { ringLevel, ringLine, type Ring } from "./limit-rings";
+import { ringLevel, ringLine, type Ring, type RingLevel } from "./limit-rings";
 import { noValue } from "./parts";
 
 const minute = 60_000;
@@ -32,7 +32,10 @@ function ResetMark() {
 }
 
 export function LimitRing(
-  props: Ring & { forecast?: Common_UsageForecast | undefined },
+  props: Ring & {
+    forecast?: Common_UsageForecast | undefined;
+    level?: RingLevel;
+  },
 ) {
   // The time left moves on by the minute while the card is open.
   const [now, setNow] = createSignal(Date.now());
@@ -59,7 +62,7 @@ export function LimitRing(
   return (
     <div
       class="ov-limit-window"
-      data-level={ringLevel(props.reached, props.percent)}
+      data-level={props.level ?? ringLevel(props.reached, props.percent)}
       title={words([
         props.name,
         props.percent === null ? null : value(),

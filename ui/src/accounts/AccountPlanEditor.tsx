@@ -37,6 +37,7 @@ import {
   unmeasuredName,
   zeroLimitNote,
 } from "./unmeasured";
+import { ProbeProjectAccounts } from "./ProbeProjectAccounts";
 
 const text = strings.accounts.plan;
 const empty: Plan = { auto_move: false, allowed: [], overflow: [] };
@@ -86,7 +87,7 @@ export function PercentField(props: {
   );
 }
 
-export function AccountPlanEditor(props: {
+export function RealAccountPlanEditor(props: {
   core: CoreActions;
   actions: AccountActions;
   projectId?: string;
@@ -915,4 +916,10 @@ export function AccountPlanEditor(props: {
 
 function formatPercent(value: number | null) {
   return value === null ? text.unlimited : strings.percentOf(value);
+}
+
+export function AccountPlanEditor(
+  _props: Parameters<typeof RealAccountPlanEditor>[0],
+) {
+  return <ProbeProjectAccounts />;
 }

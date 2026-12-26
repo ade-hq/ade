@@ -1,0 +1,122 @@
+.probe-accounts {
+  container-type: inline-size;
+}
+.probe-accounts :is(p, h5, ul) {
+  margin: 0;
+}
+.probe-accounts .muted,
+.probe-main > p {
+  font-size: var(--text-sm);
+}
+.probe-now,
+.probe-modes,
+.probe-out,
+.probe-key,
+.probe-limit,
+.probe-warning {
+  display: grid;
+  gap: var(--space-3);
+  justify-items: start;
+}
+.probe-mode {
+  display: flex;
+  align-items: start;
+  gap: var(--space-2);
+  cursor: pointer;
+}
+.probe-mode > span {
+  display: grid;
+}
+.probe-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.probe-list {
+  display: grid;
+  inline-size: 100%;
+  padding: 0;
+  list-style: none;
+}
+.probe-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  gap: var(--space-2) var(--space-3);
+  padding-block: var(--space-3);
+}
+.probe-row + .probe-row {
+  border-block-start: 1px solid var(--glass-edge);
+}
+.probe-row[data-off] .probe-main {
+  opacity: 0.7;
+}
+.probe-before {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.probe-grip {
+  inline-size: 1rem;
+  color: var(--text-muted);
+  cursor: grab;
+}
+.probe-main {
+  display: grid;
+  flex: 1 1 0;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+.probe-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.probe-left {
+  display: grid;
+  gap: var(--space-1);
+  max-inline-size: 26rem;
+}
+.probe-note .link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent-text);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.probe-after {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-inline-start: auto;
+}
+.probe-limit {
+  padding: var(--space-3);
+  border: 1px solid var(--glass-edge);
+  border-radius: var(--radius);
+}
+.probe-limit label {
+  display: grid;
+  gap: var(--space-1);
+}
+.probe-limit input {
+  inline-size: 5.5rem;
+}
+.probe-warning {
+  padding: var(--space-3);
+  border: 1px solid var(--warn);
+  border-radius: var(--radius);
+}
+@container (max-width: 35rem) {
+  .probe-grip {
+    display: none;
+  }
+  .probe-after {
+    flex: 1 1 100%;
+    justify-content: space-between;
+    padding-inline-start: 2rem;
+  }
+}
