@@ -36,9 +36,9 @@ jobs:
         run: |
           files=$(cat old-first.txt)
           bun run e2e:browser --reporter=list --workers=4 --project=chromium $files > first-chromium.log 2>&1 || true
-          mkdir -p kept/first-chromium \&\& find artifacts/browser -name error-context.md -exec cp --parents {} kept/first-chromium \;
+          mkdir -p kept/first-chromium && find artifacts/browser -name error-context.md -exec cp --parents {} kept/first-chromium \;
           bun run e2e:browser --reporter=list --workers=4 --project=webkit --grep @webkit $files > first-webkit.log 2>&1 || true
-          mkdir -p kept/first-webkit \&\& find artifacts/browser -name error-context.md -exec cp --parents {} kept/first-webkit \;
+          mkdir -p kept/first-webkit && find artifacts/browser -name error-context.md -exec cp --parents {} kept/first-webkit \;
           tail -3 first-chromium.log; tail -3 first-webkit.log
       - if: always()
         run: mkdir -p kept && cp ./*.log kept/ || true
@@ -55,9 +55,9 @@ jobs:
         run: |
           files=$(cat old-files.txt)
           bun run e2e:browser --reporter=list --workers=4 --project=chromium $files > rest-chromium.log 2>&1 || true
-          mkdir -p kept/rest-chromium \&\& find artifacts/browser -name error-context.md -exec cp --parents {} kept/rest-chromium \;
+          mkdir -p kept/rest-chromium && find artifacts/browser -name error-context.md -exec cp --parents {} kept/rest-chromium \;
           bun run e2e:browser --reporter=list --workers=4 --project=webkit --grep @webkit $files > rest-webkit.log 2>&1 || true
-          mkdir -p kept/rest-webkit \&\& find artifacts/browser -name error-context.md -exec cp --parents {} kept/rest-webkit \;
+          mkdir -p kept/rest-webkit && find artifacts/browser -name error-context.md -exec cp --parents {} kept/rest-webkit \;
           tail -3 rest-chromium.log; tail -3 rest-webkit.log
       - if: always()
         run: mkdir -p kept && cp ./*.log kept/ || true
