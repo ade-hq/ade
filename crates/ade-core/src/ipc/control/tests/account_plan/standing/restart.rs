@@ -1217,6 +1217,112 @@ async fn a_codex_agent_stands_on(method: &str) {
     assert_eq!(again.session, role.launch.session);
 }
 
+/// Room in the account's own answer, and a key pays: nothing starts, and the tab says why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn room_sends_no_agent_on_where_a_key_pays() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    signed_in_with(&core, &pair.first, "api_key");
+    answers_with_room(&core, &pair).await;
+    let row = held_back(&core, &mut owner, &pair, &role, "metered").await;
+    assert_eq!(row["by_room"], true, "{row}");
+    assert!(lines(&core, &role).is_empty());
+    assert_eq!(ended(&core, &role, 1), None);
+}
+
+/// The account answers with room, and adehq restarts the Codex role. Codex may have answered so by
+/// itself already: the proof is aged until the restart is there.
+async fn codex_goes_on(
+    core: &Core,
+    pair: &Pair,
+    launches: &std::sync::mpsc::Receiver<Launch>,
+) -> Launch {
+    two_looks(core).await;
+    five_hour(core, &pair.first, (20, now() + 300 * MINUTE), now());
+    let until = Instant::now() + BOUND;
+    loop {
+        two_looks(core).await;
+        core.service().pty.age_reset_proofs(MINUTE + 1000);
+        two_looks(core).await;
+        if let Ok(again) = launches.try_recv() {
+            return again;
+        }
+        assert!(Instant::now() < until, "nobody went on for room");
+    }
+}
+
+/// Codex keeps the end of its last turn only, and at the next limit that is the cut one. A turn
+/// that was done before it lifts the mark all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_done_codex_turn_lifts_the_mark_past_the_cut_one() {
+    let core = looks_often("");
+    let launches = fake_codex(&core);
+    core.service().pty.test_queue_turn_gates();
+    let mut owner = core.owner().await;
+    let pair = Pair {
+        project: core.project("team"),
+        first: Account::create_codex(&mut owner, "first").await,
+        second: Account::create_codex(&mut owner, "second").await,
+    };
+    for account in [&pair.first, &pair.second] {
+        account.catalogue(&["gpt-6.2-sol"]);
+        super::super::paid_sign_in::trust_hooks(&core, account);
+        account.reading(&core, 20, now() + 60 * MINUTE);
+    }
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    plan(&core, &pair.project, &accounts, &[], false);
+    let started = start_codex(&mut owner, &pair.project, &pair.first, "worker").await;
+    let terminal = started["terminal"].clone();
+    let launch = launches.recv_timeout(BOUND).unwrap();
+    write_codex_rollout(&pair.first, &launch);
+    prove_codex(&core, &terminal, &launch, false).await;
+    let mut role = Role {
+        id: started["role"]["id"].clone(),
+        terminal,
+        launch,
+        peer: core.owner().await,
+    };
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    let name = format!("rollout-2026-12-18T00-00-00-{}.jsonl", role.launch.session);
+    let rollout = pair.first.home.join("sessions/2026/12/18").join(name);
+    // Turns in Codex's own record, written in one go: one for each error that closes it.
+    let turns = |errors: &[Value]| {
+        let row = |event: &str, error: &Value| {
+            let payload = json!({"type": event, "turn_id": "turn", "error": error});
+            json!({"type": "event_msg", "timestamp": timestamp(now()), "payload": payload})
+        };
+        let mut record = fs::OpenOptions::new().append(true).open(&rollout).unwrap();
+        let mut rows = String::new();
+        for error in errors {
+            let started = row("task_started", &Value::Null);
+            rows.push_str(&format!("{started}\n{}\n", row("task_complete", error)));
+        }
+        std::io::Write::write_all(&mut record, rows.as_bytes()).unwrap();
+    };
+    // The limit cut the last turn, and the core has looked at the tab's processes since.
+    let stands = |role: &Role| -> Option<()> {
+        let seen = adapter(&core, &role.terminal)?;
+        let cut = seen["binding"]["state"] == "at_limit";
+        (cut && seen["turn"]["end"]["processes"] == "nothing").then_some(())
+    };
+    let limit = json!({"message": "Fixture limit", "codex_error_info": "usage_limit_exceeded"});
+    turns(std::slice::from_ref(&limit));
+    wait("the first limit", || stands(&role)).await;
+    let again = codex_goes_on(&core, &pair, &launches).await;
+    assert_eq!(again.session, role.launch.session);
+    role.terminal = json!({"id": role.terminal["id"], "generation": 2});
+    prove_codex(&core, &role.terminal, &again, true).await;
+    // A turn that was done, and the next one, which the limit cut.
+    turns(&[Value::Null, limit]);
+    wait("the second limit", || stands(&role)).await;
+    let once_more = codex_goes_on(&core, &pair, &launches).await;
+    assert_eq!(once_more.session, role.launch.session);
+}
+
 /// adehq restarted the role for room: the row of its line has no reset.
 fn restarted_for_room(core: &Core, role: Role) -> Role {
     let before = role.terminal["generation"].as_i64().unwrap();

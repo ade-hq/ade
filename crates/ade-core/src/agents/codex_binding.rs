@@ -122,6 +122,8 @@ struct RolloutState {
     done: bool,
     /// How the record ended its turn, with the code of an error.
     end: Option<(TurnOutcome, Option<String>)>,
+    /// When the last turn that was done ended, also where a later one has begun since.
+    last_done: Option<String>,
 }
 
 /// How a turn ended by its closing record. The codes are those of Codex 0.180.0's source
@@ -167,6 +169,7 @@ fn rollout_state(path: &Path) -> Option<RolloutState> {
     let mut shown = None;
     let mut limited = false;
     let mut turn = None;
+    let mut last_done = None;
     for line in lines {
         let Ok(record) = serde_json::from_str::<Value>(line) else {
             continue;
@@ -214,6 +217,12 @@ fn rollout_state(path: &Path) -> Option<RolloutState> {
             }
             _ => continue,
         };
+        let done = next == AdapterState::WaitingInput
+            && payload["type"] != "turn_aborted"
+            && payload["error"].is_null();
+        if done {
+            last_done = Some(at.clone());
+        }
         let completed_turn = (next == AdapterState::WaitingInput
             && matches!(
                 payload["type"].as_str(),
@@ -232,13 +241,12 @@ fn rollout_state(path: &Path) -> Option<RolloutState> {
             completed_turn,
             turn_started,
             began: turn.as_ref().map(|(_, start)| *start),
-            done: next == AdapterState::WaitingInput
-                && payload["type"] != "turn_aborted"
-                && payload["error"].is_null(),
+            done,
             end: turn_end(payload),
+            last_done: None,
         });
     }
-    shown
+    shown.map(|shown| RolloutState { last_done, ..shown })
 }
 
 /// The model and the effort of the turn that the record at `recorded` ended, from the last
@@ -447,9 +455,12 @@ fn follow_turn(state: &mut Generation, rollout: &RolloutState) {
     let Some(recorded) = parse_limit_timestamp(&rollout.recorded) else {
         return;
     };
-    if bound_at(state).is_none_or(|bound| recorded < bound) {
+    let Some(bound) = bound_at(state).filter(|bound| recorded >= *bound) else {
         return;
-    }
+    };
+    let done = rollout.last_done.as_deref();
+    let done = done.and_then(parse_limit_timestamp);
+    state.turn.done_at = state.turn.done_at.max(done.filter(|done| *done >= bound));
     match &rollout.end {
         Some((outcome, code)) => {
             if state.turn.end.as_ref().is_none_or(|end| end.at != recorded) {
@@ -771,6 +782,51 @@ mod tests {
         std::fs::write(&rollout, text).unwrap();
         follow_rollout(&mut state, 3);
         assert_eq!(state.binding.state, AdapterState::WaitingInput);
+    }
+
+    /// A done turn is remembered past the next one, which the limit cut. A turn that the limit
+    /// cut is none, whatever its closing record says.
+    #[test]
+    fn only_a_done_turn_ends_well_and_the_next_turn_does_not_hide_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let rollout = sessions.join("rollout-2026-12-11T00-00-00-s-1.jsonl");
+        let at = |second: u32| format!("2026-12-11T00:00:{second:02}.000Z");
+        let event = |second: u32, payload: Value| {
+            json!({"type": "event_msg", "timestamp": at(second), "payload": payload}).to_string()
+        };
+        let started = |second| event(second, json!({"type": "task_started"}));
+        let complete = |second| event(second, json!({"type": "task_complete"}));
+        let reached = |second| {
+            let limits = json!({"rate_limit_reached_type": "primary"});
+            event(
+                second,
+                json!({"type": "token_count", "rate_limits": limits}),
+            )
+        };
+        let refused = |second| {
+            let error = json!({"codex_error_info": "usage_limit_exceeded"});
+            event(second, json!({"type": "task_complete", "error": error}))
+        };
+        let mut state = generation();
+        state.home = dir.path().to_path_buf();
+        state.binding.session.id = Some("s-1".into());
+        state.binding.session.verification = AdapterVerification::Verified;
+        state.binding.session.bound_at = Some(Some(at(0)));
+        let mut records =
+            vec![json!({"type": "session_meta", "payload": {"id": "s-1"}}).to_string()];
+        let mut follows = |more: &[String]| {
+            records.extend_from_slice(more);
+            std::fs::write(&rollout, format!("{}\n", records.join("\n"))).unwrap();
+            follow_rollout(&mut state, parse_limit_timestamp(&at(59)).unwrap());
+            state.ended_well_at()
+        };
+        assert_eq!(follows(&[started(1), refused(2)]), None);
+        assert_eq!(follows(&[started(3), reached(4), complete(5)]), None);
+        // One look sees a done turn and the next one, which the limit cut.
+        let both = [started(6), complete(7), started(8), refused(9)];
+        assert_eq!(follows(&both), parse_limit_timestamp(&at(7)));
     }
 
     #[test]

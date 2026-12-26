@@ -109,7 +109,7 @@ fn spent(store: &Store, role: &AtLimit) -> std::result::Result<bool, StoreError>
     for generation in from.min(role.generation)..=role.generation {
         let ended = store
             .claude_generation(&role.terminal, generation)?
-            .and_then(|one| one.read_through());
+            .and_then(|one| one.ended_well_at());
         if ended.is_some_and(|end| end > at) {
             return Ok(false);
         }

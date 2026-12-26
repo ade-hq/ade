@@ -661,11 +661,13 @@ mod tests {
 
     #[test]
     fn a_limit_without_a_used_up_window_or_a_date_has_nothing_to_prove() {
-        let after = five_hour(LIMIT + 1, 100, None);
-        let mut standing = Standing::new(1, LIMIT);
-        assert!(!standing.look(Some(&after), LIMIT + 1));
-        assert!(!standing.look(Some(&after), LIMIT + 30 * HOUR));
-        assert_eq!(standing.over(LIMIT + 30 * HOUR), None);
+        let afters = [five_hour(LIMIT + 1, 100, None)];
+        for after in afters {
+            let mut standing = Standing::new(1, LIMIT);
+            assert!(!standing.look(Some(&after), LIMIT + 1));
+            assert!(!standing.look(Some(&after), LIMIT + 30 * HOUR));
+            assert_eq!(standing.over(LIMIT + 30 * HOUR), None);
+        }
     }
 
     #[test]
