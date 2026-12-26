@@ -37,6 +37,12 @@ run() {
 reset=account_plan::room_wakes::earliest_reset::
 record="$src/tasks/record.rs"
 case_name=a_task_says_that_the_agent_starts_again
+# Clippy alone, in a job of its own that answers first.
+if [[ $PART == check ]]; then
+  cargo clippy --locked -p ade-core --features sandbox --all-targets -- -D warnings
+  exit
+fi
+
 build
 for round in 1 2 3; do
   run "head-$round" "$reset"
@@ -46,13 +52,10 @@ for round in $(seq 1 15); do
   run "head-limit-$round" "${reset}a_task_reads_the_rows_reset"
 done
 
-if [[ $PART == linux ]]; then
-  cargo clippy --locked -p ade-core --features sandbox --all-targets -- -D warnings > clippy.log 2>&1
-  status=$?
-  echo "=== linux clippy: exit $status"
-  grep -aE -A12 "^(error|warning)" clippy.log | head -80
-  ((status)) && bad=1
-fi
+# Every case that stops an agent or reads a task, since the served read changed.
+run head-account-plan account_plan::
+run head-tasks tasks::
+run head-store store::tests::
 
 # The task never says that adehq starts the agent.
 perl -pi -e 's/\Qended.starts_again = Some(true);\E//' "$record"
