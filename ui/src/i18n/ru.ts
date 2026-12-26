@@ -4155,7 +4155,7 @@ export const ru: typeof en = {
         other: "своя область: назовите её ниже",
       } satisfies Record<RoleArea, string>,
       name: "Название роли",
-      nameHint: "До 40 знаков, например «Поддержка».",
+      nameHint: "До 40 знаков, например «Support».",
       model: "Программа и модель",
       modelHint:
         "Сначала стоит Claude Opus: его adehq берёт для постоянных ролей, если вы не выберете другую модель.",
