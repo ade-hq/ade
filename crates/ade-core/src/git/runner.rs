@@ -857,7 +857,7 @@ fn sanitize_stderr(bytes: &[u8], paths: &dyn ade_platform::Paths, mode: GitMode<
     };
     let home = paths.home();
     if let Some(home_text) = home.to_str().filter(|value| !value.is_empty())
-        && cleaned.contains(home_text)
+        && !cleaned.is_empty()
     {
         let physical = paths.canonicalize(home).ok();
         let physical = physical.as_ref().and_then(|path| path.as_path().to_str());
@@ -872,11 +872,12 @@ fn sanitize_stderr(bytes: &[u8], paths: &dyn ade_platform::Paths, mode: GitMode<
 
 /// The physical home can include the lexical alias as a suffix on macOS.
 fn shorten_home(text: &mut String, home: &str, physical: Option<&str>) {
-    let spellings = physical
-        .filter(|path| *path != home)
-        .into_iter()
-        .chain(std::iter::once(home));
-    for path in spellings {
+    let (first, second) = match physical {
+        Some(path) if path.len() > home.len() => (path, Some(home)),
+        Some(path) if path != home => (home, Some(path)),
+        _ => (home, None),
+    };
+    for path in std::iter::once(first).chain(second) {
         let ranges = text
             .match_indices(path)
             .filter_map(|(start, matched)| {

@@ -1,7 +1,7 @@
-name: ADE-901 Git config warnings
+name: ADE-901 Git home aliases
 on:
   push:
-    branches: [DXVSI/probe-ade-901-git-config-warnings]
+    branches: [DXVSI/probe-ade-901-git-home-alias]
 
 permissions:
   contents: read
@@ -12,12 +12,12 @@ env:
 
 jobs:
   windows-tests:
-    name: ADE-901 Git config warnings on ${{ matrix.runner }}
+    name: ADE-901 Git home aliases on ${{ matrix.runner }}
     if: github.repository == 'ade-hq/ade'
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15, windows-2025, ubuntu-24.04]
+        runner: [windows-2025]
     runs-on: ${{ matrix.runner }}
     # The four parts may take 140; the rest is for the setup and the comparison.
     timeout-minutes: 65
@@ -30,6 +30,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -50,13 +51,19 @@ jobs:
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - name: Build web assets
         run: bun run build
-      - name: Run native Git settings cases including harmless diagnostics
+      - name: Check both home-shortening cases fail before the fix
         run: |
-          git --version
-          cargo test --locked -p ade-core --features sandbox --test project_create_native -- --nocapture
-      - name: Verify Git diagnostic home path shortening and component boundaries
-        if: ${{ !cancelled() }}
+          path=crates/ade-core/src/git/runner.rs
+          trap 'git show "HEAD:$path" > "$path"' EXIT
+          git show "HEAD^:$path" > "$path"
+          set +e
+          cargo test --locked -p ade-core --features sandbox --lib git::runner::tests::home_redaction -- --show-output > out/home-alias-red.log 2>&1
+          result=$?
+          set -e
+          cat out/home-alias-red.log
+          test "$result" = 101
+          grep -F 'test git::runner::tests::home_redaction_finds_the_physical_directory_behind_a_link ... FAILED' out/home-alias-red.log
+          grep -F 'test git::runner::tests::home_redaction_prefers_a_longer_alias_over_its_physical_prefix ... FAILED' out/home-alias-red.log
+          grep -F '3 passed; 2 failed' out/home-alias-red.log
+      - name: Check both home-shortening cases pass with the fix
         run: cargo test --locked -p ade-core --features sandbox --lib git::runner::tests::home_redaction -- --show-output
-      - name: Check the existing native Git locale and redaction contract
-        if: ${{ !cancelled() && runner.os != 'Windows' }}
-        run: cargo test --locked -p ade-core --features sandbox --lib git::tests::native_git_forces_locale_and_redacts_stderr -- --exact --show-output
