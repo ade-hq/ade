@@ -126,6 +126,10 @@ export function showRosterTarget(
     onSettled(() => openTeam()?.({ kind: "agent", id: roleId }));
     return;
   }
+  // Its row can stand in a folded branch; it opens before the frame below.
+  onSettled(() => {
+    roster.seek(roleId);
+  });
   let shown = false;
   // The core's roles can come a moment after the page: the row is looked
   // for whenever they change, until it has been shown once.

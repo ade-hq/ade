@@ -1,0 +1,316 @@
+// ADE-933: the agents of a project as a tree. The roles a person works with
+// stand at the top, the agents they started lie folded under them, and nobody
+// but the person folds or unfolds. The core is the bridge of `control-core.ts`.
+import { expect, test, type Page } from "@playwright/test";
+import type {
+  Common_AdapterRole,
+  Common_ControlRole,
+  Common_Terminal,
+} from "../src/ipc/wire.generated";
+import { ru } from "../src/i18n/ru";
+import {
+  addControlCore,
+  ago,
+  changeTeam,
+  publishTerminal,
+  roles,
+  teamId,
+  terminals,
+} from "./support/control-core";
+
+const words = ru.team.roster.live.branch;
+const id = (kind: number, n: number) =>
+  `01a254bc-f780-7${String(kind).padStart(3, "0")}-8003-${String(n).padStart(12, "0")}`;
+
+interface Member {
+  terminal: Common_Terminal;
+  role: Common_AdapterRole;
+}
+
+/** `n` is the member's age: a larger one was made later. */
+function member(
+  n: number,
+  title: string,
+  set: Common_ControlRole["set"],
+  started_by: Common_ControlRole["started_by"] = { kind: "owner" },
+  state: "running" | "waiting_input" = "waiting_input",
+): Member {
+  const base = terminals[0]!;
+  const role_id = id(933, n);
+  const terminal: Common_Terminal = {
+    ...base,
+    id: id(934, n),
+    title,
+    title_user: title,
+    position: n,
+    agent: {
+      ...base.agent!,
+      role_id,
+      state,
+      state_since: ago(4),
+      idle_confirmed_at: state === "running" ? null : ago(3),
+    },
+  };
+  return {
+    terminal,
+    role: {
+      ...roles[1]!,
+      id: role_id,
+      key: `role-${String(n)}`,
+      title,
+      terminal_id: terminal.id,
+      state,
+      created_at: ago(60 - n),
+      control: { set, started_by, keep: null, launch: null },
+    },
+  };
+}
+
+const development = member(0, "Разработка", "worker");
+const pm = member(1, "ПМ", "pm");
+const lead = member(2, "Лид", "lead", {
+  kind: "role",
+  role_id: pm.role.id,
+});
+const byLead = { kind: "role", role_id: lead.role.id } as const;
+const maker = (n: number, state: "running" | "waiting_input" = "running") =>
+  member(n, `Агент номер ${String(n)}`, "worker", byLead, state);
+/** Made after the lead's agents, so its row stands below their branch. */
+const design = member(40, "Дизайн", "worker");
+
+const ended = (
+  { terminal }: Member,
+  state: "exited" | "lost",
+): Common_Terminal => ({
+  ...terminal,
+  state,
+  exit: {
+    status: { kind: "unix_code", code: 0 },
+    reason: "exited",
+    forced: false,
+    at: ago(0),
+  },
+  agent: { ...terminal.agent!, state: "ended", state_since: ago(0) },
+});
+
+async function open(page: Page, team: Member[], height = 1400) {
+  await page.setViewportSize({ width: 1200, height });
+  await page.addInitScript(() =>
+    localStorage.setItem("ade.ui.language.v1", "ru"),
+  );
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    terminals: team.map(({ terminal }) => terminal),
+    roles: team.map(({ role }) => role),
+  });
+  await page.goto(`/?project=${teamId}&tab=agents`);
+  await expect(row(page, pm)).toBeVisible();
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+}
+
+const row = (page: Page, { terminal }: Member) =>
+  page.locator(`[data-opener="roster:${terminal.id}"]`);
+const fold = (page: Page) =>
+  page.getByRole("button", { name: words.of(lead.role.title) });
+
+/** The top of every row and fold line, in order, from the list's own top. */
+const layout = (page: Page) =>
+  page.locator(".roster-table .roster").evaluate((list) =>
+    [...list.querySelectorAll<HTMLElement>("[data-opener], .row-fold")].map(
+      (each) => {
+        const { top, height } = each.getBoundingClientRect();
+        const from = list.getBoundingClientRect().top;
+        return `${each.dataset.opener ?? "fold"} ${(top - from).toFixed(1)} ${height.toFixed(1)}`;
+      },
+    ),
+  );
+const inWindow = (page: Page, member: Member) =>
+  row(page, member).evaluate((each) => each.getBoundingClientRect().top);
+
+/** Two frames: what an event changes is drawn, and so is what follows from it. */
+const drawn = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<void>((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => done())),
+      ),
+  );
+
+test(
+  "main roles stand in view, and only the person unfolds the agents they started",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const team = [development, pm, lead, maker(3), maker(4, "waiting_input")];
+    await open(page, team);
+    for (const each of [development, pm, lead])
+      await expect(row(page, each)).toBeVisible();
+    await expect(row(page, team[3]!)).toHaveCount(0);
+    await expect(fold(page)).toHaveAttribute("aria-expanded", "false");
+    await expect(fold(page)).toContainText(ru.team.roster.count(2));
+    await expect(fold(page)).toContainText(words.working(1));
+    await expect(fold(page)).toContainText(words.stopped(0));
+
+    await fold(page).focus();
+    await page.keyboard.press("Enter");
+    await expect(fold(page)).toHaveAttribute("aria-expanded", "true");
+    await expect(
+      page.getByRole("list", { name: words.of(lead.role.title) }),
+    ).toBeVisible();
+    await expect(row(page, team[3]!)).toBeVisible();
+
+    await page.reload();
+    await expect(row(page, team[3]!)).toBeVisible();
+    await fold(page).click();
+    await expect(row(page, team[3]!)).toHaveCount(0);
+    await page.reload();
+    await expect(row(page, lead)).toBeVisible();
+    await expect(fold(page)).toHaveAttribute("aria-expanded", "false");
+  },
+);
+
+test(
+  "in a folded branch an agent that appears, finishes or fails changes only the numbers",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const [first, second, third] = [maker(3), maker(4), maker(5)];
+    await open(page, [development, pm, lead, first, second, design]);
+    const before = await layout(page);
+    const same = async () => {
+      await drawn(page);
+      expect(await layout(page)).toEqual(before);
+    };
+
+    await changeTeam(page, { terminal: third.terminal });
+    await same();
+    await changeTeam(page, { role: third.role });
+    await expect(fold(page)).toContainText(ru.team.roster.count(3));
+    await same();
+    await publishTerminal(page, ended(first, "exited"));
+    await expect(fold(page)).toContainText(words.stopped(1));
+    await same();
+    await publishTerminal(page, ended(second, "lost"));
+    await expect(fold(page)).toContainText(words.attention(1));
+    await same();
+    await expect(fold(page)).toHaveAttribute("aria-expanded", "false");
+  },
+);
+
+test(
+  "the first agent of a lead moves no row",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    await open(page, [development, pm, lead, design]);
+    await expect(page.locator(".row-fold")).toHaveText([
+      words.none,
+      words.none,
+    ]);
+    const before = await layout(page);
+    const first = maker(3);
+    await changeTeam(page, { terminal: first.terminal });
+    await changeTeam(page, { role: first.role });
+    await expect(fold(page)).toContainText(ru.team.roster.count(1));
+    await drawn(page);
+    expect(await layout(page)).toEqual(before);
+  },
+);
+
+test(
+  "an open branch grows at its end, and an agent that finishes, fails or goes moves no row",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const [first, second, third] = [maker(3), maker(4), maker(5)];
+    await open(page, [development, pm, lead, first, second, design]);
+    await fold(page).click();
+    await expect(row(page, second)).toBeVisible();
+    const before = await layout(page);
+    const above = before.slice(0, -1);
+
+    await changeTeam(page, { terminal: third.terminal });
+    await drawn(page);
+    expect(await layout(page)).toEqual(before);
+    await changeTeam(page, { role: third.role });
+    await expect(row(page, third)).toBeVisible();
+    const grown = await layout(page);
+    expect(grown.slice(0, above.length)).toEqual(above);
+    expect(grown.map((each) => each.split(" ")[0]).slice(-2)).toEqual([
+      `roster:${third.terminal.id}`,
+      `roster:${design.terminal.id}`,
+    ]);
+
+    await publishTerminal(page, ended(first, "exited"));
+    await expect(row(page, first)).toContainText("Остановлен");
+    await drawn(page);
+    expect(await layout(page)).toEqual(grown);
+    await publishTerminal(page, ended(second, "lost"));
+    await expect(row(page, second)).toHaveAttribute("data-stopped", "");
+    await drawn(page);
+    expect(await layout(page)).toEqual(grown);
+
+    await changeTeam(page, { roleGone: first.role.id });
+    await drawn(page);
+    expect(await layout(page)).toEqual(grown);
+    await changeTeam(page, { terminalGone: first.terminal.id });
+    await expect(row(page, first)).toContainText(words.removed);
+    await expect(row(page, first)).toBeDisabled();
+    await drawn(page);
+    expect(await layout(page)).toEqual(grown);
+    // Folded and opened again, the branch is of those who are there.
+    await fold(page).click();
+    await fold(page).click();
+    await expect(row(page, third)).toBeVisible();
+    await expect(row(page, first)).toHaveCount(0);
+  },
+);
+
+test(
+  "what a person reads below an open branch stays where it is while the branch grows",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const below = Array.from({ length: 14 }, (_, n) =>
+      member(41 + n, `Роль ${String(n + 1)}`, "worker"),
+    );
+    await open(page, [pm, lead, maker(3), design, ...below], 600);
+    await fold(page).click();
+    const read = below[4]!;
+    await row(page, read).evaluate((each) =>
+      each.scrollIntoView({ block: "start" }),
+    );
+    await drawn(page);
+    const place = await inWindow(page, read);
+    expect(await inWindow(page, design)).toBeLessThan(0);
+    const from = await layout(page);
+    for (const n of [4, 5]) {
+      const next = maker(n);
+      await changeTeam(page, { terminal: next.terminal });
+      await changeTeam(page, { role: next.role });
+      await expect(row(page, next)).toHaveCount(1);
+      await drawn(page);
+      expect(
+        Math.abs((await inWindow(page, read)) - place),
+        "the row being read has not moved in the window",
+      ).toBeLessThanOrEqual(1);
+    }
+    expect((await layout(page)).length).toBe(from.length + 2);
+  },
+);
+
+test(
+  "a link to an agent in a folded branch opens its branch",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const first = maker(3);
+    await open(page, [pm, lead, first]);
+    await expect(row(page, first)).toHaveCount(0);
+    await page.goto(
+      `/?project=${teamId}&tab=agents&role=${encodeURIComponent(first.role.id)}`,
+    );
+    await expect(row(page, first)).toBeFocused();
+    // The link opened it; the person's own choice is still folded.
+    await page.reload();
+    await expect(row(page, lead)).toBeVisible();
+    await expect(row(page, first)).toHaveCount(0);
+  },
+);

@@ -3861,6 +3861,16 @@ export const en = {
         removeShort: "Remove",
         loading: "Reading the project’s roles…",
         failed: "The roles did not load.",
+        /** The agents a role started, folded under its row. */
+        branch: {
+          of: (title: string) => `Under “${title}”:`,
+          none: "No agents",
+          working: (count: number) => `${numbers.format(count)} working`,
+          stopped: (count: number) => `${numbers.format(count)} stopped`,
+          attention: (count: number) =>
+            `${numbers.format(count)} ${count === 1 ? "needs" : "need"} attention`,
+          removed: "Removed",
+        },
       },
       noTask: "no task",
       moreTasks: (count: number) => `and ${numbers.format(count)} more`,

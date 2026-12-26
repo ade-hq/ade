@@ -3896,6 +3896,16 @@ export const ru: typeof en = {
         removeShort: "Убрать",
         loading: "Читаем роли проекта…",
         failed: "Роли не загрузились.",
+        /** The agents a role started, folded under its row. */
+        branch: {
+          of: (title: string) => `Под «${title}»:`,
+          none: "Агентов нет",
+          working: (count: number) => `работает: ${numbers.format(count)}`,
+          stopped: (count: number) => `остановлено: ${numbers.format(count)}`,
+          attention: (count: number) =>
+            `требует внимания: ${numbers.format(count)}`,
+          removed: "Убран",
+        },
       },
       noTask: "нет задачи",
       moreTasks: (count: number) => `и ещё ${numbers.format(count)}`,

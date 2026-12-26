@@ -622,6 +622,16 @@ type TerminalProbe = (terminal: Common_Terminal) => void;
 type ProjectProbe = (project: Common_Project) => void;
 type ClientsProbe = (clients: Common_AccountClientInfo[]) => void;
 type AccountProbe = (account: Common_Account) => void;
+/**
+ * One event of a role that joins the team or leaves it. The core sends a new tab
+ * before its role, and takes a role away before its tab.
+ */
+type TeamChange =
+  | { terminal: Common_Terminal }
+  | { role: Common_AdapterRole }
+  | { roleGone: string }
+  | { terminalGone: string };
+type TeamProbe = (change: TeamChange) => void;
 
 export type ControlSetup = {
   branchPicker?: {
@@ -1411,6 +1421,26 @@ function controlBridge(setup: BridgeSetup) {
     publish("terminal.updated", { terminal });
   };
   Object.assign(window, { ADE_CONTROL_TERMINAL: publishTab });
+  const changeTeam: TeamProbe = (change) => {
+    if ("terminal" in change) {
+      setup.terminals.push(change.terminal);
+      publish("terminal.added", { terminal: change.terminal });
+    } else if ("role" in change) {
+      setup.roles.push(change.role);
+      publish("role.added", { role: change.role });
+    } else if ("roleGone" in change) {
+      const at = setup.roles.findIndex(({ id }) => id === change.roleGone);
+      setup.roles.splice(at, 1);
+      publish("role.removed", { role_id: change.roleGone });
+    } else {
+      const at = setup.terminals.findIndex(
+        ({ id }) => id === change.terminalGone,
+      );
+      setup.terminals.splice(at, 1);
+      publish("terminal.removed", { terminal_id: change.terminalGone });
+    }
+  };
+  Object.assign(window, { ADE_CONTROL_TEAM: changeTeam });
   const publishProjectRow: ProjectProbe = (project) => {
     const at = projects.findIndex((item) => item.id === project.id);
     projects[at] = project;
@@ -2322,6 +2352,17 @@ export function publishTerminal(page: Page, terminal: Common_Terminal) {
         window as unknown as { ADE_CONTROL_TERMINAL: TerminalProbe }
       ).ADE_CONTROL_TERMINAL(terminal),
     terminal,
+  );
+}
+
+/** The core publishes one step of a role that joins the team or leaves it. */
+export function changeTeam(page: Page, change: TeamChange) {
+  return page.evaluate(
+    (change) =>
+      (window as unknown as { ADE_CONTROL_TEAM: TeamProbe }).ADE_CONTROL_TEAM(
+        change,
+      ),
+    change,
   );
 }
 

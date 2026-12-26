@@ -10,6 +10,7 @@ import {
   createSignal,
   createUniqueId,
   onSettled,
+  untrack,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { useRoleAccountPlan } from "../accounts/AccountPlanStatus";
@@ -17,11 +18,14 @@ import { ClientName } from "../clients/ClientMark";
 import { HooksQuestion } from "../clients/HooksQuestion";
 import { createModelOptions, heldModelOptions } from "../clients/ModelPicker";
 import { modelIdAttributes, modelName } from "../clients/model-name";
+import { RowFold } from "../components/RowFold";
 import type {
   Common_AdapterRole,
+  Common_ControlRole,
   Common_RoleRecovery,
   Common_Terminal,
 } from "../ipc/wire.generated";
+import { holdPlace } from "../shell/hold-place";
 import { createPress, type Hold } from "../shell/press";
 import { strings } from "../strings";
 import { AgentRowName, agentShort } from "../team/parts";
@@ -57,6 +61,16 @@ import { explainsLaunch, HookStatusChip } from "./HookStatusLine";
 import { createAnswerView, ErrorMessage, PressNote, Progress } from "./parts";
 import { moveErrorText } from "./moves";
 import { plainModel, roleModel, rosterModel } from "./roster-model";
+import {
+  branchNumbers,
+  openBranches,
+  readOpenBranches,
+  rosterTree,
+  startsAgents,
+  treeRows,
+  writeOpenBranches,
+  type TreeRow,
+} from "./roster-tree";
 import { hasSet, onlyPm } from "./sent-role";
 import { StartError } from "./StartError";
 import { SavedRoleStart } from "./SavedRoleStart";
@@ -65,6 +79,7 @@ import type { ProjectTerminalActions } from "./ProjectTerminals";
 
 const text = strings.team;
 const role = strings.terminal.role;
+const branch = text.roster.live.branch;
 
 type Tone = "ok" | "warn" | "danger" | "muted";
 
@@ -150,6 +165,10 @@ function RoleRow(props: {
   accountPlan: ReturnType<typeof useRoleAccountPlan>;
   hold: Hold;
   sandbox?: true;
+  /** It stands under its starter: its tab starts it again, and the row keeps its height. */
+  nested?: true;
+  /** The role is gone; this is what was last known of it. */
+  gone?: { control?: Common_ControlRole };
   onOpen: (terminalId: string) => void;
 }) {
   const nameId = createUniqueId();
@@ -157,7 +176,8 @@ function RoleRow(props: {
   const controlId = createUniqueId();
   const modelId = createUniqueId();
   const agent = () => props.terminal.agent!;
-  const control = useRoleControl(() => agent().role_id);
+  const live = useRoleControl(() => agent().role_id);
+  const control = () => (props.gone ? props.gone.control : live());
   const title = () => rosterTitle(props.terminal.title, control());
   const now = createMinuteClock(() => Boolean(props.terminal.background));
   const { bound, account } = createRoleAccount(
@@ -165,9 +185,15 @@ function RoleRow(props: {
     () => props.terminal,
   );
   const recovery = useRoleRecovery(() => agent().role_id);
-  const tone = () => rosterTone(props.terminal, recovery());
+  const tone = () =>
+    props.gone ? "muted" : rosterTone(props.terminal, recovery());
+  const stateWords = () =>
+    props.gone
+      ? branch.removed
+      : roleStateLabel(props.terminal, recovery(), now());
   const showStart = createMemo(
-    () => props.open && offersStart(props.terminal, recovery()),
+    () =>
+      props.open && !props.nested && offersStart(props.terminal, recovery()),
   );
   let openerButton: HTMLButtonElement | undefined;
   let startBox: HTMLDivElement | undefined;
@@ -213,6 +239,8 @@ function RoleRow(props: {
       data-state={agent().state}
       data-stopped={isStopped(props.terminal) ? "" : undefined}
       data-roster-start={showStart() || running() ? "" : undefined}
+      data-gone={props.gone ? "" : undefined}
+      disabled={Boolean(props.gone)}
       aria-labelledby={showStart() ? undefined : nameId}
       aria-label={
         showStart() ? strings.control.role.openTabLabel(title()) : undefined
@@ -272,7 +300,9 @@ function RoleRow(props: {
         <span class="agent-row-state">
           <span class="agent-state" data-tone={tone()}>
             <span class="state-dot" aria-hidden="true" />
-            <span>{roleStateLabel(props.terminal, recovery(), now())}</span>
+            <span title={props.nested ? stateWords() : undefined}>
+              {stateWords()}
+            </span>
           </span>
         </span>
         <span class="agent-row-task" translate="no" title={props.terminal.cwd}>
@@ -619,6 +649,7 @@ export function createCoreRoster(
         !started.has(role.id),
     );
   });
+  const [sought, seek] = createSignal<string>();
   let asked = 0;
   createEffect(
     () => {
@@ -664,12 +695,17 @@ export function createCoreRoster(
   return {
     terminals,
     roles,
+    /** The core sends every change of the roles, so the list is whole. */
+    rolesLive: () => liveRoles() !== null,
     waiting,
     failed: () => liveRoles() === null && read().state === "failed",
     /** The role read; the core's own role list counts as read. */
     read: (): CoreRoleRead =>
       liveRoles() === null ? read() : { state: "done" },
     count: () => terminals().length + waiting().length,
+    /** The role a link or the palette leads to: its branch stands open for it. */
+    sought,
+    seek,
     pm,
     missingPm,
     pmTerminal: () => {
@@ -774,10 +810,65 @@ export function CoreRoster(props: {
   const columns = text.roster.columns;
   const { terminals, waiting, failed, count } = props.roster;
   const control = useControlActions();
+  // A line that comes under one row moves the rows below it, so it waits for a press to end.
+  const press = createPress();
+  const tree = createMemo(() =>
+    rosterTree(
+      treeRows(
+        terminals(),
+        waiting(),
+        props.roster.roles(),
+        props.roster.rolesLive(),
+      ),
+    ),
+  );
+  const [opened, setOpened] = createSignal<readonly string[]>(
+    untrack(() => readOpenBranches(props.controls.projectId())),
+  );
+  const isOpen = (roleId: string) => {
+    if (opened().includes(roleId)) return true;
+    const sought = props.roster.sought();
+    return Boolean(
+      sought &&
+      tree()
+        .under.get(roleId)
+        ?.some((row) => row.roleId === sought),
+    );
+  };
+  const toggle = (roleId: string) => {
+    const others = opened().filter((id) => id !== roleId);
+    const next = isOpen(roleId) ? others : [...others, roleId];
+    if (next === others) props.roster.seek(undefined);
+    setOpened(next);
+    writeOpenBranches(props.controls.projectId(), next);
+  };
+  const branches = createMemo<ReturnType<typeof openBranches>>((last) =>
+    openBranches(tree(), isOpen, props.open ? last : undefined),
+  );
+  const rows = press.hold(() => ({ top: tree().top, branches: branches() }));
+  /** Something about an agent waits for somebody, or it is down with its work open. */
+  const needsAttention = ({ terminal, roleId }: TreeRow) => {
+    if (!terminal) return false;
+    const recovery = control()?.recovery(roleId);
+    const task = props.taskOf?.(roleId);
+    return (
+      rosterTone(terminal, recovery) === "danger" ||
+      comesBack(terminal, recovery)?.kind === "held" ||
+      Boolean(terminal.waits) ||
+      terminal.agent?.state === "waiting_approval" ||
+      terminal.agent?.state === "at_limit" ||
+      Boolean(task?.ended ?? task?.warning)
+    );
+  };
+  const [list, setList] = createSignal<HTMLUListElement>();
+  createEffect(list, (element) =>
+    element ? holdPlace(element, ".roster-item, .row-fold") : undefined,
+  );
   const planProject = createMemo(() => {
     if (!props.open || props.sandbox) return undefined;
-    return terminals().some((terminal) =>
-      offersStart(terminal, control()?.recovery(terminal.agent!.role_id)),
+    return tree().top.some(
+      ({ terminal, roleId }) =>
+        terminal && offersStart(terminal, control()?.recovery(roleId)),
     )
       ? props.controls.projectId()
       : undefined;
@@ -795,8 +886,6 @@ export function CoreRoster(props: {
       return client ? [{ terminal, client }] : [];
     }),
   );
-  // A line that comes under one row moves the rows below it, so it waits for a press to end.
-  const press = createPress();
   /** A row with its own start shows its operation below the button. */
   const rowAnswers = () =>
     Boolean(rosterLaunch(props.controls)) ||
@@ -814,6 +903,167 @@ export function CoreRoster(props: {
     const button = opener?.form === form ? opener.button : undefined;
     opener = undefined;
     onSettled(() => (button?.isConnected ? button : addButton)?.focus());
+  };
+  /** A role with a tab: its row, and under it what is said of its launch and its task. */
+  const roleItem = (row: () => TreeRow, nested?: true) => {
+    const item = () => row().terminal!;
+    const task = () =>
+      row().gone ? null : (props.taskOf?.(row().roleId) ?? null);
+    const launch = () => (
+      <Show when={!row().gone}>
+        <RosterLaunch
+          roleId={row().roleId}
+          terminal={item()}
+          onScreen={(terminalId) => {
+            props.controls.setRoleView("terminal");
+            props.onOpen(terminalId);
+          }}
+        />
+      </Show>
+    );
+    const taskLine = () => (
+      <Show when={task()}>{(held) => <RoleTaskLine task={held()} />}</Show>
+    );
+    return (
+      <li class="roster-item">
+        <RoleRow
+          controls={props.controls}
+          terminal={item()}
+          open={props.open}
+          accountPlan={startPlan}
+          hold={press.hold}
+          sandbox={props.sandbox}
+          nested={nested}
+          gone={row().gone && { control: row().control }}
+          onOpen={props.onOpen}
+        />
+        <Show
+          when={nested}
+          fallback={
+            <>
+              {launch()}
+              {taskLine()}
+            </>
+          }
+        >
+          {/* One line high whatever stands in it, so no row below moves. */}
+          <div class="roster-slot">
+            {launch()}
+            {taskLine()}
+          </div>
+        </Show>
+      </li>
+    );
+  };
+  const waitingItem = (item: () => Common_AdapterRole) => {
+    const { controls } = props;
+    let place: HTMLLIElement | undefined;
+    const { launch, asks, setInUse } = createListLaunch(
+      controls,
+      item,
+      press.hold,
+      () => place,
+    );
+    const refusal = press.hold(() => controls.startRefusal(item().key));
+    const removal = press.hold(() =>
+      controls.roleRefusal("role.remove", item().id),
+    );
+    // The open form of a new role answers its own start.
+    const answer = createAnswerView(
+      () => refusal() ?? removal(),
+      () => !props.adding && controls.action.running(),
+      { error: () => controls.action.error() },
+    );
+    return (
+      <li class="roster-item" ref={(element) => (place = element)}>
+        <WaitingRow
+          controls={controls}
+          onlyPm={
+            controls.roleControl() && onlyPm(props.roster.roles(), item().id)
+          }
+          role={item()}
+          launch={launch}
+          hold={press.hold}
+          asks={asks()}
+          onInUse={setInUse}
+          open={props.open}
+        />
+        <WaitingRowQuestion
+          controls={controls}
+          role={item()}
+          launch={launch}
+          hold={press.hold}
+        />
+        <Show when={launch.why()}>
+          {(why) => <PressNote presses={launch.asked()}>{why()}</PressNote>}
+        </Show>
+        <Show when={refusal() ?? removal()}>
+          <div class="press-answer" ref={answer.place}>
+            <Show
+              when={refusal()}
+              fallback={<ErrorMessage error={removal()} />}
+            >
+              {(error) => <StartError controls={controls} error={error()} />}
+            </Show>
+          </div>
+        </Show>
+      </li>
+    );
+  };
+  const treeRow = (row: () => TreeRow, nested?: true) => (
+    <Show
+      when={row().terminal !== undefined}
+      fallback={waitingItem(() => row().waiting!)}
+    >
+      {roleItem(row, nested)}
+    </Show>
+  );
+  /** The agents a role started, folded until the person opens them. */
+  const branchItem = (row: () => TreeRow) => {
+    const id = () => row().roleId;
+    const shown = () => rows().branches.get(id()) ?? [];
+    const numbers = createMemo(() =>
+      branchNumbers(tree().under.get(id()) ?? [], needsAttention),
+    );
+    const title = () => {
+      const { terminal, waiting: waits, control: own } = row();
+      return rosterTitle(terminal?.title ?? waits?.title ?? "", own);
+    };
+    return (
+      <li class="roster-fold">
+        <RowFold
+          open={isOpen(id())}
+          onToggle={() => toggle(id())}
+          of={branch.of(title())}
+          empty={
+            numbers().total === 0 && shown().length === 0
+              ? branch.none
+              : undefined
+          }
+          panel={() => (
+            <ul class="roster-branch" aria-label={branch.of(title())}>
+              <For each={shown()} keyed={(item) => item.key}>
+                {(item) => treeRow(item, true)}
+              </For>
+            </ul>
+          )}
+        >
+          <span class="row-fold-total">
+            {text.roster.count(numbers().total)}
+          </span>
+          <Show when={numbers().attention > 0}>
+            <span class="row-fold-attention">
+              <span class="state-dot" aria-hidden="true" />
+              <span>{branch.attention(numbers().attention)}</span>
+            </span>
+          </Show>
+          <span class="row-fold-numbers">
+            <span>{branch.working(numbers().working)}</span>
+            <span>{branch.stopped(numbers().stopped)}</span>
+          </span>
+        </RowFold>
+      </li>
+    );
   };
   return (
     <section class="team-section" aria-labelledby={titleId}>
@@ -892,99 +1142,22 @@ export function CoreRoster(props: {
           <ul
             class="roster"
             aria-label={text.roster.title}
+            ref={(element) => setList(element)}
             onPointerDown={press.begin}
           >
-            <For each={terminals()} keyed={(item) => item.id}>
+            <For each={rows().top} keyed={(item) => item.key}>
               {(item) => (
-                <li class="roster-item">
-                  <RoleRow
-                    controls={props.controls}
-                    terminal={item()}
-                    open={props.open}
-                    accountPlan={startPlan}
-                    hold={press.hold}
-                    sandbox={props.sandbox}
-                    onOpen={props.onOpen}
-                  />
-                  <RosterLaunch
-                    roleId={item().agent?.role_id ?? ""}
-                    terminal={item()}
-                    onScreen={(terminalId) => {
-                      props.controls.setRoleView("terminal");
-                      props.onOpen(terminalId);
-                    }}
-                  />
+                <>
+                  {treeRow(item)}
                   <Show
-                    when={props.taskOf?.(item().agent?.role_id ?? "") ?? null}
+                    when={
+                      startsAgents(item()) || tree().under.has(item().roleId)
+                    }
                   >
-                    {(task) => <RoleTaskLine task={task()} />}
+                    {branchItem(item)}
                   </Show>
-                </li>
+                </>
               )}
-            </For>
-            <For each={waiting()} keyed={(item) => item.id}>
-              {(item) => {
-                const { controls } = props;
-                let place: HTMLLIElement | undefined;
-                const { launch, asks, setInUse } = createListLaunch(
-                  controls,
-                  item,
-                  press.hold,
-                  () => place,
-                );
-                const refusal = press.hold(() =>
-                  controls.startRefusal(item().key),
-                );
-                const removal = press.hold(() =>
-                  controls.roleRefusal("role.remove", item().id),
-                );
-                // The open form of a new role answers its own start.
-                const answer = createAnswerView(
-                  () => refusal() ?? removal(),
-                  () => !props.adding && controls.action.running(),
-                  { error: () => controls.action.error() },
-                );
-                return (
-                  <li class="roster-item" ref={(element) => (place = element)}>
-                    <WaitingRow
-                      controls={controls}
-                      onlyPm={
-                        controls.roleControl() &&
-                        onlyPm(props.roster.roles(), item().id)
-                      }
-                      role={item()}
-                      launch={launch}
-                      hold={press.hold}
-                      asks={asks()}
-                      onInUse={setInUse}
-                      open={props.open}
-                    />
-                    <WaitingRowQuestion
-                      controls={controls}
-                      role={item()}
-                      launch={launch}
-                      hold={press.hold}
-                    />
-                    <Show when={launch.why()}>
-                      {(why) => (
-                        <PressNote presses={launch.asked()}>{why()}</PressNote>
-                      )}
-                    </Show>
-                    <Show when={refusal() ?? removal()}>
-                      <div class="press-answer" ref={answer.place}>
-                        <Show
-                          when={refusal()}
-                          fallback={<ErrorMessage error={removal()} />}
-                        >
-                          {(error) => (
-                            <StartError controls={controls} error={error()} />
-                          )}
-                        </Show>
-                      </div>
-                    </Show>
-                  </li>
-                );
-              }}
             </For>
             <For each={standalone()} keyed={({ terminal }) => terminal.id}>
               {(item) => {

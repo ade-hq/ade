@@ -514,6 +514,7 @@ export function ProjectPage(props: {
       // Whether the role still waits is the roster's answer, not the
       // palette's: it may have started meanwhile.
       whenRoleKnown(roleId, () => {
+        roster.seek(roleId);
         const role = roster.waiting().find((each) => each.id === roleId);
         if (!role || role.key === "pm" || terminals.busy()) {
           host.openRole(roleId);
@@ -556,6 +557,7 @@ export function ProjectPage(props: {
         return;
       }
       whenRoleKnown(roleId, () => {
+        roster.seek(roleId);
         const tab = roster
           .terminals()
           .find((terminal) => terminal.agent?.role_id === roleId);

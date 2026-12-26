@@ -2883,3 +2883,256 @@ textarea.role-input {
   overflow-wrap: break-word;
   white-space: normal;
 }
+
+/* ADE-933: the agents a role started, folded under its row. The line keeps its
+   height whatever it counts, and so does every row in the branch: an agent that
+   works, finishes or fails moves nobody else's row. */
+.row-fold {
+  display: grid;
+  align-items: center;
+  block-size: var(--touch-target);
+  min-inline-size: 0;
+  padding-inline: var(--space-4);
+  font-size: var(--text-sm);
+}
+
+.row-fold-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  inline-size: 100%;
+  min-inline-size: 0;
+  block-size: 100%;
+  min-block-size: 0;
+  padding: 0 var(--space-2);
+  border-color: transparent;
+  color: var(--text-muted);
+  font-size: inherit;
+  font-weight: 400;
+  text-align: start;
+}
+
+.row-fold-toggle > .chevron {
+  flex: none;
+  margin-inline-start: 0;
+  transform: rotate(-90deg);
+}
+
+.row-fold-toggle[aria-expanded="true"] > .chevron {
+  transform: none;
+}
+
+.row-fold-words {
+  flex: 1;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: var(--space-3);
+  min-inline-size: 0;
+  overflow: hidden;
+  line-height: 1.35;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.row-fold-total {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.row-fold-numbers {
+  grid-row: 2;
+  grid-column: 1 / -1;
+  display: flex;
+  gap: var(--space-3);
+}
+
+.row-fold-attention {
+  display: flex;
+  gap: var(--space-1);
+  min-inline-size: 0;
+  color: var(--warn);
+}
+
+.row-fold-attention > .state-dot {
+  background: var(--warn);
+}
+
+.roster-branch {
+  display: grid;
+  gap: var(--space-2);
+  padding-inline-start: var(--space-4);
+}
+
+.roster-branch .agent-mark {
+  inline-size: 1.75rem;
+  block-size: 1.75rem;
+  border-radius: 0.5rem;
+  font-size: var(--text-xs);
+}
+
+.roster-branch .agent-row-title,
+.roster-branch .role-control {
+  flex-wrap: nowrap;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.roster-branch .agent-row-title > :not(.agent-row-name) {
+  flex: none;
+}
+
+.roster-branch .agent-row-name {
+  min-inline-size: 4rem;
+  font-weight: 550;
+}
+
+.roster-branch .agent-row-name-text {
+  white-space: nowrap;
+}
+
+.roster-branch .agent-row-identity {
+  grid-template-rows: 1.5rem 1.375rem;
+  grid-template-columns: minmax(0, max-content) minmax(0, max-content);
+  align-items: center;
+  column-gap: var(--space-2);
+}
+
+.roster-branch .agent-row-identity > .agent-row-title {
+  grid-column: 1 / -1;
+}
+
+.roster-branch .agent-row[data-gone] {
+  opacity: 0.6;
+}
+
+.roster-slot {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  block-size: 1.75rem;
+  min-inline-size: 0;
+  padding-inline: calc(var(--space-4) + 1.75rem + var(--space-3)) var(--space-4);
+  overflow: hidden;
+}
+
+.roster-table .roster-slot > :is(.roster-task, .roster-launch) {
+  flex: 0 1 auto;
+  flex-wrap: nowrap;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  white-space: nowrap;
+}
+
+.roster-slot .roster-launch > button {
+  min-block-size: 1.5rem;
+  padding-block: 0;
+}
+
+.roster-slot .roster-task-title {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.roster-slot .roster-task-ended {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@container (width < 52rem) {
+  /* The slot stands on the row's card. */
+  .roster-branch .roster-item {
+    gap: 0;
+    border: 1px solid var(--glass-edge);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+
+  .roster-branch .agent-row {
+    border-color: transparent;
+    background: transparent;
+  }
+
+  .roster-branch .agent-row-details {
+    display: grid;
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  }
+
+  .roster-branch :is(.agent-row-state, .agent-row-task) {
+    grid-column: 1 / -1;
+  }
+
+  .roster-branch :is(.agent-row-details > *, .agent-state > span:last-child) {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 1;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+  }
+}
+
+@container (min-width: 52rem) {
+  .roster-table .roster-fold + :is(.roster-item, .roster-fold) {
+    border-block-start: 1px solid var(--glass-edge);
+  }
+
+  .row-fold {
+    block-size: 2.25rem;
+    padding-inline: calc(var(--space-3) + 2rem + var(--space-2) - 1.75rem)
+      var(--space-3);
+  }
+
+  .row-fold > .muted {
+    padding-inline-start: 1.75rem;
+  }
+
+  .row-fold-words {
+    display: flex;
+  }
+
+  .row-fold-attention {
+    order: 1;
+  }
+
+  .roster-branch {
+    gap: 0;
+    padding-inline-start: 0;
+    border-block-start: 1px solid var(--glass-edge);
+  }
+
+  /* Only the mark and the name step in: the other columns stay in line. */
+  .roster-table .roster-branch .agent-row > .agent-mark {
+    inline-size: 1.5rem;
+    block-size: 1.5rem;
+    margin-inline-start: 1.25rem;
+  }
+
+  .roster-table[data-live] .roster-branch .agent-row-identity {
+    padding-inline-start: 1.25rem;
+  }
+
+  .roster-table[data-live] .roster-branch .agent-row {
+    block-size: 3.25rem;
+  }
+
+  .roster-table[data-live]
+    .roster-branch
+    :is(
+      .agent-row-details > :not(.agent-row-state),
+      .agent-state > span:last-child
+    ) {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+  }
+
+  .roster-table .roster-slot {
+    padding-inline: calc(var(--space-3) + 2rem + var(--space-2) + 1.25rem + 1px)
+      var(--space-3);
+  }
+}
