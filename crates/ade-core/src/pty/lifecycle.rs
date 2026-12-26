@@ -1226,7 +1226,7 @@ impl Manager {
                         row.updated_at = at;
                         apply_end(
                             &mut generation,
-                            end,
+                            &end,
                             EndReason::SpawnFailed,
                             session.ring.head(),
                             at,
@@ -1445,7 +1445,7 @@ impl Manager {
             } else {
                 EndReason::Closed
             };
-            apply_end(current, end, reason, final_seq, at);
+            apply_end(current, &end, reason, final_seq, at);
             let process = process.expect("the stopped generation is still retained");
             self.remember(&session, current, process);
             changed_generation = Some(current.clone());
