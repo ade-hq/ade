@@ -2602,6 +2602,14 @@ textarea.role-input {
     padding: 0 var(--space-3) var(--space-2);
   }
 
+  .roster-item:has(> .roster-start .role-launch-cost) {
+    row-gap: var(--space-1);
+  }
+
+  .roster-start .role-action-reason:has(+ .role-launch-cost) {
+    padding-block-end: 0;
+  }
+
   @container (width < 52rem) {
     .roster-table[data-live] .roster-item:has(> .roster-start) > .agent-row {
       border-end-start-radius: var(--radius);

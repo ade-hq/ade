@@ -1020,6 +1020,7 @@ export const ru: typeof en = {
       planPicksAccount: "Аккаунт выберет план",
       newPair: (pair: string) => `Программа и модель: ${pair}.`,
       paidStart: "Аккаунт платный: работа тратит деньги.",
+      maybePaidStart: "Аккаунт может быть платным.",
       overageStart: "Сверх подписки возможна доплата.",
       /** In a replacement the person picks the client. */
       planModel: (model: string) => `Модель выберет план: ${model}.`,

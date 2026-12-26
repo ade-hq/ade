@@ -263,6 +263,7 @@ for (const language of ["en", "ru"] as const) {
     async ({ page }) => {
       const copy = language === "en" ? en : ru;
       const paid = copy.core.launchAccount.paidStart;
+      const maybe = copy.core.launchAccount.maybePaidStart;
       const extra = copy.core.launchAccount.overageStart;
       const cases = [
         { kind: "api_key", overage: "none", warning: paid },
@@ -288,6 +289,13 @@ for (const language of ["en", "ru"] as const) {
           warning: extra,
           method: "oauth_token",
         },
+        {
+          kind: "subscription",
+          overage: "unknown",
+          warning: maybe,
+          method: null,
+          state: "unknown",
+        },
       ] as const;
       const targets = cases.map((each, index) => ({
         tab: stopped(
@@ -304,6 +312,7 @@ for (const language of ["en", "ru"] as const) {
           sign_in: {
             ...includedAccount.sign_in,
             method: "method" in each ? each.method : "claude.ai",
+            ...("state" in each ? { state: each.state } : {}),
           },
         },
         warning: each.warning,
@@ -347,7 +356,7 @@ for (const language of ["en", "ru"] as const) {
           await expect(startInRow(tab)).toHaveAccessibleDescription(
             new RegExp(warning),
           );
-        for (const words of [paid, extra])
+        for (const words of [paid, maybe, extra])
           await expect(
             row(page, tab).getByText(words, { exact: true }),
             `${account.sign_in.method}, ${account.kind}, overage ${account.overage}: the row names the chosen account's cost`,
@@ -356,7 +365,7 @@ for (const language of ["en", "ru"] as const) {
         await expect(heading.locator("[data-launch-account]")).toContainText(
           account.label,
         );
-        for (const words of [paid, extra])
+        for (const words of [paid, maybe, extra])
           await expect(
             heading.getByText(words, { exact: true }),
             "the tab gives the same cost hint",
@@ -436,7 +445,7 @@ test(
     };
     const setups = [
       {
-        title: "Свой сервер по плану",
+        title: "Подписка по плану без доплаты",
         account: byPlan,
         previewModel: local,
         roleModel: hosted,
@@ -584,6 +593,26 @@ for (const [width, height] of [
           .getByText(ru.core.launchAccount.newChosen(paidAccount.label)),
       );
       await expectWholeRowWords(item.getByText(paid, { exact: true }));
+      const gap = await item
+        .locator(".roster-start .role-action-reason")
+        .first()
+        .evaluate((accountLine) => {
+          const cost = accountLine.nextElementSibling!;
+          const afterAccount = Number.parseFloat(
+            getComputedStyle(accountLine).paddingBlockEnd,
+          );
+          const beforeCost = Number.parseFloat(
+            getComputedStyle(cost).paddingBlockStart,
+          );
+          return (
+            cost.getBoundingClientRect().top +
+            beforeCost -
+            (accountLine.getBoundingClientRect().bottom - afterAccount)
+          );
+        });
+      expect(gap, "the cost is one spacing step below the account").toBeCloseTo(
+        4,
+      );
       await item.scrollIntoViewIfNeeded();
       await shot(page, {
         path: info.outputPath(`ade-906-ru-${width}-paid-start.png`),

@@ -2,8 +2,7 @@
 set -euo pipefail
 
 report=artifacts/review
-candidate=6aa242028215f78299da4e2ff569dc5aee41af5d
-source_file=ui/src/core/RoleTabHeader.tsx
+candidate=9ac19758f42000a42abf783b59ed8a2f7930ab1b
 roster_file=ui/e2e/roster-start.spec.ts
 menu_file=ui/e2e/start-account.spec.ts
 roster_case='the all-agents list names the cost of starting the lost agent'
@@ -55,7 +54,7 @@ grep -Eq '^[[:space:]]+4 passed' "$report/chromium.log"
 echo "::endgroup::"
 
 red() {
-  local rule=$1 file=$2 title=$3 before=$4 after=$5 message=$6 engine=${7:-webkit}
+  local rule=$1 source_file=$2 file=$3 title=$4 before=$5 after=$6 message=$7 engine=$8
   local log="$report/$rule.log" result=0
   echo "::group::Remove $rule"
   git restore --source=HEAD -- "$source_file"
@@ -68,9 +67,10 @@ writeFileSync(path, text.replace(before, after));
 JS
   bun run build
   browser "$engine" "$title" "$file" 2>&1 | tee "$log" || result=$?
+  git restore --source=HEAD -- "$source_file"
   if (( result != 1 )) ||
     ! grep -Eq '^[[:space:]]+1 failed' "$log" ||
-    [[ $(grep -Fc "Error: $message" "$log") != 1 ]]; then
+    ! grep -Fq "$message" "$log"; then
     echo "Expected one failure at the named assertion for $rule"
     echo "::endgroup::"
     return 1
@@ -79,20 +79,14 @@ JS
   echo "::endgroup::"
 }
 
-trap 'git restore --source=HEAD -- "$source_file"' EXIT
-red all-agents-cost "$roster_file" "$roster_case" \
-  'hintNote={props.startOnly ? startCost() : undefined}' \
-  'hintNote={props.rosterStart ? startCost() : undefined}' \
-  'the all-agents Start shows the cost'
-red restart-session-cost "$menu_file" "$menu_case" \
-  'hintNote={resumeOwn() ? undefined : menuCost("resume")}' \
-  'hintNote={undefined}' \
-  'Restart session names the cost of its own preview account'
-red new-session-cost "$menu_file" "$menu_case" \
-  'hintNote={menuCost("new")}' \
-  'hintNote={undefined}' \
-  'New session names the cost of its own preview account'
-red refused-session-cost "$menu_file" "$retry_case" \
-  '!naming(session) && launchAccount(session)' \
-  '!(props.controls.pageError() && props.controls.roleRefusal("agent.relaunch", agent().role_id)) && !naming(session) && launchAccount(session)' \
-  'an enabled action still describes the cost after a previous refusal' chromium
+trap 'git restore --source=HEAD -- ui/src/core/launch-account.ts ui/src/team/team.css' EXIT
+red unknown-billing ui/src/core/launch-account.ts "$roster_file" \
+  'Start describes the cost of the preview account in the row and tab \(en\)' \
+  'if (billing === "unknown") return text.maybePaidStart;' \
+  'if (billing === "unknown") return undefined;' \
+  'Expected pattern: /This account may cost money./' chromium
+red wide-cost-gap ui/src/team/team.css "$roster_file" \
+  'the paid Start hint fits a long account name at 1440px' \
+  '.roster-item:has(> .roster-start .role-launch-cost)' \
+  '.roster-item[data-probe-no-cost-gap]:has(> .roster-start .role-launch-cost)' \
+  'the cost is one spacing step below the account' webkit
