@@ -479,6 +479,9 @@ export function RoleTabHeader(props: {
   const optionsOpen = () => panel() !== undefined;
   const replacing = () => panel() === "replace";
   const moving = () => panel() === "move";
+  /** A panel of one switch, which saves at once and stands over the page like the large form. */
+  const oneSwitch = () =>
+    ["sandbox", "language", "permission", "client"].includes(panel() ?? "");
   const optionsTitle = () => {
     switch (panel()) {
       case "replace":
@@ -1372,9 +1375,23 @@ export function RoleTabHeader(props: {
   };
   const pressedForm = () =>
     replacing() && props.controls.pressedForm() === agent().role_id;
-  createEffect(replacing, (open) =>
-    open ? () => props.controls.setPressedForm(undefined) : undefined,
+  createEffect(
+    () => (replacing() || oneSwitch() ? panel() : undefined),
+    (open) =>
+      open ? () => props.controls.setPressedForm(undefined) : undefined,
   );
+  /** ADE-918: the refusal of a switch stands under it: the open panel would cover it on the page. */
+  const switchRefusal = () =>
+    oneSwitch() && props.controls.pressedForm() === agent().role_id
+      ? props.controls.operationError()
+      : null;
+  const switchAnswer = createAnswerView(switchRefusal, () =>
+    props.controls.action.running(),
+  );
+  const pressSwitch = (save: () => void) => {
+    props.controls.setPressedForm(agent().role_id);
+    save();
+  };
   const replace = (request: HandoverSubmit) => {
     const sandbox = replacementSandbox();
     if (replaceSandboxBlock()) return;
@@ -1493,7 +1510,11 @@ export function RoleTabHeader(props: {
     },
   );
   placeUnder(
-    optionsOpen,
+    () => {
+      // Read here so that the panel is placed again: the refusal makes it taller.
+      switchRefusal();
+      return optionsOpen();
+    },
     // A form that comes back with the header has no button that opened it.
     () => optionsAnchor ?? menuButton,
     () => optionsPanel,
@@ -2671,7 +2692,9 @@ export function RoleTabHeader(props: {
                 busy={props.controls.busy()}
                 capability={props.controls.worktreeSandbox()}
                 change={(mode) =>
-                  props.controls.setSandbox(agent().role_id, mode)
+                  pressSwitch(() =>
+                    props.controls.setSandbox(agent().role_id, mode),
+                  )
                 }
               />
             </Match>
@@ -2683,9 +2706,11 @@ export function RoleTabHeader(props: {
                 busy={props.controls.busy()}
                 note={languageNote()}
                 change={(language) =>
-                  props.controls.setProfile(agent().role_id, {
-                    answer_language: language,
-                  })
+                  pressSwitch(() =>
+                    props.controls.setProfile(agent().role_id, {
+                      answer_language: language,
+                    }),
+                  )
                 }
               />
             </Match>
@@ -2699,7 +2724,9 @@ export function RoleTabHeader(props: {
                 folderTrustOff={props.controls.folderTrustOff()}
                 clientPrompts={clientPrompts()}
                 change={(permission) =>
-                  props.controls.setProfile(agent().role_id, { permission })
+                  pressSwitch(() =>
+                    props.controls.setProfile(agent().role_id, { permission }),
+                  )
                 }
               />
             </Match>
@@ -2710,9 +2737,11 @@ export function RoleTabHeader(props: {
                 planAtLimit={accountPlan.atLimit()}
                 busy={props.controls.busy()}
                 change={(chosen) =>
-                  props.controls.setProfile(agent().role_id, {
-                    client_chosen: chosen,
-                  })
+                  pressSwitch(() =>
+                    props.controls.setProfile(agent().role_id, {
+                      client_chosen: chosen,
+                    }),
+                  )
                 }
               />
             </Match>
@@ -2926,6 +2955,16 @@ export function RoleTabHeader(props: {
               </form>
             </Match>
           </Switch>
+          <Show when={switchRefusal()}>
+            {(error) => (
+              <StartError
+                controls={props.controls}
+                error={error()}
+                texts={moveErrorText}
+                place={switchAnswer.place}
+              />
+            )}
+          </Show>
           {confirmation()}
         </div>
       </Show>

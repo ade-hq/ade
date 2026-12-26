@@ -1421,6 +1421,11 @@
   box-shadow: var(--shadow-menu);
 }
 
+/* Why the switch above it was not saved. */
+.role-options-popover > .core-error {
+  margin-block-start: var(--space-2);
+}
+
 .role-options-popover[data-wide] {
   inline-size: min(52rem, calc(100vw - 1rem));
 }

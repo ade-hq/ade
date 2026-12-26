@@ -1,6 +1,6 @@
 // ADE-918 (core-ipc.md 2.9): another program holds the core's database while the person changes a
 // switch. The core tries the press again. The switch shows the choice from the press on, greyed until
-// it is saved, and goes back once, with the reason, after a final no. Nothing moves meanwhile.
+// it is saved, and goes back once, with the reason under it, after a final no. Nothing moves meanwhile.
 import { expect, test } from "@playwright/test";
 import { shot } from "./support/core-build";
 import {
@@ -111,18 +111,41 @@ for (const [width, height] of [
         await expect(saving).toHaveText(text.saving);
         await expect(choice).toBeDisabled();
         await expect(choice).toHaveText(text.after);
+        const word = (await choice.locator(".dropdown-value").boundingBox())!;
+        const mark = (await saving.boundingBox())!;
         await frame("2-tried-again");
         expect(await field.boundingBox()).toEqual(before);
 
         expect(await releaseLanguage(page, "locked")).toBe(true);
-        const alert = page.getByRole("alert").filter({ hasText: text.busy });
-        await expect(alert).toBeInViewport({ ratio: 1 });
+        const reason = page.getByText(text.busy, { exact: true });
+        await expect(reason).toBeInViewport({ ratio: 1 });
+        // That does not see what lies over the words: the open panel covered them at 800x600.
+        expect(
+          await reason.evaluate((element) => {
+            const words = document.createRange();
+            words.selectNodeContents(element);
+            const lines = [...words.getClientRects()];
+            return [lines[0]!, lines.at(-1)!].map(
+              ({ left, top, width, height }) =>
+                document.elementFromPoint(
+                  left + width / 2,
+                  top + height / 2,
+                ) === element,
+            );
+          }),
+        ).toEqual([true, true]);
+        // `reason` is one element, so the page does not say it a second time.
+        await expect(
+          header.getByRole("dialog").getByRole("alert"),
+        ).toContainText(text.busy);
         await expect(saving).toHaveCount(0);
         await expect(choice).toBeEnabled();
         await expect(choice).toHaveText(text.before);
         await frame("3-final-no");
         expect(await shown()).toEqual([text.before, text.after, text.before]);
-        const after = await top();
+        expect(await top()).toBe(before!.y);
+        // The line for saving stood beside the word, not over it.
+        expect(mark.x).toBeGreaterThan(word.x + word.width);
 
         await press();
         expect(await releaseLanguage(page, "read")).toBe(true);
@@ -131,7 +154,7 @@ for (const [width, height] of [
         await expect(choice).toBeEnabled();
         await expect(page.getByRole("alert")).toHaveCount(0);
         await frame("4-saved");
-        expect(await top()).toBe(after);
+        expect(await top()).toBe(before!.y);
         expect(await shown()).toEqual([
           text.before,
           text.after,

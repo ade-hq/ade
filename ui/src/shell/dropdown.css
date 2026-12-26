@@ -51,6 +51,11 @@
   border-color: color-mix(in srgb, var(--accent) 65%, var(--border));
 }
 
+/* Before the arrow: under the value it would cover the tails of its letters. */
+.dropdown > .saving-mark {
+  inset-inline: auto calc(2 * var(--space-2) + 1.125rem);
+}
+
 .dropdown-value {
   flex: 0 1 auto;
   min-inline-size: 0;

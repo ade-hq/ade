@@ -182,6 +182,7 @@ export function RoleClientField(props: {
         anchored
         value={props.chosen ? "own" : "plan"}
         busy={props.busy}
+        saving={props.busy}
         describedBy={line() ? `${id}-stays` : undefined}
         options={[
           { value: "plan", label: words.clientByPlan },
