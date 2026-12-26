@@ -1,0 +1,25 @@
+diff --git a/crates/ade-core/src/supervisor/mod.rs b/crates/ade-core/src/supervisor/mod.rs
+index 4a13eafca..e533193cd 100644
+--- a/crates/ade-core/src/supervisor/mod.rs
++++ b/crates/ade-core/src/supervisor/mod.rs
+@@ -37,7 +37,7 @@ use crate::{
+     events::Hub,
+     git::{self, GitContext, GitRunner, RepositoryQueue},
+     ipc::{self, Authentication, Decoder, Local, connection},
+-    pty::{Manager, lifecycle::REFUSED_PAUSE},
++    pty::Manager,
+     store::{Store, StoreError, UnitKind, daily, met_held},
+     wire::{
+         agents::RolePermission,
+@@ -1268,10 +1268,7 @@ impl Timer {
+         let service = service.clone();
+         clients.spawn_blocking(move || {
+             *rests_until = None;
+-            let ((), held) = met_held(|| work(&service));
+-            if held {
+-                *rests_until = Some(Instant::now() + REFUSED_PAUSE);
+-            }
++            let ((), _) = met_held(|| work(&service));
+         });
+     }
+ }
