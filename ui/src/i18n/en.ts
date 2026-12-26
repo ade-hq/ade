@@ -4364,7 +4364,9 @@ export const en = {
             ? `Clone ${url} into ${path}`
             : `Clone the repository into ${path}`,
         commit: (who?: string) =>
-          who ? `Make an empty first commit as ${who}` : "Make an empty first commit",
+          who
+            ? `Make an empty first commit as ${who}`
+            : "Make an empty first commit",
         register: "Add the project to the list",
         registerFolder: (path: string) =>
           `Add the folder ${path} to the list without changing it`,
@@ -4376,6 +4378,8 @@ export const en = {
       done: "done",
       problems: "What stops it",
       problem: {
+        gitConfigChecking: "Checking…",
+        gitConfigRetry: "Check again",
         gitConfig: (file: string | null, line?: number) => {
           if (!file)
             return "Could not read your Git settings. Fix the file and try again.";

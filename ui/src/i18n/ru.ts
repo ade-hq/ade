@@ -4404,7 +4404,9 @@ export const ru: typeof en = {
             ? `Клонирует ${url} в ${path}`
             : `Клонирует репозиторий в ${path}`,
         commit: (who?: string) =>
-          who ? `Сделает пустой первый коммит от ${who}` : "Сделает пустой первый коммит",
+          who
+            ? `Сделает пустой первый коммит от ${who}`
+            : "Сделает пустой первый коммит",
         register: "Добавит проект в список",
         registerFolder: (path: string) =>
           `Добавит папку ${path} в список, ничего в ней не меняя`,
@@ -4417,6 +4419,8 @@ export const ru: typeof en = {
       done: "сделано",
       problems: "Что мешает",
       problem: {
+        gitConfigChecking: "Проверяем…",
+        gitConfigRetry: "Проверить снова",
         gitConfig: (file: string | null, line?: number) => {
           if (!file)
             return "Не удалось прочитать настройки Git. Исправьте файл и попробуйте снова.";
