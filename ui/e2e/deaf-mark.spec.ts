@@ -61,11 +61,15 @@ const task: Common_TaskDetail = {
   assignments: [],
 };
 
+const otherRole = "01a254bc-f780-7003-8003-5eed00000933";
+
 async function stand(
   page: Page,
   set: Common_ControlSet,
   tasks: Common_TaskDetail[],
   terminal = deaf,
+  /** Its starter is removed; a PM that does not run is all the team has. */
+  starterGone = false,
 ) {
   await page.addInitScript(() =>
     localStorage.setItem("ade.ui.language.v1", "ru"),
@@ -94,7 +98,14 @@ async function stand(
               launch: null,
             },
           }
-        : role,
+        : starterGone && role.id === leadRole
+          ? {
+              ...role,
+              id: otherRole,
+              title: "PM",
+              control: { ...role.control!, set: "pm" },
+            }
+          : role,
     ),
   });
 }
@@ -162,6 +173,69 @@ test(
     await expect(header(page).getByText(words.deafAdvice)).toBeVisible();
     await expect(header(page).getByText(words.deafTeamTold)).toHaveCount(0);
     await expectMark(page, "amber");
+  },
+);
+
+test(
+  "a letter comes to the person and into sight when whoever gave the task is gone",
+  readToo,
+  async ({ page }) => {
+    await stand(page, "worker", [task], queued, true);
+    await page.goto(rosterUrl);
+    await expect(page.locator(".row-fold")).toBeVisible();
+    const nested = page.locator(".roster-branch .agent-row");
+    await expect(nested).toHaveCount(0);
+    await expect(attention(page)).toHaveCount(0);
+    await publishTerminal(page, mine);
+    await expect(nested).toBeVisible();
+    await expect(attention(page)).toBeVisible();
+    await nested.click();
+    await expect(header(page).getByText(words.deafAdvice)).toBeVisible();
+    await expectMark(page, "amber");
+  },
+);
+
+test(
+  "a worker that does not listen and stopped without handing its task in is in sight in amber",
+  readToo,
+  async ({ page }) => {
+    const assignment = task.holder!.assignment_id;
+    const stopped: Common_TaskDetail = {
+      ...task,
+      status: "waiting",
+      assignments: [
+        {
+          id: assignment,
+          task_id: task.id,
+          parent_id: null,
+          holder,
+          purpose: "work",
+          attempt: 1,
+          by: { kind: "role", role_id: leadRole },
+          note: null,
+          subject: null,
+          continues: null,
+          same_maker_id: null,
+          state: "open",
+          end: null,
+          worker_ended: {
+            reason: "turn_ended",
+            evidence: "turn_report",
+            at: ago(1),
+          },
+          generations: [],
+          started_at: ago(60),
+        },
+      ],
+    };
+    await stand(page, "worker", [stopped]);
+    await page.goto(rosterUrl);
+    const nested = page.locator(".roster-branch .agent-row");
+    await expect(nested).toBeVisible();
+    await expect(attention(page)).toBeVisible();
+    await expectMark(page, "amber");
+    await nested.click();
+    await expect(header(page).getByText(words.deafAdvice)).toBeVisible();
   },
 );
 

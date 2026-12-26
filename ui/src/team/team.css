@@ -3246,6 +3246,11 @@ button.quiet.row-fold-toggle:not(:disabled):hover {
     order: 1;
   }
 
+  /* The notice of an unconfirmed start is whole beside the state. */
+  .roster-table[data-live] .roster-branch .agent-row-note .roster-launch {
+    font-size: var(--text-xs);
+  }
+
   /* The reason says that the agent stopped: the word leaves it its room, and
      stays for a screen reader. */
   .roster-table[data-live]
@@ -3309,7 +3314,9 @@ button.quiet.row-fold-toggle:not(:disabled):hover {
   .roster-table[data-live]
     .roster-branch
     .agent-row-line
-    > .agent-row-title:has(> :is(.unread-mail-mark, .deaf-mark)) {
+    > .agent-row-title:has(
+      > :is(.unread-mail-mark, .deaf-mark, .hook-status-chip)
+    ) {
     min-inline-size: min(17rem, 100%);
   }
 
@@ -3372,13 +3379,17 @@ button.quiet.row-fold-toggle:not(:disabled):hover {
   .roster-table[data-live]
     .roster-branch
     .agent-row-line:has(.roster-task, .roster-launch)
-    > .agent-row-title:not(:has(> .unread-mail-mark)) {
+    > .agent-row-title:not(:has(> :is(.unread-mail-mark, .hook-status-chip))) {
     min-inline-size: 0;
   }
 
   .roster-table[data-live]
     .roster-branch
-    .agent-row-line:has(.unread-mail-mark)
+    .agent-row-line:has(.roster-launch)
+    .role-control,
+  .roster-table[data-live]
+    .roster-branch
+    .agent-row-line:has(:is(.unread-mail-mark, .hook-status-chip))
     > .agent-row-note:not(:has(.roster-task-ended, .roster-launch)),
   .roster-table[data-live]
     .roster-branch
