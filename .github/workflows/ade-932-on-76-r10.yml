@@ -1,0 +1,82 @@
+name: ADE-932 on group 76 review r10
+
+on:
+  push:
+    branches: ["DXVSI/probe-ade-932-on-76-r10"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  selected:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public content
+        run: node scripts/check-public.mjs
+      - name: Set up the runner
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Keep Rust test files in memory
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Build the web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Prove the three review cases with and without the two fixes
+        run: |
+          set -euo pipefail
+          dialogue=ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::after_reset::an_unattended_dialogue_recovery_reads_the_task_in_its_only_turn
+          hook_review=agents::codex_binding::tests::a_current_rollout_clears_the_carried_limit_after_startup_hook_review
+          permission=agents::codex_binding::tests::a_current_rollout_clears_the_carried_limit_after_permission_request
+          cases=("$dialogue" "$hook_review" "$permission")
+          assertions=(
+            "the recovered dialogue must continue and read the dispatch in one turn"
+            "a current rollout completion must clear both carried limit fields"
+            "a current rollout completion must clear both carried limit fields"
+          )
+          cargo=(cargo test --locked -p ade-core --features test-loopback,sandbox --lib)
+          result="$RUNNER_TEMP/ade-932-r10-case.log"
+          status=0
+          for case in "${cases[@]}"; do
+            echo "With the fixes: $case"
+            if "${cargo[@]}" "$case" -- --exact > "$result" 2>&1; then
+              grep -Fx "test $case ... ok" "$result" || status=1
+            else
+              tail -140 "$result"
+              status=1
+            fi
+          done
+
+          test "$(git rev-parse HEAD^^)" = 81f2c38f1ed592408488bbd2626796f3fc016e42
+          git restore --source=HEAD^^ --worktree -- \
+            crates/ade-core/src/pty/managed.rs crates/ade-core/src/supervisor/continuation.rs
+          codex=crates/ade-core/src/agents/codex_binding.rs
+          test "$(grep -Fc 'let carried = state.carried_limit.is_some();' "$codex")" = 1
+          sed -i 's/let carried = state\.carried_limit\.is_some();/let carried = state.carried().is_some();/' "$codex"
+          git diff --stat
+          for i in "${!cases[@]}"; do
+            case="${cases[$i]}"
+            echo "Without the fixes: $case"
+            if "${cargo[@]}" "$case" -- --exact > "$result" 2>&1; then
+              tail -100 "$result"
+              status=1
+            elif ! grep -Fx "test $case ... FAILED" "$result" ||
+                 ! grep -F "${assertions[$i]}" "$result"; then
+              tail -140 "$result"
+              status=1
+            fi
+          done
+          exit "$status"
