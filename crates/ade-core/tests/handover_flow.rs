@@ -2671,7 +2671,15 @@ mod stop_first {
     fn stop_during_wait(handover: bool, same_role: bool) {
         let mut fixture = Fixture::new();
         if !same_role {
-            let team = fixture.read(
+            let mut owner = fixture.core.connect();
+            let mut greeting = hello();
+            greeting["features"] = json!(["agents", "accounts", "control"]);
+            fixture.core.write(&mut *owner, &greeting);
+            let welcome = fixture.core.read(&mut *owner);
+            assert_eq!(welcome["features"], greeting["features"], "{welcome}");
+            let team = fixture.core.request(
+                &mut *owner,
+                10,
                 "project.set_agent_mode",
                 json!({"project_id":fixture.project, "mode":"team"}),
             );
