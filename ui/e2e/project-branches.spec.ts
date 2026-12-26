@@ -59,104 +59,100 @@ async function expectThreeWholeOptions(list: Locator) {
     .toBeGreaterThanOrEqual(3);
 }
 
+async function addReviewCatalogue(page: Page) {
+  const long = `long/${"a-branch-name-".repeat(13)}end`;
+  const now = Date.now();
+  const { waiting, approvals } = nothingWaits();
+  await addControlCore(page, {
+    available: true,
+    waiting,
+    approvals,
+    sessions: [],
+    consents: [],
+    branchPicker: {
+      manualPrepare: true,
+      reading: {
+        revision: 3,
+        cut: false,
+        branches: [
+          branch("main", null),
+          branch("removed", "origin", true, true),
+          branch(long, "gitlab"),
+          branch("release", "origin"),
+          ...Array.from({ length: 14 }, (_, index) =>
+            branch(`topic-${String(index).padStart(3, "0")}`, "origin"),
+          ),
+          branch("release", "gitlab", false),
+          branch("refused", "gitlab", false),
+        ],
+        remotes: [
+          {
+            name: "origin",
+            asked_at: now,
+            answered: true,
+            checking: false,
+            cut: false,
+          },
+          {
+            name: "gitlab",
+            asked_at: now,
+            answered: true,
+            checking: false,
+            cut: false,
+          },
+          {
+            name: "backup",
+            asked_at: now,
+            answered: true,
+            checking: false,
+            cut: false,
+          },
+          {
+            name: "silent",
+            asked_at: now,
+            answered: false,
+            checking: false,
+            cut: false,
+          },
+        ],
+      },
+      policy: { ...policy, target: { branch: "removed", remote: "origin" } },
+    },
+  });
+  return long;
+}
+
+async function settingsCatalogue(page: Page, width = 800, height = 600) {
+  const long = await addReviewCatalogue(page);
+  await page.setViewportSize({ width, height });
+  await page.goto(`/?project=${teamId}&tab=settings`);
+  return {
+    long,
+    picker: page.getByRole("combobox", { name: "Целевая ветка" }),
+    list: targetList(page),
+    search: branchSearch(page),
+  };
+}
+
+async function openSettingsCatalogue(picker: Locator, search: Locator) {
+  await picker.click();
+  await expect(search).toBeInViewport();
+  await expect(picker).toContainText("removed · origin");
+}
+
 test(
-  "branch picker keeps the target through a refused fetch and saves the chosen remote",
+  "target search keeps keyboard focus and does not select an ambiguous name",
   {
     annotation: [
       {
-        type: "why-widths",
-        description:
-          "The phone sheet and compact desktop popup scroll in different viewport layouts. The desktop frame is for review.",
-      },
-      {
         type: "why-engines",
         description:
-          "The same viewport must show three whole options in Chromium and WebKit, which render the popup's rows and scroll them differently.",
+          "The search focus and Enter handling exercise the popup keyboard routing in both engines.",
       },
     ],
   },
-  async ({ page }, info) => {
-    const long = `long/${"a-branch-name-".repeat(13)}end`;
-    const now = Date.now();
-    const { waiting, approvals } = nothingWaits();
-    await addControlCore(page, {
-      available: true,
-      waiting,
-      approvals,
-      sessions: [],
-      consents: [],
-      branchPicker: {
-        manualPrepare: true,
-        reading: {
-          revision: 3,
-          cut: false,
-          branches: [
-            branch("main", null),
-            branch("removed", "origin", true, true),
-            branch(long, "gitlab"),
-            branch("release", "origin"),
-            ...Array.from({ length: 14 }, (_, index) =>
-              branch(`topic-${String(index).padStart(3, "0")}`, "origin"),
-            ),
-            branch("release", "gitlab", false),
-            branch("refused", "gitlab", false),
-          ],
-          remotes: [
-            {
-              name: "origin",
-              asked_at: now,
-              answered: true,
-              checking: false,
-              cut: false,
-            },
-            {
-              name: "gitlab",
-              asked_at: now,
-              answered: true,
-              checking: false,
-              cut: false,
-            },
-            {
-              name: "backup",
-              asked_at: now,
-              answered: true,
-              checking: false,
-              cut: false,
-            },
-            {
-              name: "silent",
-              asked_at: now,
-              answered: false,
-              checking: false,
-              cut: false,
-            },
-          ],
-        },
-        policy: { ...policy, target: { branch: "removed", remote: "origin" } },
-      },
-    });
-    await page.setViewportSize({ width: 800, height: 600 });
-    await page.goto(`/?project=${teamId}&tab=settings`);
-    const picker = page.getByRole("combobox", { name: "Целевая ветка" });
-    const list = page.getByRole("listbox", { name: "Целевая ветка" });
-    const search = page.getByRole("searchbox", { name: "Поиск ветки" });
-    const frame = (name: string) =>
-      shot(page, {
-        path: info.outputPath(`${name}.png`),
-        animations: "disabled",
-      });
-    const openAt = async (width: number, height: number) => {
-      if ((await picker.getAttribute("aria-expanded")) === "true")
-        await picker.press("Escape");
-      await page.setViewportSize({ width, height });
-      await picker.click();
-      await expect(search).toBeInViewport();
-      await expect(picker).toContainText("removed · origin");
-    };
-    const offline = page.getByText(
-      /silent не ответил, показаны ветки с этого компьютера/,
-    );
-    const refused = list.getByRole("option", { name: /refused.*gitlab/ });
+  async ({ page }) => {
+    const { picker, list, search } = await settingsCatalogue(page);
     await expect(picker).toContainText("removed · origin");
     await picker.click();
     await picker.press("Tab");
@@ -180,9 +176,42 @@ test(
         ({ op }) => op === "project.branch.prepare",
       ),
     ).toHaveLength(0);
+  },
+);
 
-    for (const [width, height] of reviewSizes) {
-      await openAt(width, height);
+for (const [width, height] of reviewSizes) {
+  test(
+    `target list and offline warning stay in view at ${String(width)}x${String(height)}`,
+    {
+      annotation: [
+        {
+          type: "why-engines",
+          description:
+            "Both engines render and scroll the same popup geometry.",
+        },
+        {
+          type: "why-widths",
+          description:
+            "The phone sheet and desktop popup have different bounds. Compact desktop also checks field alignment and a partially visible row.",
+        },
+      ],
+    },
+    async ({ page }, info) => {
+      const { long, picker, list, search } = await settingsCatalogue(
+        page,
+        width,
+        height,
+      );
+      const frame = (name: string) =>
+        shot(page, {
+          path: info.outputPath(`${name}.png`),
+          animations: "disabled",
+        });
+      const offline = page.getByText(
+        /silent не ответил, показаны ветки с этого компьютера/,
+      );
+      const refused = list.getByRole("option", { name: /refused.*gitlab/ });
+      await openSettingsCatalogue(picker, search);
       await expect(
         list.getByRole("option", { name: new RegExp(long) }),
       ).toBeInViewport({ ratio: 0.99 });
@@ -234,8 +263,35 @@ test(
         await expect(refused).toBeInViewport();
         await expect(refused).toHaveAttribute("data-active", "");
       }
-    }
-    await openAt(800, 600);
+    },
+  );
+}
+
+test(
+  "target stays saved when a remote branch fetch is refused",
+  {
+    annotation: [
+      {
+        type: "why-engines",
+        description:
+          "The case follows keyboard navigation and checks progress and refusal visibility after viewport changes in both engines.",
+      },
+      {
+        type: "why-widths",
+        description:
+          "The existing progress and refusal visibility checks follow the same in-flight and failed request through phone, compact and wide viewports.",
+      },
+    ],
+  },
+  async ({ page }, info) => {
+    const { picker, list, search } = await settingsCatalogue(page);
+    await openSettingsCatalogue(picker, search);
+    const frame = (name: string) =>
+      shot(page, {
+        path: info.outputPath(`${name}.png`),
+        animations: "disabled",
+      });
+    const refused = list.getByRole("option", { name: /refused.*gitlab/ });
     await picker.press("End");
     await expect(refused).toBeInViewport();
     await refused.click();
@@ -266,9 +322,23 @@ test(
       ),
     ).toHaveLength(0);
     await stateFrames(failure, "fetch-refused");
+  },
+);
 
-    await page.setViewportSize({ width: 800, height: 600 });
-    await openAt(800, 600);
+test(
+  "target saves the chosen remote branch after the fetch succeeds",
+  {
+    annotation: [
+      {
+        type: "why-engines",
+        description:
+          "The remote option is selected from the live search popup after opening it in both engines.",
+      },
+    ],
+  },
+  async ({ page }) => {
+    const { picker, list, search } = await settingsCatalogue(page);
+    await openSettingsCatalogue(picker, search);
     await search.fill("release");
     await list.getByRole("option", { name: /release.*gitlab/ }).click();
     await page.waitForFunction(() => {
@@ -287,7 +357,23 @@ test(
     expect(writes[0]?.args).toMatchObject({
       policy: { target: { branch: "release", remote: "gitlab" } },
     });
+  },
+);
 
+test(
+  "new worktree lists a project branch as its base",
+  {
+    annotation: [
+      {
+        type: "why-engines",
+        description:
+          "Both engines exercise the form layout and reveal the remote branch inside its popup.",
+      },
+    ],
+  },
+  async ({ page }) => {
+    await addReviewCatalogue(page);
+    await page.setViewportSize({ width: 800, height: 600 });
     await page.goto(`/?project=${teamId}&tab=worktree`);
     await page
       .getByRole("button", { name: "Новый worktree", exact: true })
@@ -301,7 +387,23 @@ test(
         .getByRole("listbox", { name: "От ветки" })
         .getByRole("option", { name: /release.*origin/ }),
     ).toBeVisible();
+  },
+);
 
+test(
+  "strictness lists a project branch for an override",
+  {
+    annotation: [
+      {
+        type: "why-engines",
+        description:
+          "The branch option must be revealed inside the expanded Strictness section in both engines.",
+      },
+    ],
+  },
+  async ({ page }) => {
+    await addReviewCatalogue(page);
+    await page.setViewportSize({ width: 800, height: 600 });
     await page.goto(`/?project=${teamId}`);
     const strictness = page.getByRole("region", { name: "Строгость" });
     await strictness
@@ -909,14 +1011,86 @@ test(
   },
 );
 
+async function addFormsCatalogue(page: Page) {
+  const { waiting, approvals } = nothingWaits();
+  await addControlCore(page, {
+    available: true,
+    waiting,
+    approvals,
+    sessions: [],
+    consents: [],
+    branchPicker: {
+      reading: {
+        revision: 1,
+        cut: false,
+        remotes: [],
+        branches: [
+          branch("main", null),
+          branch("release", "origin"),
+          branch("release", "gitlab"),
+          ...Array.from({ length: 14 }, (_, index) =>
+            branch(`topic-${String(index)}`, "origin"),
+          ),
+        ],
+      },
+      policy,
+    },
+  });
+}
+
+async function expectPopupInside(
+  page: Page,
+  field: Locator,
+  list: Locator,
+  width: number,
+  height: number,
+) {
+  const headingSelector =
+    width >= 1024 ? ".project-head" : ".project-head-main";
+  let geometry: unknown;
+  await expect
+    .poll(async () => {
+      const box = await list.locator("..").boundingBox();
+      const row = await field.evaluate((element) => {
+        const rect = element
+          .closest(".settings-row, .core-form")
+          ?.getBoundingClientRect();
+        return rect && { left: rect.left, right: rect.right };
+      });
+      // On a phone the list is a sheet over the whole page.
+      const heading =
+        width === 390
+          ? null
+          : await page.locator(headingSelector).boundingBox();
+      geometry = { width, box, heading };
+      const left = width === 390 ? 0 : Math.max(0, row?.left ?? 0);
+      const right =
+        width === 390 ? width : Math.min(width, row?.right ?? width);
+      return (
+        !!box &&
+        box.x >= left - 1 &&
+        box.y >= 0 &&
+        (width === 390 ||
+          (!!heading && box.y >= heading.y + heading.height - 1)) &&
+        box.x + box.width <= right + 1 &&
+        (width === 390 || box.width <= 28 * 16 + 1) &&
+        box.y + box.height <= height + 1
+      );
+    })
+    .toBe(true)
+    .catch((error: unknown) => {
+      console.error("Branch picker geometry", geometry);
+      throw error;
+    });
+}
 test(
-  "strictness and new worktree keep the picker in bounds and send the chosen branch",
+  "new worktree keeps the branch picker in bounds and sends the prepared ref",
   {
     annotation: [
       {
         type: "why-widths",
         description:
-          "The PM checks the phone sheet at 390 and compact desktop at 800. A second desktop width checks the right edge when the field and the popup no longer line up.",
+          "The phone sheet has different bounds from the compact and wider desktop popups.",
       },
       {
         type: "why-engines",
@@ -926,66 +1100,7 @@ test(
     ],
   },
   async ({ page }, info) => {
-    const { waiting, approvals } = nothingWaits();
-    await addControlCore(page, {
-      available: true,
-      waiting,
-      approvals,
-      sessions: [],
-      consents: [],
-      branchPicker: {
-        reading: {
-          revision: 1,
-          cut: false,
-          remotes: [],
-          branches: [
-            branch("main", null),
-            branch("release", "origin"),
-            branch("release", "gitlab"),
-            ...Array.from({ length: 14 }, (_, index) =>
-              branch(`topic-${String(index)}`, "origin"),
-            ),
-          ],
-        },
-        policy,
-      },
-    });
-    const inside = async (
-      field: Locator,
-      list: Locator,
-      width: number,
-      height: number,
-    ) => {
-      await expect
-        .poll(async () => {
-          const box = await list.locator("..").boundingBox();
-          const row = await field.evaluate((element) => {
-            const rect = element
-              .closest(".settings-row, .core-form")
-              ?.getBoundingClientRect();
-            return rect && { left: rect.left, right: rect.right };
-          });
-          // On a phone the list is a sheet over the whole page.
-          const heading =
-            width === 390
-              ? null
-              : await page.locator(".project-head-main").boundingBox();
-          const left = width === 390 ? 0 : Math.max(0, row?.left ?? 0);
-          const right =
-            width === 390 ? width : Math.min(width, row?.right ?? width);
-          return (
-            !!box &&
-            box.x >= left - 1 &&
-            box.y >= 0 &&
-            (width === 390 ||
-              (!!heading && box.y >= heading.y + heading.height - 1)) &&
-            box.x + box.width <= right + 1 &&
-            (width === 390 || box.width <= 28 * 16 + 1) &&
-            box.y + box.height <= height + 1
-          );
-        })
-        .toBe(true);
-    };
+    await addFormsCatalogue(page);
     const frame = (name: string, width: number, height: number) =>
       shot(page, {
         path: info.outputPath(`${name}-${String(width)}x${String(height)}.png`),
@@ -1007,7 +1122,7 @@ test(
       await picker.click();
       const release = list.getByRole("option", { name: /release.*gitlab/ });
       await expect(release).toBeVisible();
-      await inside(picker, list, width, height);
+      await expectPopupInside(page, picker, list, width, height);
       if (width !== 1024) await frame("worktree-branches-open", width, height);
       if (width === 1024) {
         await release.click();
@@ -1030,6 +1145,39 @@ test(
             base: { ref: "refs/remotes/gitlab/release" },
           });
       }
+    }
+  },
+);
+
+test(
+  "strictness keeps the branch picker in bounds and can re-add an override",
+  {
+    annotation: [
+      {
+        type: "why-widths",
+        description:
+          "The phone sheet has different bounds from the compact and wider desktop popups.",
+      },
+      {
+        type: "why-engines",
+        description:
+          "Chromium and WebKit lay out the shared popup differently when it takes its width from the form.",
+      },
+    ],
+  },
+  async ({ page }, info) => {
+    await addFormsCatalogue(page);
+    const frame = (name: string, width: number, height: number) =>
+      shot(page, {
+        path: info.outputPath(`${name}-${String(width)}x${String(height)}.png`),
+        animations: "disabled",
+      });
+    for (const [width, height] of [
+      [390, 844],
+      [800, 600],
+      [1024, 768],
+    ] as const) {
+      await page.setViewportSize({ width, height });
       await page.goto(`/?project=${teamId}`);
       const strictness = page.getByRole("region", { name: "Строгость" });
       await strictness
@@ -1044,7 +1192,7 @@ test(
       const pick = branches.getByRole("option", { name: /release.*gitlab/ });
       await add.click();
       await expect(pick).toBeVisible();
-      await inside(add, branches, width, height);
+      await expectPopupInside(page, add, branches, width, height);
       if (width !== 1024)
         await frame("strictness-branches-open", width, height);
       if (width === 1024) {
