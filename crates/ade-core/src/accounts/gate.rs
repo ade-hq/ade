@@ -50,6 +50,8 @@ pub(crate) enum Gates {
     Strict,
     /// An agent asked for this start (`asked_checks`).
     Asked,
+    /// The same without a name of an account, on the one that this agent works on itself.
+    AskedOnOwn,
     /// A person did.
     Pressed,
 }
@@ -65,7 +67,7 @@ impl Gates {
     }
 
     pub(crate) fn asked(self) -> bool {
-        matches!(self, Self::Asked | Self::Pressed)
+        matches!(self, Self::Asked | Self::AskedOnOwn | Self::Pressed)
     }
 }
 
@@ -811,7 +813,7 @@ impl Service {
     /// A subscription pays, without extra charges by a person's word. No number was ever read for
     /// this sign-in, and nothing says that a limit is used up: no agent stands at one, and the
     /// client did not name a full window without its time. The token of a subscription passes for a
-    /// person alone.
+    /// person, and for an agent on the account that it works on itself.
     pub(crate) fn never_numbered(
         &self,
         store: &Store,
@@ -821,7 +823,7 @@ impl Service {
     ) -> std::result::Result<bool, StoreError> {
         let pays = match row.account.payer() {
             Payer::Plan => gates.asked(),
-            Payer::Token => gates == Gates::Pressed,
+            Payer::Token => matches!(gates, Gates::Pressed | Gates::AskedOnOwn),
             Payer::Key | Payer::Untold => false,
         };
         let full =
