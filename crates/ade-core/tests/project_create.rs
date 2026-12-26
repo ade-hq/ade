@@ -2650,3 +2650,50 @@ fn the_wizards_first_agent_never_starts_on_a_paid_default_beside_a_subscription(
         Some(account.as_str())
     );
 }
+
+/// Event: the same person has chosen all accounts for new projects themselves.
+#[test]
+fn the_wizards_first_agent_starts_by_a_template_of_all_accounts() {
+    let Some(mut core) = Core::start() else {
+        return;
+    };
+    let account = core.account("Main");
+    let writer = Connection::open(core.state.join("ade.sqlite3")).unwrap();
+    writer
+        .busy_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    let overage: String = writer
+        .query_row("SELECT overage FROM accounts", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(overage, "unknown");
+    let all = json!({"accounts": "all", "auto_move": true, "allowed": [], "overflow": []});
+    writer
+        .execute(
+            "UPDATE account_plan_default SET plan = ?1, revision = revision + 1",
+            [all.to_string()],
+        )
+        .unwrap();
+    drop(writer);
+
+    let response = core.create(&team("first", None));
+    assert_eq!(response["ok"], true, "{response}");
+    let creation = &response["result"]["creation"];
+    assert_eq!(creation["state"], "done", "{creation}");
+    until_launches(&mut core, 1);
+    let project = response["result"]["project"]["id"].as_str().unwrap();
+    let all: i64 = core
+        .database()
+        .query_row(
+            "SELECT all_accounts FROM project_account_settings WHERE project_id = ?1",
+            [project],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(all, 1);
+    let roles = core.roles(project);
+    let pm = roles.iter().find(|role| role["key"] == "pm").unwrap();
+    assert_eq!(
+        core.role_account(pm["id"].as_str().unwrap()).as_deref(),
+        Some(account.as_str())
+    );
+}

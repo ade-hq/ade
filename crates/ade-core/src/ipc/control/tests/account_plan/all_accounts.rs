@@ -55,6 +55,35 @@ fn person_choice(core: &Core, started: &Value) -> Option<String> {
     choice.unwrap().map(|(_, account)| account)
 }
 
+async fn stops(core: &Core, started: &Value) {
+    wait("the agent outside the project's accounts to stop", || {
+        terminal_generation(core, &started["terminal"], 1)
+            .is_none()
+            .then_some(())
+    })
+    .await;
+}
+
+async fn can_charge(owner: &mut Client, account: &Account) {
+    let args = json!({"account_id":account.id, "overage":"possible"});
+    ok(&owner.req("account.update", args).await);
+}
+
+/// What the page shows before a person presses Start for a new agent.
+async fn shown(core: &Core, project: &str) -> Value {
+    let mut window = directory_test_picker(core).await;
+    let args = json!({"project_id":project, "target":"new_agent", "client":"claude_code"});
+    ok(&window.req("account.plan.preview", args).await).clone()
+}
+
+/// The window of this build (`knows`), or one that was open before the update.
+async fn editor(core: &Core, knows: bool) -> Client {
+    let all = knows.then_some("account_plan_all");
+    let features = FEATURES.iter().copied().chain(["account_plan"]).chain(all);
+    let features: Vec<_> = features.collect();
+    core.hello(core.owner_pid, None, &features).await.0
+}
+
 /// Event: a new person connects one subscription and presses Start. Nobody has asked them about
 /// extra charges.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -138,20 +167,18 @@ async fn a_checked_account_that_cannot_serve_the_role_does_not_refuse_its_start(
     assert_no_launch(&core);
 }
 
-/// Event: a person starts one agent on a paid key by hand. The key is never one of all accounts.
+/// Event: a person starts one agent on a paid key by hand, and another on an agent's proposal. The
+/// key is never one of all accounts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn only_an_account_that_the_person_named_keeps_its_agent_outside_the_list() {
+async fn in_a_project_on_all_accounts_a_person_keeps_an_agent_on_an_account_they_named() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
     let project = core.project("team");
     let claude = AccountClient::ClaudeCode;
     let listed = Account::register(&core, &mut owner, "listed", claude, false).await;
-    let other = Account::register(&core, &mut owner, "other", claude, false).await;
     let key = Account::register(&core, &mut owner, "key", claude, true).await;
-    for account in [&listed, &other] {
-        account.reading(&core, 20, now() + 3_600_000);
-    }
-    plan(&core, &project, &[(&listed, None)], &[], false);
+    listed.reading(&core, 20, now() + 3_600_000);
+    works_on_all(&core, &project);
 
     let (by_person, launch) = core
         .launch(&mut owner, &project, &key.id, "paid", "worker")
@@ -163,26 +190,55 @@ async fn only_an_account_that_the_person_named_keeps_its_agent_outside_the_list(
         .launch(&mut owner, &project, &listed.id, "pm", "pm")
         .await;
     let (mut pm, _) = core.capability(&process).await;
-    let (by_agent, launch) = core
-        .launch(&mut pm, &project, &other.id, "other", "worker")
+    let args = json!({"project_id":project, "role":{"key":"other","title":"other"},
+        "client":"claude_code", "account_id":key.id, "cwd":{"kind":"project"},
+        "control":{"set":"worker"}});
+    let asked = pm
+        .mutation("agent.start", args.clone(), Uuid::now_v7())
         .await;
+    let approval = asked["error"]["details"]["approval_id"].clone();
+    let yes = json!({"approval_id":approval, "decision":"approve"});
+    ok(&owner.req("control.approval.decide", yes).await);
+    pm.id += 1;
+    pm.send(
+        &json!({"t":"req", "id":pm.id, "op":"agent.start", "op_id":Uuid::now_v7(),
+        "approval":{"approval_id":approval}, "args":args}),
+    )
+    .await;
+    let response = pm.read().await;
+    let by_agent = ok(&response).clone();
+    assert_account(&by_agent, &key);
+    let launch = last_launch(&core);
     let mut peer = verified_claude(&core, &by_agent["terminal"], &launch, false).await;
     report_idle(&mut peer, &by_agent["terminal"], &launch).await;
 
     check_gates(&core, &project);
-    wait("the agent on an account that an agent named", || {
-        terminal_generation(&core, &by_agent["terminal"], 1)
-            .is_none()
-            .then_some(())
-    })
-    .await;
+    stops(&core, &by_agent).await;
     assert!(terminal_generation(&core, &by_person["terminal"], 1).is_some());
+}
 
-    // The same with all subscriptions: the key is still no part of them.
-    works_on_all(&core, &project);
+/// Event: the same in a project with a list of its own. The list is what the project may spend, so
+/// it stops every agent outside it, whoever named the account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_list_stops_an_agent_on_an_account_that_a_person_named_outside_it() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let claude = AccountClient::ClaudeCode;
+    let listed = Account::register(&core, &mut owner, "listed", claude, false).await;
+    let other = Account::register(&core, &mut owner, "other", claude, false).await;
+    for account in [&listed, &other] {
+        account.reading(&core, 20, now() + 3_600_000);
+    }
+    plan(&core, &project, &[(&listed, None)], &[], false);
+    let (started, launch) = core
+        .launch(&mut owner, &project, &other.id, "other", "worker")
+        .await;
+    assert_eq!(person_choice(&core, &started), Some(other.id.clone()));
+    let mut peer = verified_claude(&core, &started["terminal"], &launch, false).await;
+    report_idle(&mut peer, &started["terminal"], &launch).await;
     check_gates(&core, &project);
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    assert!(terminal_generation(&core, &by_person["terminal"], 1).is_some());
+    stops(&core, &started).await;
 }
 
 /// Event: the person unticks the account that they once named for an agent.
@@ -208,12 +264,7 @@ async fn an_account_that_the_person_takes_away_stops_the_agent_they_put_there() 
     plan(&core, &pair.project, &[(&pair.first, None)], &[], false);
     assert_eq!(person_choice(&core, &started), None);
     check_gates(&core, &pair.project);
-    wait("the agent on the account that was taken away", || {
-        terminal_generation(&core, &started["terminal"], 1)
-            .is_none()
-            .then_some(())
-    })
-    .await;
+    stops(&core, &started).await;
 }
 
 /// All means the subscriptions of now: the default first, no key, and one connected later too.
@@ -293,4 +344,155 @@ async fn with_no_subscription_left_a_start_is_refused_as_with_an_empty_plan() {
     let started = start_as(&mut owner, &all, "worker").await;
     assert_account(ok(&started), &first);
     assert_home(&last_launch(&core), &first);
+}
+
+/// Event: Claude Code has said that the only subscription can charge extra, or the person has. A
+/// start that names no account must not spend there, whoever asks for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_subscription_known_to_charge_extra_starts_only_when_it_is_named() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let paid = unchecked(&core, &mut owner, "paid").await;
+    works_on_all(&core, &project);
+    // It starts while nobody has said anything, and stands when the word comes.
+    let before = ok(&start_as(&mut owner, &project, "worker").await).clone();
+    assert_account(&before, &paid);
+    assert_home(&last_launch(&core), &paid);
+    can_charge(&mut owner, &paid).await;
+
+    let next = shown(&core, &project).await;
+    assert!(next["next"].is_null(), "{next}");
+    assert_eq!(next["reason"], "metered", "{next}");
+    let refused = start_as(&mut owner, &project, "lead").await;
+    assert_eq!(refused["error"]["code"], "no_account", "{refused}");
+    let stopped = owner
+        .mutation("agent.stop", stop(&before), Uuid::now_v7())
+        .await;
+    ok(&stopped);
+    let mut again = stop(&before);
+    again["session"] = json!("new");
+    let refused = owner
+        .mutation("agent.relaunch", again, Uuid::now_v7())
+        .await;
+    assert_eq!(refused["error"]["code"], "no_account", "{refused}");
+    assert_no_launch(&core);
+
+    // Named by the person it starts, and an agent that names it asks the person.
+    let (_, process) = core
+        .launch(&mut owner, &project, &paid.id, "pm", "pm")
+        .await;
+    let (mut pm, _) = core.capability(&process).await;
+    let mut args = json!({"project_id":project, "role":{"key":"other","title":"other"},
+        "client":"claude_code", "cwd":{"kind":"project"}, "control":{"set":"worker"}});
+    let refused = pm
+        .mutation("agent.start", args.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(refused["error"]["code"], "no_account", "{refused}");
+    args["account_id"] = json!(paid.id);
+    let asked = pm.mutation("agent.start", args, Uuid::now_v7()).await;
+    assert_eq!(asked["error"]["code"], "approval_required", "{asked}");
+    assert_no_launch(&core);
+
+    // One that nobody has answered for goes before the default that can charge.
+    let open = unchecked(&core, &mut owner, "open").await;
+    let next = shown(&core, &project).await;
+    assert_eq!(next["next"]["account_id"], open.id, "{next}");
+    let response = start_as(&mut owner, &project, "lead").await;
+    assert_account(ok(&response), &open);
+    assert_home(&last_launch(&core), &open);
+}
+
+/// Event: Claude Code is signed in with a key where a subscription was connected. Every use of the
+/// key is paid.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_subscription_whose_client_is_signed_in_with_a_key_is_no_unchecked_one() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let only = unchecked(&core, &mut owner, "only").await;
+    works_on_all(&core, &project);
+    // The check that the registration asked for ends first, or its answer would come over this.
+    let checked = json!({"account_id":only.id});
+    ok(&owner.req("account.check_sign_in", checked).await);
+    let next = shown(&core, &project).await;
+    assert_eq!(next["next"]["account_id"], only.id, "{next}");
+    let by_key = "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', 'signed_in',
+        '$.method', 'api_key') WHERE id = ?1";
+    assert_eq!(core.db().execute(by_key, params![only.id]).unwrap(), 1);
+    let next = shown(&core, &project).await;
+    assert!(next["next"].is_null(), "{next}");
+    let refused = start_as(&mut owner, &project, "worker").await;
+    assert_eq!(refused["error"]["code"], "no_account", "{refused}");
+    assert_no_launch(&core);
+}
+
+/// Event: an agent works on the only unchecked subscription until its limit. The page must not
+/// offer a start that the core refuses, and says when it can go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_used_up_unchecked_subscription_is_shown_with_its_reset() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let only = unchecked(&core, &mut owner, "only").await;
+    works_on_all(&core, &project);
+    let next = shown(&core, &project).await;
+    assert_eq!(next["next"]["account_id"], only.id, "{next}");
+    assert!(next["reason"].is_null() && next["retry_at"].is_null());
+
+    let reset = now() + 3_600_000;
+    only.reading(&core, 100, reset);
+    let next = shown(&core, &project).await;
+    assert!(next["next"].is_null(), "{next}");
+    assert_eq!(next["reason"], "vendor_limit_reached", "{next}");
+    assert_eq!(next["retry_at"], timestamp(reset), "{next}");
+    let refused = start_as(&mut owner, &project, "worker").await;
+    let details = &refused["error"]["details"];
+    assert_eq!(details["reason"], next["reason"], "{refused}");
+    assert_eq!(details["resets_at"], next["retry_at"], "{refused}");
+    assert_no_launch(&core);
+}
+
+/// Event: a window or a phone page that was open before the update changes the switch of a project
+/// on all accounts. It shows the accounts of now as a list and does not know the rule.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_older_window_does_not_turn_all_accounts_into_a_list() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let only = unchecked(&core, &mut owner, "only").await;
+    let list = json!([{"account_id":only.id, "client":"claude_code", "spend_cap":null,
+        "limit_share_percent":null, "five_hour_share_percent":null}]);
+    let mut older = editor(&core, false).await;
+    let mut current = editor(&core, true).await;
+    for place in [json!({}), json!({"project_id":project})] {
+        let asked = |revision: &Value, plan: Value| {
+            let mut args = place.clone();
+            args["revision"] = revision.clone();
+            args["plan"] = plan;
+            args
+        };
+        let first = current.req("account.plan.get", place.clone()).await;
+        let all = json!({"accounts":"all", "auto_move":true, "allowed":[], "overflow":[]});
+        let args = asked(&ok(&first)["revision"], all);
+        ok(&current.req("account.plan.set", args).await);
+
+        let before = older.req("account.plan.get", place.clone()).await;
+        let listed = json!({"auto_move":false, "allowed":list, "overflow":[]});
+        let args = asked(&ok(&before)["revision"], listed);
+        let refused = older.req("account.plan.set", args.clone()).await;
+        let error = &refused["error"];
+        assert_eq!(error["code"], "invalid_argument", "{refused}");
+        assert_eq!(error["details"]["reason"], "account_plan_all", "{refused}");
+        let after = older.req("account.plan.get", place.clone()).await;
+        assert_eq!(ok(&after), ok(&before));
+
+        // A window that knows the rule makes a list of it, and that list the older one may edit.
+        let saved = current.req("account.plan.set", args).await;
+        assert!(ok(&saved)["plan"]["accounts"].is_null(), "{saved}");
+        let switched = json!({"auto_move":true, "allowed":list, "overflow":[]});
+        let args = asked(&ok(&saved)["revision"], switched);
+        let saved = older.req("account.plan.set", args).await;
+        assert_eq!(ok(&saved)["plan"]["auto_move"], true, "{saved}");
+    }
 }
