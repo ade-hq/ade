@@ -1659,6 +1659,8 @@ fn plain_owner_git(program: &Path, worktree: &Path, env: &ade_platform::Environm
             .current_dir(worktree)
             .env_clear()
             .envs(env.iter())
+            // The owner sets GIT_DIR, so plain Git needs its intended checkout explicitly.
+            .args(["--work-tree", "."])
             .args(["-c", "maintenance.auto=false", "-c", "gc.auto=0"])
             .args(args)
             .output()
