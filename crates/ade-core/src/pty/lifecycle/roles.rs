@@ -1467,15 +1467,31 @@ impl Manager {
             } else {
                 super::managed_plan::choose
             };
-            let pick = choose(
-                service,
-                store,
-                plan,
-                request,
-                offered,
-                location.cwd.as_path(),
-                (Default::default(), Some(asked)),
-            )?;
+            let cwd = location.cwd.as_path();
+            let mut excluded = std::collections::BTreeSet::new();
+            let mut unanswered = None;
+            let pick = loop {
+                let choice = (excluded.clone(), Some(asked.clone()));
+                let (plan, request, offered) = (plan.clone(), request.clone(), offered.clone());
+                let pick = match choose(service, store, plan, request, offered, cwd, choice) {
+                    Ok(pick) => pick,
+                    Err(cause) => return Err(unanswered.unwrap_or(cause)),
+                };
+                if super::managed_plan::is_person(&receipt.request.principal) {
+                    break pick;
+                }
+                let id = pick.selected.account_id.clone();
+                match super::managed_plan::check_unpressed(service, store, &pick, cwd) {
+                    Ok(()) => break pick,
+                    Err(cause) if cause.code != ErrorCode::NoMoveTarget => return Err(cause),
+                    Err(cause) => {
+                        if crate::accounts::moves::no_answer(&cause) {
+                            unanswered = Some(super::managed_plan::payer_unanswered(&id));
+                        }
+                        excluded.insert(id);
+                    }
+                }
+            };
             pick.apply(&mut role);
             if role.client != client {
                 if args.managed == Some(true) {

@@ -110,6 +110,8 @@ pub(in crate::pty::lifecycle) struct Press {
     asked: Option<Asked>,
     /// `Gates::Asked` where somebody asked for the press, which a preview answers for.
     gates: Gates,
+    /// An agent asked for the start and no person: the client says first who pays.
+    unpressed: bool,
 }
 
 /// The person's choice, looked at for this press.
@@ -297,6 +299,7 @@ impl Press {
         let mut press = Self::of(service, store, role, plan)?;
         press.asked = Some(asked);
         press.gates = gates;
+        press.unpressed = !is_person(&request.principal);
         if args.session == AdapterSessionMode::Resume {
             // A session outside the registered accounts stays where the launch finds it.
             if !press.goes_on(store)? {
@@ -361,6 +364,7 @@ impl Press {
             stays: false,
             asked: None,
             gates: Gates::Asked,
+            unpressed: false,
         })
     }
 
@@ -531,7 +535,32 @@ impl Press {
             return Err(unusable(id, "metered"));
         }
         self.own_account(service, db, source, preview)?;
-        self.own_room(service, db, source, preview)
+        self.own_room(service, db, source, preview)?;
+        if self.unpressed && !preview {
+            // Last, so that nothing waits between the answer and the start.
+            self.own_account_pays(service, db, source)?;
+        }
+        Ok(())
+    }
+
+    /// A key would pay for the session's own account: it does not go on there by the plan. A client
+    /// that gives no answer sends the session nowhere.
+    fn own_account_pays(&self, service: &Service, db: &SharedStore, source: &Source) -> Result<()> {
+        let id = source.account_id.as_str();
+        let row = {
+            let store = db.lock().expect("store poisoned");
+            store.account(id).map_err(store_failure)?
+        };
+        let row = row.ok_or_else(changed)?;
+        moves::check_own_account_pays(service, &row, &source.id, &self.cwd).map_err(|cause| {
+            if accounts::moves::no_answer(&cause) {
+                payer_unanswered(id)
+            } else if stands_in_the_way(&cause) {
+                unusable(id, "billing_unverified")
+            } else {
+                cause
+            }
+        })
     }
 
     /// Room on the session's own account by the start bound. A reading that stays unknown sends
@@ -688,6 +717,20 @@ impl Press {
                     excluded.insert(id);
                     continue;
                 }
+            }
+            // A session that goes to another account has just been admitted there by the same question.
+            if self.source.is_none()
+                && self.unpressed
+                && !preview
+                && let Err(cause) = check_unpressed(service, db, &pick, &self.cwd)
+            {
+                if accounts::moves::no_answer(&cause) {
+                    forbidden = Some(payer_unanswered(&id));
+                } else if !stands_in_the_way(&cause) {
+                    return Err(cause);
+                }
+                excluded.insert(id);
+                continue;
             }
             return Ok(Route {
                 account_id: id,

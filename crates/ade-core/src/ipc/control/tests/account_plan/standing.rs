@@ -37,6 +37,8 @@ struct Vendor {
     listed: AtomicUsize,
     /// The client has been updated since the accounts were added.
     updated: AtomicBool,
+    /// Who the client says is signed in. Without it, the plan.
+    method: Mutex<Option<&'static str>>,
 }
 
 impl Vendor {
@@ -76,7 +78,11 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                 ["auth", "status"] | ["--safe-mode", "auth", "status"] => {
                     registrations.status(&ctx);
                     let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
-                    let status = json!({"authMethod": "claude.ai", "subscriptionType": "pro",
+                    let method = double.method.lock().unwrap().unwrap_or("claude.ai");
+                    if method == "silent" {
+                        return;
+                    }
+                    let status = json!({"authMethod": method, "subscriptionType": "pro",
                                         "configDirectory": home.map(PathBuf::from)});
                     ctx.write_out(status.to_string().as_bytes()).unwrap();
                 }
