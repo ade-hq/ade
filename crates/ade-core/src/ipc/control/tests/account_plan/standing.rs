@@ -13,6 +13,7 @@ mod missing_package;
 mod model_list;
 mod restart;
 mod resumed;
+mod signed_outside;
 mod stopped_work;
 
 const PROVED: &str = "recovery.limit_reset_proved";

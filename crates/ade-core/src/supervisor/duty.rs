@@ -1554,8 +1554,20 @@ pub(crate) fn aged(account: &str) -> i64 {
     })
 }
 
+/// Test builds only. The accounts whose next admission is judged by a clock put forward by so much.
+#[cfg(test)]
+pub(crate) static LATER: Mutex<Vec<(String, i64)>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub(crate) fn later(account: &str) -> i64 {
+    let mut later = LATER.lock().expect("later admissions poisoned");
+    let found = later.iter().position(|(one, _)| one == account);
+    found.map_or(0, |found| later.remove(found).1)
+}
+
 /// Test builds only. Each start that a recovery has admitted: the account, when, whether the
-/// announced reset of that account let it go on, and whether Claude Code was asked for it first.
+/// announced reset of that account let it go on, and whether Claude Code was asked for a start by
+/// such a time.
 #[cfg(test)]
 pub(crate) static ADMITTED: Mutex<Vec<(String, i64, bool, bool)>> = Mutex::new(Vec::new());
 

@@ -22,8 +22,8 @@ use crate::{
     supervisor::{Service, now},
     wire::{
         accounts::{
-            AccountClient, AccountLimitReading, AccountSignIn, HomeLocation, HomeState,
-            LimitSource, LimitVerdict, MoveSkipReason, SignInState, parse_limit_timestamp,
+            AccountClient, AccountLimitReading, HomeLocation, HomeState, LimitSource, LimitVerdict,
+            MoveSkipReason, Payer, SignInState, parse_limit_timestamp,
         },
         agents::RolePermission,
         common::ErrorCode,
@@ -157,6 +157,31 @@ pub(crate) fn metered_refusal(
     row: &AccountRecord,
 ) -> Option<crate::wire::common::Error<ErrorCode>> {
     (!non_metered(row)).then(|| metered(&row.account.id, false))
+}
+
+/// Whether the sign-in that the client tells is the plan's own. `Err` as in `recovery_route`.
+fn of_the_plan(row: &AccountRecord, live: Live) -> std::result::Result<(), (bool, &'static str)> {
+    let method = match row.account.client {
+        AccountClient::Codex => "chatgpt",
+        _ => "claude.ai",
+    };
+    let live = match live {
+        Live::SignIn(live) => live,
+        Live::Nobody => return Err((false, "sign_in")),
+        // No answer from the client: ask again at the next check.
+        Live::NoAnswer => return Err((true, "sign_in_check")),
+    };
+    match live.state {
+        SignInState::SignedIn if live.method.as_deref() == Some(method) => Ok(()),
+        SignInState::Unknown => Err((true, "sign_in_check")),
+        SignInState::SignedIn => {
+            let mut account = row.account.clone();
+            account.sign_in = live;
+            let key = account.payer() == Payer::Key;
+            Err((false, if key { "metered" } else { "billing_route" }))
+        }
+        _ => Err((false, "sign_in")),
+    }
 }
 
 impl Service {
@@ -557,39 +582,48 @@ impl Service {
         start: Start,
     ) -> std::result::Result<(), (bool, &'static str)> {
         self.recovery_route_stands(row, cwd, billing)?;
-        let live = match row.account.client {
-            AccountClient::ClaudeCode => match self.live_claude_sign_in(row, cwd, start) {
-                Ok(Live::SignIn(live)) => Some((live, "claude.ai")),
-                Ok(Live::Nobody) => return Err((false, "sign_in")),
-                // No answer from the client: ask again at the next check.
-                Ok(Live::NoAnswer) | Err(_) => return Err((true, "sign_in_check")),
-            },
-            AccountClient::Codex => Some((
-                super::codex::sign_in_at(
-                    &self.platform,
-                    row,
-                    cwd,
-                    self.accounts.vendor_timeout,
-                    now(),
-                )
-                .unwrap_or_else(|| AccountSignIn {
-                    state: SignInState::Unknown,
-                    ..row.account.sign_in.clone()
-                }),
-                "chatgpt",
-            )),
-            _ => None,
-        };
-        if let Some((live, method)) = live {
-            match live.state {
-                SignInState::SignedIn if live.method.as_deref() == Some(method) => {}
-                // No answer from the client: ask again at the next check.
-                SignInState::Unknown => return Err((true, "sign_in_check")),
-                SignInState::SignedIn => return Err((false, "billing_route")),
-                _ => return Err((false, "sign_in")),
-            }
+        self.plan_signed_in(row, cwd, start)
+    }
+
+    /// Whether the client says now that the plan's own sign-in would pay for a turn in `cwd`, asked
+    /// before the core lets a running agent go on. Agents of one account share the answer.
+    pub(crate) fn plan_pays_now(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+    ) -> std::result::Result<(), (bool, &'static str)> {
+        if row.account.client != AccountClient::Codex {
+            return self.plan_signed_in(row, cwd, Start::Again);
         }
-        Ok(())
+        let interval = self.accounts.limits.min_interval_ms;
+        let live = (self.accounts.signed_in.read(row, cwd, interval)).unwrap_or_else(|| {
+            let asked = now();
+            let live = self.codex_sign_in(row, cwd);
+            self.accounts.signed_in.note(row, cwd, live, asked)
+        });
+        of_the_plan(row, live)
+    }
+
+    fn codex_sign_in(&self, row: &AccountRecord, cwd: &Path) -> Live {
+        let timeout = self.accounts.vendor_timeout;
+        super::codex::sign_in_at(&self.platform, row, cwd, timeout, now())
+            .map_or(Live::NoAnswer, Live::SignIn)
+    }
+
+    fn plan_signed_in(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        start: Start,
+    ) -> std::result::Result<(), (bool, &'static str)> {
+        let live = match row.account.client {
+            AccountClient::ClaudeCode => self
+                .live_claude_sign_in(row, cwd, start)
+                .unwrap_or(Live::NoAnswer),
+            AccountClient::Codex => self.codex_sign_in(row, cwd),
+            _ => return Ok(()),
+        };
+        of_the_plan(row, live)
     }
 
     /// The part of `recovery_route` that asks no client.

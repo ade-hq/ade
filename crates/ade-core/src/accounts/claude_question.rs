@@ -82,6 +82,7 @@ pub(super) enum Start {
     ByTime,
 }
 
+#[derive(Clone)]
 pub(super) enum Live {
     SignIn(AccountSignIn),
     Nobody,
@@ -211,6 +212,93 @@ impl Answers {
             && named.sign_in == row.account.sign_in
             && (0..=PROOF_MS).contains(&(now() - named.at));
         counts.then(|| read(named))
+    }
+}
+
+/// What a client said when it was asked who is signed in, right before a start of the core's own.
+struct Told {
+    folder: FileId,
+    stored: AccountSignIn,
+    at: i64,
+    live: Live,
+}
+
+/// The last such answer of each account and folder of work, whose settings can change the sign-in.
+/// Agents that go on together share it, a missing answer too; nothing of it is stored.
+#[derive(Default)]
+pub(crate) struct SignedIn {
+    told: Mutex<HashMap<(String, PathBuf), Told>>,
+    /// When adehq itself last learned of a change of the account: a sign-in tab closed, a check of
+    /// the sign-in, an edit. No answer to an earlier question counts after it.
+    ended: Mutex<HashMap<String, i64>>,
+}
+
+impl SignedIn {
+    /// `asked`: when the question was put. The answer counts for nobody when it returns no answer.
+    pub(super) fn note(&self, row: &AccountRecord, cwd: &Path, live: Live, asked: i64) -> Live {
+        if asked < self.ended_at(&row.account.id) {
+            return Live::NoAnswer;
+        }
+        let told = Told {
+            folder: row.file_id.clone(),
+            stored: row.account.sign_in.clone(),
+            at: now(),
+            live: live.clone(),
+        };
+        let mut answers = self.told.lock().expect("sign-in answers poisoned");
+        answers.insert((row.account.id.clone(), cwd.to_owned()), told);
+        live
+    }
+
+    pub(super) fn end(&self, account: &str) {
+        let mut ended = self.ended.lock().expect("ended answers poisoned");
+        ended.insert(account.to_owned(), now());
+    }
+
+    /// Whether adehq learned nothing of the account since the answer of that time.
+    pub(crate) fn stands(&self, account: &str, told: i64) -> bool {
+        told > self.ended_at(account)
+    }
+
+    fn ended_at(&self, account: &str) -> i64 {
+        let ended = self.ended.lock().expect("ended answers poisoned");
+        ended.get(account).copied().unwrap_or(0)
+    }
+
+    /// The answer while it proves a sign-in, for the same folder and the sign-in stored then. A
+    /// missing one holds back the next question for `interval`.
+    pub(super) fn read(&self, row: &AccountRecord, cwd: &Path, interval: i64) -> Option<Live> {
+        self.told(row, cwd, interval).map(|(_, live)| live)
+    }
+
+    /// The same, with the time at which it was given.
+    fn told(&self, row: &AccountRecord, cwd: &Path, interval: i64) -> Option<(i64, Live)> {
+        let answers = self.told.lock().expect("sign-in answers poisoned");
+        let told = answers.get(&(row.account.id.clone(), cwd.to_owned()))?;
+        let bound = match told.live {
+            Live::NoAnswer => interval.min(PROOF_MS),
+            _ => PROOF_MS,
+        };
+        let counts = told.folder == row.file_id
+            && told.stored == row.account.sign_in
+            && self.stands(&row.account.id, told.at)
+            && (0..bound).contains(&(now() - told.at));
+        counts.then(|| (told.at, told.live.clone()))
+    }
+
+    /// An answer that was too old for a start is used by none.
+    pub(crate) fn drop_answers_of(&self, account: &str) {
+        let mut answers = self.told.lock().expect("sign-in answers poisoned");
+        answers.retain(|(id, _), _| id != account);
+    }
+
+    /// As if the answers had been given `by` earlier.
+    #[cfg(test)]
+    pub(crate) fn age(&self, by: i64) {
+        let mut answers = self.told.lock().expect("sign-in answers poisoned");
+        answers.values_mut().for_each(|told| told.at -= by);
+        let mut ended = self.ended.lock().expect("ended answers poisoned");
+        ended.values_mut().for_each(|at| *at -= by);
     }
 }
 
@@ -673,20 +761,12 @@ impl Service {
         cwd: &Path,
         start: Start,
     ) -> Result<Live> {
-        let stored = || Live::SignIn(row.account.sign_in.clone());
-        if start == Start::ByTime {
-            let turn = self.claude_turn(row).or_else(|| {
-                let gone = !self.holds_claude(row, HELD);
-                gone.then(|| self.claude_turn(row))?
-            });
-            return Ok(turn
-                .and_then(|turn| self.claude_status(row, false, Some(cwd), turn))
-                .filter(|answer| answer.state != SignInState::Unknown)
-                .map_or(Live::NoAnswer, Live::SignIn));
-        }
-        // Nobody waits here for a folder that is never asked and whose stored state counts.
-        if start != Start::ByHand && claude_usage::unaskable(row).is_some() {
-            return Ok(stored());
+        // No question about the limits comes first by an announced time, nor in a folder that is
+        // never asked for them.
+        if start == Start::ByTime
+            || start != Start::ByHand && claude_usage::unaskable(row).is_some()
+        {
+            return Ok(self.status_before_start(row, cwd, None, start));
         }
         // One answer serves every role that goes on: its client can still be held in the folder, and
         // the next one would say the same.
@@ -725,23 +805,96 @@ impl Service {
             }
             Asked::Said(Some(Said::Fresh), turn) => turn,
             // The client has ended without a word that adehq knows, and the next time can be no
-            // better. The role goes on by the stored sign-in, as any start does.
-            Asked::Said(None, _) if start == Start::Again => return Ok(stored()),
+            // better.
+            Asked::Said(None, turn) if start == Start::Again => turn,
             // The service refuses the numbers for some minutes after several starts in a row. The
             // stored ones say whether there is room, and without room nothing more is asked.
             Asked::Said(Some(Said::Named), turn) if self.claude_room(&row.account.id)? => turn,
-            Asked::Unable(_, turn) if start == Start::ByHand => Some(turn),
-            Asked::Said(Some(Said::Organisation), turn) if start == Start::ByHand => turn,
-            Asked::Unable(..) | Asked::Said(Some(Said::Organisation), _) => return Ok(stored()),
+            Asked::Unable(_, turn) => Some(turn),
+            Asked::Said(Some(Said::Organisation), turn) => turn,
             Asked::Said(..) | Asked::NoAnswer => return Ok(Live::NoAnswer),
         };
         let Some(turn) = turn.or_else(next_turn) else {
             return Ok(Live::NoAnswer);
         };
-        Ok(self
-            .claude_status(row, false, Some(cwd), turn)
+        if start != Start::ByHand {
+            return Ok(self.status_before_start(row, cwd, Some(turn), start));
+        }
+        Ok(self.live_status(row, cwd, turn))
+    }
+
+    /// The folder once a client that ends soon has left it.
+    fn turn_before_start(&self, row: &AccountRecord) -> Option<Turn> {
+        self.claude_turn(row).or_else(|| {
+            let gone = !self.holds_claude(row, HELD);
+            gone.then(|| self.claude_turn(row))?
+        })
+    }
+
+    fn live_status(&self, row: &AccountRecord, cwd: &Path, turn: Turn) -> Live {
+        self.claude_status(row, false, Some(cwd), turn)
             .filter(|answer| answer.state != SignInState::Unknown)
-            .map_or(Live::NoAnswer, Live::SignIn))
+            .map_or(Live::NoAnswer, Live::SignIn)
+    }
+
+    /// Who is signed in now, for a start of the core's own: the stored word does not count, since a
+    /// key can have been signed in outside adehq. One answer serves all who start there within the
+    /// time that it proves a sign-in, and so does a look that has to begin anew. A client that gave
+    /// none is asked again at each look by an announced time.
+    fn status_before_start(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        turn: Option<Turn>,
+        start: Start,
+    ) -> Live {
+        let interval = self.accounts.limits.min_interval_ms;
+        let told = || {
+            let told = self.accounts.signed_in.read(row, cwd, interval);
+            told.filter(|live| start != Start::ByTime || !matches!(live, Live::NoAnswer))
+        };
+        if let Some(live) = told() {
+            return live;
+        }
+        let turn = turn.or_else(|| self.turn_before_start(row));
+        // Another agent's question can have been answered while this one waited for the folder.
+        if let Some(live) = told() {
+            return live;
+        }
+        let Some(turn) = turn else {
+            return Live::NoAnswer;
+        };
+        let asked = now();
+        let live = self.live_status(row, cwd, turn);
+        let live = self.accounts.signed_in.note(row, cwd, live, asked);
+        self.store_lost_sign_in(row, &live);
+        live
+    }
+
+    /// When the client gave the answer that a start in `cwd` goes by: a shared one was given before
+    /// it was used.
+    pub(crate) fn sign_in_told_at(&self, row: &AccountRecord, cwd: &Path) -> i64 {
+        let interval = self.accounts.limits.min_interval_ms;
+        let told = self.accounts.signed_in.told(row, cwd, interval);
+        told.map_or_else(now, |(at, _)| at)
+    }
+
+    /// The account says that nobody is signed in. The status can lose a sign-in itself, when a
+    /// renewal takes longer than it waits, and nobody would learn of that otherwise.
+    fn store_lost_sign_in(&self, row: &AccountRecord, live: &Live) {
+        let Live::SignIn(told) = live else {
+            return;
+        };
+        if matches!(told.state, SignInState::SignedOut | SignInState::Expired) {
+            let mut answer = Answer::none(UsageNoneWhy::ClaudeNoAnswer);
+            answer.said = Some(Said::Nobody);
+            if self
+                .store_claude_answer(row, answer, None, Ask::Beside)
+                .is_err()
+            {
+                self.trace("account.lost_sign_in_not_stored");
+            }
+        }
     }
 
     /// Whether the stored reading shows room and is fresh enough for a move, by the time at which
