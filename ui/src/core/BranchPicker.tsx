@@ -393,7 +393,7 @@ export function BranchPicker(props: {
         disabled={props.disabled}
         busy={!!working()}
         cutRow
-        allowEmpty
+        allowEmpty={strings.core.pickPolicy.chooseClient}
         minRoomBelow={roomForRows()}
         renderLabel={(option, place) => (
           <BranchLabel name={option.label} place={place} />
