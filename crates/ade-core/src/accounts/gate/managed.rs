@@ -93,7 +93,7 @@ pub(crate) fn evaluate(
         unavailable: match account.sign_in.state {
             SignInState::SignedOut => Some(Unavailable::SignedOut),
             SignInState::Expired => Some(Unavailable::Expired),
-            _ if account.is_metered() => Some(Unavailable::Metered),
+            _ if !account.plan_may_take() => Some(Unavailable::Metered),
             _ => None,
         },
     };
