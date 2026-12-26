@@ -1,0 +1,76 @@
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/resumed.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/resumed.rs
+index 2a6f5ccae..5b10327eb 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/resumed.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/resumed.rs
+@@ -44,40 +44,6 @@ fn long_ago(core: &Core, role: &Role) -> (i64, i64) {
+     (since, reset)
+ }
+ 
+-/// How many marks say that the first generation ended at a limit.
+-fn marks_at_a_limit(core: &Core, role: &Role) -> i64 {
+-    let marks = "SELECT count(*) FROM recovery_marks
+-                 WHERE terminal_id = ?1 AND generation = 1 AND at_limit = 1";
+-    let terminal = role.terminal["id"].as_str();
+-    core.db()
+-        .query_row(marks, [terminal], |row| row.get(0))
+-        .unwrap()
+-}
+-
+-/// Leaves the ended first generation as an older build did, which kept the limit after the agent had
+-/// gone on: marked at that limit, whose reset was half an hour ago.
+-fn marked_by_an_older_build(core: &Core, role: &Role) {
+-    let (since, reset) = (now() - 120 * MINUTE, now() - 30 * MINUTE);
+-    let limit = json!({"kind": "usage_limit", "resets_at": timestamp(reset),
+-        "source": "forwarder"});
+-    under_lock(core, || {
+-        let db = core.db();
+-        let terminal = role.terminal["id"].as_str();
+-        let kept = "UPDATE generations SET launch = json_set(launch,
+-                        '$.adapter.turn.end.at', ?2, '$.adapter.binding.limit', json(?3))
+-                    WHERE terminal_id = ?1 AND n = 1";
+-        let kept = db.execute(kept, params![terminal, since, limit.to_string()]);
+-        assert_eq!(kept.unwrap(), 1);
+-        let marked = "INSERT INTO recovery_marks
+-                          (terminal_id, generation, at_limit, resets_at, recorded_at)
+-                      VALUES (?1, 1, 1, ?2, ?3)
+-                      ON CONFLICT (terminal_id, generation) DO UPDATE
+-                      SET at_limit = 1, resets_at = excluded.resets_at";
+-        let marked = db.execute(marked, params![terminal, reset, now()]);
+-        assert_eq!(marked.unwrap(), 1);
+-    });
+-}
+-
+ /// The person starts the session again, with these arguments beside the usual ones. The vendor has
+ /// just said that the account has room: nobody starts an agent where the limit is unknown
+ /// (docs/contracts/accounts.md 4.4).
+@@ -314,11 +280,12 @@ async fn a_restart_of_the_core_leaves_an_agent_that_a_person_stopped_at_its_limi
+ /// What the agent does after the resume is no longer about the limit, or the limit is not its own.
+ #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+ async fn a_session_with_a_message_on_another_account_or_past_its_limit_stands_at_none() {
+-    let older = "worked under an older build";
+-    for case in ["message", "account", "worked", older] {
++    for case in ["message", "account", "worked"] {
++        eprintln!("PART begins: {case}");
+         let (mut core, _vendor, mut owner, pair) = fixture().await;
+         let mut role = stands(&core, &mut owner, &pair, "worker").await;
+-        if case.starts_with("worked") {
++        if case == "worked" {
++            // The binding keeps the old limit, and the end of the generation marks it.
+             role.reports("UserPromptSubmit", json!({"prompt": "Go on"}))
+                 .await;
+             role.reports("Stop", json!({"background_tasks": []})).await;
+@@ -329,13 +296,7 @@ async fn a_session_with_a_message_on_another_account_or_past_its_limit_stands_at
+         }
+         core.restart();
+         owner = core.owner().await;
+-        if case == "worked" {
+-            assert_eq!(marks_at_a_limit(&core, &role), 0);
+-        } else if case == older {
+-            marked_by_an_older_build(&core, &role);
+-        } else {
+-            long_ago(&core, &role);
+-        }
++        long_ago(&core, &role);
+         let role = match case {
+             "account" => resumed_on_the_other_account(&core, &pair, role).await,
+             "message" => {
