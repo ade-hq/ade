@@ -461,6 +461,16 @@ test("@webkit the account plan names the program that can resume the session", a
   await expect(preview.locator(".account-plan-status")).toContainText(
     "The session continues if Codex verifies the move",
   );
+  await expect(
+    page.getByRole("heading", {
+      name: teamProject.name,
+      level: 2,
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Could not load projects.", { exact: true }),
+  ).toHaveCount(0);
   await preview.locator("summary").click();
   await expect(
     preview.getByText(/The session continues if Codex verifies the move/),
