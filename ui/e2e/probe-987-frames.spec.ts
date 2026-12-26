@@ -120,7 +120,9 @@ for (const width of [390, 1200] as const)
       test(`the header row ${scene.name}, ${at}`, async ({ page }, info) => {
         const url = `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`;
         await open(page, url, stands(scene.obstacle, scene.resumable));
-        const header = page.locator(".project-panel-terminals .role-tab-header");
+        const header = page.locator(
+          ".project-panel-terminals .role-tab-header",
+        );
         await expect(header.locator(".role-tab-limit p")).toBeVisible();
         console.log(
           `${scene.name} ${at}: ${await header.locator(".role-tab-limit").innerText()} | ${await header.locator(".role-tab-state").innerText()}`,
