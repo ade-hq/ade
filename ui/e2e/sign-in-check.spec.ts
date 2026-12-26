@@ -446,6 +446,100 @@ for (const language of ["ru", "en"] as const)
     });
   }
 
+/** The core's answer to a check that asked nobody: it names the settings file and why. */
+function nameSettings(settings: { path: string; reason: string }) {
+  interface Given {
+    message: unknown;
+  }
+  type Take = (given: Given) => void;
+  const bridge = (
+    window as unknown as {
+      __TAURI_INTERNALS__: { transformCallback(take: Take): number };
+    }
+  ).__TAURI_INTERNALS__;
+  const register = bridge.transformCallback;
+  bridge.transformCallback = (take) =>
+    register((given) => {
+      const { message } = given;
+      if (!(message instanceof Uint8Array) || message[0] !== 0)
+        return take(given);
+      const frame = JSON.parse(
+        new TextDecoder().decode(message.subarray(1)),
+      ) as { t: string; result?: { account?: object } };
+      // Only the answer to a check has one account.
+      if (frame.t !== "res" || !frame.result?.account) return take(given);
+      const payload = new TextEncoder().encode(
+        JSON.stringify({ ...frame, result: { ...frame.result, settings } }),
+      );
+      const named = new Uint8Array(payload.length + 1);
+      named.set(payload, 1);
+      take({ ...given, message: named });
+    });
+}
+
+const inTheWay = [
+  {
+    reason: "unreadable",
+    file: "/home/user/.claude/settings.json",
+    ru: "Не проверено: adehq не может прочитать файл настроек /home/user/.claude/settings.json. Исправьте или уберите его и проверьте ещё раз.",
+    en: "Not checked: adehq cannot read the settings file /home/user/.claude/settings.json. Mend or remove it and check again.",
+  },
+  {
+    reason: "names_key",
+    file: "C:\\Program Files\\ClaudeCode\\managed-settings.d\\10-company-policy.json",
+    ru: "В файле настроек C:\\Program Files\\ClaudeCode\\managed-settings.d\\10-company-policy.json задан ключ API, и работу на этом аккаунте оплачивает он. Чтобы платила подписка, уберите ключ и проверьте вход ещё раз.",
+    en: "The settings file C:\\Program Files\\ClaudeCode\\managed-settings.d\\10-company-policy.json sets an API key, and that key pays for the work on this account. To have the subscription pay, remove the key and check the sign-in again.",
+  },
+  {
+    reason: "names_key_command",
+    file: "/home/user/.claude/settings.json",
+    ru: "В файле настроек /home/user/.claude/settings.json указана команда, которая выдаёт ключ API, и работу на этом аккаунте оплачивает этот ключ. Чтобы платила подписка, уберите команду и проверьте вход ещё раз.",
+    en: "The settings file /home/user/.claude/settings.json names a command that gives an API key, and that key pays for the work on this account. To have the subscription pay, remove the command and check the sign-in again.",
+  },
+] as const;
+
+for (const [language, width] of [["ru", 390]] as const)
+  for (const { reason, file, ...line } of inTheWay)
+    test(`a check names the settings file that is ${reason}, ${language} ${width}`, async ({
+      page,
+    }, info) => {
+      const text = labels[language];
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await page.addInitScript(
+        (value) => localStorage.setItem("ade.ui.language.v1", value),
+        language,
+      );
+      await addCoreBridge(page, coreBridge, { account, epoch });
+      await page.addInitScript(nameSettings, { path: file, reason });
+      await page.goto("/?section=settings&settings=accounts");
+      const row = page.locator(`li.account#account-${account.id}`);
+      await expect(row).toBeVisible();
+      // A key is an answer with a new time. A file that cannot be read is none.
+      if (reason !== "unreadable")
+        await page.evaluate(() => {
+          (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE.answered =
+            "2026-12-25T02:01:00.000Z";
+        });
+      await row.getByRole("button", { name: text.more, exact: true }).click();
+      await row.getByRole("button", { name: text.check, exact: true }).click();
+      await expect(
+        row.getByText(line[language], { exact: true }),
+      ).toBeInViewport({ ratio: 1 });
+      await expect(row.getByText(text.line, { exact: true })).toHaveCount(0);
+      await expectColumns(page);
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      for (const [name, target] of [
+        ["page", page],
+        ["row", row],
+      ] as const)
+        await shot(target, {
+          path: info.outputPath(
+            `ade-967-${reason}-${name}-${language}-${width}.png`,
+          ),
+          animations: "disabled",
+        });
+    });
+
 const clientChecks = [
   {
     client: "claude_code",
