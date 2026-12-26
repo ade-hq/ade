@@ -1,3 +1,4 @@
+import { flush } from "solid-js";
 import { expect, test } from "vitest";
 import type {
   Common_AccountClient,
@@ -133,10 +134,10 @@ test("an idle single interactive Claude Code agent hears with its next prompt", 
   expect(unreadLine([lead.id], [leadAtPrompt], true, [terminal()])).toBeNull();
 });
 
-test("a managed Claude Code dialogue with an unverified session keeps its own delivery path", () => {
+test("an unverified solo managed Claude Code dialogue needs a restart or message", () => {
   const tab = terminal(["managed_dialogue"], "unverified");
   expect(unreadLine([lead.id], [leadAtPrompt], true, [tab])).toBe(
-    "Lead will learn about the new strictness when it starts working again.",
+    "Lead still works by the previous strictness. Restart the agent or tell it about the new one.",
   );
 });
 
@@ -199,6 +200,7 @@ test.each([
 ])("Russian copy names the agents %j", (names, active, idle) => {
   const previous = language();
   setLanguage("ru");
+  flush();
   try {
     const working = names.map((name) =>
       role(name, name, "qwen_code", "running"),
@@ -210,5 +212,6 @@ test.each([
     expect(unreadLine(names, waiting, false)).toBe(idle);
   } finally {
     setLanguage(previous);
+    flush();
   }
 });
