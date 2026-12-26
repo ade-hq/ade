@@ -1,5 +1,5 @@
 // ADE-924: do both clients take a key from a helper command, with tools, resume and helper agents?
-// Everything runs against the stand-in on loopback with a made-up key. usage: node run.mjs <out>
+// Everything runs against the stand-in on loopback with a made-up key. usage: ADE_PROBE_LAUNCH=<claude|codex> node run.mjs <out>
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -11,6 +11,8 @@ import { KEY, NOTES, OTHER } from "./shared.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const slash = (path) => path.replaceAll("\\", "/");
+const client = process.env.ADE_PROBE_LAUNCH;
+if (!["claude", "codex"].includes(client)) throw new Error("ADE_PROBE_LAUNCH names the client: claude or codex");
 const out = resolve(process.argv[2]);
 mkdirSync(out, { recursive: true });
 const base = mkdtempSync(join(process.env.RUNNER_TEMP, "ade-924-"));
@@ -57,7 +59,10 @@ async function terminal(command, args, env, words, name) {
     for (const end = Date.now() + seconds * 1000; Date.now() < end && !ended; await wait(250)) if (test()) return true;
     return test();
   };
-  await wait(windows ? 15000 : 9000);
+  const start = Date.now();
+  await until(() => /[❯›]/.test(plain(text)), 25);
+  await wait(3000);
+  const ready = Date.now() - start;
   const first = plain(text).slice(-2500);
   const from = seen.length;
   if (!ended) {
@@ -65,12 +70,12 @@ async function terminal(command, args, env, words, name) {
     await wait(1200);
     tab.write("\r");
   }
-  const reached = await until(() => seen.slice(from).some((one) => /POST .*(messages|responses)$/.test(one.request) && one.asked && !one.asked.length && one.results?.length), 45);
-  await wait(3000);
+  const reached = await until(() => seen.slice(from).some((one) => one.asked && !one.asked.length && one.results?.length), 20);
+  await wait(1000);
   writeFileSync(join(out, `${name}.screen.txt`), `${first}\n\n===== after the words =====\n${plain(text).slice(-6000)}`);
   if (!ended) tab.kill();
-  await wait(1500);
-  return { reached, ended, first: first.replace(/\s+/g, " ").slice(-300) };
+  await wait(500);
+  return { reached, ready, ended, first: first.replace(/\s+/g, " ").slice(-300) };
 }
 
 function files(root, found = []) {
@@ -96,13 +101,15 @@ async function one(name, change, action) {
   await wait(500);
   const requests = seen.slice(from);
   const model = requests.filter((request) => /POST .*(messages|responses)$/.test(request.request));
-  const entry = { name, result, helperAsked: asks().slice(asked), requests, model: model.length, keys: [...new Set(model.map((request) => request.key))], looked: [...new Set(model.flatMap((request) => request.results ?? []))], keyInside: model.some((request) => request.keyInside) };
+  const entry = { name, result, helperAsked: asks().slice(asked), requests, model: model.length, keys: [...new Set(model.map((request) => request.key))], called: model.flatMap((request) => request.asked ?? []), looked: [...new Set(model.flatMap((request) => request.results ?? []))], keyInside: model.some((request) => request.keyInside) };
   cases.push(entry);
-  console.log(`\n## ${name}\nmodel requests ${entry.model}, key: ${entry.keys}, helper asked ${entry.helperAsked.length}, tool: ${entry.looked}, key in the talk: ${entry.keyInside}\n${JSON.stringify(result).slice(0, 700)}`);
+  console.log(`\n## ${name}\nmodel requests ${entry.model}, key: ${entry.keys}, helper asked ${entry.helperAsked.length}, tool called: ${entry.called}, its result: ${entry.looked}, key in the talk: ${entry.keyInside}\n${JSON.stringify(result).slice(0, 700)}`);
   return entry;
 }
 
 // ---- Claude Code
+let claudeFiles, claudeVersion, codexFiles, codexVersion;
+if (client === "claude") {
 const claudeHome = join(base, "claude");
 mkdirSync(claudeHome);
 const trust = { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true };
@@ -111,8 +118,8 @@ const settings = join(base, "launch-settings.json");
 const allow = ["Bash(*)", "PowerShell(*)", "Agent", "Task"];
 const hold = (extra = {}) => writeFileSync(settings, JSON.stringify({ apiKeyHelper: script("key.mjs"), permissions: { allow, deny: ["Bash(*key.mjs*)", "PowerShell(*key.mjs*)"] }, ...extra }));
 hold();
-const claudeEnv = { ...clean, CLAUDE_CONFIG_DIR: claudeHome, ANTHROPIC_BASE_URL: address, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1", ADE_PROBE_LAUNCH: "launch-1", CLAUDE_CODE_DISABLE_1M_CONTEXT: "1", CLAUDE_CODE_MAX_OUTPUT_TOKENS: "32000", FORCE_PROMPT_CACHING_5M: "1", CLAUDE_CODE_DISABLE_FAST_MODE: "1" };
-const claudeRun = (args, env = {}) => run(claude, ["-p", "--output-format", "json", "--model", "claude-opus-5-6", "--settings", settings, ...args], { ...claudeEnv, ...env });
+const claudeEnv = { ...clean, CLAUDE_CONFIG_DIR: claudeHome, ANTHROPIC_BASE_URL: address, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_1M_CONTEXT: "1", CLAUDE_CODE_MAX_OUTPUT_TOKENS: "32000", FORCE_PROMPT_CACHING_5M: "1", CLAUDE_CODE_DISABLE_FAST_MODE: "1" };
+const claudeRun = (args, env = {}) => run(claude, ["-p", "--output-format", "json", "--permission-mode", "dontAsk", "--model", "claude-opus-5-6", "--settings", settings, ...args], { ...claudeEnv, ...env });
 const shell = (command) => (names) => [names.includes("Bash") ? { name: "Bash", input: { command, description: "look" } } : { name: "PowerShell", input: { command: `& ${command}`, description: "look" } }];
 const told = (result) => {
   try {
@@ -123,7 +130,7 @@ const told = (result) => {
     return { code: result.code, text: result.text.slice(-500), errors: result.errors.slice(-500) };
   }
 };
-const claudeVersion = (await run(claude, ["--version"], claudeEnv)).text.trim();
+claudeVersion = (await run(claude, ["--version"], claudeEnv)).text.trim();
 const c1 = await one("claude print, tool", { tool: shell(script("look.mjs")), look: true }, async () => told(await claudeRun(["PARENT run the look command"])));
 await one("claude print, resume with tool", { tool: shell(script("look.mjs")) }, async () => told(await claudeRun(["--resume", c1.result.session_id, "PARENT run the look command again"])));
 await one("claude print, first answer 401", { refuse: 1 }, async () => told(await claudeRun(["PARENT say something"])));
@@ -138,11 +145,13 @@ await one("claude print, two helper agents", { tool: agents }, async () => told(
 hold({ hooks: { PreToolUse: [{ matcher: "Agent|Task", hooks: [{ type: "command", command: script("deny.mjs") }] }] } });
 await one("claude print, a hook refuses the helper agents", { tool: agents }, async () => told(await claudeRun(["PARENT start two helpers"])));
 hold();
-await one("claude terminal, tool", { tool: shell(script("look.mjs")), look: true }, () => terminal(claude, ["--model", "claude-opus-5-6", "--settings", settings], claudeEnv, "PARENT run the look command", "claude-new"));
-await one("claude terminal, resume with tool", { tool: shell(script("look.mjs")) }, () => terminal(claude, ["--model", "claude-opus-5-6", "--settings", settings, "--resume", c1.result.session_id], claudeEnv, "PARENT run the look command once more", "claude-resume"));
-const claudeFiles = { withKey: holding(claudeHome), sessions: files(join(claudeHome, "projects")).map((path) => slash(path.slice(claudeHome.length + 1)).replace(/projects\/[^/]+\//, "projects/_/")) };
+await one("claude terminal, tool", { tool: shell(script("look.mjs")), look: true }, () => terminal(claude, ["--permission-mode", "dontAsk", "--model", "claude-opus-5-6", "--settings", settings], claudeEnv, "PARENT run the look command", "claude-new"));
+await one("claude terminal, resume with tool", { tool: shell(script("look.mjs")) }, () => terminal(claude, ["--permission-mode", "dontAsk", "--model", "claude-opus-5-6", "--settings", settings, "--resume", c1.result.session_id], claudeEnv, "PARENT run the look command once more", "claude-resume"));
+claudeFiles = { withKey: holding(claudeHome), sessions: files(join(claudeHome, "projects")).map((path) => slash(path.slice(claudeHome.length + 1)).replace(/projects\/[^/]+\//, "projects/_/")) };
 
+}
 // ---- Codex
+if (client === "codex") {
 const codexHome = join(base, "codex");
 mkdirSync(codexHome);
 const quoted = JSON.stringify;
@@ -167,7 +176,7 @@ args = [${quoted(slash(join(here, "key.mjs")))}]
 trust_level = "trusted"
 `);
 config();
-const codexEnv = { ...clean, CODEX_HOME: codexHome, ADE_PROBE_LAUNCH: "launch-2" };
+const codexEnv = { ...clean, CODEX_HOME: codexHome };
 const lines = (text) => text.split("\n").flatMap((line) => { try { return [JSON.parse(line)]; } catch { return []; } });
 const codexTold = (result) => {
   const events = lines(result.text);
@@ -183,21 +192,22 @@ const runs = (command) => (tools) => {
   const code = tools.find((tool) => tool.type === "custom" && tool.name === "exec");
   return code ? [{ type: "custom_tool_call", name: "exec", input: `const r = await tools.exec_command({cmd: ${JSON.stringify(windows ? `& ${command}` : command)}}); text(JSON.stringify(r));` }] : [];
 };
-const codexVersion = (await run(process.execPath, [codexScript, "--version"], codexEnv)).text.trim();
+codexVersion = (await run(process.execPath, [codexScript, "--version"], codexEnv)).text.trim();
 const flags = ["--skip-git-repo-check", "--json"];
 const x1 = await one("codex exec, tool", { tool: runs(script("look.mjs")), look: true }, async () => codexTold(await codexRun([...flags, "PARENT run the look command"])));
 await one("codex exec, resume with tool", { tool: runs(script("look.mjs")) }, async () => codexTold(await codexRun(["resume", ...flags, x1.result.thread, "PARENT run the look command again"])));
 await one("codex exec, first answer 401", { refuse: 1 }, async () => codexTold(await codexRun([...flags, "PARENT say something"])));
 await one("codex exec, other keys in the environment", {}, async () => codexTold(await codexRun([...flags, "PARENT say something"], { OPENAI_API_KEY: OTHER, CODEX_API_KEY: OTHER })));
-const spawnAgent = (tools) => {
+const spawnAgent = (tools, done) => {
   const flat = tools.flatMap((tool) => (tool.type === "namespace" ? (tool.tools ?? []).map((inner) => ({ ...inner, namespace: tool.name })) : [tool]));
-  const tool = flat.find((one) => /spawn_agent$/.test(one.name ?? ""));
+  const tool = flat.find((one) => (done ? /wait_agent$/ : /spawn_agent$/).test(one.name ?? ""));
   if (!tool) return [];
+  if (done) return [{ type: "function_call", name: tool.name, ...(tool.namespace ? { namespace: tool.namespace } : {}), arguments: JSON.stringify(tool.parameters?.properties?.timeout_ms ? { timeout_ms: 10000 } : {}) }];
   const wants = Object.keys(tool.parameters?.properties ?? {});
   const input = Object.fromEntries(wants.filter((name) => /^(message|prompt|task|task_name|name)$/.test(name)).map((name) => [name, name.includes("name") ? "helper_one" : "HELPER-TASK 1: answer with one word"]));
   return [{ type: "function_call", name: tool.name, ...(tool.namespace ? { namespace: tool.namespace } : {}), arguments: JSON.stringify(input) }];
 };
-await one("codex exec, a helper agent", { tool: spawnAgent }, async () => codexTold(await codexRun([...flags, "PARENT start a helper"])));
+await one("codex exec, a helper agent", { tool: spawnAgent, turns: 2 }, async () => codexTold(await codexRun([...flags, "PARENT start a helper"])));
 await one("codex terminal, tool", { tool: runs(script("look.mjs")), look: true }, () => terminal(process.execPath, [codexScript], codexEnv, "PARENT run the look command", "codex-new"));
 await one("codex terminal, resume with tool", { tool: runs(script("look.mjs")) }, () => terminal(process.execPath, [codexScript, "resume", x1.result.thread], codexEnv, "PARENT run the look command once more", "codex-resume"));
 await one("codex account and models", {}, () => new Promise((done) => {
@@ -211,33 +221,37 @@ await one("codex account and models", {}, () => new Promise((done) => {
     child.kill();
     const answers = lines(text);
     done({ account: answers.find((one) => one.id === 1), models: answers.find((one) => one.id === 2)?.result?.data?.map((model) => model.id ?? model.model) });
-  }, 15000);
+  }, 6000);
 }));
 const rollouts = files(join(codexHome, "sessions")).map((path) => {
   const rows = lines(readFileSync(path, "utf8"));
   const meta = rows.find((row) => row.type === "session_meta")?.payload ?? {};
   return { file: slash(path.slice(codexHome.length + 1)), id: meta.id, provider: meta.model_provider, source: meta.source, parent: meta.parent_thread_id ?? meta.forked_from_id, usageRows: rows.filter((row) => JSON.stringify(row).includes('"token_count"')).length };
 });
-const codexFiles = { withKey: holding(codexHome), rollouts };
+codexFiles = { withKey: holding(codexHome), rollouts };
 
+}
 // ---- What must hold
 const of = (name) => cases.find((entry) => entry.name === name);
 const key = (entry) => entry.model > 0 && entry.keys.join() === "helper";
-const ran = (entry) => entry.looked.some((text) => text.includes("variables with the key: []"));
+const ran = (entry) => entry.called.length > 0 && entry.looked.some((text) => text.includes("variables with the key: []"));
 const claims = [
   ...cases.filter((entry) => /tool$/.test(entry.name)).map((entry) => [`${entry.name}: key from the helper, tool ran, no variable of the tool holds the key`, key(entry) && ran(entry)]),
-  ...["claude", "codex"].map((client) => [`${client}: a 401 makes it ask the helper again`, of(`${client} ${client === "claude" ? "print" : "exec"}, first answer 401`).helperAsked.length >= 2]),
-  ["the launch's variable reaches the helper", cases.flatMap((entry) => entry.helperAsked).every((ask) => ask.launch)],
-  ["no file of either client holds the key", !claudeFiles.withKey.length && !codexFiles.withKey.length],
+  ...[client].map((client) => [`${client}: a 401 makes it ask the helper again`, of(`${client} ${client === "claude" ? "print" : "exec"}, first answer 401`).helperAsked.length >= 2]),
+  ["the launch's variable reaches the helper", cases.flatMap((entry) => entry.helperAsked).length > 0 && cases.flatMap((entry) => entry.helperAsked).every((ask) => ask.launch === client)],
+  ["no file of the client holds the key", !(claudeFiles ?? codexFiles).withKey.length],
   ["no program holds the key in its arguments or variables", cases.flatMap((entry) => entry.requests).filter((request) => request.holders).every((request) => !request.holders.error && !request.holders.arguments.length && (windows || !request.holders.variables.length))],
-  ["claude: the refused helper command did not print the key into the talk", !of("claude print, the agent runs the helper itself").keyInside],
+  ...(client === "claude" ? [
+  ["claude: the refused helper command did not print the key into the talk", of("claude print, the agent runs the helper itself").called.length > 0 && of("claude print, the agent runs the helper itself").requests.some((request) => request.done > 0) && !of("claude print, the agent runs the helper itself").keyInside],
   ["claude: the budget stops it", /budget/.test(of("claude print, budget 1 dollar, each answer 0.64").result.subtype ?? "")],
   ["claude: helper agents work on the same key", of("claude print, two helper agents").requests.filter((request) => request.helper).length >= 2 && key(of("claude print, two helper agents"))],
-  ["claude: a hook keeps a helper agent from its first request", !of("claude print, a hook refuses the helper agents").requests.some((request) => request.helper)],
+  ["claude: a hook keeps a helper agent from its first request", of("claude print, a hook refuses the helper agents").called.length > 0 && of("claude print, a hook refuses the helper agents").looked.some((text) => text.includes("NO-ROOM")) && !of("claude print, a hook refuses the helper agents").requests.some((request) => request.helper)],
+  ] : [
   ["codex: a helper agent works on the same key", of("codex exec, a helper agent").requests.some((request) => request.helper) && key(of("codex exec, a helper agent"))],
+  ]),
 ];
 const report = { system: process.platform, claudeVersion, codexVersion, claims, claudeFiles, codexFiles, cases };
-writeFileSync(join(out, "report.json"), JSON.stringify(report, null, 1));
+writeFileSync(join(out, `report-${client}.json`), JSON.stringify(report, null, 1));
 console.log(`\n# ${process.platform}: ${claudeVersion}, ${codexVersion}`);
 for (const [text, held] of claims) console.log(`${held ? "HOLDS" : "FAILS"}  ${text}`);
 console.log(JSON.stringify({ claudeFiles, codexFiles }, null, 1));

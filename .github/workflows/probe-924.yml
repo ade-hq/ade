@@ -33,7 +33,15 @@ jobs:
         run: npm install --no-save --no-package-lock @anthropic-ai/claude-code@2.1.358 @openai/codex@0.180.0 node-pty@1.1.0
       - name: Run both against the stand-in
         shell: bash
-        run: node .github/probe-924/run.mjs "$RUNNER_TEMP/ade-924-out"
+        run: |
+          out="$RUNNER_TEMP/ade-924-out"
+          ADE_PROBE_LAUNCH=claude node .github/probe-924/run.mjs "$out" > claude.log 2>&1 & claude=$!
+          ADE_PROBE_LAUNCH=codex node .github/probe-924/run.mjs "$out" > codex.log 2>&1 & codex=$!
+          failed=0
+          wait $claude || failed=1
+          wait $codex || failed=1
+          cat claude.log codex.log
+          exit $failed
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
