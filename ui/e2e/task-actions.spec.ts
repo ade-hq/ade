@@ -1221,6 +1221,13 @@ test("an unread dispatch receipt links to its existing agent tab @webkit", async
     animations: "disabled",
   });
   await tab.click();
-  await expect(page).toHaveURL(new RegExp("[?&]terminal=" + workerTerminal));
+  const opened = page.locator(`[role="tab"][data-terminal="${workerTerminal}"]`);
+  await expect(opened).toBeVisible();
+  await expect(opened).toHaveAttribute("aria-selected", "true");
+  await expect(opened).toBeFocused();
+  await shot(page, {
+    path: info.outputPath("dispatch-open-agent-800.png"),
+    animations: "disabled",
+  });
   expect(await actionRequests(page)).toHaveLength(1);
 });
