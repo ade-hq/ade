@@ -305,12 +305,17 @@ async fn a_failed_move_returns_no_agent_on_a_key_that_only_the_client_knows() {
             let (back, _proof) = verified(&core, &role, 3, true).await;
             assert_resume(&back, &pair.first, &role.launch);
         }
-        wait("the move to settle", || {
-            (move_states(&core, role.terminal()) == ["failed"]).then_some(())
+        // A start on the key would wait for its proof, so either one ends the wait.
+        let back = || terminal_generation(&core, role.terminal(), 3).is_some();
+        wait("the end of the move or a start", || {
+            (reason.is_some() && back() || move_states(&core, role.terminal()) == ["failed"])
+                .then_some(())
         })
         .await;
-        let started = usize::from(terminal_generation(&core, role.terminal(), 3).is_some());
+        let started = usize::from(back());
         let questions = fs::read(&asked).unwrap().len();
+        eprintln!("ran: a failed move, {method}: {started} started, asked {questions}");
+        assert_eq!(started, usize::from(reason.is_none()), "{method}");
         let (outcome, failure): (String, String) = core
             .db()
             .query_row("SELECT outcome, failure FROM account_moves", [], |row| {
@@ -322,7 +327,6 @@ async fn a_failed_move_returns_no_agent_on_a_key_that_only_the_client_knows() {
             "ran: a failed move, the client says {method}: {started} started, asked {questions}, \
              {outcome}, {failure}"
         );
-        assert_eq!(started, usize::from(reason.is_none()), "{method}");
         let ended = if reason.is_some() {
             "old_lost"
         } else {

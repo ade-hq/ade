@@ -509,6 +509,32 @@ async fn a_reopened_window_starts_no_key_that_only_the_client_knows() {
     }
 }
 
+/// Event: the person named the account as paid by a key, and adehq opens again with an agent on it.
+/// The person knows what it costs, so it comes back as before, and nobody asks its silent client.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reopened_window_brings_an_agent_back_where_the_person_named_the_key() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    fs::write(pair.first.home.join("remote-settings.json"), "{}").unwrap();
+    let worker = rests(&core, &mut owner, &pair.project, &pair.first, "worker").await;
+    assert_stopped(&close(&mut owner).await, &[&worker]);
+    let paid = "UPDATE accounts SET kind = 'api_key', limit_ceiling_percent = NULL WHERE id = ?1";
+    assert_eq!(core.db().execute(paid, [&pair.first.id]).unwrap(), 1);
+    fs::write(pair.first.home.join("auth-method"), "silent").unwrap();
+    let asked = pair.first.home.join("asked");
+    fs::write(&asked, "").unwrap();
+
+    core.restart();
+    let mut owner = core.owner().await;
+    let summary = summary(&mut owner).await;
+    let questions = fs::read(&asked).unwrap().len();
+    eprintln!("ran: a reopened window, the person named the key: asked {questions}, {summary}");
+    assert_eq!(summary[0]["state"], "continued", "{summary}");
+    assert_resume(&last_launch(&core), &pair.first, &worker.launch);
+    assert_eq!(questions, 0);
+}
+
 /// Event: adehq opens again with an agent on each of two accounts, and the client of the first one
 /// hangs when it is asked who is signed in. The other agent comes back meanwhile, and the first one
 /// once its own client has answered.

@@ -22,8 +22,8 @@ use crate::{
     supervisor::{Service, now},
     wire::{
         accounts::{
-            AccountClient, AccountLimitReading, HomeLocation, HomeState, LimitSource, LimitVerdict,
-            MoveSkipReason, Payer, SignInState, parse_limit_timestamp,
+            AccountClient, AccountKind, AccountLimitReading, HomeLocation, HomeState, LimitSource,
+            LimitVerdict, MoveSkipReason, Payer, SignInState, parse_limit_timestamp,
         },
         agents::RolePermission,
         common::{Error, ErrorCode},
@@ -656,7 +656,10 @@ impl Service {
     /// was the person's choice. With nobody signed in the client says so itself, and a token is of a
     /// plan.
     pub(crate) fn kept_from_return(&self, row: &AccountRecord, cwd: &Path) -> Option<KeptBack> {
-        if row.account.client != AccountClient::ClaudeCode || row.account.payer() != Payer::Plan {
+        if row.account.client != AccountClient::ClaudeCode
+            || row.account.kind != AccountKind::Subscription
+            || row.account.payer() != Payer::Plan
+        {
             return None;
         }
         match self.plan_pays_now(row, cwd) {

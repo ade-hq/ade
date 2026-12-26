@@ -993,11 +993,13 @@ impl Service {
             ))
     }
 
-    /// The account, when only what is stored says that its plan pays.
+    /// The account, when only what is stored says that its plan pays. One that is known to cost money
+    /// needs no word of its client: the rules of a start ask the person there.
     fn by_a_stored_plan(&self, id: &str) -> Result<Option<AccountRecord>> {
         let handle = self.store_handle().ok_or_else(internal)?;
         let row = get(&handle.lock().expect("store poisoned"), id)?;
         let goes_by_it = row.account.client == AccountClient::ClaudeCode
+            && !row.account.is_metered()
             && row.account.payer() == Payer::Plan
             && row.account.sign_in.state == SignInState::SignedIn
             && claude_usage::unaskable(&row).is_some();
