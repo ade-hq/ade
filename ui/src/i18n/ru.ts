@@ -159,6 +159,10 @@ const notInMain = (mergeRecorded: boolean): string =>
     ? "Слияние ещё не видно на этом компьютере. Обновите основную ветку проекта."
     : "Этих изменений ещё нет в основной ветке на этом компьютере. Если их уже влили, обновите её.";
 
+/** «А», «Б» и «В» */
+const quoted = (names: readonly string[]): string =>
+  new Intl.ListFormat("ru").format(names.map((name) => `«${name}»`));
+
 export const ru: typeof en = {
   desktopPickers: {
     chooseFolder: "Выбрать…",
@@ -727,6 +731,9 @@ export const ru: typeof en = {
       confirmRemove: "Да, удалить",
       cancel: "Отмена",
       removing: "Удаляем worktree",
+      /** ADE-935: «Удалить» у папки, где открыт терминал. */
+      finishFirst: (names: readonly string[]) =>
+        `Сначала завершите работу в ${names.length === 1 ? "терминале" : "терминалах"} ${quoted(names)}.`,
       /** ADE-685: the folder is gone, and the core kept its branch. */
       branchKept: {
         not_merged: (branch: string) =>
@@ -835,17 +842,16 @@ export const ru: typeof en = {
         reasons: {
           pinned: () =>
             "Закреплена вами. Снимите отметку «Не убирать эту папку», если она больше не нужна.",
-          external: () =>
-            "Лежит вне папки проектов. Удалить её можно в её строке ниже.",
+          external: () => "Лежит вне папки проектов. Удалить её можно здесь.",
           busy: () => "Папка сейчас создаётся или удаляется.",
           missing: () =>
             "Папки нет на месте. Подключите диск или верните папку.",
           in_use: (names: readonly string[]) =>
             names.length === 0
-              ? "Здесь открыт терминал. Завершите работу в нём."
+              ? "Останется: здесь открыт терминал."
               : names.length === 1
-                ? `Здесь открыт терминал: ${names.join()}. Завершите работу в нём.`
-                : `Здесь открыты терминалы: ${names.join(", ")}. Завершите работу в них.`,
+                ? `Останется: здесь открыт терминал ${quoted(names)}.`
+                : `Останется: здесь открыты терминалы ${quoted(names)}.`,
           may_be_in_use: () =>
             `Здесь могли остаться запущенные программы. После перезагрузки компьютера ${appName} проверит ещё раз.`,
           outside_program: (programs: readonly string[]) =>
@@ -873,7 +879,7 @@ export const ru: typeof en = {
           not_in_main: (recorded: boolean) => notInMain(recorded),
           pushed_only: (recorded: boolean) => notInMain(recorded),
           ignored_files: (names: string) =>
-            `Есть файлы, которых нет в Git: ${names}. Проверьте их и удалите папку в её строке ниже.`,
+            `Есть файлы, которых нет в Git: ${names}. Проверьте их и удалите папку здесь.`,
           not_by_ade: () => `Папку создал не ${appName}, сам он её не удалит.`,
           no_closed_task: () => "У папки нет задачи.",
           removal_failed: (error: string) =>

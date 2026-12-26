@@ -152,6 +152,10 @@ const notInMain = (mergeRecorded: boolean): string =>
     ? "The merge is not visible on this computer yet. Update the project's main branch."
     : "These changes are not in the main branch on this computer yet. If they are already merged, update it.";
 
+/** “A”, “B”, and “C” */
+const quoted = (names: readonly string[]): string =>
+  new Intl.ListFormat("en").format(names.map((name) => `“${name}”`));
+
 export const en = {
   desktopPickers: {
     chooseFolder: "Choose…",
@@ -722,6 +726,9 @@ export const en = {
       confirmRemove: "Yes, delete",
       cancel: "Cancel",
       removing: "Deleting worktree",
+      /** ADE-935: the press on a removal while a terminal is open there. */
+      finishFirst: (names: readonly string[]) =>
+        `First finish the work in ${names.length === 1 ? "terminal" : "terminals"} ${quoted(names)}.`,
       /** ADE-685: the folder is gone, and the core kept its branch. */
       branchKept: {
         not_merged: (branch: string) =>
@@ -833,16 +840,16 @@ export const en = {
           pinned: () =>
             "You pinned it. Clear “Do not remove this folder” if you no longer need it.",
           external: () =>
-            "It is outside the projects folder. Remove it from its own row below.",
+            "It is outside the projects folder. You can remove it here.",
           busy: () => "The folder is being created or removed right now.",
           missing: () =>
             "The folder is not in its place. Connect the disk or put the folder back.",
           in_use: (names: readonly string[]) =>
             names.length === 0
-              ? "A terminal is open here. Finish the work in it."
+              ? "It stays: a terminal is open here."
               : names.length === 1
-                ? `A terminal is open here: ${names.join()}. Finish the work in it.`
-                : `Terminals are open here: ${names.join(", ")}. Finish the work in them.`,
+                ? `It stays: terminal ${quoted(names)} is open here.`
+                : `It stays: terminals ${quoted(names)} are open here.`,
           may_be_in_use: () =>
             `Some programs may still be running here. ${appName} checks again after the computer restarts.`,
           outside_program: (programs: readonly string[]) =>
@@ -870,7 +877,7 @@ export const en = {
           not_in_main: (recorded: boolean) => notInMain(recorded),
           pushed_only: (recorded: boolean) => notInMain(recorded),
           ignored_files: (names: string) =>
-            `It has files that are not in Git: ${names}. Check them, then remove the folder from its own row below.`,
+            `It has files that are not in Git: ${names}. Check them, then remove the folder here.`,
           not_by_ade: () =>
             `${appName} did not make this folder and will not remove it by itself.`,
           no_closed_task: () => "The folder has no task.",

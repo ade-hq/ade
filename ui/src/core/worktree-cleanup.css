@@ -23,6 +23,12 @@
   outline: none;
 }
 
+.wt-cleanup .wt-cleanup-unfinished > ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-4);
+}
+
 .wt-cleanup-row {
   display: grid;
   grid-template-columns: minmax(0, 16rem) minmax(0, 1fr);

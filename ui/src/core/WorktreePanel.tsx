@@ -7,6 +7,7 @@ import {
   createMemo,
   createSignal,
   createUniqueId,
+  onSettled,
 } from "solid-js";
 import {
   type CoreActions,
@@ -225,7 +226,18 @@ function WorktreeRow(
     props.worktree.location !== "main" &&
     (props.worktree.state === "ready" || props.worktree.state === "failed");
 
+  // The terminals that a press on the removal named; each goes as it ends.
+  const [asked, setAsked] = createSignal<readonly string[]>([]);
+  const here = () => {
+    const now = props.people.now(props.worktree.id);
+    return [...(now?.terminals ?? []), ...(now?.elsewhere ?? [])];
+  };
+  const first = () => here().filter(({ id }) => asked().includes(id));
+
   const review = async () => {
+    const open = here().map(({ id }) => id);
+    setAsked(open);
+    if (open.length > 0) return;
     setChecking(true);
     await action.run(async () => {
       const { id, project_id } = props.worktree;
@@ -277,7 +289,11 @@ function WorktreeRow(
       data-worktree={props.worktree.id}
       // Only a link that leads to this folder gives the row itself the focus
       // (ProjectPage): then the path and who was here are what it came for.
-      onFocus={() => setOpen(true)}
+      onFocus={(event) => {
+        const row = event.currentTarget;
+        setOpen(true);
+        onSettled(() => row.scrollIntoView({ block: "nearest" }));
+      }}
     >
       <button
         type="button"
@@ -387,6 +403,9 @@ function WorktreeRow(
           >
             {text.remove}
           </button>
+        </Show>
+        <Show when={first().length > 0}>
+          <p role="status">{text.finishFirst(first().map(terminalName))}</p>
         </Show>
         <Show when={confirmation()}>
           {(draft) => (
@@ -786,7 +805,11 @@ export function CoreWorktreeTab(props: {
         {(error) => <ErrorMessage error={error()} plain />}
       </Show>
       <Show when={cleans()}>
-        <CleanupLine core={props.core} cleanup={cleanup} />
+        <CleanupLine
+          core={props.core}
+          cleanup={cleanup}
+          onFolder={props.links.folder}
+        />
       </Show>
       <Show when={kept()} keyed>
         {(branch) => (
