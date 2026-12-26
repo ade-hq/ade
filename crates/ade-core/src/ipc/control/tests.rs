@@ -613,31 +613,65 @@ impl Client {
         let len = if let Ok(len) = quick {
             len.unwrap()
         } else {
-            eprintln!("PROBE silent for 4 s: op {op} id {}", self.id);
-            probe_threads(op);
+            let who = std::thread::current().name().unwrap_or("?").to_owned();
+            probe_note(&format!("silent for 4 s: op {op} id {} in {who}", self.id));
+            if who.contains("a_held_store_is_tried") {
+                probe_threads(op);
+            }
             let late = tokio::time::timeout(Duration::from_secs(30), self.stream.read_u32()).await;
             let took = asked.elapsed().as_millis();
-            eprintln!("PROBE {op} answered={} after {took} ms, over ten seconds: {}", late.is_ok(), took > 10_000);
+            let over = took > 10_000;
+            let came = late.is_ok();
+            probe_note(&format!("answered={came} after {took} ms, over ten seconds: {over}: op {op} in {who}"));
             late.expect("PROBE no answer in 34 s").unwrap()
         };
         assert_eq!(self.stream.read_u8().await.unwrap(), 0);
         let mut body = vec![0; usize::try_from(len - 1).unwrap()];
         self.stream.read_exact(&mut body).await.unwrap();
         let response: Value = serde_json::from_slice(&body).unwrap();
+        if std::thread::current()
+            .name()
+            .is_some_and(|name| name.contains("a_held_store_is_tried"))
+        {
+            probe_note(&format!("case request {op} {} ms", asked.elapsed().as_millis()));
+        }
         assert_eq!(response["id"], self.id);
         response
     }
 }
 
-/// Every thread of this process with its stack: who holds the store and who waits for it.
+/// One line of this round, kept although the round is cut once the case has ended.
+pub(super) fn probe_note(line: &str) {
+    use std::io::Write as _;
+    let Ok(folder) = std::env::var("PROBE_OUT") else {
+        return;
+    };
+    let round = std::env::var("PROBE_ROUND").unwrap_or_default();
+    let mut notes = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(format!("{folder}/notes.txt"))
+        .unwrap();
+    writeln!(notes, "PROBE round {round} {line}").unwrap();
+}
+
+/// Every thread of this process with its stack, twice, beside the case and not in its way.
 fn probe_threads(op: &str) {
-    let Ok(folder) = std::env::var("PROBE_OUT") else { return };
-    let pid = std::process::id().to_string();
-    let file = format!("{folder}/threads-{pid}-{}.txt", op.replace('.', "-"));
-    let done = std::process::Command::new("sudo")
-        .args(["-n", "/usr/bin/sample", &pid, "1", "5", "-mayDie", "-file", &file])
-        .output();
-    eprintln!("PROBE threads in {file}: {:?}", done.map(|out| out.status));
+    let Ok(folder) = std::env::var("PROBE_OUT") else {
+        return;
+    };
+    let round = std::env::var("PROBE_ROUND").unwrap_or_default();
+    let op = op.replace('.', "-");
+    std::thread::spawn(move || {
+        let pid = std::process::id().to_string();
+        for turn in ["a", "b"] {
+            let file = format!("{folder}/threads-{round}-{op}-{turn}.txt");
+            let done = std::process::Command::new("sudo")
+                .args(["-n", "/usr/bin/sample", &pid, "1", "5", "-mayDie", "-file", &file])
+                .output();
+            probe_note(&format!("threads in {file}: {:?}", done.map(|out| out.status)));
+        }
+    });
 }
 
 fn ok(response: &Value) -> &Value {

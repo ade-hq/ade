@@ -1,7 +1,7 @@
-name: ADE-862 held store on macOS, main
+name: ADE-862 whole library on macOS, main
 on:
   push:
-    branches: [DXVSI/probe-ade-862-held-main]
+    branches: [DXVSI/probe-ade-862-library-main]
 
 permissions:
   contents: read
@@ -12,7 +12,7 @@ env:
 
 jobs:
   held-store:
-    name: Held store under load, main
+    name: Held store in the whole library, main
     if: github.repository == 'ade-hq/ade'
     runs-on: macos-15
     timeout-minutes: 62
@@ -44,42 +44,40 @@ jobs:
       - name: Build the library's tests
         run: |
           mkdir -p out
-          cargo test --locked -p ade-core --lib --features sandbox --no-run --message-format=json > out/build.json
+          cargo test --locked --workspace --features ade-core/sandbox --lib --no-run --message-format=json > out/build.json
           jq -r 'select(.executable != null and .target.name == "ade_core") | .executable' out/build.json | tail -1 > out/bin
           test -x "$(cat out/bin)"
-      - name: Rounds of the case beside the whole folder
+      - name: Rounds of the whole library up to the end of the case
         timeout-minutes: 45
         run: |
           set +e
+          set -m
           export PROBE_OUT="$PWD/out" BIN="$(cat out/bin)"
           cd crates/ade-core
           case=ipc::control::tests::account_plan::answer_letters::a_held_store_is_tried_with_one_letter_and_at_the_stop_with_all
-          end=$((SECONDS + 2400))
-          touch "$PROBE_OUT/go"
-          ( while [ -f "$PROBE_OUT/go" ]; do "$BIN" ipc::control::tests::account_plan:: --skip a_held_store_is_tried >> "$PROBE_OUT/load.log" 2>&1; done ) &
-          lane() {
-            for n in $(seq 1 200); do
-              [ $SECONDS -lt $end ] || break
-              "$BIN" --exact "$case" --nocapture > "$PROBE_OUT/round-$1-$n.log" 2>&1
-              echo "$? $1-$n $SECONDS" >> "$PROBE_OUT/rounds.txt"
-            done
-          }
-          lane a & A=$!
-          lane b & B=$!
-          wait $A $B
-          rm -f "$PROBE_OUT/go"
-          pkill -P $$ || true
+          end=$((SECONDS + 2100)); n=0
+          while [ $SECONDS -lt $end ]; do
+            n=$((n + 1)); log="$PROBE_OUT/round-$n.log"; began=$SECONDS
+            PROBE_ROUND=$n "$BIN" --skip git::tests::cleanup --skip ipc::websocket > "$log" 2>&1 &
+            pid=$!
+            until grep -qF "$case ... " "$log" || ! kill -0 $pid 2>/dev/null || [ $((SECONDS - began)) -gt 420 ]; do sleep 1; done
+            took=$((SECONDS - began))
+            grep -q "round $n silent.*a_held_store" "$PROBE_OUT/notes.txt" 2>/dev/null && sleep 12
+            echo "round $n after $took s: $(grep -F "$case ... " "$log" || echo 'the case did not end')" >> "$PROBE_OUT/rounds.txt"
+            kill -9 -- -$pid 2>/dev/null; wait $pid 2>/dev/null
+            sleep 2
+          done
       - name: What the rounds say
         if: always()
         run: |
           set +e
           cd out
-          echo "rounds $(wc -l < rounds.txt), red $(grep -vc '^0 ' rounds.txt)"
-          echo "ran: $(grep -lE '^test .* ok$|1 passed' round-*.log | wc -l)"
-          echo "silent for 4 s: $(grep -l 'PROBE silent' round-*.log | wc -l)"
-          grep -hE 'PROBE|panicked|Elapsed' round-*.log | sort | uniq -c | sort -rn | head -40
-          echo "load: $(grep -c '^test result' load.log) whole rounds"; grep -E 'FAILED$' load.log | sort | uniq -c | head -20
-          for f in $(ls threads-*.txt 2>/dev/null | head -3); do echo "=== $f"; head -c 60000 "$f"; done
+          cat rounds.txt
+          echo "rounds $(wc -l < rounds.txt), ended ok $(grep -c ' ok$' rounds.txt)"
+          echo "over ten seconds in the case: $(grep 'over ten seconds: true' notes.txt | grep -c a_held_store)"
+          grep -E 'case (request|step)|a_held_store|threads in' notes.txt | head -400; grep 'over ten seconds: true' notes.txt | grep -v a_held_store | head -20
+          grep -hE '^test .* FAILED$' round-*.log | sort | uniq -c
+          for f in $(ls threads-*.txt 2>/dev/null | head -2); do echo "=== $f"; head -c 150000 "$f"; done
       - name: Keep the logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
