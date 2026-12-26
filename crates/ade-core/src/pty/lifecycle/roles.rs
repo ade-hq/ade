@@ -193,7 +193,7 @@ impl RoleLaunch {
     /// Ask the launch checks while an idle-dispatch source is still alive.
     pub(super) fn check_idle_dispatch(
         &mut self,
-        service: &Service,
+        service: &Arc<Service>,
         store: &Store,
         principal: &Principal,
     ) -> Result<()> {
