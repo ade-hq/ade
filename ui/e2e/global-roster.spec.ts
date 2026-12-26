@@ -348,6 +348,7 @@ type Setup = FixtureBuild & {
   unreadableCode: string;
   /** Projects whose `role.list` answers only on `releaseRoles()`. */
   held: string[];
+  holdMissingAccount?: boolean;
   starts: { role: Common_AdapterRole; terminal: Common_Terminal }[];
 };
 
@@ -358,6 +359,11 @@ type RosterRequests = {
 /** What the fake core adds to the page. */
 interface HeldRoles {
   releaseRoles(): void;
+}
+
+interface RosterScrollFixture {
+  publishRosterTerminal(terminal: Common_Terminal): void;
+  releaseMissingAccount(): boolean;
 }
 
 /** Runs in the page: everything it needs comes in `setup`. */
@@ -397,6 +403,7 @@ function coreBridge(setup: Setup) {
   };
   const callbacks = new Map<number, (message: unknown) => void>();
   const held: (() => void)[] = [];
+  const heldAccounts: (() => void)[] = [];
   const release: HeldRoles = {
     releaseRoles: () => held.splice(0).forEach((answer) => answer()),
   };
@@ -418,6 +425,18 @@ function coreBridge(setup: Setup) {
     send({ t: "res", id, ev, ok: true, result });
   const publish = (name: string, data: object) =>
     send({ t: "evt", sub: 1, ev: ++ev, name, data });
+  if (setup.holdMissingAccount) {
+    const scroll: RosterScrollFixture = {
+      publishRosterTerminal: (terminal) =>
+        publish("terminal.updated", { terminal }),
+      releaseMissingAccount: () => {
+        const pending = heldAccounts.splice(0);
+        pending.forEach((answer) => answer());
+        return pending.length > 0;
+      },
+    };
+    Object.assign(window, scroll);
+  }
   const refuse = (id: number, code: string, details: object) =>
     send({
       t: "res",
@@ -485,6 +504,12 @@ function coreBridge(setup: Setup) {
         return reply(id, { worktrees: [] });
       case "account.list":
         return reply(id, { accounts: setup.accounts });
+      case "account.resolve":
+        if (setup.holdMissingAccount && args.client === "qwen_code")
+          return heldAccounts.push(() =>
+            refuse(id, "no_account", { client: args.client }),
+          );
+        return refuse(id, "unsupported", { what: op });
       case "control.approval.list":
         return reply(id, { approvals: [] });
       case "control.session.list":
@@ -644,6 +669,7 @@ async function addCore(
     held?: Common_Project[];
     terminals?: Common_Terminal[];
     starts?: RoleSpec[];
+    holdMissingAccount?: boolean;
   },
 ) {
   await addCoreBridge<Setup>(page, coreBridge, {
@@ -661,11 +687,17 @@ async function addCore(
       ...(options.terminals ?? []),
     ],
     roles: roles.map(roleOf),
-    accounts: [claudeAccount, codexAccount, qwenAccount, longAccount],
+    accounts: [
+      claudeAccount,
+      codexAccount,
+      ...(options.holdMissingAccount ? [] : [qwenAccount]),
+      longAccount,
+    ],
     tasks: options.tasks ?? [],
     unreadable: (options.unreadable ?? []).map((item) => item.id),
     unreadableCode,
     held: (options.held ?? []).map((item) => item.id),
+    holdMissingAccount: options.holdMissingAccount,
     starts: (options.starts ?? []).map((spec) => ({
       role: roleOf(spec),
       terminal: terminalOf(spec)!,
@@ -837,6 +869,80 @@ function requests(page: Page) {
     () => (window as unknown as RosterRequests).rosterRequests,
   );
 }
+
+test(
+  "keeps the targeted launch card visible when its account answer grows it after a terminal update",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 800, height: 600 });
+    const pm = paymentRoles[0]!;
+    const design = paymentRoles[3]!;
+    await addCore(
+      page,
+      [
+        pm,
+        ...Array.from({ length: 5 }, (_, index) => ({
+          ...pm,
+          key: `worker-${index}`,
+          serial: 50 + index,
+          title: `Worker ${index}`,
+        })),
+        design,
+      ],
+      { projects: [payments], holdMissingAccount: true },
+    );
+    await openAgents(page, "/?section=agents");
+    // Chromium can otherwise restore the card's view through scroll anchoring.
+    await page.addStyleTag({
+      content: "* { overflow-anchor: none !important; }",
+    });
+    await row(page, design.title, payments.name).click();
+    const card = page.locator('[data-role-key="design"] .saved-role-start');
+    await expect(card).toBeFocused();
+    await expect(card).toHaveAttribute("data-settling", "");
+    await expect(card).toBeInViewport({ ratio: 1 });
+
+    const pmTab = { ...terminalOf(pm)!, title: "PM refreshed" };
+    await page.evaluate((terminal) => {
+      (window as unknown as RosterScrollFixture).publishRosterTerminal(
+        terminal,
+      );
+    }, pmTab);
+    await expect(
+      page.getByRole("button", { name: pmTab.title, exact: true }),
+    ).toBeAttached();
+
+    // Put the bottom of the still-pending card where a small growth clips it.
+    // A scroll event alone does not cancel the product's resize observer.
+    const initialHeight = await card.evaluate((element) => {
+      const pane = element.closest<HTMLElement>(".pane")!;
+      const box = element.getBoundingClientRect();
+      pane.scrollTop += box.bottom - pane.getBoundingClientRect().bottom + 2;
+      return box.height;
+    });
+    await expect(card).toBeInViewport({ ratio: 1 });
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          (window as unknown as RosterScrollFixture).releaseMissingAccount(),
+        ),
+      )
+      .toBe(true);
+    await expect(
+      card.getByRole("button", { name: "Добавить аккаунт" }),
+    ).toBeVisible();
+    await expect
+      .poll(() =>
+        card.evaluate((element) => element.getBoundingClientRect().height),
+      )
+      .toBeGreaterThan(initialHeight);
+    await expect(card).toBeFocused();
+    await expect(
+      card,
+      "the grown account card stays above the viewport edge",
+    ).toBeInViewport({ ratio: 1 });
+  },
+);
 
 test(
   "the empty roster describes single-agent projects as not started",
