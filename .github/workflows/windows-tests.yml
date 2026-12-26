@@ -52,3 +52,6 @@ jobs:
         run: bun run build
       - name: Run native project creation, clone and sibling worktrees
         run: cargo test --locked -p ade-core --features sandbox --test project_create_native -- --nocapture
+      - name: Verify Git diagnostic home path shortening and component boundaries
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p ade-core --features sandbox --lib git::runner::tests::home_redaction -- --show-output
