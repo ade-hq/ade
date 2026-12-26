@@ -6,6 +6,7 @@ import type {
   Common_AdapterVerification,
   Common_strictness_get_result,
 } from "../ipc/wire.generated";
+import { language, setLanguage } from "../strings";
 import { strictnessSummary, unreadLine } from "./strictness";
 
 function role(
@@ -32,7 +33,7 @@ function terminal(
       client: lead.client,
       state: leadAtPrompt.state,
       notes,
-      session: { verification },
+      session: { id: "session", verification },
     },
   };
 }
@@ -116,4 +117,98 @@ test.each([
 test("a stopped single agent will hear at launch and needs no notice", () => {
   const stopped = role("solo", "Builder", "antigravity", "ended");
   expect(unreadLine([stopped.id], [stopped], true)).toBeNull();
+});
+
+test.each([
+  ["disabled hooks", terminal(["hooks_disabled"], "pending")],
+  ["unsupported version", terminal(["unsupported_version"], "pending")],
+  ["unverified session", terminal([], "unverified")],
+])("a solo Claude Code agent with %s needs a restart or message", (_, tab) => {
+  expect(unreadLine([lead.id], [leadAtPrompt], true, [tab])).toBe(
+    "Lead still works by the previous strictness. Restart the agent or tell it about the new one.",
+  );
+});
+
+test("an idle single interactive Claude Code agent hears with its next prompt", () => {
+  expect(unreadLine([lead.id], [leadAtPrompt], true, [terminal()])).toBeNull();
+});
+
+test("a managed Claude Code dialogue with an unverified session keeps its own delivery path", () => {
+  const tab = terminal(["managed_dialogue"], "unverified");
+  expect(unreadLine([lead.id], [leadAtPrompt], true, [tab])).toBe(
+    "Lead will learn about the new strictness when it starts working again.",
+  );
+});
+
+test("a starting tab cannot prove Claude Code prompt delivery", () => {
+  const tab = { ...terminal(), state: "starting" } as const;
+  expect(unreadLine([lead.id], [leadAtPrompt], true, [tab])).toBe(
+    "Lead will learn about the new strictness when it starts working again.",
+  );
+});
+
+test("a Claude Code session without an ID cannot prove prompt delivery", () => {
+  const tab = terminal();
+  const withoutId = {
+    ...tab,
+    agent: { ...tab.agent, session: { ...tab.agent.session, id: null } },
+  };
+  expect(unreadLine([lead.id], [leadAtPrompt], true, [withoutId])).toBe(
+    "Lead will learn about the new strictness when it starts working again.",
+  );
+});
+
+test.each([
+  [
+    "waiting_approval",
+    "Lead is working by the previous strictness. The new one applies after the current turn.",
+  ],
+  [
+    "at_limit",
+    "Lead will learn about the new strictness when it starts working again.",
+  ],
+  [
+    "starting",
+    "Lead will learn about the new strictness when it starts working again.",
+  ],
+] as const)(
+  "a solo Claude Code agent in %s with pending verification",
+  (state, line) => {
+    const tab = terminal([], "pending");
+    const current = { ...tab, agent: { ...tab.agent, state } };
+    expect(unreadLine([lead.id], [lead], true, [current])).toBe(line);
+  },
+);
+
+test.each([
+  [
+    ["Анна"],
+    "Анна сейчас работает по прежней строгости. Новая начнёт действовать после текущего хода.",
+    "Анна узнает о новой строгости, когда снова начнёт работу.",
+  ],
+  [
+    ["Анна", "Борис"],
+    "Анна, Борис сейчас работают по прежней строгости. Новая начнёт действовать после текущего хода.",
+    "Анна, Борис узнают о новой строгости, когда снова начнут работу.",
+  ],
+  [
+    ["Анна", "Борис", "Вера", "Глеб"],
+    "Анна, Борис, Вера, Глеб сейчас работают по прежней строгости. Новая начнёт действовать после текущего хода.",
+    "Анна, Борис, Вера, Глеб узнают о новой строгости, когда снова начнут работу.",
+  ],
+])("Russian copy names the agents %j", (names, active, idle) => {
+  const previous = language();
+  setLanguage("ru");
+  try {
+    const working = names.map((name) =>
+      role(name, name, "qwen_code", "running"),
+    );
+    const waiting = names.map((name) =>
+      role(name, name, "qwen_code", "waiting_input"),
+    );
+    expect(unreadLine(names, working, false)).toBe(active);
+    expect(unreadLine(names, waiting, false)).toBe(idle);
+  } finally {
+    setLanguage(previous);
+  }
 });

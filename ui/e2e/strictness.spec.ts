@@ -10,9 +10,11 @@ import {
   agentRole,
   leadRole,
   nightAccount,
+  publishTerminal,
   roles,
   singleId,
   teamId,
+  terminals,
   workerRole,
 } from "./support/control-core";
 import {
@@ -302,6 +304,19 @@ test(
         role.id === agentRole ? { ...role, client: "antigravity" } : role,
       ),
     );
+    const tab = terminals.find(
+      (terminal) => terminal.agent?.role_id === agentRole,
+    );
+    if (!tab?.agent)
+      throw new Error("The single agent fixture needs a terminal.");
+    await publishTerminal(page, {
+      ...tab,
+      agent: {
+        ...tab.agent,
+        client: "antigravity",
+        session: { ...tab.agent.session, client: "antigravity" },
+      },
+    });
     await expect(steps).toHaveText("Обычно");
     await page.evaluate(() => document.fonts.ready);
     await steps.click();

@@ -160,7 +160,7 @@ type NoticeBinding = Pick<
   Common_AdapterBinding,
   "role_id" | "client" | "state" | "notes"
 > & {
-  session: Pick<Common_AdapterBinding["session"], "verification">;
+  session: Pick<Common_AdapterBinding["session"], "id" | "verification">;
 };
 
 interface NoticeTerminal {
@@ -168,14 +168,22 @@ interface NoticeTerminal {
   agent?: NoticeBinding;
 }
 
-/** The binding proves prompt delivery for interactive Claude Code, but does not expose Codex's prompt-hook trust. */
-function hearsWithPrompt({ client, session, notes }: NoticeBinding) {
+function promptUnavailable({ session, notes }: NoticeBinding) {
   return (
-    client === "claude_code" &&
-    session.verification === "verified" &&
-    !notes.includes("managed_dialogue") &&
-    !notes.includes("hooks_disabled") &&
-    !notes.includes("unsupported_version")
+    notes.includes("hooks_disabled") ||
+    notes.includes("unsupported_version") ||
+    session.verification === "unverified"
+  );
+}
+
+/** The binding can prove prompt delivery for interactive Claude Code. Codex prompt-hook trust is not exposed here. */
+function hearsWithPrompt(agent: NoticeBinding) {
+  return (
+    agent.client === "claude_code" &&
+    Boolean(agent.session.id) &&
+    agent.session.verification === "verified" &&
+    !agent.notes.includes("managed_dialogue") &&
+    !promptUnavailable(agent)
   );
 }
 
@@ -203,14 +211,23 @@ export function unreadLine(
     const state = agent?.state ?? role.state;
     if (state === "ended") continue;
     const client = agent?.client ?? role.client;
-    if (alone && needsRestart.has(client)) {
+    const claudeNeedsRestart =
+      agent?.client === "claude_code" &&
+      !agent.notes.includes("managed_dialogue") &&
+      promptUnavailable(agent);
+    if (alone && (needsRestart.has(client) || claudeNeedsRestart)) {
       return state === "never_started"
         ? null
         : text.changeAfterRestart(role.title);
     }
     if (state === "running" || state === "waiting_approval") {
       working.push(role.title);
-    } else if (state !== "waiting_input" || !agent || !hearsWithPrompt(agent)) {
+    } else if (
+      state !== "waiting_input" ||
+      tab?.state !== "running" ||
+      !agent ||
+      !hearsWithPrompt(agent)
+    ) {
       waiting.push(role.title);
     }
   }
