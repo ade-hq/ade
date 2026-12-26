@@ -17,7 +17,7 @@ use super::{
     args::Options,
     commands::{find, is_uuid, role, role_terminal},
     output::{field, items, row},
-    strictness, worktrees,
+    repeat, strictness, worktrees,
 };
 
 pub(super) const REPORT_LIMIT: u64 = 256 * 1024;
@@ -492,36 +492,50 @@ impl Command {
             && !args.json
             && let Some(target) = &self.to
         {
-            say_dispatch(client, project, target, &result).await;
+            say_dispatch(client, project, target, &result, args).await?;
         }
         Ok(print(self.op, &result, args.json))
     }
 }
 
-async fn say_dispatch(client: &mut Client<'_>, project: &str, target: &str, result: &Value) {
+async fn say_dispatch(
+    client: &mut Client<'_>,
+    project: &str,
+    target: &str,
+    result: &Value,
+    args: &Args,
+) -> Result<(), Failure> {
     let key = field(&result["task"], "key");
-    if let Some(queue) = result
-        .get("queued_dispatch")
-        .filter(|entry| entry.is_object())
-    {
-        let mut queue = queue.clone();
-        if let Some(op_id) = queue["op_id"].as_str().map(str::to_owned) {
-            // The queue may start the agent while we obtain the receipt. Keep this read bounded.
-            for _ in 0..4 {
+    if let Some(op_id) = result["queued_dispatch"]["op_id"].as_str() {
+        let mut queue = result["queued_dispatch"].clone();
+        if queue["state"] == "queued" {
+            // Read once immediately and once after each pause, including the last one.
+            for look in 0..=4 {
+                if look > 0 {
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                }
                 let read = client
                     .call("task.get", json!({"task":{"task_id":result["task"]["id"]}}))
                     .await;
                 let Ok(read) = read else { break };
-                let Some(current) = find(&read["task"]["queued_dispatches"], "op_id", &op_id)
-                else {
+                let Some(current) = find(&read["task"]["queued_dispatches"], "op_id", op_id) else {
                     break;
                 };
                 queue = current.clone();
-                if queue["state"] != "queued" || queue["reason"] == "approval_pending" {
-                    if queue["state"] == "admitted" {
+                match queue["state"].as_str() {
+                    Some("queued") if queue["reason"] != "approval_pending" => {}
+                    Some("admitted") => {
                         let assignment = queue["assignment_id"]
                             .as_str()
                             .and_then(|id| find(&read["task"]["assignments"], "id", id));
+                        if assignment.is_some_and(|item| item["end"]["reason"] == "start_failed") {
+                            return Err(Failure::new(
+                                1,
+                                "spawn_failed",
+                                format!("{target} could not start on {key}"),
+                                "Check the agent's tab and dispatch the task again.",
+                            ));
+                        }
                         if let Some(generation) =
                             assignment.and_then(|item| items(item, "generations").last())
                         {
@@ -531,13 +545,12 @@ async fn say_dispatch(client: &mut Client<'_>, project: &str, target: &str, resu
                                 reply["tabs"][0]["launch"]["state"] == "brief_running"
                             }) {
                                 println!("Started {target} on {key}.");
-                                return;
+                                return Ok(());
                             }
                         }
                     }
-                    break;
+                    _ => break,
                 }
-                tokio::time::sleep(Duration::from_millis(150)).await;
             }
         }
         match queue["state"].as_str() {
@@ -545,19 +558,48 @@ async fn say_dispatch(client: &mut Client<'_>, project: &str, target: &str, resu
                 "Launch admitted for {key} on {target}. Waiting for the task brief to start."
             ),
             Some("queued") if queue["reason"] == "approval_pending" => {
-                println!("Queued {key} for {target}: the owner has to approve the start.")
+                println!("Queued {key} for {target} ({op_id}): the owner has to approve the start.")
             }
             Some("queued") => {
-                println!("Queued {key} for {target}: its last session is still ending.")
+                println!("Queued {key} for {target} ({op_id}): its last session is still ending.")
             }
-            Some("refused") => println!(
-                "Dispatch of {key} to {target} refused: {}.",
-                field(&queue["error"], "message").trim_end_matches('.')
-            ),
+            Some("refused") => {
+                let mut failure = serde_json::from_value(queue["error"].clone()).map_or_else(
+                    |_| {
+                        Failure::new(
+                            1,
+                            "dispatch_refused",
+                            format!("Dispatch of {key} to {target} refused"),
+                            "Check the task and the agent's tab before dispatching again.",
+                        )
+                    },
+                    Failure::wire,
+                );
+                failure.exit = 1;
+                failure.error.details.insert("op_id".into(), op_id.into());
+                return Err(failure);
+            }
             Some(state) => println!("Dispatch of {key} to {target}: {state}."),
-            None => println!("Dispatch of {key} to {target} queued."),
+            None => println!("Dispatch of {key} to {target} queued ({op_id})."),
         }
-        return;
+        return Ok(());
+    }
+    if let Some(unread) = result["unread_dispatch"].as_object() {
+        let role = unread.get("role").and_then(Value::as_str).unwrap_or(target);
+        let name = unread.get("title").and_then(Value::as_str).unwrap_or(role);
+        println!("Task assigned, but {name} will not read it on its own.");
+        if unread.get("resume_by_owner").and_then(Value::as_bool) == Some(true) {
+            println!("Ask the owner to restart the agent in the same session.");
+        } else {
+            let resume = unread.get("resume").and_then(Value::as_bool) == Some(true);
+            if !resume {
+                println!("Check the agent's tab before restarting.");
+            }
+            for line in repeat::lines(&repeat::dispatch_followup(args, role, resume)) {
+                println!("{line}");
+            }
+        }
+        return Ok(());
     }
     if !target.starts_with("session:") {
         let scope = json!({"project_id":project});
@@ -568,10 +610,11 @@ async fn say_dispatch(client: &mut Client<'_>, project: &str, target: &str, resu
                 .is_some_and(|tab| tab["agent"]["state"] == "running")
         {
             println!("Dispatched {key} to {target}. Waiting for its current turn to finish.");
-            return;
+            return Ok(());
         }
     }
     println!("Dispatched {key} to {target}.");
+    Ok(())
 }
 
 fn print(op: &str, result: &Value, json_output: bool) -> ExitCode {

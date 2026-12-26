@@ -2306,6 +2306,13 @@ fn dispatch_during_a_turn_prints_that_the_task_is_waiting() {
         ),
         "dispatch did not say that the task is waiting: {output}"
     );
+    assert!(
+        !output["stdout"]
+            .as_str()
+            .unwrap()
+            .contains("will not read it on its own"),
+        "dispatch warned during an active turn: {output}"
+    );
     let inbox = tab_json(&root, "dispatch-in-turn", &["mail", "inbox"], 0);
     let dispatched = inbox["messages"]
         .as_array()

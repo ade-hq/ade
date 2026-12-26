@@ -135,6 +135,21 @@ fn assert_no_letter(core: &Core, role: &Value) {
     assert!(store.role_queued_mail(role).unwrap().is_empty());
 }
 
+fn assert_one_letter(core: &Core, role: &Value) {
+    let shared = core.service().store_handle().unwrap();
+    let store = shared.lock().unwrap();
+    let role = role["role"]["id"].as_str().unwrap();
+    assert_eq!(store.role_queued_mail(role).unwrap().len(), 1);
+}
+
+fn assert_unread_without_resume(response: &Value) {
+    let result = ok(response);
+    assert!(
+        result["assignment_id"].is_string() && result["unread_dispatch"]["resume"] == false,
+        "dispatch must assign the task and keep a possible draft safe: {response}"
+    );
+}
+
 async fn task_detail(client: &mut Client, task: &Value) -> Value {
     let response = client
         .req("task.get", json!({"task":{"task_id":task}}))
@@ -452,7 +467,7 @@ async fn dispatch_starts_verified_claude_that_has_never_had_a_turn() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn dispatch_keeps_verified_claude_with_a_draft_before_its_first_turn() {
+async fn dispatch_warns_about_verified_claude_with_a_draft_before_its_first_turn() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut team = Team::start(&core).await;
     let (worker, _) = claude_before_first_turn(&core, &mut team).await;
@@ -477,12 +492,9 @@ async fn dispatch_keeps_verified_claude_with_a_draft_before_its_first_turn() {
     .await;
     let args = team.assignment(&worker, "Claude already has a draft").await;
     let response = dispatch(&mut team.owner, args).await;
-    assert_eq!(
-        response["error"]["details"]["reason"], "draft_possible",
-        "dispatch did not refuse the Claude startup draft: {response}"
-    );
+    assert_unread_without_resume(&response);
+    assert_one_letter(&core, &worker);
     assert!(terminal_generation(&core, &worker["terminal"], 1).is_some());
-    assert_no_letter(&core, &worker);
     assert!(core.launches.try_recv().is_err());
 }
 
@@ -546,7 +558,7 @@ async fn dispatch_checks_the_verified_claude_transcript_before_the_usage_pass() 
             args["task_id"].as_str().unwrap(),
         );
         assert!(
-            matches!(idle, Ok(Some(_))),
+            matches!(idle, Ok(crate::pty::DispatchReadiness::Resume(_))),
             "the verified idle session's transcript must be enough to plan the dispatch"
         );
     }
@@ -564,7 +576,7 @@ async fn dispatch_checks_the_verified_claude_transcript_before_the_usage_pass() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_possible_draft_refuses_dispatch_without_leaving_mail() {
+async fn a_possible_draft_keeps_the_assignment_unread_without_restarting() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let launches = fake_codex(&core);
     let mut team = Team::start(&core).await;
@@ -591,17 +603,14 @@ async fn a_possible_draft_refuses_dispatch_without_leaving_mail() {
     .await;
     let args = team.assignment(&idle, "With a draft").await;
     let response = dispatch(&mut team.owner, args).await;
-    assert_eq!(
-        response["error"]["details"]["reason"], "draft_possible",
-        "dispatch did not refuse a possible draft: {response}"
-    );
-    assert_no_letter(&core, &idle);
+    assert_unread_without_resume(&response);
+    assert_one_letter(&core, &idle);
     assert!(terminal_generation(&core, &idle["terminal"], 2).is_some());
     assert!(launches.try_recv().is_err());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn codex_after_a_turn_refuses_then_resume_and_the_same_dispatch_start_it() {
+async fn codex_after_a_turn_warns_and_resume_starts_the_existing_assignment() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let launches = fake_codex(&core);
     let mut team = Team::start(&core).await;
@@ -609,22 +618,31 @@ async fn codex_after_a_turn_refuses_then_resume_and_the_same_dispatch_start_it()
     codex_turn(&core, &account, &worker, &launch, "task_started").await;
     codex_turn(&core, &account, &worker, &launch, "task_complete").await;
     let args = team.assignment(&worker, "After a Codex turn").await;
-    let response = dispatch(&mut team.owner, args.clone()).await;
+    let task_id = args["task_id"].clone();
+    let response = dispatch(&mut team.owner, args).await;
+    let assigned = ok(&response);
     assert_eq!(
-        response["error"]["details"]["reason"], "dispatch_unwoken",
-        "dispatch did not refuse Codex after its turn: {response}"
+        assigned["unread_dispatch"]["resume"], true,
+        "dispatch must warn and offer to resume the existing assignment: {response}"
     );
-    assert_no_letter(&core, &worker);
-    let (_idle, resumed) = team.resume(&worker, &launches).await;
+    let assignment = assigned["assignment_id"].as_str().unwrap();
+    assert_one_letter(&core, &worker);
+    let (latest, resumed) = team.resume(&worker, &launches).await;
     assert_eq!(resumed.session, launch.session);
-    let retried = dispatch(&mut team.owner, args).await;
-    launched(
-        &launches,
-        &launch.session,
-        "relaunch followed by dispatch did not start Codex",
+    assert!(
+        resumed
+            .args
+            .last()
+            .unwrap()
+            .contains(&crate::agents::open_wait::read_mail(1)),
+        "resume did not ask Codex to read the assignment: {:?}",
+        resumed.args
     );
-    assert_eq!(retried["ok"], true, "{retried}");
-    assert_no_letter(&core, &worker);
+    prove_codex(&core, &latest["terminal"], &resumed, true).await;
+    codex_turn(&core, &account, &latest, &resumed, "task_started").await;
+    let detail = task_detail(&mut team.owner, &task_id).await;
+    assert_eq!(detail["assignments"].as_array().unwrap().len(), 1);
+    assert_eq!(detail["assignments"][0]["id"], assignment);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -768,7 +786,7 @@ async fn a_question_on_a_closed_task_does_not_block_the_next_dispatch() {
         .owner
         .mutation(
             "task.close",
-            json!({"task_id":prior_task,"outcome":"abandoned"}),
+            json!({"task_id":prior_task,"outcome":"abandoned","withdraw":true}),
             Uuid::now_v7(),
         )
         .await;

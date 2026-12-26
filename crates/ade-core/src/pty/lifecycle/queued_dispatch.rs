@@ -164,6 +164,7 @@ impl Manager {
                     &role,
                     &entry.view.task_id,
                 )?
+                .idle()
                 .filter(|idle| Some(idle.position) == entry.idle_input)
                 .ok_or_else(|| chain::conflict("changed"))?
                 .binding
@@ -379,6 +380,7 @@ impl Manager {
                 role,
                 &entry.view.task_id,
             )?
+            .idle()
             .filter(|idle| {
                 Some(idle.position) == entry.idle_input
                     && idle.binding.id == binding.id
