@@ -967,3 +967,303 @@ async fn a_reset_gives_one_restart_across_a_restart_of_the_core() {
     let sent = reasons(&core, &role);
     assert_eq!(sent.iter().filter(|reason| *reason == "sent").count(), 1);
 }
+
+/// What the client of the account said last of who pays; `None`: it never said it.
+fn signed_in_with(core: &Core, account: &Account, method: Option<&str>) {
+    under_lock(core, || {
+        let state = if method.is_some() {
+            "signed_in"
+        } else {
+            "unknown"
+        };
+        let told = "UPDATE accounts SET sign_in =
+            json_set(json_remove(sign_in, '$.method'), '$.state', ?2) WHERE id = ?1";
+        assert_eq!(
+            core.db().execute(told, params![account.id, state]).unwrap(),
+            1
+        );
+        if let Some(method) = method {
+            let told =
+                "UPDATE accounts SET sign_in = json_set(sign_in, '$.method', ?2) WHERE id = ?1";
+            core.db()
+                .execute(told, params![account.id, method])
+                .unwrap();
+        }
+    });
+    println!(
+        "{} is a subscription, overage none, signed in with {method:?}",
+        account.id
+    );
+}
+
+/// Prints what the core has to go by after the reset, and what it made of it.
+async fn print_seen(core: &Core, owner: &mut Client, pair: &Pair, role: &Role, when: &str) {
+    let account =
+        "SELECT kind || ', overage ' || overage || ', ' || sign_in FROM accounts WHERE id = ?1";
+    let account: String = (core.db())
+        .query_row(account, [&pair.first.id], |row| row.get(0))
+        .unwrap();
+    println!("{when}, {}:", timestamp(now()));
+    println!("  account: {account}");
+    println!("  reading: {}", stored(core, &pair.first));
+    let seen = adapter(core, &role.terminal).unwrap_or_default();
+    println!("  agent: {}", seen["binding"]);
+    println!("  its last turn: {}", seen["turn"]);
+    let generation = role.terminal["generation"].as_i64().unwrap();
+    println!("  its end: {:?}", ended(core, role, generation));
+    println!(
+        "  awaited reset, and whether it stands: {:?}",
+        awaited(core, role)
+    );
+    println!("  the tab waits: {}", waits(owner, pair, role).await);
+    for stage in [
+        "recovery.limit_reset_proved",
+        STANDS,
+        "recovery.standing_restart",
+        "recovery.standing_restart_refused",
+        "recovery.limit_look_failed",
+    ] {
+        println!("  {stage}: {}", traced(core, stage));
+    }
+    let (episodes, history) = (episodes(core, role), reasons(core, role));
+    println!("  episodes: {episodes}, history: {history:?}");
+}
+
+/// The reset lets nobody go on where a key pays: the agent stands, and the tab says why.
+async fn stands_on_a_key(core: &Core, owner: &mut Client, pair: &Pair, role: &Role) {
+    let generation = role.terminal["generation"].as_i64().unwrap();
+    let until = Instant::now() + BOUND;
+    while waits(owner, pair, role).await["obstacle"] != "metered" {
+        let end = ended(core, role, generation);
+        let late = Instant::now() >= until;
+        if end.is_some() || late {
+            print_seen(core, owner, pair, role, "before the failure").await;
+        }
+        assert_eq!(end, None, "the reset sent the agent on where a key pays");
+        assert!(!late, "the tab names no reason");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    print_seen(core, owner, pair, role, "a key pays").await;
+    held_back(core, owner, pair, role, "metered").await;
+}
+
+/// Event: an agent still stands at its limit, and the person has put a key into the account's
+/// settings. The reset lets nobody go on there: the next turn would cost money. Where the client
+/// never said who pays, adehq asks it first and goes on by its answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reset_sends_no_agent_on_where_a_key_pays_or_nobody_said_who_does() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, vendor, mut owner, pair) =
+        with_pair(looks_often("reading_min_interval_ms = 1000\n")).await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    signed_in_with(&core, &pair.first, Some("api_key"));
+    let reset = now() - 30 * MINUTE;
+    has_room(&core, &pair, &role, reset).await;
+    for method in ["api_key", "api_key_helper", "third_party"] {
+        signed_in_with(&core, &pair.first, Some(method));
+        stands_on_a_key(&core, &mut owner, &pair, &role).await;
+    }
+    assert!(lines(&core, &role).is_empty());
+
+    // Two agents wait on the account, and the client gives no answer yet.
+    let other = Role::limited(&core, &mut owner, &pair, "other").await;
+    allow(&mut owner, &other, "ade", &["reset"], 0).await;
+    has_room(&core, &pair, &other, reset).await;
+    stands_on_a_key(&core, &mut owner, &pair, &other).await;
+    room(&core, &pair, 0);
+    signed_in_with(&core, &pair.first, None);
+    held_back(&core, &mut owner, &pair, &role, "no_reading").await;
+    held_back(&core, &mut owner, &pair, &other, "no_reading").await;
+    assert_eq!(traced(&core, "recovery.who_pays_asked"), 1, "one question");
+    assert!(lines(&core, &role).is_empty() && lines(&core, &other).is_empty());
+
+    // The second question comes, and the client answers it. Both agents go on, once.
+    vendor.says(2, now() + 300 * MINUTE);
+    core.service().pty.age_reset_proofs(MINUTE);
+    for role in [&role, &other] {
+        wait("the agent that goes on", || {
+            (ended(&core, role, 1).as_deref() == Some("core_stop")).then_some(())
+        })
+        .await;
+    }
+    let mut sessions = [last_launch(&core).session, last_launch(&core).session];
+    let mut expected = [role.launch.session.clone(), other.launch.session.clone()];
+    sessions.sort();
+    expected.sort();
+    assert_eq!(sessions, expected);
+    two_looks(&core).await;
+    assert_no_launch(&core);
+    assert_eq!(traced(&core, "recovery.who_pays_asked"), 2);
+    let method = "SELECT json_extract(sign_in, '$.method') FROM accounts WHERE id = ?1";
+    let told: Option<String> = (core.db())
+        .query_row(method, [&pair.first.id], |row| row.get(0))
+        .unwrap();
+    assert_eq!(told.as_deref(), Some("claude.ai"));
+}
+
+/// Event: the client never says who pays. After a day adehq asks no more, and the tab still says
+/// what it waits for and lets the person go on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_that_never_says_who_pays_leaves_the_wait_and_the_start_to_the_person() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    signed_in_with(&core, &pair.first, None);
+    has_room(&core, &pair, &role, now() - 30 * MINUTE).await;
+    room(&core, &pair, 0);
+    held_back(&core, &mut owner, &pair, &role, "no_reading").await;
+    assert_eq!(traced(&core, "recovery.who_pays_asked"), 1);
+    core.service().pty.age_reset_proofs(24 * 60 * MINUTE);
+    room(&core, &pair, 0);
+    let wait = held_back(&core, &mut owner, &pair, &role, "no_reading").await;
+    assert_eq!(traced(&core, "recovery.who_pays_asked"), 1);
+    assert!(lines(&core, &role).is_empty());
+    pressed(&core, &mut owner, role, &wait).await;
+}
+
+/// The same in adehq's dialogue, where the agent gets a line and no restart. The person sees the
+/// wait while the client has not said who pays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reset_writes_no_line_to_a_dialogue_where_a_key_pays_or_nobody_said_who_does() {
+    for method in ["api_key", "api_key_helper", "third_party"] {
+        let (core, _vendor, mut owner, pair) = fixture().await;
+        let Some(dialogue) = Dialogue::install(&core).await else {
+            return;
+        };
+        let role = dialogue.limited(&core, &mut owner, &pair).await;
+        allow(&mut owner, &role, "ade", &["reset"], 0).await;
+        signed_in_with(&core, &pair.first, Some(method));
+        has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+        decided(&core, &role, &["account"]).await;
+        waits_for(&mut owner, &pair, &role, "limit_reset").await;
+        two_looks(&core).await;
+        assert_eq!(reasons(&core, &role), ["account"]);
+        assert_eq!(dialogue.told(), 0);
+    }
+
+    let (core, vendor, mut owner, pair) =
+        with_pair(looks_often("reading_min_interval_ms = 1000\n")).await;
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let role = dialogue.limited(&core, &mut owner, &pair).await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    signed_in_with(&core, &pair.first, None);
+    has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+    decided(&core, &role, &["account"]).await;
+    waits_for(&mut owner, &pair, &role, "limit_reset").await;
+    assert_eq!(dialogue.told(), 0);
+    vendor.says(2, now() + 300 * MINUTE);
+    core.service().pty.age_reset_proofs(MINUTE);
+    decided(&core, &role, &["account", "sent", "delivered"]).await;
+    assert_eq!(dialogue.told(), 1);
+}
+
+/// The same for Codex, whose key is a sign-in of its own name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reset_sends_no_codex_agent_on_where_a_key_pays() {
+    if !has_a_probe() {
+        return;
+    }
+    let core = looks_often("");
+    let launches = fake_codex(&core);
+    core.service().pty.test_queue_turn_gates();
+    let mut owner = core.owner().await;
+    let pair = Pair {
+        project: core.project("team"),
+        first: Account::create_codex(&mut owner, "first").await,
+        second: Account::create_codex(&mut owner, "second").await,
+    };
+    for account in [&pair.first, &pair.second] {
+        account.catalogue(&["gpt-6.2-sol"]);
+        super::super::paid_sign_in::trust_hooks(&core, account);
+        account.reading(&core, 20, now() + 60 * MINUTE);
+    }
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    plan(&core, &pair.project, &accounts, &[], false);
+    let started = start_codex(&mut owner, &pair.project, &pair.first, "worker").await;
+    let terminal = started["terminal"].clone();
+    let launch = launches.recv_timeout(BOUND).unwrap();
+    write_codex_rollout(&pair.first, &launch);
+    prove_codex(&core, &terminal, &launch, false).await;
+    let role = Role {
+        id: started["role"]["id"].clone(),
+        terminal,
+        launch,
+        peer: core.owner().await,
+    };
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    signed_in_with(&core, &pair.first, Some("apiKey"));
+    // Codex's own record of a turn that ended at the limit.
+    let limit = json!({"message": "Fixture limit", "codex_error_info": "usage_limit_exceeded"});
+    for (event, error, state) in [
+        ("task_started", Value::Null, "running"),
+        ("task_complete", limit, "at_limit"),
+    ] {
+        let name = format!("rollout-2026-12-18T00-00-00-{}.jsonl", role.launch.session);
+        let path = pair.first.home.join("sessions/2026/12/18").join(name);
+        let row = json!({"type": "event_msg", "timestamp": timestamp(now()),
+            "payload": {"type": event, "turn_id": "turn", "error": error}});
+        let mut record = fs::OpenOptions::new().append(true).open(path).unwrap();
+        std::io::Write::write_all(&mut record, format!("{row}\n").as_bytes()).unwrap();
+        wait(state, || (role.state(&core) == state).then_some(())).await;
+    }
+    // The core looks at the tab's processes once a second.
+    let until = Instant::now() + BOUND;
+    while adapter(&core, &role.terminal).unwrap()["turn"]["end"]["processes"] != "nothing" {
+        if Instant::now() >= until {
+            let when = "the turn's end says nothing of its processes";
+            print_seen(&core, &mut owner, &pair, &role, when).await;
+            panic!("{when}");
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // Codex answers at once that there is room, so the proof can be there before the case's own.
+    two_hours_ago(&core, &pair, &[&role], now() - 30 * MINUTE);
+    two_looks(&core).await;
+    room(&core, &pair, MINUTE + 1000);
+    two_looks(&core).await;
+    print_seen(&core, &mut owner, &pair, &role, "the first look is over").await;
+    core.service().pty.age_reset_proofs(MINUTE);
+    for method in ["apiKey", "amazonBedrock"] {
+        signed_in_with(&core, &pair.first, Some(method));
+        stands_on_a_key(&core, &mut owner, &pair, &role).await;
+        assert!(launches.try_recv().is_err());
+    }
+    // By the plan's own sign-in the same agent goes on.
+    signed_in_with(&core, &pair.first, Some("chatgpt"));
+    room(&core, &pair, 0);
+    let until = Instant::now() + BOUND;
+    let again = loop {
+        if let Ok(again) = launches.try_recv() {
+            break again;
+        }
+        if Instant::now() >= until {
+            print_seen(
+                &core,
+                &mut owner,
+                &pair,
+                &role,
+                "nobody went on by the plan",
+            )
+            .await;
+            panic!("the reset did not send the agent on by the plan's own sign-in");
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    print_seen(
+        &core,
+        &mut owner,
+        &pair,
+        &role,
+        "the agent goes on by the plan",
+    )
+    .await;
+    assert_eq!(again.session, role.launch.session);
+}
