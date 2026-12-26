@@ -1,6 +1,9 @@
 //! A project that works on all connected subscriptions (accounts.md 3.4).
 use super::{role_profile::relaunch, *};
-use crate::store::account_plan::AccountPlanAccounts;
+use crate::store::{
+    Change,
+    account_plan::{AccountPlanAccounts, AccountPlanMode},
+};
 
 /// An account as a person connects it: nobody has said yet whether it can charge extra.
 async fn unchecked(core: &Core, owner: &mut Client, name: &str) -> Account {
@@ -229,4 +232,29 @@ async fn all_accounts_are_the_subscriptions_connected_now() {
     let default = json!({"account_id":later.id});
     ok(&owner.req("account.set_default", default).await);
     assert_eq!(listed(), [later.id, first.id]);
+}
+
+/// Event: a person with paid keys alone makes a project. All accounts would hold none for it, and
+/// its first agent would be refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_project_works_on_all_accounts_once_a_subscription_is_connected() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let created = |key: &str| {
+        let project = core.project(key);
+        let handle = core.service().store_handle().unwrap();
+        let mut store = handle.lock().unwrap();
+        store
+            .apply(&[Change::SnapshotAccountPlan(&project)])
+            .unwrap();
+        store.project_account_plan(&project).unwrap()
+    };
+    Account::register(&core, &mut owner, "key", AccountClient::ClaudeCode, true).await;
+    let paid = created("paid");
+    assert_eq!(paid.mode, AccountPlanMode::Legacy);
+    let only = unchecked(&core, &mut owner, "only").await;
+    let saved = created("team");
+    assert_eq!(saved.plan.accounts, Some(AccountPlanAccounts::All));
+    assert!(saved.plan.auto_move);
+    assert_eq!(saved.plan.allowed[0].account.account_id, only.id);
 }

@@ -575,9 +575,18 @@ pub(super) fn replace_primary<'a>(
     Ok(())
 }
 
+/// The accounts a new project works on: the template, and without one every connected subscription
+/// with moves at a limit. Where no subscription is connected the project gets no plan, so an agent
+/// still starts on a paid key that is its program's default (accounts.md 3.4).
 pub(super) fn snapshot_default(connection: &Connection, project: &str) -> Result<(), StoreError> {
-    if let Some(plan) = read_default(connection)?.plan {
-        write_project(connection, project, &plan, None)?;
-    }
-    Ok(())
+    let plan = match read_default(connection)?.plan {
+        Some(plan) => plan,
+        None if subscriptions(connection)?.is_empty() => return Ok(()),
+        None => AccountPlan {
+            accounts: Some(AccountPlanAccounts::All),
+            auto_move: true,
+            ..AccountPlan::default()
+        },
+    };
+    write_project(connection, project, &plan, None)
 }

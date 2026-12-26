@@ -2584,29 +2584,18 @@ fn a_removal_before_the_final_write_leaves_the_creation_failed() {
 }
 
 /// Event: a new person connects one subscription, answers nothing about extra charges, and makes a
-/// project whose first agent starts at once. New projects work on all subscriptions here.
+/// project whose first agent starts at once. The project works on all subscriptions.
 #[test]
 fn the_wizards_first_agent_starts_on_the_only_unchecked_subscription() {
     let Some(mut core) = Core::start() else {
         return;
     };
     let account = core.account("Main");
-    let writer = Connection::open(core.state.join("ade.sqlite3")).unwrap();
-    writer
-        .busy_timeout(std::time::Duration::from_secs(5))
-        .unwrap();
-    let overage: String = writer
+    let overage: String = core
+        .database()
         .query_row("SELECT overage FROM accounts", [], |row| row.get(0))
         .unwrap();
     assert_eq!(overage, "unknown");
-    let all = json!({"accounts": "all", "auto_move": true, "allowed": [], "overflow": []});
-    writer
-        .execute(
-            "UPDATE account_plan_default SET plan = ?1, revision = revision + 1",
-            [all.to_string()],
-        )
-        .unwrap();
-    drop(writer);
 
     let response = core.create(&team("first", None));
     assert_eq!(response["ok"], true, "{response}");
