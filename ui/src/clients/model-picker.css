@@ -106,6 +106,18 @@
   flex-basis: 100%;
 }
 
+/* Above its field the menu grows upward, so the sentence comes over the button,
+   which stays where it was pressed. */
+.dropdown[data-has-footer][data-up]
+  .model-catalog-status
+  > .model-catalog-unrefreshed {
+  flex-basis: 100%;
+}
+
+.dropdown[data-has-footer][data-up] .model-catalog-refresh {
+  order: 1;
+}
+
 .model-catalog-refresh {
   position: relative;
   border: none;

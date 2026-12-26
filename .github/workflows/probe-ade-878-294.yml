@@ -1,0 +1,39 @@
+name: probe ADE-878 the files of 294
+on:
+  push:
+    branches: ["DXVSI/probe-ade-878-294"]
+permissions:
+  contents: read
+jobs:
+  old:
+    name: The files of ADE-294, variant a then b
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Variant a
+        id: a
+        run: bun run e2e:browser --project=chromium --project=webkit --workers="$(nproc)" --reporter=list ui/e2e/role-tab.spec.ts ui/e2e/handover.spec.ts ui/e2e/new-project.spec.ts
+      - name: Variant b
+        if: ${{ !cancelled() }}
+        run: |
+          sed -i '/^\/\* Above its field the menu grows upward/,/^\.model-catalog-refresh {$/{/^\.model-catalog-refresh {$/!d}' ui/src/clients/model-picker.css
+          cat probe/variant-b.css >> ui/src/clients/model-picker.css
+          bun run build
+          bun run e2e:browser --project=chromium --project=webkit --workers="$(nproc)" --reporter=list ui/e2e/role-tab.spec.ts ui/e2e/handover.spec.ts ui/e2e/new-project.spec.ts
