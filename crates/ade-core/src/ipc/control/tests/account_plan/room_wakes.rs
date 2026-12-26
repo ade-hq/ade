@@ -270,6 +270,108 @@ async fn ade_945_global_removal_keeps_the_managed_plan_and_its_removed_row() {
     );
 }
 
+async fn rejects_only_removed_plan_accounts(template: bool) {
+    let core = core(50);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let mut editor = directory_test_picker(&core).await;
+    let fields = if template {
+        json!({})
+    } else {
+        json!({"project_id": pair.project})
+    };
+    let initial = editor.req("account.plan.get", fields.clone()).await;
+    let rows: Vec<_> = [&pair.first, &pair.second]
+        .iter()
+        .map(|account| {
+            json!({"account_id":account.id, "client":account.client,
+            "spend_cap":null, "limit_share_percent":null, "five_hour_share_percent":null})
+        })
+        .collect();
+    let mut set = fields.clone();
+    set["revision"] = ok(&initial)["revision"].clone();
+    set["plan"] = json!({"auto_move":false, "allowed":rows, "overflow":[]});
+    let saved = editor.req("account.plan.set", set.clone()).await;
+    set["revision"] = ok(&saved)["revision"].clone();
+    let retired = owner
+        .mutation(
+            "account.remove",
+            json!({"account_id":pair.first.id}),
+            Uuid::now_v7(),
+        )
+        .await;
+    ok(&retired);
+    set["plan"]["allowed"].as_array_mut().unwrap().pop();
+    let refusal = editor.req("account.plan.set", set.clone()).await;
+    assert_eq!(
+        refusal["error"]["details"]["reason"], "account_plan_empty",
+        "{refusal}"
+    );
+    let after = editor.req("account.plan.get", fields).await;
+    assert_eq!(ok(&after)["revision"], ok(&saved)["revision"]);
+    assert_eq!(ok(&after)["plan"], ok(&saved)["plan"]);
+
+    set["plan"]["allowed"][0]["account_id"] = json!(Uuid::now_v7());
+    let unknown = editor.req("account.plan.set", set).await;
+    assert_eq!(
+        unknown["error"]["details"]["reason"], "unknown account in plan",
+        "{unknown}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ade_945_review_project_save_refuses_a_plan_with_only_removed_accounts() {
+    rejects_only_removed_plan_accounts(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ade_945_review_template_save_refuses_a_plan_with_only_removed_accounts() {
+    rejects_only_removed_plan_accounts(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ade_945_review_a_new_project_inherits_a_template_with_a_removed_account() {
+    let core = core(50);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let mut editor = directory_test_picker(&core).await;
+    let initial = editor.req("account.plan.get", json!({})).await;
+    let template = json!({"auto_move":false, "allowed":[{
+        "account_id":pair.first.id, "client":pair.first.client, "spend_cap":null,
+        "limit_share_percent":null, "five_hour_share_percent":null
+    }], "overflow":[]});
+    let saved = editor
+        .req(
+            "account.plan.set",
+            json!({
+                "revision":ok(&initial)["revision"], "plan":template
+            }),
+        )
+        .await;
+    assert_eq!(ok(&saved)["plan"], template);
+    ok(&owner
+        .mutation(
+            "account.remove",
+            json!({"account_id":pair.first.id}),
+            Uuid::now_v7(),
+        )
+        .await);
+    let new_project = core.project("template-project");
+    core.service()
+        .store_handle()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .apply(&[Change::SnapshotAccountPlan(&new_project)])
+        .unwrap();
+    let inherited = editor
+        .req("account.plan.get", json!({"project_id":new_project}))
+        .await;
+    assert_eq!(ok(&inherited)["mode"], "managed");
+    assert_eq!(ok(&inherited)["plan"], template);
+    assert_eq!(ok(&inherited)["limits"][0]["unavailable"], "removed");
+}
+
 /// Events: another account of the plan is read with room, somebody signs in on it, or the person
 /// raises its ceiling.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
