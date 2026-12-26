@@ -108,6 +108,12 @@ export function launchCostHint(
   if (isOwnServerModel(newSessionPair(preview, role)?.model)) return undefined;
   const accountId = shownAccount(preview);
   const account = listed?.find((entry) => entry.id === accountId);
+  return accountCostHint(account);
+}
+
+export function accountCostHint(
+  account: Common_Account | undefined,
+): string | undefined {
   if (!account) return undefined;
   const billing = paidBilling(account);
   if (billing === "paid") return text.paidStart;

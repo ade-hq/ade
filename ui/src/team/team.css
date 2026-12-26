@@ -610,6 +610,10 @@
   text-overflow: ellipsis;
 }
 
+.agent-row-waiting .agent-row-account[data-launch-account] > .role-launch-cost {
+  display: block;
+}
+
 .agent-row-account[data-missing],
 .team-facts dd[data-missing] {
   color: var(--danger);
@@ -2848,24 +2852,33 @@ textarea.role-input {
     justify-content: flex-start;
   }
 
-  /* What a paused project does with a start is a sentence, too long for the
-     account's column: it goes across the whole row under the role. */
+  /* The sentences about a launch account go across the whole row. */
   .roster-table[data-live]
     .agent-row-waiting
-    > .agent-row-details:has(> .agent-row-account[data-paused]) {
+    > .agent-row-details:has(
+      > .agent-row-account:is([data-paused], [data-launch-account])
+    ) {
     display: contents;
   }
 
-  .roster-table[data-live] .agent-row-waiting .agent-row-account[data-paused] {
+  .roster-table[data-live]
+    .agent-row-waiting
+    .agent-row-account:is([data-paused], [data-launch-account]) {
     grid-row: 2;
     grid-column: 1 / -1;
   }
 
   .roster-table[data-live]
     .agent-row-waiting
-    .agent-row-account[data-paused]
+    .agent-row-account:is([data-paused], [data-launch-account])
     + .agent-row-state {
     grid-row: 1;
     grid-column: 5;
   }
+}
+
+.roster-table[data-live]
+  .agent-row-waiting
+  .agent-row-account[data-launch-account] {
+  white-space: normal;
 }

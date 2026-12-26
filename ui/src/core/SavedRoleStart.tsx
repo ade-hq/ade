@@ -22,6 +22,12 @@ import {
 } from "../wizard/creation";
 import { onReturn } from "../wizard/plan-check";
 import { accountName } from "./launch-account";
+import {
+  describeResolution,
+  hasBinding,
+  matchingResolutionRetry,
+  type ShownResolution,
+} from "./legacy-launch";
 import { ErrorMessage, useCore } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import {
@@ -47,7 +53,9 @@ export function SavedRoleStart(props: {
   const id = createUniqueId();
   const [attempt, recheck] = createSignal(0);
   const [result, setResult] = createSignal<
-    { id: string; label: string } | { error: unknown } | null
+    | { id: string; label: string; shown?: ShownResolution }
+    | { error: unknown }
+    | null
   >(null);
   const [setup, setSetup] = createSignal(false);
   const [accountChoice, chooseAccount] = createSignal("");
@@ -59,6 +67,21 @@ export function SavedRoleStart(props: {
   );
   const review = () => recheck((count) => count + 1);
   onReturn(review);
+  const request = () => ({
+    role_id: props.role.id,
+    client: props.role.client,
+    project_id: controls.projectId(),
+    account_id: accountChoice() || undefined,
+  });
+  const retry = () =>
+    !launch.planned()
+      ? matchingResolutionRetry(
+          controls.launchResolutionRetry(),
+          controls.startRefusal(props.role.key),
+          request(),
+          "new",
+        )
+      : undefined;
 
   createEffect(
     () => {
@@ -74,14 +97,12 @@ export function SavedRoleStart(props: {
           installed: [...accounts.installs().values()].filter(
             (install) => install.state === "succeeded",
           ).length,
-          role_id: props.role.id,
-          client: props.role.client,
-          project_id: controls.projectId(),
-          account_id: picked || undefined,
+          request: request(),
           plannedAccount: picked ? undefined : launch.account(),
           plannedRefusal: picked ? undefined : launch.accountRefusal(),
           revision: accounts.projectRevision(controls.projectId()),
           refusal: controls.startRefusal(props.role.key),
+          retry: retry(),
           attempt: attempt(),
         }
       );
@@ -89,6 +110,19 @@ export function SavedRoleStart(props: {
     (input) => {
       setResult(null);
       if (!input || !input.connected) return;
+      const { accounts, request } = input;
+      if (input.retry) {
+        const resolution = input.retry.next;
+        if (resolution)
+          setResult({
+            id: resolution.account.id,
+            label: resolution.account.label,
+            shown: hasBinding(resolution)
+              ? { request, session: "new", resolution }
+              : undefined,
+          });
+        return;
+      }
       if (input.plannedRefusal) {
         setResult({ error: input.plannedRefusal });
         return;
@@ -105,11 +139,18 @@ export function SavedRoleStart(props: {
         return;
       }
       let live = true;
-      const { accounts, role_id, client, project_id, account_id } = input;
-      void accounts.resolve({ role_id, client, project_id, account_id }).then(
-        ({ account }) => {
+      void accounts.resolve(request).then(
+        (resolution) => {
           if (!live) return;
-          setResult({ id: account.id, label: account.label });
+          const { account } = resolution;
+          if (!account) return;
+          setResult({
+            id: account.id,
+            label: account.label,
+            shown: hasBinding(resolution)
+              ? { request, session: "new", resolution }
+              : undefined,
+          });
           if (setup() && signedIn(account)) close();
         },
         (error: unknown) => {
@@ -218,6 +259,14 @@ export function SavedRoleStart(props: {
   });
   const unchosen = () => !!asked()?.missing;
   const empty = () => !!asked()?.empty;
+  const legacy = () => (!launch.planned() ? ready()?.shown : undefined);
+  const legacyWords = () =>
+    describeResolution(
+      legacy()?.resolution,
+      "new",
+      model().trim() || props.role.model,
+    );
+  const accountHintId = createUniqueId();
   function openSetup() {
     setSetup(true);
     onSettled(() => document.getElementById(id)?.focus());
@@ -302,39 +351,59 @@ export function SavedRoleStart(props: {
             </>
           )}
         </Match>
-        <Match when={ready()}>
-          {(account) => (
-            <>
-              <p class="muted" translate="no">
-                {account().label}
-              </p>
-              <button
-                ref={(element) => (button = element)}
-                type="button"
-                class="ov-button"
-                disabled={
-                  controls.busy() ||
-                  (!accountChoice() && launch.naming()) ||
-                  unchosen()
-                }
-                aria-label={strings.team.roster.live.start(props.role.title)}
-                aria-describedby={empty() ? whyId : undefined}
-                onClick={() =>
-                  launch.start(
-                    accountChoice(),
-                    needsModel() ? model().trim() : undefined,
-                  )
-                }
+        <Match when={!launch.planned() || ready()}>
+          <>
+            <div id={accountHintId}>
+              <Show
+                when={launch.planned() ? ready()?.label : legacyWords()?.line}
               >
-                {strings.team.roster.live.startShort}
-              </button>
-              <Show when={empty()}>
-                <p id={whyId} class="muted">
-                  {strings.core.pickPolicy.chooseModel}
-                </p>
+                {(line) => (
+                  <p class="muted" translate="no">
+                    {line()}
+                  </p>
+                )}
               </Show>
-            </>
-          )}
+              <Show when={legacyWords()?.cost}>
+                {(cost) => <p class="role-launch-cost">{cost()}</p>}
+              </Show>
+            </div>
+            <button
+              ref={(element) => (button = element)}
+              type="button"
+              class="ov-button"
+              disabled={
+                controls.busy() ||
+                (!accountChoice() && launch.naming()) ||
+                unchosen()
+              }
+              aria-label={strings.team.roster.live.start(props.role.title)}
+              aria-describedby={
+                [
+                  legacyWords() ? accountHintId : undefined,
+                  empty() ? whyId : undefined,
+                ]
+                  .filter(Boolean)
+                  .join(" ") || undefined
+              }
+              onClick={() =>
+                launch.start(
+                  accountChoice(),
+                  needsModel() ? model().trim() : undefined,
+                  legacy(),
+                )
+              }
+            >
+              {strings.team.roster.live.startShort}
+            </button>
+            <Show when={empty()}>
+              <p id={whyId} class="muted">
+                {strings.core.pickPolicy.chooseModel}
+              </p>
+            </Show>
+            <Show when={!launch.planned() && failure()}>
+              {(failed) => <ErrorMessage error={failed().error} lineOnly />}
+            </Show>
+          </>
         </Match>
         <Match when={failure()}>
           {(failed) => (

@@ -272,7 +272,17 @@ export function StartError(props: {
     const launch = attempted();
     return launch?.op === "agent.relaunch" && launch.replaces === true;
   };
+  const resolutionRetry = () => {
+    const retry = props.controls.launchResolutionRetry();
+    return retry?.error === props.error ? retry : undefined;
+  };
   const line = () => {
+    const retry = resolutionRetry();
+    if (retry?.next)
+      return strings.core.launchAccount.resolvedChanged(
+        retry.previous.resolution.account.label,
+        retry.next.account.label,
+      );
     const words = launchErrorText(
       props.error,
       (id) => accountName(props.controls.accounts(), id),
@@ -320,7 +330,7 @@ export function StartError(props: {
         launch.replaces,
       );
   };
-  return (
+  const answer = () => (
     <Show
       when={line()}
       fallback={
@@ -352,4 +362,5 @@ export function StartError(props: {
       )}
     </Show>
   );
+  return <Show when={!resolutionRetry()?.pending}>{answer()}</Show>;
 }

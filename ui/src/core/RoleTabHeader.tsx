@@ -118,6 +118,11 @@ import {
   type LaunchSession,
 } from "./launch-account";
 import {
+  createLegacyResolution,
+  describeResolution,
+  type ShownResolution,
+} from "./legacy-launch";
+import {
   clientPromptsLine,
   createClientPrompts,
   longestClientPromptsLine,
@@ -1043,6 +1048,7 @@ export function RoleTabHeader(props: {
   /** «Запустить» resumes the session when it can, else starts a new one. */
   const startsResume = () =>
     Boolean(restoreLimit()) || (!props.sandbox && !resumeReason());
+  const startSession = (): LaunchSession => (startsResume() ? "resume" : "new");
   /**
    * ADE-620: the client that the person chose, while the plan of the project would choose one. It
    * holds on a core without role control too, so it is read of the role itself.
@@ -1153,6 +1159,49 @@ export function RoleTabHeader(props: {
   const stopped = () => props.terminal.state !== "running";
   // Read while the tab is open, so the palette and the buttons name it as the menu does.
   const launchPreviews = { new: previewOf("new"), resume: previewOf("resume") };
+  const resumeAccount = () =>
+    props.terminal.accounts?.find(
+      (binding) => binding.client === agent().session.client,
+    )?.account_id;
+  const resolutionOf = (session: LaunchSession) =>
+    createLegacyResolution({
+      actions: props.controls.accounts,
+      request: () =>
+        !local() &&
+        !props.sandbox &&
+        accountPlan.mode() === "none" &&
+        (menuOpen() ||
+          (stopped() &&
+            (session === "resume") ===
+              (Boolean(restoreLimit()) || !sessionReason()))) &&
+        (session === "new" || (!sessionReason() && !limitHolds()))
+          ? {
+              project_id: props.controls.projectId(),
+              role_id: agent().role_id,
+              client:
+                props.controls.savedModel(agent().role_id).client ??
+                agent().client,
+              account_id: restoreLimit() ? currentAccount() : undefined,
+            }
+          : undefined,
+      session: () => session,
+      current: resumeAccount,
+      refusal: () =>
+        props.controls.roleRefusal("agent.relaunch", agent().role_id),
+      retry: props.controls.launchResolutionRetry,
+      version: () =>
+        props.controls.accounts()?.projectRevision(props.controls.projectId()),
+    });
+  const resolutions = {
+    new: resolutionOf("new"),
+    resume: resolutionOf("resume"),
+  };
+  const legacyAccount = (session: LaunchSession) =>
+    describeResolution(
+      resolutions[session].shown()?.resolution,
+      session,
+      props.controls.savedModel(agent().role_id).model,
+    );
   /** The core has not named the account yet: a press starts nothing until it has. */
   const naming = (session: LaunchSession) =>
     !local() &&
@@ -1161,6 +1210,7 @@ export function RoleTabHeader(props: {
       : undefined;
   const launchAccount = (session: LaunchSession) => {
     if (local()) return undefined;
+    if (accountPlan.mode() === "none") return legacyAccount(session)?.line;
     const shown = launchPreviews[session].preview();
     const line = launchLine(shown, session, currentAccount(), nameOf);
     // A chosen account that cannot start starts nothing.
@@ -1173,25 +1223,33 @@ export function RoleTabHeader(props: {
       ? `${line}. ${strings.core.launchAccount.newPair(rosterModel(pair))}`
       : line;
   };
-  const shownNow = (session: LaunchSession) =>
+  const shownNow = (
+    session: LaunchSession,
+    resolution: ShownResolution | undefined,
+  ) =>
     !local() && accountPlan.mode() !== "none"
       ? shownArgs(launchPreviews[session].preview())
-      : restoreLimit() && currentAccount()
-        ? { account_id: currentAccount() }
-        : {};
+      : {
+          account_id: restoreLimit() ? currentAccount() : undefined,
+          expect_account_id: resolution?.resolution.binding.account_id,
+        };
   /** Restart the role on the account shown at the press, whatever a confirmation takes. */
   const relaunches =
     (
       label: string,
       session: LaunchSession,
       then = (run: () => void) => run(),
+      legacyVisible = () => false,
     ) =>
     () => {
       if (naming(session)) return;
+      const resolution = legacyVisible()
+        ? resolutions[session].shown()
+        : undefined;
       const request = (at: RoleTarget) => ({
         ...at,
         session,
-        ...shownNow(session),
+        ...shownNow(session, resolution),
       });
       const refusal = refusedBeforePress(
         launchPreviews[session].preview(),
@@ -1213,7 +1271,10 @@ export function RoleTabHeader(props: {
         return;
       }
       const shown = request(target());
-      const account = launchAccount(session);
+      const account =
+        accountPlan.mode() === "none" && !resolution
+          ? undefined
+          : launchAccount(session);
       then(
         guarded(
           label,
@@ -1221,6 +1282,8 @@ export function RoleTabHeader(props: {
             props.controls.relaunch(
               { ...shown, ...at },
               props.rosterStart ? true : undefined,
+              undefined,
+              resolution,
             ),
           undefined,
           account,
@@ -1387,7 +1450,10 @@ export function RoleTabHeader(props: {
     if (!linkedCheckout()) return strings.worktreeSandbox.sessionCheckout;
   };
   /** The session continued from the form, which closes when the core takes it. */
-  const goOnInForm = (args: Args<"agent.relaunch">) => {
+  const goOnInForm = (
+    args: Args<"agent.relaunch">,
+    resolution?: ShownResolution,
+  ) => {
     props.controls.setPressedForm(agent().role_id);
     props.controls.mutateRole(
       "agent.relaunch",
@@ -1400,6 +1466,9 @@ export function RoleTabHeader(props: {
         if (replacing()) focusOptions();
       },
       true,
+      undefined,
+      undefined,
+      resolution,
     );
   };
   const pressedForm = () =>
@@ -1426,14 +1495,23 @@ export function RoleTabHeader(props: {
     const send = (at: RoleTarget) => {
       if (request.pack) {
         setReplaced(at.expect_generation);
-        props.controls.runHandover(agent().role_id, "agent.relaunch", {
-          ...request.args,
-          ...at,
-        });
-        if (replacing()) closeOptions();
+        const close = () => {
+          if (replacing()) closeOptions();
+        };
+        if (request.resolution) props.controls.setPressedForm(agent().role_id);
+        props.controls.runHandover(
+          agent().role_id,
+          "agent.relaunch",
+          { ...request.args, ...at },
+          {
+            resolution: request.resolution,
+            onDone: request.resolution ? close : undefined,
+          },
+        );
+        if (!request.resolution) close();
         return;
       }
-      goOnInForm({ ...request.args, ...at });
+      goOnInForm({ ...request.args, ...at }, request.resolution);
     };
     setRestarted(false);
     if (request.refusal) {
@@ -1447,7 +1525,8 @@ export function RoleTabHeader(props: {
       );
       return;
     }
-    if (request.interrupts) guarded(strings.handover.submit, send)();
+    if (request.interrupts)
+      guarded(strings.handover.submit, send, undefined, request.accountLine)();
     else send(target());
   };
   const openMenu = () => {
@@ -1609,7 +1688,6 @@ export function RoleTabHeader(props: {
     )?.run;
   const managedNoteId = createUniqueId();
   /** The account «Запустить» of a stopped agent starts on. */
-  const startSession = (): LaunchSession => (startsResume() ? "resume" : "new");
   const startAccount = () =>
     stopped() && !managedFallback()
       ? (naming(startSession()) ?? launchAccount(startSession()))
@@ -1653,8 +1731,12 @@ export function RoleTabHeader(props: {
     );
   };
   const startHint = () =>
-    props.startRefused || startProgress() ? undefined : startAccount();
+    startProgress() ||
+    (props.startRefused && !resolutions[startSession()].retrying())
+      ? undefined
+      : startAccount();
   const sessionCost = (session: LaunchSession) => {
+    if (accountPlan.mode() === "none") return legacyAccount(session)?.cost;
     const role = props.controls.savedModel(agent().role_id);
     return launchCostHint(
       launchPreviews[session].preview(),
@@ -1709,6 +1791,8 @@ export function RoleTabHeader(props: {
         relaunches(
           session === "resume" ? text.resume : text.newSession,
           session,
+          undefined,
+          () => Boolean(startHint()),
         )();
       })}
       primary
@@ -2482,8 +2566,11 @@ export function RoleTabHeader(props: {
                     }
                     hintNote={resumeOwn() ? undefined : menuCost("resume")}
                     describedBy={menuLine() ? menuLineId : undefined}
-                    run={relaunches(text.restartSession, "resume", (run) =>
-                      closeThen(run)(),
+                    run={relaunches(
+                      text.restartSession,
+                      "resume",
+                      (run) => closeThen(run)(),
+                      () => !resumeOwn() && !resumeReason(),
                     )}
                   />
                 </Show>
@@ -2495,8 +2582,11 @@ export function RoleTabHeader(props: {
                     describedBy={busyLineId()}
                     hint={naming("new") ?? launchAccount("new")}
                     hintNote={menuCost("new")}
-                    run={relaunches(text.newSession, "new", (run) =>
-                      closeThen(run)(),
+                    run={relaunches(
+                      text.newSession,
+                      "new",
+                      (run) => closeThen(run)(),
+                      () => true,
                     )}
                   />
                 </Show>

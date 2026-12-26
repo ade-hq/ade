@@ -79,6 +79,7 @@ import { rosterTitle } from "./RoleControl";
 import type { RoleTask } from "./CoreRoster";
 import type { RolePlaces } from "./RolePlace";
 import type { AttemptedLaunch } from "./launch-account";
+import { createResolutionRetry, type ShownResolution } from "./legacy-launch";
 import { startInPlace, type GivesPlace } from "./sent-role";
 import { StartError } from "./StartError";
 import { endedUnreported } from "./ended-unreported";
@@ -274,6 +275,8 @@ export function createProjectTerminals(
   // ADE-485: the last start or relaunch, which a refusal about its account offers to send again by
   // the plan, and the role whose person then asked for another account.
   const [attemptedLaunch, setAttemptedLaunch] = createSignal<AttemptedLaunch>();
+  const { retry: launchResolutionRetry, refresh: refreshLaunchResolution } =
+    createResolutionRetry(() => core.accounts());
   const clearRosterAttempt = (roleId?: string) => {
     const attempt = attemptedLaunch();
     if (
@@ -582,6 +585,7 @@ export function createProjectTerminals(
     /** The role that this start takes the place of. */
     instead?: GivesPlace,
     roster?: true,
+    resolution?: ShownResolution,
   ) {
     const connected = client();
     if (!connected || busy()) return;
@@ -632,6 +636,7 @@ export function createProjectTerminals(
             return operation.attempt(connected);
           }).catch(async (error: unknown) => {
             if (stood && (await ranAlready(connected, stood, error))) return;
+            refreshLaunchResolution(error, resolution);
             if ("go_on" in args && args.go_on && "role_id" in args)
               setGoOnRefused({ roleId: args.role_id, error });
             if (op === "agent.start" && "role" in args)
@@ -664,6 +669,7 @@ export function createProjectTerminals(
     args: Args<"agent.relaunch">,
     roster?: true,
     onSuccess?: (result: Result<"agent.relaunch">) => void,
+    resolution?: ShownResolution,
   ) {
     mutateRole(
       "agent.relaunch",
@@ -673,6 +679,7 @@ export function createProjectTerminals(
       false,
       undefined,
       roster,
+      resolution,
     );
   }
 
@@ -814,6 +821,7 @@ export function createProjectTerminals(
       onDone?: (result: Result<K>) => void;
       /** Takes the failure; without it the header shows the error. */
       onFailure?: (error: unknown) => void;
+      resolution?: ShownResolution;
     } = {},
   ) {
     const connected = client();
@@ -830,6 +838,7 @@ export function createProjectTerminals(
         handlers.onDone?.(result);
       },
       (error: unknown) => {
+        refreshLaunchResolution(error, handlers.resolution);
         setWork(
           roleId,
           handlers.onFailure
@@ -944,6 +953,7 @@ export function createProjectTerminals(
     activity,
     attemptedAgent,
     attemptedLaunch,
+    launchResolutionRetry,
     relaunch,
     /** Shows a refusal the page already knows of, without asking the core. */
     refuseLaunch(

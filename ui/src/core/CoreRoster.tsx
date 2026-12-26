@@ -396,6 +396,7 @@ function WaitingRow(props: {
   open: boolean;
 }) {
   const nameId = createUniqueId();
+  const launchAccountId = createUniqueId();
   const modelId = createUniqueId();
   const live = text.roster.live;
   const control = useRoleControl(() => props.role.id);
@@ -457,7 +458,11 @@ function WaitingRow(props: {
           </span>
           <span
             class="agent-row-account"
+            id={launchAccountId}
             data-paused={!props.asks && launch.wholeRow() ? "" : undefined}
+            data-launch-account={
+              !props.asks && launch.resolved() ? "" : undefined
+            }
             title={props.asks ? undefined : launch.line()}
           >
             {props.role.local
@@ -465,6 +470,9 @@ function WaitingRow(props: {
               : props.asks
                 ? live.accountAtLaunch
                 : launch.line()}
+            <Show when={!props.asks && launch.cost()}>
+              {(cost) => <small class="role-launch-cost">{cost()}</small>}
+            </Show>
           </span>
           <span class="agent-row-state">
             <span class="agent-state" data-tone="muted">
@@ -485,6 +493,7 @@ function WaitingRow(props: {
               aria-disabled={naming() ? "true" : undefined}
               aria-busy={naming() ? "true" : undefined}
               aria-label={live.start(title())}
+              aria-describedby={launch.resolved() ? launchAccountId : undefined}
               onClick={() => launch.start()}
             >
               {live.startShort}

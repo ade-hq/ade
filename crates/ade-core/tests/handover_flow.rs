@@ -2081,6 +2081,52 @@ mod account_relaunch {
     }
 
     #[test]
+    fn ordinary_resume_refuses_a_new_paid_default_without_stopping_the_agent() {
+        let mut setup = MoveFixture::new();
+        let role_id = setup.started["role"]["id"].as_str().unwrap();
+        let terminal_id = setup.started["terminal"]["id"].as_str().unwrap();
+        let target = setup.target["id"].as_str().unwrap();
+        // A role can keep a session on its original account while its next start uses the default.
+        setup
+            .fixture
+            .db
+            .execute("DELETE FROM role_accounts WHERE role_id = ?1", [role_id])
+            .unwrap();
+        ok(&setup.fixture.read(
+            "account.update",
+            json!({"account_id":target,"kind":"api_key"}),
+        ));
+        ok(&setup
+            .fixture
+            .read("account.set_default", json!({"account_id":target})));
+        let resolved = setup.fixture.read(
+            "account.resolve",
+            json!({"client":"claude_code","project_id":setup.fixture.project,"role_id":role_id}),
+        );
+        assert_eq!(ok(&resolved)["binding"]["account_id"], target);
+        assert_eq!(ok(&resolved)["binding"]["resolved_by"], "client_default");
+
+        let reply = setup.fixture.write(
+            "agent.relaunch",
+            json!({"role_id":role_id,"expect_generation":1,"session":"resume"}),
+        );
+        assert_eq!(reply["error"]["code"], "metered_target", "{reply}");
+        assert_eq!(reply["error"]["admitted"], false);
+        assert_eq!(reply["error"]["details"]["account_id"], target);
+        let (state, generation): (String, u64) = setup
+            .fixture
+            .db
+            .query_row(
+                "SELECT state, generation FROM terminals WHERE id = ?1",
+                [terminal_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((state.as_str(), generation), ("running", 1));
+        assert!(setup.fixture.launch.try_recv().is_err());
+    }
+
+    #[test]
     fn resumes_the_same_session_and_commits_preferences_after_verification() {
         // The by-hand move fixture also exercises Claude's usage reader on Linux.
         if std::env::consts::OS != "linux" {

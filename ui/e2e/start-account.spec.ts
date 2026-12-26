@@ -6133,3 +6133,297 @@ test("On a phone the footer under a menu above its field stays where it stood, n
   await expect(list).toBeHidden();
   expect(await drop()).toBe(open);
 });
+
+function resolvedLaunch(
+  account: Common_Account,
+  resolved_by: Result<"account.resolve">["binding"]["resolved_by"],
+): Result<"account.resolve"> {
+  return {
+    account,
+    binding: { client: account.client, account_id: account.id, resolved_by },
+  };
+}
+
+const legacyKey: Common_Account = {
+  ...planned,
+  kind: "api_key",
+  label: "Key for project work",
+};
+const legacyIncluded: Common_Account = {
+  ...own,
+  overage: "none",
+  sign_in: { ...own.sign_in, method: "chatgpt" },
+};
+
+function legacyStopped(resumable: boolean) {
+  const source = terminals[0]!;
+  const agent = source.agent!;
+  return {
+    ...source,
+    state: "exited",
+    title: "Saved worker",
+    accounts: [resolvedLaunch(own, "client_default").binding],
+    agent: {
+      ...agent,
+      client: "codex",
+      notes: [],
+      session: {
+        ...agent.session,
+        client: "codex",
+        resumable,
+        verification: resumable ? "verified" : "unverified",
+      },
+    },
+  } satisfies Common_Terminal;
+}
+
+function savedLegacyRole(terminal: Common_Terminal) {
+  return {
+    ...roles.find(({ id }) => id === terminal.agent!.role_id)!,
+    client: "codex",
+    model: "gpt-5.6",
+    title: terminal.title,
+  } satisfies Common_AdapterRole;
+}
+
+test(
+  "ADE-913 resolves a legacy saved role before first Start and sends the shown account",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await addLateAnswers(page, "account.resolve");
+    const terminal = legacyStopped(false);
+    const role = {
+      ...savedLegacyRole(terminal),
+      id: "01a254bc-f780-7913-8913-000000000001",
+      key: "fresh-saved",
+      terminal_id: null,
+      session: null,
+      state: "never_started",
+    } satisfies Common_AdapterRole;
+    const view = await open(
+      page,
+      "en",
+      800,
+      {
+        previews: byPlan,
+        unplanned: true,
+        accounts: [legacyIncluded, legacyKey],
+        roles: [role],
+      },
+      "agents",
+      false,
+    );
+    await answerIsLate(page);
+    await answerWith(
+      page,
+      "account.resolve",
+      resolvedLaunch(legacyKey, "role"),
+    );
+    await releaseAnswers(page);
+    const row = page
+      .locator(".agent-row-waiting")
+      .filter({ hasText: role.title });
+    await expect(row).toContainText(
+      `Starts on “${legacyKey.label}”, the agent's account`,
+    );
+    await expect(row).toContainText("This account is paid: work costs money.");
+    await row
+      .getByRole("button", { name: en.team.roster.live.start(role.title) })
+      .click();
+    await expect
+      .poll(view.changes)
+      .toMatchObject([
+        { op: "agent.start", args: { expect_account_id: legacyKey.id } },
+      ]);
+  },
+);
+
+test(
+  "ADE-913 Start goes immediately when the legacy account lookup has no answer",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await addLateAnswers(page, "account.resolve");
+    const terminal = legacyStopped(false);
+    const view = await open(
+      page,
+      "en",
+      800,
+      {
+        previews: byPlan,
+        unplanned: true,
+        terminal,
+        roles: [savedLegacyRole(terminal)],
+      },
+      "terminals",
+      false,
+    );
+    await answerIsLate(page);
+    await expect(page.locator("[data-launch-account]")).toHaveCount(0);
+    await page
+      .getByRole("button", { name: view.role.start, exact: true })
+      .click();
+    await expect.poll(view.relaunches).toHaveLength(1);
+    const sent = (await view.relaunches())[0]!;
+    expect(sent.session).toBe("new");
+    expect(sent).not.toHaveProperty("expect_account_id");
+    await answerIsLate(page);
+  },
+);
+
+test(
+  "ADE-913 legacy account change refreshes the name and cost together before retry",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await addLateAnswers(page, "account.resolve");
+    const terminal = legacyStopped(false);
+    const view = await open(
+      page,
+      "en",
+      800,
+      {
+        previews: byPlan,
+        unplanned: true,
+        accounts: [legacyIncluded, legacyKey],
+        terminal,
+        roles: [savedLegacyRole(terminal)],
+        refusals: [accountChanged(own, legacyKey)],
+      },
+      "terminals",
+      false,
+    );
+    await answerIsLate(page);
+    await answerWith(
+      page,
+      "account.resolve",
+      resolvedLaunch(legacyIncluded, "client_default"),
+    );
+    await releaseAnswers(page);
+    const start = page.getByRole("button", {
+      name: view.role.start,
+      exact: true,
+    });
+    await expect(start).toHaveAccessibleDescription(
+      `Starts on “${own.label}”, the default account`,
+    );
+    await holdAnswers(page, "account.resolve");
+    await start.click();
+    await answerIsLate(page);
+    await expect(page.getByText(/The account has changed: now/)).toHaveCount(0);
+    await expect(start).not.toHaveAccessibleDescription(/Key for project work/);
+    await answerWith(
+      page,
+      "account.resolve",
+      resolvedLaunch(legacyKey, "project"),
+    );
+    await releaseAnswers(page);
+    await expect(page.locator(".launch-refusal")).toContainText(
+      `The account has changed: now “${legacyKey.label}” instead of “${own.label}”. Press again.`,
+    );
+    await expect(start).toHaveAccessibleDescription(
+      `Starts on “${legacyKey.label}”, the project's account This account is paid: work costs money.`,
+    );
+    await start.click();
+    await expect.poll(view.relaunches).toMatchObject([
+      { session: "new", expect_account_id: own.id },
+      { session: "new", expect_account_id: legacyKey.id },
+    ]);
+  },
+);
+
+test(
+  "ADE-913 a legacy replacement names its explicit account and attaches the expectation",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await addLateAnswers(page, "account.resolve");
+    const terminal = legacyStopped(false);
+    const view = await open(
+      page,
+      "en",
+      800,
+      {
+        previews: byPlan,
+        unplanned: true,
+        terminal,
+        accounts: [own, legacyKey],
+        roles: [savedLegacyRole(terminal)],
+      },
+      "terminals",
+      false,
+    );
+    await view.openMenu();
+    await view.menu
+      .getByRole("button", { name: view.handover.menu, exact: true })
+      .click();
+    const form = page.locator(".handover-panel");
+    await form
+      .getByRole("radio", { name: view.handover.fresh, exact: true })
+      .check();
+    await form
+      .getByRole("combobox", { name: view.handover.account, exact: true })
+      .click();
+    await page.getByRole("option", { name: legacyKey.label }).click();
+    await answerIsLate(page);
+    await answerWith(
+      page,
+      "account.resolve",
+      resolvedLaunch(legacyKey, "explicit"),
+    );
+    await releaseAnswers(page);
+    const submit = form.getByRole("button", {
+      name: view.handover.submit,
+      exact: true,
+    });
+    await expect(submit).toHaveAccessibleDescription(
+      `Starts on “${legacyKey.label}”, the account you chose This account is paid: work costs money.`,
+    );
+    await submit.click();
+    await expect.poll(view.relaunches).toMatchObject([
+      {
+        session: "new",
+        account_id: legacyKey.id,
+        expect_account_id: legacyKey.id,
+      },
+    ]);
+  },
+);
+
+test(
+  "ADE-913 legacy Resume names only the recorded session account",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await addLateAnswers(page, "account.resolve");
+    const terminal = legacyStopped(true);
+    const view = await open(
+      page,
+      "en",
+      800,
+      {
+        previews: byPlan,
+        unplanned: true,
+        terminal,
+        accounts: [own, legacyKey],
+        roles: [savedLegacyRole(terminal)],
+      },
+      "terminals",
+      false,
+    );
+    await answerIsLate(page);
+    await answerWith(
+      page,
+      "account.resolve",
+      resolvedLaunch(legacyKey, "client_default"),
+    );
+    await releaseAnswers(page);
+    const start = page.getByRole("button", {
+      name: view.role.start,
+      exact: true,
+    });
+    await expect(start).toBeEnabled();
+    await expect(page.locator("[data-launch-account]")).toHaveCount(0);
+    await start.click();
+    await expect.poll(view.relaunches).toHaveLength(1);
+    const sent = (await view.relaunches())[0]!;
+    expect(sent.session).toBe("resume");
+    expect(sent).not.toHaveProperty("expect_account_id");
+  },
+);

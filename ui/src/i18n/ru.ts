@@ -1035,6 +1035,15 @@ export const ru: typeof en = {
         `Продолжится на «${account}»: на прежнем аккаунте нет места`,
       sameChosen: (account: string) =>
         `Продолжится на «${account}», этот аккаунт выбрали вы`,
+      roleAccount: "это аккаунт агента",
+      projectAccount: "это аккаунт проекта",
+      defaultAccount: "это аккаунт по умолчанию",
+      startsOn: (account: string, source: string) =>
+        `Начнётся на «${account}», ${source}`,
+      continuesOn: (account: string, source: string) =>
+        `Продолжится на «${account}», ${source}`,
+      resolvedChanged: (from: string, to: string) =>
+        `Аккаунт изменился: теперь «${to}» вместо «${from}». Нажмите ещё раз.`,
       sameNotCarried: (account: string, chosen: string) =>
         `Продолжится на «${account}»: этот разговор нельзя перенести на «${chosen}». Ваш выбор подействует в новой сессии.`,
       refused: (account: string, reason: string) =>

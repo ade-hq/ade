@@ -1030,6 +1030,15 @@ export const en = {
         `Continues on “${account}”: the previous account has no room`,
       sameChosen: (account: string) =>
         `Continues on “${account}”, the account you chose`,
+      roleAccount: "the agent's account",
+      projectAccount: "the project's account",
+      defaultAccount: "the default account",
+      startsOn: (account: string, source: string) =>
+        `Starts on “${account}”, ${source}`,
+      continuesOn: (account: string, source: string) =>
+        `Continues on “${account}”, ${source}`,
+      resolvedChanged: (from: string, to: string) =>
+        `The account has changed: now “${to}” instead of “${from}”. Press again.`,
       sameNotCarried: (account: string, chosen: string) =>
         `Continues on “${account}”: this conversation cannot move to “${chosen}”. Your choice applies to the next new session.`,
       refused: (account: string, reason: string) =>
