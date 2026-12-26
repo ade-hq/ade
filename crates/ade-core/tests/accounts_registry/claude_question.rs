@@ -454,7 +454,7 @@ fn a_lost_sign_in_is_expired_and_never_signed_in() {
         );
         assert_eq!(check(&mut fx, &id), "expired", "{op}");
     }
-    let (mut fx, _claude, id) = account(None).unwrap();
+    let (mut fx, _claude, id) = account(None);
     assert_eq!(stored_state(&mut fx, &id), "signed_out");
     println!("ADE-473 finished assertions: a_lost_sign_in_is_expired_and_never_signed_in");
 }

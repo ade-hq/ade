@@ -44,5 +44,4 @@ jobs:
       - name: Run the 15 models catalogue cases
         run: bash scripts/ci/windows/ade-473-fixture-cases.sh conformance scripts/ci/windows/ade-473-catalogue.txt 15
       - name: Check that a standing role can start while the catalogue is awaited
-        if: ${{ !cancelled() }}
         run: bash scripts/ci/windows/ade-473-fixture-cases.sh lib scripts/ci/windows/ade-473-standing-model.txt 1
