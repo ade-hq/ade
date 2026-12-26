@@ -2992,9 +2992,19 @@ textarea.role-input {
 
 .roster-branch .agent-row-identity {
   grid-template-rows: 1.5rem 1.375rem;
-  grid-template-columns: minmax(0, max-content) minmax(0, max-content);
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   column-gap: var(--space-2);
+}
+
+.roster-branch .role-control > .role-set {
+  flex: none;
+}
+
+.roster-branch .role-control > :not(.role-set) {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .roster-branch .agent-row-identity > .agent-row-title {
@@ -3009,7 +3019,7 @@ textarea.role-input {
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  block-size: 1.75rem;
+  block-size: 1.5rem;
   min-inline-size: 0;
   padding-inline: calc(var(--space-4) + 1.75rem + var(--space-3)) var(--space-4);
   overflow: hidden;
@@ -3053,20 +3063,52 @@ textarea.role-input {
   }
 
   .roster-branch .agent-row {
+    padding-block-end: 0;
     border-color: transparent;
     background: transparent;
   }
 
-  .roster-branch .agent-row-details {
-    display: grid;
-    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  .roster-branch .roster-item {
+    padding-block-end: var(--space-1);
   }
 
-  .roster-branch :is(.agent-row-state, .agent-row-task) {
-    grid-column: 1 / -1;
+  /* Two lines: its state and folder, then what it runs on. */
+  .roster-branch .agent-row-state {
+    order: -2;
+    flex: 1 1 65%;
   }
 
-  .roster-branch :is(.agent-row-details > *, .agent-state > span:last-child) {
+  .roster-branch .agent-row-task {
+    order: -1;
+    flex: 0 1 28%;
+    text-align: end;
+  }
+
+  .roster-branch .agent-row-model {
+    flex: 0 1 auto;
+  }
+
+  .roster-branch .agent-row-account {
+    flex: 1 1 0;
+  }
+
+  .roster-branch .agent-row-details > * {
+    min-inline-size: 0;
+  }
+
+  .roster-branch
+    :is(
+      .agent-row-model,
+      .agent-row-task,
+      .agent-state,
+      .agent-state > span:last-child
+    ) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .roster-branch .agent-row-account {
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 1;
