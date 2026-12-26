@@ -2,6 +2,7 @@
 // stand at the top, the agents they started lie folded under them, and nobody
 // but the person folds or unfolds. The core is the bridge of `control-core.ts`.
 import { expect, test, type Page } from "@playwright/test";
+import type { Result } from "../src/ipc/wire";
 import type {
   Common_AdapterRole,
   Common_ControlRole,
@@ -13,6 +14,8 @@ import {
   addControlCore,
   ago,
   changeTeam,
+  mainAccount,
+  planQuestions,
   publishTask,
   publishTerminal,
   roles,
@@ -103,6 +106,7 @@ async function open(
   height = 1400,
   width = 1200,
   tasks: Common_TaskDetail[] = [],
+  planPreviews?: Record<string, Result<"account.plan.preview">>,
 ) {
   await page.setViewportSize({ width, height });
   await page.addInitScript(() =>
@@ -115,6 +119,7 @@ async function open(
     consents: [],
     terminals: team.map(({ terminal }) => terminal),
     roles: team.map(({ role }) => role),
+    ...(planPreviews ? { planPreviews } : {}),
     waiting: {
       ...nothingWaits().waiting,
       terminals: team.map(({ terminal }) => terminal),
@@ -332,6 +337,56 @@ for (const width of [390, 800, 1200])
       expect((await layout(page)).length).toBe(from.length + 2);
     },
   );
+
+test(
+  "a change of one agent asks for no other agent's launch plan",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const stopped = (each: Member): Member => ({
+      ...each,
+      terminal: ended(each, "exited"),
+    });
+    const [waits, changes] = [stopped(design), stopped(development)];
+    const running = maker(3);
+    const planned: Result<"account.plan.preview"> = {
+      outcome: null,
+      active: null,
+      next: {
+        account_id: mainAccount,
+        client: "claude_code",
+        model: "claude-opus-5-5",
+        transition: "start",
+      },
+      reason: null,
+      retry_at: null,
+      limits: [],
+      auto_move: false,
+      skipped: [],
+    };
+    await open(page, [pm, lead, running, waits, changes], 1400, 1200, [], {
+      [waits.role.id]: planned,
+      [changes.role.id]: planned,
+    });
+    const asked = async ({ role }: Member) =>
+      (await planQuestions(page)).filter(({ role_id }) => role_id === role.id)
+        .length;
+    await expect.poll(() => asked(waits)).toBe(1);
+    await expect.poll(() => asked(changes)).toBe(1);
+
+    await publishTerminal(page, {
+      ...running.terminal,
+      agent: { ...running.terminal.agent!, state: "waiting_input" },
+    });
+    await expect(line(page)).toContainText(words.free(1));
+    await publishTerminal(page, {
+      ...changes.terminal,
+      generation: changes.terminal.generation + 1,
+    });
+    await expect.poll(() => asked(changes)).toBe(2);
+    await drawn(page);
+    expect(await asked(waits)).toBe(1);
+  },
+);
 
 test(
   "a link to an agent in a folded branch opens its branch",
@@ -660,7 +715,15 @@ test(
       "worker",
     );
 
+    // Its own tab says the same.
+    await row(page, own).click();
+    const tab = page.locator(".role-tab-header .role-set").first();
+    await expect(tab).toContainText("Reviewer");
     await publishTask(page, holds(1, head, "lead"));
+    await expect(tab).toContainText("Worker");
+    await page
+      .getByRole("tab", { name: ru.team.roster.title, exact: true })
+      .click();
     await expect(badge(own)).toContainText("Worker");
   },
 );

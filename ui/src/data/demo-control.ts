@@ -315,6 +315,7 @@ export function createDemoControl(dataset: DemoDataset): () => ControlState {
   const [sessions, setSessions] = createSignal(sessionsOf(dataset));
   const consents = consentsOf(dataset);
   const actions: ControlActions = {
+    rolesReady: () => true,
     approvals,
     decide(approvalId, decision) {
       const found = approvals().find((item) => item.id === approvalId);

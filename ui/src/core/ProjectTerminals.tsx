@@ -70,10 +70,10 @@ import {
   RoleAction,
   RoleTabHeader,
   TerminalDialogueButton,
-  UnreadMail,
   accountLimitLabel,
   roleStateLabel,
 } from "./RoleTabHeader";
+import { UnreadMail } from "./UnreadMail";
 import { useControlActions } from "./ApprovalRows";
 import { rosterTitle } from "./RoleControl";
 import type { RoleTask } from "./CoreRoster";
@@ -1159,7 +1159,7 @@ export function ProjectTerminals(props: {
   /** The tab whose «Запустить» starts the project's agent, for the empty line. */
   agentTab: string;
   /** The task a role holds, from the task journal; none without it. */
-  taskOf?: (roleId: string) => RoleTask | null;
+  taskOf?: (roleId: string) => RoleTask | null | undefined;
   /** Where a role works, for its «⋯». */
   places?: RolePlaces;
 }) {
@@ -1703,6 +1703,8 @@ export function ProjectTerminals(props: {
               <UnreadMail
                 shown={item().unread_mail && !(selected() && item().agent)}
                 count={item().unread_mail_count}
+                roleId={item().agent?.role_id}
+                terminalState={item().state}
               />
             </button>
           );

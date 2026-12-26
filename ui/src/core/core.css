@@ -893,6 +893,28 @@
   gap: var(--space-1);
 }
 
+.terminal-head[data-compact]
+  .role-summary:has(> :is(.unread-mail-mark, .deaf-mark)) {
+  --summary-start: calc(var(--touch-target) + var(--space-1));
+  flex-wrap: wrap;
+  row-gap: 0;
+  padding-inline-start: var(--summary-start);
+}
+
+/* What goes to a second line begins under the mark, not under the button, and
+   keeps its distance from the line above and from the card's edge. */
+.terminal-head[data-compact]
+  .role-summary:has(> :is(.unread-mail-mark, .deaf-mark))
+  > .role-details {
+  margin-inline-start: calc(-1 * var(--summary-start));
+}
+
+.terminal-head[data-compact]
+  .role-summary:has(> :is(.unread-mail-mark, .deaf-mark))
+  > :is(.unread-mail-mark, .deaf-mark, .role-tab-state) {
+  margin-block: 0.375rem;
+}
+
 .role-summary > .role-tab-state {
   min-inline-size: 0;
   overflow: hidden;

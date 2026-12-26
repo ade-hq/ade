@@ -655,6 +655,26 @@ impl Store {
         state: &Generation,
         with_cursors: bool,
     ) -> Result<(), StoreError> {
+        self.save_claude_state(terminal, state, with_cursors, None)
+    }
+
+    /// Commit the unread notice and the record that keeps it from being sent twice.
+    pub(crate) fn save_claude_with_unread_notice(
+        &mut self,
+        terminal: &str,
+        state: &Generation,
+        notice: &super::tasks::PlainNotice,
+    ) -> Result<(), StoreError> {
+        self.save_claude_state(terminal, state, false, Some(notice))
+    }
+
+    fn save_claude_state(
+        &mut self,
+        terminal: &str,
+        state: &Generation,
+        with_cursors: bool,
+        notice: Option<&super::tasks::PlainNotice>,
+    ) -> Result<(), StoreError> {
         if with_cursors {
             state.profile.require_current()?;
         }
@@ -676,7 +696,7 @@ impl Store {
             .optional()?;
         let role = role_values(&self.connection, terminal, state)?
             .and_then(|(role, unchanged)| (!unchanged).then_some(role));
-        if stored != Some(false) && role.is_none() && moved.is_empty() {
+        if stored != Some(false) && role.is_none() && moved.is_empty() && notice.is_none() {
             return Ok(());
         }
         let tx = self.connection.transaction()?;
@@ -694,6 +714,9 @@ impl Store {
         }
         if let Some(role) = role {
             role.write(&tx)?;
+        }
+        if let Some(notice) = notice {
+            super::tasks::put_plain_notice(&tx, notice)?;
         }
         if with_cursors {
             state.profile.require_current()?;
