@@ -1006,8 +1006,9 @@ async fn print_seen(core: &Core, owner: &mut Client, pair: &Pair, role: &Role, w
     println!("{when}, {}:", timestamp(now()));
     println!("  account: {account}");
     println!("  reading: {}", stored(core, &pair.first));
-    let binding = adapter(core, &role.terminal).map(|one| one["binding"].clone());
-    println!("  agent: {}", binding.unwrap_or_default());
+    let seen = adapter(core, &role.terminal).unwrap_or_default();
+    println!("  agent: {}", seen["binding"]);
+    println!("  its last turn: {}", seen["turn"]);
     let generation = role.terminal["generation"].as_i64().unwrap();
     println!("  its end: {:?}", ended(core, role, generation));
     println!(
@@ -1181,7 +1182,7 @@ async fn a_reset_sends_no_codex_agent_on_where_a_key_pays() {
     };
     for account in [&pair.first, &pair.second] {
         account.catalogue(&["gpt-6.2-sol"]);
-        super::super::paid_sign_in::trust_hooks(account);
+        super::super::paid_sign_in::trust_hooks(&core, account);
         account.reading(&core, 20, now() + 60 * MINUTE);
     }
     let accounts = [(&pair.first, None), (&pair.second, None)];
@@ -1191,7 +1192,6 @@ async fn a_reset_sends_no_codex_agent_on_where_a_key_pays() {
     let launch = launches.recv_timeout(BOUND).unwrap();
     write_codex_rollout(&pair.first, &launch);
     prove_codex(&core, &terminal, &launch, false).await;
-    codex_notify(&mut owner, &terminal, &launch.session).await;
     let role = Role {
         id: started["role"]["id"].clone(),
         terminal,
@@ -1200,7 +1200,30 @@ async fn a_reset_sends_no_codex_agent_on_where_a_key_pays() {
     };
     allow(&mut owner, &role, "ade", &["reset"], 0).await;
     signed_in_with(&core, &pair.first, Some("apiKey"));
-    bind(&core, &role, "state", "at_limit");
+    // Codex's own record of a turn that ended at the limit.
+    let limit = json!({"message": "Fixture limit", "codex_error_info": "usage_limit_exceeded"});
+    for (event, error, state) in [
+        ("task_started", Value::Null, "running"),
+        ("task_complete", limit, "at_limit"),
+    ] {
+        let name = format!("rollout-2026-12-18T00-00-00-{}.jsonl", role.launch.session);
+        let path = pair.first.home.join("sessions/2026/12/18").join(name);
+        let row = json!({"type": "event_msg", "timestamp": timestamp(now()),
+            "payload": {"type": event, "turn_id": "turn", "error": error}});
+        let mut record = fs::OpenOptions::new().append(true).open(path).unwrap();
+        std::io::Write::write_all(&mut record, format!("{row}\n").as_bytes()).unwrap();
+        wait(state, || (role.state(&core) == state).then_some(())).await;
+    }
+    // The core looks at the tab's processes once a second.
+    let until = Instant::now() + BOUND;
+    while adapter(&core, &role.terminal).unwrap()["turn"]["end"]["processes"] != "nothing" {
+        if Instant::now() >= until {
+            let when = "the turn's end says nothing of its processes";
+            print_seen(&core, &mut owner, &pair, &role, when).await;
+            panic!("{when}");
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     // Codex answers at once that there is room, so the proof can be there before the case's own.
     two_hours_ago(&core, &pair, &[&role], now() - 30 * MINUTE);
     two_looks(&core).await;

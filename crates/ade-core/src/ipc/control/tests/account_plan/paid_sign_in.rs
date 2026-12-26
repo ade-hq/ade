@@ -25,20 +25,28 @@ fn methods(client: AccountClient) -> (&'static str, &'static [&'static str]) {
     }
 }
 
-/// What Codex saves when a person trusts adehq's hooks: without it no session is moved there.
-pub(super) fn trust_hooks(account: &Account) {
-    let source = if ade_platform::host_os() == ade_platform::HostOs::Windows {
-        r"C:\<session-flags>\config.toml"
-    } else {
-        "/<session-flags>/config.toml"
-    };
+/// adehq's hooks in the account's folder, with the approval that Codex saves when a person trusts
+/// them: without it no session is moved there.
+pub(super) fn trust_hooks(core: &Core, account: &Account) {
+    let data = core.service().platform.paths.dirs().data.clone();
+    let data = data.canonicalize().unwrap_or(data);
+    let hooks = account.home.join("hooks.json");
+    let document = crate::homes::codex_hooks::ade_document(&data);
+    fs::write(&hooks, document.to_string()).unwrap();
     let path = account.home.join("config.toml");
     let mut config = fs::read_to_string(&path).unwrap();
-    for hook in ["session_start", "permission_request", "user_prompt_submit"] {
-        config +=
-            &format!("[hooks.state.'{source}:{hook}:0:0']\ntrusted_hash = 'sha256:fixture'\n");
-    }
+    // A string of JSON is one of TOML too.
+    let key = json!(format!("{}:session_start:0:0", hooks.display()));
+    config += &format!("\n[hooks.state.{key}]\ntrusted_hash = 'sha256:fixture'\n");
     fs::write(path, config).unwrap();
+}
+
+/// Nobody knows how much of the account is used.
+fn forget_numbers(core: &Core, account: &Account) {
+    let handle = store(core);
+    let _held = handle.lock().unwrap();
+    let forget = "DELETE FROM account_readings WHERE account_id = ?1";
+    core.db().execute(forget, [&account.id]).unwrap();
 }
 
 /// Writes how the account stands. A core that saves a check of its own cannot come between.
@@ -119,7 +127,7 @@ impl Case {
         for account in [&own, &other] {
             if client == AccountClient::Codex {
                 account.catalogue(&[SOL]);
-                trust_hooks(account);
+                trust_hooks(&core, account);
             }
             // The check of the registration ends first, or its answer would come over the case's.
             let check = json!({"account_id": account.id});
@@ -404,6 +412,19 @@ async fn a_session_on_an_account_signed_in_with_a_key_goes_by_the_plan_to_a_free
 
             let args = role.args(1, json!({"session": "resume"}));
             println!("the press is sent");
+            if client == AccountClient::Codex {
+                // Its accounts share one history: the session starts on the other one at once.
+                let answer = presser
+                    .mutation("agent.relaunch", args, Uuid::now_v7())
+                    .await;
+                println!("the answer: {answer}");
+                assert_account(ok(&answer), &case.other);
+                assert_eq!(case.launched().session, role.launch.session);
+                assert_eq!(named, json!(case.other.id), "{shown}");
+                let free = ("subscription", "none", Some(by_plan));
+                assert_said(&case.core, &case.other, free);
+                continue;
+            }
             let pressed = tokio::spawn(async move {
                 presser
                     .mutation("agent.relaunch", args, Uuid::now_v7())
@@ -511,6 +532,7 @@ async fn an_agents_start_where_nobody_said_who_pays_asks_the_client_and_then_the
             let mut lead = case.lead().await;
             let untold = ("subscription", "none", None);
             stands(&case.core, &case.own, untold);
+            forget_numbers(&case.core, &case.own);
             *case.answer.lock().unwrap() = answer;
             // The plan chooses no such account, as before.
             assert_ne!(case.next().await, json!(case.own.id));
@@ -534,6 +556,117 @@ async fn an_agents_start_where_nobody_said_who_pays_asks_the_client_and_then_the
                 case.launched();
             }
         }
+    }
+}
+
+/// Event: no number of the account is known, and its client gives no answer. A plan's own account
+/// holds the start until there is one. Where a key pays, or nobody ever said who does, an agent's
+/// press is asked of the person, and a person's own press goes through: the same for a key that the
+/// client reports as for one that the person named.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_where_a_key_can_pay_is_asked_of_the_person_and_not_refused_for_unknown_limits() {
+    for client in CLIENTS {
+        let (by_plan, keys) = methods(client);
+        for row in [
+            ("subscription", "none", Some(by_plan)),
+            ("api_key", "none", Some(by_plan)),
+            ("subscription", "none", Some(keys[0])),
+            ("subscription", "none", None),
+        ] {
+            let plan_pays = row == ("subscription", "none", Some(by_plan));
+            if plan_pays
+                && client == AccountClient::ClaudeCode
+                && ade_platform::host_os() == ade_platform::HostOs::Windows
+            {
+                // Claude Code is never asked there, so no start waits for its answer.
+                continue;
+            }
+            let mut case = Case::new(client).await;
+            let mut lead = case.lead().await;
+            stands(&case.core, &case.own, row);
+            forget_numbers(&case.core, &case.own);
+            *case.answer.lock().unwrap() = None;
+            let asked = case.names(&mut lead, "asked", &case.own).await;
+            println!("{client:?}, an agent, the account named: {asked}");
+            assert_said(&case.core, &case.own, row);
+            if plan_pays {
+                assert_no_numbers(&asked);
+            } else {
+                assert_eq!(reasons(&asked), json!(["api_account"]));
+            }
+            case.nobody_launched();
+            let mut person = case.core.owner().await;
+            let started = case.names(&mut person, "person", &case.own).await;
+            println!("{client:?}, a person, the account named: {started}");
+            assert_said(&case.core, &case.own, row);
+            if plan_pays {
+                assert_no_numbers(&started);
+                case.nobody_launched();
+            } else {
+                assert_account(ok(&started), &case.own);
+                case.launched();
+            }
+        }
+    }
+}
+
+#[track_caller]
+fn assert_no_numbers(response: &Value) {
+    let error = &response["error"];
+    assert_eq!(error["code"], "account_unusable", "{response}");
+    let reason = &error["details"]["reason"];
+    assert_eq!(reason, "vendor_limit_unknown", "{response}");
+}
+
+/// Event: the computer restarts, and nobody presses anything. The agent comes back by the plan. On
+/// the accounts of the case above the core starts nothing by itself, and asks nobody for money.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_of_the_computer_starts_nobody_where_a_key_can_pay() {
+    let (by_plan, keys) = methods(AccountClient::ClaudeCode);
+    for row in [
+        ("subscription", "none", Some(by_plan)),
+        ("api_key", "none", Some(by_plan)),
+        ("subscription", "none", Some(keys[0])),
+        ("subscription", "none", None),
+    ] {
+        let mut case = Case::new(AccountClient::ClaudeCode).await;
+        let Working {
+            started,
+            launch,
+            peer,
+        } = case.working().await;
+        reboot_policy(&mut case.owner, &started).await;
+        let plan_pays = row == ("subscription", "none", Some(by_plan));
+        stands(&case.core, &case.own, row);
+        if !plan_pays {
+            forget_numbers(&case.core, &case.own);
+            *case.answer.lock().unwrap() = None;
+        }
+        drop(peer);
+        case.core.restart();
+        if plan_pays {
+            assert_eq!(case.launched().session, launch.session);
+            assert_said(&case.core, &case.own, row);
+            continue;
+        }
+        let role = started["role"]["id"].as_str().unwrap();
+        let held = wait("what holds the recovery", || {
+            let row = "SELECT state, wait_reason FROM recovery_episodes
+                       WHERE role_id = ?1 AND (state = 'failed' OR wait_reason IS NOT NULL)";
+            (case.core.db())
+                .query_row(row, [role], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+                })
+                .ok()
+        })
+        .await;
+        println!("the recovery: {held:?}");
+        assert_said(&case.core, &case.own, row);
+        let mut owner = case.core.owner().await;
+        let args = json!({"project_id": case.project});
+        let approvals = owner.req("control.approval.list", args).await;
+        assert_eq!(ok(&approvals)["approvals"], json!([]), "{approvals}");
+        case.nobody_launched();
     }
 }
 
