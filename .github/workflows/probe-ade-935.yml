@@ -1,0 +1,75 @@
+name: probe ADE-933 desktop on group 76
+on:
+  push:
+    branches: ["DXVSI/probe-ade-935-desktop"]
+permissions:
+  contents: read
+jobs:
+  desktop:
+    name: Desktop real core (${{ matrix.suite }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [scenarios, display]
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build display keyring locales user-bus
+      - run: bun install --frozen-lockfile
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: bun run build
+      - if: matrix.suite == 'scenarios'
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Run the desktop on the real core
+        id: whole
+        timeout-minutes: 25
+        run: bun run e2e:core ${{ matrix.suite }}
+      - if: always()
+        run: mkdir -p kept && cp -r artifacts kept/whole
+      - name: The pass to its end, every fallen assertion written down
+        if: ${{ failure() && steps.whole.outcome == 'failure' && matrix.suite == 'display' }}
+        timeout-minutes: 25
+        run: |
+          python3 soft.py
+          bun run e2e:core display || true
+          cp -r artifacts kept/soft
+          grep -rhE "SOFT|fail " artifacts/desktop-e2e/display-pass/*.log | sort | uniq -c
+          git checkout -q -- ui
+      - name: The chip put back beside PM
+        if: ${{ !cancelled() && matrix.suite == 'display' }}
+        timeout-minutes: 12
+        run: |
+          python3 half.py
+          git diff -U0 -- ui
+          bun run build
+          bun run e2e:core display || true
+          cp -r artifacts kept/half
+          grep -h "ADE_E2E" artifacts/desktop-e2e/display-pass/en-800.log
+          grep -qF "timed out waiting for the PM's name without a chip that repeats it" artifacts/desktop-e2e/display-pass/en-800.log
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-${{ matrix.suite }}
+          path: kept/
+          if-no-files-found: ignore
+          retention-days: 7
