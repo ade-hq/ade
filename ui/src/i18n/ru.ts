@@ -1774,7 +1774,7 @@ export const ru: typeof en = {
       deaf: "не слышит сообщения",
       /** Under that mark in the role's own tab: what to do. */
       deafAdvice: `Роль не ждёт сообщений команды. Напишите ей в терминале: после ответа ${appName} напомнит ей слушать.`,
-      /** Nobody has to act: a worker with a task, whose dispatcher or PM is told. */
+      /** Nobody has to act: a worker, of whose letters the dispatcher or the PM is told. */
       deafTeamTold:
         "Агент сейчас не ждёт сообщений. Если письмо пролежит пять минут, об этом узнает тот, кто дал задачу, или PM. От вас пока ничего не нужно.",
       unreadMail: "Непрочитанные сообщения",

@@ -62,8 +62,9 @@ export function ownerStandingMail(
 
 /**
  * Whom it concerns that an agent does not listen for messages (tasks.md 3.6):
- * - `person`: nobody else is told, so the person is asked to write to it.
- * - `team`: whoever gave the task, or the PM, is told of a letter that lies unread.
+ * - `person`: a main role, or a letter that is the person's: they are asked to write to it.
+ * - `team`: a worker. Whoever gave its task, or the PM, is told of a letter that lies unread,
+ *   and without a task and a letter nothing waits there.
  * - `reading`: a worker whose task is not known yet.
  * - `unsaid`: a worker on a core that does not say whom it tells.
  */
@@ -81,5 +82,5 @@ export function deafFor(
   // The core shows this wait to the person only when it is theirs.
   if (waits?.reason === "unread") return "person";
   if (task === undefined) return "reading";
-  return task ? "team" : "person";
+  return "team";
 }

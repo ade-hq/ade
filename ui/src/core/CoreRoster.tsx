@@ -194,6 +194,8 @@ function RoleRow(props: {
   const controlId = createUniqueId();
   const modelId = createUniqueId();
   const stateId = createUniqueId();
+  const noteId = createUniqueId();
+  const launchId = createUniqueId();
   const agent = () => props.terminal.agent!;
   const live = useRoleControl(() => agent().role_id);
   const control = () => (props.gone ? props.gone.control : live());
@@ -254,6 +256,8 @@ function RoleRow(props: {
   };
   const notStarted = () =>
     !props.gone && launchUnconfirmed(props.terminal, control());
+  /** A row in a branch is one button, so its name has the notice with it. */
+  const heardLaunch = () => Boolean(props.under) && notStarted();
   const rights = () => (
     <>
       <Show when={control()}>
@@ -353,11 +357,18 @@ function RoleRow(props: {
       data-under={props.under ? "" : undefined}
       data-background={props.terminal.background ? "" : undefined}
       disabled={Boolean(props.gone)}
-      aria-labelledby={showStart() ? undefined : nameId}
+      aria-labelledby={
+        showStart()
+          ? undefined
+          : heardLaunch()
+            ? `${nameId} ${launchId}`
+            : nameId
+      }
       aria-label={
         showStart() ? strings.control.role.openTabLabel(title()) : undefined
       }
-      aria-describedby={`${controlId} ${props.under ? `${stateId} ` : ""}${detailsId}${agent().model ? ` ${modelId}` : ""}`}
+      // The note of a row in a branch has its rights and its task.
+      aria-describedby={`${props.under && !heardLaunch() ? noteId : controlId} ${props.under ? `${stateId} ` : ""}${detailsId}${agent().model ? ` ${modelId}` : ""}`}
       onClick={() => props.onOpen(props.terminal.id)}
     >
       <span class="agent-mark" data-tone={tone()} aria-hidden="true">
@@ -381,7 +392,7 @@ function RoleRow(props: {
       >
         <span class="agent-row-line">
           {named()}
-          <span class="agent-row-note">
+          <span id={noteId} class="agent-row-note">
             {rights()}
             <Show
               when={notStarted()}
@@ -395,7 +406,11 @@ function RoleRow(props: {
                 </Show>
               }
             >
-              <span class="roster-launch" data-launch="unverified">
+              <span
+                id={launchId}
+                class="roster-launch"
+                data-launch="unverified"
+              >
                 <span class="agent-row-launch" role="status">
                   {strings.control.role.unverified}
                 </span>
@@ -973,10 +988,13 @@ export function CoreRoster(props: {
     // It never started: only a start that was refused asks for anything.
     if (!terminal) return Boolean(props.controls.startRefusal(key));
     const recovery = control()?.recovery(roleId);
+    const back = comesBack(terminal, recovery);
     const task = props.taskOf?.(roleId);
     return (
       rosterTone(terminal, recovery) === "danger" ||
-      comesBack(terminal, recovery)?.kind === "held" ||
+      back?.kind === "held" ||
+      // Of one that comes back by itself nobody knows when.
+      (back?.kind === "waiting" && !recovery?.next_check_at) ||
       // Also of a letter, exactly while its mark is there (`ownerTerminalMail`).
       Boolean(terminal.waits) ||
       terminal.agent?.state === "waiting_approval" ||

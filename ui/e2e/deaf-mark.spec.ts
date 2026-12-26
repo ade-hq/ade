@@ -1,5 +1,5 @@
-// ADE-933: whom it concerns that an agent does not listen for messages. For a
-// worker with a task the core tells whoever gave it or the PM, so its mark is
+// ADE-933: whom it concerns that an agent does not listen for messages. Of a
+// worker's letters the core tells whoever gave its task or the PM, so its mark is
 // grey and asks nothing of the person. The core is the bridge of `control-core.ts`.
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { ru } from "../src/i18n/ru";
@@ -166,14 +166,26 @@ test(
 );
 
 test(
-  "a worker without a task that does not listen asks the person to write to it",
+  "a worker without a task that does not listen asks nothing of the person until a letter of theirs lies there",
   readToo,
   async ({ page }) => {
     await stand(page, "worker", []);
     await page.goto(tabUrl);
+    await expect(header(page).getByText(words.deafTeamTold)).toBeVisible();
+    await expect(header(page).getByText(words.deafAdvice)).toHaveCount(0);
+    await expectMark(page, "grey");
+    await expect(mark(page)).toHaveAttribute("title", words.deafTeamTold);
+
+    await page.goto(rosterUrl);
+    await expect(page.locator(".row-fold")).toBeVisible();
+    await expect(attention(page)).toHaveCount(0);
+    const nested = page.locator(".roster-branch .agent-row");
+    await expect(nested).toHaveCount(0);
+    await publishTerminal(page, mine);
+    await expect(attention(page)).toBeVisible();
+    await nested.click();
     await expect(header(page).getByText(words.deafAdvice)).toBeVisible();
     await expectMark(page, "amber");
-    await expect(mark(page)).not.toHaveAttribute("title");
   },
 );
 
