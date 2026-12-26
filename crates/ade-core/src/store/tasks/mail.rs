@@ -528,9 +528,13 @@ impl Store {
 
     pub(crate) fn role_waits_for_answer(&self, role: &str) -> Result<bool, StoreError> {
         Ok(self.connection.query_row(
-            "SELECT EXISTS (SELECT 1 FROM messages
-             WHERE from_role_id = ?1 AND kind = 'question' AND answered_at IS NULL
-                 AND state <> 'failed')",
+            concat!(
+                "SELECT EXISTS (SELECT 1 FROM messages m
+                 WHERE m.from_role_id = ?1 AND m.state <> 'failed' AND ",
+                super::raised::open_question!(),
+                " AND (m.task_id IS NULL OR EXISTS (SELECT 1 FROM tasks t
+                       WHERE t.id = m.task_id AND t.state = 'open')))"
+            ),
             [role],
             |row| row.get(0),
         )?)

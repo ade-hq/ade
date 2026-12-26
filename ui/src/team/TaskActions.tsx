@@ -5,6 +5,7 @@ import {
   createSignal,
   createUniqueId,
   onCleanup,
+  useContext,
 } from "solid-js";
 import { CoreError } from "../ipc/client";
 import type {
@@ -12,9 +13,11 @@ import type {
   Common_TaskMergeReceipt,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
+import { TaskPlacesContext } from "./PartyLink";
 import { MergeItems } from "./TaskParts";
 import {
   dispatchError,
+  dispatchUnread,
   errorText,
   taskActionCopy as copy,
 } from "./task-actions-copy";
@@ -191,6 +194,7 @@ function Receipt(props: { id: string }) {
 }
 
 export function TaskDispatch(props: Props) {
+  const places = useContext(TaskPlacesContext);
   const [purpose, setPurpose] = createSignal<DispatchPurpose>("work");
   const [role, setRole] = createSignal("");
   const [options, setOptions] = createSignal<DispatchOptions>();
@@ -210,6 +214,12 @@ export function TaskDispatch(props: Props) {
     const current = outcome();
     return current?.kind === "accepted" && current.result.task?.id === id()
       ? current
+      : undefined;
+  };
+  const openAgent = () => {
+    const holder = accepted()?.result.task.holder?.holder;
+    return holder?.kind === "role"
+      ? places.terminal(holder.role_id)
       : undefined;
   };
   const queue = () => {
@@ -371,6 +381,23 @@ export function TaskDispatch(props: Props) {
                         {copy().assignment}{" "}
                         <code translate="no">{assignment}</code>
                       </p>
+                      <Show when={accepted()?.result.unread_dispatch} keyed>
+                        {(unread) => (
+                          <p>
+                            {dispatchUnread(unread)}
+                            <Show when={openAgent()}>
+                              {" "}
+                              <button
+                                type="button"
+                                class="team-link"
+                                onClick={() => openAgent()?.()}
+                              >
+                                {copy().openAgentTab}
+                              </button>
+                            </Show>
+                          </p>
+                        )}
+                      </Show>
                       <Receipt
                         id={
                           accepted()?.result.receipt_id ??

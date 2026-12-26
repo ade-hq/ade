@@ -21,11 +21,42 @@ if (process.env.ADE_CT5_VENDOR === "codex") {
       console.log(JSON.stringify({ id, result }));
     }
   } else {
+    const scenario = join(process.env.ADE_CT5_FIXTURE, "dispatch-codex-session");
+    if (fs.existsSync(scenario)) runDispatchCodex(scenario);
     console.log("Codex fixture");
     setInterval(() => {}, 30_000);
   }
 } else {
   runClaude();
+}
+
+function runDispatchCodex(scenario) {
+  const session = fs.readFileSync(scenario, "utf8");
+  const resumed = args.includes("resume");
+  const launchId = resumed ? args[args.indexOf("resume") + 1] : session;
+  if (launchId !== session) process.exit(2);
+  const at = new Date().toISOString();
+  const date = at.slice(0, 10);
+  const folder = join(process.env.CODEX_HOME, "sessions", ...date.split("-"));
+  const rollout = join(folder, `rollout-${date}T00-00-00-${session}.jsonl`);
+  const row = (event) => JSON.stringify({ type: "event_msg", timestamp: new Date().toISOString(),
+    payload: { type: event, turn_id: resumed ? "assignment" : "previous" },
+  }) + "\n";
+  fs.mkdirSync(folder, { recursive: true });
+  if (!resumed) {
+    fs.writeFileSync(rollout, JSON.stringify({ type: "session_meta",
+      payload: { id: session, model_provider: "openai" },
+    }) + "\n" + row("task_started") + row("task_complete"));
+  }
+  const report = spawnSync(process.env.ADE_CLI, ["--ade-hook", "codex_hook", "SessionStart"], {
+    input: JSON.stringify({ session_id: session, source: resumed ? "resume" : "startup" }),
+    encoding: "utf8",
+  });
+  if (report.error || report.status) process.exit(2);
+  if (resumed && args.includes("--")) {
+    fs.appendFileSync(rollout, row("task_started"));
+    fs.writeFileSync(join(dirname(scenario), "dispatch-codex.brief"), args[args.indexOf("--") + 1]);
+  }
 }
 
 function runClaude() {
@@ -68,6 +99,10 @@ function runClaude() {
     report("SessionStart", { source: args.includes("--resume") ? "resume" : "startup" });
     if (name === "dispatch-in-turn") {
       report("UserPromptSubmit", { prompt: "Read the brief", permission_mode: "default" });
+    }
+    if (name === "dispatch-claude" && !args.includes("--resume")) {
+      report("UserPromptSubmit", { prompt: "The previous turn", permission_mode: "default" });
+      report("Stop", { stop_hook_active: false });
     }
     if (args.includes("--")) {
       fs.writeFileSync(join(dir, name + ".brief"), option("--"));
