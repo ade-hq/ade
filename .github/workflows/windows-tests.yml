@@ -1,4 +1,4 @@
-name: Windows unit tests
+name: ADE-901 homes case paths
 on:
   push:
     branches: [DXVSI/probe-ade-901-homes]
@@ -12,11 +12,14 @@ env:
 
 jobs:
   windows-tests:
-    name: ADE-901 homes projection
+    name: ADE-901 homes engine on ${{ matrix.runner }}
     if: github.repository == 'ade-hq/ade'
-    runs-on: windows-2025
-    # The four parts may take 140; the rest is for the setup and the comparison.
-    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2025, ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 55
     defaults:
       run:
         shell: bash
@@ -46,5 +49,5 @@ jobs:
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - name: Build web assets
         run: bun run build
-      - name: Native homes projection
-        run: cargo test --locked -p ade-core --features sandbox --test homes_native_projection -- --nocapture
+      - name: Homes engine cases
+        run: cargo test --locked -p ade-core --features sandbox --test homes_engine
