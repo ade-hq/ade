@@ -1,0 +1,173 @@
+name: ADE-966 group 76 card growth
+on:
+  push:
+    branches: ['DXVSI/probe-ade-966-group76-growth']
+permissions:
+  contents: read
+jobs:
+  browser:
+    name: Growth / ${{ matrix.subject }}
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - subject: with-memo-webkit
+            engine: webkit
+            repeats: 20
+            sha: 84736bbce4cc8a07af251d2a88636f89472e1698
+          - subject: with-memo-chromium
+            engine: chromium
+            repeats: 20
+            sha: 84736bbce4cc8a07af251d2a88636f89472e1698
+          - subject: without-memo-webkit
+            engine: webkit
+            repeats: 1
+            sha: 84736bbce4cc8a07af251d2a88636f89472e1698
+          - subject: without-memo-chromium
+            engine: chromium
+            repeats: 1
+            sha: 84736bbce4cc8a07af251d2a88636f89472e1698
+          - subject: original-case-chromium
+            engine: chromium
+            repeats: 20
+            sha: 272fac27bfc57a11a2ba8304bf612459e2288bb7
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: '1'
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.sha }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6.1.0
+        with:
+          node-version: '24.23.0'
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - name: Remove only the selector memo
+        if: startsWith(matrix.subject, 'without-memo-')
+        run: |
+          git apply --reverse <<'MEMO'
+          diff --git a/ui/src/team/roster-target.ts b/ui/src/team/roster-target.ts
+          index 37d98b27f..1b0d0027b 100644
+          --- a/ui/src/team/roster-target.ts
+          +++ b/ui/src/team/roster-target.ts
+          @@ -4,7 +4,7 @@
+           // also opens in a new tab. The project page takes the role once, when it
+           // mounts, and drops it from the address: a reload or a later tab change
+           // leaves the role alone.
+          -import { createEffect, onSettled } from "solid-js";
+          +import { createEffect, createMemo, onSettled } from "solid-js";
+           import type { CoreProjectRoster } from "../core/CoreRoster";
+           import { isRendered } from "../format";
+           import { dropUsageParams } from "../usage/address";
+          @@ -127,10 +127,10 @@ export function showRosterTarget(
+               return;
+             }
+             let shown = false;
+          -  // The core's roles can come a moment after the page: the row is looked
+          -  // for whenever they change, until it has been shown once.
+          +  // A refresh of the same selector must keep the resize observer attached
+          +  // while the account controls settle.
+             createEffect(
+          -    () => {
+          +    createMemo(() => {
+                 const tab = roster
+                   .terminals()
+                   .find((terminal) => terminal.agent?.role_id === roleId);
+          @@ -139,7 +139,7 @@ export function showRosterTarget(
+                 return waiting
+                   ? `[data-role-key="${CSS.escape(waiting.key)}"] [data-waiting-start]`
+                   : null;
+          -    },
+          +    }),
+               (found) => {
+                 if (!found || shown) return;
+                 let release: (() => void) | undefined;
+          MEMO
+          git diff -- ui/src/team/roster-target.ts
+      - name: Include the WebKit-tagged case in this Chromium proof
+        if: matrix.engine == 'chromium'
+        run: |
+          sed -i '/grepInvert: \/@webkit/d' ui/playwright.config.ts
+      - run: bun install --frozen-lockfile && bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Attach measurement hooks outside the case
+        run: |
+          git rev-parse HEAD
+          cat >> ui/e2e/global-roster.spec.ts <<'HOOKS'
+
+          interface HeightSample {
+            height: number;
+            text: string;
+            settling: boolean;
+            lineHeight: number | null;
+          }
+
+          interface HeightProbe {
+            releaseMissingAccount: () => boolean;
+            rosterHeightProbe: {
+              before: HeightSample | null;
+              read: () => HeightSample | null;
+            };
+          }
+
+          test.beforeEach(async ({ page }) => {
+            await page.addInitScript(() => {
+              const fixture = window as unknown as HeightProbe;
+              const read = () => {
+                const card = document.querySelector<HTMLElement>(
+                  '[data-role-key="design"] .saved-role-start',
+                );
+                return card && {
+                  height: card.getBoundingClientRect().height,
+                  text: card.innerText,
+                  settling: card.hasAttribute("data-settling"),
+                  lineHeight: card.querySelector("p")?.getBoundingClientRect().height ?? null,
+                };
+              };
+              const probe = { before: null as HeightSample | null, read };
+              fixture.rosterHeightProbe = probe;
+              let original = fixture.releaseMissingAccount;
+              Object.defineProperty(fixture, "releaseMissingAccount", {
+                configurable: true,
+                get: () => original && (() => {
+                  const before = read();
+                  const released = original();
+                  if (released && probe.before === null) probe.before = before;
+                  return released;
+                }),
+                set: (release: () => boolean) => {
+                  original = release;
+                },
+              });
+            });
+          });
+
+          test.afterEach(async ({ page }, info) => {
+            const samples = await page.evaluate(() => {
+              const probe = (window as unknown as HeightProbe).rosterHeightProbe;
+              return { before: probe?.before ?? null, after: probe?.read() ?? null };
+            });
+            console.log("ADE-966 " + JSON.stringify({
+              repeat: info.repeatEachIndex + 1,
+              status: info.status,
+              ...samples,
+            }));
+          });
+          HOOKS
+      - name: Measure the targeted card in the selected engine
+        run: >-
+          bun run e2e:browser ui/e2e/global-roster.spec.ts
+          --project=${{ matrix.engine }} --workers=1 --repeat-each=${{ matrix.repeats }} --retries=0 --reporter=list
+          --grep 'keeps the targeted launch card visible when its account answer grows it after a terminal update'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ade-966-growth-${{ matrix.subject }}
+          path: artifacts/browser/
+          if-no-files-found: ignore
+          retention-days: 7
