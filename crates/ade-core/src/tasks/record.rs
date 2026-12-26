@@ -9,7 +9,7 @@ use super::{
 use crate::{
     ipc::{Caller, error, internal},
     store::{
-        EpisodeState, Store,
+        EpisodeState, Millis, Store,
         tasks::{TaskJournalEntry, TaskRecord, millis, step},
     },
     strictness::{self, Link, Steps},
