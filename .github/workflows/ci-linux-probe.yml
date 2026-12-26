@@ -34,6 +34,8 @@ jobs:
         with:
           node-version: "24.23.0"
           package-manager-cache: false
+      - name: Private-content check
+        run: node scripts/check-public.mjs
       - name: Prepare the gate's Linux packages
         run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - name: Restore the Bun download cache
