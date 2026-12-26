@@ -1,7 +1,7 @@
 name: ADE-976 the last look of a stop
 on:
   push:
-    branches: [DXVSI/probe-ade-976-1]
+    branches: [DXVSI/probe-ade-976-2]
 permissions:
   contents: read
 env:
@@ -15,7 +15,7 @@ jobs:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, windows-2025]
-        mode: [with, without, open, beside]
+        mode: [with, held, open, beside]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     defaults:

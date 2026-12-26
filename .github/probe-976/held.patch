@@ -1,0 +1,16 @@
+diff --git a/crates/ade-core/src/pty/lifecycle.rs b/crates/ade-core/src/pty/lifecycle.rs
+index db9e696b1..e2f5bd662 100644
+--- a/crates/ade-core/src/pty/lifecycle.rs
++++ b/crates/ade-core/src/pty/lifecycle.rs
+@@ -1644,10 +1644,10 @@ impl Manager {
+             let last_look = monitor
+                 .as_mut()
+                 .and_then(crate::agents::opencode::monitor::Monitor::reconcile_at_exit);
+-            drop(monitor);
+             if let Some(look) = last_look {
+                 look.wait();
+             }
++            drop(monitor);
+         }
+         end_server(process, &mut end);
+         service.control_roles.end(

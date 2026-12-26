@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# $1: with (the head), without (the product before the mend), open (the mend, but an answer of the
+# $1: with (the head), held (the mend, but the lock is held over the wait again), open (the mend, but an answer of the
 # person still goes to the server), beside (the groups around it, by name).
 set -uo pipefail
 mkdir -p out
 export OUT="$PWD/out"
-case $1 in without | open) git apply ".github/probe-976/$1.patch" || exit 1 ;; esac
+case $1 in held | open) git apply ".github/probe-976/$1.patch" || exit 1 ;; esac
 cargo test --locked -p ade-core --lib --features sandbox --no-run --message-format=json > "$OUT/build.json" || { jq -r 'select(.reason == "compiler-message") | .message.rendered' "$OUT/build.json" | grep -A12 '^error' | head -80; exit 1; }
 BIN=$(jq -r 'select(.executable != null and .target.name == "ade_core") | .executable' "$OUT/build.json" | tail -1 | tr -d '\r')
 test -x "$BIN" || exit 1
