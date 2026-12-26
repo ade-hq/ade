@@ -59,6 +59,14 @@ export function isTicked(
   return folder.reason === null && !refused;
 }
 
+/** What the question to remove showed of a folder; a change of it is not agreed to. */
+export const shownAs = ({
+  branch,
+  head,
+  reason,
+}: Pick<CleanupFolder, "branch" | "head" | "reason">) =>
+  JSON.stringify([branch, head, reason]);
+
 /** The plan of these folders, or of all of them, page after page. */
 export async function readPlan(
   client: Pick<CoreClient, "request">,

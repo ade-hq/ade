@@ -1467,6 +1467,43 @@ test.describe("A folder's own row", () => {
     );
 
     test(
+      "that becomes free under the open question comes in unticked and is not removed by the press (ADE-935)",
+      { tag: "@nightly-webkit" },
+      async ({ page }) => {
+        await open(page, "en");
+        await choose(page, "en");
+        await expect(listed(page, "bank-choice")).toHaveCount(0);
+        await expect(button(page, say.remove(4))).toBeEnabled();
+        // Its terminal was closed, and another folder got a new commit.
+        await change(page, "bank-choice", {
+          reason: null,
+          holds: null,
+          details: {},
+        });
+        await change(page, "card-form", { head: "b".repeat(40) });
+        await passed(page, []);
+        const tick = (name: Folder) =>
+          listed(page, name).getByRole("checkbox");
+        await expect(tick("bank-choice")).toBeVisible();
+        await expect(tick("bank-choice")).not.toBeChecked();
+        await expect(tick("card-form")).not.toBeChecked();
+        await expect(tick("mail-receipts")).toBeChecked();
+        await button(question(page, "en"), say.remove(3)).click();
+        await expect(block(page).locator(".wt-cleanup-outcome")).toContainText(
+          "Removed: 3.",
+        );
+        const sent = await requested(page, "worktree.remove");
+        expect(sent.map(({ worktree_id }) => worktree_id)).toEqual(
+          (["mail-receipts", longFolder, "refund-note"] as const).map(folderId),
+        );
+        // The person's own tick takes it, as it stands now.
+        await choose(page, "en");
+        await tick("bank-choice").check();
+        await expect(tick("bank-choice")).toBeChecked();
+      },
+    );
+
+    test(
       "is named on top once, and the fourth and later ones on a press (ADE-935)",
       { tag: "@nightly-webkit" },
       async ({ page }) => {
