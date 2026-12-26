@@ -883,6 +883,24 @@ impl Manager {
             Ok(checked) => checked,
             Err(attempt) => return Ok(attempt),
         };
+        // Once three tries are made, nothing is started by itself before the reset that the kept
+        // one waits for, whatever woke the wait. A person's own start takes another road.
+        {
+            let guard = store.lock().expect("store poisoned");
+            let behind = duty::kept_try_behind(service, &guard, episode).map_err(store_failure)?;
+            if let Some((left, until)) = behind {
+                let account = guard.account(&left.account).map_err(store_failure)?;
+                let others = duty::others_changed_at(&guard, &episode.project_id, &left.account);
+                // The wait is on that account: only what is read or changed after this wakes it.
+                *seen = account.as_ref().map(AccountRecord::changed_at).max(others);
+                return Ok(Attempt::Wait {
+                    reason: "limit",
+                    until: Some(until),
+                    evidence: true,
+                    account: Some(left.account),
+                });
+            }
+        }
         // The bound that a move left has reset: an account with room comes before another try
         // where the move put the agent. With none, or with others that only wait for an overloaded
         // model, that one is checked as ever, and its own wait is weighed against theirs there.

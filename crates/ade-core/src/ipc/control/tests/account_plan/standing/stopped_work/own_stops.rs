@@ -8,6 +8,7 @@ mod after_a_try;
 mod after_reset;
 mod announced_reset;
 mod command;
+mod kept_try;
 mod signed_out;
 
 const CEILING: &str = "adehq stopped it: its account reached the ceiling that the person set.";
