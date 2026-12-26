@@ -35,7 +35,12 @@ for name, edits, case, expected in HALVES[kind]:
         cmd = ["bash", "-c", " ".join(cmd)]
     done = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     out = re.sub(r"\x1b\[[0-9;]*m", "", done.stdout)
-    print(out[-6000:], flush=True)
+    # The assertion that fell, with its place, then the count.
+    lines = out.split("\n")
+    at = [n for n, line in enumerate(lines) if re.search(r"(AssertionError|Error): ", line)]
+    shown = sorted({n for start in at for n in range(max(0, start - 3), min(len(lines), start + 28))})
+    print("\n".join(lines[n] for n in shown)[:9000] or out[-6000:], flush=True)
+    print("\n".join(lines[-12:]), flush=True)
     found = re.search(r"Tests +(\d+) failed" if kind == "unit" else r"^ +(\d+) failed", out, re.M)
     failed = int(found.group(1)) if found else 0
     print(f"=== {name}: {failed} red, {expected} expected", flush=True)
