@@ -2754,13 +2754,16 @@ async function addParityBudgets(page: Page, accountIds: string[]) {
 
 // ADE-881: a status line has no window of a single model, so the core keeps the used-up one. The
 // number is as old as the reading it came with, whatever the rest says.
-test.describe("The used-up week of one model", () => {
-  test.use({ viewport: { width: 390, height: 844 }, timezoneId: "UTC" });
+for (const [width, height] of [
+  [390, 844],
+  [800, 600],
+] as const)
+  test.describe(`frames 881 week ${String(width)}`, () => {
+    test.use({ viewport: { width, height }, timezoneId: "UTC" });
 
-  test(
-    "has its name and the time at which it was read",
-    { tag: "@webkit" },
-    async ({ page }, info) => {
+    test("has its name and the time at which it was read", async ({
+      page,
+    }, info) => {
       const week = (name: string, percent: number) => ({
         ...overviewWindow("week", percent),
         name,
@@ -2777,6 +2780,8 @@ test.describe("The used-up week of one model", () => {
       await openParity(page, "ru", [
         {
           ...claude,
+          label:
+            "Claude Max основной аккаунт команды разработки для длинных ночных задач недели 1",
           reading: {
             state: "fresh",
             source: "claude_statusline",
@@ -2805,9 +2810,8 @@ test.describe("The used-up week of one model", () => {
       await expect(detail.locator("[data-window-read]")).toHaveCount(1);
       await expectWholeForecastWords(detail.locator(".usage-window-name"));
       await captureAt(detail, info, "model-week");
-    },
-  );
-});
+    });
+  });
 
 for (const viewport of forecastSizes) {
   test.describe(`Limits provider observations at ${String(viewport.width)}px`, () => {

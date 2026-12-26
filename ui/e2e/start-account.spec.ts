@@ -5971,3 +5971,78 @@ test("On a phone the footer under a menu above its field stays where it stood, n
   await expect(list).toBeHidden();
   expect(await drop()).toBe(open);
 });
+
+const longNamed: Common_Account = {
+  ...chosen,
+  label:
+    "Claude Max основной аккаунт команды разработки для длинных ночных задач недели 1",
+};
+const alone = { model: "Fable", other_models: true as const };
+const says: [string, string][] = [
+  ["limit", "vendor_limit_reached"],
+  ["ceiling", "ceiling_reached"],
+  ["share", "share_reached"],
+];
+
+for (const language of ["ru", "en"] as const)
+  for (const [width, height] of [
+    [390, 844],
+    [800, 600],
+  ] as const)
+    for (const [name, reason] of says)
+      test(`frames 881 ${name} ${language} ${String(width)}`, async ({
+        page,
+      }, info) => {
+        const blocked = preview(planned, "start", { applies: true, reason });
+        Object.assign(blocked.choice!, { retry_at: until, ...alone });
+        const before = name === "limit";
+        const view = await open(page, language, width, {
+          accounts: [own, planned, longNamed],
+          previews: before ? { new: blocked, resume: blocked } : byChoice,
+          refusals: [
+            {
+              code: "account_unusable",
+              details: { ...refusedChoice.details, reason, ...alone },
+            },
+          ],
+        });
+        await page.setViewportSize({ width, height });
+        const { reasons } = view.words;
+        const own_ =
+          reason === "vendor_limit_reached"
+            ? reasons.modelLimitUntil("Fable", until)
+            : reasons.ofModel(
+                reason === "ceiling_reached" ? reasons.ceiling : reasons.share,
+                "Fable",
+              );
+        const words = reasons.otherModels(own_);
+        await view.openMenu();
+        if (before) {
+          const line = view.menu.getByText(
+            view.words.chosenBlocked(longNamed.label, words),
+          );
+          await expect(line).toHaveCount(2);
+          await line.last().scrollIntoViewIfNeeded();
+          await shot(page, {
+            path: frame(info, `881-menu-${name}`, language, width),
+          });
+          await view.menu
+            .getByRole("button", { name: view.role.newSession })
+            .click();
+        } else await view.press(view.role.newSession);
+        const refusal = page.locator(".launch-refusal");
+        await expect(refusal).toContainText(
+          view.words.refusedRunning(longNamed.label, words),
+        );
+        await refusal.scrollIntoViewIfNeeded();
+        await expectOwnHeight(refusal);
+        await shot(page, {
+          path: frame(info, `881-refused-${name}`, language, width),
+        });
+        const wide = await page.evaluate(
+          () =>
+            document.documentElement.scrollWidth -
+            document.documentElement.clientWidth,
+        );
+        expect(wide).toBe(0);
+      });
