@@ -1,0 +1,45 @@
+name: ADE-928 promotion and handover red
+on:
+  push:
+    branches: ['DXVSI/probe-ade-928-local-promotion-red']
+permissions:
+  contents: read
+jobs:
+  red:
+    name: Local promotion and handover regression cases
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 27
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      LINUX_PACKAGES: build keyring user-bus sandbox
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.23.0'
+          package-manager-cache: false
+      - run: node scripts/check-public.mjs
+      - id: packages
+        run: bash scripts/ci/hosted-setup.sh package-key $LINUX_PACKAGES
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/ade-packages
+          key: ${{ steps.packages.outputs.list }}-${{ steps.packages.outputs.week }}
+          restore-keys: ${{ steps.packages.outputs.list }}-
+      - run: bash scripts/ci/hosted-setup.sh bun $LINUX_PACKAGES
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: bun install --frozen-lockfile && bun run build
+      - run: bash scripts/ci/tests-in-memory.sh
+      - run: cargo test --locked -p ade-core --lib -- a_local_promotion_asks_about_the_role_and_server_before_discovery handover_replaces_only_the_exact_saved_russian_role_brief

@@ -532,3 +532,105 @@ async fn a_pm_can_ask_to_turn_the_idle_development_worker_into_the_lead() {
     assert_eq!(leads.len(), 1);
     assert_eq!(leads[0]["holder"]["role_id"], worker["role"]["id"]);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_local_promotion_asks_about_the_role_and_server_before_discovery() {
+    if crate::agents::opencode::local::available().is_err() {
+        return;
+    }
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (_, pm) = start_role(&core, &mut owner, &pair, "pm", None).await;
+    let (mut pm, _) = core.capability(&pm).await;
+    let (worker, source) = start_role(&core, &mut owner, &pair, "worker", None).await;
+    let _peer = verified_claude(&core, &worker["terminal"], &source, false).await;
+    ok(&owner
+        .mutation("agent.stop", stop(&worker), Uuid::now_v7())
+        .await);
+
+    let server = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    server.set_nonblocking(true).unwrap();
+    let local =
+        json!({"address":format!("http://{}/v1", server.local_addr().unwrap()),"model":"work"});
+    kept_on_server(&core, &worker, &local);
+    let pending = pm
+        .mutation(
+            "agent.start",
+            json!({"project_id":pair.project,"role":{"key":"worker"},"control":{"set":"lead"}}),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(pending["error"]["code"], "approval_required", "{pending}");
+    let id = &pending["error"]["details"]["approval_id"];
+    let response = owner.req("control.approval.list", json!({})).await;
+    let card = ok(&response)["approvals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|card| card["id"] == *id)
+        .unwrap();
+    let reasons = card["reasons"].as_array().unwrap();
+    assert!(reasons.contains(&json!("standing_role")), "{card}");
+    assert!(reasons.contains(&json!("local_server")), "{card}");
+    assert_eq!(card["subject"]["terms"]["local"], local, "{card}");
+    assert_eq!(card["subject"]["text"], "Promote this role to lead.");
+    assert_eq!(
+        server.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "the server was asked before approval"
+    );
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn handover_replaces_only_the_exact_saved_russian_role_brief() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    pack_git(&core, true);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (worker, _) = start_role(&core, &mut owner, &pair, "worker", None).await;
+    let id = worker["role"]["id"].as_str().unwrap();
+    let original = include_str!("../../../../../../../ui/src/i18n/introductions/ru.ts")
+        .split_once("  worker: [\n")
+        .unwrap()
+        .1
+        .split_once("  ].join(")
+        .unwrap()
+        .0
+        .lines()
+        .map(|line| serde_json::from_str::<String>(line.trim().trim_end_matches(',')).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let english = crate::agents::introductions::team(&original);
+    assert_ne!(english, original);
+    let edited = format!("{original}\nПроверь сборку для телефона.");
+    for (saved, delivered) in [(&edited, edited.as_str()), (&original, english.as_ref())] {
+        let store = core.service().store_handle().unwrap();
+        store
+            .lock()
+            .unwrap()
+            .apply(&[Change::PutRoleIntroduction {
+                role: id,
+                text: saved,
+            }])
+            .unwrap();
+        let preview = owner
+            .req(
+                "agent.handover_pack",
+                json!({"role_id":id,"target":{"session":"new"},"text":true}),
+            )
+            .await;
+        let brief = ok(&preview)["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|file| file["name"] == "task.md")
+            .unwrap();
+        assert_eq!(brief["text"], delivered);
+        assert_eq!(
+            store.lock().unwrap().first_prompt(id).unwrap().as_deref(),
+            Some(saved.as_str())
+        );
+    }
+}
