@@ -837,7 +837,10 @@ for (const [language, width] of [
           .getByRole("region", { name: "Агент", exact: true });
         await header.getByRole("button", { name: "Ещё действия" }).click();
         await header
-          .getByRole("button", { name: "Заменить агента…", exact: true })
+          .getByRole("button", {
+            name: "Заменить агента, модель или аккаунт…",
+            exact: true,
+          })
           .click();
         const form = header.getByRole("form", { name: "Заменить агента" });
         const account = form.getByRole("combobox", {

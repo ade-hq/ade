@@ -1392,7 +1392,12 @@
 
 .role-tab-menu .role-action-reason::after {
   content: attr(data-kept);
+  white-space: pre-line;
   visibility: hidden;
+}
+
+.role-action-hint-lead {
+  display: block;
 }
 
 .role-tab-menu .role-tab-action > button.danger {

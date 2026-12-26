@@ -1,6 +1,7 @@
 // The account moves a role tab shows (accounts.md 5): one record per role, the
 // newest the core has told, and the line for a refused request.
 import { stopShown } from "../accounts/gates";
+import { usageTotal } from "../actions/reasons/role";
 import type { PageRead } from "../data/page-read";
 import type {
   Common_Account,
@@ -104,6 +105,51 @@ export const originBars = (
   );
 
 const text = strings.terminal.role;
+
+export function atMoveLimit(terminal: Common_Terminal): boolean {
+  return Boolean(
+    terminal.restore_limit ||
+    (terminal.agent?.state === "at_limit" &&
+      terminal.waits?.reason !== "limit_reset"),
+  );
+}
+
+/** Claude Code writes the session file with its first message. */
+export function moveSessionFileReason(terminal: Common_Terminal) {
+  const agent = terminal.agent;
+  if (agent?.session.resumable) return undefined;
+  return agent?.client === "claude_code" && usageTotal(terminal) === 0
+    ? text.notWritten
+    : text.missing;
+}
+
+/** What keeps this session from moving, apart from a busy tab. */
+export function moveSessionBlock(
+  terminal: Common_Terminal,
+  accounts: readonly Common_Account[] | undefined,
+  currentAccount?: Common_Account,
+): string | undefined {
+  const agent = terminal.agent;
+  if (!agent) return text.moveNotAtLimit;
+  const { client } = agent;
+  if (client !== "claude_code" && client !== "qwen_code" && client !== "codex")
+    return text.moveClient(strings.accounts.clients[client]);
+  const currentId = terminal.accounts?.[0]?.account_id;
+  const current =
+    currentAccount ?? accounts?.find(({ id }) => id === currentId);
+  if (current && plainHome(current)) return text.moveFromPlainHome;
+  if (
+    !atMoveLimit(terminal) ||
+    (!terminal.restore_limit &&
+      (terminal.state !== "running" ||
+        (client !== "codex" && agent.limit?.kind !== "usage_limit")))
+  )
+    return text.moveNotAtLimit;
+  return (
+    moveSessionFileReason(terminal) ??
+    noTargetText({ value: accounts }, currentId)
+  );
+}
 
 /** Why no account can take the session. That there is none, only a list that was read can say. */
 export function noTargetText(

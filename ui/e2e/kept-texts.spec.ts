@@ -153,7 +153,7 @@ test(
         `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
       );
       await button(header, "Ещё действия").click();
-      await button(header, "Заменить агента…").click();
+      await button(header, "Заменить агента, модель или аккаунт…").click();
       await form
         .getByRole("radio", { name: "Новая сессия с передачей контекста" })
         .check();

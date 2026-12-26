@@ -1206,7 +1206,11 @@ export const en = {
         `the ${program} program is not installed`,
       noAccount: (program: string) => `there is no account for ${program}`,
     },
-    menu: "Replace agent…",
+    menu: "Replace agent, model, or account…",
+    menuWithoutAccount: "Replace agent or model…",
+    menuSandbox: "Replace agent…",
+    newSessionNote:
+      "The new session will receive the previous session’s context.",
     title: "Replace agent",
     busy: "A handover is running. Wait for it to end or stop the agent.",
     disconnected: `No connection to ${appName}: wait until it is back.`,
@@ -1807,20 +1811,19 @@ export const en = {
       moveBillingChanged:
         "The move did not start: subscription billing is no longer verified. To move anyway, press Move again.",
       moveApply: "Move",
-      moveClient: "Antigravity supports a single account.",
+      moveClient: (program: string) =>
+        `Moving sessions in ${program} is not available yet.`,
       moveNotAtLimit:
         "The session can move only once it has stopped at its limit.",
-      moveFallback: (reason: string) =>
-        `${reason} The account changes by replacing the agent with a handover.`,
-      /** What “Change account…” does, under it in the menu. */
-      accountNote: "Moves the session to another account",
+      moveMenu: "Move session to another account…",
+      accountNote: "The conversation will continue where it left off.",
       moveJustReached:
         "The limit has only just been used up. It can be moved in a few seconds.",
       moveUnproven: `It cannot be moved now: ${appName} does not see that the agent has ended its turn. Open the terminal: it shows whether Claude Code goes on by itself after the limit resets.`,
       moveNoTarget: "No other account without charges beyond the limit.",
       moveSignedOut:
         "No other account can take this session yet: sign in to one of those without extra charges first.",
-      /** For a session of Codex or Qwen Code; `moveFallback` adds what to do. */
+      /** For a session of Codex or Qwen Code. */
       moveFromPlainHome: `This session cannot move: its account was not created in ${appName} and keeps its sessions in its own folder.`,
       moveOnlyCreated: `No other account can take this session: it moves only between accounts created in ${appName}.`,
       movePlainHome: `The session cannot move: one of the two accounts keeps its sessions in its own folder, as an account not created in ${appName} does. To change the account, replace the agent: a new session gets the context.`,

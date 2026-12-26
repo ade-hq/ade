@@ -42,7 +42,7 @@ const labels = {
     start: "Запустить",
     openStart: "Запустить агента",
     more: "Ещё действия",
-    replace: "Заменить агента…",
+    replace: "Заменить агента, модель или аккаунт…",
     replaceForm: "Заменить агента",
     now: "сейчас",
     noIntroduction:
@@ -67,7 +67,7 @@ const labels = {
     start: "Start",
     openStart: "Start the agent",
     more: "More actions",
-    replace: "Replace agent…",
+    replace: "Replace agent, model, or account…",
     replaceForm: "Replace agent",
     noIntroduction:
       "OpenCode does not get this introduction yet. Put anything important in your first message.",

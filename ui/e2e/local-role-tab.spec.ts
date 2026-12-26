@@ -55,7 +55,9 @@ test("@chromium replacing a local role leaves the account's model at its default
     .getByRole("region", { name: "Агент проекта" })
     .getByRole("region", { name: "Агент", exact: true });
   await header.getByRole("button", { name: "Ещё действия" }).click();
-  await header.getByRole("button", { name: "Заменить агента…" }).click();
+  await header
+    .getByRole("button", { name: "Заменить агента, модель или аккаунт…" })
+    .click();
   const form = header.getByRole("form", { name: "Заменить агента" });
   await expect(
     form.getByRole("combobox", { name: "Модель", exact: true }),
@@ -196,7 +198,9 @@ test("@chromium the replacement preview asks for the chosen server without an ac
     .getByRole("region", { name: "Агент проекта" })
     .getByRole("region", { name: "Агент", exact: true });
   await header.getByRole("button", { name: "Ещё действия" }).click();
-  await header.getByRole("button", { name: "Заменить агента…" }).click();
+  await header
+    .getByRole("button", { name: "Заменить агента, модель или аккаунт…" })
+    .click();
   const form = header.getByRole("form", { name: "Заменить агента" });
   await form.getByRole("switch", { name: "Ваш сервер моделей" }).click();
   await form.getByLabel("Адрес сервера").fill(choice.address);
@@ -285,7 +289,9 @@ async function replacing(page: Page) {
     .getByRole("region", { name: "Агент проекта" })
     .getByRole("region", { name: "Агент", exact: true });
   await header.getByRole("button", { name: "Ещё действия" }).click();
-  await header.getByRole("button", { name: "Заменить агента…" }).click();
+  await header
+    .getByRole("button", { name: "Заменить агента, модель или аккаунт…" })
+    .click();
   return header.getByRole("form", { name: "Заменить агента" });
 }
 
