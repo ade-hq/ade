@@ -1446,20 +1446,29 @@ async fn tries_are_over(core: &Core) {
     two_looks(core).await;
 }
 
-/// The starts that a recovery has admitted on the accounts of this core: the account, when, whether
-/// its announced reset let the start go on, and whether Claude Code was asked for it first.
-fn admitted(core: &Core) -> Vec<(String, i64, bool, bool)> {
+/// The starts that nobody pressed on the accounts of this core.
+fn admitted(core: &Core) -> Vec<crate::supervisor::duty::Admitted> {
     let all = crate::supervisor::duty::ADMITTED.lock().unwrap().clone();
     let ours = |account: &str| counted_rows(core, &format!("accounts WHERE id = '{account}'")) == 1;
-    all.into_iter().filter(|one| ours(&one.0)).collect()
+    all.into_iter().filter(|one| ours(&one.account)).collect()
 }
 
 /// The starts admitted since there were `before` of them all rest on the announced time: each went
-/// on by the reset of its own account, or asked Claude Code first as a try by the time does.
+/// on by the reset of its own account, or was judged as a try by the time. And each has the client's
+/// word, given for it a few seconds ago at the most.
 #[track_caller]
 fn all_rest_on_the_time(core: &Core, before: usize) {
     let made = admitted(core).split_off(before);
-    assert!(made.iter().all(|one| one.2 || one.3), "{made:?}");
+    assert!(
+        made.iter().all(|one| one.by_time || one.judged_by_time),
+        "{made:?}"
+    );
+    let told = |word: crate::accounts::Word, at| word.asked <= word.at && at - word.at <= 5_000;
+    assert!(
+        made.iter()
+            .all(|one| one.word.is_some_and(|word| told(word, one.at))),
+        "{made:?}"
+    );
 }
 
 /// The tries on the second account are spent, and the first is never asked in this way.
@@ -1603,9 +1612,7 @@ async fn a_silent_left_account_with_no_other_to_go_to_is_waited_for() {
                 assert!(core.launches.try_recv().is_err(), "{way:?} {second}");
                 assert_eq!(generations(&core, &worker), before, "{way:?} {second}");
                 let asked = (questions(&pair.first), questions(&pair.second));
-                // The word of a key counts for a minute. A client that gave none is asked again.
-                let other = if second == "api_key" { 1 } else { look };
-                assert_eq!(asked, (look, other), "{way:?} {second}");
+                assert_eq!(asked, (look, look), "{way:?} {second}");
                 assert_eq!(passed_over(&core, &pair.first), look, "{way:?} {second}");
                 assert_eq!(passed_over(&core, &pair.second), 0, "{way:?} {second}");
             }
@@ -1780,8 +1787,9 @@ async fn the_way_back_control() {
 
 /// The recovery's episodes, with the count that the core keeps, and its history with every attempt.
 fn tells(core: &Core, what: &str) {
-    for (account, at, by_time, asked) in admitted(core) {
-        eprintln!("ran: {what} start account={account} at={at} by_time={by_time} asked={asked}");
+    for one in admitted(core) {
+        let age = one.word.map(|word| (one.at - word.asked, one.at - word.at));
+        eprintln!("ran: {what} start {one:?}, asked and answered so many ms before it: {age:?}");
     }
     let db = core.db();
     let episodes = "SELECT json_object('id', id, 'opened', opened_at, 'closed', closed_at,

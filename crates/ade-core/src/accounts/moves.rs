@@ -11,7 +11,7 @@ use serde_json::json;
 
 use super::{
     Result,
-    claude_question::{Live, Start},
+    claude_question::{Live, Start, Word},
     gate::Gates,
     get, invalid,
     launch::plain_home,
@@ -94,6 +94,14 @@ fn plain_refusal() -> crate::wire::common::Error<ErrorCode> {
 /// In the details of a skip: the client on the account did not answer in time.
 const UNANSWERED: &str = "unanswered";
 
+/// The refusal of a start for which the client's word about who pays is too old or missing.
+const WORD_AGED: &str = "sign_in_aged";
+
+pub(crate) fn word_aged(refusal: &Failure) -> bool {
+    let why = refusal.details.get("recovery");
+    why.and_then(serde_json::Value::as_str) == Some(WORD_AGED)
+}
+
 /// Whether an account was left out only because its client did not answer.
 pub(crate) fn unanswered(
     store: &crate::store::Store,
@@ -160,7 +168,10 @@ pub(crate) fn metered_refusal(
 }
 
 /// Whether the sign-in that the client tells is the plan's own. `Err` as in `recovery_route`.
-fn of_the_plan(row: &AccountRecord, live: Live) -> std::result::Result<(), (bool, &'static str)> {
+pub(super) fn of_the_plan(
+    row: &AccountRecord,
+    live: Live,
+) -> std::result::Result<(), (bool, &'static str)> {
     let method = match row.account.client {
         AccountClient::Codex => "chatgpt",
         _ => "claude.ai",
@@ -182,6 +193,24 @@ fn of_the_plan(row: &AccountRecord, live: Live) -> std::result::Result<(), (bool
         }
         _ => Err((false, "sign_in")),
     }
+}
+
+/// Why the plan leaves an account out for a start, from what `recovery_route` told of it.
+fn not_of_the_plan(row: &AccountRecord, (passes, reason): (bool, &'static str)) -> Failure {
+    let mut refusal = skipped(
+        &row.account.id,
+        match reason {
+            "home" => MoveSkipReason::Home,
+            "sign_in" => MoveSkipReason::SignedOut,
+            "metered" => MoveSkipReason::Metered,
+            "billing_route" => MoveSkipReason::BillingRouteUnknown,
+            _ => MoveSkipReason::ReadingUnknown,
+        },
+    );
+    if passes {
+        refusal.details.insert(UNANSWERED.into(), json!(true));
+    }
+    refusal
 }
 
 impl Service {
@@ -384,16 +413,8 @@ impl Service {
             }
         }
         if asks != Asks::Nothing && request.client == AccountClient::Codex {
-            let live = super::codex::sign_in_at(
-                &self.platform,
-                &row,
-                request.cwd,
-                self.accounts.vendor_timeout,
-                now(),
-            );
-            if !live.is_some_and(|live| {
-                live.state == SignInState::SignedIn && live.method.as_deref() == Some("chatgpt")
-            }) {
+            let live = self.codex_sign_in(&row, request.cwd);
+            if of_the_plan(&row, live).is_err() {
                 return Err(metered(id, request.confirm_spend));
             }
         }
@@ -531,22 +552,34 @@ impl Service {
         billing: BillingCheck<'_>,
     ) -> Result<()> {
         self.route(row, cwd, billing, Start::Automatic)
-            .map_err(|(passes, reason)| {
-                let mut refusal = skipped(
-                    &row.account.id,
-                    match reason {
-                        "home" => MoveSkipReason::Home,
-                        "sign_in" => MoveSkipReason::SignedOut,
-                        "metered" => MoveSkipReason::Metered,
-                        "billing_route" => MoveSkipReason::BillingRouteUnknown,
-                        _ => MoveSkipReason::ReadingUnknown,
-                    },
-                );
-                if passes {
-                    refusal.details.insert(UNANSWERED.into(), json!(true));
-                }
-                refusal
-            })
+            .map_err(|why| not_of_the_plan(row, why))
+    }
+
+    /// Before a start that nobody pressed takes its locks: a client whose word is too old for it by
+    /// now is asked again. Called with no store lock held.
+    pub(crate) fn renew_plan_word(&self, row: &AccountRecord, cwd: &Path) -> Result<()> {
+        if self.plan_told_lately(row, cwd).is_ok() {
+            return Ok(());
+        }
+        self.plan_pays_now(row, cwd)
+            .map_err(|why| not_of_the_plan(row, why))
+    }
+
+    /// Right before the spawn, under its locks: the start is refused unless the client has just said
+    /// that the plan pays. The caller then asks again.
+    pub(crate) fn require_plan_word(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+    ) -> Result<Option<Word>> {
+        self.plan_told_lately(row, cwd).map_err(|()| {
+            error(
+                ErrorCode::Conflict,
+                "The client has to say again who is signed in",
+                true,
+                json!({"recovery": WORD_AGED}),
+            )
+        })
     }
 
     /// The billing route and the sign-in an unattended launch on the saved
@@ -586,7 +619,7 @@ impl Service {
     }
 
     /// Whether the client says now that the plan's own sign-in would pay for a turn in `cwd`, asked
-    /// before the core lets a running agent go on. Agents of one account share the answer.
+    /// before the core lets a running agent go on.
     pub(crate) fn plan_pays_now(
         &self,
         row: &AccountRecord,
@@ -596,18 +629,19 @@ impl Service {
             return self.plan_signed_in(row, cwd, Start::Again);
         }
         let interval = self.accounts.limits.min_interval_ms;
-        let live = (self.accounts.signed_in.read(row, cwd, interval)).unwrap_or_else(|| {
-            let asked = now();
-            let live = self.codex_sign_in(row, cwd);
-            self.note_sign_in(row, cwd, live, asked)
-        });
-        of_the_plan(row, live)
+        if let Some(live) = self.accounts.signed_in.against(row, cwd, interval) {
+            return of_the_plan(row, live);
+        }
+        let asked = now();
+        let live = self.codex_sign_in(row, cwd);
+        of_the_plan(row, self.note_sign_in(row, cwd, live, asked))
     }
 
     fn codex_sign_in(&self, row: &AccountRecord, cwd: &Path) -> Live {
-        let timeout = self.accounts.vendor_timeout;
-        super::codex::sign_in_at(&self.platform, row, cwd, timeout, now())
-            .map_or(Live::NoAnswer, Live::SignIn)
+        let (timeout, asked) = (self.accounts.vendor_timeout, now());
+        let live = super::codex::sign_in_at(&self.platform, row, cwd, timeout, asked)
+            .map_or(Live::NoAnswer, Live::SignIn);
+        self.accounts.signed_in.note(row, cwd, live, asked)
     }
 
     fn plan_signed_in(
