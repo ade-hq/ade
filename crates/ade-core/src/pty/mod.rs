@@ -792,7 +792,7 @@ impl Manager {
                 store,
                 &report.terminal_id,
                 report.generation,
-                state.limit_reset(now()),
+                state.stands_until(now()),
             )?
         {
             *gates = Some(GateScope::Account(account));
