@@ -1077,7 +1077,8 @@ test(
     const label = "Ветка со своей строгостью";
     const field = region.getByRole("combobox", { name: label });
     const list = region.getByRole("listbox", { name: label });
-    await expect(field.locator(".dropdown-value")).toBeEmpty();
+    await expect(field.locator(".dropdown-value")).toHaveText("Выберите");
+    await expect(field).toHaveAccessibleDescription("Выберите");
     await field.focus();
     await page.keyboard.down("Enter");
     await expect(list.getByRole("option", { name: "main" })).toBeVisible();
@@ -1086,7 +1087,7 @@ test(
     await page.keyboard.up("Enter");
     await expect(field).toHaveAttribute("aria-expanded", "true");
     await expect(list.getByRole("option", { selected: true })).toHaveCount(0);
-    await expect(field.locator(".dropdown-value")).toBeEmpty();
+    await expect(list.getByRole("option", { name: "Выберите" })).toHaveCount(0);
     expect(
       (await controlRequests(page)).filter(
         ({ op }) => op === "project.branch.prepare",
@@ -1094,7 +1095,7 @@ test(
     ).toHaveLength(0);
     await field.press("Escape");
     await expect(field).toHaveAttribute("aria-expanded", "false");
-    await expect(field.locator(".dropdown-value")).toBeEmpty();
+    await expect(field.locator(".dropdown-value")).toHaveText("Выберите");
     await field.press("Enter");
     await expect(list.getByRole("option", { name: "main" })).toBeVisible();
     await field.press("Enter");
@@ -1137,7 +1138,8 @@ test(
       .click();
     const form = page.getByRole("form", { name: "Новый worktree" });
     const field = form.getByRole("combobox", { name: "От ветки" });
-    await expect(field.locator(".dropdown-value")).toBeEmpty();
+    await expect(field.locator(".dropdown-value")).toHaveText("Выберите");
+    await expect(field).toHaveAccessibleDescription("Выберите");
     await field.click();
     const list = form.getByRole("listbox", { name: "От ветки" });
     await expect(list.getByRole("option", { name: "available" })).toBeVisible();
@@ -1146,7 +1148,7 @@ test(
       .getByRole("heading", { name: "Платёжный шлюз", exact: true })
       .click();
     await expect(field).toHaveAttribute("aria-expanded", "false");
-    await expect(field.locator(".dropdown-value")).toBeEmpty();
+    await expect(field.locator(".dropdown-value")).toHaveText("Выберите");
     await form
       .getByRole("textbox", { name: "Папка задачи" })
       .fill("branch-required");

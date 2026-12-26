@@ -84,8 +84,8 @@ export function Dropdown<T extends string>(props: {
   cutRow?: boolean;
   /** The room below which this popup may choose the upper side. */
   minRoomBelow?: number;
-  /** A missing value leaves the field empty and all options unselected. */
-  allowEmpty?: boolean;
+  /** Text for a closed field with no selection. No option is added. */
+  allowEmpty?: string;
   /** Optional label rendering that keeps the option's full text for typing. */
   renderLabel?: (
     option: DropdownOption<T>,
@@ -123,9 +123,14 @@ export function Dropdown<T extends string>(props: {
   const setActive = (index: number) =>
     setActiveValue(() => props.options[index]?.value);
   const selected = () => props.options[selectedIndex()];
+  const emptyLabel = () =>
+    !open() && !selected() ? props.allowEmpty : undefined;
   const description = () => selected()?.description;
   const describedBy = () =>
-    [props.describedBy, description() ? descriptionId : undefined]
+    [
+      props.describedBy,
+      description() || emptyLabel() ? descriptionId : undefined,
+    ]
       .filter(Boolean)
       .join(" ") || undefined;
   const groups = createMemo(() => {
@@ -527,14 +532,15 @@ export function Dropdown<T extends string>(props: {
           {(icon) => <span class="dropdown-icon">{icon()()}</span>}
         </Show>
         <span
-          class="dropdown-value"
+          id={emptyLabel() ? descriptionId : undefined}
+          class={["dropdown-value", emptyLabel() && "muted"]}
           lang={selected()?.lang}
           style={{ "font-family": labelFont(selected()) }}
         >
           <Show
             when={props.renderLabel && selected()}
             keyed
-            fallback={selected()?.label ?? ""}
+            fallback={selected()?.label ?? emptyLabel() ?? ""}
           >
             {(option) => props.renderLabel?.(option, "field") ?? option.label}
           </Show>
