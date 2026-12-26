@@ -718,6 +718,9 @@ fn list_and_limits_in_one_run_keep_a_sign_in_under_a_slow_renewal() {
     core.until("the client has left", |_| {
         asked(&home).is_empty().then_some(())
     });
+    // A renewal this slow has the check take its numbers before the list, which the core stores
+    // once the client has ended.
+    core.until("the list is stored", |_| list.exists().then_some(()));
     let models = saved(&list)["models"].as_array().unwrap().len();
     assert!(models > 0);
     assert!(holds(&home, "listed"), "the sign-in is lost");
