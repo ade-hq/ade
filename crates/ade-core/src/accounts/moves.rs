@@ -94,6 +94,11 @@ fn plain_refusal() -> crate::wire::common::Error<ErrorCode> {
 /// In the details of a skip: the client on the account did not answer in time.
 const UNANSWERED: &str = "unanswered";
 
+/// Whether this refusal says only that the client did not answer.
+pub(crate) fn no_answer(refusal: &crate::wire::common::Error<ErrorCode>) -> bool {
+    refusal.details.contains_key(UNANSWERED)
+}
+
 /// Whether an account was left out only because its client did not answer.
 pub(crate) fn unanswered(
     store: &crate::store::Store,
@@ -104,7 +109,7 @@ pub(crate) fn unanswered(
     if skip.reason != MoveSkipReason::ReadingUnknown {
         return Ok(false);
     }
-    if refusal.is_some_and(|refusal| refusal.details.contains_key(UNANSWERED)) {
+    if refusal.is_some_and(no_answer) {
         return Ok(true);
     }
     let account = store
@@ -496,16 +501,42 @@ impl Service {
             .start_verdict(row.account.limits.as_ref(), now())
     }
 
-    /// `recovery_route` for a new session that the plan is about to begin on another account, with
-    /// the reason for which a move leaves that account out. As for a move, a client that has just
-    /// been asked and ends soon is waited for.
+    /// `recovery_route` for a new session on another account that nobody pressed for (accounts.md
+    /// 5.3): the client is asked as for a move, whatever it said before, and one that has just been
+    /// asked and ends soon is waited for. With the reason for which a move leaves that account out.
     pub(crate) fn check_new_session(
         &self,
         row: &AccountRecord,
         cwd: &Path,
         billing: BillingCheck<'_>,
     ) -> Result<()> {
-        self.route(row, cwd, billing, Start::Automatic)
+        self.checked(row, cwd, billing, Start::Automatic)
+    }
+
+    /// The same where the numbers are judged elsewhere, and only who pays is asked. A folder in which
+    /// Claude Code is never asked goes by its stored sign-in.
+    pub(crate) fn check_payer(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        billing: BillingCheck<'_>,
+    ) -> Result<()> {
+        let start = if crate::supervisor::duty::cannot_be_asked(row) {
+            Start::Automatic
+        } else {
+            Start::ByTime
+        };
+        self.checked(row, cwd, billing, start)
+    }
+
+    fn checked(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        billing: BillingCheck<'_>,
+        start: Start,
+    ) -> Result<()> {
+        self.route(row, cwd, billing, start)
             .map_err(|(passes, reason)| {
                 let mut refusal = skipped(
                     &row.account.id,
@@ -522,6 +553,16 @@ impl Service {
                 }
                 refusal
             })
+    }
+
+    /// `check_new_session` with the answers of `recovery_route`.
+    pub(crate) fn unpressed_route(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        billing: BillingCheck<'_>,
+    ) -> std::result::Result<(), (bool, &'static str)> {
+        self.route(row, cwd, billing, Start::Automatic)
     }
 
     /// The billing route and the sign-in an unattended launch on the saved

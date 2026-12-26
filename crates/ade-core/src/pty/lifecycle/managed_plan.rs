@@ -1578,6 +1578,41 @@ fn gate_unknown(
         .any(|(reason, _)| reason.ends_with("_unknown")))
 }
 
+/// Before a new session that the plan picked an account for and nobody pressed for: its client says
+/// now who is signed in (accounts.md 5.3). The choice itself has just asked Codex. Called with no
+/// store lock held.
+pub(super) fn check_unpressed(
+    service: &Service,
+    db: &SharedStore,
+    pick: &Pick,
+    cwd: &Path,
+) -> Result<()> {
+    let (client, id) = (pick.selected.tuple.client, &pick.selected.account_id);
+    if client != AccountClient::ClaudeCode {
+        return Ok(());
+    }
+    let row = {
+        let store = db.lock().expect("store poisoned");
+        store.account(id).map_err(store_failure)?
+    };
+    let env = billing_environment(service, client)?;
+    let billing = BillingCheck {
+        env: &env,
+        codex_openai_thread: false,
+    };
+    service.check_payer(&row.ok_or_else(changed)?, cwd, billing)
+}
+
+/// The refusal of a start that nobody pressed while the client says nothing of who is signed in.
+pub(super) fn payer_unanswered(account: &str) -> super::Failure {
+    error(
+        ErrorCode::Conflict,
+        "The client on the account did not say who is signed in. Try again in a minute",
+        true,
+        json!({"reason": "sign_in_unanswered", "account_id": account}),
+    )
+}
+
 fn billing_unverified(account: &str) -> super::Failure {
     error(
         ErrorCode::AccountUnusable,

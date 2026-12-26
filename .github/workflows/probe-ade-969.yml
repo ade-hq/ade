@@ -77,5 +77,5 @@ jobs:
         timeout-minutes: 55
         env:
           PART: ${{ matrix.part }}
-          BEFORE: 7d3466f6343ac44b7504b7973346231c6ac5bb36
+          BEFORE: 1c0925e00baa8bd58f920ca95e168b528c6904be
         run: bash scripts/ci/probe-ade-969.sh
