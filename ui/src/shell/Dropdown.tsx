@@ -199,8 +199,8 @@ export function Dropdown<T extends string>(props: {
   const fitsAbove = () => {
     if (props.anchored || !props.footer || !button || !list || !popup)
       return false;
-    const box = button.getBoundingClientRect();
-    const below = window.innerHeight - box.bottom;
+    let box = button.getBoundingClientRect();
+    let below = window.innerHeight - box.bottom;
     // The rows wrap as they will in a menu as wide as its field.
     popup.style.setProperty("--dropdown-width", `${String(box.width)}px`);
     const needed = Math.min(
@@ -209,6 +209,12 @@ export function Dropdown<T extends string>(props: {
       menuHigh *
         parseFloat(getComputedStyle(document.documentElement).fontSize),
     );
+    // A short list can use the usual space below after bringing its field up.
+    if (needed <= roomBelow && needed > below - 12) {
+      button.scrollIntoView({ block: "center", inline: "nearest" });
+      box = button.getBoundingClientRect();
+      below = window.innerHeight - box.bottom;
+    }
     return needed > below - 12 && box.top - ceiling(box) - 8 > below - 12;
   };
 

@@ -8,6 +8,7 @@ import {
   type Page,
   type TestInfo,
 } from "@playwright/test";
+import { writeFile } from "node:fs/promises";
 import { en } from "../src/i18n/en";
 import { ru } from "../src/i18n/ru";
 import type { Args, ClientFrame, Result } from "../src/ipc/wire";
@@ -7299,9 +7300,9 @@ test("@webkit ADE-926 records room around the short model list", async ({
       scroll,
     };
   });
-  console.log(
-    "ADE-926 short model menu",
-    JSON.stringify({ fieldBefore, geometry }),
+  await writeFile(
+    info.outputPath("ade-926-short-model-menu.json"),
+    JSON.stringify({ fieldBefore, geometry }, null, 2),
   );
   await shot(page, { path: info.outputPath("ade-926-short-model-menu.png") });
 });
