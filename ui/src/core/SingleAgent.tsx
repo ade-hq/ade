@@ -1055,14 +1055,27 @@ export function AgentLimits(props: {
               )}
             >
               <ul class="ov-agent-windows">
-                <For each={current().limits?.windows ?? []}>
-                  {(window) => (
-                    <li class="ov-agent-window">
-                      <LimitRing
-                        {...ring(window, current().limits?.read_at ?? "")}
-                      />
-                    </li>
-                  )}
+                <For
+                  each={current().limits?.windows ?? []}
+                  keyed={(window) => window.name}
+                >
+                  {(window) => {
+                    const value = createMemo(() =>
+                      ring(window(), current().limits?.read_at ?? ""),
+                    );
+                    return (
+                      <li class="ov-agent-window">
+                        <LimitRing
+                          name={value().name}
+                          percent={value().percent}
+                          reached={value().reached}
+                          resetsAt={value().resetsAt}
+                          note={value().note}
+                          end={value().end}
+                        />
+                      </li>
+                    );
+                  }}
                 </For>
               </ul>
               <Show when={current().limits?.read_at}>

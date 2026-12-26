@@ -584,6 +584,18 @@
   flex-shrink: 0;
 }
 
+.usage-read-label {
+  display: inline-grid;
+}
+
+.usage-read-label > span {
+  grid-area: 1 / 1;
+}
+
+.usage-read-label > [data-inactive] {
+  visibility: hidden;
+}
+
 .usage-read > :is([aria-disabled="true"], :disabled) {
   background: transparent;
   color: var(--text-muted);

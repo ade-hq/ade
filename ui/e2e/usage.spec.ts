@@ -3867,6 +3867,55 @@ test.describe("ADE-938 limits card", () => {
   );
 
   test(
+    "a reopened project orders the rows from the new answer",
+    tags,
+    async ({ page }) => {
+      const accounts = await openCard(page);
+      await expect(labels(page)).toHaveText(["Claude Code 1", "Codex 2"]);
+      await page.getByRole("tab", { name: "Терминалы", exact: true }).click();
+      await expect(card(page)).toBeHidden();
+      fresh(accounts[0]!).windows = [overviewWindow("week", 20)];
+      await page.evaluate((next) => {
+        (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE.replaceLimits(
+          next,
+        );
+      }, accounts);
+      await page.getByRole("tab", { name: "Обзор", exact: true }).click();
+      await expect(
+        labels(page),
+        "the first fresh response sets the new order",
+      ).toHaveText(["Codex 2", "Claude Code 1"]);
+    },
+  );
+
+  test(
+    "the preview opens all three rows after a fourth account leaves",
+    tags,
+    async ({ page }) => {
+      const accounts = await openCard(page, (fixture) => {
+        const codex = fixture.limits.accounts[1]!;
+        fixture.limits.accounts.push(
+          { ...codex, account_id: qwenId, label: "Third account" },
+          {
+            ...codex,
+            account_id: "01a254bc-f780-7004-8004-133000000914",
+            label: "Fourth account",
+          },
+        );
+      });
+      const section = page.getByRole("region", { name: "Лимиты проекта" });
+      await expect(
+        section.getByRole("button", { name: "Показать все (4)" }),
+      ).toBeVisible();
+      await replaceLimits(page, accounts.slice(0, 3));
+      await expect(section.locator("[data-account]:visible")).toHaveCount(3);
+      await expect(
+        section.getByRole("button", { name: /^Показать все/ }),
+      ).toHaveCount(0);
+    },
+  );
+
+  test(
     "an account arriving after the card opens goes last",
     tags,
     async ({ page }) => {
@@ -3886,6 +3935,54 @@ test.describe("ADE-938 limits card", () => {
         labels(page),
         "the new row follows both earlier rows",
       ).toHaveText(["Claude Code 1", "Codex 2", "Another account"]);
+    },
+  );
+});
+test.describe("ADE-938 limit reads", () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+  const tags = { tag: ["@chromium", "@nightly-webkit"] };
+  const read = (page: Page) =>
+    page.locator(".usage-account-detail .usage-read button");
+
+  async function openDetail(page: Page, stale: boolean) {
+    const fixture = overviewFixture();
+    const codex = fixture.limits.accounts[1]!;
+    if (stale && codex.reading.state === "fresh")
+      codex.reading = { ...codex.reading, state: "stale" };
+    await openCore(page, "section=limits", { ...fixture, holdLimitRead: true });
+    await opener(page.locator(`[data-account="${codexId}"]`)).click();
+    return read(page);
+  }
+
+  test(
+    "an automatic refresh keeps the read button label",
+    tags,
+    async ({ page }) => {
+      const button = await openDetail(page, true);
+      await expect
+        .poll(async () => (await asked(page, "account.read_limits")).length)
+        .toBe(1);
+      await expect(button).toHaveAccessibleName("Обновить лимиты: Codex 2");
+      await expect(button).toHaveAttribute("aria-disabled", "true");
+    },
+  );
+
+  test(
+    "a manual refresh acknowledges the press without resizing its button",
+    tags,
+    async ({ page }) => {
+      const button = await openDetail(page, false);
+      await expect(button).toHaveAccessibleName("Обновить лимиты: Codex 2");
+      const width = (await button.boundingBox())?.width;
+      await button.click();
+      await expect
+        .poll(async () => (await asked(page, "account.read_limits")).length)
+        .toBe(1);
+      await expect(button).toHaveAccessibleName("читаю…");
+      await expect(page.locator(".usage-read").getByRole("status")).toHaveText(
+        "читаю…",
+      );
+      expect((await button.boundingBox())?.width).toBe(width);
     },
   );
 });

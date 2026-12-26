@@ -7,6 +7,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
   For,
   Show,
+  createEffect,
   createMemo,
   createSignal,
   onSettled,
@@ -38,6 +39,7 @@ import { readBar } from "./refresh";
 import {
   classWindow,
   clientName,
+  hasLimitWindows,
   paceText,
   readingText,
   roomText,
@@ -314,6 +316,7 @@ export function budgetText(cap: Common_AccountSpendCap): string {
 
 function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
   const [allProjects, setAllProjects] = createSignal(false);
+  const [pressedRead, setPressedRead] = createSignal(false);
   let projects: HTMLUListElement | undefined;
   const reading = () => props.account.reading;
   // The last numbers belong to the former folder, so a refused one shows none.
@@ -329,6 +332,10 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
       : props.account.projects.slice(0, detailProjects);
   const hidden = () => props.account.projects.length - shown().length;
   const busy = () => props.watch.reading(props.account.account_id);
+  const manualRead = () => busy() && pressedRead();
+  createEffect(busy, (reading) => {
+    if (!reading) setPressedRead(false);
+  });
   const bar = () => readBar(props.account);
   const accountHref = () =>
     `${settingsHref("accounts")}#${accountSettingsId(props.account.account_id)}`;
@@ -532,16 +539,31 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
           <button
             type="button"
             class="ov-button"
-            aria-label={text.readLabel(props.account.label)}
+            aria-label={
+              manualRead() ? text.reading : text.readLabel(props.account.label)
+            }
             aria-describedby={bar() ? "usage-read-bar" : undefined}
             aria-disabled={busy() ? "true" : undefined}
+            aria-busy={manualRead() ? "true" : undefined}
             disabled={bar() !== null}
             onClick={() => {
-              if (!busy()) props.watch.read(props.account.account_id);
+              if (busy()) return;
+              props.watch.read(props.account.account_id);
+              setPressedRead(true);
             }}
           >
-            {text.read}
+            <span class="usage-read-label" aria-hidden="true">
+              <span data-inactive={manualRead() ? "" : undefined}>
+                {text.read}
+              </span>
+              <span data-inactive={manualRead() ? undefined : ""}>
+                {text.reading}
+              </span>
+            </span>
           </button>
+          <span class="visually-hidden" role="status">
+            {manualRead() ? text.reading : ""}
+          </span>
           <Show when={bar()}>
             {(why) => (
               <span class="muted" id="usage-read-bar">
@@ -576,7 +598,8 @@ function AccountLine(props: RowProps & { cut: Cut }) {
   const busy = () => props.watch.reading(props.account.account_id);
   const valued = () =>
     !props.account.home && view()?.percent !== null && view();
-  const refreshing = () => busy() && !valued();
+  const refreshing = () =>
+    busy() && !props.account.home && !hasLimitWindows(props.account.reading);
   const room = () =>
     (props.account.reading.state === "stale" ? staleRoom : labelRoom)[
       valued() ? "bar" : "reason"
@@ -778,15 +801,10 @@ function AccountCells(
   const Control = dynamic(() => (expandable() ? "button" : "div"));
   const reading = () => props.account.reading;
   const status = () => limitStatus(props.account);
-  const hasPercent = (kind: "five_hour" | "week" | "other") => {
-    const window = classWindow(reading(), kind);
-    return window && windowView(window).percent !== null;
-  };
   const refreshing = () =>
     props.watch.reading(props.account.account_id) &&
-    !hasPercent("five_hour") &&
-    !hasPercent("week") &&
-    !(props.showOther && hasPercent("other"));
+    !props.account.home &&
+    !hasLimitWindows(reading());
   // A table's cell has room for both sentences of this reason.
   const rest = () => {
     const current = reading();

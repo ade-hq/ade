@@ -9,6 +9,7 @@ import {
   createMemo,
   createSignal,
   createUniqueId,
+  untrack,
   useContext,
 } from "solid-js";
 import { ClientMark } from "../clients/ClientMark";
@@ -19,7 +20,7 @@ import { strings } from "../strings";
 import { usageHref } from "../usage/address";
 import { StaleChip } from "../usage/parts";
 import { readsOnOpen } from "../usage/refresh";
-import { readingText, type LimitWindow } from "../usage/texts";
+import { hasLimitWindows, readingText, type LimitWindow } from "../usage/texts";
 import {
   UsageSourceContext,
   type LimitsAccount,
@@ -77,7 +78,7 @@ function AccountRow(props: { account: LimitsAccount; watch: LimitsWatch }) {
         <span class="ov-limit-name" translate="no" title={props.account.label}>
           {props.account.label}
         </span>
-        <Show when={readings().length > 0}>
+        <Show when={hasLimitWindows(props.account.reading)}>
           <StaleChip reading={props.account.reading} />
         </Show>
       </span>
@@ -114,6 +115,18 @@ export function LimitsCard(props: {
     props.open ? { projectId: props.projectId, reads: "project" } : null,
   );
   const [all, setAll] = createSignal(false);
+  const [visit, setVisit] = createSignal<{
+    cached: ReturnType<LimitsWatch["result"]>;
+  }>({ cached: undefined });
+  createEffect(
+    () => [props.projectId, props.open] as const,
+    ([, open]) => {
+      if (open) {
+        setVisit({ cached: untrack(watch.result) });
+        setAll(false);
+      }
+    },
+  );
   const listId = createUniqueId();
   const agents = () => ({
     projectId: props.projectId,
@@ -122,7 +135,8 @@ export function LimitsCard(props: {
   const ordered = createMemo<{
     projectId: string;
     rows: LimitsAccount[];
-    preview: number;
+    visit: ReturnType<typeof visit>;
+    settled: boolean;
   } | null>((previous) => {
     if (!props.open) return null;
     const result = watch.result();
@@ -132,12 +146,18 @@ export function LimitsCard(props: {
       (account) => account.place !== "other",
     );
     const candidates = shownAccounts(result.accounts, linked, props.terminals);
-    if (previous?.projectId !== projectId || previous.rows.length === 0) {
+    const opening = visit();
+    if (
+      previous?.projectId !== projectId ||
+      previous.visit !== opening ||
+      !previous.settled ||
+      previous.rows.length === 0
+    ) {
       return {
         projectId,
         rows: worstFirst(candidates, agents()),
-        preview:
-          candidates.length > accountsShown ? accountsShown - 1 : accountsShown,
+        visit: opening,
+        settled: result !== opening.cached,
       };
     }
     const remaining = new Map(candidates.map((row) => [row.account_id, row]));
@@ -179,11 +199,13 @@ export function LimitsCard(props: {
       }
     },
   );
-  const previewSize = () =>
-    Math.max(
-      ordered()?.preview ?? accountsShown,
-      runningAccounts(accounts(), agents()).size,
+  const previewSize = () => {
+    const working = runningAccounts(accounts(), agents());
+    return Math.max(
+      accounts().length > accountsShown ? accountsShown - 1 : accountsShown,
+      accounts().filter(({ account_id }) => working.has(account_id)).length,
     );
+  };
   const shown = () => (all() ? accounts() : accounts().slice(0, previewSize()));
   const hidden = () => accounts().length - shown().length;
   const href = () => usageHref("limits", { scope: props.projectId });
