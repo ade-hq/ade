@@ -5820,11 +5820,9 @@ test("A model menu that does not fit under its field opens above it, under the p
   ).toBeInViewport({ ratio: 1 });
 });
 
-test("A model menu keeps the side it opened on @webkit", async ({ page }) => {
-  const list = await openSmallList(page, "ru", long());
-  await expect.poll(() => sideOf(page, list)).toBe("above");
-  // The form scrolls until there is more room under the field than over it.
-  await modelField(page).evaluate((field) => {
+/** Scrolls what the model field stands in by `by` pixels. */
+const scrollForm = (page: Page, by: number) =>
+  modelField(page).evaluate((field, distance) => {
     let node = field.parentElement;
     while (
       node &&
@@ -5834,13 +5832,25 @@ test("A model menu keeps the side it opened on @webkit", async ({ page }) => {
       )
     )
       node = node.parentElement;
-    (node ?? document.scrollingElement!).scrollTop += 100;
-  });
-  await framesPassed(page);
+    (node ?? document.scrollingElement!).scrollTop += distance;
+  }, by);
+
+/** The model field's top and the lower edge of the heading stuck over it. */
+const underHeading = async (page: Page) => {
   const field = (await modelField(page).boundingBox())!;
   const heading = (await page.locator(".project-head-main").boundingBox())!;
-  expect(600 - field.y - field.height).toBeGreaterThan(
-    field.y - heading.y - heading.height,
+  return { field, heading: heading.y + heading.height };
+};
+
+test("A model menu keeps the side it opened on @webkit", async ({ page }) => {
+  const list = await openSmallList(page, "ru", long());
+  await expect.poll(() => sideOf(page, list)).toBe("above");
+  // The form scrolls until there is more room under the field than over it.
+  await scrollForm(page, 100);
+  await framesPassed(page);
+  const at = await underHeading(page);
+  expect(600 - at.field.y - at.field.height).toBeGreaterThan(
+    at.field.y - at.heading,
   );
   expect(await sideOf(page, list)).toBe("above");
   // Nor do new rows and the sentence of a refused refresh turn it over.
@@ -5852,6 +5862,21 @@ test("A model menu keeps the side it opened on @webkit", async ({ page }) => {
   await refused(page, "ru");
   await framesPassed(page);
   expect(await sideOf(page, list)).toBe("above");
+  // The field goes behind the heading: nothing of the list is drawn over it.
+  const behind = at.field.y - at.heading + 10;
+  await scrollForm(page, behind);
+  await expect
+    .poll(async () => {
+      const now = await underHeading(page);
+      return now.field.y < now.heading;
+    })
+    .toBe(true);
+  await expect(list).toBeHidden();
+  // Scrolled back, the list has its rows and its cut row again.
+  await scrollForm(page, -behind);
+  await expect(list).toBeVisible();
+  expect(await sideOf(page, list)).toBe("above");
+  await endsMidRow(list);
 });
 
 test("A model menu that fits under its field opens there @webkit", async ({

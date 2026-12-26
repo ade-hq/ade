@@ -166,9 +166,10 @@ export function Dropdown<T extends string>(props: {
         .find((element) => !root?.contains(element));
       while (node && !/sticky|fixed/.test(getComputedStyle(node).position))
         node = node.parentElement;
-      // What stands around the field itself is not over it.
-      const bottom = node?.getBoundingClientRect().bottom ?? 0;
-      if (bottom <= field.top) edge = Math.max(edge, bottom);
+      // What stands around the field itself is no heading over it. A heading
+      // still is one when the field has scrolled behind it.
+      if (node && !node.contains(button ?? null))
+        edge = Math.max(edge, node.getBoundingClientRect().bottom);
     }
     return edge;
   };
@@ -192,6 +193,18 @@ export function Dropdown<T extends string>(props: {
     return needed > below - 12 && box.top - ceiling(box) - 8 > below - 12;
   };
 
+  /** What a list stands high with no row in it. */
+  const frameHigh = () => {
+    if (!list) return 0;
+    const style = getComputedStyle(list);
+    return [
+      style.paddingTop,
+      style.paddingBottom,
+      style.borderTopWidth,
+      style.borderBottomWidth,
+    ].reduce((sum, side) => sum + parseFloat(side), 0);
+  };
+
   const position = () => {
     if (!button) return;
     const box = button.getBoundingClientRect();
@@ -199,6 +212,11 @@ export function Dropdown<T extends string>(props: {
     const up = props.footer
       ? footerUp
       : !props.anchored && below < roomBelow && box.top > below;
+    // Above the field, under the headings, there may be no room left at all.
+    const room =
+      up && props.footer
+        ? Math.max(0, box.top - ceiling(box) - 8)
+        : (up ? box.top : below) - 12;
     setPlace({
       "--dropdown-left": `${String(box.left)}px`,
       "--dropdown-width": `${String(box.width)}px`,
@@ -206,11 +224,10 @@ export function Dropdown<T extends string>(props: {
       "--dropdown-bottom": up
         ? `${String(window.innerHeight - box.top + 4)}px`
         : "auto",
-      "--dropdown-room": `${String(
-        up && props.footer
-          ? box.top - ceiling(box) - 8
-          : (up ? box.top : below) - 12,
-      )}px`,
+      "--dropdown-room": `${String(room)}px`,
+      // A list with no room would still draw its frame, over the heading.
+      "--dropdown-shown":
+        up && props.footer && room <= frameHigh() ? "hidden" : "visible",
     });
   };
 
