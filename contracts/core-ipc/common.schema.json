@@ -2187,6 +2187,10 @@
           "description": "true while an unsent line may stand in the input of a running Claude Code generation (control.md 7.1). Omitted otherwise and from a core older than the field. The core does not see text deleted by hand.",
           "type": "boolean"
         },
+        "limit_try": {
+          "description": "true while adehq tries to go on after the announced time of a limit on an account that cannot be asked (recovery.md), from the start of the one try to its outcome. Omitted otherwise.",
+          "type": "boolean"
+        },
         "unread_mail": { "type": "boolean" },
         "unread_mail_count": {
           "description": "How many messages unread_mail stands for. Absent without unread mail and from a core older than the field.",
@@ -5830,6 +5834,8 @@
       "goes_on": { "description": "at_limit, gate_stop, no_account and exited: adehq goes on with the agent without anybody. At at_limit no window and no notice promises it. Absent when nobody goes on with it.", "type": "boolean" },
       "wait_over": { "description": "no_account: a hold or an overload that kept an account away is over, no other end is known, and nobody goes on with the agent, so a new start can help. at_limit: the reset at until was due, nothing proves that it came, and the agent did not go on. Absent otherwise, also where the accounts are only used up.", "type": "boolean" },
       "try_failed": { "description": "at_limit, gate_stop, no_account and limit_reset: the one try after an announced reset did not start and nothing says when another can be made, so a person has to start the agent; goes_on and until are absent. Absent otherwise.", "type": "boolean" },
+      "gave_up": { "description": "at_limit, gate_stop, no_account and limit_reset: the recovery gave up after three failed tries, so a person has to start the agent; goes_on is absent. Absent otherwise.", "type": "boolean" },
+      "bound_holds": { "description": "With gave_up only, judged when the task is served (task.get) and never kept: a share, a ceiling or the client's own limit stands full now, so a start would be refused. The task is sent again when this changes.", "type": "boolean" },
       "at_limit": { "description": "stopped_by_person only: the agent stood at its usage limit when the person stopped it. Absent when it did not.", "type": "boolean" },
       "error": { "description": "signed_out, turn_failed and refused: the client's own code, never its message.", "type": "string", "maxLength": 64 } } },
     "TaskWorkerWarning": { "description": "tasks.md 2.4: stands while the case lasts.", "type": "object", "required": ["kind", "since", "at"], "properties": { "kind": { "enum": ["silent", "repeating", "refusals"] }, "since": { "$ref": "#/$defs/Timestamp" }, "at": { "$ref": "#/$defs/Timestamp" }, "count": { "description": "repeating and refusals: how many there were when it was told.", "type": "integer", "minimum": 1 },
