@@ -29,7 +29,7 @@ import {
   type LimitsWatch,
 } from "../usage/usage-source";
 import { goesOnLine } from "./limit-move";
-import { accountWindows, runningAccounts, worstFirst } from "./limit-rings";
+import { runningAccounts, worstFirst } from "./limit-rings";
 import { ProjectLimitRow } from "./ProjectLimitRow";
 import { Card, ListPreview, NoData, ShowAll } from "./parts";
 
@@ -311,38 +311,6 @@ export function LimitsCard(props: {
   });
   const visibleCount = () =>
     activeCount() || Math.min(idlePreview, accounts().length);
-  const hasPreviewDetail = (account: LimitsAccount) => {
-    const { account_id, reading } = account;
-    const windows = accountWindows(reading);
-    // A status in place of the windows is part of the ordinary row.
-    if (windows.length === 0 || needsSignIn(account) || account.home)
-      return false;
-    const project = account.projects.find(
-      ({ project_id }) => project_id === props.projectId,
-    );
-    const share = project?.share;
-    const usageNote = project?.relations.includes("used")
-      ? share?.attributed_percent !== undefined &&
-        "windows" in reading &&
-        reading.windows.some(({ name }) => name === share.gate.window)
-      : !groupHistory() && !project?.relations.includes("bound");
-    return (
-      usageNote ||
-      workingNames().has(account_id) ||
-      watch.readFailed(account_id) ||
-      ("no_new_data" in reading && reading.no_new_data === true) ||
-      (reading.state === "stale" &&
-        account.client === "claude_code" &&
-        running().has(account_id)) ||
-      windows.some(
-        ({ forecast }) => forecast?.verdict === "runs_out_before_reset",
-      )
-    );
-  };
-  // Only a folded preview may let the last card beside it fill the grid
-  // track. A full preview with details on every row also keeps its own
-  // layout. Keep the last decision for this project through an unanswered
-  // read so a loading or error placeholder does not reclassify the list.
   const shortPreview = createMemo<{ projectId: string; short: boolean }>(
     (previous) => {
       const projectId = props.projectId;
@@ -350,14 +318,7 @@ export function LimitsCard(props: {
         return previous?.projectId === projectId
           ? previous
           : { projectId, short: false };
-      const count = visibleCount();
-      return {
-        projectId,
-        short:
-          count < idlePreview ||
-          (count === idlePreview &&
-            !accounts().slice(0, count).every(hasPreviewDetail)),
-      };
+      return { projectId, short: visibleCount() < idlePreview };
     },
   );
   const settingsHref = () =>

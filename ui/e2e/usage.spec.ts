@@ -4797,7 +4797,7 @@ test.describe("ADE-938 review plan and limits timing", () => {
   );
 });
 
-type PreviewScene = "short" | "worst" | "expanded";
+type PreviewScene = "short" | "worst" | "mixed" | "expanded";
 
 function previewLayoutFixture(scene: PreviewScene) {
   const fixture = overviewFixture();
@@ -4819,9 +4819,9 @@ function previewLayoutFixture(scene: PreviewScene) {
       sign_in: index === 7 ? "signed_out" : "configured",
       reading: {
         ...reading,
-        no_new_data: scene === "worst",
+        no_new_data: scene === "worst" || (scene === "mixed" && index < 2),
         windows:
-          scene === "worst"
+          scene === "worst" || scene === "mixed"
             ? [overviewWindow("five_hour", used), overviewWindow("week", used)]
             : [overviewWindow("week", used)],
       },
@@ -4834,7 +4834,7 @@ function previewLayoutFixture(scene: PreviewScene) {
   return fixture;
 }
 
-for (const scene of ["short", "worst", "expanded"] as const) {
+for (const scene of ["short", "worst", "mixed", "expanded"] as const) {
   test(`ADE-938 preview layout: ${scene}`, async ({ context }, info) => {
     for (const width of [1200, 1440]) {
       const page = await context.newPage();
@@ -4850,9 +4850,9 @@ for (const scene of ["short", "worst", "expanded"] as const) {
         const models = page.locator('[data-block="models"] > .ov-card');
         await expect(models).toBeVisible();
         await expect(rows).toHaveCount(scene === "short" ? 2 : 3);
-        if (scene === "worst") {
+        if (scene === "worst" || scene === "mixed") {
           const notes = rows.getByText(/новых данных нет/);
-          await expect(notes).toHaveCount(3);
+          await expect(notes).toHaveCount(scene === "worst" ? 3 : 2);
           for (const note of await notes.all())
             await expect(note).toBeVisible();
         }
@@ -4905,7 +4905,11 @@ for (const scene of ["short", "worst", "expanded"] as const) {
             .soft(extra, `${scene} preview keeps Models at its content height`)
             .toBeLessThanOrEqual(1);
         }
-        if (info.project.name === "webkit" && info.errors.length === 0) {
+        if (
+          scene !== "mixed" &&
+          info.project.name === "webkit" &&
+          info.errors.length === 0
+        ) {
           await limits.evaluate(
             (card, block: ScrollLogicalPosition) =>
               card.scrollIntoView({ block, behavior: "instant" }),
@@ -4926,3 +4930,27 @@ for (const scene of ["short", "worst", "expanded"] as const) {
     }
   });
 }
+
+test("ADE-938 preview row counts for both original alignment scenes", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.addInitScript(() => {
+    localStorage.setItem("ade.ui.language.v1", "ru");
+  });
+  const limits = page.getByRole("region", { name: "Лимиты проекта" });
+  const rows = limits.locator("[data-account]:visible");
+  await page.goto("/?data=worst&project=worst-payments-gateway");
+  await expect(
+    limits.getByRole("button", { name: /^Показать все/ }),
+  ).toBeVisible();
+  console.log(
+    `ADE-938 rows ${info.project.name} payments: ${await rows.count()}`,
+  );
+  await addCoreBridge(page, coreBridge, overviewFixture());
+  await page.goto(`/?project=${projectId}`);
+  await expect(rows).toHaveCount(2);
+  console.log(
+    `ADE-938 rows ${info.project.name} original usage: ${await rows.count()}`,
+  );
+});

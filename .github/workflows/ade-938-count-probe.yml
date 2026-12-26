@@ -1,0 +1,46 @@
+name: ADE-938 preview row-count comparison
+
+on:
+  push:
+    branches:
+      - DXVSI/probe-ade-938-preview-count
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus
+      - run: bun install --frozen-lockfile
+      - name: Measure the earlier rule with two notes in a full preview
+        run: |
+          git restore --source=7d66c915d9a55ad24009d5bd7604864646bd07c3 -- ui/src/overview
+          bun run build
+          status=0
+          bun run e2e:browser --project=chromium --project=webkit --retries=0 --reporter=list             --grep='ADE-938 preview layout: mixed' ui/e2e/usage.spec.ts > "$RUNNER_TEMP/preview-mixed.log" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/preview-mixed.log"
+          for engine in chromium webkit; do
+            for width in 1200 1440; do grep -F "ADE-938 preview $engine mixed $width" "$RUNNER_TEMP/preview-mixed.log"; done
+          done
+          if [ "$status" -ne 0 ]; then grep -F 'Error: mixed preview keeps Models at its content height' "$RUNNER_TEMP/preview-mixed.log"; fi
+      - name: Run both original alignment cases and count their visible rows
+        if: always()
+        run: |
+          git restore --source=HEAD -- ui/src/overview
+          bun run build
+          bun run e2e:browser --project=chromium --project=webkit --retries=0 --reporter=list             --grep='ADE-938 preview row counts|heads with main.s latest run and opens in place|shows the PM.s week and both development windows on first open'             ui/e2e/usage.spec.ts ui/e2e/shell.spec.ts
