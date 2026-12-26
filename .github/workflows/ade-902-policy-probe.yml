@@ -1,0 +1,45 @@
+name: ADE-902 policy and skip-count proofs
+on:
+  push:
+    branches: [DXVSI/probe-ade-902-policy]
+
+permissions:
+  contents: read
+
+jobs:
+  policy:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - name: The tree passes product policy
+        run: node scripts/check-policy.mjs product
+      - name: Require a red policy result on a silent return
+        shell: bash
+        run: |
+          cat > crates/ade-core/tests/silent_platform_policy_probe.rs <<'RUST'
+          #[test]
+          fn silent_platform_policy_probe() {
+              if ade_platform::host_os() != ade_platform::HostOs::Linux {
+                  return;
+              }
+              assert_eq!(2 + 2, 4);
+          }
+          RUST
+          result=0
+          node scripts/check-policy.mjs product > policy-probe.log 2>&1 || result=$?
+          cat policy-probe.log
+          printf 'Policy exit code on fixture: %s\n' "$result"
+          test "$result" -eq 1
+          grep -F 'silent_platform_policy_probe.rs:3: Rust test or fixture silent_platform_policy_probe leaves on a platform condition without a left_out reason' policy-probe.log
+      - name: Run the CI accounting fixtures, including lifting a guard and a failed skip record
+        run: node --test scripts/ci/fixtures/{windows-cases,windows-tests,macos-tests}.fixture.mjs
