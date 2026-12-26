@@ -846,6 +846,14 @@ test(
     }
     for (const name of local) {
       await list.getByRole("option", { name, exact: true }).click();
+      await expect
+        .poll(
+          async () =>
+            (await controlRequests(page))
+              .filter(({ op }) => op === "task.policy.set")
+              .at(-1)?.args.policy,
+        )
+        .toMatchObject({ target: { branch: name, remote: null } });
       const label = picker.locator(".branch-label");
       await expect(label).toHaveAttribute("title", name);
       await expect(label.locator("[aria-hidden=true]")).toHaveText(
@@ -942,15 +950,30 @@ test(
         policy,
       },
     });
-    const inside = async (list: Locator, width: number, height: number) => {
+    const inside = async (
+      field: Locator,
+      list: Locator,
+      width: number,
+      height: number,
+    ) => {
       await expect
         .poll(async () => {
           const box = await list.locator("..").boundingBox();
+          const row = await field.evaluate((element) => {
+            const rect = element
+              .closest(".settings-row, .core-form")
+              ?.getBoundingClientRect();
+            return rect && { left: rect.left, right: rect.right };
+          });
+          const left = width === 390 ? 0 : Math.max(0, row?.left ?? 0);
+          const right =
+            width === 390 ? width : Math.min(width, row?.right ?? width);
           return (
             !!box &&
-            box.x >= 0 &&
+            box.x >= left - 1 &&
             box.y >= 0 &&
-            box.x + box.width <= width + 1 &&
+            box.x + box.width <= right + 1 &&
+            (width === 390 || box.width <= 28 * 16 + 1) &&
             box.y + box.height <= height + 1
           );
         })
@@ -977,7 +1000,7 @@ test(
       await picker.click();
       const release = list.getByRole("option", { name: /release.*gitlab/ });
       await expect(release).toBeVisible();
-      await inside(list, width, height);
+      await inside(picker, list, width, height);
       if (width !== 1024) await frame("worktree-branches-open", width, height);
       if (width === 1024) {
         await release.click();
@@ -1014,7 +1037,7 @@ test(
       const pick = branches.getByRole("option", { name: /release.*gitlab/ });
       await add.click();
       await expect(pick).toBeVisible();
-      await inside(branches, width, height);
+      await inside(add, branches, width, height);
       if (width !== 1024)
         await frame("strictness-branches-open", width, height);
       if (width === 1024) {
