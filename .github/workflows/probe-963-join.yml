@@ -1,0 +1,96 @@
+name: ADE-963 group 77 join proof
+on:
+  push:
+    branches: [DXVSI/probe-ade-963-on-77]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  LC_ALL: C.UTF-8
+jobs:
+  join:
+    name: Named recovery, billing route, and after-reset cases
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Set up the hosted toolchain
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Install dependencies and build the embedded web assets
+        id: build
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Keep Rust test files in memory
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Run the named core cases
+        run: |
+          cases=(
+            ipc::control::tests::account_plan::paid_sign_in::a_session_on_an_account_signed_in_with_a_key_goes_on_only_by_the_persons_own_word
+            ipc::control::tests::account_plan::paid_sign_in::a_session_on_an_account_signed_in_with_a_key_goes_by_the_plan_to_a_free_one
+            ipc::control::tests::account_plan::paid_sign_in::the_plan_names_no_account_that_can_cost_money
+            ipc::control::tests::account_plan::paid_sign_in::a_start_without_numbers_is_refused_where_claude_code_goes_by_the_plan
+            ipc::control::tests::account_plan::paid_sign_in::a_start_by_name_where_a_key_pays_keeps_the_persons_own_bounds
+            ipc::control::tests::account_plan::paid_sign_in::the_page_of_the_plan_shows_that_it_takes_no_account_signed_in_with_a_token
+            ipc::control::tests::account_plan::paid_sign_in::a_restart_of_the_computer_starts_nobody_where_a_key_pays
+            ipc::control::tests::account_plan::paid_sign_in::an_account_in_which_nobody_is_signed_in_asks_no_question_about_money
+            ipc::control::tests::account_plan::paid_sign_in::a_client_without_such_a_report_keeps_the_kind_that_the_person_gave
+            ipc::control::tests::account_plan::paid_sign_in::a_consent_to_overage_is_not_one_to_a_key
+            ipc::control::tests::account_plan::paid_sign_in::the_pool_of_reviewers_takes_no_paid_account_without_the_persons_word
+            ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::after_reset::an_agent_that_did_not_go_on_is_told_once_and_a_later_proof_changes_only_the_words
+            ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::after_reset::a_restart_of_adehq_tells_nobody_again_of_an_agent_that_stands_at_the_same_limit
+            ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::after_reset::an_agent_that_is_down_after_its_reset_is_told_as_one_that_does_not_run
+            ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::after_reset::an_agent_that_a_person_stopped_is_told_at_the_stop_and_not_after_its_reset
+            ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::after_reset::an_agent_that_is_down_at_a_limit_without_a_date_is_told_as_ended
+            ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::after_reset::resume_before_reset_keeps_the_task_unread_and_the_agent_at_limit
+            ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::after_reset::resume_at_a_carried_limit_reports_an_enabled_automatic_restart
+            ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::after_reset::going_on_by_person_after_reset_starts_once_and_tells_the_agent_to_read_its_task
+            ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::after_reset::going_on_by_core_after_reset_starts_once_and_tells_the_agent_to_read_its_task
+            ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::after_reset::a_resumed_dialogue_cannot_wake_on_dispatch_mail_at_its_limit
+            ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::after_reset::a_dialogue_after_reset_gets_one_line_to_continue_and_read_the_task
+            ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::after_reset::an_unattended_recovery_at_reset_starts_once_and_tells_the_agent_to_read_its_task
+            ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::after_reset::an_unattended_dialogue_recovery_reads_the_task_in_its_only_turn
+            ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::after_reset::resume_after_the_announced_reset_reads_the_task_without_a_limit_reading
+            ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::after_reset::resume_on_another_account_reads_the_task_without_a_limit
+            ipc::control::tests::account_plan::standing::restart::a_reset_sends_no_agent_on_where_a_key_pays
+            ipc::control::tests::account_plan::standing::restart::a_reset_writes_no_line_to_a_dialogue_where_a_key_pays
+            ipc::control::tests::account_plan::standing::restart::a_reset_sends_an_agent_on_where_a_token_is_stored
+            ipc::control::tests::account_plan::standing::restart::a_reset_writes_the_line_to_a_dialogue_where_a_token_is_stored
+            ipc::control::tests::account_plan::standing::restart::a_reset_sends_no_codex_agent_on_where_a_key_pays
+            ipc::control::tests::account_plan::standing::restart::a_reset_gives_one_restart_across_a_restart_of_the_core
+            ipc::control::tests::account_plan::standing::limit_move::an_automatic_move_takes_nobody_to_an_account_with_a_token
+            ipc::control::tests::account_plan::standing::stopped_work::own_stops::command::nothing_waits_for_a_command_on_an_account_signed_in_with_a_key
+            ipc::control::tests::account_plan::standing::stopped_work::own_stops::announced_reset::a_new_core_starts_no_key_by_the_time
+            ipc::control::tests::account_plan::standing::stopped_work::own_stops::announced_reset::a_key_is_no_way_back_by_the_time
+            notifications::tests::language::every_named_recovery_end_reason_has_words_in_both_languages
+          )
+          cargo test --locked -p ade-core --lib --features test-loopback,sandbox -- --exact "${cases[@]}" | tee core-cases.log
+          for case_name in "${cases[@]}"; do
+            grep -Fx "test $case_name ... ok" core-cases.log
+          done
+          grep -F "test result: ok. ${#cases[@]} passed; 0 failed; 0 ignored;" core-cases.log
+      - name: Run the missing-program role tab case
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          name='a missing agent program tells the person to install it before starting'
+          bun run test:ui comes-back.test.ts -t "^$name$" --reporter=verbose | tee role-tab.log
+          grep -F "$name" role-tab.log
+          grep -E 'Tests[[:space:]]+1 passed' role-tab.log
