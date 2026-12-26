@@ -247,12 +247,14 @@ struct RouteAnswer {
     told: std::result::Result<(), (bool, &'static str)>,
 }
 
+/// What Claude Code answered to one question, and when.
+type TimedAnswer = (i64, std::result::Result<(), (bool, &'static str)>);
+
 /// What Claude Code said in this attempt, asked for a start by an announced time: the choice of
 /// another account is made again after every question, and one try asks each account once.
 #[derive(Default)]
 struct Timed {
-    answers:
-        std::collections::BTreeMap<String, (i64, std::result::Result<(), (bool, &'static str)>)>,
+    answers: std::collections::BTreeMap<String, TimedAnswer>,
     /// The account that was left gave no answer, so it is left out of this look.
     left_silent: bool,
 }
