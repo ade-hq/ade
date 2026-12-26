@@ -297,6 +297,21 @@ fn date_goes(core: &Core, account: &Account, was: i64) {
     looks_now(core);
 }
 
+/// The stored reading of the account is as old as the one that announced a reset is when that reset
+/// comes. A younger one than five minutes still says that the account is full.
+fn grows_old(core: &Core, account: &Account) {
+    let at = now() - 60 * 60 * 1000;
+    let aged = "UPDATE account_readings
+                SET read_at = ?2, reading = json_set(reading, '$.read_at', ?3)
+                WHERE account_id = ?1";
+    let changed = later(core, || {
+        core.db()
+            .execute(aged, params![account.id, at, timestamp(at)])
+            .unwrap()
+    });
+    assert_eq!(changed, 1);
+}
+
 /// The one start after the announced time of the agent's own account does not come up, and the other
 /// account stays full for `far_after`. Returns once the wait has taken that in, with the task that
 /// the PM gave the agent where `tasked`.
@@ -305,6 +320,7 @@ async fn fails_beside_a_date(
     owner: &mut Client,
     far_after: i64,
     tasked: bool,
+    just_read: bool,
 ) -> (Pair, Agent, i64, Option<String>) {
     let pair = Pair::claude(core, owner, false).await;
     let far = now() + far_after;
@@ -320,6 +336,9 @@ async fn fails_beside_a_date(
     check_gates(core, &pair.project);
     names(owner, &pair.project, &agent, &pair.first, reset).await;
     cannot_be_asked(&[&pair.first, &pair.second]);
+    if !just_read {
+        grows_old(core, &pair.first);
+    }
     comes(core, reset);
     the_try_fails(core, &pair, &agent).await;
     (pair, agent, far, task)
@@ -330,19 +349,15 @@ fn diag(core: &Core, label: &str) {
     for (name, sql) in [
         (
             "history",
-            "SELECT json_array(seq, kind, reason, due_at, from_generation, to_generation, account_id) FROM recovery_history ORDER BY seq",
+            "SELECT json_array(seq, kind, reason, due_at) FROM recovery_history ORDER BY seq",
         ),
         (
             "episode",
-            "SELECT json_array(state, wait_reason, account_id, wait_due_at, next_reset, attempts, generation, current_generation, due_at, closed_at, terminal_id) FROM recovery_episodes",
-        ),
-        (
-            "generation",
-            "SELECT json_array(terminal_id, n, state, end_reason, json_extract(launch, '$.account_id'), json_extract(launch, '$.gate_stop')) FROM generations ORDER BY terminal_id, n",
+            "SELECT json_array(state, wait_reason, account_id, wait_due_at, next_reset, attempts, closed_at, role_id) FROM recovery_episodes",
         ),
         (
             "assignment",
-            "SELECT json_array(id, state, ended_at, worker_ended) FROM task_assignments",
+            "SELECT json_array(id, ended_at, worker_ended) FROM task_assignments",
         ),
     ] {
         let mut rows = db.prepare(sql).unwrap();
@@ -360,12 +375,6 @@ fn diag(core: &Core, label: &str) {
 /// The start on the agent's own account ends before its session shows. Returns once the wait is
 /// back.
 async fn the_try_fails(core: &Core, pair: &Pair, agent: &Agent) {
-    eprintln!(
-        "DIAG accounts first={} second={} now={}",
-        pair.first.id,
-        pair.second.id,
-        now()
-    );
     assert_resume(&last_launch(core), &pair.first, &agent.launch);
     let tab = agent.started["terminal"]["id"].as_str().unwrap();
     wait("the try in its tab", || {
@@ -377,12 +386,13 @@ async fn the_try_fails(core: &Core, pair: &Pair, agent: &Agent) {
         })
     })
     .await;
-    eprintln!("DIAG the try was made and runs now={}", now());
     ends(core, tab).await;
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    diag(core, "after-try");
+    // The look after it can be minutes off, and only that look says why the agent waits.
+    let role = agent.started["role"]["id"].as_str().unwrap();
     wait("the wait after the try that failed", || {
-        wait_of(core, agent).filter(|row| row.2 >= 1)
+        let waiting = "SELECT 1 FROM recovery_episodes WHERE role_id = ?1
+                       AND closed_at IS NULL AND state = 'waiting' AND attempts >= 1";
+        core.db().query_row(waiting, [role], |_| Ok(())).ok()
     })
     .await;
 }
@@ -401,7 +411,7 @@ async fn a_failed_try_still_waits_for_the_dated_reset_of_another_account() {
             let core = core(50);
             let mut owner = core.owner().await;
             let (pair, agent, far, _) =
-                fails_beside_a_date(&core, &mut owner, far_after, false).await;
+                fails_beside_a_date(&core, &mut owner, far_after, false, true).await;
             names(&mut owner, &pair.project, &agent, &pair.second, far).await;
             looks_now(&core);
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -416,10 +426,8 @@ async fn a_failed_try_still_waits_for_the_dated_reset_of_another_account() {
                 goes_on(&core, &agent, &pair.second);
                 continue;
             }
-            eprintln!("DIAG date goes now={}", now());
+            grows_old(&core, &pair.first);
             date_goes(&core, &pair.second, far);
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            diag(&core, "date-gone");
             let until = Instant::now() + BOUND;
             while said_of_tab(&mut owner, &pair.project, &agent).await != "try_failed" {
                 assert!(
@@ -439,15 +447,21 @@ async fn a_failed_try_still_waits_for_the_dated_reset_of_another_account() {
 /// also across a restart of the core, when adehq starts the agent again and on which account; the
 /// agent's row and the task say the same two, the task from the first request after the restart.
 /// When that account names no reset any more, the row and the task name none, and the PM hears that
-/// the one try failed.
+/// the one try failed. The own account's reset is announced long before it comes, or just before:
+/// then the letter goes once that reading is old.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_pm_is_told_once_when_the_agent_starts_again_and_on_which_account() {
-    for far_after in [2 * RESET, DAYS] {
+    for (far_after, just_read) in [(2 * RESET, true), (DAYS, false)] {
         let mut core = core(50);
         let mut owner = core.owner().await;
         let (pair, agent, far, task) =
-            fails_beside_a_date(&core, &mut owner, far_after, true).await;
+            fails_beside_a_date(&core, &mut owner, far_after, true, just_read).await;
         let task = task.unwrap();
+        if just_read {
+            names(&mut owner, &pair.project, &agent, &pair.second, far).await;
+            grows_old(&core, &pair.first);
+            looks_now(&core);
+        }
 
         let local = Local.timestamp_millis_opt(far).unwrap();
         // The day is said when it is another one than this.
@@ -456,8 +470,6 @@ async fn the_pm_is_told_once_when_the_agent_starts_again_and_on_which_account() 
         } else {
             local.format("%Y-%m-%d %H:%M").to_string()
         };
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        diag(&core, "pm-letter");
         let dated = format!(
             "pm: worker was not started again after the limit reset: the one try failed. adehq \
              will start it again {when} on the account “second”."
