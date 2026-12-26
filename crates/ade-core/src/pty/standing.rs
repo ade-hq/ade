@@ -455,7 +455,11 @@ impl Manager {
         ) {
             return Ok(Some(Obstacle::Unsupported));
         }
-        if binding.session.verification != AdapterVerification::Verified {
+        let saved_codex = binding.client == AccountClient::Codex
+            && binding.session.verification == AdapterVerification::Pending
+            && adapter.carried().is_some()
+            && super::unread::verified_resume_source(&adapter).is_some();
+        if binding.session.verification != AdapterVerification::Verified && !saved_codex {
             return Ok(Some(Obstacle::Unverified));
         }
         let record = store
@@ -631,7 +635,13 @@ impl Manager {
         };
         let turn = Uuid::now_v7();
         let sent = row("sent", Some(turn));
-        let text = continuation::line(RecoveryCause::Reset, Language::chosen(service));
+        let mut text = continuation::line(RecoveryCause::Reset, Language::chosen(service));
+        if guard
+            .has_unread_dispatch(&binding.role_id)
+            .map_err(store_failure)?
+        {
+            text = continuation::with_unread_dispatch(text);
+        }
         let taken = process.writer.handover_held() || session.moving().is_some();
         let step = process
             .managed

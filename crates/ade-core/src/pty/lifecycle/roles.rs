@@ -384,11 +384,10 @@ fn relaunchable(
     let (binding, pristine) = match verified_binding(&role) {
         Ok(binding) => (binding.clone(), None),
         Err(refusal)
-            if !by_core(principal)
+            if (!by_core(principal) || args.go_on.is_some())
                 && args.prompt.is_none()
                 && args.account_id.is_none()
                 && !args.by_plan
-                && args.go_on.is_none()
                 && args.wait_ms.unwrap_or(0) == 0 =>
         {
             let Some(idle) = service.pty.pristine_resume(service, store, &row, &role)? else {
@@ -2128,6 +2127,7 @@ impl Manager {
                 .approvals
                 .check(service, &db, &approval.request, terms)?;
         }
+        let relaunch_account = args.account_id.as_ref().or(pristine_account.as_ref());
         let mut mail_prompt = None;
         let mut launch = plan_launch(
             service,
@@ -2137,7 +2137,7 @@ impl Manager {
             &project_record,
             LaunchOptions {
                 managed: mode,
-                account_id: args.account_id.as_deref().or(pristine_account.as_deref()),
+                account_id: relaunch_account.map(String::as_str),
                 registered_role: true,
                 prompt: prompt.as_deref(),
                 resume: resume.as_ref(),
@@ -2174,8 +2174,13 @@ impl Manager {
         }
         launch.save_profile = args.profile;
         launch.sandbox_override = args.sandbox;
-        let mut approval =
-            launch.approval_check(receipt, approval_id, args.account_id.clone(), true, prompt);
+        let mut approval = launch.approval_check(
+            receipt,
+            approval_id,
+            relaunch_account.cloned(),
+            true,
+            prompt,
+        );
         let receipt = role_receipt(receipt, &launch.row, &launch.role, launch.task.clone());
         let sent = reset.map(|reset| HistoryRow {
             role_id: launch.role.id.clone(),
@@ -2296,7 +2301,7 @@ impl Manager {
             )?;
             let replacing = session.replace_running(store);
             launch.replaces_running = replacing.is_some();
-            if let Some(position) = pristine
+            if let Some(position) = pristine.filter(|_| !core)
                 && !session
                     .running()
                     .filter(|process| process.generation == args.expect_generation)
@@ -2968,7 +2973,10 @@ impl Manager {
                 .map_err(store_failure)?;
             unread_dispatch_after_reset =
                 if let Some(limit) = prepared.carried_limit().filter(|_| held_dispatch_for_reset) {
-                    let by_itself = !limit.by_person
+                    let by_itself = matches!(
+                        role.client,
+                        AccountClient::ClaudeCode | AccountClient::Codex
+                    ) && !limit.by_person
                         && !paused(service, &store, &role.project_id)?
                         && store
                             .recovery_policy(&role.id)

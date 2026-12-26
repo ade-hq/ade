@@ -206,6 +206,13 @@ pub(crate) fn proves_reset(reading: &AccountLimitReading, resets_at: i64) -> boo
     awaited.over(reading)
 }
 
+/// The dated limit from a reading taken since the session reached its limit.
+pub(crate) fn read_reset(reading: &AccountLimitReading, since: i64) -> Option<i64> {
+    let at = parse_limit_timestamp(&reading.read_at)?;
+    (at >= since).then_some(())?;
+    Awaited::of(reading).map(|awaited| awaited.resets_at)
+}
+
 /// One role at one limit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Standing {

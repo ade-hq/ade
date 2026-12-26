@@ -152,7 +152,7 @@ fn before_first_turn(process: &Running, adapter: &Generation) -> bool {
         && process.writer.resting_since(None)
 }
 
-fn verified_resume_source(adapter: &Generation) -> Option<&AdapterSession> {
+pub(super) fn verified_resume_source(adapter: &Generation) -> Option<&AdapterSession> {
     if adapter.binding.session_mode != AdapterSessionMode::Resume {
         return None;
     }
@@ -167,7 +167,7 @@ fn verified_resume_source(adapter: &Generation) -> Option<&AdapterSession> {
 
 fn pristine(process: &Running, adapter: &Generation) -> Option<DispatchIdle> {
     if adapter.binding.session.verification != AdapterVerification::Pending
-        || idle_since(process, adapter).is_none()
+        || (idle_since(process, adapter).is_none() && adapter.carried().is_none())
         || !before_first_turn(process, adapter)
     {
         return None;

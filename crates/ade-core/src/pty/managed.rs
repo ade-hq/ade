@@ -509,9 +509,7 @@ pub(super) fn tick(
             .claude_generation(&session.id, process.generation)
             .ok()??;
         if adapter.binding.session.verification != AdapterVerification::Verified
-            // A letter wakes a dialogue that was resumed at its limit, as any resumed one.
-            || (adapter.binding.state != AdapterState::WaitingInput
-                && adapter.carried().is_none())
+            || adapter.binding.state != AdapterState::WaitingInput
             || adapter.continuation == Some(Choice::AfterProof)
                 && service
                     .recovery

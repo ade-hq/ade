@@ -6235,7 +6235,7 @@ export type Common_TaskQueuedDispatch = {
   task_id: Common_Uuid7;
   dispatcher: Common_TaskActor;
   target_role_id: Common_Uuid7;
-  purpose: "work" | "review";
+  purpose: "work" | "review" | "lead";
   attempt: number;
   created_at: Common_Timestamp;
   superseded_at: Common_Timestamp | null;
