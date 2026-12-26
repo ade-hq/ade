@@ -103,7 +103,7 @@ impl Stopped {
     /// The reset passes and a try fails, and nothing is left to happen at once. Where nobody can
     /// ask the account, that is the second of the episode's three tries.
     async fn reset_passes_and_a_try_fails(&mut self) {
-        if !never_asked() {
+        if !never_asked() && !self.pair.first.home.join("remote-settings.json").exists() {
             self.reset_passes().await;
             written_off_once(&self.core).await;
             return;
@@ -428,6 +428,26 @@ async fn a_recovery_that_gives_up_says_the_stop_and_promises_nothing() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recovery_that_gives_up_without_a_client_says_the_stop() {
     let mut at = stopped_at(Bound::Share, 5000, false).await;
+    ends_at_its_start(&at.core, None);
+    at.reset_passes_and_a_try_fails().await;
+    let (program, aside) = client(&at.core);
+    at.core.machine.move_program(&program, &aside);
+    under_lock(&at.core, || looks_again(&at.core));
+    let over = "recovery_episodes WHERE closed_at IS NOT NULL";
+    wait("the end of the recovery", || {
+        (counted_rows(&at.core, over) == 1).then_some(())
+    })
+    .await;
+    two_looks(&at.core).await;
+    at.says(&at.without(&["until", "goes_on"]));
+}
+
+/// The same on a plan of an organisation, whose account nobody can ask on any system: the start
+/// there asks who is signed in, and a program that is gone is no silence.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_that_gives_up_without_a_client_says_the_stop_of_an_organisation() {
+    let mut at = stopped_at(Bound::Share, 5000, false).await;
+    fs::write(at.pair.first.home.join("remote-settings.json"), "{}").unwrap();
     ends_at_its_start(&at.core, None);
     at.reset_passes_and_a_try_fails().await;
     let (program, aside) = client(&at.core);

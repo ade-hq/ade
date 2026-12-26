@@ -1477,19 +1477,35 @@ async fn a_new_core_waits_for_the_answer_of_a_silent_client() {
 /// wake the recovery for one more try where the agent is, before the announced time: that one runs
 /// while the client still fails, and is over before the client works.
 async fn works_after_the_failed_tries(core: &Core) {
-    tries_are_over(core).await;
-    works_again(core);
+    once_the_tries_are_over(core, || works_again(core)).await;
 }
 
 /// The recovery has looked, and no try of it runs.
 async fn tries_are_over(core: &Core) {
-    two_looks(core).await;
+    once_the_tries_are_over(core, || {}).await;
+}
+
+/// The same, and `change` is made while no try can begin: a try that has asked the client already is
+/// not seen in the store before its start is admitted, and its process would come after the change.
+async fn once_the_tries_are_over(core: &Core, change: impl FnOnce()) {
+    let service = core.service();
+    let recovery = &service.recovery;
     let running = "recovery_episodes WHERE state IN ('starting', 'verifying', 'watching')";
-    wait("the end of the tries", || {
-        (counted_rows(core, running) == 0).then_some(())
+    for _ in 0..2 {
+        // The first of the two passes began after this moment, and it is over.
+        let begun = recovery.passes_begun();
+        wait("a whole pass of the recovery with no try left", || {
+            let passed = recovery.passes_begun() >= begun + 2;
+            (passed && counted_rows(core, running) == 0).then_some(())
+        })
+        .await;
+    }
+    let _writer = wait("a moment without a try", || {
+        let writer = recovery.try_writer()?;
+        (counted_rows(core, running) == 0).then_some(writer)
     })
     .await;
-    two_looks(core).await;
+    change();
 }
 
 /// The starts that a recovery has admitted on the accounts of this core: the account, when, whether
