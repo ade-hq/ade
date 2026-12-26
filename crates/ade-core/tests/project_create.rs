@@ -700,6 +700,7 @@ fn clone_setup(server: &HttpsGit, askpass: Option<&Path>) -> Setup {
     Setup {
         default_root: true,
         native_fixture: true,
+        owner_git_paths: None,
         gitconfig: Some(gitconfig),
         // Windows covers Git core.askPass; the Unix profile supplies GIT_ASKPASS.
         profile: askpass.map(|path| {
