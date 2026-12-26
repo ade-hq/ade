@@ -1,0 +1,58 @@
+name: ADE-473 warmed Claude starts
+on:
+  push:
+    branches: ["DXVSI/probe-ade-473-unix-start"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'macOS'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Compare warmed start latency and model-window behavior
+        run: |
+          baseline=5342b1ecdd4c199a5c714ec39a8d86c945bd9979
+          repaired=e4bf777279f1c6c5093629391098430a60f51b93
+          copy="$RUNNER_TEMP/warmed-start.rs"
+          cp .github/ade-473-warmed-start.rs "$copy"
+          source=crates/ade-core/src/ipc/control/tests/account_plan/model_window.rs
+          suite=ipc::control::tests::account_plan::model_window
+          for revision in "$baseline" "$repaired"; do
+            git switch --detach "$revision"
+            printf '\n%s\n' "$revision"
+            cat "$copy" >> "$source"
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$suite::hosted_warmed_claude_start_cost" -- --exact --nocapture
+            git restore --worktree -- "$source"
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$suite::" -- --skip windows_policy:: --test-threads=2
+          done
