@@ -18,28 +18,23 @@ compile)
 cases)
   run --no-fail-fast --lib -- a_lead_on_a_token a_lead_starts_nobody_on_the_token a_lead_starts_no_other_agent_where_a_token --nocapture
   grep -aE "^(stored|a new session|Token,|Plan,)" run.log | cut -c1-700
+  run --no-fail-fast --lib -- an_agent_starts_on_its_account_without_a_number --nocapture
+  grep -aE "^(silent|api_key|the plan after)" run.log | cut -c1-700
   run --no-fail-fast --lib -- account_plan::paid_sign_in:: account_plan::never_numbered:: account_plan::all_accounts:: ;;
 rest) run --no-fail-fast --lib -- pty:: usage:: recovery supervisor:: ipc::control::tests::moves
   run --no-fail-fast --test ade_cli --test account_plan_editor --test project_create ;;
 plan) run --no-fail-fast --lib -- account_plan:: accounts:: store:: pick:: ;;
 red)
-  m=crates/ade-core/src/pty/lifecycle/managed_plan.rs
-  T="a_lead_on_a_token a_lead_starts_nobody_on_the_token a_lead_starts_no_other_agent_where_a_token"
-  echo "=== RED 1: the core without the exception"
-  sed -i 's/ if scan.new_agent \&\& plan.plan.accounts.is_some() => own,/ if false \&\& scan.new_agent \&\& plan.plan.accounts.is_some() => own,/' $m; git diff --stat
-  run --no-fail-fast --lib -- $T
+  q=crates/ade-core/src/accounts/claude_question.rs
+  C="an_agent_without_a_name_starts_only an_agent_starts_on_its_account_without_a_number"
+  echo "=== RED 1: the question without the new arm"
+  sed -i '/^            Asked::Said(Some(Said::Named), turn) if unpressed => turn,$/d; /^        let unpressed = start == Start::Unpressed;$/d' $q; git diff -U0 -- crates | grep -a "^[-+@]"
+  run --no-fail-fast --lib -- $C --nocapture; grep -aE "^(silent|api_key|the plan after)" run.log | cut -c1-500
+  run --no-fail-fast --test ade_cli -- a_pm_starts_a_missing_or_waiting_lead_with_lead_rights
   git checkout -q HEAD -- crates
-  echo "=== RED 2: the exception in a project with a list of its own"
-  sed -i 's/ if scan.new_agent \&\& plan.plan.accounts.is_some() => own,/ if scan.new_agent => own,/' $m; git diff --stat
-  run --no-fail-fast --lib -- $T
-  git checkout -q HEAD -- crates
-  echo "=== RED 3: nobody asks the client right before the start"
-  sed -i 's/^        service.check_own_payer(&row, cwd, billing)$/        Ok(())/' $m; git diff --stat
-  run --no-fail-fast --lib -- $T
-  git checkout -q HEAD -- crates
-  echo "=== RED 4: the token stands among the others from the start"
-  sed -i 's/^        token_admitted: false,$/        token_admitted: true,/' $m; git diff --stat
-  run --no-fail-fast --lib -- $T
+  echo "=== RED 2: an account whose client named a key before is no longer such a start"
+  sed -i 's/^            Asked::Said(Some(Said::Named), turn) if unpressed => turn,$/            Asked::Said(Some(Said::Named), turn) if start == Start::Unpressed => turn,/; /^        let unpressed = start == Start::Unpressed;$/d' $q; git diff -U0 -- crates | grep -a "^[-+@]"
+  run --no-fail-fast --lib -- $C --nocapture; grep -aE "^(silent|api_key|the plan after)" run.log | cut -c1-500
   git checkout -q HEAD -- crates
   failed=0 ;;
 esac
