@@ -1135,15 +1135,25 @@ fn the_adopted_manifest_records_live_hashes_of_the_handed_over_targets() {
     let plain = machine.plain(Client::ClaudeCode);
     put(&plain.root, "CLAUDE.md", "mine\n");
     put(&machine.home(), ".claude.json", CLAUDE_JSON);
-    let home = machine.home().to_string_lossy().into_owned();
+    let native = |path: &Path| {
+        machine
+            .fs
+            .canonicalize(path)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
+    };
     let handed = vec![
         HandedTarget {
-            id: TargetId::file(format!("{home}/.claude/CLAUDE.md")),
+            id: TargetId::file(native(&plain.root.join("CLAUDE.md"))),
             kind: TargetKind::File,
             scope: Scope::AdoptedHome,
         },
         HandedTarget {
-            id: TargetId::key(format!("{home}/.claude.json"), &["mcpServers", "alpha"]),
+            id: TargetId::key(
+                native(&machine.home().join(".claude.json")),
+                &["mcpServers", "alpha"],
+            ),
             kind: TargetKind::Key,
             scope: Scope::PlainHomeSidecar,
         },
@@ -1174,7 +1184,14 @@ fn the_adopted_manifest_records_live_hashes_of_the_handed_over_targets() {
 
     // A target that is not there cannot be recorded.
     let missing = vec![HandedTarget {
-        id: TargetId::file(format!("{home}/.claude/rules/none.md")),
+        id: TargetId::file(
+            plain
+                .root
+                .join("rules")
+                .join("none.md")
+                .to_string_lossy()
+                .into_owned(),
+        ),
         kind: TargetKind::File,
         scope: Scope::AdoptedHome,
     }];
