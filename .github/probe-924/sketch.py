@@ -29,8 +29,8 @@ T = {
  s2='Ключ работает', payer='Кто платит', payerv='Организация Anthropic …b1c9, со своего счёта API', sub='Подписка', subv='Не тратится',
  models='Модели', modelsv='9 моделей, список от Anthropic', modelsList='Показать модели', bal='Остаток', baln='Anthropic не сообщает его по этому ключу.', ballink='Посмотреть в консоли',
  next='Дальше', s3='Задайте предел', lim='Предел на ключ за 30 дней, $', more='Дополнительно', task='Предел на одну задачу, $ (можно не задавать)',
- stop='adehq останавливает агентов заранее. Сверх предела может уйти один ответ агента, который только начал работу: {sums}. Помощник агента считается как ещё один агент.',
- stopX='Ответ, который уже идёт, оплачивается и сверх предела: {sums} за каждого работающего агента. Помощник агента считается как ещё один агент.', upto='до {m} на {n}', cash='{v} $', outX='Предел для ключа есть и у OpenAI', small='Предела {l} мало для {n}: один ответ может стоить {m}. Другие модели начнут работу.',
+ stop='adehq останавливает агентов заранее. Сверх предела может уйти один ответ агента или помощника, который только начал работу: {sums}.',
+ stopX='Ответ, который уже идёт, оплачивается и сверх предела: {sums} за каждого работающего агента или помощника.', upto='до {m} на {n}', cash='{v} $', outX='Предел для ключа есть и у OpenAI', small='Предела {l} мало для {n}: один ответ может стоить {m}. Другие модели начнут работу.',
  out='Траты других программ на этом ключе предел не видит.',
  yes='Дальше adehq не спрашивает о деньгах при каждом запуске: решает предел.', on='Включить', later='Пока не включать',
  name='Ключ API Anthropic', paid='Платный', ok='Ключ проверен', left='Остаток', spent='Потрачено', spentv='Не меньше 6,40 $ за 30 дней', spenth='Это подсчёт adehq по ценам Anthropic. В счёте может быть больше.',
@@ -58,8 +58,8 @@ T = {
  s2='The key works', payer='Who pays', payerv='Anthropic organization …b1c9, from its API account', sub='Subscription', subv='Not used',
  models='Models', modelsv='9 models, listed by Anthropic', modelsList='Show models', bal='Balance', baln='Anthropic does not tell it for this key.', ballink='See it in the console',
  next='Next', s3='Set a limit', lim='Limit for the key in 30 days, $', more='More', task='Limit for one task, $ (optional)',
- stop='adehq stops agents ahead of the limit. One answer of an agent that has just started can still go over it: {sums}. An agent’s helper counts as one more agent.',
- stopX='An answer already on its way is billed even over the limit: {sums} for each agent at work. An agent’s helper counts as one more agent.', upto='up to {m} on {n}', cash='${v}', outX='OpenAI has a limit for the key too', small='A limit of {l} is too low for {n}: one answer can cost {m}. Other models will start.',
+ stop='adehq stops agents ahead of the limit. One answer of an agent or helper that has just started can still go over it: {sums}.',
+ stopX='An answer already on its way is billed even over the limit: {sums} for each agent or helper at work.', upto='up to {m} on {n}', cash='${v}', outX='OpenAI has a limit for the key too', small='A limit of {l} is too low for {n}: one answer can cost {m}. Other models will start.',
  out='The limit does not see what other programs spend on this key.',
  yes='From here on adehq does not ask about money at each start: the limit decides.', on='Turn on', later='Not yet',
  name='Anthropic API key', paid='Paid', ok='Key checked', left='Balance', spent='Spent', spentv='At least $6.40 in 30 days', spenth='adehq’s own count at Anthropic’s prices. The bill can be higher.',
@@ -75,7 +75,7 @@ T = {
  limits='Limits', subrow='Claude, main', subline='Week · resets December 29 at 08:00', keyline='$6.40 of $20 in 30 days · more room on January 3', pace='Daily spend', pacev='$0.90', exp='Credits expire', expv='January 17, from your note', pct='32%', pct2='41%',
  noprice='adehq has no price for Claude Opus 5.7 yet. Type it or choose another model.', pin='Input, $ per million tokens', pout='Output, $ per million tokens', ptitle='Price of the model', phint='The limit counts with this price; adehq adds a margin for the cache.', pstale='Price list of December 3. It could not be renewed just now.', popen='Open Anthropic’s prices'),
 }
-def e(s): return html.escape(s, quote=True)
+def e(s): return re.sub(r'(\d) \$', '\\1\u00a0$', html.escape(s, quote=True))
 def btn(t, cls='', dis=False, typ='button'): return f'<button type="{typ}"{f" class={chr(34)}{cls}{chr(34)}" if cls else ""}{" disabled" if dis else ""}>{e(t)}</button>'
 def muted(s): return f'<p class="muted">{e(s)}</p>'
 def link(s): return f'<a href="#">{e(s)}</a>'
