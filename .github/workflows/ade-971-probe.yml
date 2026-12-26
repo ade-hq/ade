@@ -1,22 +1,18 @@
-name: ADE-971 shutdown probe
+name: ADE-971 wait layout probe
 
 on:
   push:
-    branches: ["DXVSI/probe-ade-971-quit-wait*"]
+    branches: ["DXVSI/probe-ade-971-quit-wait-layout*"]
 
 permissions:
   contents: read
 
-env:
-  CARGO_INCREMENTAL: "0"
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
-
 jobs:
-  shutdown:
-    name: ADE-971 stop, start and update
+  layout:
+    name: ADE-971 startup and update header layout
     if: github.repository == 'ade-hq/ade'
-    runs-on: ${{ endsWith(github.ref_name, '-mac') && 'macos-15' || endsWith(github.ref_name, '-win') && 'windows-2025' || 'ubuntu-24.04' }}
-    timeout-minutes: 40
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     defaults:
       run:
         shell: bash
@@ -29,55 +25,17 @@ jobs:
           node-version: "24.23.0"
           package-manager-cache: false
       - run: node scripts/check-public.mjs
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh build
       - run: bash scripts/ci/hosted-setup.sh bun
       - run: bun install --frozen-lockfile
       - run: bun run build
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: ade-971-cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            cargo-${{ runner.os }}-
-      - name: Run the named shutdown tests
-        id: rust
+      - name: Run the two desktop screens in WebKit
         run: |
           mkdir -p artifacts/ade-971
-          failed=0
-          named_tests() {
-            local lane=$1 expected=$2
-            shift 2
-            local log=artifacts/ade-971/"$lane".log
-            if ! cargo test --locked "$@" ade_971_ -- --nocapture 2>&1 | tee "$log"; then
-              failed=1
-            fi
-            local count
-            count=$(grep -c '^test .*ade_971_.* \.\.\. ' "$log" || :)
-            if [[ $count != "$expected" ]]; then
-              echo "Expected $expected named tests in $lane, found $count"
-              failed=1
-            fi
-          }
-          named_tests platform 2 -p ade-platform --lib
-          named_tests desktop 2 -p ade-desktop
-          if [[ "$RUNNER_OS" != Windows ]]; then
-            named_tests core 1 -p ade-core --test conformance
-          fi
-          exit "$failed"
-      - name: Run the two desktop screens in WebKit
-        if: "!cancelled() && runner.os == 'Linux'"
-        run: |
           image=$(sed -n 's/^image=//p' scripts/browser-e2e.sh)
           docker pull "$image"
-          capture=1
-          if [[ "$GITHUB_REF_NAME" == *-red ]]; then capture=0; fi
           docker run --rm --user "$(id -u):$(id -g)" --network=none --shm-size=1g \
             -e HOME=/tmp -e CI=true -e LIBGL_ALWAYS_SOFTWARE=1 \
-            -e "ADE_971_CAPTURE_FRAMES=$capture" -v "$PWD:/work" -w /work "$image" \
+            -v "$PWD:/work" -w /work "$image" \
             node node_modules/@playwright/test/cli.js test --config ui/playwright.config.ts \
               --project=webkit --grep 'ADE-971' ui/e2e/core-build.spec.ts \
             2>&1 | tee artifacts/ade-971/webkit.log
