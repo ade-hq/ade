@@ -1988,7 +1988,12 @@ impl Pick<'_> {
         item.session = self.session(&item, row.own, account);
         item.account_id = Some(account.id.clone());
         item.pool = Some(pool);
-        if let Some(reason) = (self.account_check)(&item) {
+        let checked = (self.account_check)(&item);
+        let folder = ["home_missing", "home_changed"];
+        let first = checked
+            .filter(|why| folder.contains(why) || *why == "vendor_limit_unknown")
+            .or(account.unavailable.filter(|why| folder.contains(why)));
+        if let Some(reason) = checked.filter(|reason| Some(*reason) != first) {
             item.blockers.push(Blocker::never(reason));
         }
         let new = item.session == SessionUse::New;
@@ -2002,14 +2007,17 @@ impl Pick<'_> {
         }
         let windows = account.windows(model);
         item.blockers.extend(self.account_blockers(account));
-        // Without a sign-in an account has no list of models to read, so what is said of the model
-        // says nothing of it. Its sign-in is the reason told.
+        // The account could not provide a catalogue. The folder or sign-in explains why.
         let unread = ["signed_out", "expired", "vendor_limit_unknown"];
-        if account.unavailable.is_some_and(|why| unread.contains(&why)) {
+        if first.is_some() || account.unavailable.is_some_and(|why| unread.contains(&why)) {
             let of_model = ["model_unsupported", "account_model_unavailable"];
             (item.blockers).retain(|blocker| !of_model.contains(&blocker.reason));
         }
         (item.blockers).extend(self.quota_blockers(account, &windows, new));
+        if let Some(reason) = first {
+            item.blockers.retain(|blocker| blocker.reason != reason);
+            item.blockers.insert(0, Blocker::never(reason));
+        }
         item.gates.clone_from(&account.gates);
         if let Some(rule) = maximum {
             // The policy's own maximum, on top of the plan's.

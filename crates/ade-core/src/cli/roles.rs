@@ -401,7 +401,7 @@ pub(super) async fn execute(
                 .apply(client, &scope, &json!(vendor), &mut input)
                 .await?;
             let result = client.write("agent.start", input, args.op_id, None).await?;
-            return launch_result(client, args.json, result, true).await;
+            return launch_result(client, args.json, result, true, true).await;
         }
         Write::Relaunch {
             name,
@@ -424,7 +424,7 @@ pub(super) async fn execute(
             let result = client
                 .write("agent.relaunch", input, args.op_id, bound)
                 .await?;
-            return launch_result(client, args.json, result, launch.brief.is_some()).await;
+            return launch_result(client, args.json, result, launch.brief.is_some(), false).await;
         }
         Write::Stop {
             name,
@@ -667,6 +667,7 @@ async fn launch_result(
     json: bool,
     mut result: Value,
     brief: bool,
+    started: bool,
 ) -> Result<ExitCode, Failure> {
     let terminal = &result["terminal"];
     let id = field(terminal, "id").to_owned();
@@ -694,6 +695,9 @@ async fn launch_result(
     };
     if !json {
         println!("{key}\t{id}\tgeneration {generation}\t{state}");
+        if started {
+            print!("{}", start_rights(&result["role"]));
+        }
         if let Some(agent) = tab["agent_state"].as_str() {
             println!("Agent: {agent}");
         }
@@ -735,6 +739,18 @@ async fn launch_result(
         println!("{result}");
     }
     Ok(ExitCode::from(exit))
+}
+
+pub(crate) fn start_rights(role: &Value) -> String {
+    let Some(rights) = role["control"]["set"].as_str() else {
+        return String::new();
+    };
+    let key = field(role, "key");
+    let mut text = format!("Rights: {rights}\n");
+    if matches!(key, "lead" | "pm") && key != rights {
+        text.push_str("The role key gives no rights. For lead rights, remove the role and start it with --as lead.\n");
+    }
+    text
 }
 
 async fn remove_unheld(

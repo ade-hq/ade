@@ -627,12 +627,149 @@ fn reason(response: &Value, expected: &str) {
     );
 }
 
+#[test]
+fn hook_status_is_quiet_but_other_refusals_name_the_reason_and_caller() {
+    use crate::wire::common::{AuthScheme, Principal, PrincipalKind};
+
+    let core = Core::start(FakeContainment::Session);
+    let service = core.service();
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let writer = file.reopen().unwrap();
+    let subscriber = crate::log::subscriber(tracing::level_filters::LevelFilter::WARN, move || {
+        writer.try_clone().unwrap()
+    });
+    let person = ipc::owner_principal(AuthScheme::Peer);
+    let role_id = Uuid::now_v7().to_string();
+    let hook = Principal {
+        kind: PrincipalKind::Role,
+        role_id: Some(role_id.clone()),
+        ..person.clone()
+    };
+    tracing::subscriber::with_default(subscriber, || {
+        let (connection, _) = service.hub.attach();
+        for (id, principal, op) in [
+            (1, &hook, "core.status"),
+            (2, &hook, "role.list"),
+            (3, &person, crate::wire::agents::PROMPT_CONTEXT_OP),
+        ] {
+            let frame = json!({"t":"req","id":id,"op":op,"args":{}});
+            let call = service
+                .decode_call(
+                    frame,
+                    ipc::Features {
+                        agents: true,
+                        control: true,
+                        ..ipc::Features::default()
+                    },
+                    false,
+                )
+                .unwrap();
+            service.hub.begin_request(connection, id);
+            service.dispatch(
+                connection,
+                principal,
+                &super::callers::Binding::default(),
+                call,
+            );
+            let output = service.hub.next(connection).unwrap();
+            reason(
+                &serde_json::from_str(output.text().unwrap()).unwrap(),
+                "capability_required",
+            );
+        }
+        service.hub.detach(connection);
+    });
+    let log = fs::read_to_string(file.path()).unwrap();
+    assert!(!log.contains("op=core.status"), "{log}");
+    assert!(!log.contains(&role_id), "{log}");
+    for (op, caller) in [
+        ("role.list", "hook"),
+        (crate::wire::agents::PROMPT_CONTEXT_OP, "person"),
+    ] {
+        let warning = log
+            .lines()
+            .find(|line| line.contains(&format!("op={op}")))
+            .unwrap_or_else(|| panic!("missing warning for {op}: {log}"));
+        assert!(
+            warning.contains("WARN") && warning.contains("code=permission_denied"),
+            "{warning}"
+        );
+        assert!(
+            warning.contains(&format!("caller={caller}"))
+                && warning.contains("reason=capability_required"),
+            "{warning}"
+        );
+    }
+}
+
 fn control_file(launch: &Launch) -> PathBuf {
     launch
         .env
         .get(OsStr::new("ADE_CONTROL_FILE"))
         .map(PathBuf::from)
         .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pm_starting_a_lead_sees_the_granted_rights() {
+    let core = Core::start_with_claude_managed_settings(account_plan::SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let account = core.account(&mut owner).await;
+    ok(&owner
+        .req(
+            "account.update",
+            json!({"account_id":account,"overage":"none"}),
+        )
+        .await);
+    let mut printed = Vec::new();
+    for (project_key, lead_rights) in [("with-default", false), ("with-lead", true)] {
+        let project = core.project(project_key);
+        let (_, pm_process) = core
+            .launch(&mut owner, &project, &account, "pm", "pm")
+            .await;
+        let (mut pm, welcome) = core.capability(&pm_process).await;
+        assert_eq!(welcome["principal"]["set"], "pm", "{welcome}");
+        let mut args = json!({"project_id":project,"role":{"key":"lead","title":"Lead"},
+            "client":"claude_code","account_id":account,"cwd":{"kind":"project"}});
+        if lead_rights {
+            args["control"] = json!({"set":"lead"});
+        }
+        let mut response = pm
+            .mutation("agent.start", args.clone(), Uuid::now_v7())
+            .await;
+        if lead_rights {
+            assert_eq!(response["error"]["code"], "approval_required", "{response}");
+            let id = &response["error"]["details"]["approval_id"];
+            ok(&owner
+                .req(
+                    "control.approval.decide",
+                    json!({"approval_id":id,"decision":"approve"}),
+                )
+                .await);
+            pm.id += 1;
+            pm.send(
+                &json!({"t":"req","id":pm.id,"op":"agent.start","op_id":Uuid::now_v7(),
+                "approval":{"approval_id":id},"args":args}),
+            )
+            .await;
+            response = pm.read().await;
+        }
+        let role = &ok(&response)["role"];
+        assert_eq!(
+            role["control"]["set"],
+            if lead_rights { "lead" } else { "worker" },
+            "{role}"
+        );
+        printed.push(crate::cli::start_rights(role));
+        core.launches.recv_timeout(BOUND).unwrap();
+    }
+    assert_eq!(
+        printed,
+        [
+            "Rights: worker\nThe role key gives no rights. For lead rights, remove the role and start it with --as lead.\n",
+            "Rights: lead\n",
+        ]
+    );
 }
 
 fn read_proof(launch: &Launch) -> String {

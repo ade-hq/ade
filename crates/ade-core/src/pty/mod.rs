@@ -2030,6 +2030,20 @@ pub(crate) mod tests_hook {
     static SETTLE: Mutex<Option<(String, Arc<Gate>)>> = Mutex::new(None);
     static INSTALL: Mutex<Option<(String, Arc<Gate>)>> = Mutex::new(None);
     static LAUNCH: Mutex<Option<(String, Lease)>> = Mutex::new(None);
+    static RECORD_START: Mutex<Option<(String, Lease)>> = Mutex::new(None);
+
+    /// Gives the next spawned tab in this project a server before its start is recorded.
+    pub(crate) fn give_server_before_record(project: &str, server: Lease) {
+        *RECORD_START.lock().expect("record hook poisoned") = Some((project.to_owned(), server));
+    }
+
+    pub(super) fn server_for_record(project: Option<&str>) -> Option<Lease> {
+        let mut slot = RECORD_START.lock().expect("record hook poisoned");
+        match slot.as_ref() {
+            Some((id, _)) if Some(id.as_str()) == project => slot.take().map(|(_, server)| server),
+            _ => None,
+        }
+    }
 
     /// Gives a running tab the private server that only an OpenCode launch starts. Returns the
     /// tab's own processes.

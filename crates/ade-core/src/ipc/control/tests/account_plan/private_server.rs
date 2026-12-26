@@ -28,6 +28,8 @@ struct Watched {
     unreadable: AtomicBool,
     /// Whether its generation had ended already when it was told to go.
     late: Mutex<Option<bool>>,
+    /// A test can observe the right while the server is still being asked to end.
+    ending: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
 }
 
 impl Watched {
@@ -72,6 +74,10 @@ impl ProcessTree for Server {
     }
 
     fn wait(&self, timeout: Duration) -> Result<Option<ExitStatus>, PlatformError> {
+        if let Some((asked, release)) = self.watched.ending.lock().unwrap().take() {
+            let _ = asked.send(());
+            let _ = release.recv_timeout(BOUND);
+        }
         if self.stays() {
             return Ok(None);
         }
@@ -350,4 +356,57 @@ async fn a_launch_that_fails_ends_the_private_server_it_started() {
         expected.push((key, true, Some(left)));
     }
     assert_eq!(seen, expected);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_start_record_revokes_before_waiting_and_rechecks_the_held_server() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let account = core.account(&mut owner).await;
+    let project = core.project("failed-record");
+    let (lease, watched, pid) = server(&core, &project, true);
+    let (asked, waiting) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    *watched.ending.lock().unwrap() = Some((asked, released));
+    tests_hook::give_server_before_record(&project, lease);
+
+    let db = database(&core);
+    core.db().execute_batch(
+        "CREATE TRIGGER fixture_running_record BEFORE INSERT ON generations
+         WHEN NEW.state = 'running' BEGIN SELECT RAISE(ABORT, 'fixture start record failure'); END;",
+    ).unwrap();
+    let args = json!({
+        "project_id": project, "role": {"key":"worker","title":"Worker"},
+        "client": "claude_code", "account_id": account, "cwd": {"kind":"project"},
+        "control": {"set":"worker"}
+    });
+    let start =
+        tokio::spawn(async move { owner.mutation("agent.start", args, Uuid::now_v7()).await });
+    let launch = core.launches.recv_timeout(BOUND).unwrap();
+    waiting.recv_timeout(BOUND).unwrap();
+    let revoked_before_wait = !control_file(&launch).exists();
+    release.send(()).unwrap();
+    let response = start.await.unwrap();
+    assert_eq!(response["error"]["code"], "internal", "{response}");
+    assert!(
+        revoked_before_wait,
+        "the right was live while the server was held"
+    );
+    assert_eq!(ended(&db, &project), Some(("possible".into(), Some(pid))));
+
+    let terminal = launch
+        .env
+        .get(OsStr::new("ADE_TERMINAL_ID"))
+        .unwrap()
+        .to_str()
+        .unwrap();
+    let service = core.service();
+    let store = service.store_handle().unwrap();
+    let keys = [(terminal.to_owned(), 1)];
+    watched.stays.store(false, Ordering::SeqCst);
+    wait("the held server to be cleared", || {
+        service.pty.recheck(&service, &store, &keys).unwrap();
+        (ended(&db, &project)?.0 == "none").then_some(())
+    })
+    .await;
 }

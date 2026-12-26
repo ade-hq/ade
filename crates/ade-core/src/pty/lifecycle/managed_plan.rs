@@ -168,6 +168,7 @@ pub(super) fn effort(name: &str) -> Option<Effort> {
 struct AccountModels {
     id: String,
     models: Vec<ModelSupport>,
+    unread: Option<&'static str>,
 }
 
 struct ModelSupport {
@@ -197,6 +198,9 @@ impl Criteria {
             return Some(EXCLUDED);
         }
         let account = self.models.iter().find(|account| account.id == id)?;
+        if let Some(reason) = account.unread {
+            return Some(reason);
+        }
         let Some(model) = account
             .models
             .iter()
@@ -1137,22 +1141,31 @@ impl OwnAccount {
 fn model_support(
     service: &Service,
     args: &ResolveArgs,
-    kind: AccountKind,
+    row: &crate::store::AccountRecord,
     cwd: &Path,
-) -> Result<Vec<ModelSupport>> {
-    if args.client == AccountClient::ClaudeCode && kind == AccountKind::Subscription {
+) -> Result<(Vec<ModelSupport>, Option<&'static str>)> {
+    if let Some(reason) = service.plan_home_blocker(row) {
+        return Ok((Vec::new(), Some(reason)));
+    }
+    if args.client == AccountClient::ClaudeCode && row.account.kind == AccountKind::Subscription {
         let efforts = levels(args.client);
-        return Ok(service
+        let models = service
             .managed_claude_subscription_models(args)?
             .into_iter()
             .map(|id| ModelSupport {
                 id: id.into(),
                 efforts: efforts.clone(),
             })
-            .collect());
+            .collect();
+        return Ok((models, None));
     }
     let catalogue = service.read_model_catalog_at_cwd(args, cwd)?;
-    Ok(catalogue
+    let unread = (args.client == AccountClient::Codex
+        && row.account.sign_in.state == crate::wire::accounts::SignInState::Unknown
+        && catalogue.catalog.as_ref().and_then(|status| status.error)
+            == Some(crate::wire::accounts::ModelCatalogError::AuthRequired))
+    .then_some("vendor_limit_unknown");
+    let models = catalogue
         .models
         .into_iter()
         .map(|model| ModelSupport {
@@ -1165,7 +1178,8 @@ fn model_support(
                 .filter_map(|name| effort(name))
                 .collect(),
         })
-        .collect())
+        .collect();
+    Ok((models, unread))
 }
 
 /// A session already runs on the agent's own model, or a start names one. Claude Code lists no
@@ -1242,7 +1256,7 @@ fn prepare(
             role_id: None,
             project_id: Some(request.project_id.clone()),
         };
-        let Ok(mut account_models) = model_support(service, &args, row.account.kind, cwd) else {
+        let Ok((mut account_models, unread)) = model_support(service, &args, &row, cwd) else {
             continue;
         };
         keep_own_models(&request, client, &mut account_models);
@@ -1305,6 +1319,7 @@ fn prepare(
         models.push(AccountModels {
             id: row.account.id,
             models: account_models,
+            unread,
         });
     }
     if service.managed_catalogue_directory(

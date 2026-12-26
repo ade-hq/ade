@@ -1120,7 +1120,7 @@ async fn managed_claude_start_keeps_policy_models_and_checks_each_account() {
     let response = start(&mut owner, &pair.project, "changed-profile").await;
     assert_eq!(response["error"]["code"], "no_account");
     assert!(
-        has_blocker(&response, &pair.first, "account_model_unavailable"),
+        has_blocker(&response, &pair.first, "home_changed"),
         "{response}"
     );
     assert!(
@@ -1168,6 +1168,92 @@ async fn managed_claude_start_keeps_policy_models_and_checks_each_account() {
             assert_no_launch(&core);
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_missing_account_folder_is_the_first_reason_in_the_plan() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    plan(&core, &pair.project, &[(&pair.first, None)], &[], false);
+    fs::remove_dir_all(&pair.first.home).unwrap();
+    let refused = start(&mut owner, &pair.project, "missing-profile").await;
+    assert_eq!(refused["error"]["code"], "no_account", "{refused}");
+    assert_first_account_reason(&refused, &pair.first, "home_missing");
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unknown_codex_sign_in_explains_the_unread_catalogue_even_when_billing_is_unverified() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let account =
+        Account::register(&core, &mut owner, "unanswered", AccountClient::Codex, false).await;
+    let project = core.project("unknown-sign-in");
+    // A custom SQLite home prevents billing verification. Without a configured catalogue,
+    // Codex also needs a known sign-in to read the account's own model list.
+    fs::write(
+        account.home.join("config.toml"),
+        "sqlite_home = 'alternate'\n",
+    )
+    .unwrap();
+    core.db()
+        .execute(
+            "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', 'unknown') WHERE id = ?1",
+            [&account.id],
+        )
+        .unwrap();
+    plan(&core, &project, &[(&account, None)], &[], false);
+    let refused = owner
+        .mutation(
+            "agent.start",
+            json!({
+                "project_id":project,"role":{"key":"worker","title":"Worker"},"client":"codex",
+                "cwd":{"kind":"project"},"control":{"set":"worker"}
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(refused["error"]["code"], "no_account", "{refused}");
+    let reasons = assert_first_account_reason(&refused, &account, "vendor_limit_unknown");
+    assert!(reasons.contains(&json!("billing_unverified")), "{refused}");
+    assert!(launches.try_recv().is_err());
+}
+
+fn assert_first_account_reason<'a>(
+    refused: &'a Value,
+    account: &Account,
+    reason: &str,
+) -> &'a [Value] {
+    let mut rows = refused["error"]["details"]["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["account_id"] == account.id);
+    let first = rows
+        .next()
+        .unwrap_or_else(|| panic!("no candidate for account: {refused}"));
+    let check = |row: &'a Value| {
+        let reasons = row["reasons"].as_array().unwrap();
+        assert_eq!(reasons.first(), Some(&json!(reason)), "{row}");
+        assert_eq!(
+            reasons.iter().filter(|value| *value == reason).count(),
+            1,
+            "{row}"
+        );
+        assert!(
+            !reasons.contains(&json!("model_unsupported"))
+                && !reasons.contains(&json!("account_model_unavailable")),
+            "{row}"
+        );
+        reasons.as_slice()
+    };
+    let reasons = check(first);
+    for row in rows {
+        check(row);
+    }
+    reasons
 }
 
 impl Pair {

@@ -1162,7 +1162,7 @@ pub(crate) async fn connection(
                     RequestSlot::Duplicate => {
                         service.hub.close(id, Fault::BadFrame("duplicate_id"))
                     }
-                    RequestSlot::Full => service.overload(id, &call),
+                    RequestSlot::Full => service.overload(id, &principal, call),
                     RequestSlot::Closed => {}
                 }
             }

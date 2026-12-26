@@ -311,7 +311,10 @@ async fn one_letter_gives_one_notice_after_five_minutes_and_none_after_a_restart
     tokio::time::sleep(TWO_LOOKS).await;
     assert_eq!(told(&core), 0);
     pty.test_unread_later(worker.id(), 15_000);
-    wait("the notice", || (told(&core) == 1).then_some(())).await;
+    wait("the notice", || {
+        (told(&core) == 1 && !service.notifications.test_shown().is_empty()).then_some(())
+    })
+    .await;
     let shown = service.notifications.test_shown();
     let text = "The agent is idle and has not read a message: write to it";
     assert_eq!(shown, [text]);
