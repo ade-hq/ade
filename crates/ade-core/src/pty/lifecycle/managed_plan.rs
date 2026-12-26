@@ -214,8 +214,8 @@ impl Proven {
     }
 
     /// The record as a start that somebody asked for judges an account that nobody can ask.
-    fn unasked(service: &Service, row: AccountRecord) -> Self {
-        let at = now();
+    /// `at` is the time of the choice that uses it: a reading dated after that is not fresh.
+    fn unasked(service: &Service, row: AccountRecord, at: i64) -> Self {
         let judged = gate::judged(&service.accounts.limits, &row, at);
         Self {
             account: row.account.id.clone(),
@@ -313,7 +313,7 @@ impl Criteria {
         &mut self,
         service: &Service,
         store: &Store,
-        refused: Decision,
+        (refused, at): (Decision, i64),
         mut evaluate: impl FnMut(&Self) -> Result<Decision>,
     ) -> Result<Decision> {
         let mut unasked = Vec::new();
@@ -329,14 +329,14 @@ impl Criteria {
             return Ok(refused);
         }
         for row in &unasked {
-            self.unasked = vec![Proven::unasked(service, row.clone())];
+            self.unasked = vec![Proven::unasked(service, row.clone(), at)];
             let tried = evaluate(self)?;
             if matches!(tried.outcome, pick::Outcome::Selected(_)) {
                 return Ok(tried);
             }
         }
         let all = unasked.into_iter();
-        self.unasked = all.map(|row| Proven::unasked(service, row)).collect();
+        self.unasked = all.map(|row| Proven::unasked(service, row, at)).collect();
         evaluate(self)
     }
 
@@ -1261,7 +1261,7 @@ fn choose_with(
     (criteria.inputs.capacity_blocks).clone_from(&inputs.capacity_blocks);
     let mut decision = criteria.evaluate(&store, &policy, inputs.clone(), None, None)?;
     if falls_back && matches!(decision.outcome, pick::Outcome::Refused { .. }) {
-        decision = criteria.or_unasked(service, &store, decision, |criteria| {
+        decision = criteria.or_unasked(service, &store, (decision, inputs.at), |criteria| {
             criteria.evaluate(&store, &policy, inputs.clone(), None, None)
         })?;
     }
@@ -1882,7 +1882,7 @@ pub(crate) fn preview(
     // What the next press would take. A running agent's next account is a move, which looks
     // strictly.
     if active.is_none() && matches!(decision.outcome, pick::Outcome::Refused { .. }) {
-        decision = criteria.or_unasked(service, &store, decision, drafted)?;
+        decision = criteria.or_unasked(service, &store, (decision, inputs.at), drafted)?;
     }
     let (next, reason, retry_at) = match &decision.outcome {
         pick::Outcome::Selected(row) => {
@@ -2154,7 +2154,7 @@ pub(super) fn start_hint(
     // The account a start by the person would take (`Criteria::or_unasked`).
     let mut decision = evaluate(&criteria)?;
     if matches!(decision.outcome, pick::Outcome::Refused { .. }) {
-        decision = criteria.or_unasked(service, &store, decision, evaluate)?;
+        decision = criteria.or_unasked(service, &store, (decision, inputs.at), evaluate)?;
     }
     Ok(match decision.outcome {
         pick::Outcome::Selected(selected) if selected.tuple.client == client => {
