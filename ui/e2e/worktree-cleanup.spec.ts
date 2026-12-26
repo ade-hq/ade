@@ -1734,3 +1734,37 @@ test.describe("A folder's own row", () => {
     );
   });
 });
+
+for (const width of [390, 1200])
+  for (const cut of [false, true])
+    test.describe(`frame ${String(width)}`, () => {
+      test.use({
+        viewport: { width, height: width === 390 ? 844 : 900 },
+        isMobile: width === 390,
+        hasTouch: width === 390,
+      });
+      test(`of two folders with one title, ${cut ? "links" : "question"}`, async ({
+        page,
+      }, info) => {
+        const made = {
+          "try-sandbox": new Date(2026, 11, 24, 14, 5),
+          "old-copy": new Date(2026, 11, 25, 9, 30),
+        };
+        await open(page, "ru", (setup) => {
+          for (const [n, name] of (["try-sandbox", "old-copy"] as const).entries()) {
+            const branch = id(36, n + 1);
+            Object.assign(
+              setup.worktrees.find((item) => item.id === folderId(name))!,
+              { branch, task: branch, created_at: made[name].toISOString() },
+            );
+            if (cut) setup.plan.find((item) => item.worktree_id === folderId(name))!.partly_removed = true;
+          }
+        });
+        if (!cut) await choose(page, "ru");
+        await expect(block(page).getByText("создана 24 дек., 14:05").first()).toBeVisible();
+        await expect(block(page).getByText("создана 25 дек., 09:30").first()).toBeVisible();
+        await insideWindow(page, block(page));
+        await page.evaluate(() => document.fonts.ready);
+        await block(page).screenshot({ path: info.outputPath(`mark-${cut ? "links" : "question"}-${String(width)}.png`), animations: "disabled" });
+      });
+    });
