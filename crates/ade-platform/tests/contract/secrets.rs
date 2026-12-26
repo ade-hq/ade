@@ -316,10 +316,7 @@ pub fn trace_never_blocks(env: &Env) {
 }
 
 #[cfg(windows)]
-pub use windows::*;
-
-#[cfg(windows)]
-mod windows {
+pub mod windows {
     use std::ptr;
 
     use windows_sys::Win32::Foundation::{
