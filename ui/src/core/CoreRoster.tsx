@@ -175,6 +175,7 @@ function rosterLaunch(controls: ProjectTerminalActions) {
 function RoleRow(props: {
   controls: ProjectTerminalActions;
   terminal: Common_Terminal;
+  roleKey?: string;
   open: boolean;
   accountPlan: ReturnType<typeof useRoleAccountPlan>;
   hold: Hold;
@@ -350,6 +351,7 @@ function RoleRow(props: {
       type="button"
       class="agent-row"
       data-opener={`roster:${props.terminal.id}`}
+      data-role-key={props.roleKey}
       data-state={agent().state}
       data-stopped={isStopped(props.terminal) ? "" : undefined}
       data-roster-start={showStart() || running() ? "" : undefined}
@@ -984,9 +986,11 @@ export function CoreRoster(props: {
    * exactly these agents and leaves their rows in sight, so a new notice of a
    * row is added here as well.
    */
-  const needsPerson = ({ terminal, roleId, key, control: own }: TreeRow) => {
+  const needsPerson = (row: TreeRow) => {
+    const { terminal, roleId, roleKey, control: own } = row;
     // It never started: only a start that was refused asks for anything.
-    if (!terminal) return Boolean(props.controls.startRefusal(key));
+    if (!terminal)
+      return Boolean(roleKey && props.controls.startRefusal(roleKey));
     const recovery = control()?.recovery(roleId);
     const back = comesBack(terminal, recovery);
     const task = props.taskOf?.(roleId);
@@ -1036,30 +1040,34 @@ export function CoreRoster(props: {
   /** Goes to who waits in the branch; the next press, to the next. */
   let visited: string | undefined;
   const [goal, setGoal] = createSignal<
-    { head: string; terminal: string } | undefined
+    { head: string; roleId: string } | undefined
   >();
+  /** What a press on the row goes to: its tab, or the start of one without. */
+  const openerOf = ({ terminal, roleKey }: TreeRow) =>
+    terminal
+      ? `[data-opener="roster:${CSS.escape(terminal.id)}"]`
+      : `[data-role-key="${CSS.escape(roleKey ?? "")}"] [data-waiting-start]`;
+  const goalRow = (target: { head: string; roleId: string }) =>
+    shownIn(target.head).find(({ roleId }) => roleId === target.roleId);
   const goToAttention = (roleId: string) => {
     const waits = (tree().under.get(roleId) ?? []).filter(needsPerson);
     const next =
       waits[waits.findIndex((row) => row.roleId === visited) + 1] ?? waits[0];
-    if (!next?.terminal) return;
+    if (!next) return;
     visited = next.roleId;
-    setGoal({ head: roleId, terminal: next.terminal.id });
+    setGoal({ head: roleId, roleId: next.roleId });
   };
   // The press itself still holds the list: the row comes once it has ended.
   createEffect(
     () => {
       const target = goal();
-      return target &&
-        shownIn(target.head).some(
-          ({ terminal }) => terminal?.id === target.terminal,
-        )
-        ? target
-        : undefined;
+      // The goal itself, so that a change of the list takes no focus again.
+      return target && goalRow(target) ? target : undefined;
     },
     (target) => {
-      if (!target) return;
-      const selector = `[data-opener="roster:${CSS.escape(target.terminal)}"]`;
+      const goes = target && untrack(() => goalRow(target));
+      if (!goes) return;
+      const selector = openerOf(goes);
       const frame = requestAnimationFrame(() => {
         const row = list()?.querySelector<HTMLElement>(selector);
         if (!row) return;
@@ -1126,6 +1134,7 @@ export function CoreRoster(props: {
         <RoleRow
           controls={props.controls}
           terminal={item()}
+          roleKey={row().roleKey}
           open={props.open}
           accountPlan={startPlan}
           hold={press.hold}
