@@ -143,8 +143,9 @@ async fn only_an_account_that_the_person_named_keeps_its_agent_outside_the_list(
     let (by_person, launch) = core
         .launch(&mut owner, &project, &key.id, "paid", "worker")
         .await;
+    // The end of a turn is where an agent outside the list stops, before anything reads it idle.
     let mut peer = verified_claude(&core, &by_person["terminal"], &launch, false).await;
-    idle(&core, &mut peer, &by_person["terminal"], &launch).await;
+    report_idle(&mut peer, &by_person["terminal"], &launch).await;
     let (_, process) = core
         .launch(&mut owner, &project, &listed.id, "pm", "pm")
         .await;
@@ -153,7 +154,7 @@ async fn only_an_account_that_the_person_named_keeps_its_agent_outside_the_list(
         .launch(&mut pm, &project, &other.id, "other", "worker")
         .await;
     let mut peer = verified_claude(&core, &by_agent["terminal"], &launch, false).await;
-    idle(&core, &mut peer, &by_agent["terminal"], &launch).await;
+    report_idle(&mut peer, &by_agent["terminal"], &launch).await;
 
     check_gates(&core, &project);
     wait("the agent on an account that an agent named", || {
