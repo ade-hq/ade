@@ -883,6 +883,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     async refreshModelOptions(args) {
       return live().request("account.model_options_refresh", args);
     },
+    shownConnection: shown,
     planAvailable: () =>
       untrack(shown)?.welcome.features.includes("account_plan") ?? false,
     getPlan: (projectId) =>
