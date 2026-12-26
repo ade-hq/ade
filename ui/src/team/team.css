@@ -2427,7 +2427,7 @@ textarea.role-input {
     align-items: center;
   }
 
-  .roster-item > :is(.roster-task, .roster-launch) {
+  .roster-item > :is(.roster-task, .roster-launch, .roster-start) {
     grid-column: 1 / -1;
   }
 
@@ -2548,7 +2548,7 @@ textarea.role-input {
     grid-column: 7;
   }
 
-  .roster-table[data-live] .roster-task {
+  .roster-table[data-live] :is(.roster-task, .roster-start) {
     padding-inline-start: calc(var(--space-3) + 2rem + var(--space-2) + 1px);
   }
 

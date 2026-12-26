@@ -557,9 +557,7 @@ test(
     };
     await open(page, [moving, worker, local], {
       accounts: accounts.map((account) =>
-        account.id === nightAccount
-          ? { ...account, overage: "none" }
-          : account,
+        account.id === nightAccount ? { ...account, overage: "none" } : account,
       ),
       localRole: local.agent.role_id,
       launches: [],
