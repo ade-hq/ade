@@ -646,11 +646,11 @@ async fn a_stop_report_waits_no_longer_than_the_bound_for_a_held_store() {
     let started = std::time::Instant::now();
     let outcome = service.pty.adapter_report(&service, &report, None);
     let waited = started.elapsed();
-    // Held until the core has answered.
-    drop(held);
 
     assert!(matches!(outcome, ReportOutcome::StoreUnavailable));
     assert_eq!(lead.state(&core), before);
+    // Held until the state is read: let go, the core writes this report by itself.
+    drop(held);
     // The core waits 250 ms, a little less by a coarse clock. SQLite's own default is 5 s.
     assert!(
         waited >= Duration::from_millis(200) && waited < Duration::from_secs(3),
