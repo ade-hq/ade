@@ -808,3 +808,39 @@ fn control_sets_mode_and_consent_over_the_owner_connection() {
         "{api}"
     );
 }
+
+#[tokio::test]
+async fn the_test_loopback_listener_accepts_a_connection_and_reads_a_request() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let root = tempfile::tempdir().unwrap();
+    let (platform, _) = platform(FakeConfig::new(root.path())).unwrap();
+    let port_file = root.path().join("descriptor.json");
+    let settings = LoopbackOptions {
+        test_root: root.path().into(),
+        port_file: port_file.clone(),
+        origin: ORIGIN.to_owned(),
+    };
+    let listener = Listener::bind(&settings, platform.paths.as_ref()).unwrap();
+    let socket = listener.socket().unwrap();
+    let descriptor: Value = serde_json::from_slice(&std::fs::read(port_file).unwrap()).unwrap();
+    let port = descriptor["port"].as_u64().unwrap().try_into().unwrap();
+    let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
+    assert_eq!(socket.local_addr().unwrap(), address.into());
+
+    let mut client = timeout(BOUND, tokio::net::TcpStream::connect(address))
+        .await
+        .expect("TCP connect completed")
+        .unwrap();
+    let (mut server, _) = timeout(BOUND, socket.accept())
+        .await
+        .expect("the cloned socket accepted the pending connection")
+        .unwrap();
+    client.write_all(b"fixture").await.unwrap();
+    let mut bytes = [0; 7];
+    timeout(BOUND, server.read_exact(&mut bytes))
+        .await
+        .expect("the cloned listener's socket read the incoming bytes")
+        .unwrap();
+    assert_eq!(&bytes, b"fixture");
+}
