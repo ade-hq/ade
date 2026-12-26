@@ -516,37 +516,47 @@ async fn an_automatic_move_goes_to_no_account_without_a_number() {
     };
     case.used(&own, 100);
     own.reading(&case.core, 100, now() + HOUR);
+    let traced = |stage: &'static str| {
+        let trace = case.core.trace.0.lock().unwrap();
+        (trace.iter())
+            .filter(|event| event.stage == Stage::Core(stage))
+            .count()
+    };
     check_gates(&case.core, &case.project);
     let (mut launched, mut before) = (Vec::new(), String::new());
-    wait("the refused move, or one that was made", || {
+    wait("the notice of the stop, or a move", || {
         let row = |sql: &str, id: &str| {
             let row = (case.core.db()).query_row(sql, [id], |row| row.get::<_, String>(0));
             row.unwrap_or_else(|cause| cause.to_string())
         };
         let id = role.terminal()["id"].as_str().unwrap();
-        let blocks = row(
-            "SELECT CAST(count(*) AS TEXT) FROM account_move_blocks WHERE terminal_id = ?1",
-            id,
-        );
         let terminal = "SELECT generation || ' ' || state FROM terminals WHERE id = ?1";
+        let end = "SELECT COALESCE(end_reason, 'none') FROM generations
+                   WHERE terminal_id = ?1 AND n = 1";
         let reading = "SELECT reading FROM account_readings WHERE account_id = ?1";
         while let Ok(launch) = case.core.launches.try_recv() {
             let home = launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR"));
             launched.push(home.map(OsStr::to_owned));
         }
+        let notices = traced("notifications.gate_stop");
         let seen = format!(
-            "blocks {blocks}, terminal {}, launched {launched:?}, own has read {}",
+            "notices {notices}, terminal {}, end {}, launched {launched:?}, own has read {}",
             row(terminal, id),
+            row(end, id),
             row(reading, &own.id)
         );
         if seen != before {
             println!("{seen}");
             before = seen;
         }
-        (blocks.parse::<i64>().unwrap() > 0 || !launched.is_empty()).then_some(())
+        (notices > 0 || !launched.is_empty()).then_some(())
     })
     .await;
-    assert!(terminal_generation(&case.core, role.terminal(), 2).is_none());
     assert!(launched.is_empty(), "{launched:?}");
+    assert!(terminal_generation(&case.core, role.terminal(), 2).is_none());
+    // The core stopped the agent at its limit, asked for another account and got none.
+    let ended = adapter(&case.core, role.terminal()).unwrap();
+    assert_eq!(ended["binding"]["gate_stop"]["gate"], "vendor_limit");
+    assert_eq!(traced("account.managed_successor_failed"), 1);
     assert_no_launch(&case.core);
 }

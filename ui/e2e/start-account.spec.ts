@@ -3703,9 +3703,8 @@ for (const language of ["ru", "en"] as const)
         await start.click();
         const lines = page.getByRole("alert").locator("p");
         const line = words.core.startByHand(chosen.label);
-        await expect(lines.first()).toHaveText(
-          words.core.planRefused.limits(false),
-        );
+        const none = words.core.launchAccount.chosenClient.noRoom("Codex");
+        await expect(lines.first()).toHaveText(none);
         await expect(lines.nth(1)).toHaveText(line);
         await lines.nth(1).scrollIntoViewIfNeeded();
         expect(
@@ -3717,9 +3716,7 @@ for (const language of ["ru", "en"] as const)
         // The window does not know the account of the next refusal.
         await start.click();
         await expect(page.getByText(line)).toHaveCount(0);
-        await expect(lines.first()).toHaveText(
-          words.core.planRefused.limits(false),
-        );
+        await expect(lines.first()).toHaveText(none);
       },
     );
 
