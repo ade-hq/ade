@@ -409,6 +409,7 @@ fn initialize(paths: &dyn Paths, path: &Path) -> Result<Connection, StoreError> 
     install_v36(&transaction)?;
     install_v37(&transaction)?;
     install_v38(&transaction)?;
+    install_v39(&transaction)?;
     check_foreign_keys(&transaction)?;
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION as i64)?;
     transaction.commit()?;
