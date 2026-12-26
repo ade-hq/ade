@@ -313,6 +313,7 @@ impl Manager {
                 }
                 roles::check_lease(&store, &launch.role, &current, &binding, stopping)?;
                 super::window_close::check_resume_limit(service, &store, &current)?;
+                // Check the chosen account and approval while the source can still keep running.
                 launch.check_idle_dispatch(service, &store, &entry.principal)?;
                 if stopping {
                     roles::check_resume_binding(
