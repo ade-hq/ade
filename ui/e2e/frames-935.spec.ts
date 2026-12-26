@@ -293,7 +293,9 @@ async function open(page: Page, setup: ReturnType<typeof fixture>, width: number
 }
 
 async function frame(page: Page, info: TestInfo, name: string) {
-  await page.waitForTimeout(250);
+  // Off the row that was pressed, and past its press animation.
+  await page.mouse.move(1, 1);
+  await page.waitForTimeout(500);
   const seen = await page.evaluate(() => {
     const round = (all: Iterable<Element>) => [...new Set([...all].map((each) => each.getBoundingClientRect().height.toFixed(1)))].join(" ");
     const cut = [...document.querySelectorAll<HTMLElement>(".wt-table *, .wt-cleanup *")].filter((each) => {
@@ -318,11 +320,13 @@ async function frame(page: Page, info: TestInfo, name: string) {
       off: rows.filter((row) => [".wt-row-branch", ".wt-row-who", ".wt-row-unsaved"].some((each, n) => Math.abs(left(row.querySelector(each)) - heads[n]!) > 1)).length,
       chevrons: rows.filter((row) => left(row.querySelector(".chevron")) >= left(row.querySelector(".wt-row-title"))).length,
       dots: [...document.querySelectorAll(".wt-row .state-dot")].filter((dot) => getComputedStyle(dot).backgroundColor === "rgba(0, 0, 0, 0)").length,
+      names: [...document.querySelectorAll<HTMLElement>(".wt-row-name")].filter((each) => each.clientWidth < 40 && each.scrollWidth > each.clientWidth + 1).length,
       tallest: Math.max(...rows.filter((row) => row.getAttribute("aria-expanded") === "false").map((row) => row.getBoundingClientRect().height)),
     };
   });
   expect.soft(shape.chevrons, name).toBe(0);
   expect.soft(shape.dots, name).toBe(0);
+  expect.soft(shape.names, name).toBe(0);
   expect.soft(shape.tallest, name).toBeLessThanOrEqual(width === 390 ? 86 : 78);
   if (width === 2560) expect.soft(shape.off, name).toBe(0);
   await shot(page, { path: info.outputPath(`${name}.png`), animations: "disabled" });
