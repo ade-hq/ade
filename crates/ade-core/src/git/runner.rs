@@ -270,7 +270,7 @@ impl GitRunner {
                     } else {
                         stdout
                     },
-                    stderr_tail: sanitize_stderr(&stderr, self.platform.paths.home(), mode),
+                    stderr_tail: sanitize_stderr(&stderr, self.platform.paths.as_ref(), mode),
                 })
             });
 
@@ -838,7 +838,7 @@ fn receive(
     }
 }
 
-fn sanitize_stderr(bytes: &[u8], home: &Path, mode: GitMode<'_>) -> String {
+fn sanitize_stderr(bytes: &[u8], paths: &dyn ade_platform::Paths, mode: GitMode<'_>) -> String {
     // A full clone buffer may start partway through a URL. Drop its first partial line
     // before looking for URLs, then truncate the redacted text.
     let bytes = if mode == GitMode::Clone && bytes.len() == STDERR_BYTES {
@@ -855,8 +855,18 @@ fn sanitize_stderr(bytes: &[u8], home: &Path, mode: GitMode<'_>) -> String {
     } else {
         redact_url_userinfo(&decoded)
     };
-    if let Some(home) = home.to_str().filter(|value| !value.is_empty()) {
-        cleaned = cleaned.replace(home, "~");
+    let home = paths.home();
+    if let Some(shorthand) = home.to_str().filter(|home| !home.is_empty())
+        && cleaned.contains(shorthand)
+    {
+        // A native alias such as /tmp may also be a suffix of the physical home path.
+        if let Ok(physical) = paths.canonicalize(home)
+            && let Some(physical) = physical.as_path().to_str()
+            && physical != shorthand
+        {
+            cleaned = cleaned.replace(physical, "~");
+        }
+        cleaned = cleaned.replace(shorthand, "~");
     }
     let mut start = cleaned.len().saturating_sub(STDERR_TAIL_BYTES);
     while !cleaned.is_char_boundary(start) {
