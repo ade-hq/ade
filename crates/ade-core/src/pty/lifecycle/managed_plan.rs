@@ -1043,6 +1043,7 @@ pub(crate) fn follow_ends(service: &std::sync::Arc<Service>) {
     if service.pty.check_stopping().is_err() {
         return;
     }
+    service.pty.follow_silence(service, &shared);
     let ended = ended_waits(service, &mut shared.lock().expect("store poisoned"));
     let Ok(ended) = ended else {
         service.trace("account.end_follow_failed");

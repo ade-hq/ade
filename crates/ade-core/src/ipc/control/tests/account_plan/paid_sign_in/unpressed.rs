@@ -66,6 +66,29 @@ impl Case {
 
     /// The question that the recovery puts once an announced reset has passed.
     async fn asks_by_the_time(&self) -> std::result::Result<(), (bool, &'static str)> {
+        self.asks(|service, row, cwd, billing| service.time_route(row, cwd, billing))
+            .await
+    }
+
+    /// The question before every start that nobody pressed.
+    async fn asks_who_pays(&self) -> std::result::Result<(), String> {
+        self.asks(|service, row, cwd, billing| {
+            (service.check_payer(row, cwd, billing)).map_err(|cause| cause.details.to_string())
+        })
+        .await
+    }
+
+    async fn asks<T: Send + 'static>(
+        &self,
+        question: impl FnOnce(
+            &crate::supervisor::Service,
+            &crate::store::AccountRecord,
+            &Path,
+            crate::accounts::moves::BillingCheck<'_>,
+        ) -> T
+        + Send
+        + 'static,
+    ) -> T {
         let row = {
             let handle = store(&self.core);
             let store = handle.lock().unwrap();
@@ -78,14 +101,14 @@ impl Case {
                 env: &env,
                 codex_openai_thread: false,
             };
-            service.time_route(&row, &cwd, billing)
+            question(&service, &row, &cwd, billing)
         })
         .await
         .unwrap()
     }
 
     /// Another agent, and one that works on the only account of the plan.
-    async fn asks(client: AccountClient) -> (Self, Client, Working) {
+    async fn with_an_agent(client: AccountClient) -> (Self, Client, Working) {
         let mut case = Self::new(client).await;
         let lead = case.lead().await;
         let role = case.working().await;
@@ -99,7 +122,7 @@ impl Case {
 async fn a_reading_with_room_resumes_no_session_for_an_agent_where_a_key_pays_by_now() {
     for client in CLIENTS {
         for &now_stands in events(client) {
-            let (case, mut lead, role) = Case::asks(client).await;
+            let (case, mut lead, role) = Case::with_an_agent(client).await;
             case.since_the_reading(&case.own, now_stands);
             let press = json!({"session": "resume"});
             let answer = role.relaunch(&mut lead, 1, press).await;
@@ -120,7 +143,7 @@ async fn a_reading_with_room_resumes_no_session_for_an_agent_where_a_key_pays_by
 async fn a_reading_with_room_begins_no_session_for_an_agent_where_a_key_pays_by_now() {
     for client in CLIENTS {
         for &now_stands in events(client) {
-            let (case, mut lead, role) = Case::asks(client).await;
+            let (case, mut lead, role) = Case::with_an_agent(client).await;
             case.since_the_reading(&case.own, now_stands);
             let mut args = json!({"project_id": case.project, "client": client,
                 "role": {"key": "another", "title": "another"}, "cwd": {"kind": "project"},
@@ -188,6 +211,16 @@ async fn a_reading_with_room_begins_no_session_after_a_stop_where_a_key_pays_by_
         tokio::time::sleep(Duration::from_secs(2)).await;
         println!("{now_stands:?}: nobody may run");
         case.nobody_launched();
+        if now_stands == Now::Silent {
+            // Nobody presses and the recovery of the role is off: the core asks again by itself.
+            let policies = "SELECT COUNT(*) FROM role_recovery WHERE authority <> 'none'";
+            let on = (case.core.db()).query_row(policies, [], |row| row.get::<_, i64>(0));
+            assert_eq!(on.unwrap(), 0);
+            *case.answer.lock().unwrap() = Some("claude.ai");
+            let next = case.launched();
+            assert_home(&next, &case.other);
+            assert_ne!(next.session, role.launch.session);
+        }
     }
 }
 
@@ -197,7 +230,7 @@ async fn a_reading_with_room_begins_no_session_after_a_stop_where_a_key_pays_by_
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_folder_without_the_question_about_the_limits_is_not_asked_who_pays() {
     for now_stands in [Now::Key, Now::ProjectKey] {
-        let (case, mut lead, role) = Case::asks(AccountClient::ClaudeCode).await;
+        let (case, mut lead, role) = Case::with_an_agent(AccountClient::ClaudeCode).await;
         fs::write(case.own.home.join("remote-settings.json"), "{}").unwrap();
         case.since_the_reading(&case.own, now_stands);
         let press = json!({"session": "resume"});
@@ -217,7 +250,7 @@ async fn a_folder_without_the_question_about_the_limits_is_not_asked_who_pays() 
 /// the plan again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_key_that_the_client_named_on_one_road_starts_nobody_on_the_others() {
-    let (case, mut lead, role) = Case::asks(AccountClient::ClaudeCode).await;
+    let (case, mut lead, role) = Case::with_an_agent(AccountClient::ClaudeCode).await;
     fs::write(case.own.home.join("remote-settings.json"), "{}").unwrap();
     case.since_the_reading(&case.own, Now::Key);
     assert_eq!(case.asks_by_the_time().await, Err((false, "billing_route")));
@@ -267,7 +300,7 @@ async fn unreadable_limits_leave_the_word_to_the_question_who_is_signed_in() {
             ("unread silent", Now::Silent),
             ("unread claude.ai", Now::Plan),
         ] {
-            let (case, mut lead, role) = Case::asks(AccountClient::ClaudeCode).await;
+            let (case, mut lead, role) = Case::with_an_agent(AccountClient::ClaudeCode).await;
             if blocked {
                 let handle = store(&case.core);
                 let mut store = handle.lock().unwrap();
@@ -292,6 +325,46 @@ async fn unreadable_limits_leave_the_word_to_the_question_who_is_signed_in() {
             assert_account(ok(&answer), &case.own);
             assert_eq!(case.launched().session, role.launch.session);
             assert_eq!(case.own.home.join(GAVE_UNREAD).exists(), !blocked);
+        }
+    }
+}
+
+/// Event: the client names a plan of an organisation, for which the service gives no numbers. A plan
+/// pays there and no key, so what the person said of extra charges decides, as for any other plan.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn on_a_plan_of_an_organisation_the_persons_word_on_extra_charges_decides() {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        // No question about the limits is put there.
+        return;
+    }
+    for (overage, starts) in [("none", true), ("possible", false), ("unknown", false)] {
+        let (case, mut lead, role) = Case::with_an_agent(AccountClient::ClaudeCode).await;
+        // Numbers of a minute ago would prove the sign-in, and nobody would ask for new ones.
+        case.core.service().accounts.proofs.age(2 * MINUTE);
+        let ago = now() - 2 * MINUTE;
+        (case.own).reading_at(&case.core, 20, now() + HOUR, ago);
+        *case.answer.lock().unwrap() = Some(ORGANISATION);
+        {
+            let handle = store(&case.core);
+            let _held = handle.lock().unwrap();
+            let word = "UPDATE accounts SET overage = ?2 WHERE id = ?1";
+            let said = case.core.db().execute(word, params![case.own.id, overage]);
+            assert_eq!(said.unwrap(), 1);
+        }
+        let answer = case.asks_who_pays().await;
+        println!("{overage}: {answer:?}");
+        assert_eq!(answer.is_ok(), starts, "{overage}: {answer:?}");
+        assert!(case.own.home.join(GAVE_AN_ORGANISATION).exists() || !starts);
+
+        let press = json!({"session": "resume"});
+        let answer = role.relaunch(&mut lead, 1, press).await;
+        println!("{overage}: {answer}");
+        if starts {
+            assert_account(ok(&answer), &case.own);
+            assert_eq!(case.launched().session, role.launch.session);
+        } else {
+            assert!(answer["error"].is_object(), "{overage}: {answer}");
+            case.nobody_launched();
         }
     }
 }
