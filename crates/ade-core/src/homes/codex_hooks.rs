@@ -721,7 +721,7 @@ mod tests {
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
         let folder = tempfile::tempdir_in(scratch).unwrap();
-        let paths = ade_platform::fake::test_paths(folder.path(), "codex-hook-run").unwrap();
+        let paths = ade_platform::fake::test_paths(folder.path(), "codexhookrun").unwrap();
         let fs = StdFs::new(paths.clone());
         let home = folder.path().join("account");
         let data = &paths.dirs().data;
