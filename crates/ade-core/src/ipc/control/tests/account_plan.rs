@@ -268,6 +268,9 @@ fn fake_codex_with_hooks(
 /// In the account's folder: this Codex ends before it says anything about its settings.
 const SAYS_NOTHING: &str = "codex-says-nothing";
 
+/// In the account's folder: this Codex ends before it says anything about its limits.
+const TELLS_NO_LIMITS: &str = "codex-tells-no-limits";
+
 /// What `config/read` answers: the settings of the account's folder.
 fn codex_settings(ctx: &ProcCtx) -> Option<Value> {
     let home = ctx
@@ -306,6 +309,8 @@ fn fake_codex_with(
                 let result = match method {
                     "initialize" => json!({"userAgent":"fixture"}),
                     "account/read" => json!({"requiresOpenaiAuth":true,"account":{"type":"chatgpt","planType":"plus"}}),
+                    "account/rateLimits/read" if ctx.environment().get(OsStr::new("CODEX_HOME"))
+                        .is_some_and(|home| Path::new(home).join(TELLS_NO_LIMITS).exists()) => return,
                     "account/rateLimits/read" => json!({"rateLimits":{"limitId":"codex","primary":{
                         "usedPercent":20,"windowDurationMins":300,"resetsAt":now()/1000+3600,
                     }}}),

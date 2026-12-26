@@ -71,6 +71,43 @@ async fn a_start_somebody_asked_for_needs_no_reading_of_an_account_that_cannot_b
     }
 }
 
+/// Event: an account of another client, on every system, in a folder that holds an organisation's
+/// settings for Claude Code or none. Nobody asks Claude Code about such an account, so what stands
+/// in that question's way does not count: with unknown limits the start is refused, by its name and
+/// by the plan.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_account_of_another_client_with_unknown_limits_is_refused() {
+    for settings in [true, false] {
+        eprintln!("ran: body of a codex account of unknown limits, settings {settings}");
+        let core = Core::start(FakeContainment::Cgroup);
+        let launches = fake_codex(&core);
+        let mut owner = core.owner().await;
+        let account =
+            Account::register(&core, &mut owner, "codex", AccountClient::Codex, false).await;
+        account.catalogue(&["gpt-6.2-sol"]);
+        of_an_organisation(&account, settings);
+        fs::write(account.home.join(TELLS_NO_LIMITS), "").unwrap();
+        silent(&core, &account);
+        let project = core.project("codex-unknown");
+        plan(&core, &project, &[(&account, None)], &[], false);
+        let mut args = json!({"project_id": project, "role": {"key": "named", "title": "named"},
+            "client": "codex", "account_id": account.id, "cwd": {"kind": "project"},
+            "control": {"set": "worker"}});
+        let refused = owner
+            .mutation("agent.start", args.clone(), Uuid::now_v7())
+            .await;
+        assert_eq!(refused["error"]["code"], "account_unusable", "{refused}");
+        let details = &refused["error"]["details"];
+        assert_eq!(details["reason"], "vendor_limit_unknown", "{refused}");
+        args["role"] = json!({"key": "by-plan", "title": "by-plan"});
+        args.as_object_mut().unwrap().remove("account_id");
+        let refused = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+        assert_eq!(refused["error"]["code"], "no_account", "{refused}");
+        assert_first_account_reason(&refused, &account, "vendor_limit_unknown");
+        assert!(launches.try_recv().is_err());
+    }
+}
+
 /// Event: by the plan, an account with known room comes first, also where it stands later in the
 /// plan. When it is full, the one that cannot be asked takes the start, and not once a window of
 /// that one is known as used up.
