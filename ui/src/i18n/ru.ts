@@ -7585,6 +7585,12 @@ export const ru: typeof en = {
         "worktree.remove": () => "Удалить worktree",
         "control.session.open": () => "Открыть сессию командной строки",
       } as Record<string, (role: string) => string>,
+      removeFolder: (folder: string) => `Удалить worktree ${folder}`,
+      reapNamed: (names: string, more: number) =>
+        more > 0
+          ? `Убрать закончивших: ${names} и ещё\u00a0${String(more)}`
+          : `Убрать закончивших: ${names}`,
+      reapList: "Кого убрать",
       reasons: {
         api_account: "аккаунт с оплатой за использование",
         overage_account: "подписка может тратить сверх плана",

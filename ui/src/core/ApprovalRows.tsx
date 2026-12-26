@@ -50,6 +50,7 @@ import {
   overageConsent,
   proposalWithdrawn,
   proposedStep,
+  reapNames,
 } from "./approvals";
 import { ErrorMessage, createAnswerView } from "./parts";
 import "./control.css";
@@ -110,6 +111,7 @@ let keptSerial = 0;
 function keepAnswer(
   approval: Common_ControlApproval,
   letter: Common_ControlApprovalLetter,
+  what: string,
 ) {
   keptSerial += 1;
   const note = {
@@ -119,7 +121,7 @@ function keepAnswer(
     who: approvalWho(approval),
     roleId:
       approval.requester.kind === "role" ? approval.requester.role_id : null,
-    what: approvalWhat(approval),
+    what,
   };
   setKept((notes) => [...notes, note]);
 }
@@ -600,7 +602,12 @@ function ApprovalRow(props: {
   const [error, setError] = createSignal<{ cause: unknown } | string | null>(
     null,
   );
-  const what = () => approvalWhat(props.approval);
+  const source = useContext(ProjectsSourceContext);
+  const roleTitle = (key: string) =>
+    source.core
+      ?.liveRoles?.(props.approval.project_id ?? "")
+      ?.find((role) => role.key === key)?.title ?? key;
+  const what = () => approvalWhat(props.approval, roleTitle);
   // control.md 5.2: the window has heard that the account's billing or its
   // spending past the plan changed since the request.
   const changed = () => {
@@ -651,7 +658,7 @@ function ApprovalRow(props: {
         throw cause;
       }
       if (letter) {
-        keepAnswer(asked, letter);
+        keepAnswer(asked, letter, what());
         notice.announce(text.letter[letter]);
         return null;
       }
@@ -683,7 +690,7 @@ function ApprovalRow(props: {
     try {
       const { letter } = await props.actions.decide(asked.id, "approve");
       if (letter) {
-        keepAnswer(asked, letter);
+        keepAnswer(asked, letter, what());
         notice.announce(text.letter[letter]);
       }
     } catch (cause) {
@@ -768,9 +775,17 @@ function ApprovalRow(props: {
           {(said) => (
             <ApprovalText
               title={
-                proposedStep(props.approval) ? text.strictness.words : text.text
+                proposedStep(props.approval)
+                  ? text.strictness.words
+                  : props.approval.op === "role.reap"
+                    ? text.reapList
+                    : text.text
               }
-              text={said()}
+              text={
+                props.approval.op === "role.reap"
+                  ? reapNames(said(), roleTitle).join(", ")
+                  : said()
+              }
               truncated={props.approval.subject.text_truncated === true}
             />
           )}
