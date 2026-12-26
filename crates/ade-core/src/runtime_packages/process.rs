@@ -122,7 +122,7 @@ impl Supervisor {
 
     /// Whether the owned root still runs. Unlike `status` it records nothing, so a caller that
     /// only reads can ask while another call streams.
-    pub(super) fn owns_live_root(&self) -> bool {
+    pub(crate) fn owns_live_root(&self) -> bool {
         !matches!(self.state, ProcessState::Failed { .. })
             && self
                 .running

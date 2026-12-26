@@ -392,14 +392,37 @@ fn empty_try(provenance: Provenance) -> WorkloadRecorder<impl FnMut() -> Duratio
 fn only_a_continuously_observed_load_classifies_its_first_and_later_tries() {
     let unknown = empty_try(Provenance::Synthetic).finish(StreamEnd::Eof, None);
     assert_eq!(unknown.load(), LoadState::Unknown);
-    let mut load = ObservedLoad::confirmed_load();
-    let mut first = empty_try(Provenance::Synthetic);
-    first.observe_try_on_load(&mut load);
-    first.observe_try_on_load(&mut load);
-    let mut later = empty_try(Provenance::Synthetic);
-    later.observe_try_on_load(&mut load);
-    let mut reloaded = empty_try(Provenance::Synthetic);
-    reloaded.observe_try_on_load(&mut ObservedLoad::confirmed_load());
+    let target = LoadIdentity {
+        engine: EngineId::LlamaServer,
+        model: "test-model".into(),
+        launch: Uuid::from_u128(1),
+    };
+    let recorder = || {
+        WorkloadRecorder::new(
+            identity(),
+            EngineMetadata {
+                engine: Some(target.engine),
+                ..EngineMetadata::default()
+            },
+            Provenance::Synthetic,
+            || Duration::ZERO,
+        )
+    };
+    let mut load = ObservedLoad::confirmed_load(target.clone());
+    let mut first = recorder();
+    first.observe_try_on_load(&target, &mut load);
+    first.observe_try_on_load(&target, &mut load);
+    let mut later = recorder();
+    later.observe_try_on_load(&target, &mut load);
+    let reloaded_target = LoadIdentity {
+        launch: Uuid::from_u128(2),
+        ..target.clone()
+    };
+    let mut reloaded = recorder();
+    reloaded.observe_try_on_load(
+        &reloaded_target,
+        &mut ObservedLoad::confirmed_load(reloaded_target.clone()),
+    );
     assert_eq!(
         first.finish(StreamEnd::Stopped, None).load(),
         LoadState::Cold
@@ -413,7 +436,16 @@ fn only_a_continuously_observed_load_classifies_its_first_and_later_tries() {
 
 #[test]
 fn comparison_reports_model_runtime_and_load_differences_with_unknown_sides() {
-    let mut load = ObservedLoad::confirmed_load();
+    let ollama = LoadIdentity {
+        engine: EngineId::Ollama,
+        model: "left-model".into(),
+        launch: Uuid::from_u128(1),
+    };
+    let llama = LoadIdentity {
+        engine: EngineId::LlamaServer,
+        model: "right-model".into(),
+        launch: Uuid::from_u128(2),
+    };
     let mut left = WorkloadRecorder::new(
         identity(),
         EngineMetadata {
@@ -425,7 +457,7 @@ fn comparison_reports_model_runtime_and_load_differences_with_unknown_sides() {
         Provenance::Synthetic,
         || Duration::ZERO,
     );
-    left.observe_try_on_load(&mut load);
+    left.observe_try_on_load(&ollama, &mut ObservedLoad::confirmed_load(ollama.clone()));
     let mut right = WorkloadRecorder::new(
         WorkloadIdentity {
             weights: Some(ModelWeights {
@@ -444,7 +476,15 @@ fn comparison_reports_model_runtime_and_load_differences_with_unknown_sides() {
         Provenance::Synthetic,
         || Duration::ZERO,
     );
-    right.observe_try_on_load(&mut load);
+    let mut load = ObservedLoad::confirmed_load(llama.clone());
+    let mut previous = WorkloadRecorder::new(
+        right.identity.clone(),
+        right.engine.clone(),
+        Provenance::Synthetic,
+        || Duration::ZERO,
+    );
+    previous.observe_try_on_load(&llama, &mut load);
+    right.observe_try_on_load(&llama, &mut load);
     let left = left.finish(StreamEnd::Stopped, None);
     let right = right.finish(StreamEnd::Eof, None);
     let pair = left.compare_with(&right).unwrap();

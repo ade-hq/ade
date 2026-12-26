@@ -388,6 +388,7 @@ struct Features {
     account_profile_recovery: bool,
     account_profile_status: bool,
     account_plan: bool,
+    local_model_try: bool,
     create_project: bool,
     usage: bool,
     control: bool,
@@ -421,6 +422,7 @@ impl Features {
                 && has(crate::wire::accounts::MODEL_CATALOG_FEATURE)
                 && has(crate::wire::accounts::PROFILE_STATUS_FEATURE),
             account_plan: has(crate::wire::accounts::PLAN_FEATURE),
+            local_model_try: has(crate::wire::local_models::TRY_FEATURE),
             create_project: has(crate::wire::projects::CREATE_FEATURE),
             usage: has(crate::wire::usage::FEATURE),
             control: has(crate::wire::control::FEATURE),
@@ -456,6 +458,7 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
         account_profile_recovery: _,
         account_profile_status: _,
         account_plan: _,
+        local_model_try: _,
         create_project,
         usage,
         tasks,
@@ -599,6 +602,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
         && principal.kind == PrincipalKind::Owner
         && principal.via == AuthScheme::Peer;
     let account_plan = requested.account_plan && accounts && owner;
+    let local_model_try = requested.local_model_try && principal.kind == PrincipalKind::Owner;
     // The owner and paired phones need `agents` and `accounts` to create projects (projects.md 2).
     let create_project =
         owner && requested.create_project && agents && accounts && service.offers_create_project();
@@ -660,6 +664,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                     .then(|| crate::wire::accounts::PROFILE_RECOVERY_FEATURE.to_owned()),
             )
             .chain(account_plan.then(|| crate::wire::accounts::PLAN_FEATURE.to_owned()))
+            .chain(local_model_try.then(|| crate::wire::local_models::TRY_FEATURE.to_owned()))
             .chain(create_project.then(|| crate::wire::projects::CREATE_FEATURE.to_owned()))
             .chain(usage.then(|| crate::wire::usage::FEATURE.to_owned()))
             .chain(tasks.then(|| crate::wire::tasks::FEATURE.to_owned()))
@@ -701,6 +706,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 account_profile_recovery,
                 account_profile_status,
                 account_plan,
+                local_model_try,
                 create_project,
                 usage,
                 tasks,
@@ -1048,6 +1054,9 @@ pub(crate) async fn connection(
         });
     }
 
+    if features.local_model_try {
+        service.local_models.tries.connect(id);
+    }
     let (requests, mut pending) = mpsc::channel(service.limits.max_inflight as usize);
     let worker_service = service.clone();
     let worker_principal = principal.clone();
@@ -1207,6 +1216,9 @@ pub(crate) async fn connection(
         }
     }
     // Before this one's terminals pass their size on: a connection that is closing gets none.
+    if features.local_model_try {
+        service.local_models.tries.disconnect(id);
+    }
     service.hub.close_replaced_by(id);
     service.control_roles.disconnect(&binding, id);
     service.hub.detach(id);

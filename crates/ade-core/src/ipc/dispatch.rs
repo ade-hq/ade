@@ -7,6 +7,7 @@ mod profile_visibility_tests;
 pub(crate) use pick_calls::recover_policy;
 
 mod codex_setup;
+mod model_try;
 mod settings_calls;
 mod task_calls;
 
@@ -912,6 +913,9 @@ impl Service {
             }
             _ => {}
         }
+        if crate::wire::local_models::TRY_OPS.contains(&op) {
+            return self.execute_model_try(connection, principal, call.features, op, request);
+        }
         if crate::wire::owner_pages::OPS.contains(&op) {
             if self.window_close_pending() {
                 return Err(Fault::ShuttingDown.into_error());
@@ -1498,6 +1502,12 @@ impl Service {
             Request::UsageSpend(call) => object(self.usage_spend(&call.args)?),
             Request::UsageModels(call) => self.usage_models(&call.args, tasks)?,
             Request::LocalModelsGet(_) => object(self.local_models.view()),
+            Request::LocalModelsTryTargets(_)
+            | Request::LocalModelsTryStart(_)
+            | Request::LocalModelsTryRead(_)
+            | Request::LocalModelsTryCancel(_) => {
+                unreachable!("model tries dispatch before receipts")
+            }
             Request::SearchQuery(query) => {
                 let reach = |negotiated: bool, list: &str| {
                     if !negotiated {
