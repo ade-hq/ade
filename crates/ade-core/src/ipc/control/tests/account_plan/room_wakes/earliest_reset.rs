@@ -572,6 +572,8 @@ async fn a_task_reads_the_rows_reset_for_an_agent_that_stopped_at_its_own_limit(
         core.db().query_row(told, [&task], |_| Ok(())).ok()
     })
     .await;
+    // While it stands there, the status line's reset is all that is said.
+    assert_eq!(shown_line(&mut owner, &task).await, None);
     // The app is updated while the agent stands there: the stop stays on record, and the recovery
     // takes the agent up.
     drop(owner);
@@ -583,6 +585,13 @@ async fn a_task_reads_the_rows_reset_for_an_agent_that_stopped_at_its_own_limit(
     assert_eq!(ended["reason"], "at_limit", "{ended}");
     assert_eq!(ended["until"], json!(timestamp(sooner)), "{ended}");
     assert_eq!(ended["until_account_id"], json!(pair.second.id), "{ended}");
+    // Whoever reads it in a terminal gets the day and the zone, and no account.
+    let at = Local.timestamp_millis_opt(sooner).unwrap();
+    let line = format!(
+        "limit used up, adehq will start the agent again at {}",
+        at.format("%Y-%m-%d %H:%M %:z")
+    );
+    assert_eq!(shown_line(&mut owner, &task).await, Some(line));
 
     // The other account names no reset any more: the row names the agent's own one, and the task
     // does too, without an account.
@@ -607,6 +616,7 @@ async fn a_task_reads_the_rows_reset_for_an_agent_that_stopped_at_its_own_limit(
     let ended = read_end(&mut owner, &task).await;
     assert_eq!(ended["reason"], "at_limit", "{ended}");
     assert_eq!(ended.get("until"), None, "{ended}");
+    assert_eq!(shown_line(&mut owner, &task).await, None);
 }
 
 /// The stop on the agent's own work as it stands on record, apart from what a reader is told.
@@ -697,7 +707,7 @@ async fn a_task_names_no_time_for_an_agent_that_ended_by_itself() {
 }
 
 /// What `ade task show` prints of a stop that adehq ends by itself.
-async fn shown_line(client: &mut Client, task: &str) -> Option<&'static str> {
+async fn shown_line(client: &mut Client, task: &str) -> Option<String> {
     let read = client
         .req("task.get", json!({"task": {"task_id": task}}))
         .await;
@@ -783,7 +793,8 @@ async fn a_task_says_that_the_agent_starts_again_only_where_its_row_does() {
         assert_eq!(ended.get("until"), None, "{ending} {ended}");
         let starts = recovers.then(|| json!(true));
         assert_eq!(ended.get("starts_again"), starts.as_ref(), "{ended}");
-        let line = recovers.then_some("limit used up, adehq will start the agent again");
+        let line =
+            recovers.then(|| String::from("limit used up, adehq will start the agent again"));
         assert_eq!(shown_line(&mut owner, &task).await, line, "{ending}");
         assert_eq!(stored_end(&core, &task).get("starts_again"), None);
         assert_no_launch(&core);

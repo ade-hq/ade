@@ -83,7 +83,17 @@ fn reads_as_the_row(store: &Store, assignment: &mut TaskAssignment) -> Result<()
     let named = waiting
         .as_ref()
         .and_then(|episode| Some((episode, episode.names_reset(now)?)));
-    let Some((episode, next)) = named else {
+    if let Some((episode, next)) = named {
+        let stopped = store
+            .claude_account(&episode.terminal_id, episode.generation)
+            .map_err(|_| internal())?;
+        let same = stopped.is_some_and(|stopped| stopped.account_id == next.account_id);
+        ended.until = Some(timestamp(next.at));
+        ended.until_account_id = (!same).then(|| next.account_id.clone());
+        ended.goes_on = Some(true);
+        ended.wait_over = None;
+        ended.try_failed = None;
+    } else {
         // No row yet, no tab left, or a row without a time: a time that has passed does not stand
         // in for it. One that was waited out says so itself.
         let passed = |at: &str| millis(at).is_ok_and(|at| at <= now);
@@ -93,27 +103,17 @@ fn reads_as_the_row(store: &Store, assignment: &mut TaskAssignment) -> Result<()
         {
             ended.until = None;
         }
-        // A limit's words promise nothing by themselves: the task says what the row says.
-        if ended.reason == Reason::AtLimit
-            && ended.until.is_none()
-            && ended.wait_over != Some(true)
-            && ended.try_failed != Some(true)
-            && let Some(episode) = &waiting
-            && row_says_starts_again(store, episode, now)?
-        {
-            ended.starts_again = Some(true);
-        }
-        return Ok(());
-    };
-    let stopped = store
-        .claude_account(&episode.terminal_id, episode.generation)
-        .map_err(|_| internal())?;
-    let same = stopped.is_some_and(|stopped| stopped.account_id == next.account_id);
-    ended.until = Some(timestamp(next.at));
-    ended.until_account_id = (!same).then(|| next.account_id.clone());
-    ended.goes_on = Some(true);
-    ended.wait_over = None;
-    ended.try_failed = None;
+    }
+    // A limit's words promise nothing by themselves: whoever reads the task is told what the row
+    // says.
+    if ended.reason == Reason::AtLimit
+        && ended.wait_over != Some(true)
+        && ended.try_failed != Some(true)
+        && let Some(episode) = &waiting
+        && row_says_starts_again(store, episode, now)?
+    {
+        ended.starts_again = Some(true);
+    }
     Ok(())
 }
 
