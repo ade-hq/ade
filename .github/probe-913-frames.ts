@@ -31,7 +31,7 @@ for (const frame of frameCases) {
       terminal.agent = {
         ...agent,
         model: "gpt-5.6",
-        state: "waiting_input",
+        state: surface === "menu" ? "waiting_input" : "ended",
       };
       const candidate: Common_Account = paid
         ? {
