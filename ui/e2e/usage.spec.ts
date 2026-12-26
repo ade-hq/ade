@@ -4796,3 +4796,240 @@ test.describe("ADE-938 review plan and limits timing", () => {
     },
   );
 });
+
+function fullLimitsPreview() {
+  const fixture = overviewFixture();
+  const [initial] = fixture.limits.accounts;
+  if (!initial || initial.reading.state !== "fresh")
+    throw new Error("Missing account reading");
+  const reading = initial.reading;
+  fixture.roles = [];
+  fixture.terminals = [];
+  fixture.limits.accounts = [96, 86, 79, 63, 43, 32, 22, 12].map(
+    (used, index) => ({
+      ...initial,
+      account_id: `01a254bc-f780-7004-8004-13300000300${index + 1}`,
+      label: `Account ${index + 1}`,
+      place: "other",
+      projects: [],
+      is_default: index === 0,
+      reading: {
+        ...reading,
+        windows: [
+          overviewWindow("five_hour", used),
+          overviewWindow("week", used),
+        ],
+      },
+    }),
+  );
+  fixture.accounts = fixture.limits.accounts.map((row) => ({
+    ...account(row.account_id, row.client, row.label),
+    is_default: row.is_default,
+  }));
+  return fixture;
+}
+
+async function openRussianPreview(
+  context: ReturnType<Page["context"]>,
+  width: number,
+) {
+  const page = await context.newPage();
+  await page.setViewportSize({ width, height: 900 });
+  await page.addInitScript(() => {
+    localStorage.setItem("ade.ui.language.v1", "ru");
+  });
+  return page;
+}
+
+function previewCards(page: Page) {
+  const limits = page.getByRole("region", { name: "Лимиты проекта" });
+  return {
+    limits,
+    rows: limits.locator("[data-account]:visible"),
+    filledCell: page.locator(".ov-grid > [data-fill-track]"),
+  };
+}
+
+async function previewCardSize(card: Locator) {
+  return card.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    const content = element.querySelector(".ov-row-head")!;
+    const style = getComputedStyle(element);
+    const natural =
+      content.getBoundingClientRect().height +
+      Number.parseFloat(style.paddingBlockStart) +
+      Number.parseFloat(style.paddingBlockEnd) +
+      Number.parseFloat(style.borderBlockStartWidth) +
+      Number.parseFloat(style.borderBlockEndWidth);
+    return { top: box.top, bottom: box.bottom, height: box.height, natural };
+  });
+}
+
+async function previewLimitsAnswer(
+  page: Page,
+  accounts: Common_usage_limits_result["accounts"],
+) {
+  await page.evaluate(
+    (next) =>
+      (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE.replaceLimits(
+        next,
+      ),
+    accounts,
+  );
+}
+
+test("ADE-938 full preview with quota windows keeps Models at its content height", async ({
+  context,
+}, info) => {
+  for (const width of [1200, 1440]) {
+    const page = await openRussianPreview(context, width);
+    try {
+      const fixture = fullLimitsPreview();
+      await addCoreBridge(page, coreBridge, fixture);
+      await page.goto(`/?project=${projectId}`);
+      const { limits, rows, filledCell } = previewCards(page);
+      await expect(rows).toHaveCount(3);
+      await expect(rows.locator(".ov-limit-windows")).toHaveCount(3);
+      await expect(rows.getByRole("status")).toHaveCount(0);
+      await expect(filledCell).toHaveAttribute("data-block", "models");
+      await page.evaluate(() => document.fonts.ready);
+      const models = filledCell.locator(".ov-card");
+      const size = await previewCardSize(models);
+      console.log(
+        `ADE-938 full quota ${info.project.name} ${width}: 3 rows, Models ${size.height} px, content ${size.natural} px`,
+      );
+      expect
+        .soft(
+          Math.abs(size.height - size.natural),
+          "Three quota rows without notes keep Models at its content height",
+        )
+        .toBeLessThanOrEqual(1);
+
+      if (info.project.name === "webkit" && info.errors.length === 0) {
+        await limits.evaluate((card) =>
+          card.scrollIntoView({ block: "nearest", behavior: "instant" }),
+        );
+        await expect(rows.last()).toBeInViewport({ ratio: 1 });
+        await shot(page, {
+          path: info.outputPath(`ade-938-no-note-ru-${width}x900.png`),
+          animations: "disabled",
+        });
+      }
+    } finally {
+      await page.close();
+    }
+  }
+});
+
+test("ADE-938 stale note keeps Models in place", async ({ context }, info) => {
+  for (const width of [1200, 1440]) {
+    const page = await openRussianPreview(context, width);
+    try {
+      const fixture = fullLimitsPreview();
+      const [first] = fixture.limits.accounts;
+      if (!first || first.reading.state !== "fresh")
+        throw new Error("Missing fresh reading");
+      await addCoreBridge(page, coreBridge, fixture);
+      await page.goto(`/?project=${projectId}`);
+      const { rows, filledCell } = previewCards(page);
+      await expect(rows.locator(".ov-limit-windows")).toHaveCount(3);
+      await page.evaluate(() => document.fonts.ready);
+      const models = filledCell.locator(".ov-card");
+      const before = await previewCardSize(models);
+      first.reading = { ...first.reading, state: "stale", no_new_data: true };
+      await previewLimitsAnswer(page, fixture.limits.accounts);
+      await expect(rows.getByText(/новых данных нет/)).toBeVisible();
+      const after = await previewCardSize(models);
+      console.log(
+        `ADE-938 stale note ${info.project.name} ${width}: Models ${before.height} -> ${after.height} px, top ${before.top} -> ${after.top} px`,
+      );
+      expect.soft(after, "A stale note keeps Models in place").toEqual(before);
+    } finally {
+      await page.close();
+    }
+  }
+});
+
+test("ADE-938 first quota reading beside three status rows", async ({
+  context,
+}, info) => {
+  for (const width of [1200, 1440]) {
+    const page = await openRussianPreview(context, width);
+    try {
+      const fixture = fullLimitsPreview();
+      const [first] = fixture.limits.accounts;
+      if (!first) throw new Error("Missing account");
+      const reading = first.reading;
+      for (const row of fixture.limits.accounts)
+        row.reading = { state: "none", why: "no_reading" };
+      await addCoreBridge(page, coreBridge, fixture);
+      await page.goto(`/?project=${projectId}`);
+      const { limits, rows, filledCell } = previewCards(page);
+      await expect(rows).toHaveCount(3);
+      await expect(rows.locator(".ov-limit-windows")).toHaveCount(0);
+      await expect(limits).toHaveAttribute("data-short-preview", "");
+      await page.evaluate(() => document.fonts.ready);
+      const models = filledCell.locator(".ov-card");
+      const measure = async () => ({
+        models: await previewCardSize(models),
+        limits: await limits.boundingBox(),
+        spend: await page.locator('[data-block="spend"]').boundingBox(),
+      });
+      const before = await measure();
+      first.reading = reading;
+      await previewLimitsAnswer(page, fixture.limits.accounts);
+      await expect(rows.locator(".ov-limit-windows")).toHaveCount(1);
+      await expect(
+        limits,
+        "The first quota reading stops the track fill",
+      ).not.toHaveAttribute("data-short-preview");
+      const after = await measure();
+      console.log(
+        `ADE-938 first reading ${info.project.name} ${width}: ${JSON.stringify({ before, after })}`,
+      );
+      expect(
+        Math.abs(after.models.height - after.models.natural),
+      ).toBeLessThanOrEqual(1);
+    } finally {
+      await page.close();
+    }
+  }
+});
+
+for (const scene of ["short", "payments"] as const) {
+  test(`ADE-938 ${scene} preview keeps columns level`, async ({
+    context,
+  }, info) => {
+    for (const width of [1200, 1440]) {
+      const page = await openRussianPreview(context, width);
+      try {
+        const payments = scene === "payments";
+        if (payments) {
+          await page.goto("/?data=worst&project=worst-payments-gateway");
+        } else {
+          await addCoreBridge(page, coreBridge, overviewFixture());
+          await page.goto(`/?project=${projectId}`);
+        }
+        const { limits, rows, filledCell } = previewCards(page);
+        const block = payments ? "deploy" : "models";
+        await expect(filledCell).toHaveAttribute("data-block", block);
+        await expect(rows).toHaveCount(payments ? 3 : 2);
+        await expect(limits).toHaveAttribute("data-short-preview", "");
+        await page.evaluate(() => document.fonts.ready);
+        const card = await previewCardSize(filledCell.locator(".ov-card"));
+        const bottom = await limits.evaluate(
+          (element) => element.getBoundingClientRect().bottom,
+        );
+        console.log(
+          `ADE-938 ${scene} ${info.project.name} ${width}: ${await rows.count()} rows, ${block} ${card.height} px, content ${card.natural} px, bottom gap ${bottom - card.bottom} px`,
+        );
+        expect(Math.abs(bottom - card.bottom)).toBeLessThanOrEqual(1);
+        if (!payments) {
+          expect(card.height - card.natural).toBeLessThanOrEqual(32);
+        }
+      } finally {
+        await page.close();
+      }
+    }
+  });
+}

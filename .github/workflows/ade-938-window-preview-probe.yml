@@ -1,0 +1,64 @@
+name: ADE-938 quota preview layout
+
+on:
+  push:
+    branches:
+      - DXVSI/probe-ade-938-preview-windows
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus
+      - run: bun install --frozen-lockfile
+      - name: Check the intended failures on the preceding candidate
+        run: |
+          git restore --source=90cd85a6e5ad588ff78a5f4d3f1982d042097b85 -- ui/src/overview
+          bun run build
+          status=0
+          bun run e2e:browser --project=chromium --project=webkit --retries=0 --reporter=list \
+            --grep='ADE-938 (full preview with quota|stale note keeps Models|first quota reading)' \
+            ui/e2e/usage.spec.ts > "$RUNNER_TEMP/window-preview-base.log" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/window-preview-base.log"
+          test "$status" -eq 1
+          grep -F '6 failed' "$RUNNER_TEMP/window-preview-base.log"
+          for message in \
+            'Three quota rows without notes keep Models at its content height' \
+            'A stale note keeps Models in place' \
+            'The first quota reading stops the track fill'; do
+            grep -F "Error: $message" "$RUNNER_TEMP/window-preview-base.log"
+          done
+      - name: Verify the exact candidate in both engines
+        if: always()
+        run: |
+          git restore --source=HEAD -- ui/src/overview
+          bun run build
+          bun run e2e:browser --project=chromium --project=webkit --retries=0 --reporter=list \
+            --grep='ADE-938 (full preview with quota|stale note keeps Models|first quota reading|(short|payments) preview keeps columns level)|heads with main.s latest run and opens in place|shows the PM.s week and both development windows on first open' \
+            ui/e2e/usage.spec.ts ui/e2e/shell.spec.ts
+      - name: Count the requested Russian frames
+        if: always()
+        run: test "$(find artifacts/browser -name 'ade-938-no-note-ru-*.png' | wc -l)" -eq 2
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-938-preview-no-note
+          path: artifacts/browser/**/ade-938-no-note-ru-*.png
+          if-no-files-found: error
+          retention-days: 7
