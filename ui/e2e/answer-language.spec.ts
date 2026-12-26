@@ -35,7 +35,7 @@ const labels = {
   ru: {
     locale: "ru-RU",
     label: "Язык ответов",
-    client: "Как у клиента",
+    client: "Как у агента",
     ru: "Русский",
     en: "Английский",
     next: "Применится при следующем запуске",
@@ -47,7 +47,7 @@ const labels = {
     openStart: "Запустить агента",
     startClaude: "Запустить Claude Code",
     more: "Ещё действия",
-    replace: "Заменить агента…",
+    replace: "Заменить агента, модель или аккаунт…",
     replaceForm: "Заменить агента",
     submit: "Заменить",
     review: "Проверить и запустить",
@@ -56,7 +56,7 @@ const labels = {
   en: {
     locale: "en-US",
     label: "Answer language",
-    client: "As the client",
+    client: "As the agent has it",
     ru: "Russian",
     en: "English",
     next: "Applies on next start",

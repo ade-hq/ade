@@ -84,21 +84,27 @@ import { strings } from "../strings";
 import { restartObstacle } from "../waiting/agent-wait";
 import { RestoreTabNote, restoreResetTime } from "./RestoreSummary";
 import {
+  atMoveLimit,
   blockedByHold,
   keepsFollowing,
   moveNoticeText,
   moveErrorText,
+  moveSessionBlock,
+  moveSessionFileReason,
   moveSkipText,
   moveStepText,
   moveTargets as targetsOf,
-  noTargetText,
   noticeSkips,
   ownMoveSpeaks,
-  plainHome,
   refusedForBilling,
   returnedForBilling,
 } from "./moves";
-import { handoverErrorText, runningLine, unfinished } from "./handover";
+import {
+  handoverErrorText,
+  replacementLabel,
+  runningLine,
+  unfinished,
+} from "./handover";
 import {
   accountName,
   createLaunchPreview,
@@ -897,12 +903,7 @@ export function RoleTabHeader(props: {
     return kind === "handover" ? strings.handover.busy : kind && text[kind];
   };
   // ADE-58 N4: Claude Code writes the session file with the first message.
-  const sessionFileReason = () =>
-    agent().session.resumable
-      ? undefined
-      : usageTotal(props.terminal) > 0 || agent().client !== "claude_code"
-        ? text.missing
-        : text.notWritten;
+  const sessionFileReason = () => moveSessionFileReason(props.terminal);
   const limitHolds = () => (restoreResumeAt() ?? 0) > clock();
   const resumeReason = () =>
     limitHolds() ? restoreLimitReason() : (busyReason() ?? sessionReason());
@@ -932,28 +933,8 @@ export function RoleTabHeader(props: {
   // nothing reached it since only the core can tell, when it is asked.
   const moveReason = () => busyReason() ?? moveBlock();
   /** Why the session cannot move, apart from an operation it waits for. */
-  const moveBlock = () => {
-    const client = agent().client;
-    if (
-      client !== "claude_code" &&
-      client !== "qwen_code" &&
-      client !== "codex"
-    )
-      return text.moveClient;
-    // First, since neither a limit nor another account changes it.
-    const current = readingAccount();
-    if (current && plainHome(current)) return text.moveFromPlainHome;
-    if (restoreLimit()) return sessionFileReason() ?? noTargetReason();
-    if (props.terminal.state !== "running" || agent().state !== "at_limit")
-      return text.moveNotAtLimit;
-    if (client !== "codex" && agent().limit?.kind !== "usage_limit")
-      return text.moveNotAtLimit;
-    // The move needs the session's file in the target's reach (accounts.md 5.4).
-    const file = sessionFileReason();
-    if (file) return file;
-    return noTargetReason();
-  };
-  const noTargetReason = () => noTargetText(accountsRead(), currentAccount());
+  const moveBlock = () =>
+    moveSessionBlock(props.terminal, accountsRead().value, readingAccount());
   // The move of this role, read again until it settles. One read that fails
   // is tried again; the line stops following it after two in a row.
   const ownMove = () => props.controls.moved(agent().role_id);
@@ -1096,27 +1077,22 @@ export function RoleTabHeader(props: {
     };
   };
   /**
-   * «Сменить аккаунт» opens the move when the session can move now (it keeps
+   * The account shortcut opens the move when the session can move now (it keeps
    * the session, accounts.md 5.2); otherwise «Заменить агента», whose
    * account field it focuses.
    */
   const accountPanel = (): "move" | "replace" =>
     moveReason() ? "replace" : "move";
   const replaceAccountId = createUniqueId();
-  /**
-   * Why «Сменить аккаунт…» replaces the agent instead of moving the session
-   * (review B14), current whenever the row can run.
-   */
-  const accountHint = () => {
-    const why = moveBlock();
-    return why ? text.moveFallback(why) : undefined;
-  };
+  const replaceLabel = () => replacementLabel(agent().client, props.sandbox);
   /** The actions this opening shows; they change state in it, not place. */
   const [menu, setMenu] = createSignal<{
     resume: boolean;
     /** Why the session could not go on as the menu opened: its line's room. */
     resumeRoom: string;
     newSession: boolean;
+    /** The previous answer had no extra line. Keep this opening compact. */
+    compactPermission: boolean;
   }>();
   const menuOpen = () => menu() !== undefined;
   const closeMenu = () => {
@@ -1330,20 +1306,20 @@ export function RoleTabHeader(props: {
   const permissionNote = () => savedPermissionNote(agent(), saved());
   const clientDecides = () =>
     !props.sandbox && saved().permission === "default";
-  // ADE-550: what «Как у клиента» means for the role's next start.
-  const clientPrompts = press.hold(
-    createClientPrompts({
-      client: props.controls.client,
-      args: () =>
-        clientDecides() && (menuOpen() || panel() === "permission")
-          ? {
-              client: agent().client,
-              project_id: props.controls.projectId(),
-              role_id: agent().role_id,
-            }
-          : undefined,
-    }),
-  );
+  // ADE-550: what «Как у агента» means for the role's next start.
+  const promptArgs = () => ({
+    client: agent().client,
+    project_id: props.controls.projectId(),
+    role_id: agent().role_id,
+  });
+  const readClientPrompts = createClientPrompts({
+    client: props.controls.client,
+    args: () =>
+      clientDecides() && (menuOpen() || panel() === "permission")
+        ? promptArgs()
+        : undefined,
+  });
+  const clientPrompts = press.hold(readClientPrompts);
   const permissionHint = (line: string | undefined) =>
     [
       permissionName(saved().permission),
@@ -1454,10 +1430,14 @@ export function RoleTabHeader(props: {
       (client !== "codex" || session.resumable);
     const continues =
       Boolean(restoreLimit()) || (!props.sandbox && !sessionReason());
+    const previous = readClientPrompts.last(promptArgs());
     setMenu({
       resume,
       resumeRoom: (resume && sessionReason()) || "",
       newSession: (!stopped || continues) && !managedFallback(),
+      compactPermission: Boolean(
+        previous && !clientPromptsLine(previous.prompts, client),
+      ),
     });
   };
   const toggleMenu = () => {
@@ -1471,6 +1451,15 @@ export function RoleTabHeader(props: {
     }
     openMenu();
   };
+  const moveChoiceInMenu = press.hold(() => {
+    if (
+      !menuOpen() ||
+      props.sandbox ||
+      (!atMoveLimit(props.terminal) && !reachedLimit())
+    )
+      return undefined;
+    return { blocked: moveBlock() };
+  });
   // The line above the actions comes and goes in an open menu; the actions
   // stay where they are, under the pointer too.
   let rowsAt: number | undefined;
@@ -2369,7 +2358,11 @@ export function RoleTabHeader(props: {
           <div
             id={menuId}
             ref={(element) => (menuPanel = element)}
-            class="role-tab-menu"
+            class={
+              atMoveLimit(props.terminal)
+                ? "role-tab-menu role-tab-menu-at-limit"
+                : "role-tab-menu"
+            }
             role="group"
             aria-label={text.more}
             hidden={!menuOpen()}
@@ -2432,30 +2425,22 @@ export function RoleTabHeader(props: {
             <Show when={menuOpen()}>
               <div class="role-menu-group">
                 <RoleAction
-                  label={strings.handover.menu}
+                  label={replaceLabel()}
                   icon={<SwapIcon />}
                   unavailable={Boolean(busyReason())}
                   describedBy={busyLineId()}
+                  hintLead={moveChoiceInMenu()?.blocked}
+                  hint={strings.handover.newSessionNote}
                   run={closeThen(() => toggleOptions("replace"))}
                 />
-                {/* ADE-281 (PM point b): one way to change the account, at
-                    any time: the session moves where the client allows,
-                    else the handover form opens at its account. The line
-                    says what the click does and why (ADE-482). */}
-                <Show when={!props.sandbox}>
+                <Show when={moveChoiceInMenu() && !moveChoiceInMenu()?.blocked}>
                   <RoleAction
-                    label={strings.actions.labels.roleAccount}
+                    label={text.moveMenu}
                     icon={<SwapIcon />}
                     unavailable={Boolean(busyReason())}
                     describedBy={busyLineId()}
-                    hint={accountHint() ?? text.accountNote}
-                    run={closeThen(() => {
-                      const kind = accountPanel();
-                      toggleOptions(
-                        kind,
-                        kind === "replace" ? replaceAccountId : undefined,
-                      );
-                    })}
+                    hint={text.accountNote}
+                    run={closeThen(() => toggleOptions("move"))}
                   />
                 </Show>
                 <Show when={chosenClient()}>
@@ -2487,10 +2472,16 @@ export function RoleTabHeader(props: {
                   <RoleAction
                     label={strings.rolePermission.label}
                     icon={<ShieldIcon />}
-                    hint={permissionHint(clientPromptsLine(clientPrompts()))}
+                    hint={permissionHint(
+                      menu()?.compactPermission
+                        ? undefined
+                        : clientPromptsLine(clientPrompts(), agent().client),
+                    )}
                     room={
-                      clientDecides()
-                        ? permissionHint(longestClientPromptsLine())
+                      clientDecides() && !menu()?.compactPermission
+                        ? permissionHint(
+                            longestClientPromptsLine(agent().client),
+                          )
                         : undefined
                     }
                     run={closeThen(() => toggleOptions("permission"))}
@@ -2591,7 +2582,7 @@ export function RoleTabHeader(props: {
               when={resetWait()}
               fallback={
                 <RoleAction
-                  label={lineHoldsMove() ? text.moveAction : text.changeAccount}
+                  label={moveBlock() ? replaceLabel() : text.moveMenu}
                   reason={busyReason()}
                   run={changeAccount}
                   expanded={panel() === accountPanel()}
@@ -2686,6 +2677,7 @@ export function RoleTabHeader(props: {
             <Match when={panel() === "language"}>
               <AnswerLanguageField
                 anchored
+                client={agent().client}
                 value={saved().language}
                 busy={props.controls.busy()}
                 note={languageNote()}
@@ -3023,7 +3015,9 @@ export function RoleTabHeader(props: {
       <Show when={removing()}>
         <div class="core-confirm role-tab-remove">
           <p>
-            {text.removeConfirm}
+            {agent().client
+              ? text.removeConfirmFor(strings.accounts.clients[agent().client])
+              : text.removeConfirm}
             <Show
               when={
                 !props.single &&
@@ -3108,19 +3102,25 @@ export function RoleAction(props: {
   describedBy?: string;
   /** What running it will do, said under the label while no reason is. */
   hint?: string;
+  /** A reason on its own line above an enabled action's hint. */
+  hintLead?: string;
   /** The longest hint that may still come while the menu is open. */
   room?: string;
   /** Draws a compact action's reason under it, not in its tooltip. */
   showReason?: boolean;
 }) {
   const reason = createUniqueId();
-  const line = () => props.reason ?? props.hint;
+  const detail = () => props.reason ?? props.hint;
+  const line = () =>
+    props.hintLead
+      ? [props.hintLead, detail()].filter(Boolean).join("\n")
+      : detail();
   const drawn = () => !props.compact || props.showReason;
   // The longest line of this opening keeps its room, so the rows below stay
   // put while a reason comes and goes (ADE-281 B9). A line the core still owes
   // has its room from the start (ADE-550).
   const kept = createMemo((last: string = "") =>
-    [props.reason ?? "", props.hint ?? "", props.room ?? ""].reduce(
+    [line() ?? "", props.room ?? ""].reduce(
       (longest, each) => (each.length > longest.length ? each : longest),
       last,
     ),
@@ -3159,7 +3159,12 @@ export function RoleAction(props: {
           class={drawn() ? "role-action-reason" : "visually-hidden"}
           data-kept={kept()}
         >
-          <span>{line()}</span>
+          <span>
+            <Show when={props.hintLead} fallback={detail()}>
+              <span class="role-action-hint-lead">{props.hintLead}</span>{" "}
+              <span>{detail()}</span>
+            </Show>
+          </span>
         </small>
       </Show>
     </div>

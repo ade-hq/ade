@@ -1276,6 +1276,10 @@
   }
 }
 
+.role-tab-menu-at-limit {
+  inline-size: min(23rem, calc(100vw - 1rem));
+}
+
 .role-tab-menu .role-tab-action {
   justify-items: stretch;
 }
@@ -1392,7 +1396,12 @@
 
 .role-tab-menu .role-action-reason::after {
   content: attr(data-kept);
+  white-space: pre-line;
   visibility: hidden;
+}
+
+.role-action-hint-lead {
+  display: block;
 }
 
 .role-tab-menu .role-tab-action > button.danger {

@@ -879,7 +879,7 @@ const pairedTest = test.extend<{
 const labels = {
   en: {
     more: "More actions",
-    open: "Replace agent…",
+    open: "Replace agent, model, or account…",
     form: "Replace agent",
     replace: "Replace",
     cancelReplace: "Cancel",
@@ -907,7 +907,7 @@ const labels = {
   },
   ru: {
     more: "Ещё действия",
-    open: "Заменить агента…",
+    open: "Заменить агента, модель или аккаунт…",
     form: "Заменить агента",
     replace: "Заменить",
     cancelReplace: "Отмена",

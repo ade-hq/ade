@@ -154,7 +154,9 @@ test("@chromium the start button follows a different client and the server switc
   const { fields, start } = await form(page, listed);
   const toggle = fields.getByRole("switch", { name: "Ваш сервер моделей" });
   await toggle.click();
-  await fields.getByRole("combobox", { name: "Клиент", exact: true }).click();
+  await fields
+    .getByRole("combobox", { name: "Программа агента", exact: true })
+    .click();
   await page.getByRole("option", { name: "Qwen Code", exact: true }).click();
   await expect(start).toHaveAccessibleName("Запустить Qwen Code");
   await toggle.click();
@@ -566,7 +568,9 @@ test("@chromium a role on a person's own server says nothing of a missing accoun
     .click();
   const form = page.locator(".core-role-form");
   await form.getByRole("textbox", { name: "Название роли" }).fill("Ревьюер");
-  await form.getByRole("combobox", { name: "Клиент", exact: true }).click();
+  await form
+    .getByRole("combobox", { name: "Программа агента", exact: true })
+    .click();
   await page.getByRole("option", { name: /^OpenCode 2/ }).click();
   await form.getByRole("button", { name: "Запустить", exact: true }).click();
   const missing = form.getByText("Для OpenCode 2 нет аккаунта");
@@ -666,7 +670,7 @@ async function chooses(
   page: Page,
   form: Locator,
   /** `listed`: the form offers its models in a list, and the person types another. */
-  { client = "Клиент", listed = false } = {},
+  { client = "Программа агента", listed = false } = {},
 ) {
   await form.getByRole("combobox", { name: client, exact: true }).click();
   await page.getByRole("option", { name: /^OpenCode 2/ }).click();
@@ -735,7 +739,9 @@ test("@webkit the replacement keeps its place for the own server's switch", asyn
     .getByRole("region", { name: "Агент проекта" })
     .getByRole("region", { name: "Агент", exact: true });
   await header.getByRole("button", { name: "Ещё действия" }).click();
-  await header.getByRole("button", { name: "Заменить агента…" }).click();
+  await header
+    .getByRole("button", { name: "Заменить агента, модель или аккаунт…" })
+    .click();
   const form = header.getByRole("form", { name: "Заменить агента" });
   await chooses(page, form, { listed: true });
   await expect(form.locator('button[type="submit"]')).toBeEnabled();

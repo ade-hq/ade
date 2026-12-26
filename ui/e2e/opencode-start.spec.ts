@@ -30,7 +30,7 @@ const labels = {
   ru: {
     locale: "ru-RU",
     reason: "Сначала добавьте аккаунт OpenCode: «Настройки» → «Аккаунты».",
-    client: "Клиент",
+    client: "Программа агента",
     wizardClient: "CLI агента",
     team: /^Команда/,
     account: "Аккаунт",
@@ -42,7 +42,7 @@ const labels = {
     start: "Запустить",
     openStart: "Запустить агента",
     more: "Ещё действия",
-    replace: "Заменить агента…",
+    replace: "Заменить агента, модель или аккаунт…",
     replaceForm: "Заменить агента",
     now: "сейчас",
     noIntroduction:
@@ -55,7 +55,7 @@ const labels = {
   en: {
     locale: "en-US",
     reason: "Add an OpenCode account first: Settings → Accounts.",
-    client: "Client",
+    client: "Agent program",
     wizardClient: "Agent CLI",
     team: /^Team/,
     account: "Account",
@@ -67,7 +67,7 @@ const labels = {
     start: "Start",
     openStart: "Start the agent",
     more: "More actions",
-    replace: "Replace agent…",
+    replace: "Replace agent, model, or account…",
     replaceForm: "Replace agent",
     noIntroduction:
       "OpenCode does not get this introduction yet. Put anything important in your first message.",

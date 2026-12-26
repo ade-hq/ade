@@ -563,7 +563,7 @@ for (const locale of ["en", "ru"] as const) {
 // ADE-418 (import.md): the permission a role has, before the import and after.
 for (const locale of ["en", "ru"] as const) {
   const ru = locale === "ru";
-  const asClient = ru ? "Как у клиента" : "As the client";
+  const asClient = ru ? "Как у агента" : "As the agent has it";
   for (const width of [390, 1024, 1200, 1440])
     test(`router import names the permissions at ${width} in ${locale}`, async ({
       page,

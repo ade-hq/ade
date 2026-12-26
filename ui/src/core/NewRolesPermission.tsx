@@ -117,7 +117,7 @@ export function NewRolesPermission(props: { core: CoreActions }) {
           {/* The dialog says it too, but it does not open while there are no roles to change. */}
           <Show when={permission() === "full"}>
             <p id={consequence} class="new-roles-consequence">
-              {strings.rolePermission.fullNote}
+              {strings.rolePermission.fullNoteGeneric}
             </p>
           </Show>
           <div class="new-roles-apply">
@@ -162,7 +162,7 @@ export function NewRolesPermission(props: { core: CoreActions }) {
                       )}
                     </p>
                     <Show when={asked().permission === "full"}>
-                      <p>{strings.rolePermission.fullNote}</p>
+                      <p>{strings.rolePermission.fullNoteGeneric}</p>
                     </Show>
                     <p>{text.nextStart}</p>
                   </div>

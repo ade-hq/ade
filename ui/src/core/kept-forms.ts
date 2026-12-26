@@ -47,6 +47,7 @@ export function createKeptForms(projectId: string) {
     terminals: createStartDraft(values("terminals")),
   };
   const role = createRoleDraft(values("role"));
+  const pm = createRoleDraft(values("pm"));
   /** The client picked for the project's one agent, on «Обзор» and «Терминалы». */
   const client = createSignal<ClientPick | undefined>(
     record(saved.client) ? (saved.client as ClientPick) : undefined,
@@ -57,7 +58,8 @@ export function createKeptForms(projectId: string) {
         overview: setIn(forms.overview),
         agents: setIn(forms.agents),
         terminals: setIn(forms.terminals),
-        role: role.opened[0]() && roleChanged(role) ? setIn(role) : undefined,
+        role: roleChanged(role) ? setIn(role) : undefined,
+        pm: roleChanged(pm) ? setIn(pm) : undefined,
         client:
           forms.overview.opened[0]() || forms.terminals.opened[0]()
             ? client[0]()
@@ -65,5 +67,5 @@ export function createKeptForms(projectId: string) {
       }),
     (now) => keepEntry(keyOf(projectId), now === "{}" ? undefined : now),
   );
-  return { ...forms, role, client };
+  return { ...forms, role, pm, client };
 }

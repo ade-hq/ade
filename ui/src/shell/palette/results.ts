@@ -39,7 +39,7 @@ export type View =
   /** A project's or an agent's actions. */
   | { kind: "actions"; noun: Target }
   /** The targets of a command that had none on screen. */
-  | { kind: "step"; id: ActionId; label: string };
+  | { kind: "step"; id: ActionId; label: string; focusAccount?: true };
 
 export type GroupId =
   | "recent"
@@ -66,6 +66,8 @@ export interface Row {
   /** `note` says why something is missing and runs nothing. */
   kind: "action" | "step" | "more" | "all" | "note";
   id?: ActionId;
+  /** A search for the account shortcut opens replacement at its account field. */
+  focusAccount?: true;
   target?: Target;
   label: string;
   /** Where the bold part of the label is, by the query's words. */
@@ -89,6 +91,27 @@ export interface Group {
 }
 
 const perGroup = 5;
+
+const accountQuery = (query: string) =>
+  Boolean(query.trim()) &&
+  matchScore(query, text.labels.roleAccount, [], "") >= 60;
+
+/** Match the shortcut as a phrase so it does not also match “Change model”. */
+const accountAliasScore = (id: ActionId, query: string) =>
+  (id === "role.replace" || id === "role.changeAccount") && accountQuery(query)
+    ? 40
+    : 0;
+
+function replacementAccount(ctx: ActionContext, target: Target) {
+  if (target.kind !== "role") return false;
+  const role = roleOf(ctx, target.roleId);
+  return (
+    role &&
+    !role.sandbox &&
+    role.client !== "antigravity" &&
+    !role.canMoveSession
+  );
+}
 
 /** Case, ё and compatibility forms folded, as the core folds them (card B). */
 export function fold(value: string): string {
@@ -187,6 +210,12 @@ function actionRow(
     key: recentId(entry.id, target),
     kind: "action",
     id: entry.id,
+    focusAccount:
+      entry.id === "role.replace" &&
+      accountQuery(query) &&
+      replacementAccount(ctx, target)
+        ? true
+        : undefined,
     target,
     label,
     marks: query.trim() ? marksOf(query, label) : [],
@@ -195,11 +224,9 @@ function actionRow(
     noun: entry.noun === true,
     shortcut: entry.shortcut?.(target),
     client: entry.client?.(target, ctx) ?? null,
-    score: matchScore(
-      query,
-      label,
-      entry.keywords?.() ?? [],
-      chipOf(ctx, target),
+    score: Math.max(
+      matchScore(query, label, entry.keywords?.() ?? [], chipOf(ctx, target)),
+      accountAliasScore(entry.id, query),
     ),
   };
 }
@@ -218,17 +245,17 @@ function stepRow(
     key: `step:${entry.id}:${label}`,
     kind: "step",
     id: entry.id,
+    focusAccount:
+      entry.id === "role.replace" && accountQuery(query) ? true : undefined,
     label,
     marks: query.trim() ? marksOf(query, label) : [],
     chip: "",
     state: { kind: "ready" },
     noun: true,
     client: null,
-    score: matchScore(
-      query,
-      label,
-      [...(entry.keywords?.() ?? []), ...also],
-      "",
+    score: Math.max(
+      matchScore(query, label, [...(entry.keywords?.() ?? []), ...also], ""),
+      accountAliasScore(entry.id, query),
     ),
   };
 }
@@ -321,6 +348,7 @@ function searchRows(ctx: ActionContext, query: string): Map<GroupId, Row[]> {
     // Nothing of the command's on screen: a step that lists its targets.
     // With one on screen the others are in their project's or agent's actions.
     if (!entry.step || placed.length > 0) continue;
+    if (entry.id === "role.changeAccount" && ctx.place.roleId) continue;
     const targets = entry.targets(ctx);
     const labels = new Set(targets.map((target) => stepOf(ctx, entry, target)));
     // A step of its own label is found by its targets' labels too.
@@ -443,6 +471,7 @@ function mainActions(ctx: ActionContext, noun: Target): Row[] {
       ...pick(running ? "role.stop" : "role.start", noun),
       ...pick("role.restart", noun),
       ...pick("role.changeModel", noun),
+      ...pick("role.replace", noun),
       ...pick("role.changeAccount", noun),
     ];
   }
@@ -658,8 +687,12 @@ export function paletteGroups(
       .targets(ctx)
       .filter((target) => stepOf(ctx, entry, target) === view.label)
       .map((target) => actionRow(ctx, entry, target, query, { chip: true }))
-      .map((row) => ({
+      .map((row): Row => ({
         ...row,
+        focusAccount:
+          view.focusAccount && row.target && replacementAccount(ctx, row.target)
+            ? true
+            : undefined,
         // The command is chosen; the query names its target.
         score: asked ? matchScore(query, row.chip, [], "") : 1,
       }))

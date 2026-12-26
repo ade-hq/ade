@@ -37,6 +37,8 @@ export interface RoleItem {
   managed?: true;
   /** Its handover is unfinished, so the core refuses its starts (handover.md 3.1). */
   handingOver?: true;
+  /** The session is at a limit and another account can take it. */
+  canMoveSession?: true;
 }
 
 export interface TerminalItem {
