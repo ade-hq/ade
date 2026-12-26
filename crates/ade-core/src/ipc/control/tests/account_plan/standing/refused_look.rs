@@ -50,11 +50,12 @@ async fn a_limit_told_beside_a_held_store_is_stored_with_its_reset() {
             "resetsAt": reset / 1_000, "isUsingOverage": false,
             "unifiedWindows": {"five_hour": window}}))
         .unwrap();
-    // The second look comes a second after the first, so it has heard the client.
-    wait("two refused looks", || {
-        (traced(&core, REFUSED) >= before + 2).then_some(())
+    // The first look may have come before the client's line. The second comes a second after it.
+    wait("a refused look", || {
+        (traced(&core, REFUSED) > before).then_some(())
     })
     .await;
+    tokio::time::sleep(Duration::from_millis(1600)).await;
     held.execute_batch("ROLLBACK;").unwrap();
 
     let cut = json!({"prompt_id": "turn", "error": "rate_limit"});
