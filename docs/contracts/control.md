@@ -551,7 +551,7 @@ No new code. The reserved codes of core-ipc 2.9 come into use, and `DetailsByCod
 | `approval_required` | `approval_id`, `reasons`, `expires_at` |
 | `approval_invalid` | `approval_id`, `reason`: `pending`, `denied`, `expired`, `used`, `mismatch` (another caller, operation or arguments), `terms_changed` (with `changed`, the field names), `unknown` |
 | `session_expired` (`bye`) | `name` |
-| `not_idle` | optional `reason`: `working`, `draft_possible`, `needs_owner`, `no_source` (7.1) |
+| `not_idle` | optional `reason`: `working`, `draft_possible`, `needs_owner`, `no_source` (7.1). Dispatch uses `dispatch_unwoken` when an idle role has no wake and the core cannot stop it safely. It uses `background_work` when the agent still has known background work. |
 
 ### 6.4 The result of a launch
 
@@ -638,6 +638,8 @@ Codex's `notify` callback reports a turn's end. The TUI can then start a queued 
 
 The pending lifecycle stop after a returned task or submitted verdict follows tasks 2.2. The lead can request it through `agent.stop` with its existing grant and the input check in tasks 2.2. The owner can confirm **Stop now** from the tab. A turn-end report retries the stop. To clear owner input the core needs evidence that the turn processing it has ended, with confirmed idle on Claude Code. The rest conditions for `terminal.wait`, reap and handover keep the evidence defined above.
 
+A dispatch-driven stop (tasks 2.2) also checks for background work and a pending question or permission. For a Codex or Antigravity generation resumed without a brief, it can use the evidence that the generation has taken no input and has had no turn, when the verified session that the resume selected still matches. It checks the generation and input position at the stop. A turn-end callback or a quiet terminal alone supplies no such evidence. The rules for `terminal.wait`, reap and handover use the at-rest evidence above.
+
 ### 7.2 Message delivery
 
 No ADE component may write a message, mailbox notice or handover request into an agent's terminal input line. This applies to typing, paste, synthetic submissions, file pointers and writes through a proxy or another process. Waiting for the owner to stop typing, for the tab to lose focus or for it to reach rest is never a delivery path. That a message is urgent, or that nobody has read it for long, changes nothing here: it goes to the next one instead (tasks 3.6). The PTY input path carries explicit owner input and emulator protocol replies. Lifecycle controls have their own authorization and carry no message data.
@@ -646,7 +648,7 @@ Event: on 2026-12-16 at 05:2x +07, the owner reported that an agent's message wa
 
 Roles, duty sessions and other callers with the mail grants use `mail.send` (tasks 3, 7.3). The core stores the message before any notification. A client may wake through a qualified native inbox or a dedicated structured turn protocol (adapters 6.6). Otherwise the message stays queued until an authorized inbox read or wait. A caller outside ADE uses the existing project session and mail grants. The legacy `terminal.send` wire name stays reserved and unsupported, with no CLI command or approval flow.
 
-A new generation's explicit launch brief travels through the vendor launch interface (6.4). This includes dispatch to a returned worker or reviewer, after its previous generation has ended and launch approvals are settled (tasks 2.2). Ordinary messages to a running role use mail. A handover can use a qualified structured note request or build the pack from its excerpt (handover 2.5).
+A new generation's explicit launch brief travels through the vendor launch interface (6.4). This includes dispatch to a returned worker or reviewer or to an idle role, after its previous generation has ended and launch approvals are settled (tasks 2.2). Ordinary messages to a running role use mail. A handover can use a qualified structured note request or build the pack from its excerpt (handover 2.5).
 
 ### 7.3 `terminal.wait`
 
