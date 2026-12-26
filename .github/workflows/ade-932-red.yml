@@ -1,0 +1,59 @@
+name: ADE-932 dispatch regression probe
+
+on:
+  push:
+    branches: ["DXVSI/probe-ade-932-red"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  red:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public content
+        run: node scripts/check-public.mjs
+      - name: Set up the runner
+        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - name: Prove each named case fails at its own assertion
+        shell: bash
+        run: |
+          failed=0
+          case_red() {
+            local target=$1 case=$2 expected=$3 log
+            log=$(mktemp)
+            echo "::group::$case"
+            if cargo test --locked -p ade-core --features test-loopback "$target" "$case" -- --exact --nocapture >"$log" 2>&1; then
+              echo "::error::$case unexpectedly passed"
+              failed=1
+            elif grep -Fq "$expected" "$log"; then
+              echo "Observed expected failure for $case"
+            else
+              echo "::error::$case failed without reaching its regression assertion"
+              failed=1
+            fi
+            cat "$log"
+            rm "$log"
+            echo "::endgroup::"
+          }
+          path=ipc::control::tests::account_plan::dispatch_wake
+          case_red --lib "$path::codex_resumed_without_a_brief_starts_the_task_in_the_same_thread" 'dispatch did not start idle Codex'
+          case_red --lib "$path::idle_claude_without_an_open_wait_starts_with_the_task" 'dispatch did not start idle Claude Code'
+          case_red --lib "$path::a_possible_draft_refuses_dispatch_without_leaving_mail" 'dispatch did not refuse a possible draft'
+          case_red --lib "$path::codex_after_a_turn_refuses_then_resume_and_the_same_dispatch_start_it" 'dispatch did not refuse Codex after its turn'
+          case_red --lib "$path::two_dispatches_to_a_pristine_resume_launch_only_once" 'one concurrent dispatch must reserve the idle generation'
+          case_red '--test=ade_cli' task_commands::dispatch_during_a_turn_prints_that_the_task_is_waiting 'dispatch did not say that the task is waiting'
+          exit "$failed"
