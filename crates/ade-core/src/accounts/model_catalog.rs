@@ -1021,6 +1021,9 @@ impl Service {
     /// a name for the windows of one model (accounts.md 4.4).
     fn start_model(&self, store: &Store, row: &AccountRecord, start: &StartOn<'_>) -> gate::Model {
         let listed = self.claude_names(row);
+        if row.account.client == AccountClient::Antigravity {
+            return gate::Model::of_antigravity(start.model, row.account.limits.as_ref());
+        }
         if row.account.client != AccountClient::ClaudeCode {
             return gate::Model::new(None, &listed);
         }
@@ -1123,7 +1126,7 @@ impl Service {
         row: &AccountRecord,
         start: &StartOn<'_>,
     ) -> AccountRecord {
-        if !gate::stands_apart(row.account.limits.as_ref()) {
+        if !gate::differs_by_model(row.account.limits.as_ref()) {
             return row.clone();
         }
         let model = self.start_model(store, row, start);
@@ -1163,7 +1166,7 @@ impl Service {
         role: &str,
         resets_at: Option<i64>,
     ) -> std::result::Result<AccountRecord, StoreError> {
-        if !gate::stands_apart(row.account.limits.as_ref()) {
+        if !gate::differs_by_model(row.account.limits.as_ref()) {
             return Ok(row.clone());
         }
         let role = store.role(role)?;

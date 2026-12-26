@@ -9,8 +9,9 @@ pub(crate) mod managed;
 mod model;
 
 pub(crate) use model::{
-    APPS_WEEK, Model, StartOn, Unsure, for_everyone, is_apps_week, named_models, names_one_model,
-    narrow, narrowed, of_apps, of_everyone, of_one_model, stands_apart,
+    APPS_WEEK, HOSTED_MODELS, Model, ModelGroup, StartOn, Unsure, bounded, differs_by_model,
+    for_everyone, is_apps_week, named_models, names_one_model, narrow, narrowed, of_apps,
+    of_everyone, of_one_model, stands_apart,
 };
 
 use super::{Result, get, store_error};
@@ -189,6 +190,8 @@ struct Current<'a> {
     end: Option<i64>,
     /// When the window started; `None` when it cannot be told.
     start: Option<i64>,
+    /// The limit of a group of models that the start is not in: only the person's bounds count it.
+    other_group: bool,
 }
 
 struct Windows<'a> {
@@ -246,7 +249,7 @@ fn windows(reading: Option<&AccountLimitReading>, at: i64) -> Windows<'_> {
     let read_at = parse_limit_timestamp(&reading.read_at);
     let mut unknown = reading.verdict == LimitVerdict::Unknown;
     let mut current = Vec::new();
-    for window in &reading.windows {
+    for (window, other_group) in bounded(reading) {
         let read_at = read_time(window, read_at);
         let length = length_ms(window);
         let reset = match window.resets_at.as_deref() {
@@ -275,6 +278,7 @@ fn windows(reading: Option<&AccountLimitReading>, at: i64) -> Windows<'_> {
             used,
             end,
             start,
+            other_group,
         });
     }
     Windows { current, unknown }

@@ -3,8 +3,9 @@
 use std::collections::BTreeSet;
 
 use crate::{
+    accounts::gate::HOSTED_MODELS,
     agents::qwen,
-    pick::{HOSTED_MODELS, named_reviewers},
+    pick::named_reviewers,
     store::{AccountRecord, Store, StoreError},
     tasks::{independence, vendors::vendor},
     wire::{agents::AccountClient, tasks::TaskVendor},

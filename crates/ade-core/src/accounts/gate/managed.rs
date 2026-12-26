@@ -1,8 +1,8 @@
 //! Managed plan gates shared by admission, safe stops and both account views.
 
 use super::{
-    Current, Usage, attributed_share, ceiling, floor_percent, gate, largest, lifting, unmeasured,
-    window_class, windows,
+    Current, ModelGroup, Usage, attributed_share, bounded, ceiling, floor_percent, gate, largest,
+    lifting, unmeasured, window_class, windows,
 };
 use crate::supervisor::timestamp;
 use crate::{
@@ -109,7 +109,12 @@ pub(crate) fn evaluate(
     });
     let current = windows(fresh, at);
     let incomplete = current.unknown
-        || fresh.is_some_and(|reading| current.current.len() != reading.windows.len());
+        || fresh.is_some_and(|reading| current.current.len() != bounded(reading).count());
+    let own: Vec<_> = (current.current.iter())
+        .filter(|window| !window.other_group)
+        .collect();
+    let own_incomplete =
+        current.unknown || fresh.is_some_and(|reading| own.len() != reading.windows.len());
     let mut limits = Vec::new();
     if let Some(limit) = account.limit_ceiling_percent
         && let Some(mut value) = ceiling(Some(limit), fresh, at)
@@ -122,8 +127,8 @@ pub(crate) fn evaluate(
     let capabilities = &account.client.definition().capabilities;
     let mut vendor = vendor_limit(
         reading,
-        &current.current,
-        incomplete,
+        &own,
+        own_incomplete,
         at,
         capabilities.limit_probe.is_some(),
     );
@@ -176,9 +181,10 @@ pub(crate) fn evaluate(
     Ok(result)
 }
 
+/// `windows`: those whose limit holds the start.
 fn vendor_limit(
     reading: Option<&AccountLimitReading>,
-    windows: &[Current<'_>],
+    windows: &[&Current<'_>],
     incomplete: bool,
     at: i64,
     can_probe: bool,
@@ -186,8 +192,11 @@ fn vendor_limit(
     let quota = reading
         .filter(|reading| reading.source == LimitSource::QwenQuotaError)
         .map(|reading| super::windows(Some(reading), at));
-    let windows = quota.as_ref().map_or(windows, |quota| &quota.current);
-    let mut full = windows.iter().filter_map(full_window).peekable();
+    let windows = match &quota {
+        Some(quota) => quota.current.iter().collect(),
+        None => windows.to_vec(),
+    };
+    let mut full = (windows.iter().copied()).filter_map(full_window).peekable();
     if full.peek().is_some() {
         // A Qwen quota error is positive exhaustion evidence until its reset.
         lifting(full)
@@ -199,9 +208,7 @@ fn vendor_limit(
         gate(LimitGateState::Unknown)
     } else {
         largest(
-            windows
-                .iter()
-                .filter_map(|window| window.used.map(|used| (window, used))),
+            (windows.iter().copied()).filter_map(|window| window.used.map(|used| (window, used))),
             LimitGateState::Under,
         )
     }
@@ -312,7 +319,8 @@ pub(crate) fn overflow_gate(
     // A maximum on the week of one model holds no other: it shows the use and does not count.
     let aside = fresh.and_then(|reading| {
         let mut aside = reading.set_aside.iter();
-        aside.find(|window| window.name == maximum.window)
+        aside
+            .find(|window| window.name == maximum.window && ModelGroup::of_window(window).is_none())
     });
     match aside {
         Some(window) => projection(

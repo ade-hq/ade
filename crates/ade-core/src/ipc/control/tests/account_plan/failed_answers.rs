@@ -324,3 +324,40 @@ async fn a_used_up_group_of_antigravity_holds_its_own_models_alone() {
         expected.map(|(full, model, said)| (full, model, json!(said)))
     );
 }
+
+/// Event: the Gemini group is used up, and something holds a start on a Claude model all the same:
+/// the person's own ceiling, which counts both groups, or a model that adehq cannot place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ceiling_counts_both_groups_and_an_unknown_model_is_held_by_either() {
+    const HOSTED: &str = "claude-opus-5-5-high";
+    for (ceiling, model, reason) in [
+        (Some(80), Some(HOSTED), "ceiling_reached"),
+        (None, Some("my-own-model"), "vendor_limit_reached"),
+        (None, None, "vendor_limit_reached"),
+    ] {
+        let core = Core::start(FakeContainment::Cgroup);
+        let mut owner = core.owner().await;
+        let (account, failed, launches) = agy(&core, &mut owner).await;
+        let project = core.project("team");
+        plan(&core, &project, &[(&account, None)], &[], false);
+        if let Some(ceiling) = ceiling {
+            let args = json!({"account_id":account.id, "limit_ceiling_percent":ceiling});
+            ok(&owner.req("account.update", args).await);
+        }
+        fill_group(&core, &account, &failed, "Gemini Models.");
+        let mut args = json!({"project_id":project, "role":{"key":"worker","title":"worker"},
+            "client":"antigravity", "account_id":account.id, "cwd":{"kind":"project"},
+            "control":{"set":"worker"}, "prompt":"Count the rows"});
+        if let Some(model) = model {
+            args["model"] = json!(model);
+        }
+        let answer = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+        assert_eq!(
+            answer["error"]["details"]["reason"], reason,
+            "{model:?}: {answer}"
+        );
+        let window = &answer["error"]["details"]["window"];
+        assert_eq!(window, "Gemini Models.weekly", "{answer}");
+        assert!(launches.try_recv().is_err());
+    }
+}
