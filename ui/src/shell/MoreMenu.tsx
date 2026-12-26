@@ -21,11 +21,14 @@ export function placeUnder(
     fixedWhileOpen = false,
     expanded,
     fromStart = false,
+    cutRow,
   }: {
     fixedWhileOpen?: boolean;
     expanded?: () => boolean;
     /** The left edges are in line, not the right ones. */
     fromStart?: boolean;
+    /** If the panel scrolls, let its lower edge show part of an action. */
+    cutRow?: string;
   } = {},
 ) {
   createEffect(
@@ -71,9 +74,22 @@ export function placeUnder(
                 : roomBelow >= roomAbove
                   ? [below, roomBelow]
                   : [margin, roomAbove];
+        let limit = Math.min(cap, whole);
+        if (cutRow && !state.expanded && height > limit) {
+          const boxTop = box.getBoundingClientRect().top;
+          const borderBottom =
+            box.offsetHeight - box.clientHeight - box.clientTop;
+          let middle = 0;
+          for (const row of box.querySelectorAll(cutRow)) {
+            const rect = row.getBoundingClientRect();
+            const edge = rect.top - boxTop + rect.height / 2 + borderBottom;
+            if (edge > middle && edge <= limit) middle = edge;
+          }
+          if (middle > 0) limit = middle;
+        }
         box.style.left = `${Math.max(margin, left)}px`;
         box.style.top = `${top}px`;
-        box.style.maxBlockSize = `${Math.min(cap, whole)}px`;
+        box.style.maxBlockSize = `${limit}px`;
       };
       place();
       window.addEventListener("resize", place);

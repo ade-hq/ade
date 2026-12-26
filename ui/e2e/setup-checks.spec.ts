@@ -1234,3 +1234,40 @@ for (const [language, width] of [
     }
   });
 }
+
+for (const [width, height] of [
+  [390, 844],
+  [800, 600],
+] as const) {
+  test.describe(`Russian Windows check at ${width}px`, () => {
+    test.use({
+      locale: "ru-RU",
+      viewport: { width, height },
+      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+    });
+
+    test(`@webkit ADE-889 frame setup failure at ${width}px`, async ({
+      page,
+    }, info) => {
+      const core = await openDesktop(page, {
+        client: {
+          installed: false,
+          program: String.raw`C:\Users\me\AppData\Local\Programs\nodejs\npm-global\codex.cmd`,
+        },
+      });
+      core.fix();
+      const setup = panel(page);
+      await setup
+        .getByRole("button", { name: "Проверить", exact: true })
+        .click();
+      const failure = setup.getByText(
+        "adehq нашёл Codex, но программа не запускается. Выполните node.exe --version в PowerShell на компьютере с adehq. Если ответа нет, установите Node.js. Если команда ответила, переустановите программу через npm или установщик поставщика.",
+        { exact: true },
+      );
+      await expect(failure).toBeVisible();
+      await failure.scrollIntoViewIfNeeded();
+      await expect(failure).toBeInViewport({ ratio: 0.99 });
+      await capture(page, info, "ru", width, "-ade-889-cannot-start");
+    });
+  });
+}

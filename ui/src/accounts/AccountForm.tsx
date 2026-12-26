@@ -321,7 +321,7 @@ export function AccountForm(props: {
           when={mode.kind === "register" && mode.path}
           fallback={
             <>
-              <label for={pathId}>{form.path}</label>
+              <label for={pathId}>{form.path(clientName)}</label>
               <input
                 id={pathId}
                 name="account-home"
@@ -350,7 +350,7 @@ export function AccountForm(props: {
         </Show>
       </Show>
       <Show when={mode.kind === "create"}>
-        <p class="muted">{form.createNote}</p>
+        <p class="muted">{form.createNote(clientName)}</p>
       </Show>
 
       <label for={labelId}>{form.label}</label>

@@ -1925,3 +1925,39 @@ for (const language of ["ru", "en"] as const) {
     });
   }
 }
+
+for (const [width, height] of [
+  [390, 844],
+  [800, 600],
+] as const) {
+  test(`@webkit ADE-889 frame unverified launch at ${width}px`, async ({
+    page,
+  }, info) => {
+    await page.addInitScript(() =>
+      localStorage.setItem("ade.ui.language.v1", "ru"),
+    );
+    await page.setViewportSize({ width, height });
+    await addControlCore(page, {
+      available: true,
+      approvals: [],
+      sessions: [],
+      consents: [],
+    });
+    await page.goto(
+      `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+    );
+    const notice = page.locator(
+      ".project-terminals .role-tab-header [data-launch=unverified]",
+    );
+    const reason = notice.locator("p").last();
+    await expect(reason).toHaveText(
+      "За 30 секунд от Claude Code не пришло подтверждение, что задание получено. Возможно, вкладка ждёт ответа на вопрос о доверии к папке.",
+    );
+    await notice.scrollIntoViewIfNeeded();
+    await expect(reason).toBeInViewport({ ratio: 0.99 });
+    await shot(page, {
+      path: info.outputPath(`launch-unconfirmed-ru-${width}.png`),
+      animations: "disabled",
+    });
+  });
+}

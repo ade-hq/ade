@@ -11,6 +11,13 @@ import {
   workerRole,
   workerTerminal,
 } from "./support/control-core";
+import {
+  addLateAnswers,
+  answerIsLate,
+  answerWith,
+  holdAnswers,
+  releaseAnswers,
+} from "./support/late-answer";
 const replace = "Заменить агента, модель или аккаунт…";
 const move = "Перенести сессию на другой аккаунт…";
 const newSession = "Новая сессия получит контекст прежней.";
@@ -183,3 +190,96 @@ test(
     ).toBeVisible();
   },
 );
+
+test("@webkit role menu has its full width away from a limit", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 600 });
+  const { menu } = await openRoleMenu(page, "working");
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  const width = await menu.evaluate((element) => {
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+    return element.getBoundingClientRect().width / rem;
+  });
+  expect(width).toBeCloseTo(23);
+});
+
+for (const state of ["working", "file-unavailable"] as const) {
+  test(`@webkit short role menu clips an action on each opening (${state})`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 800, height: 600 });
+    await addLateAnswers(page);
+    const header = await openRole(page, state);
+    const more = "Ещё действия";
+    const toggle = header.getByRole("button", { name: more, exact: true });
+    const menu = header.getByRole("group", { name: more, exact: true });
+    const op = "agent.client_prompts";
+    await answerWith(page, op, { prompts: "asks" });
+    await holdAnswers(page, op);
+    await toggle.click();
+    await answerIsLate(page);
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    const cut = () =>
+      menu.evaluate((element) => {
+        const bottom =
+          element.getBoundingClientRect().top +
+          element.clientTop +
+          element.clientHeight;
+        return {
+          overflows: element.scrollHeight > element.clientHeight,
+          cutsAction: [
+            ...element.querySelectorAll(".role-tab-action > button"),
+          ].some((button) => {
+            const row = button.getBoundingClientRect();
+            return row.top + 2 < bottom && row.bottom - 2 > bottom;
+          }),
+        };
+      });
+    expect.soft(await cut(), "first opening with answer pending").toEqual({
+      overflows: true,
+      cutsAction: true,
+    });
+    await releaseAnswers(page);
+    await page.evaluate(
+      () => new Promise<void>((done) => requestAnimationFrame(() => done())),
+    );
+    await toggle.click();
+    await expect(menu).toBeHidden();
+    await toggle.click();
+    expect(await cut(), "next opening with answer settled").toEqual({
+      overflows: true,
+      cutsAction: true,
+    });
+  });
+}
+
+for (const [width, height] of [
+  [390, 844],
+  [800, 600],
+  [1440, 950],
+] as const) {
+  test(`@webkit ADE-889 frame role menu at ${width}px`, async ({
+    browser,
+  }, info) => {
+    for (const state of ["working", "file-unavailable", "movable"] as const) {
+      const page = await browser.newPage({
+        viewport: { width, height },
+        locale: "ru-RU",
+      });
+      try {
+        const { menu } = await openRoleMenu(page, state);
+        const choices = menu.getByRole("button", { name: transferActions });
+        await expect(choices).toHaveCount(state === "movable" ? 2 : 1);
+        await expect(choices.first()).toBeVisible();
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        await shot(page, {
+          path: info.outputPath(`menu-${state}-ru-${width}.png`),
+          animations: "disabled",
+        });
+      } finally {
+        await page.close();
+      }
+    }
+  });
+}
