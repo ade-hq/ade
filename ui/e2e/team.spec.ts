@@ -1509,3 +1509,75 @@ for (const { width, height } of [
       );
   });
 }
+
+test.describe("Overview with a full project limits preview", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test(
+    "Models stays beside the limits and follows Deploy in keyboard order",
+    {
+      tag: "@chromium",
+    },
+    async ({ page }) => {
+      await openPage(page, "/?project=demo-lotos");
+      const limits = summaryCard(page, "Лимиты проекта");
+      const rows = limits.locator("[data-account]:visible");
+      const deploy = overview(page).locator('[data-block="deploy"]');
+      const models = summaryCard(page, "Модели");
+      const expense = summaryCard(page, "Расход");
+      const modelsToggle = models.getByRole("button", {
+        name: "Модели",
+        exact: true,
+      });
+      const modelsLink = models.getByRole("link", {
+        name: "Все модели",
+        exact: true,
+      });
+      await expect(rows).toHaveCount(3);
+      await expect(modelsLink).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      const location = async () => {
+        const above = (await deploy.boundingBox())!;
+        const box = (await models.boundingBox())!;
+        return {
+          offset: box.y - above.y - above.height,
+          x: box.x - above.x,
+          width: box.width,
+        };
+      };
+      const folded = await location();
+      expect(folded.x).toBe(0);
+      expect(folded.width).toBe((await deploy.boundingBox())?.width);
+      expect(folded.offset).toBeCloseTo(12, 0);
+      await limits.getByRole("button", { name: "Показать все (4)" }).click();
+      await expect(rows).toHaveCount(4);
+      expect(await location()).toEqual(folded);
+      await limits
+        .getByRole("button", { name: "Свернуть", exact: true })
+        .click();
+      await expect(rows).toHaveCount(3);
+      expect(await location()).toEqual(folded);
+
+      await deploy.getByRole("button", { name: /Деплой/ }).focus();
+      await page.keyboard.press("Tab");
+      await expect(modelsToggle).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(modelsLink).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(
+        expense.getByRole("button", { name: "Расход", exact: true }),
+      ).toBeFocused();
+
+      await openPage(page, "/?data=worst&project=worst-payments-gateway");
+      await expect(limits.locator(".ov-limit-windows:visible")).toHaveCount(0);
+      await expect(modelsLink).toBeVisible();
+      const statusDeploy = (await deploy.boundingBox())!;
+      const statusLimits = (await limits.boundingBox())!;
+      const statusModels = (await models.boundingBox())!;
+      expect(statusModels.width).toBeGreaterThan(statusDeploy.width);
+      expect(statusModels.y).toBeGreaterThanOrEqual(
+        statusLimits.y + statusLimits.height,
+      );
+    },
+  );
+});

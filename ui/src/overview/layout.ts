@@ -146,6 +146,8 @@ export interface PlacedBlock {
   fillTrack?: boolean;
 }
 
+export type ModelsPlacement = "below" | "beside";
+
 /**
  * Where each shown block lands on the twelve-column grid, in layout order:
  * each block takes the first free place at or after the previous one, as CSS
@@ -206,12 +208,14 @@ const rowsBesideLimits = 3;
  * The last of the three rows becomes a flexible track. Its card fills the
  * track beside a short, folded limits preview so the columns end level.
  * With a taller preview or an open list, the card keeps its content height.
+ * A full quota preview can also take Models under Deploy. It keeps its
+ * content height while its track takes the remaining room beside Limits.
  * Any other arrangement stays as placed.
  */
-export function besideLimits(placed: {
-  blocks: PlacedBlock[];
-  rows: string[];
-}): { blocks: PlacedBlock[]; rows: string[] } {
+export function besideLimits(
+  placed: { blocks: PlacedBlock[]; rows: string[] },
+  models: ModelsPlacement,
+): { blocks: PlacedBlock[]; rows: string[] } {
   const ci = placed.blocks.find((block) => block.id === "ci");
   const limits = placed.blocks.find((block) => block.id === "limits");
   if (
@@ -244,18 +248,30 @@ export function besideLimits(placed: {
       return placed;
     under.push(row);
   }
-  const moved = new Set(under.map((block) => block.id));
   const last = under.at(-1)?.id;
+  const next = placed.blocks.find((block) => block.id === "models");
+  const canMoveModels =
+    last === "deploy" &&
+    next?.row === limits.row + rowsBesideLimits + 1 &&
+    next.columns === gridColumns &&
+    next.rows === 1;
+  const moveModels = canMoveModels && models === "beside";
+  if (moveModels) under.push(next);
+  const moved = new Set(under.map((block) => block.id));
   return {
     blocks: placed.blocks.map((block) =>
       block.id === "limits"
-        ? { ...block, rows: 1 + rowsBesideLimits }
+        ? { ...block, rows: 1 + under.length }
         : moved.has(block.id)
-          ? { ...block, columns: ci.columns, fillTrack: block.id === last }
+          ? {
+              ...block,
+              columns: ci.columns,
+              fillTrack: !moveModels && block.id === last,
+            }
           : block,
     ),
     rows: placed.rows.map((track, index) =>
-      index === ci.row + rowsBesideLimits ? "minmax(max-content, 1fr)" : track,
+      index === ci.row + under.length ? "minmax(max-content, 1fr)" : track,
     ),
   };
 }
