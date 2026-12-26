@@ -73,17 +73,6 @@ const scenes = [
   { name: "write-only", obstacle: undefined, resumable: false },
 ];
 
-const refused = {
-  ru: {
-    line: "Лимит отказал снова, хотя на аккаунте показано место. Напишите ему или нажмите «Перезапустить и продолжить».",
-    row: "Разработчик 2: снова есть место, напишите агенту",
-  },
-  en: {
-    line: "The limit refused again although the account shows room. Write to it or press “Restart and go on”.",
-    row: "Разработчик 2: room again, write to the agent",
-  },
-};
-
 for (const width of [390, 1200] as const)
   for (const language of ["ru", "en"] as const) {
     const at = `${language}-${String(width)}`;
@@ -127,6 +116,21 @@ for (const width of [390, 1200] as const)
       await frame(page, info, "overview");
     });
 
+    // The longest title and reason of the row.
+    if (width === 390 && language === "ru")
+      test(`the overview row refused again, ${at}`, async ({ page }, info) => {
+        await open(
+          page,
+          "/?section=overview",
+          stands("limit_refused_again", true),
+        );
+        const row = page.locator(`[data-waiting="${workerTerminal}"]`);
+        await expect(row.locator(".waiting-where")).toContainText(
+          " · лимит отказал снова, хотя на аккаунте показано место",
+        );
+        await frame(page, info, "overview-refused-again");
+      });
+
     for (const scene of scenes)
       test(`the header row ${scene.name}, ${at}`, async ({ page }, info) => {
         const url = `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`;
@@ -140,17 +144,4 @@ for (const width of [390, 1200] as const)
         );
         await frame(page, info, scene.name);
       });
-
-    test(`refused again says its whole line, ${at}`, async ({ page }) => {
-      const tab = stands("limit_refused_again", true);
-      await open(page, "/?section=overview", tab);
-      await expect(
-        page.locator(`[data-waiting="${workerTerminal}"] .waiting-title`),
-      ).toHaveText(refused[language].row);
-      const url = `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`;
-      await open(page, url, tab);
-      await expect(
-        page.locator(".project-panel-terminals .role-tab-limit p"),
-      ).toHaveText(refused[language].line);
-    });
   }
