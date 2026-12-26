@@ -242,6 +242,12 @@ test(
         exact: true,
       }),
     ).toHaveText("1 непрочитанное");
+
+    await page.goto("/?section=agents");
+    const row = page.locator(`.agent-row[data-role="${workerRole}"]`);
+    await expect(
+      row.getByRole("img", { name: "1 непрочитанное сообщение", exact: true }),
+    ).toHaveText("1 непрочитанное");
   },
 );
 

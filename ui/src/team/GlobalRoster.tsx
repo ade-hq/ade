@@ -149,6 +149,7 @@ function RosterRow(props: {
           shown={props.unreadMail}
           count={props.unreadMailCount}
           roleId={props.roleId}
+          terminalState={props.terminal?.state}
         />
         <DeafMark shown={props.terminal?.deaf} />
         <Show when={props.terminal}>
