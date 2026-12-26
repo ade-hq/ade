@@ -2,6 +2,7 @@
 // one account and never goes on to the next (accounts.md 3.1), so a refusal of that one does not
 // say that the client's other accounts cannot start.
 import { createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { paidByKey } from "../accounts/clients";
 import { refusedHome } from "../accounts/home-state";
 import { notAsked, refusedStart, type Start } from "../accounts/StartAccounts";
 import type { AccountActions } from "../data/projects-source";
@@ -116,7 +117,9 @@ export function soleAccount(
 ): Common_Account | undefined {
   if (others.length !== 1) return undefined;
   const only = registered.find(({ id }) => id === others[0]!.id);
-  return only?.kind === "subscription" && only.overage === "none"
+  return only?.kind === "subscription" &&
+    only.overage === "none" &&
+    !paidByKey(only)
     ? only
     : undefined;
 }
