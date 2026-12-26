@@ -1034,8 +1034,8 @@ export function HandoverPanel(props: {
                     onChange={chooseClient}
                   />
                 </div>
-                <ClientStays id={ids.clientStays} line={clientLine()} />
               </div>
+              <ClientStays id={ids.clientStays} line={clientLine()} />
               <Show when={!props.sandbox && props.controls.accounts()}>
                 <div class="single-agent-field">
                   <label for={ids.account}>{text.account}</label>
