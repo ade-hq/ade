@@ -25,15 +25,7 @@ jobs:
           - {part: ended_head, runner: ubuntu-24.04}
           - {part: ended_red, runner: ubuntu-24.04}
           - {part: ended_main, runner: ubuntu-24.04}
-          - {part: library_1, runner: ubuntu-24.04}
-          - {part: library_2, runner: ubuntu-24.04}
-          - {part: library_3, runner: ubuntu-24.04}
-          - {part: token_head, runner: ubuntu-24.04}
-          - {part: token_red, runner: ubuntu-24.04}
-          - {part: stores, runner: ubuntu-24.04}
-          - {part: rest, runner: ubuntu-24.04}
-          - {part: files, runner: ubuntu-24.04}
-          - {part: clippy, runner: ubuntu-24.04}
+          - {part: token_red2, runner: ubuntu-24.04}
     defaults:
       run:
         shell: bash
@@ -44,7 +36,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 14
+          fetch-depth: 120
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"

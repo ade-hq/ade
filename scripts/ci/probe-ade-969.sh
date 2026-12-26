@@ -63,48 +63,50 @@ again() {
   for round in $(seq "$1"); do run --features sandbox --lib -- --test-threads=1 "${@:2}"; done
 }
 ended=(a_new_core_starts_no_key_by_the_time an_ended_agent_comes_back_on_its_own_token
-  a_stored_token_starts_nobody_by_the_time a_key_is_no_way_back_by_the_time)
+  by_the_time_an_agent_goes_on_where_the_client_names a_key_is_no_way_back_by_the_time
+  a_token_carries_the_agents_own_session)
 # Each case alone, with every line it prints and the whole panic.
 told() {
   for name in "$@"; do
     echo "=== $name"
     cargo test --locked -p ade-core --features sandbox --lib -- --nocapture --test-threads=1 "$name" > run.log 2>&1
-    echo "exit $?"
+    status=$?; echo "exit $status"; if ((status)); then failed=1; fi
     grep -aA14 -E '^error(\[|: could not compile)' run.log | head -60
-    grep -aE "ran: body|in the settings|a stored token,|^test result|^running" run.log | cut -c1-400
+    grep -aE "ran: body|in the settings|a stored token,|the account stands as|^test result|^running" run.log | cut -c1-400
     grep -aA6 "panicked at" run.log | cut -c1-1500
   done
 }
 case $PART in
 ended_head)
   for round in 1 2 3; do echo "=== round $round"; told "${ended[@]}"; done
+  echo "HEAD failed=$failed"
   ;;
 ended_red)
   # The product before an ended agent came back on a token, with the cases of now.
   git checkout -q b015d56e43603f580dfffa933f28bdda8ed10017 -- crates/ade-core/src/accounts/moves.rs \
     crates/ade-core/src/pty/lifecycle/moves.rs crates/ade-core/src/pty/lifecycle/roles/recovery.rs || exit 1
   told "${ended[@]}"
+  echo "BEFORE failed=$failed"; failed=0
   ;;
 ended_main)
-  # main's product and main's case, with nothing but the two lines that the case gets.
-  git fetch -q --depth=1 origin 7d3466f6343ac44b7504b7973346231c6ac5bb36 || exit 1
-  git checkout -q 7d3466f6343ac44b7504b7973346231c6ac5bb36 -- crates contracts ui docs || exit 1
-  python3 - <<'PY' || exit 1
-name = "crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/own_stops/announced_reset.rs"
-text = open(name).read()
-start = text.index("async fn a_new_core_starts_no_key_by_the_time")
-end = text.index("async fn a_key_is_no_way_back_by_the_time")
-rule = 'if method == Some("claude.ai") {'
-assert text[start:end].count(rule) == 1
-body = text[start:end].replace(rule, 'if matches!(method, Some("claude.ai" | "oauth_token")) {')
-open(name, "w").write(text[:start] + body + text[end:])
-PY
-  told a_new_core_starts_no_key_by_the_time
+  # main as it is, with nothing of the head but the file of this case, which only gained the case.
+  main=7d3466f6343ac44b7504b7973346231c6ac5bb36
+  file=crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/own_stops/announced_reset.rs
+  git diff --numstat $main HEAD -- $file
+  git rm -rq crates && git checkout -q $main -- crates contracts ui docs && git checkout -q HEAD -- $file || exit 1
+  told by_the_time_an_agent_goes_on_where_the_client_names a_new_core_starts_no_key_by_the_time
+  echo "MAIN failed=$failed"; failed=0
   ;;
 token_head)
   again 10 an_old_reading_beside_a_silent a_reset_sends_an_agent_in_the_persons_codex_folder
   again 3 a_token_carries_the_agents_own_session a_reset_sends_an_agent_on_where_a_token \
     a_reset_writes_the_line_to_a_dialogue_where_a_token an_automatic_move_takes_nobody
+  ;;
+token_red2)
+  without "$own" '_ if whose == Whose::AgentsOwn && names_a_token(row, &live) => {}' '_ if names_a_token(row, &live) => {}'
+  without "$own" 'Some(live) if whose == Whose::AgentsOwn && names_a_token(row, &live) => Ok(()),' 'Some(live) if names_a_token(row, &live) => Ok(()),'
+  told a_token_carries_the_agents_own_session an_automatic_move_takes_nobody
+  echo "ANYONE failed=$failed"; failed=0
   ;;
 token_red)
   echo "=== RED 1: a token stops the agent's own session"

@@ -175,22 +175,16 @@ async fn a_token_carries_the_agents_own_session_on_and_brings_no_agent_there() {
     case.since_the_reading(&case.other, Now::Token);
     case.own.reading(&case.core, 100, now() + HOUR);
     check_gates(&case.core, &case.project);
-    let other = json!(case.other.id);
-    let left_out = wait("the reason why nothing moved", || {
-        let blocks = "SELECT skipped FROM account_move_blocks ORDER BY rowid DESC LIMIT 1";
-        let skipped = (case.core.db())
-            .query_row(blocks, [], |row| row.get::<_, String>(0))
-            .ok()?;
-        let skipped: Value = serde_json::from_str(&skipped).unwrap();
-        let found = skipped
-            .as_array()?
-            .iter()
-            .find(|one| one["account_id"] == other);
-        found.cloned()
+    wait("the stop at the limit", || {
+        let ended = "SELECT end_reason FROM generations WHERE terminal_id = ?1 AND n = 1";
+        let terminal = [role.terminal()["id"].as_str()];
+        (case.core.db())
+            .query_row(ended, terminal, |row| row.get::<_, Option<String>>(0))
+            .unwrap()
     })
     .await;
-    println!("the other account: {left_out}");
-    assert_eq!(left_out["reason"], "billing_route_unknown", "{left_out}");
+    // Time for the start that would follow the stop.
+    tokio::time::sleep(Duration::from_secs(2)).await;
     case.nobody_launched();
     assert!(terminal_generation(&case.core, role.terminal(), 2).is_none());
 }

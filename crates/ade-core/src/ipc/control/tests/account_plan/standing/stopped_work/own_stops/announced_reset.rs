@@ -1236,7 +1236,7 @@ fn generations(core: &Core, worker: &Worker) -> i64 {
 }
 
 /// Event: the core starts again while a stopped agent waits for the reset of an account that cannot
-/// be asked. By the announced time only the sign-in of a subscription is started.
+/// be asked. By the announced time only the plan's own sign-in is started.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_new_core_starts_no_key_by_the_time() {
     for &settings in ways() {
@@ -1249,7 +1249,7 @@ async fn a_new_core_starts_no_key_by_the_time() {
             // The new core has opened its store once it answers.
             drop(core.owner().await);
             past_reset(&core, reset, || {}).await;
-            if matches!(method, Some("claude.ai" | "oauth_token")) {
+            if method == Some("claude.ai") {
                 assert_resume(&last_launch(&core), &pair.first, &worker.launch);
                 shows(
                     &core,
@@ -1360,20 +1360,28 @@ async fn a_new_core_starts_no_key_signed_in_outside_adehq() {
     }
 }
 
-/// Event: the account stands with the token of a subscription, and at the announced time its client
-/// names a key or gives no answer. The stored token speaks for neither.
+/// Event: the account stands with the token of a subscription, as it did when its numbers were read,
+/// and the announced time passes. The agent goes on there as with the plan's own sign-in, once the
+/// client names the token now. Where it names a key, or gives no answer, the stored token starts
+/// nobody.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_stored_token_starts_nobody_by_the_time_without_the_clients_word() {
+async fn by_the_time_an_agent_goes_on_where_the_client_names_its_token_now() {
     for &way in unasked_ways() {
-        for method in ["api_key", "silent"] {
+        for method in ["oauth_token", "api_key", "silent"] {
             let (core, pair, worker, reset) = waiting_in_a_new_core(way).await;
             let told = "UPDATE accounts SET sign_in = json_set(sign_in, '$.method', 'oauth_token')
                         WHERE id = ?1";
             let changed = under_lock(&core, || core.db().execute(told, [&pair.first.id]));
             assert_eq!(changed.unwrap(), 1);
             client_says(&pair.first, method);
+            eprintln!("ran: a stored token, {way:?}, the client says {method}");
             let since = now();
             past_reset(&core, reset, || {}).await;
+            if method == "oauth_token" {
+                assert_resume(&last_launch(&core), &pair.first, &worker.launch);
+                assert_eq!(questions(&pair.first), 1, "{way:?}");
+                continue;
+            }
             let started = judged(&core, &pair.first).await;
             shows(&core, &pair, &worker, &format!("a stored token, {method}")).await;
             assert!(started.is_none(), "{way:?}, {method}");
