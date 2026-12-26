@@ -101,6 +101,7 @@ type Setup = FixtureBuild & {
   projects: (typeof teamProject)[];
   phone: boolean;
   denyDispatch: boolean;
+  idleRefusal: boolean;
   supportsDiff: boolean;
   truncated: boolean;
   assignment: string;
@@ -334,6 +335,20 @@ function bridge(setup: Setup) {
         return reply({ receipt: setup.task.merge, tasks: [setup.task] });
       }
       case "task.dispatch":
+        if (setup.idleRefusal)
+          return send({
+            t: "res",
+            id,
+            ev,
+            ok: false,
+            error: {
+              code: "not_idle",
+              message: "The agent did not confirm idle",
+              retryable: true,
+              admitted: false,
+              details: { reason: "a_future_idle_reason" },
+            },
+          });
         return setup.denyDispatch
           ? refuse("role_busy")
           : reply({ task: setup.task, assignment_id: setup.assignment });
@@ -485,6 +500,7 @@ const labels = {
 type OpenOptions = {
   phone?: boolean;
   denyDispatch?: boolean;
+  idleRefusal?: boolean;
   supportsDiff?: boolean;
   ready?: boolean;
   truncated?: boolean;
@@ -501,6 +517,7 @@ async function openBoard(
   await addCoreBridge<Setup>(page, bridge, {
     phone: options.phone ?? false,
     denyDispatch: options.denyDispatch ?? false,
+    idleRefusal: options.idleRefusal ?? false,
     supportsDiff: options.supportsDiff ?? true,
     truncated: options.truncated ?? false,
     epoch,
@@ -1109,3 +1126,31 @@ for (const why of ["repository", "rules"] as const) {
     },
   );
 }
+
+// The phone and a small desktop window wrap the same refusal at different widths.
+test("dispatch refusal frames @webkit", async ({ page }, info) => {
+  const text = labels.en;
+  const sentence =
+    "The agent could not take the task. Check its tab and dispatch the task again.";
+  for (const width of [390, 800]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 600 });
+    await open(page, "en", { idleRefusal: true });
+    const dispatch = page.locator("details.task-journal-action");
+    await dispatch.getByText(text.dispatch, { exact: true }).click();
+    await dispatch.getByRole("button", { name: text.choose }).click();
+    await dispatch
+      .getByRole("combobox", { name: text.agent })
+      .selectOption(workerRole);
+    await dispatch
+      .getByRole("button", { name: text.send, exact: true })
+      .click();
+    const refusal = dispatch.getByText(sentence, { exact: true });
+    await expect(refusal).toBeVisible();
+    await refusal.scrollIntoViewIfNeeded();
+    await expect(refusal).toBeInViewport();
+    await shot(page, {
+      path: info.outputPath(`dispatch-refusal-${width}.png`),
+      animations: "disabled",
+    });
+  }
+});
