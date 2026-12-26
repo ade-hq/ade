@@ -3761,15 +3761,18 @@ fn plan_launch(
                 .limit_left_by_session(&row.id, row.generation, binding, Some(&account.account_id))
                 .map_err(store_failure)?;
             if let Some(limit) = limit {
-                let record = store.account(&account.account_id).map_err(store_failure)?;
-                let proved = record
-                    .as_ref()
-                    .and_then(|account| account.account.limits.as_ref())
-                    .is_some_and(|reading| {
-                        crate::agents::standing::proves_reset(reading, limit.resets_at)
-                    });
-                held_dispatch_for_reset = !proved;
-                if proved {
+                // The explicit resume is the person's try after the announced time. Account
+                // admission still decides whether this launch can take place.
+                let can_continue = limit.resets_at <= now()
+                    || store
+                        .account(&account.account_id)
+                        .map_err(store_failure)?
+                        .and_then(|account| account.account.limits)
+                        .is_some_and(|reading| {
+                            crate::agents::standing::proves_reset(&reading, limit.resets_at)
+                        });
+                held_dispatch_for_reset = !can_continue;
+                if can_continue {
                     let line = continuation::line(
                         RecoveryCause::Reset,
                         crate::notifications::Language::chosen(service),

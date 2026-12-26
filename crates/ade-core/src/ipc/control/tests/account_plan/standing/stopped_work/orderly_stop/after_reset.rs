@@ -487,7 +487,10 @@ async fn resume_on_another_account_reads_the_task_without_a_limit() {
     let _peer = verified_claude(&team.core, &terminal, &launch, true).await;
     let result = answer.await.unwrap();
     assert_eq!(ok(&result)["terminal"]["generation"], 2);
-    assert_eq!(adapter(&team.core, &terminal).unwrap()["binding"]["state"], "running");
+    assert_eq!(
+        adapter(&team.core, &terminal).unwrap()["binding"]["state"],
+        "running"
+    );
     read_dispatch_once(&team.core, &launch, work).await;
     two_looks(&team.core).await;
     assert_no_launch(&team.core);
@@ -502,7 +505,10 @@ fn first_dispatch_prompt(launch: &Launch) -> &str {
         launch.args
     );
     let line = &messages[0];
-    assert!(line.contains("ade mail inbox"), "the first prompt must say how to read the task: {line}");
+    assert!(
+        line.contains("ade mail inbox"),
+        "the first prompt must say how to read the task: {line}"
+    );
     line
 }
 
