@@ -1,6 +1,6 @@
 // ADE-946, frames only: a throwaway drawing of the one block, on a probe branch.
 // The page's shell, ring, menu, mark, buttons and tokens are the product's own; the data is made up.
-import { For, Show, createSignal } from "solid-js";
+import { For, Show, createSignal, onSettled } from "solid-js";
 import { ClientMark } from "../clients/ClientMark";
 import type { Common_AccountClient } from "../ipc/wire.generated";
 import { ringLevel } from "../overview/limit-rings";
@@ -50,6 +50,28 @@ const ru = {
   held: "На паузе до 28 декабря, 09:00. До этого adehq его не берёт.",
   overage:
     "adehq не берёт его сам: не проверено, возможна ли здесь доплата после лимита.",
+  few: (n: number, of: number) =>
+    `adehq сам выбирает только ${n} из ${of} аккаунтов. На остальных не проверено, возможна ли доплата после лимита.`,
+  none1:
+    "Не проверено, возможна ли на этом аккаунте доплата после лимита. Агентов запускать можно, а сам adehq его пока не выбирает.",
+  nowhere:
+    "Перейти пока некуда: другого проверенного аккаунта нет. Когда лимит кончится, агент остановится и подождёт сброса.",
+  showAll: (n: number) => `Показать все (${n})`,
+  showLess: "Показать только нужные",
+  askTitle: "Возможна ли доплата после лимита?",
+  askLead:
+    "Загляните в настройки каждого аккаунта. Если доплаты нет, adehq сможет сам запускать на нём агентов. Если есть или вы не уверены, будет запускать только по вашей просьбе.",
+  askNo: "Доплаты нет",
+  askYes: "Возможна",
+  askSkip: "Не проверено",
+  whereClaude:
+    "claude.ai, Settings, Usage: раздел Usage credits должен быть выключен.",
+  whereCodex:
+    "chatgpt.com, Settings, Usage: на балансе нет кредитов, автопополнение выключено.",
+  whereAgy: "В Antigravity команда /settings: поле Use AI Credits выключено.",
+  askSave: "Сохранить ответы",
+  askLater: "Не сейчас",
+  and: (names: string, n: number) => `${names} и ещё ${n}`,
   overageLink: "Проверить",
   unmeasured:
     "adehq не видит, сколько здесь осталось, и сам этот аккаунт не берёт.",
@@ -81,7 +103,7 @@ const ru = {
   toAll: "Перейти на все подписки",
   toChosen: "Выбрать аккаунты",
   toAllNote:
-    "Тогда adehq сам выбирает программу, модель и аккаунт с остатком для запусков, где вы их не назвали, и продолжает работу на другой подписке, когда лимит кончится.",
+    "После перехода adehq сам выберет программу, модель и аккаунт с остатком для запусков, где вы их не назвали, и продолжит работу на другой подписке, когда лимит кончится.",
   conflict:
     "Выбор изменили в другом окне. Покажем новый, а ваши правки не сохранятся.",
   reload: "Показать новый",
@@ -95,7 +117,7 @@ const ru = {
   a4: "Codex, второй",
   a5: "Antigravity",
   a6: "Claude, новый",
-  a7: "Qwen Code",
+  a7: "Codex, третий",
   a8: "Claude, отпускной",
   k: "Codex по ключу",
 };
@@ -139,6 +161,28 @@ const en: Words = {
   held: "On hold until 28 December, 09:00. adehq does not use it before then.",
   overage:
     "adehq does not pick it by itself: nobody has checked whether it can charge extra after the limit.",
+  few: (n, of) =>
+    `adehq picks only ${n} of ${of} accounts by itself. Nobody has checked whether the others can charge extra after the limit.`,
+  none1:
+    "Nobody has checked whether this account can charge extra after the limit. Agents can start on it, but adehq does not pick it by itself yet.",
+  nowhere:
+    "There is nowhere to continue yet: no other account has been checked. When the limit runs out, the agent stops and waits for the reset.",
+  showAll: (n) => `Show all (${n})`,
+  showLess: "Show only the ones that matter now",
+  askTitle: "Can it charge extra after the limit?",
+  askLead:
+    "Look in the settings of each account. Where nothing extra can be charged, adehq can start agents by itself. Where it can, or you are not sure, it starts them only when you ask.",
+  askNo: "No extra charges",
+  askYes: "It can",
+  askSkip: "Not checked",
+  whereClaude:
+    "claude.ai, Settings, Usage: the Usage credits section must be off.",
+  whereCodex:
+    "chatgpt.com, Settings, Usage: no credits on the balance, automatic reload off.",
+  whereAgy: "In Antigravity, the /settings command: Use AI Credits is off.",
+  askSave: "Save the answers",
+  askLater: "Not now",
+  and: (names, n) => `${names} and ${n} more`,
   overageLink: "Check",
   unmeasured:
     "adehq cannot see what is left here and does not pick this account by itself.",
@@ -170,7 +214,7 @@ const en: Words = {
   toAll: "Switch to all subscriptions",
   toChosen: "Choose accounts",
   toAllNote:
-    "Then adehq itself picks the program, the model and an account with some limit left for starts where you name none, and continues on another subscription when a limit runs out.",
+    "After the switch adehq itself picks the program, the model and an account with some limit left for starts where you name none, and continues on another subscription when a limit runs out.",
   conflict:
     "The choice was changed in another window. We will show the new one, and your edits will not be saved.",
   reload: "Show the new one",
@@ -184,7 +228,7 @@ const en: Words = {
   a4: "Codex, second",
   a5: "Antigravity",
   a6: "Claude, new",
-  a7: "Qwen Code",
+  a7: "Codex, third",
   a8: "Claude, holiday",
   k: "Codex by key",
 };
@@ -254,14 +298,12 @@ const a6: Row = {
   five: [4, 3.3],
   week: [15, 110],
   note: w.overage,
-  act: w.overageLink,
 };
 const a7: Row = {
   id: "a7",
   name: w.a7,
-  client: "qwen_code",
-  note: w.unmeasured,
-  noPart: true,
+  client: "codex",
+  week: [2, 150],
 };
 const a8: Row = {
   id: "a8",
@@ -307,8 +349,18 @@ interface Scene {
   capEnds?: boolean;
   conflict?: boolean;
   template?: boolean;
+  /** How many of the subscriptions adehq may pick by itself. */
+  checked?: number;
+  /** The rows shown first in «На всех»; the rest stand behind a button. */
+  short?: string[];
+  nowhere?: boolean;
+  ask?: boolean;
+  people?: string;
 }
 const three = ["a1", "a2", "a3"];
+const eight = [a1, a2, a3, a4, a5, { ...a6, note: undefined }, a7, a8].map(
+  (row) => (row === a2 || row === a8 ? row : { ...row, note: w.overage }),
+);
 const scenes: Record<string, Scene> = {
   now: { mode: "now", rows: [a1, a2, a3, a4], out: [key] },
   all: { mode: "all", rows: [a1, a2, a3, a4], out: [key] },
@@ -332,11 +384,34 @@ const scenes: Record<string, Scene> = {
     rows: [a3, a1, { ...a2, work: [] }],
     ticked: ["a3", "a1"],
   },
-  eight: { mode: "all", rows: [a1, a2, a3, a4, a5, a6, a7, a8], out: [key] },
+  eight: {
+    mode: "all",
+    rows: eight,
+    out: [key],
+    checked: 1,
+    short: ["a1", "a2", "a4", "a8"],
+    nowhere: true,
+  },
+  eightopen: {
+    mode: "all",
+    rows: eight,
+    out: [key],
+    checked: 1,
+    nowhere: true,
+  },
+  check: { mode: "all", rows: eight, out: [key], checked: 1, ask: true },
   eightchosen: {
     mode: "chosen",
     rows: [a1, a2, a4, a3, a5, a6, a7, a8, key],
     ticked: ["a1", "a2", "a4"],
+    checked: 1,
+    nowhere: true,
+  },
+  single: {
+    mode: "all",
+    rows: [{ ...a6, work: [w.pm], part: 2, note: undefined }],
+    checked: 0,
+    nowhere: true,
   },
   moves: {
     mode: "chosen",
@@ -344,6 +419,7 @@ const scenes: Record<string, Scene> = {
     ticked: three,
     dirty: true,
     stops: "move",
+    people: w.and([w.form, w.check, w.lead1].join(", "), 2),
   },
   stops: {
     mode: "chosen",
@@ -427,7 +503,7 @@ function AccountRow(props: { row: Row; scene: Scene; index: number }) {
   const ticked = choosing && !!scene.ticked?.includes(row.id);
   const spare = !!scene.spare?.includes(row.id);
   return (
-    <li class="probe-row" data-off={choosing && !ticked ? "" : undefined}>
+    <li class="probe-row">
       <Show when={choosing}>
         <span class="probe-before">
           <input type="checkbox" checked={ticked} aria-label={row.name} />
@@ -527,7 +603,16 @@ export function ProbeProjectAccounts() {
   const name = (window as unknown as { ADE_PROBE?: string }).ADE_PROBE ?? "all";
   const scene = scenes[name] ?? scenes.all!;
   const [mode] = createSignal<Mode>(scene.mode);
-  const people = w.form;
+  const people = scene.people ?? w.form;
+  const [whole, setWhole] = createSignal(!scene.short);
+  const rows = () =>
+    whole()
+      ? scene.rows
+      : scene.rows.filter((row) => scene.short?.includes(row.id));
+  let dialog: HTMLDialogElement | undefined;
+  onSettled(() => {
+    if (scene.ask) dialog?.showModal();
+  });
   return (
     <section class="settings-section probe-accounts" data-scene={name}>
       <h4>{scene.template ? w.template : w.title}</h4>
@@ -573,19 +658,46 @@ export function ProbeProjectAccounts() {
         <label class="settings-switch">
           <span class="settings-switch-text">
             <span>{w.move}</span>
-            <span class="muted">{scene.off ? w.moveOff : w.moveHint}</span>
+            <span class="muted">
+              {scene.off ? w.moveOff : scene.nowhere ? w.nowhere : w.moveHint}
+            </span>
           </span>
           <input type="checkbox" role="switch" checked={!scene.off} />
         </label>
       </Show>
+      <Show when={scene.checked !== undefined}>
+        <div class="probe-few" role="status">
+          <p>
+            {scene.checked
+              ? w.few(
+                  scene.checked,
+                  scene.rows.filter((row) => !row.paid).length,
+                )
+              : w.none1}
+          </p>
+          <button type="button" class="ov-button">
+            {w.overageLink}
+          </button>
+        </div>
+      </Show>
       <Show when={scene.rows.length}>
         <ul class="probe-list">
-          <For each={scene.rows}>
+          <For each={rows()}>
             {(row, index) => (
               <AccountRow row={row} scene={scene} index={index()} />
             )}
           </For>
         </ul>
+      </Show>
+      <Show when={scene.short}>
+        <button
+          type="button"
+          class="ov-button quiet"
+          aria-expanded={whole() ? "true" : "false"}
+          onClick={() => setWhole(!whole())}
+        >
+          {whole() ? w.showLess : w.showAll(scene.rows.length)}
+        </button>
       </Show>
       <Show when={mode() !== "now"}>
         <p class="muted">{w.pick}</p>
@@ -608,56 +720,105 @@ export function ProbeProjectAccounts() {
           </div>
         )}
       </Show>
-      <Show when={mode() === "chosen" && !scene.rows.some((row) => row.paid)}>
-        <div class="probe-key">
-          <button type="button" class="ov-button quiet">
-            {w.keyAdd}
-          </button>
-          <p class="muted">{w.keyHint}</p>
-        </div>
-      </Show>
-      <Show when={scene.stops}>
-        <div class="probe-warning" role="status">
-          <strong>
-            {scene.stops === "move" ? w.moves(people) : w.stops(people)}
-          </strong>
-          <p>{w.why}</p>
-        </div>
-      </Show>
-      <Show when={scene.conflict}>
-        <div class="probe-warning" role="alert">
-          <p>{w.conflict}</p>
-          <button type="button" class="ov-button quiet">
-            {w.reload}
-          </button>
-        </div>
-      </Show>
-      <Show when={scene.capEnds}>
-        <div class="probe-warning" role="status">
-          <p>{w.capEnds}</p>
-        </div>
-      </Show>
-      <Show when={scene.failed}>
-        <div class="probe-warning" role="alert">
-          <strong>{w.failed}</strong>
-        </div>
-      </Show>
       <Show when={scene.dirty}>
-        <div class="probe-buttons">
-          <button
-            type="button"
-            class="ov-button primary"
-            disabled={scene.conflict || scene.saving}
-          >
-            {scene.saving ? w.saving : scene.failed ? w.retry : w.save}
-          </button>
-          <button type="button" class="ov-button quiet">
-            {w.cancel}
-          </button>
+        <div class="probe-bar">
+          <Show when={scene.stops}>
+            <div class="probe-warning" role="status">
+              <strong>
+                {scene.stops === "move" ? w.moves(people) : w.stops(people)}
+              </strong>
+              <p>{w.why}</p>
+            </div>
+          </Show>
+          <Show when={scene.conflict}>
+            <div class="probe-warning" role="alert">
+              <p>{w.conflict}</p>
+              <button type="button" class="ov-button quiet">
+                {w.reload}
+              </button>
+            </div>
+          </Show>
+          <Show when={scene.capEnds}>
+            <div class="probe-warning" role="status">
+              <p>{w.capEnds}</p>
+            </div>
+          </Show>
+          <Show when={scene.failed}>
+            <div class="probe-warning" role="alert">
+              <strong>{w.failed}</strong>
+            </div>
+          </Show>
+          <Show when={scene.dirty}>
+            <div class="probe-buttons">
+              <button
+                type="button"
+                class="ov-button primary"
+                disabled={scene.conflict || scene.saving}
+              >
+                {scene.saving ? w.saving : scene.failed ? w.retry : w.save}
+              </button>
+              <button type="button" class="ov-button quiet">
+                {w.cancel}
+              </button>
+            </div>
+          </Show>
         </div>
       </Show>
       <Show when={scene.saved}>
         <p role="status">{scene.saved}</p>
+      </Show>
+      <Show when={scene.ask}>
+        <dialog ref={(node) => (dialog = node)} class="core-dialog probe-ask">
+          <h2>{w.askTitle}</h2>
+          <p class="muted">{w.askLead}</p>
+          <For
+            each={
+              [
+                ["claude_code", "Claude Code", w.whereClaude],
+                ["codex", "Codex", w.whereCodex],
+                ["antigravity", "Antigravity", w.whereAgy],
+              ] as const
+            }
+          >
+            {([client, program, where]) => (
+              <section>
+                <h3>
+                  <ClientMark client={client} /> {program}
+                </h3>
+                <p class="muted">{where}</p>
+                <For each={scene.rows.filter((row) => row.client === client)}>
+                  {(row) => (
+                    <fieldset>
+                      <legend>{row.name}</legend>
+                      <For each={["askNo", "askYes", "askSkip"] as const}>
+                        {(one) => (
+                          <label>
+                            <input
+                              type="radio"
+                              name={`ask-${row.id}`}
+                              checked={
+                                one === (row.id === "a2" ? "askNo" : "askSkip")
+                              }
+                            />
+                            {w[one]}
+                          </label>
+                        )}
+                      </For>
+                    </fieldset>
+                  )}
+                </For>
+              </section>
+            )}
+          </For>
+          <div class="probe-buttons probe-ask-actions">
+            <button type="button" class="ov-button primary">
+              {w.askSave}
+            </button>
+            <button type="button" class="ov-button quiet">
+              {w.askLater}
+            </button>
+          </div>
+        </dialog>
       </Show>
     </section>
   );

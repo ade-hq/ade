@@ -454,24 +454,18 @@ declare global {
 }
 const scenes = [
   "now",
-  "all",
-  "chosen",
-  "spare",
-  "limit",
-  "unread",
-  "never",
   "eight",
+  "eightopen",
   "eightchosen",
+  "check",
+  "single",
+  "chosen",
+  "limit",
   "moves",
   "stops",
-  "saved",
-  "conflict",
-  "saving",
-  "failed",
   "toall",
-  "toallsaved",
-  "template",
-  "templatechosen",
+  "conflict",
+  "failed",
 ];
 const sizes = [
   { width: 390, height: 844 },
@@ -504,7 +498,7 @@ for (const language of ["ru", "en"] as const)
         });
         // The whole block: a taller window at the same width.
         await page.setViewportSize({ width: size.width, height: 3200 });
-        await shot(block, {
+        await shot(scene === "check" ? page.locator(".probe-ask") : block, {
           path: `artifacts/browser/frames/${name}-block.png`,
           animations: "disabled",
         });
